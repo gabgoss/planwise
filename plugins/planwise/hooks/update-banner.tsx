@@ -1,6 +1,6 @@
-// The update card above the prompt, composed into the one hooks module (register.ts) after the
-// feedback card, so the feedback card is the outer hook and one card draws at a time. The
-// session-start check (update-check.ts) writes the offer. The card offers Update Later, Update
+// The update card above the prompt, composed into the one hooks module (register.ts) before the
+// feedback card and the blocked banner. It is the outer hook, so it draws first and one card draws
+// at a time. The session-start check (update-check.ts) writes the offer. The card offers Update Later, Update
 // Now and Dismiss. Later and Dismiss hide it for this session only and write nothing to the
 // store. The press logic lives in update-check.ts, where node tests can load it.
 import { atom, read, update } from 'claude-code'

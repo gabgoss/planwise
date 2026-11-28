@@ -6,9 +6,11 @@ import { failureText, isCurrent, keyOf, releaseLatch, stepOf } from '../../plugi
 // Node cannot load the .tsx cards, and the engine's `claude-code` module has no node runtime.
 // This loader hook resolves them to stubs, so register.ts can load here. Each card's logic has its
 // own tests. The blocked banner's stub counts the hosts register.ts builds and records each argv.
+// Each card stub records its name when register.ts registers it, so one test can read the order.
 const stubUrl = (source: string): string => 'data:text/javascript,' + encodeURIComponent(source)
+const cardStub = (name: string): string => `export const register = () => void (globalThis.cardOrder ??= []).push(${JSON.stringify(name)})`
 const blockedCardStub = `
-export const register = () => {}
+${cardStub('blocked')}
 export const blockedHostOf = () => {
   const seen = (globalThis.blockedSeen ??= { hosts: 0, argvs: [] })
   seen.hosts++
@@ -20,8 +22,8 @@ export const blockedHostOf = () => {
 const loaderSource = `
 const stubs = {
   'claude-code': ${JSON.stringify(stubUrl('export const atom = (ref, initial) => ({ ref, initial }); export const read = async () => undefined; export const update = async () => undefined'))},
-  feedbackCard: ${JSON.stringify(stubUrl('export const register = () => {}'))},
-  updateBanner: ${JSON.stringify(stubUrl('export const register = () => {}'))},
+  feedbackCard: ${JSON.stringify(stubUrl(cardStub('feedback')))},
+  updateBanner: ${JSON.stringify(stubUrl(cardStub('update')))},
   blockedCard: ${JSON.stringify(stubUrl(blockedCardStub))},
 }
 export async function resolve(specifier, context, next) {
@@ -43,6 +45,8 @@ const blockedSeen = (): BlockedSeen => {
 // The module under test. REGISTER_URL points the same tests at another copy of register.ts.
 const target = process.env.REGISTER_URL ?? new URL('../../plugins/planwise/hooks/register.ts', import.meta.url).href
 const { register } = await import(target)
+// Loaded after the loader hook is in place, as register.ts is.
+const { HOLD_MS } = await import(new URL('../../plugins/planwise/hooks/update-check.ts', import.meta.url).href)
 
 const MARKER = 'BACKLOG LOOP: run=r1 done=5 remaining=2 state=a.json'
 const MARKER_B = 'BACKLOG LOOP: run=r1 done=6 remaining=1 state=a.json'
@@ -101,6 +105,8 @@ const harness = (
   const channels: string[] = []
   const calls = { compact: 0, runCommand: 0 }
   const reads: string[] = []
+  // Every path the module asked `$.fs.exists` about. The queued-draft offer asks about the drafts dir.
+  const existsCalls: string[] = []
   const timers: { ms: number; fn: () => void; cancelled: boolean; fired: boolean; cancel: () => void }[] = []
   const $ = {
     clock: {
@@ -114,7 +120,7 @@ const harness = (
     command: { run: () => (calls.runCommand++, (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
     fs: {
       read: (path: string) => (reads.push(path), (opts.read ?? (async () => runFile('plan')))(path)),
-      exists: async (path: string) => path === opts.configRoot + '/planwise/config.yaml',
+      exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml'),
       list: async () => [],
     },
     ui: { log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')) },
@@ -141,7 +147,7 @@ const harness = (
     const answer = await hooks.get('classic.PermissionRequest')!.run($, { tool_name: tool, ...extra }, (x: unknown) => (nexts.push(x), 'NEXT'))
     return { answer, nexts }
   }
-  return { run, caught, complete, fire, ask, logs, channels, calls, reads, timers, registrations }
+  return { run, caught, complete, fire, ask, logs, channels, calls, reads, existsCalls, timers, registrations }
 }
 
 test('load: no event has more than one unmatched registration across the composed module', () => {
@@ -152,6 +158,15 @@ test('load: no event has more than one unmatched registration across the compose
   const twice = [...unmatched].filter(([, n]) => n > 1).map(([name]) => name)
   assert.deepEqual(twice, [])
   assert.ok(h.registrations.some((r) => r.name === 'tool.call' && r.matcher === undefined), 'agent-guard keeps the unmatched tool.call')
+})
+
+test('load: the update card registers before the feedback card and the blocked banner', () => {
+  // AbovePrompt hooks nest first-outermost, so the card registered first draws first.
+  const global = globalThis as unknown as { cardOrder?: string[] }
+  global.cardOrder = []
+  harness()
+  // A copy, because later harness() calls keep adding to the live list.
+  assert.deepEqual([...global.cardOrder], ['update', 'feedback', 'blocked'])
 })
 
 test('load: the loop tracks questions through a tool.call hook matched on AskUserQuestion', () => {
@@ -230,9 +245,9 @@ test('finding 4: a reloaded module with no session.start still resolves the skil
   assert.equal(h.calls.runCommand, 1)
 })
 
-// timers[0] is the update check's session-start timer and timers[1] its redraw request. The
-// boundary timers follow them.
-const FIRST_BOUNDARY = 2
+// timers[0] is the update check's session-start timer, timers[1] its redraw request and timers[2]
+// the cap on the feedback cards' wait. The boundary timers follow them.
+const FIRST_BOUNDARY = 3
 
 test('finding 5: a newer marker cancels the pending boundary, so only one re-entry happens', async () => {
   const h = harness()
@@ -666,10 +681,14 @@ test('blocked banner: a count that never returns does not hold the session start
   blockedSeen().hang = true
   try {
     let started = false
+    const before = blockedSeen().argvs.length
     void (h.run('session.start', { isInteractive: true }) as Promise<unknown>).then(() => (started = true))
     await flush()
     assert.equal(started, true)
     assert.ok(h.logs.some((l) => l.startsWith('backlog loop: re-entry skill')), 'the steps after the count ran')
+    // The count starts once the update check settles. Here it starts and never returns.
+    await h.fire(0)
+    assert.equal(blockedSeen().argvs.length - before, 1, 'the hanging count must have started, or the test proves nothing')
   } finally {
     blockedSeen().hang = false
   }
@@ -679,9 +698,54 @@ test('blocked banner: both hooks count in the drafts dir that draft feedback res
   const h = harness({ configRoot: '/proj', read: async () => 'project:\n  name: x\n' })
   const before = blockedSeen().argvs.length
   await h.run('session.start', { isInteractive: true })
+  // The session-start count waits for the update check, which ends when its timer body has run.
+  await h.fire(0)
   h.run('turn.complete', { reason: 'answer', answer: 'Plain.' })
   await flush()
   const argvs = blockedSeen().argvs.slice(before)
   assert.equal(argvs.length, 2)
   for (const argv of argvs) assert.deepEqual(argv.slice(2), ['/plugin/scripts/feedback_drafts.py', 'blocked-list', '--json', '--feedback-dir', '/proj/planwise/Feedback/Feedback-Drafts'])
+})
+
+// The feedback cards wait for the update check, so the update card draws first. The queued-draft
+// offer shows here as one `$.fs.exists` call on the drafts dir, and the recount as one argv.
+const feedbackWork = (h: ReturnType<typeof harness>, dir: string, argvsBefore: number) => ({
+  offers: h.existsCalls.filter((path) => path === dir).length,
+  counts: blockedSeen().argvs.length - argvsBefore,
+})
+
+test('feedback cards: an interactive session start holds the offer and the count until the update check ends', async () => {
+  const dir = '/held/planwise/Feedback/Feedback-Drafts'
+  const h = harness({ configRoot: '/held', read: async () => 'project:\n  name: x\n' })
+  const before = blockedSeen().argvs.length
+  await h.run('session.start', { isInteractive: true })
+  await flush()
+  assert.deepEqual(feedbackWork(h, dir, before), { offers: 0, counts: 0 }, 'nothing runs before the check ends')
+  await h.fire(0)
+  assert.deepEqual(feedbackWork(h, dir, before), { offers: 1, counts: 1 })
+  // The cap after the check does nothing more.
+  await h.fire(HOLD_MS)
+  assert.deepEqual(feedbackWork(h, dir, before), { offers: 1, counts: 1 })
+})
+
+test('feedback cards: the cap releases the offer and the count, and a later check end adds nothing', async () => {
+  const dir = '/capped/planwise/Feedback/Feedback-Drafts'
+  const h = harness({ configRoot: '/capped', read: async () => 'project:\n  name: x\n' })
+  const before = blockedSeen().argvs.length
+  await h.run('session.start', { isInteractive: true })
+  assert.ok(h.timers.some((t) => t.ms === HOLD_MS), 'the cap timer must exist, or firing it proves nothing')
+  await h.fire(HOLD_MS)
+  assert.deepEqual(feedbackWork(h, dir, before), { offers: 1, counts: 1 })
+  await h.fire(0)
+  assert.deepEqual(feedbackWork(h, dir, before), { offers: 1, counts: 1 })
+})
+
+test('feedback cards: a session start that is not interactive offers and counts at once', async () => {
+  const dir = '/batch/planwise/Feedback/Feedback-Drafts'
+  const h = harness({ configRoot: '/batch', read: async () => 'project:\n  name: x\n' })
+  const before = blockedSeen().argvs.length
+  await h.run('session.start', { isInteractive: false })
+  await flush()
+  assert.deepEqual(feedbackWork(h, dir, before), { offers: 1, counts: 1 })
+  assert.equal(h.timers.some((t) => t.ms === HOLD_MS), false)
 })

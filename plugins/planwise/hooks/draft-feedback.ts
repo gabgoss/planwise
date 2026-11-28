@@ -1,5 +1,6 @@
 // Feedback drafting, composed into the one hooks module (register.ts). Its session.start work
-// registers the draft_feedback tool and offers the newest queued draft on the review card, and a
+// registers the draft_feedback tool. Once the update check has settled, register.ts has it offer
+// the newest queued draft on the review card (offerQueuedDraft). A
 // tool.call hook serves the tool: validate and render here, then pipe the text to the create
 // command of scripts/feedback_drafts.py, which checks it, names the file and writes it. A
 // non-zero exit is a deny, because no draft was queued. Only when no Python starts does the
@@ -132,10 +133,9 @@ const noteCard = async (host: Host, draft: PlanwiseLastDraft): Promise<void> => 
 }
 
 /**
- * Offers the newest queued draft on the review card at session start, so a draft an earlier
- * session wrote draws before the update card (the review card is the outer card). It reads the
- * drafts dir only and writes no file. A draft already on the card stays. A failure is
- * debug-logged and draws no card.
+ * Offers the newest queued draft on the review card, so a draft an earlier session wrote gets a
+ * card. The update card is the outer card and draws before it. It reads the drafts dir only and
+ * writes no file. A draft already on the card stays. A failure is debug-logged and draws no card.
  */
 const offerQueued = async (host: Host): Promise<void> => {
   try {
@@ -183,7 +183,8 @@ export async function currentDraftsDir(host: Host): Promise<string> {
 
 /**
  * The session.start body. The loop module's own session.start hook calls it first, because a
- * module may register one session.start hook only. It logs every error itself and never throws.
+ * module may register one session.start hook only. It resolves the config and registers the tool.
+ * It offers no card: offerQueuedDraft does that later. It logs every error itself and never throws.
  */
 export async function onSessionStart(host: Host): Promise<void> {
   try {
@@ -199,10 +200,19 @@ export async function onSessionStart(host: Host): Promise<void> {
     // isDeferred false puts the schema in the prompt's tool list, so the first call needs no search.
     await host.registerTool({ name: TOOL_NAME, description: DESCRIPTION, inputSchema: INPUT_SCHEMA, isDeferred: false })
     host.uiLog(`draft feedback: registered ${FULL_TOOL_NAME}`, 'debug')
-    await offerQueued(host)
   } catch (err) {
     failed(host, 'session.start hook', errText(err))
   }
+}
+
+/**
+ * Offers the newest queued draft of the session that onSessionStart resolved. The loop module
+ * calls it once the update check has settled, so the update card draws first and the review card
+ * never replaces it. It offers nothing while no config is found or drafting is off. It never throws.
+ */
+export async function offerQueuedDraft(host: Host): Promise<void> {
+  if (!session.found || session.mode === 'off') return
+  await offerQueued(host)
 }
 
 /** Forward slashes and no trailing separator, so two spellings of one root compare equal. */

@@ -5,7 +5,7 @@ import type { CommandInfo, EngineInterface, On, PluginOptions, Timer } from 'cla
 
 import { register as registerAgentGuard } from './agent-guard.ts'
 import { hostOf as buildPlanHostOf, onSessionStart as buildPlanStart, register as registerBuildPlan } from './build-plan.ts'
-import { currentDraftsDir, draftsDirOf, hostOf as draftFeedbackHostOf, onSessionStart as draftFeedbackStart, register as registerDraftFeedback } from './draft-feedback.ts'
+import { currentDraftsDir, draftsDirOf, hostOf as draftFeedbackHostOf, offerQueuedDraft, onSessionStart as draftFeedbackStart, register as registerDraftFeedback } from './draft-feedback.ts'
 import { blockedHostOf, register as registerBlockedCard } from './blocked-card.tsx'
 import { recountBlocked } from './feedback/blocked.ts'
 import { register as registerFeedbackCard } from './feedback-card.tsx'
@@ -69,10 +69,10 @@ export function register(on: On, options: PluginOptions) {
   void options
   registerDraftFeedback(on, options)
   registerBuildPlan(on, options)
+  // AbovePrompt hooks nest first-outermost: the update card, then the feedback card, then the blocked banner.
+  registerUpdateBanner(on, options)
   registerFeedbackCard(on, options)
   registerBlockedCard(on, options)
-  // AbovePrompt hooks nest first-outermost: the feedback card, then the blocked banner, then the update card.
-  registerUpdateBanner(on, options)
   registerAgentGuard(on, options)
   // `interactive` starts true: a module reload re-runs register() without a new session.start.
   const session: Session = {
@@ -196,11 +196,18 @@ export function register(on: On, options: PluginOptions) {
 
   on('session.start', async ($, e, next) => {
     disarm()
-    // Arms a timer and returns: the network and the upgrade run after session.start.
-    updateCheckStart(updateCheckHostOf($), e.isInteractive !== false, options)
-    await draftFeedbackStart(draftFeedbackHostOf($))
-    // Not awaited: a slow count script must not hold the steps below.
-    void recountBlocked(blockedHostOf($), draftsDirOf())
+    const draftHost = draftFeedbackHostOf($)
+    const blockedHost = blockedHostOf($)
+    // Resolves the config and registers the tool. It offers no card: see the callback below.
+    await draftFeedbackStart(draftHost)
+    // Arms a timer and returns: the network and the upgrade run after session.start. The callback
+    // runs once the check has settled, or at its cap, so the update card draws before a feedback
+    // card and no card changes under a hotkey. Neither call is awaited: a slow count script must
+    // not hold the steps below.
+    updateCheckStart(updateCheckHostOf($), e.isInteractive !== false, options, () => {
+      void offerQueuedDraft(draftHost)
+      void recountBlocked(blockedHost, draftsDirOf())
+    })
     await buildPlanStart(buildPlanHostOf($))
     session.interactive = e.isInteractive !== false
     await resolveSkill(hostOf($))

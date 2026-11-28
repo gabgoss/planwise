@@ -1,4 +1,5 @@
-// The review card above the prompt, composed into the one hooks module (register.ts). When the
+// The review card above the prompt, composed into the one hooks module (register.ts) after the
+// update card, which draws first while it has an offer. When the
 // draft_feedback tool admits a draft, or session start finds a queued draft from an earlier
 // session (draft-feedback.ts), the card offers Review, Post and Dismiss. Dismiss hides the draft
 // for this session only: the file stays queued, so the next session offers it again. A post or a
