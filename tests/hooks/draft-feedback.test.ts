@@ -26,7 +26,13 @@ registerLoader(stubUrl(loaderSource), import.meta.url)
 
 // The module under test. DRAFT_FEEDBACK_URL points the same tests at another copy of the module.
 const target = process.env.DRAFT_FEEDBACK_URL ?? new URL('../../plugins/planwise/hooks/draft-feedback.ts', import.meta.url).href
-const { hostOf, onSessionStart, register } = await import(target)
+const { hostOf, offerQueuedDraft, onSessionStart, register } = await import(target)
+
+/** Session start, then the offer that register.ts makes once the update check has settled. */
+const startAndOffer = async (engine: unknown): Promise<void> => {
+  await onSessionStart(hostOf(engine as never))
+  await offerQueuedDraft(hostOf(engine as never))
+}
 
 const MAIN = 'C:/work/main'
 const WORKTREE = 'C:/work/main/.claude/worktrees/wt'
@@ -362,9 +368,25 @@ Getting-started documentation and example plans (e.g. a sample build spec and bo
 const DRAFTS = MAIN + '/planwise/Feedback/Feedback-Drafts'
 const REAL_NAME = '2026-11-22-draft-idea-add-a-hello-world-example-to-planwise.md'
 
-test('draftfeedback session start offers a queued draft an earlier session wrote', async () => {
+test('draftfeedback session start alone offers no queued draft: the offer waits for the update check', async () => {
   const w = world({ [MAIN + '/planwise/config.yaml']: NOTIFY, [DRAFTS + '/' + REAL_NAME]: REAL_DRAFT })
   await onSessionStart(hostOf(w.engine as never))
+  assert.equal(w.drafts.length, 0)
+  await offerQueuedDraft(hostOf(w.engine as never))
+  assert.equal(w.drafts.length, 1)
+})
+
+test('draftfeedback the offer before any session start offers nothing', async () => {
+  // A fresh copy of the module has no resolved session.
+  const mod = await import(target + '?unresolved')
+  const w = world({ [MAIN + '/planwise/config.yaml']: NOTIFY, [DRAFTS + '/' + REAL_NAME]: REAL_DRAFT })
+  await mod.offerQueuedDraft(mod.hostOf(w.engine as never))
+  assert.equal(w.drafts.length, 0)
+})
+
+test('draftfeedback session start offers a queued draft an earlier session wrote', async () => {
+  const w = world({ [MAIN + '/planwise/config.yaml']: NOTIFY, [DRAFTS + '/' + REAL_NAME]: REAL_DRAFT })
+  await startAndOffer(w.engine)
   assert.equal(w.drafts.length, 1)
   const draft = w.drafts[0] as { draftId: string; kind: string; title: string; preview: string; feedbackDir: string; sessionId: string; configPath: string }
   assert.equal(draft.draftId, 'f10a0cb0-a791-4119-b14d-f8c886f9e02a')
@@ -381,7 +403,7 @@ test('draftfeedback session start offers a queued draft an earlier session wrote
 test('draftfeedback session start skips a draft that is no longer queued', async () => {
   const posted = REAL_DRAFT.replace('status: "queued"', 'status: "posted"')
   const w = world({ [MAIN + '/planwise/config.yaml']: NOTIFY, [DRAFTS + '/' + REAL_NAME]: posted })
-  await onSessionStart(hostOf(w.engine as never))
+  await startAndOffer(w.engine)
   assert.equal(w.drafts.length, 0)
 })
 
@@ -392,7 +414,7 @@ test('draftfeedback session start offers the newest of two queued drafts', async
     [DRAFTS + '/2026-11-20-draft-idea-older.md']: older,
     [DRAFTS + '/' + REAL_NAME]: REAL_DRAFT,
   })
-  await onSessionStart(hostOf(w.engine as never))
+  await startAndOffer(w.engine)
   assert.equal(w.drafts.length, 1)
   assert.equal((w.drafts[0] as { draftId: string }).draftId, 'f10a0cb0-a791-4119-b14d-f8c886f9e02a')
 })
@@ -400,14 +422,14 @@ test('draftfeedback session start offers the newest of two queued drafts', async
 test('draftfeedback session start leaves a draft already on the card in place', async () => {
   const w = world({ [MAIN + '/planwise/config.yaml']: NOTIFY, [DRAFTS + '/' + REAL_NAME]: REAL_DRAFT })
   w.drafts.push({ draftId: 'already-there' })
-  await onSessionStart(hostOf(w.engine as never))
+  await startAndOffer(w.engine)
   assert.equal(w.drafts.length, 1)
   assert.equal((w.drafts[0] as { draftId: string }).draftId, 'already-there')
 })
 
 test('draftfeedback session start offers nothing when drafting is off', async () => {
   const w = world({ [MAIN + '/planwise/config.yaml']: OFF, [DRAFTS + '/' + REAL_NAME]: REAL_DRAFT })
-  await onSessionStart(hostOf(w.engine as never))
+  await startAndOffer(w.engine)
   assert.equal(w.drafts.length, 0)
 })
 
@@ -448,7 +470,7 @@ test('draftfeedback a draft from a real linked worktree outlives it and is offer
     assert.ok(existsSync(written), 'the draft is gone with the worktree')
 
     const after = realWorld(main)
-    await onSessionStart(hostOf(after.engine as never))
+    await startAndOffer(after.engine)
     assert.equal(after.drafts.length, 1)
     const id = /^draft_id: "([^"]+)"/m.exec(readFileSync(written, 'utf8'))?.[1]
     assert.equal((after.drafts[0] as { draftId: string }).draftId, id)

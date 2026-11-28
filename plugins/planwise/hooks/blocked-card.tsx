@@ -1,5 +1,5 @@
 // The blocked-post banner above the prompt, composed into the one hooks module (register.ts) after
-// the feedback card, so a waiting draft card keeps the band and the banner draws when it passes.
+// the update card and the feedback card, so a waiting card keeps the band and the banner draws when both pass.
 // It says how many drafts the privacy check kept from posting. register.ts recounts at each session
 // start and each main-loop turn end. The card offers Review and Dismiss. The count, the dismiss and
 // the size guard live in feedback/blocked.ts, where node tests can load them.

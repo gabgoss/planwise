@@ -18,7 +18,12 @@ registerLoader(stubUrl(loaderSource), import.meta.url)
 
 // The module under test. UPDATE_CHECK_URL points the same tests at another copy of the module.
 const target = process.env.UPDATE_CHECK_URL ?? new URL('../../plugins/planwise/hooks/update-check.ts', import.meta.url).href
-const { onSessionStart, checkNow, pressUpdateNow, cardLines, buttonsOf, CACHE_KEY, PENDING_KEY, CACHE_TTL_MS, REDRAW_MS } = await import(target)
+const { onSessionStart, checkNow, pressUpdateNow, cardLines, buttonsOf, CACHE_KEY, PENDING_KEY, CACHE_TTL_MS, REDRAW_MS, HOLD_MS } = await import(target)
+
+/** Lets the promise chain of a fired timer body run to its end. */
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+}
 
 const NOW = 1_700_000_000_000
 const ROOT = 'C:\\work\\proj'
@@ -106,10 +111,86 @@ test('1 not interactive arms no timer', () => {
   onSessionStart(w.host as never, false, {})
   assert.equal(w.timers.length, 0)
   onSessionStart(w.host as never, true, {})
-  // The check timer, then one redraw request once the start screen has settled.
-  assert.deepEqual(w.timers.map((t) => t.ms), [0, REDRAW_MS])
+  // The check timer, one redraw request once the start screen has settled, then the hold cap.
+  assert.deepEqual(w.timers.map((t) => t.ms), [0, REDRAW_MS, HOLD_MS])
   w.timers[1]!.fn()
   assert.equal(w.redraws.length, 1)
+})
+
+// The `settled` callback: register.ts offers the feedback cards from it, so the update card draws first.
+
+test('1c settled runs at once when the session is not interactive', () => {
+  const w = world()
+  let settled = 0
+  onSessionStart(w.host as never, false, {}, () => void settled++)
+  assert.equal(settled, 1)
+  assert.equal(w.timers.length, 0)
+})
+
+test('1d settled waits for the check, runs once when it ends, and the cap then does nothing', async () => {
+  const w = world({ check: () => ({ verdict: 'PROJECT_BEHIND', pin: '9.8.0', running: '9.9.0', installed: '9.9.0' }) })
+  let settled = 0
+  let offerAtSettle: unknown = 'never ran'
+  onSessionStart(w.host as never, true, { update_check: 'offline' }, () => {
+    settled++
+    offerAtSettle = lastOffer(w)
+  })
+  assert.equal(settled, 0, 'nothing may run before the check')
+  w.timers[0]!.fn()
+  await flush()
+  assert.equal(settled, 1)
+  // The offer is already set when the feedback cards are released.
+  assert.equal((offerAtSettle as { verdict: string } | null)?.verdict, 'PROJECT_BEHIND')
+  w.timers.find((t) => t.ms === HOLD_MS)!.fn()
+  assert.equal(settled, 1)
+})
+
+test('1e settled runs at the cap while the check still runs, and the late end does nothing', async () => {
+  const w = world()
+  type RunOut = { exitCode: number; stdout: string; stderr: string }
+  let finish: (value: RunOut) => void = () => {}
+  w.host.run = () => new Promise<RunOut>((resolve) => (finish = resolve))
+  let settled = 0
+  onSessionStart(w.host as never, true, { update_check: 'offline' }, () => void settled++)
+  w.timers[0]!.fn()
+  await flush()
+  assert.equal(settled, 0, 'the check has not ended')
+  w.timers.find((t) => t.ms === HOLD_MS)!.fn()
+  assert.equal(settled, 1)
+  finish({ exitCode: 0, stdout: JSON.stringify({ verdict: 'CURRENT' }) + '\n', stderr: '' })
+  await flush()
+  assert.equal(settled, 1)
+})
+
+test('1f settled runs when the check is off and when the timer body fails', async () => {
+  const off = world()
+  let offSettled = 0
+  onSessionStart(off.host as never, true, { update_check: 'off' }, () => void offSettled++)
+  off.timers[0]!.fn()
+  await flush()
+  assert.equal(offSettled, 1)
+  assert.equal(off.runs.length, 0)
+  // The last timer is the redraw request for a card the callback set.
+  assert.deepEqual(off.timers.map((t) => t.ms), [0, REDRAW_MS, HOLD_MS, REDRAW_MS])
+
+  const failing = world()
+  failing.host.projectRoot = async () => Promise.reject(new Error('no root'))
+  let failSettled = 0
+  onSessionStart(failing.host as never, true, {}, () => void failSettled++)
+  failing.timers[0]!.fn()
+  await flush()
+  assert.equal(failSettled, 1)
+  assert.ok(failing.logs.some((l) => l.text.includes('timer body failed: no root')), JSON.stringify(failing.logs))
+})
+
+test('1g a settled callback that throws stays inside the session start', () => {
+  const w = world()
+  assert.doesNotThrow(() =>
+    onSessionStart(w.host as never, false, {}, () => {
+      throw new Error('card failed')
+    }),
+  )
+  assert.ok(w.logs.some((l) => l.text.includes('settled callback failed: card failed')), JSON.stringify(w.logs))
 })
 
 test('1b an offer arms one redraw request; no offer arms none', async () => {

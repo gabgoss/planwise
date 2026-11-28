@@ -1,5 +1,5 @@
 // The session-start update check, composed into the one hooks module (register.ts). The
-// session.start hook only arms a timer. The timer body runs scripts/update_check.py, refreshes
+// session.start hook only arms timers. The check timer's body runs scripts/update_check.py, refreshes
 // the cached latest release from GitHub at most once per 6 hours, reads the pending-upgrade
 // marker in `$.store`, and either starts `/planwise upgrade` or hands the verdict to the card
 // (update-banner.tsx) through the `updateOffer` state value. The card's press logic also lives
@@ -39,6 +39,12 @@ export const UPDATE_TIMEOUT_MS = 300000
  * the start screen settles puts the card on the screen.
  */
 export const REDRAW_MS = 1500
+
+/**
+ * The longest the feedback cards wait for the session-start check. The update card draws before
+ * them, so they hold until the check has an answer. The cap keeps a slow check from hiding them.
+ */
+export const HOLD_MS = 5000
 
 /** The skill arguments that migrate the project to the running plugin. */
 export const UPGRADE_ARGS = 'upgrade'
@@ -387,21 +393,49 @@ export async function checkNow(host: Host, options: PluginOptions): Promise<void
 }
 
 /**
- * The session.start body. It returns at once when not interactive. Otherwise it arms one timer
+ * The session.start body. It returns at once when not interactive. Otherwise it arms its timers
  * and returns: `session.start` holds the first prompt, and `$.command.run` rejects inside it.
  * It never throws.
+ *
+ * `settled` runs exactly once. The caller offers the feedback cards from it, so the update card
+ * draws first. It runs when the check ends, with or without an offer, or after HOLD_MS, whichever
+ * comes first. A session that is not interactive runs no check, so it runs at once.
  */
-export function onSessionStart(host: Host, isInteractive: boolean, options: PluginOptions): void {
-  if (!isInteractive) return
+export function onSessionStart(host: Host, isInteractive: boolean, options: PluginOptions, settled: () => void = () => undefined): void {
+  let released = false
+  let cap: Timer | null = null
+  const release = (): void => {
+    if (released) return
+    released = true
+    cap?.cancel()
+    try {
+      settled()
+    } catch (err) {
+      debug(host, 'settled callback failed: ' + errText(err))
+    }
+    // A card the callback sets can land while the terminal still draws its start screen.
+    if (isInteractive) nudge(host)
+  }
+  if (!isInteractive) return release()
   try {
     host.after(0, () => {
-      void checkNow(host, options).catch((err: unknown) => debug(host, 'timer body failed: ' + errText(err)))
+      void checkNow(host, options)
+        .catch((err: unknown) => debug(host, 'timer body failed: ' + errText(err)))
+        .then(release)
     })
   } catch (err) {
     debug(host, 'timer not armed: ' + errText(err))
+    release()
   }
-  // A review card set during session.start (a queued draft) meets the same start-screen draw.
+  // A card set soon after session.start meets the start-screen draw too.
   nudge(host)
+  if (released) return
+  try {
+    cap = host.after(HOLD_MS, release)
+  } catch (err) {
+    debug(host, 'hold cap not armed: ' + errText(err))
+    release()
+  }
 }
 
 /** Update Now on `PROJECT_BEHIND`: run the upgrade. A rejected run keeps any marker and the card. */
