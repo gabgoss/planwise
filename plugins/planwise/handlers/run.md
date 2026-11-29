@@ -222,10 +222,11 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 ### Step 1.1f: OUTSIDE-WRITER RE-TAKE
 
 > [!binding] Re-take the inputs a writer outside the plan can change, before CONFIRM
-> Three claims in a plan held before dispatch expire with no gate to read them. See [dispatch-preflight-claim-expiry.md §13](../references/dispatch-preflight-claim-expiry.md#13-a-writer-outside-the-plan-changes-its-inputs-sibling-plans-hooks-and-upstream-commit-pins).
+> Four claims in a plan held before dispatch expire with no gate to read them. See [dispatch-preflight-claim-expiry.md §13](../references/dispatch-preflight-claim-expiry.md#13-a-writer-outside-the-plan-changes-its-inputs-sibling-plans-hooks-repository-settings-and-upstream-commit-pins).
 > - **Hooks and deny entries.** Read the `PreToolUse` hooks and the `permissions.deny` entries of every settings file the session loads. Check every pinned command against them. A refusal is a Step 1.2a finding, and the answer goes into the task files.
 > - **Sibling plans.** For a plan authored before today, run `git log --oneline <authoring commit>..HEAD` over each write target and re-take each recorded hash. A foreign commit or a changed hash is a Step 1.2a finding.
 > - **Upstream commit pin.** For each `Prerequisite:` session, read its Recovery `Session Commit Pin`. A `-` pin under COMPLETE is an unmet "committed" prerequisite. Attribute the dirty paths through Step 1.1b, offer the three options, and pin the base after the decision.
+> - **Repository settings.** For a plan that pins a merge command, run `gh api repos/<owner>/<repo> --jq '{merge:.allow_merge_commit,squash:.allow_squash_merge}'`. A pin the settings refuse, or a pin with no recorded reading, is a Step 1.2a finding.
 
 ### Step 1.1g: LIVE-ORCHESTRATOR CHECK
 

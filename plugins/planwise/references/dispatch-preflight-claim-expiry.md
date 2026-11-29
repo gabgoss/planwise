@@ -1,6 +1,6 @@
 ---
-description: What expires between authoring a plan and dispatching it — the six surfaces a stale premise hides on, quantifier-to-enumeration drift in prerequisites, why a prerequisite-COMPLETE gate re-validates nothing, the Depends On / Required Context split, the sibling-sprint sweep, why a re-measure instruction needs a threshold and an action, and how a router classifies every literal in a routed flag as a decision or a measurement (re-measure the cheap, de-anchor the expensive), why a requirement derived from an unbuilt upstream artifact is tagged and grepped against the shipped artifact at dispatch, why a brief's class-defect count is re-measured over the adjacent directories the class can move to, and why a user-run probe sheet pins the expected build at its head, stops when a launch's banner differs, and treats the first run on a new build as a re-verification of the design, and why a doc section that narrates a pending decision is re-synced by the task that wrote it once the decision lands (swept with `Grep` for the escalation phrase over that task's own prior write-set), and why a claim true when recorded and false when consumed is re-measured by its recorder at the end of the recorder's own work (a section append updates every self-count in the file, swept by the spelled cardinality word, a session commits before setting Session Status COMPLETE, and an absence gate re-measures its own denominator at execution time), and why a writer outside the plan changes its inputs before dispatch (a sibling plan, a hook or deny entry added after scaffold, an upstream session closed with no commit). Consult at Phase 1, before dispatching any session authored earlier or held behind a gate.
-consult-when: Dispatching a plan authored earlier or held behind a gate — the six surfaces a stale premise hides on, and the reconciliations a resolving dependency graph cannot perform, and classify every literal in a routed flag as a decision or a measurement (re-measure the cheap, de-anchor the expensive), tag a requirement derived from an unbuilt upstream artifact and search the shipped one for it with `Grep`, and re-measure adjacent directories at CONFIRM, and pin the expected build at the head of a user-run probe sheet of an auto-updating tool (stop on a changed banner, re-verify the design on the first run of a new build), and re-sync a doc section that narrates a pending decision in the task that wrote it once the decision lands, and sweep a file's self-counts after a section append, commit before setting Session Status COMPLETE, and re-measure an absence gate's denominator at execution time, and re-read sibling-plan commits, hooks, deny entries and the upstream commit pin of a held plan
+description: What expires between authoring a plan and dispatching it — the six surfaces a stale premise hides on, quantifier-to-enumeration drift in prerequisites, why a prerequisite-COMPLETE gate re-validates nothing, the Depends On / Required Context split, the sibling-sprint sweep, why a re-measure instruction needs a threshold and an action, and how a router classifies every literal in a routed flag as a decision or a measurement (re-measure the cheap, de-anchor the expensive), why a requirement derived from an unbuilt upstream artifact is tagged and grepped against the shipped artifact at dispatch, why a brief's class-defect count is re-measured over the adjacent directories the class can move to, and why a user-run probe sheet pins the expected build at its head, stops when a launch's banner differs, and treats the first run on a new build as a re-verification of the design, and why a doc section that narrates a pending decision is re-synced by the task that wrote it once the decision lands (swept with `Grep` for the escalation phrase over that task's own prior write-set), and why a claim true when recorded and false when consumed is re-measured by its recorder at the end of the recorder's own work (a section append updates every self-count in the file, swept by the spelled cardinality word, a session commits before setting Session Status COMPLETE, and an absence gate re-measures its own denominator at execution time), and why a writer outside the plan changes its inputs before dispatch (a sibling plan, a hook or deny entry added after scaffold, an upstream session closed with no commit), and why the repository's merge styles are read before a merge is pinned. Consult at Phase 1, before dispatching any session authored earlier or held behind a gate.
+consult-when: Dispatching a plan authored earlier or held behind a gate — the six surfaces a stale premise hides on, and the reconciliations a resolving dependency graph cannot perform, and classify every literal in a routed flag as a decision or a measurement (re-measure the cheap, de-anchor the expensive), tag a requirement derived from an unbuilt upstream artifact and search the shipped one for it with `Grep`, and re-measure adjacent directories at CONFIRM, and pin the expected build at the head of a user-run probe sheet of an auto-updating tool (stop on a changed banner, re-verify the design on the first run of a new build), and re-sync a doc section that narrates a pending decision in the task that wrote it once the decision lands, and sweep a file's self-counts after a section append, commit before setting Session Status COMPLETE, and re-measure an absence gate's denominator at execution time, and re-read sibling-plan commits, hooks, deny entries and the upstream commit pin of a held plan, and resolve each upstream Output by task-id prefix (`dispatch_preflight.py upstream`)
 paths: {planwise_root}/{plans_dir}/**
 ---
 # Dispatch Preflight — Claim Expiry (What Aged Between Authoring and Dispatch)
@@ -25,7 +25,7 @@ Two neighbouring rules own machinery this file builds on and does not restate. [
 - [10. A User-Run Probe Sheet Pins the Build at Its Head, and the First Run on a New Build Re-Verifies the Design](#10-a-user-run-probe-sheet-pins-the-build-at-its-head-and-the-first-run-on-a-new-build-re-verifies-the-design)
 - [11. A Doc Section That Narrates a Pending Decision Is Re-Synced by the Task That Wrote It](#11-a-doc-section-that-narrates-a-pending-decision-is-re-synced-by-the-task-that-wrote-it)
 - [12. A Claim True When Recorded and False When Consumed: Self-Counts, Uncommitted Exits and Absence-Gate Denominators](#12-a-claim-true-when-recorded-and-false-when-consumed-self-counts-uncommitted-exits-and-absence-gate-denominators)
-- [13. A Writer Outside the Plan Changes Its Inputs: Sibling Plans, Hooks and Upstream Commit Pins](#13-a-writer-outside-the-plan-changes-its-inputs-sibling-plans-hooks-and-upstream-commit-pins)
+- [13. A Writer Outside the Plan Changes Its Inputs: Sibling Plans, Hooks, Repository Settings and Upstream Commit Pins](#13-a-writer-outside-the-plan-changes-its-inputs-sibling-plans-hooks-repository-settings-and-upstream-commit-pins)
 
 ---
 
@@ -163,6 +163,8 @@ Three rules follow.
 
 [`dispatch-mandate-routing.md`](dispatch-mandate-routing.md) § "A Repair Is Not Delivered Until Its Consumer Can Reach It" holds the check spec: name each new upstream output in the consumer's Required Context by explicit path, and reconcile the `Outputs/` listing against the Required Context rows. On the receiving side, `scripts/outputs_coverage.py named --side receiver --outputs <upstream Outputs dir> --tasks <your task files>` runs that reconciliation.
 
+The receiver check covers one direction. It lists files that no row names. The other direction is a row that names no file. The scaffolder wrote the row before the producing task chose its final file name, so the two can differ. `python -B <plugin>/scripts/dispatch_preflight.py upstream --candidate <task file> --plan-root <plan root>` reports that direction. It resolves each Required Context `Outputs/` path by its task-id prefix in the live listing. One hit prints `drift`: pass the live name in the spawn prompt and log the drift in Recovery. No hit prints `missing`: the dependency is unmet, so HALT and report. Two or more hits print `ambiguous`: report them and never pick one.
+
 **For the sender.** Recording the revision in your own Recovery is necessary and not sufficient. Your closeout owes every downstream session a flag naming which **output files are new, by path**, and which downstream **deliverables or questions now depend on them**. "We went from 4 tasks to 6" is not that flag. If you preserved numbering to protect the dependency graph, say so *and* say that Required Context is the thing you did not protect.
 
 > [!constraint] The step-zero gate re-derives both assertions
@@ -175,6 +177,21 @@ Three rules follow.
 > step zero: Depends On resolves
 >            every file in the upstream Outputs/ is named by a Required Context row?  -> no -> add the row before dispatch
 > ```
+
+### 4.1 Resolve an Upstream Output by Its Task-Id Prefix, Never by the Scaffolded Name
+
+The scaffolder names Outputs that do not exist yet. The producing task picks the final name when it writes the file, and nothing reconciles the two names. Match on the task-id prefix, never on the full scaffolded name, because the full name is the part that drifts. The command prints one line per path and exits 1 on any line that is not `resolved`. It cannot see an Output named in prose or by a glob, a path outside Required Context, or changed content under an unchanged name.
+
+WRONG — pass the scaffolded name through to the runner:
+```
+Required Context: Outputs/{ABBREV}-S04-02-09-DecisionRecordAndSweep.md   # does not exist
+```
+CORRECT — resolve each upstream Output by its task-id prefix before the dispatch:
+```
+python -B <plugin>/scripts/dispatch_preflight.py upstream --candidate <task file> --plan-root <plan root>
+# drift: Outputs/{ABBREV}-S04-02-09-DecisionRecordAndSweep.md -> <session>/Outputs/{ABBREV}-S04-02-09-DecisionRecord.md
+# pass the live name in the spawn prompt, and log the drift in Recovery
+```
 
 ---
 
@@ -538,9 +555,9 @@ Three rules follow.
 
 ---
 
-## 13. A Writer Outside the Plan Changes Its Inputs: Sibling Plans, Hooks and Upstream Commit Pins
+## 13. A Writer Outside the Plan Changes Its Inputs: Sibling Plans, Hooks, Repository Settings and Upstream Commit Pins
 
-A plan held before dispatch has inputs that a writer outside the plan can change. The writer is a sibling plan, a hook registered after scaffold, or an upstream session that closed with no commit. No per-task gate observes any of the three. Each subsection states its threshold and its action, per §6.
+A plan held before dispatch has inputs that a writer outside the plan can change. The writer is a sibling plan, a hook registered after scaffold, a repository setting, or an upstream session that closed with no commit. No per-task gate observes any of the four. Each subsection states its threshold and its action, per §6.
 
 ### 13.1 A Sibling Plan Wrote This Plan's Targets
 
@@ -577,6 +594,28 @@ Pin the base only after the chosen option is carried out.
 > WRONG: the status word passes the prerequisite, and the base is pinned over the upstream's uncommitted paths.
 >
 > CORRECT: the `-` pin and `git -C <nested repo> status --porcelain` show exactly the upstream's paths. The user decides, then the work is verified, swept, committed by pathspec and pinned.
+
+### 13.4 A Repository Setting Read at Scaffold Changes Before the Merge
+
+A merge command is a claim about the repository's settings, not only about git. Before a plan pins `gh pr merge`, a fast-forward pull after a merge, or a revert keyed to a merge commit, read the allowed merge styles with one call. Pin the style the repository allows, with the realignment that style needs. Write the reading and its date beside the pin. Re-run the read at CONFIRM, because another plan can change the settings between scaffold and run. This matters most when the plan, or a sibling plan, changes the repository's GitHub settings.
+
+**Threshold:** a pinned merge command that the live settings refuse, or a pin with no recorded reading. **Action:** read the settings with the CORRECT call below, then raise a Step 1.2a structural finding. Pin the allowed style and its realignment, and write the answer into the task files, because spawn-prompt injection does not survive a resume.
+
+Recorded case: a plan pinned a merge-commit merge and a fast-forward pull, and said not to squash. The design that same plan implemented had already set squash only on both repositories. At CONFIRM the read printed `merge: false, squash: true`, so the pinned command could not run. The session squash-merged and checked that the two trees were equal. It then moved the branch pointer with `git reset --soft origin/main`. That keeps the working tree and a peer's unstaged paths, and it needs no stash.
+
+WRONG — pin a merge style from memory of the old settings:
+```
+gh pr merge <branch> --merge --delete-branch
+git pull --ff-only origin main      # refused: the repo allows squash only
+```
+CORRECT — read the settings, then pin the allowed style and its realignment:
+```
+gh api repos/<owner>/<repo> --jq '{merge:.allow_merge_commit,squash:.allow_squash_merge}'
+gh pr merge <branch> --squash --delete-branch
+git fetch origin main
+git diff --quiet main origin/main    # MUST exit 0: same tree
+git reset --soft origin/main         # moves the branch pointer only
+```
 
 ---
 
