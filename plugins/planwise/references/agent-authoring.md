@@ -310,7 +310,7 @@ When multiple agents share the same name, the highest-priority location wins.
 ## 4. Naming Conventions
 
 - **Filename:** lowercase, hyphens only, max 64 characters. Must match `name` field exactly.
-- **Discovery:** Claude Code scans all `.claude/agents/` at session startup. Agents created mid-session are NOT dynamically registered (see Section 5).
+- **Discovery:** Claude Code reads the agent folders when a session starts. An agent file created or edited later may not reach that session (see Section 5).
 - Use the `/agents` command to view currently available agents.
 
 **Descriptive, role-based names:**
@@ -329,8 +329,18 @@ An agent definition file maps to runtime behavior in two modes:
 1. **`claude --agent <name>`** — Agent definition configures a **Main Session**: full context, all tools, can spawn subagents.
 2. **`subagent_type: "<name>"` in Agent tool** — Agent definition configures a **Subagent**: no parent conversation, and the tools its `tools:` list names. It still loads CLAUDE.md and global rules. Measured 2026-10-25 on Claude Code 2.1.310: every planwise agent, whose `tools:` lists omit `Agent`, had no Agent tool. `general-purpose`, which has no `tools:` list, had it. See [agent-orchestration.md](agent-orchestration.md) §2 and §3.
 
-> [!practice] Empirically Verified
-> **Custom agents created mid-session are NOT dynamically registered.** If you write a new agent definition to `.claude/agents/` during an active session, it will NOT be discoverable as a `subagent_type` value in that session. Agent discovery happens at session startup only.
+> [!practice] Empirically Verified: Agent Files Created or Edited Mid-Session
+> The Claude Code subagents documentation says a watcher on `.claude/agents/` picks up an added or edited agent file within a few seconds. Three measured cases did not show that. Each result holds only for its build and invocation:
+>
+> | Change | Build and invocation | Result |
+> |---|---|---|
+> | Agent file created mid-session | 2.1.337, headless `claude -p`, file written by a hook process | The spawn failed with `Agent type '<name>' not found`, and the error listed the registered agents |
+> | Agent file edited mid-session | 2.1.337, headless `claude -p`, file rewritten by a hook process, dispatched about 9 seconds later | The spawn ran the text and the `tools:` list that the session read at its start, and raised no error |
+> | Agent file edited in a worktree | 2.1.337, interactive session started in the main checkout, file edited in a worktree the session entered | The spawn ran the main checkout's text, and raised no error. This may be a path effect, not a stale watcher |
+>
+> No run measured an interactive session that edits the file in its own checkout, with no worktree.
+
+A stale definition raises no error, so detect it before you rely on an edit. Add one sentence that only the edited file holds. Dispatch the agent by name and ask it to quote that sentence. When the reply lacks the sentence, the session runs the old definition. Restart the session before the next dispatch depends on the edit.
 
 ### Built-in Subagent Types
 
