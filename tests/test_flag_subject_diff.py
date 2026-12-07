@@ -137,7 +137,38 @@ def test_no_carried_section_prints_no_warning(tmp_path, capsys):
     assert fsd.main(_write(tmp_path, "# Plan\n\n## Other\n", ORCH_REPAIRED)) == 0
     out = capsys.readouterr().out
     assert "warning:" not in out
-    assert "all carried rows matched by subject" in out
+    assert "all carried rows matched" not in out
+    assert "no carried rows name session ABC-02; nothing to match" in out
+
+
+def test_header_only_table_prints_the_empty_selection_line(tmp_path, capsys):
+    """A carried table with a header and no body row holds nothing to match."""
+    plan = PLAN.split("| G-06")[0] + "\n## Next Section\n"
+    assert fsd.main(_write(tmp_path, plan, ORCH_REPAIRED)) == 0
+    out = capsys.readouterr().out
+    assert "warning:" not in out
+    assert "all carried rows matched" not in out
+    assert "no carried rows name session ABC-02; nothing to match" in out
+
+
+def test_prose_only_section_prints_the_empty_selection_line(tmp_path, capsys):
+    """A carried section with prose and no table holds nothing to match."""
+    plan = "# Plan\n\n## Carried-Forward Coordination Flags\n\nNo flags are carried.\n\n## Next Section\n"
+    assert fsd.main(_write(tmp_path, plan, ORCH_REPAIRED)) == 0
+    out = capsys.readouterr().out
+    assert "warning:" not in out
+    assert "all carried rows matched" not in out
+    assert "no carried rows name session ABC-02; nothing to match" in out
+
+
+def test_rows_in_a_skipped_table_warn_with_their_count(tmp_path, capsys):
+    """Rows in a table with no consuming-session column were never compared, so the script says so."""
+    plan = "# Plan\n\n## Carried-Forward Coordination Flags\n\n| Flag | Note |\n|---|---|\n| X | y |\n| Z | w |\n\n## Next Section\n"
+    assert fsd.main(_write(tmp_path, plan, ORCH_REPAIRED)) == 0
+    out = capsys.readouterr().out
+    assert "carried tables skipped (no consuming-session column): 1" in out
+    assert "warning: 0 carried rows name session ABC-02; 2 rows sit in carried tables" in out
+    assert "all carried rows matched" not in out
 
 
 def test_session_prefix_selects_no_longer_ids(tmp_path, capsys):

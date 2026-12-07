@@ -22,9 +22,9 @@ Rules, each reported under its own name as `path:line: rule: message`:
 - `heading-h1`: exactly one H1 per document; `heading-skip`: no skipped
   heading level (markdown-conventions.md section 1; plain-presentation.md
   Headings).
-- `frontmatter-description`: a rule file (a path with a `rules` folder) or a
-  skill file (`SKILL.md`) needs a non-empty `description` key
-  (markdown-conventions.md section 3).
+- `frontmatter-description`: a rule file (a path where a `rules` folder sits
+  directly under a `.claude` folder) or a skill file (`SKILL.md`) needs a
+  non-empty `description` key (markdown-conventions.md section 3).
 - `link-extension`: a local link whose target has no file extension at all.
   A target ending `.md` passes, and so does a target with another extension
   such as `.py`. A scheme link, an `#anchor` and a `{placeholder}` are skipped
@@ -176,8 +176,9 @@ def check_headings(text):
 
 def check_description(path, frontmatter):
     """Rule frontmatter-description, for a rule file or a skill file."""
-    is_rule = "rules" in Path(path).parts[:-1] or Path(path).name == "SKILL.md"
-    if not is_rule:
+    parts = Path(path).absolute().parts[:-1]
+    in_claude_rules = any(parts[i] == ".claude" and parts[i + 1] == "rules" for i in range(len(parts) - 1))
+    if not (in_claude_rules or Path(path).name == "SKILL.md"):
         return []
     fields = parse_frontmatter_map(frontmatter) if frontmatter is not None else None
     value = (fields or {}).get("description", "")
