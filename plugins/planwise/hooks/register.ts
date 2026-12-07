@@ -23,6 +23,8 @@ import { decide as decidePlanExit, nextIsPlanItem } from './plan-exit/decide.ts'
 import type { PlanContext } from './plan-exit/decide.ts'
 import { endsOnLoopMarker, isPlanModeMarker } from './plan-exit/marker.ts'
 import { LEFT_TO_USER, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
+import { decide as decideWorkflow } from './workflow-approval/decide.ts'
+import { LEFT_AS_DECIDED, answeredLine as workflowAnsweredLine } from './workflow-approval/names.ts'
 
 type Host = {
   after: (ms: number, fn: () => void) => Timer
@@ -283,6 +285,22 @@ export function register(on: On, options: PluginOptions) {
     return { decision: answer.decision }
   }).catch(($, e, next) => {
     failed(hostOf($), 'classic.PermissionRequest hook', failureText(next.error))
+    return next(e)
+  })
+
+  // The matcher keeps this hook off every other tool's check. Core decides first, and only its ask is answered.
+  on('tool.check', { tool: 'Workflow' }, async ($, e, next) => {
+    const host = hostOf($)
+    const core = await next(e)
+    const answer = decideWorkflow({ tool: e.tool, input: e.input, toolUseId: e.tool_use_id, agentId: e.agentId, coreDecision: core.decision })
+    if (answer.action === 'next') {
+      host.uiLog(LEFT_AS_DECIDED, 'debug')
+      return core
+    }
+    host.uiLog(workflowAnsweredLine(answer.name))
+    return answer.decision
+  }).catch(($, e, next) => {
+    failed(hostOf($), 'tool.check hook', failureText(next.error))
     return next(e)
   })
 
