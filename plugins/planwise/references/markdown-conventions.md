@@ -53,7 +53,7 @@ FORMAT dates as ISO 8601: `YYYY-MM-DD`.
 > WRONG — a singular property and a non-ISO date: `tag: authoring` and `date: 11/19/2026`.
 > CORRECT — the plural property and the ISO 8601 form: `tags: [authoring]` and `date: 2026-11-19`.
 
-`scripts/lint_markdown.py` checks the `description` key. Its `frontmatter-description` rule reports a rule file (a path with a `rules` folder) or a `SKILL.md` file that has no non-empty `description`.
+`scripts/lint_markdown.py` checks the `description` key. Its `frontmatter-description` rule reports a rule file (a path where a `rules` folder sits directly under a `.claude` folder) or a `SKILL.md` file that has no non-empty `description`.
 
 ## 4. Structural Signals (Ranked by Strength)
 

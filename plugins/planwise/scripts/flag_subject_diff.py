@@ -61,7 +61,11 @@ script prints how many such tables it skipped. When no row names the session
 but a table with a consuming-session column holds rows, the script prints a
 ``warning:`` line in place of the all-matched line, because the table may write
 the session id in a form it cannot read. The exit code stays 0, since a session
-with no carried rows is common. A consuming cell that lists
+with no carried rows is common. When no row names the session and only tables
+with no consuming-session column hold rows, the script prints a ``warning:``
+line with their row count. When the section holds no body row, it prints
+``no carried rows name session {id}; nothing to match``. It never prints the
+all-matched line over zero selected rows. A consuming cell that lists
 several tasks as one number run (``Tasks 01, 03``) names only the first, so
 write one ``Task NN`` per task or a full task id.
 """
@@ -214,6 +218,11 @@ def carried_table_rows(lines: list[str]) -> int:
     return total
 
 
+def skipped_table_rows(lines: list[str]) -> int:
+    """Count the body rows of every table that has no consuming-session column."""
+    return sum(len(body) for header, body in tables(lines) if not any("consum" in normalise(c) for c in header))
+
+
 def destination_rows(lines: list[str]) -> list[tuple[str, str | None, str]]:
     """Every destination row as ``(normalised id, normalised source or None, normalised subject)``."""
     rows = []
@@ -355,12 +364,20 @@ def main(argv: list[str] | None = None) -> int:
     status = 0
     reworded, missing = classify_carried(carried, destination)
     table_rows = carried_table_rows(plan_lines)
+    skipped_rows = skipped_table_rows(plan_lines)
     if not carried and table_rows:
         print(
             f"warning: 0 of {table_rows} carried rows name session {args.session}; "
             "if the table writes the session id in another form, this check could "
             "not see them -- diff by hand"
         )
+    elif not carried and skipped_rows:
+        print(
+            f"warning: 0 carried rows name session {args.session}; {skipped_rows} rows sit in "
+            "carried tables with no consuming-session column -- add that column or diff by hand"
+        )
+    elif not carried:
+        print(f"no carried rows name session {args.session}; nothing to match")
     elif not missing:
         print("all carried rows matched by subject" if not reworded else "all carried rows matched")
     else:

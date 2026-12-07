@@ -136,10 +136,27 @@ def test_pipe_inside_a_code_span_is_not_an_empty_cell(tmp_path):
 
 def test_rule_file_needs_a_description(tmp_path, capsys):
     # markdown-conventions.md section 3: description on rule and skill files
-    path = "rules/a-rule.md"
+    path = ".claude/rules/a-rule.md"
     assert run(tmp_path, BASE, name=path) == 1
     assert "frontmatter-description" in capsys.readouterr().out
     assert run(tmp_path, "---\ndescription: What it does\n---\n" + BASE, name=path) == 0
+
+
+def test_rules_folder_outside_claude_needs_no_description(tmp_path):
+    # a `rules` folder that does not sit directly under `.claude` is not where
+    # Claude Code loads rules from, so its files are not rule files
+    assert run(tmp_path, BASE, name="records/rules/notes.md") == 0
+
+
+def test_claude_folder_not_directly_above_rules_needs_no_description(tmp_path):
+    # `.claude` and `rules` must be adjacent, so `.claude/x/rules/` is not a rule folder
+    assert run(tmp_path, BASE, name=".claude/x/rules/notes.md") == 0
+
+
+def test_nested_rule_file_under_claude_rules_needs_a_description(tmp_path, capsys):
+    # Claude Code loads rules from subfolders of `.claude/rules` too
+    assert run(tmp_path, BASE, name=".claude/rules/sub/a-rule.md") == 1
+    assert "frontmatter-description" in capsys.readouterr().out
 
 
 def test_plain_file_needs_no_description(tmp_path):
