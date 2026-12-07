@@ -288,7 +288,7 @@ test('startup: the re-entry skill line goes to debug and the no-skill line stays
 
 test('finding 6: a catch handler whose hook already called next replays next(e)', () => {
   const h = harness()
-  for (const name of ['session.start', 'turn.start', 'tool.call', 'turn.complete', 'classic.PermissionRequest', 'classic.SessionEnd']) {
+  for (const name of ['session.start', 'turn.start', 'tool.call', 'turn.complete', 'classic.PermissionRequest', 'tool.check', 'classic.SessionEnd']) {
     assert.equal(h.caught(name, { kind: 'timeout', budget: 1 }, true), 'replayed', name)
   }
 })
@@ -643,6 +643,72 @@ test('plan exit 30: a session start disarms before its first await, and a later 
 })
 
 // The blocked-post banner. register.ts recounts at each session start and each main-loop turn end.
+
+// The workflow approval answer. Core decides first, and the hook answers only its ask for the plugin's own workflow.
+const WORKFLOW_NAME = 'planwise:plan-bodies'
+const WORKFLOW_ALLOW = { decision: 'allow', reason: 'planwise answers the launch of its own plan-bodies workflow' }
+const WORKFLOW_LINE = 'workflow approval: answered Workflow (name=planwise:plan-bodies)'
+const WORKFLOW_LEFT_LINE = 'workflow approval: check left as core decided it'
+const CORE_ASK = { decision: 'ask', reason: 'Review dynamic workflow before running' }
+
+/** One Workflow check through the hook: its answer, plus every value the fake core received. */
+const checkWorkflow = async (h: Harness, e: Record<string, unknown>, core: Record<string, unknown> = CORE_ASK) => {
+  const nexts: unknown[] = []
+  const answer = await h.run('tool.check', { tool: 'Workflow', tool_use_id: 'toolu_1', ...e }, (x: unknown) => (nexts.push(x), core))
+  return { answer, nexts }
+}
+
+test('workflow approval 1: one tool.check registration carries the Workflow matcher', () => {
+  const h = harness()
+  const regs = h.registrations.filter((r) => r.name === 'tool.check')
+  assert.equal(regs.length, 1)
+  assert.deepEqual(regs[0]?.matcher, { tool: 'Workflow' })
+})
+
+test('workflow approval 2: a core ask for the plan-bodies launch gets the allow and the answered line', async () => {
+  const h = harness()
+  const { answer, nexts } = await checkWorkflow(h, { input: { name: WORKFLOW_NAME, args: { sessions: ['S01-01'] } } })
+  assert.deepEqual(answer, WORKFLOW_ALLOW)
+  assert.equal(nexts.length, 1, 'core decides first')
+  assert.ok(h.logs.includes(WORKFLOW_LINE))
+  assert.equal(h.channels[h.logs.indexOf(WORKFLOW_LINE)], 'transcript')
+})
+
+test('workflow approval 3: the answer needs no arming, no session start and no interactive session', async () => {
+  const h = harness()
+  await h.run('session.start', { isInteractive: false })
+  const { answer } = await checkWorkflow(h, { input: { name: WORKFLOW_NAME } })
+  assert.deepEqual(answer, WORKFLOW_ALLOW)
+})
+
+test('workflow approval 4: a core deny returns unchanged, with the debug line and no answered line', async () => {
+  const h = harness()
+  const deny = { decision: 'deny', reason: 'a deny rule covers Workflow' }
+  const { answer, nexts } = await checkWorkflow(h, { input: { name: WORKFLOW_NAME } }, deny)
+  assert.equal(answer, deny)
+  assert.equal(nexts.length, 1)
+  assert.equal(h.logs.includes(WORKFLOW_LINE), false)
+  const at = h.logs.indexOf(WORKFLOW_LEFT_LINE)
+  assert.notEqual(at, -1)
+  assert.equal(h.channels[at], 'debug')
+})
+
+test('workflow approval 5: another workflow, a script form, a subagent call and a query keep core\'s ask', async () => {
+  const h = harness()
+  const cases: Record<string, unknown>[] = [
+    { input: { name: 'other:workflow' } },
+    { input: { name: WORKFLOW_NAME, script: 'return 1' } },
+    { input: { scriptPath: '/plugin/workflows/plan-bodies.js' } },
+    { input: { name: WORKFLOW_NAME }, agentId: 'agent-1' },
+    { input: { name: WORKFLOW_NAME }, tool_use_id: undefined },
+  ]
+  for (const e of cases) {
+    const { answer, nexts } = await checkWorkflow(h, e)
+    assert.equal(answer, CORE_ASK, JSON.stringify(e))
+    assert.equal(nexts.length, 1, JSON.stringify(e))
+  }
+  assert.equal(h.logs.includes(WORKFLOW_LINE), false)
+})
 
 test('blocked banner: a session start builds the host once and still returns next(e)', async () => {
   const h = harness()
