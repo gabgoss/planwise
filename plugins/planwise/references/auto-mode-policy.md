@@ -14,7 +14,9 @@ where `AskUserQuestion` cannot be answered by a user.
 
 Auto Mode is a harness-level execution flag that signals the skill is running unattended —
 for example, when a handler is invoked as a subroutine by another handler, or when the user
-invokes a skill with `--auto` in a scripted context. In Auto Mode, `AskUserQuestion` calls
+invokes a skill with `--auto` in a scripted context. An auto run of `/planwise run`
+(`--auto-run`) is Auto Mode plus session chaining: every convenience default below applies,
+and a critical question stops the run (see [auto-run.md](auto-run.md)). In Auto Mode, `AskUserQuestion` calls
 that are classified as **convenience** questions MUST be answered by inference (no prompt
 issued). Questions classified as **critical** MUST emit a `[!gate] User Decision Required`
 block and still attempt `AskUserQuestion`; if the harness auto-denies the question, the
@@ -200,7 +202,7 @@ Two rules follow, and a handler must satisfy both:
 | Review context (plan-Part-3-VerifyConfirmAndReview.md Step 10 Q2) | `this session` (unless plan context exceeds heuristic: >3 sprints or >10 task files → `new session`) |
 | Lessons capture acknowledgment | `No` — skip the capture prompt and proceed without confirmation. The user can invoke `/planwise lessons capture` separately. |
 | Triage route confirmation (backlog.md Phase 4) | Accept the Phase-3 recommended route (`DIRECT_FIX` / `TASK_LIST` / `SESSION_PLANNING`) (in loop mode: the recommended route, A or B; C only for an item queued with disposition `plan`) |
-| Follow-up candidate filing (backlog.md Phase 7) | `skip all` — never file a backlog item unattended. The user invokes `/planwise backlog` explicitly to surface candidates. |
+| Follow-up candidate filing (backlog.md Phase 7) | `skip all` — this site never files a backlog item unattended. The user invokes `/planwise backlog` explicitly to surface candidates. The auto run of `/planwise run` files its own candidates at its own site, the "Candidate filing" row below. That row does not apply here. |
 | Loop opt-in (backlog.md Phase 2 Q1) | `No` — a single-item session. Looping is an interactive feature. |
 | Loop mode / count (backlog.md Phase 2 Q2) | Not reached, because Q1 defaults to `No`. |
 | Lessons capture (backlog.md Phase 8, loop mode) | Decide without asking. File a lesson when the iteration surfaced one, and record its id with `backlog_loop.py --mark --lessons`. Otherwise write `No lesson this iteration.` This row replaces the `No` default of "Lessons capture acknowledgment" inside a loop run. |
@@ -229,5 +231,11 @@ Two rules follow, and a handler must satisfy both:
 | Task-tools env var question (upgrade-Part-3 Step 4.6) | Add the key when it is absent. Adding it removes nothing and sets the value the init writer sets for every new project. Any value already present stays. |
 | Thrifty-sonic env var question (upgrade-Part-3 Step 4.7) | Add the key for a file classed `missing`. Report only for a file classed `wrong value` or `invalid JSON`. Adding an absent key to `env` removes nothing and sets the value the init writer sets for every new project. Replacing a value the user set is not additive, so it needs a yes. |
 | Feedback directory creation question (doctor-Part-2 Stage 17b) | Skip. Leave the directory absent and repeat the Stage 17 remedy line. |
+| Ready to proceed (run.md Step 1.3, auto run) | Ask nothing. Exit 0 of `auto_run.py --enter` is the approval. A Step 1.2a structural finding still stops the run. |
+| BLOCKED task (run.md Step 3.4, auto run) | Continue. Record a candidate for the task, then dispatch the tasks that do not depend on it. The session closes with outcome `INCOMPLETE`. |
+| Session checkpoint (run.md Step 3.5, auto run) | Close the session with outcome `CHECKPOINT` and write the Recovery `## Session Boundary Note`. The run resumes the same session, files nothing and counts no attempt. |
+| Candidate filing (run.md Phase 4, the closeout step between Step 4.2 and Step 4.3, auto run) | File every candidate of the session once, through the filing path of `references/backlog-creation-process.md` with its unattended branch. `auto_run.py --admit` checks the item caps first. A candidate that carries an open question is filed with `refined: false`. |
+| Backlog-phase candidate filing (backlog.md Phase 7, loop mode in an auto run) | File none. Record each candidate with `auto_run.py --loop-candidate`, which writes it to the run state. |
+| HALT question (backlog-Part-2-LoopMode.md, the HALT question, auto run) | Skip, the default. The halted item stays open and the auto run continues. |
 
 The only questions a loop run asks after setup are Q1, Q2, Q3 (in `specific` mode) and the HALT question for an item that died mid-work.

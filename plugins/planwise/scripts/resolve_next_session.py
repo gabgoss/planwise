@@ -187,6 +187,57 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
     return [f"NEXT: {RUN_PREFIX}{display_path(path, project_root)}", *notes]
 
 
+def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
+    """Return the NEXT line for the first session of a plan that is not COMPLETE.
+
+    Takes the Master Plan path directly, so a caller that holds no closing
+    session can ask where a plan starts. The first line uses the same forms
+    as resolve(): `NEXT: /planwise:planwise run @{path}`,
+    `NEXT_UNSCAFFOLDED: {Sprint cell} {Session cell}` or `NEXT: none`.
+    A `Coverage:` line follows when the tracking table is absent. Session
+    order and status then come from the orchestration files on disk.
+    """
+    if not master_plan.is_file():
+        return [
+            "NEXT: none",
+            (
+                f"Coverage: {master_plan.as_posix()} is not an existing Master Plan; "
+                "nothing resolved."
+            ),
+        ]
+    plan_dir = master_plan.parent
+    on_disk = scan_orchestrations(plan_dir)
+    rows = _parse_tracking_table(master_plan.read_text(encoding="utf-8", errors="replace"))
+    if rows is None:
+        notes = [
+            (
+                f"Coverage: no Session Completion Tracking table in {master_plan.name}; "
+                "sessions ordered by orchestration file name, status read from "
+                "each orchestration's Status: line."
+            )
+        ]
+        for key in sorted(on_disk):
+            if not is_complete(_orchestration_status(on_disk[key])):
+                return [f"NEXT: {RUN_PREFIX}{display_path(on_disk[key], project_root)}", *notes]
+        return ["NEXT: none", *notes]
+
+    keyed = []
+    for cells in rows:
+        if len(cells) < 3:
+            continue
+        key = session_key(cells[0], cells[1])
+        if key is not None:
+            keyed.append((key, cells[0].strip(), cells[1].strip(), cells[2]))
+    open_rows = _open_rows(keyed)
+    if not open_rows:
+        return ["NEXT: none"]
+    key, label = open_rows[0]
+    path = on_disk.get(key)
+    if path is None:
+        return [f"NEXT_UNSCAFFOLDED: {label}"]
+    return [f"NEXT: {RUN_PREFIX}{display_path(path, project_root)}"]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Print the run command for the session after the one "

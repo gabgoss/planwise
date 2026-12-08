@@ -562,7 +562,8 @@ def required_context_outputs(text: str) -> list[str] | None:
 def outputs_index(plan_root: Path) -> dict[str, list[str]]:
     """Basename to the plan-root-relative paths of every file under an ``Outputs`` folder."""
     index: dict[str, list[str]] = {}
-    for dirpath, _dirs, files in os.walk(plan_root):
+    for dirpath, dirs, files in os.walk(plan_root):
+        dirs.sort()  # walk folders in name order, so every list built here is stable on every OS
         rel_dir = Path(dirpath).relative_to(plan_root).as_posix()
         if "Outputs" not in rel_dir.split("/"):
             continue
@@ -584,7 +585,7 @@ def classify_output(row: str, task_dir: Path, index: dict[str, list[str]]) -> tu
     if len(same) == 1:
         return "resolved", ""
     if len(same) > 1:
-        return "ambiguous", ", ".join(same)
+        return "ambiguous", ", ".join(sorted(same))
     match = _TASK_ID_RE.match(name)
     if not match:
         return "unresolved", ""

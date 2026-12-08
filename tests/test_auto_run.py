@@ -1,0 +1,975 @@
+#!/usr/bin/env python3
+"""Tests for scripts/auto_run.py, the run-state writer of an auto run.
+
+Each test builds a throwaway project in a temp folder: a config.yaml, a plan
+folder with a Master Plan and its Orchestration files (the `_PlanTree` shape of
+tests/test_resolve_next_session.py), and a backlog folder with a hub index and
+item files (the shape of tests/test_backlog_loop.py). The tests drive
+`auto_run.main()` with an injected argv and read every state change back from
+the run file the script wrote. Loop run files come from `backlog_loop.main()`
+or from the loop child that `--boundary` starts, never from hand-typed JSON.
+
+`Path.home()` points at a temp folder for every test, so the allow-rule check
+of `--init` never reads the person's own settings file.
+
+Run with:  python -m pytest tests/test_auto_run.py -q
+"""
+
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
+
+import auto_run
+import backlog_loop
+
+CONFIG_YAML_FIXTURE = """project:
+  name: "AutoRunFixtureProject"
+  planwise_root: planwise
+  plans_dir: Plans
+  backlog_dir: Backlog
+  index_files:
+    backlog: "00-Index-Backlog.md"
+"""
+
+HUB_HEADER = (
+    "| ID | Title | Priority | Status | Domain | Created | Blocks | Score | File |\n"
+    "|----|-------|----------|--------|--------|---------|--------|-------|------|\n"
+)
+
+TABLE_HEAD = (
+    "## Session Completion Tracking\n\n"
+    "| Sprint | Session | Status | Summary File | Completed |\n"
+    "|--------|---------|--------|--------------|-----------|\n"
+)
+
+OPEN = "🔄 IN PROGRESS"
+NOT_STARTED = "⏳ NOT STARTED"
+DONE = "✅ COMPLETE"
+
+# Mirrors the candidate counter of auto_run.py (`_CANDIDATE_LINE_RE`): each
+# candidate block opens with a `label:` line, with an optional `- ` and `**`
+# around the key. A later handler task may change the shape; update it here
+# in the same change.
+CANDIDATE_BLOCK = "- **label:** {label}\n  claim: {claim}\n\n"
+
+# Mirrors the fact-sheet reader of auto_run.py (`read_factsheet`): a `LABEL:`
+# line opens each block, which carries `DISPOSITION:` and `EVIDENCE:` lines.
+FACTSHEET_BLOCK = "LABEL: {label}\nDISPOSITION: {disposition}\nEVIDENCE: {evidence}\n\n"
+
+PRE_EXISTING_ITEMS = ("001", "002")
+PLAN_ARG = "planwise/Plans/Demo/DEM-Master-Plan.md"
+S1 = "DEM-S01-01"
+S2 = "DEM-S01-02"
+
+
+def _run_main(module, argv: list[str]) -> tuple[int, list[str], dict]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = module.main(argv)
+    text = out.getvalue().strip().splitlines()
+    return code, text[:-1], json.loads(text[-1])
+
+
+class _Project:
+    """A throwaway project: a plan with a Master Plan, and a backlog with a hub index."""
+
+    def __init__(self, base: Path):
+        self.root = base
+        self.inputs = base.parent / f"{base.name}-inputs"
+        self.inputs.mkdir()
+        self.planwise_dir = base / "planwise"
+        self.backlog_dir = self.planwise_dir / "Backlog"
+        self.loop_runs_dir = self.backlog_dir / "Backlog-Runs"
+        self.plans_dir = self.planwise_dir / "Plans"
+        self.runs_dir = self.plans_dir / "Plan-Runs"
+        self.plan_dir = self.plans_dir / "Demo"
+        self.plan_dir.mkdir(parents=True)
+        self.backlog_dir.mkdir(parents=True)
+        self.config_path = self.planwise_dir / "config.yaml"
+        self.config_path.write_text(CONFIG_YAML_FIXTURE, encoding="utf-8")
+        self.index_path = self.backlog_dir / "00-Index-Backlog.md"
+        self.hub_rows: list[str] = []
+        for item_id in PRE_EXISTING_ITEMS:
+            self.file_item(item_id, session="an earlier plan")
+        self.rows: list[list[str]] = []
+        self.status = "IN_PROGRESS"
+
+    # Plan tree -----------------------------------------------------------
+
+    def master(self, rows: list[tuple[str, str, str]] | None = None, status: str | None = None) -> None:
+        if rows is not None:
+            self.rows = [list(row) for row in rows]
+        if status is not None:
+            self.status = status
+        body = f"# DEM Master Plan\n\n**Status:** {self.status}\n\n" + TABLE_HEAD + "".join(
+            f"| {sprint} | {session} | {state} | - | - |\n" for sprint, session, state in self.rows
+        )
+        (self.plan_dir / "DEM-Master-Plan.md").write_text(body, encoding="utf-8")
+
+    def set_row(self, index: int, state: str) -> None:
+        self.rows[index][2] = state
+        self.master()
+
+    def orch(self, sprint: int, session: int) -> Path:
+        folder = self.plan_dir / f"Sprint-{sprint:02d}-Phase{sprint}" / f"Session-{session:02d}-Work{session}"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"DEM-S{sprint:02d}-{session:02d}-Orchestration.md"
+        path.write_text("# Orchestration\n\n**Status:** NOT_STARTED\n", encoding="utf-8")
+        return path
+
+    def two_session_plan(self) -> None:
+        self.master([("Sprint-01", "Session-01-Work1", OPEN), ("Sprint-01", "Session-02-Work2", NOT_STARTED)])
+        self.orch(1, 1)
+        self.orch(1, 2)
+
+    def one_session_plan(self) -> None:
+        self.master([("Sprint-01", "Session-01-Work1", OPEN)])
+        self.orch(1, 1)
+
+    def next_line(self, sprint: int, session: int) -> str:
+        path = self.plan_dir / f"Sprint-{sprint:02d}-Phase{sprint}" / f"Session-{session:02d}-Work{session}" / (
+            f"DEM-S{sprint:02d}-{session:02d}-Orchestration.md")
+        return f"NEXT: /planwise:planwise run @{path.resolve().relative_to(self.root.resolve()).as_posix()}"
+
+    # Backlog -------------------------------------------------------------
+
+    def write_index(self) -> None:
+        self.index_path.write_text(HUB_HEADER + "".join(self.hub_rows), encoding="utf-8")
+
+    def file_item(self, item_id: str, session: str | None, needs_plan: bool = False) -> Path:
+        """File an item as the backlog author does: an item file plus its hub row."""
+        lines = ["---", f"id: {item_id}", "status: NOT_STARTED", "refined: true"]
+        if needs_plan:
+            lines.append("needs_plan: true")
+        lines += ["---", "", f"# Item {item_id}", "", "A small, well-bounded change to one helper.", ""]
+        if session is not None:
+            lines.append(f"**Source:** {session}")
+        path = self.backlog_dir / f"{item_id}-INFRA-fixture-item.md"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.hub_rows.append(
+            f"| {item_id} | Item {item_id} | High | NOT_STARTED | INFRA | 2026-10-01 |  | 0 | "
+            f"[01]({path.name}) |\n"
+        )
+        self.write_index()
+        return path
+
+    def candidates(self, *labels: str) -> Path:
+        path = self.inputs / "candidates.md"
+        path.write_text("".join(CANDIDATE_BLOCK.format(label=label, claim="a defect") for label in labels),
+                        encoding="utf-8")
+        return path
+
+    def factsheet(self, *blocks: tuple[str, str, str]) -> Path:
+        path = self.inputs / "factsheet.md"
+        path.write_text("".join(FACTSHEET_BLOCK.format(label=label, disposition=disposition, evidence=evidence)
+                                for label, disposition, evidence in blocks), encoding="utf-8")
+        return path
+
+    def git_commit_all(self, *keep_dirty: str) -> None:
+        """Commit the project; each `keep_dirty` pathspec (project-relative) stays uncommitted."""
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+
+        if not (self.root / ".git").exists():
+            git("-c", "init.defaultBranch=main", "init", "-q")
+        git("add", "-A", "--", ".", *(f":(exclude){path}" for path in keep_dirty))
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "-q", "--allow-empty", "-m", "fixture")
+
+    # Scripts -------------------------------------------------------------
+
+    def auto(self, *argv: str) -> tuple[int, list[str], dict]:
+        return _run_main(auto_run, ["--config", str(self.config_path), *argv])
+
+    def loop(self, *argv: str) -> tuple[int, list[str], dict]:
+        return _run_main(backlog_loop, ["--config", str(self.config_path), *argv])
+
+    def finish_loop(self, loop_id: str, outcomes: dict[str, str]) -> None:
+        """Work the loop run to its end with the real loop script, one --next and --mark per item."""
+        for _ in outcomes:
+            code, _lines, payload = self.loop("--next", "--run", loop_id)
+            assert code == 0, payload
+            code, _lines, payload = self.loop("--mark", "--run", loop_id, "--id", payload["next"],
+                                              "--outcome", outcomes[payload["next"]])
+            assert code == 0, payload
+        code, _lines, payload = self.loop("--end", "--run", loop_id)
+        assert code == 0, payload
+
+    def state_path(self, run: str) -> Path:
+        return self.runs_dir / f"{run}.json"
+
+    def state(self, run: str) -> dict:
+        return json.loads(self.state_path(run).read_text(encoding="utf-8"))
+
+    def run_files(self) -> list[str]:
+        return sorted(p.name for p in self.runs_dir.glob("*.json")) if self.runs_dir.is_dir() else []
+
+
+class _AutoRunBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="auto_run_test_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        patcher = mock.patch.object(Path, "home", return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self._count = 0
+        self.p = self.new_project()
+
+    def new_project(self) -> _Project:
+        self._count += 1
+        return _Project(self.tmp / f"project{self._count}")
+
+    def init(self, p: _Project, *extra: str) -> str:
+        code, _lines, payload = p.auto("--init", "--plan", PLAN_ARG, *extra)
+        self.assertEqual(code, 0, payload)
+        return payload["run"]
+
+    def start(self, p: _Project, *extra: str) -> str:
+        run = self.init(p, *extra)
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        return run
+
+    def assert_marker(self, lines: list[str], payload: dict, phase: str) -> None:
+        self.assertEqual(lines[-1], auto_run.MARKER_FORMAT.format(
+            run=payload["run"], seq=payload["seq"], phase=phase, state=payload["state"]))
+
+    def assert_stopped(self, p: _Project, run: str, result: tuple, literal: str, subcommand: str) -> dict:
+        """A stop exits 1, prints the summary and the marker, and leaves a stop record in the file."""
+        code, lines, payload = result
+        self.assertEqual(code, 1, payload)
+        resume = f"/planwise run --auto-resume {run}"
+        self.assertEqual(payload["stop"], literal)
+        self.assertEqual(payload["resume"], resume)
+        self.assertIn(f"Resume: {resume}", lines)
+        self.assertTrue(lines[0].startswith(f"STOPPED: {literal}: "), lines)
+        self.assert_marker(lines, payload, "stopped")
+        state = p.state(run)
+        self.assertEqual(state["phase"], "stopped")
+        self.assertIsNotNone(state["ended"])
+        self.assertEqual(state["stop"]["reason"], literal)
+        self.assertEqual(state["stop"]["subcommand"], subcommand)
+        self.assertEqual(state["history"][-1]["event"], f"stop:{subcommand}")
+        self.assertEqual(state["seq"], len(state["history"]))
+        return state
+
+
+class InitTests(_AutoRunBase):
+    def test_init_creates_state_and_prints_marker(self):
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG, "--max-sessions", "3", "--max-items", "5")
+        self.assertEqual(code, 0, payload)
+        run = payload["run"]
+        self.assertEqual(self.p.run_files(), [f"{run}.json"])
+        state = self.p.state(run)
+        self.assertEqual(state["schema_version"], 1)
+        self.assertEqual(state["plan"], PLAN_ARG)
+        self.assertEqual(state["phase"], "run")
+        self.assertIsNone(state["ended"])
+        self.assertIsNone(state["stop"])
+        self.assertEqual(state["caps"], {"max_sessions": 3, "max_items": 5})
+        self.assertEqual(state["counters"], {"sessions_closed": 0, "items_filed": 0, "items_closed": 0})
+        self.assertEqual(state["current"]["next"], self.p.next_line(1, 1))
+        self.assertEqual([row["event"] for row in state["history"]], ["init"])
+        self.assertEqual(state["seq"], 1)
+        self.assertEqual(payload["next"], self.p.next_line(1, 1))
+        self.assertIn(self.p.next_line(1, 1), lines)
+        self.assert_marker(lines, payload, "run")
+
+    def test_init_refuses_open_run_for_same_plan(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        code, _lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["refusal"], "open-run-exists")
+        self.assertEqual(payload["run"], run)
+        self.assertEqual(payload["resume"], f"/planwise run --auto-resume {run}")
+        self.assertEqual(self.p.run_files(), [f"{run}.json"])
+
+    def test_init_refuses_plan_without_open_or_scaffolded_session(self):
+        cases = {
+            "next-session-unscaffolded": [("Sprint-01", "Session-01-Later", NOT_STARTED)],
+            "plan-complete": [("Sprint-01", "Session-01-Work1", DONE)],
+        }
+        for literal, rows in cases.items():
+            with self.subTest(literal=literal):
+                p = self.new_project()
+                p.master(rows)
+                if literal == "plan-complete":
+                    p.orch(1, 1)
+                code, _lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 1)
+                self.assertEqual(payload["refusal"], literal)
+                self.assertEqual(p.run_files(), [])
+
+    def test_init_allow_rule_warning_follows_settings(self):
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertIn(auto_run.ALLOW_RULE_WARNING, lines)
+        self.assertIn(auto_run.ALLOW_RULE_WARNING, payload["warnings"])
+        for entry in auto_run.BUILD_PLAN_ALLOW_ENTRIES:
+            with self.subTest(entry=entry):
+                p = self.new_project()
+                p.two_session_plan()
+                settings = p.root / ".claude" / "settings.json"
+                settings.parent.mkdir()
+                settings.write_text(json.dumps({"permissions": {"allow": [entry]}}), encoding="utf-8")
+                before = settings.read_bytes()
+                code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 0)
+                self.assertNotIn(auto_run.ALLOW_RULE_WARNING, lines)
+                self.assertIn(settings.as_posix(), payload["settings_read"])
+                self.assertEqual(settings.read_bytes(), before)
+
+    def test_init_no_prompting_mode_warning_on_live_branch(self):
+        self.assertEqual(auto_run.PERMISSION_GUARD_BRANCH, "permission-deny")
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertNotIn(auto_run.PROMPTING_MODE_WARNING, lines)
+        self.assertNotIn(auto_run.PROMPTING_MODE_WARNING, payload["warnings"])
+        self.assertEqual(payload["permission_guard"], "permission-deny")
+
+    def test_init_prompting_mode_warning_on_keep_matcher_branch(self):
+        self.p.two_session_plan()
+        with mock.patch.object(auto_run, "PERMISSION_GUARD_BRANCH", "keep-matcher"):
+            code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertIn(auto_run.PROMPTING_MODE_WARNING, lines)
+        self.assertIn(auto_run.PROMPTING_MODE_WARNING, payload["warnings"])
+        self.assertEqual(payload["permission_guard"], "keep-matcher")
+
+
+class EnterAndAdmitTests(_AutoRunBase):
+    def test_enter_issues_owner_token_and_snapshot(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "run")
+        self.assertEqual(state["current"]["session"], S1)
+        self.assertEqual(state["current"]["owner_token"], f"auto-run:{run}")
+        self.assertEqual(state["current"]["backlog_snapshot"], list(PRE_EXISTING_ITEMS))
+        self.assertTrue(state["current"]["orchestration"].endswith(f"{S1}-Orchestration.md"))
+        self.assertEqual(state["sessions"][S1]["attempts"], 1)
+        self.assertEqual(state["history"][-1]["event"], "enter")
+        self.assertEqual(payload["resume"], False)
+        self.assertIn(f"Owner token: auto-run:{run}", lines)
+
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["resume"], True)
+        self.assertEqual(self.p.state(run)["sessions"][S1]["attempts"], 2)
+        self.assertIn("Resume: yes", lines)
+
+    def test_enter_resumes_stopped_run_and_clears_stop(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "other")[0], 0)
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "run")
+        self.assertIsNone(state["stop"])
+        self.assertIsNone(state["ended"])
+
+    def test_admit_records_count(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        code, _lines, payload = self.p.auto("--admit", "--run", run, "--count", "3")
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["sessions"][S1]["admitted"], 3)
+        self.assertEqual(state["history"][-1]["event"], "admit")
+        self.assertEqual(payload["admitted"], 3)
+
+    def test_admit_needs_entered_session(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, _payload = self.p.auto("--admit", "--run", run, "--count", "1")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_caps_stop_the_run_at_enter_and_admit(self):
+        with self.subTest(cap="session cap at --enter"):
+            p = self.new_project()
+            p.two_session_plan()
+            run = self.start(p, "--max-sessions", "1")
+            p.set_row(0, DONE)
+            self.assertEqual(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")[0], 0)
+            state = self.assert_stopped(p, run, p.auto("--enter", "--run", run), "session-cap-reached", "enter")
+            self.assertEqual(list(state["sessions"]), [S1])
+        with self.subTest(cap="item cap at --enter"):
+            p = self.new_project()
+            p.two_session_plan()
+            run = self.start(p, "--max-items", "1")
+            p.file_item("003", S1, needs_plan=True)
+            p.set_row(0, DONE)
+            code, _lines, payload = p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                           "--candidates-file", str(p.candidates("one")))
+            self.assertEqual(code, 0, payload)
+            self.assertEqual(p.state(run)["counters"]["items_filed"], 1)
+            self.assert_stopped(p, run, p.auto("--enter", "--run", run), "item-cap-reached", "enter")
+        with self.subTest(cap="item cap at --admit"):
+            p = self.new_project()
+            p.two_session_plan()
+            run = self.start(p, "--max-items", "2")
+            state = self.assert_stopped(p, run, p.auto("--admit", "--run", run, "--count", "3"),
+                                        "item-cap-reached", "admit")
+            self.assertEqual(state["sessions"][S1]["admitted"], 0)
+        with self.subTest(cap="per-session item cap at --admit"):
+            p = self.new_project()
+            p.two_session_plan()
+            run = self.start(p)
+            self.assertEqual(p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+            state = self.assert_stopped(p, run, p.auto("--admit", "--run", run, "--count", "8"),
+                                        "session-item-cap-reached", "admit")
+            self.assertEqual(state["sessions"][S1]["admitted"], 1)
+
+
+class BoundaryTests(_AutoRunBase):
+    def test_boundary_checkpoint_takes_back_attempt(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT")
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["sessions"][S1]["attempts"], 0)
+        self.assertEqual(state["sessions"][S1]["outcome"], "CHECKPOINT")
+        self.assertEqual(state["phase"], "run")
+        self.assertEqual(state["counters"]["sessions_closed"], 0)
+        self.assert_marker(lines, payload, "run")
+
+    def test_boundary_complete_resolves_next_session(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "run")
+        self.assertEqual(state["counters"]["sessions_closed"], 1)
+        self.assertEqual(state["sessions"][S1]["outcome"], "COMPLETE")
+        self.assertEqual(state["current"]["next"], self.p.next_line(1, 2))
+        self.assertEqual(state["history"][-1]["event"], "boundary")
+        self.assertEqual(payload["next"], self.p.next_line(1, 2))
+        self.assert_marker(lines, payload, "run")
+
+    def test_boundary_stops_on_plan_complete_or_awaiting_user(self):
+        for status in ("AWAITING_USER_REVIEW", "GATE_PENDING"):
+            with self.subTest(status=status):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                p.set_row(0, DONE)
+                p.master(status=status)
+                self.assert_stopped(p, run, p.auto("--boundary", "--run", run, "--outcome", "COMPLETE"),
+                                    "plan-awaiting-user-action", "boundary")
+        with self.subTest(status="plan complete"):
+            p = self.new_project()
+            p.one_session_plan()
+            run = self.start(p)
+            p.set_row(0, DONE)
+            code, lines, payload = p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")
+            # The plan-complete stop is a normal end: exit 0, phase done, and a stop record.
+            self.assertEqual(code, 0, payload)
+            self.assertEqual(payload["next"], "NEXT: none")
+            self.assert_marker(lines, payload, "done")
+            state = p.state(run)
+            self.assertEqual(state["phase"], "done")
+            self.assertIsNotNone(state["ended"])
+            self.assertEqual(state["stop"]["reason"], "plan-complete")
+            self.assertEqual(state["counters"]["sessions_closed"], 1)
+            before = p.state_path(run).read_bytes()
+            self.assertEqual(p.auto("--enter", "--run", run)[0], 1)
+            self.assertEqual(p.auto("--stop", "--run", run, "--reason", "other")[0], 1)
+            self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_boundary_next_session_unscaffolded_stops_run(self):
+        self.p.master([("Sprint-01", "Session-01-Work1", OPEN), ("Sprint-02", "Session-01-Later", NOT_STARTED)])
+        self.p.orch(1, 1)
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        self.assert_stopped(self.p, run, self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE"),
+                            "next-session-unscaffolded", "boundary")
+
+    def test_boundary_second_incomplete_stops_run(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE")
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["sessions"][S1]["incomplete"], 1)
+        self.assertEqual(state["current"]["next"], self.p.next_line(1, 1))
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(payload["resume"], True)
+        state = self.assert_stopped(self.p, run, self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE"),
+                                    "session-incomplete-twice", "boundary")
+        self.assertEqual(state["sessions"][S1]["incomplete"], 2)
+
+    def test_boundary_duplicate_of_open_filed_item_stops_run(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("first")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        facts = self.p.factsheet(("again", "DUPLICATE", "the same defect as open item 003"))
+        state = self.assert_stopped(
+            self.p, run,
+            self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                        "--candidates-file", str(self.p.candidates("again")), "--factsheet", str(facts)),
+            "item-failed-twice", "boundary")
+        self.assertEqual(state["items"]["003"]["repeats"], 1)
+
+    def test_boundary_candidate_count_mismatch_stops_run_and_retries(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        result = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                             "--candidates-file", str(self.p.candidates("one", "two")))
+        state = self.assert_stopped(self.p, run, result, "candidate-count-mismatch", "boundary")
+        self.assertEqual(result[2]["candidates"], 2)
+        self.assertEqual(result[2]["filed"], ["003"])
+        self.assertEqual(state["counters"]["items_filed"], 0)
+        facts = self.p.factsheet(("two", "RESOLVED", "fixed in place"))
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one", "two")),
+                                            "--factsheet", str(facts))
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["sessions"][S1]["retired"], ["two"])
+        self.assertEqual(state["sessions"][S1]["filed"], ["003"])
+        self.assertEqual(state["sessions"][S1]["candidates"], 2)
+        self.assertEqual(state["counters"]["items_filed"], 1)
+
+    def test_boundary_filed_item_without_session_stops_run(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", None, needs_plan=True)
+        self.p.set_row(0, DONE)
+        result = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                             "--candidates-file", str(self.p.candidates("one")))
+        self.assert_stopped(self.p, run, result, "filed-item-names-no-session", "boundary")
+        self.assertEqual(result[2]["items"], ["003"])
+
+    def test_boundary_loop_start_failure_stops_run_and_retry_counts_once(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1)
+        self.p.set_row(0, DONE)
+        self.p.index_path.unlink()
+        args = ("--boundary", "--run", run, "--outcome", "COMPLETE", "--candidates-file", str(self.p.candidates("one")))
+        state = self.assert_stopped(self.p, run, self.p.auto(*args), "loop-start-failed", "boundary")
+        self.assertEqual(state["counters"], {"sessions_closed": 1, "items_filed": 1, "items_closed": 0})
+        self.p.write_index()
+        code, _lines, payload = self.p.auto(*args)
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "backlog")
+        self.assertEqual(state["counters"], {"sessions_closed": 1, "items_filed": 1, "items_closed": 0})
+
+    def test_boundary_no_eligible_item_keeps_phase_run(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                           "--candidates-file", str(self.p.candidates("one")))
+        self.assertEqual(code, 0, payload)
+        self.assertIsNone(payload["loop_run"])
+        self.assertTrue(any(auto_run.LOOP_NO_ELIGIBLE in line for line in lines), lines)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "run")
+        self.assertIsNone(state["current"]["loop_run"])
+        self.assertEqual(state["items"]["003"]["closed"], False)
+        self.assertEqual(state["current"]["next"], self.p.next_line(1, 2))
+        self.assertFalse(self.p.loop_runs_dir.is_dir() and any(self.p.loop_runs_dir.glob("*.json")))
+
+    def test_boundary_counts_only_items_filed_after_the_snapshot(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["filed"], ["003"])
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.assertEqual(self.p.state(run)["current"]["backlog_snapshot"], ["001", "002", "003"])
+        self.p.set_row(1, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["filed"], [])
+        state = self.p.state(run)
+        self.assertEqual(state["sessions"][S2]["filed"], [])
+        self.assertEqual(state["counters"]["items_filed"], 1)
+        self.assertEqual(state["phase"], "done")
+
+    def test_boundary_rejects_blocking_id_it_did_not_file(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", "--blocking", "001")
+        self.assertEqual(code, 1)
+        self.assertIn("--blocking", payload["error"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+
+class BacklogPhaseTests(_AutoRunBase):
+    def file_and_start_loop(self, blocking: bool = False) -> tuple[str, str]:
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1)
+        self.p.set_row(0, DONE)
+        args = ["--boundary", "--run", run, "--outcome", "COMPLETE", "--candidates-file", str(self.p.candidates("one"))]
+        if blocking:
+            args += ["--blocking", "003"]
+        code, lines, payload = self.p.auto(*args)
+        self.assertEqual(code, 0, payload)
+        self.assert_marker(lines, payload, "backlog")
+        return run, payload["loop_run"]
+
+    def test_boundary_starts_loop_and_enters_backlog_phase(self):
+        run, loop_id = self.file_and_start_loop()
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "backlog")
+        self.assertEqual(state["current"]["loop_run"], loop_id)
+        self.assertEqual(state["sessions"][S1]["loop_run"], loop_id)
+        self.assertEqual(state["items"]["003"]["loop_run"], loop_id)
+        self.assertIsNone(state["current"]["next"])
+        loop = json.loads((self.p.loop_runs_dir / f"{loop_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(loop["auto_run"], run)
+        self.assertEqual([row["id"] if isinstance(row, dict) else row for row in loop["queue"]], ["003"])
+
+    def test_loop_candidate_recorded_in_backlog_phase_only(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, _payload = self.p.auto("--loop-candidate", "--run", run, "--label", "x", "--class", "bug")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+        p = self.p = self.new_project()
+        run, loop_id = self.file_and_start_loop()
+        code, _lines, payload = p.auto("--loop-candidate", "--run", run, "--label", "stray error", "--class", "error",
+                                       "--claim", "a check failed", "--source", "003")
+        self.assertEqual(code, 0, payload)
+        state = p.state(run)
+        self.assertEqual(len(state["loop_candidates"]), 1)
+        row = state["loop_candidates"][0]
+        self.assertEqual((row["label"], row["class"], row["claim"], row["source"], row["loop_run"]),
+                         ("stray error", "error", "a check failed", "003", loop_id))
+        self.assertEqual(state["history"][-1]["event"], "loop-candidate")
+
+    def test_enter_after_loop_reconciles_closed_item(self):
+        run, loop_id = self.file_and_start_loop()
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIn("item 003: loop outcome COMPLETE", lines)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "run")
+        self.assertEqual(state["current"]["session"], S2)
+        self.assertEqual(state["items"]["003"]["loop_outcome"], "COMPLETE")
+        self.assertEqual(state["items"]["003"]["closed"], True)
+        self.assertEqual(state["counters"]["items_closed"], 1)
+        self.assertIsNone(state["current"]["loop_run"])
+
+    def test_enter_after_last_backlog_phase_ends_run_on_plan_complete(self):
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["phase"], "backlog")
+        self.p.finish_loop(payload["loop_run"], {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        # A finished plan is a normal end at --enter too: exit 0, phase done, and a stop record.
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["stop"], "plan-complete")
+        self.assert_marker(lines, payload, "done")
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "done")
+        self.assertIsNotNone(state["ended"])
+        self.assertEqual(state["stop"]["reason"], "plan-complete")
+        self.assertEqual(state["stop"]["subcommand"], "enter")
+        self.assertEqual(state["items"]["003"]["closed"], True)
+        self.assertEqual(state["counters"]["items_closed"], 1)
+        self.assertEqual(state["history"][-1]["event"], "enter")
+        self.assertEqual(state["seq"], len(state["history"]))
+
+    def test_enter_refuses_uncommitted_backlog_phase(self):
+        run, loop_id = self.file_and_start_loop()
+        self.p.git_commit_all()
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        # The backlog phase leaves its item edit uncommitted. The run files are not such a path.
+        item = self.p.backlog_dir / "003-INFRA-fixture-item.md"
+        with open(item, "a", encoding="utf-8") as handle:
+            handle.write("\nClosed by the backlog loop.\n")
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 4, payload)
+        self.assertEqual(payload["error"], "backlog-phase-uncommitted")
+        self.assertIn("planwise/Backlog/003-INFRA-fixture-item.md", payload["paths"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_enter_refuses_unfinished_loop(self):
+        run, _loop_id = self.file_and_start_loop()
+        self.p.git_commit_all()
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 1, payload)
+        self.assertIn("has not ended", payload["error"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_enter_blocking_item_left_open_stops_run(self):
+        run, loop_id = self.file_and_start_loop(blocking=True)
+        self.assertEqual(self.p.state(run)["items"]["003"]["blocks_session"], True)
+        self.p.finish_loop(loop_id, {"003": "NOT_STARTED"})
+        self.p.git_commit_all()
+        result = self.p.auto("--enter", "--run", run)
+        state = self.assert_stopped(self.p, run, result, "blocking-item-open", "enter")
+        self.assertEqual(result[2]["items"], ["003"])
+        self.assertEqual(state["items"]["003"]["loop_outcome"], "NOT_STARTED")
+        self.assertEqual(state["items"]["003"]["closed"], False)
+
+
+class StopAndStatusTests(_AutoRunBase):
+    def _stop(self, reason: str) -> None:
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        code, lines, payload = self.p.auto("--stop", "--run", run, "--reason", reason, "--detail", "one line")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["stop"], reason)
+        self.assertEqual(payload["resume"], f"/planwise run --auto-resume {run}")
+        self.assertEqual(lines[0], f"STOPPED: {reason}: one line")
+        self.assert_marker(lines, payload, "stopped")
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "stopped")
+        self.assertEqual(state["stop"]["reason"], reason)
+        self.assertEqual(state["stop"]["detail"], "one line")
+        self.assertEqual(state["history"][-1]["event"], "stop:stop")
+        before = self.p.state_path(run).read_bytes()
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", reason)[0], 1)
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_stop_critical_question_records_stop(self):
+        self._stop("critical-question")
+
+    def test_stop_push_refused_records_stop(self):
+        self._stop("push-refused")
+
+    def test_status_prints_plain_lines_without_marker(self):
+        code, lines, payload = self.p.auto("--status")
+        self.assertEqual((code, lines, payload), (0, ["No auto runs."], {"runs": []}))
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        code, lines, payload = self.p.auto("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["record"], self.p.state(run))
+        self.assertFalse([line for line in lines if line.startswith(auto_run.MARKER_PREFIX)])
+        self.assertIn(f"current session: {S1}", lines)
+        code, lines, payload = self.p.auto("--status")
+        self.assertEqual(code, 0)
+        self.assertEqual([row["run"] for row in payload["runs"]], [run])
+        self.assertEqual(lines, [f"{run}: phase run, plan {PLAN_ARG}"])
+
+
+class StateFileAndUsageTests(_AutoRunBase):
+    def test_missing_state_file_exits_2(self):
+        code, _lines, payload = self.p.auto("--enter", "--run", "20260101-000000")
+        self.assertEqual(code, 2, payload)
+        self.assertIn("missing", payload["error"])
+
+    def test_truncated_state_file_exits_2_and_is_not_touched(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        path = self.p.state_path(run)
+        # Truncate the file the script wrote: a half-written file must never be rewritten.
+        path.write_bytes(path.read_bytes()[:40])
+        before = path.read_bytes()
+        for argv in (("--enter",), ("--admit", "--count", "1"), ("--boundary", "--outcome", "COMPLETE"),
+                     ("--stop", "--reason", "other"), ("--status",)):
+            with self.subTest(argv=argv):
+                code, _lines, payload = self.p.auto(argv[0], "--run", run, *argv[1:])
+                self.assertEqual(code, 2, payload)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_usage_errors_exit_1(self):
+        for argv in ((), ("--init", "--status"), ("--status", "--no-such-flag")):
+            with self.subTest(argv=argv):
+                code, _lines, payload = self.p.auto(*argv)
+                self.assertEqual(code, 1, payload)
+                self.assertIn("error", payload)
+
+
+class ReviewFindingTests(_AutoRunBase):
+    """One case per defect a code review found; each asserts the corrected behaviour."""
+
+    def _loop_over_one_item(self, p: _Project, blocking: bool = False) -> tuple[str, str]:
+        p.two_session_plan()
+        run = self.start(p)
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        args = ["--boundary", "--run", run, "--outcome", "COMPLETE", "--candidates-file", str(p.candidates("one"))]
+        if blocking:
+            args += ["--blocking", "003"]
+        code, _lines, payload = p.auto(*args)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(p.state(run)["phase"], "backlog")
+        return run, payload["loop_run"]
+
+    def test_duplicate_evidence_citing_session_or_date_is_not_an_item_repeat(self):
+        cases = {
+            "a session id": ("first seen in DEM-S01-12", 0),
+            "a date": ("first seen on 2026-11-12", 0),
+            "the filed item id": ("the same defect as open item 012", 1),
+        }
+        for name, (evidence, expected) in cases.items():
+            with self.subTest(evidence=name):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                p.file_item("012", S1, needs_plan=True)
+                p.set_row(0, DONE)
+                code, _lines, payload = p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                               "--candidates-file", str(p.candidates("first")))
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(p.auto("--enter", "--run", run)[0], 0)
+                facts = p.factsheet(("again", "DUPLICATE", evidence))
+                code, _lines, payload = p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                                               "--candidates-file", str(p.candidates("again")),
+                                               "--factsheet", str(facts))
+                self.assertEqual(code, expected, payload)
+                if expected:
+                    self.assertEqual(payload["stop"], "item-failed-twice")
+                else:
+                    self.assertIsNone(p.state(run)["stop"])
+                    self.assertEqual(p.state(run)["items"]["012"]["repeats"], 0)
+
+    def test_enter_on_run_stopped_in_backlog_phase_reconciles_loop_first(self):
+        run, loop_id = self._loop_over_one_item(self.p, blocking=True)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "other")[0], 0)
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "run")
+        self.assertEqual(state["items"]["003"]["closed"], True)
+        self.assertEqual(state["items"]["003"]["loop_outcome"], "COMPLETE")
+        self.assertEqual(state["current"]["session"], S2)
+
+    def test_admit_counts_items_admitted_earlier_in_the_session(self):
+        self.p.two_session_plan()
+        run = self.start(self.p, "--max-items", "20")
+        ids = [f"{n:03d}" for n in range(101, 116)]
+        for item_id in ids:
+            self.p.file_item(item_id, S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates(*ids)))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.assertEqual(self.p.state(run)["counters"]["items_filed"], 15)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "4")[0], 0)
+        state = self.assert_stopped(self.p, run, self.p.auto("--admit", "--run", run, "--count", "4"),
+                                    "item-cap-reached", "admit")
+        self.assertEqual(state["sessions"][S2]["admitted"], 4)
+
+    def test_incomplete_twice_stop_leaves_no_unclosable_blocking_item(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE")[0], 0)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.p.file_item("003", S1)
+        self.assert_stopped(
+            self.p, run,
+            self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                        "--candidates-file", str(self.p.candidates("one")), "--blocking", "003"),
+            "session-incomplete-twice", "boundary")
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertNotEqual(payload.get("stop"), "blocking-item-open", payload)
+        self.assertEqual(code, 0, payload)
+
+    def test_uncommitted_check_ignores_baseline_and_run_files(self):
+        self.p.two_session_plan()
+        self.p.git_commit_all()
+        baseline = self.p.root / "notes-before-the-run.txt"
+        baseline.write_text("dirty before the run\n", encoding="utf-8")
+        run, loop_id = self._loop_over_one_item(self.p)
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all(baseline.name, "planwise/Plans/Plan-Runs", "planwise/Backlog/Backlog-Runs")
+        before = self.p.state_path(run).read_bytes()
+        (self.p.root / "new-after-the-loop.txt").write_text("dirty from the backlog phase\n", encoding="utf-8")
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 4, payload)
+        self.assertEqual(payload["paths"], ["new-after-the-loop.txt"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+        self.p.git_commit_all(baseline.name, "planwise/Plans/Plan-Runs", "planwise/Backlog/Backlog-Runs")
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+
+    def test_missing_master_plan_stops_run_not_plan_complete(self):
+        for subcommand in ("enter", "boundary"):
+            with self.subTest(subcommand=subcommand):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.init(p) if subcommand == "enter" else self.start(p)
+                (p.plan_dir / "DEM-Master-Plan.md").unlink()
+                argv = ["--enter"] if subcommand == "enter" else ["--boundary", "--outcome", "COMPLETE"]
+                code, _lines, payload = p.auto(argv[0], "--run", run, *argv[1:])
+                self.assertEqual(code, 1, payload)
+                self.assertNotEqual(payload.get("stop"), "plan-complete")
+                state = p.state(run)
+                self.assertEqual(state["phase"], "stopped")
+                self.assertNotEqual(state["stop"]["reason"], "plan-complete")
+
+    def test_max_items_zero_means_unlimited_at_admit(self):
+        self.p.two_session_plan()
+        run = self.start(self.p, "--max-items", "0")
+        code, _lines, payload = self.p.auto("--admit", "--run", run, "--count", "1")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["sessions"][S1]["admitted"], 1)
+
+    def test_status_reports_sessions_entered_against_the_cap(self):
+        self.p.two_session_plan()
+        run = self.start(self.p, "--max-sessions", "3")
+        code, lines, payload = self.p.auto("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertTrue(any("sessions entered 1 of 3" in line for line in lines), lines)
+
+    def test_init_refuses_while_a_stopped_resumable_run_exists(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "other")[0], 0)
+        code, _lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["resume"], f"/planwise run --auto-resume {run}")
+        self.assertEqual(self.p.run_files(), [f"{run}.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

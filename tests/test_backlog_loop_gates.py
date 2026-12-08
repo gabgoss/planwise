@@ -682,6 +682,14 @@ class TestPlanExitFlag(_GatesFixtureBase):
         self.assertEqual(code, 0)
         self.assertIn("plan item 010 is first in the queue", text)
 
+    def test_init_does_not_warn_with_the_auto_run_flag(self):
+        self.only_010_eligible()
+
+        payload = self.init("--mode", "all", "--plan-exit", "--auto-run", "ar-7")
+
+        self.assertEqual(self.dispositions(payload), {"010": "plan"})
+        self.assertEqual(self.first_plan_warnings(payload), [])
+
     def test_init_warns_when_a_plan_item_blocks_the_first_run_item(self):
         self.edit_hub_row_010(blocks="[001]")
 

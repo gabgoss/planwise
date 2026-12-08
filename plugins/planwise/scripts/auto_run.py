@@ -1,0 +1,988 @@
+#!/usr/bin/env python3
+"""Run-state writer for `/planwise run --auto-run`.
+
+An auto run chains plan sessions with no person present. Each session files
+the bugs and errors it found as backlog items at close, and the backlog loop
+then works exactly those items before the run returns to the plan. This
+script owns the run state file `{plans_dir}/Plan-Runs/{YYYYMMDD-HHMMSS}.json`,
+one file per run, and is its only writer. The hooks module reads the marker
+line this script prints and starts the next step.
+
+Subcommands, each printing short human lines and then ONE final line that is a
+single-line JSON object:
+
+  --init            create the run, resolve the first session, print the
+                    preflight warnings and the marker. Refuses while an open
+                    run exists for the same plan, and prints its resume command
+  --enter           reconcile a finished backlog loop, check the caps and the
+                    blocking items, snapshot the backlog ids, issue the owner
+                    token `auto-run:<run-id>`. Exit 4 while a finished backlog
+                    phase left paths uncommitted
+  --admit           check the item caps before the backlog author is dispatched
+  --boundary        close a session: check the candidate counts and each filed
+                    item's source line, start the backlog loop over the filed
+                    ids, resolve the next session, print the marker
+  --loop-candidate  record a candidate found during the backlog phase
+  --stop            record a stop reason, print the stop summary and the marker
+  --status          print one run, or list every run, in plain lines; never
+                    prints a marker line
+
+The marker is the last text line before the JSON line of --init, --boundary and
+--stop, from MARKER_FORMAT. `seq` is the length of the state's history.
+
+Exit codes: 0 ok; 1 usage error or refusal (a refusal on a live run writes the
+stop into the state and prints the stop summary); 2 state file missing or
+unparseable (the file is never touched on this path); 4 a finished backlog
+phase left uncommitted paths, which --enter lists.
+
+`Plan-Runs/` holds `.json` files only, so no plan reader that globs `*.md`
+ever reads it as a plan file.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# Import shared helpers from the sibling scripts
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from backlog_loop import RUNS_DIRNAME as LOOP_RUNS_DIRNAME
+from backlog_loop import (
+    LoopExit,
+    allocate_run_path,
+    emit,
+    load_run,
+    now_iso,
+    state_text,
+)
+from config_loader import load_config
+from markdown_parser import normalize_id
+from resolve_next_session import first_open_session, is_complete
+
+MARKER_FORMAT = "PLANWISE AUTO RUN: run={run} seq={seq} phase={phase} state={state}"
+MARKER_PREFIX = MARKER_FORMAT.split("run=", 1)[0]
+
+SCHEMA_VERSION = 1
+RUNS_DIRNAME = "Plan-Runs"
+EXIT_OK = 0
+EXIT_USAGE = 1
+EXIT_STATE_FILE = 2
+EXIT_UNCOMMITTED = 4
+
+PHASES = ("run", "backlog", "done", "stopped")
+OUTCOMES = ("COMPLETE", "INCOMPLETE", "CHECKPOINT")
+DEFAULT_MAX_SESSIONS = 10
+DEFAULT_MAX_ITEMS = 20
+MAX_ITEMS_PER_SESSION = 8
+OWNER_TOKEN_PREFIX = "auto-run:"
+RESUME_COMMAND = "/planwise run --auto-resume {run}"
+BUILD_PLAN_TOOL = "mcp__planwise__build_plan"
+BUILD_PLAN_ALLOW_ENTRIES = (BUILD_PLAN_TOOL, "mcp__planwise", "mcp__planwise__*")
+LOOP_CLOSED_OUTCOMES = ("COMPLETE", "CLOSED")
+LOOP_NO_ELIGIBLE = "No eligible items for the loop."
+
+# Which permission guard the hooks module runs in an auto-run turn. The guard
+# was measured to end a prompting tool call by denying it, so the module keeps
+# no matcher and --init prints no warning about prompting modes. Set this to
+# "keep-matcher" when a host build stops honouring the deny: --init then warns
+# that a prompting permission mode can stall an unattended run.
+PERMISSION_GUARD_BRANCH = "permission-deny"
+PERMISSION_GUARD_BRANCHES = ("permission-deny", "keep-matcher")
+PROMPTING_MODE_WARNING = (
+    "WARNING: a permission mode that prompts can stall this run: no person is present to answer. "
+    "Start the run in a mode that does not prompt."
+)
+ALLOW_RULE_WARNING = (
+    f"WARNING: no settings file holds an allow entry for {BUILD_PLAN_TOOL}. "
+    "The tool asks a permission dialog even in auto mode, and an unattended run cannot answer it. "
+    f'Add "{BUILD_PLAN_TOOL}" to permissions.allow in .claude/settings.json.'
+)
+
+# Stop and refusal literals. Each names one stop row of the auto-run design or
+# one refusal of a subcommand. A stop ends the run in phase `stopped`.
+STOP_PLAN_COMPLETE = "plan-complete"
+STOP_PLAN_AWAITING_USER = "plan-awaiting-user-action"
+STOP_NEXT_UNSCAFFOLDED = "next-session-unscaffolded"
+STOP_SESSION_CAP = "session-cap-reached"
+STOP_ITEM_CAP = "item-cap-reached"
+STOP_SESSION_ITEM_CAP = "session-item-cap-reached"
+STOP_INCOMPLETE_TWICE = "session-incomplete-twice"
+STOP_ITEM_FAILED_TWICE = "item-failed-twice"
+STOP_BLOCKING_ITEM_OPEN = "blocking-item-open"
+STOP_CRITICAL_QUESTION = "critical-question"
+STOP_PUSH_REFUSED = "push-refused"
+STOP_OTHER = "other"
+STOP_COUNT_MISMATCH = "candidate-count-mismatch"
+STOP_SOURCE_MISSING = "filed-item-names-no-session"
+STOP_LOOP_START_FAILED = "loop-start-failed"
+STOP_MASTER_PLAN_MISSING = "master-plan-missing"
+REFUSE_OPEN_RUN = "open-run-exists"
+REFUSE_UNCOMMITTED = "backlog-phase-uncommitted"
+MANUAL_STOP_REASONS = (STOP_CRITICAL_QUESTION, STOP_PUSH_REFUSED, STOP_OTHER)
+# A --boundary run may be repeated after one of these, once the cause is fixed.
+BOUNDARY_RETRY_STOPS = (STOP_COUNT_MISMATCH, STOP_SOURCE_MISSING, STOP_LOOP_START_FAILED)
+
+ACTIONS = ("init", "enter", "admit", "boundary", "loop_candidate", "stop", "status")
+
+REQUIRED_KEYS = {
+    "schema_version": int,
+    "run_id": str,
+    "plan": str,
+    "created": str,
+    "phase": str,
+    "seq": int,
+    "caps": dict,
+    "counters": dict,
+    "current": dict,
+    "sessions": dict,
+    "items": dict,
+    "loop_candidates": list,
+    "history": list,
+}
+
+_ORCH_NAME_RE = re.compile(r"^(?P<abbrev>.+)-S(?P<sprint>\d+)-(?P<session>\d+)-Orchestration\.md$")
+_FRONTMATTER_ID_RE = re.compile(r"^id:[ \t]*[\"']?([^\"'\s]+)", re.MULTILINE)
+_STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
+_CANDIDATE_LINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?label(?:\*\*)?[ \t]*:(?:\*\*)?", re.IGNORECASE | re.MULTILINE)
+_FACT_FIELD_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?([A-Z_]+):[ \t]*([^\r\n]*)")
+_ID_TOKEN_RE = re.compile(r"[A-Za-z0-9-]+")
+# A backlog id as evidence cites it: digits, or a letter prefix and digits (`{NNN}`, `{PREFIX}-{NNN}`).
+_BACKLOG_ID_TOKEN_RE = re.compile(r"^(?:[A-Za-z]+-)?\d+$")
+
+
+class AutoRunStop(Exception):
+    """A stop on a live run: the literal, the detail, extra JSON keys."""
+
+    def __init__(self, literal: str, detail: str, **extra):
+        super().__init__(detail)
+        self.literal = literal
+        self.detail = detail
+        self.extra = extra
+
+
+# ---------------------------------------------------------------------------
+# State file I/O
+# ---------------------------------------------------------------------------
+
+
+def runs_dir_of(config: dict) -> Path:
+    return Path(config["_plans_dir"]) / RUNS_DIRNAME
+
+
+def resolve_state_path(config: dict, run: str | None) -> Path:
+    """A `--run` value is a file stem or a path to the state file."""
+    if not run:
+        raise LoopExit(EXIT_USAGE, "--run is required for this subcommand")
+    if "/" in run or "\\" in run or Path(run).is_absolute():
+        return Path(run)
+    name = run if run.endswith(".json") else f"{run}.json"
+    return runs_dir_of(config) / name
+
+
+def load_state(path: Path) -> dict:
+    """Read and validate a state file. Any failure is exit 2, before any write."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        raise LoopExit(EXIT_STATE_FILE, f"state file missing or unreadable: {state_text(path)}")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise LoopExit(EXIT_STATE_FILE, f"state file is not valid JSON: {state_text(path)}")
+    if not isinstance(data, dict):
+        raise LoopExit(EXIT_STATE_FILE, f"state file has an unexpected shape: {state_text(path)}")
+    if data.get("schema_version") != SCHEMA_VERSION:
+        raise LoopExit(
+            EXIT_STATE_FILE,
+            f"state file schema_version {data.get('schema_version')!r} is not {SCHEMA_VERSION}: {state_text(path)}",
+        )
+    missing = [key for key, kind in REQUIRED_KEYS.items() if not isinstance(data.get(key), kind)]
+    if missing:
+        raise LoopExit(
+            EXIT_STATE_FILE,
+            f"state file lacks required keys {', '.join(missing)}: {state_text(path)}",
+        )
+    if data["phase"] not in PHASES:
+        raise LoopExit(EXIT_STATE_FILE, f"state file has an unknown phase {data['phase']!r}: {state_text(path)}")
+    # A state written before the dirty-path baseline existed has none: every dirty path then counts.
+    if not isinstance(data.get("git_baseline"), dict):
+        data["git_baseline"] = {}
+    return data
+
+
+def save_state(path: Path, state: dict) -> None:
+    """The one writer: `<path>.tmp` first, then an atomic replace."""
+    state["seq"] = len(state["history"])
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(state, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    tmp.replace(path)
+
+
+def add_history(state: dict, event: str, detail: str) -> None:
+    """One history row per subcommand that writes. `seq` is the history length."""
+    state["history"].append({"at": now_iso(), "event": event, "detail": detail})
+    state["seq"] = len(state["history"])
+
+
+def marker(state: dict, path: Path) -> str:
+    return MARKER_FORMAT.format(run=state["run_id"], seq=state["seq"], phase=state["phase"], state=state_text(path))
+
+
+def resume_command(state: dict) -> str:
+    return RESUME_COMMAND.format(run=state["run_id"])
+
+
+def base_payload(state: dict, path: Path) -> dict:
+    return {"run": state["run_id"], "seq": state["seq"], "phase": state["phase"], "state": state_text(path)}
+
+
+def write_stop(state: dict, path: Path, subcommand: str, literal: str, detail: str) -> list[str]:
+    """Record a stop, save the state, and return the stop summary lines."""
+    state["phase"] = "stopped"
+    state["ended"] = now_iso()
+    state["stop"] = {"reason": literal, "detail": detail, "subcommand": subcommand, "at": state["ended"]}
+    add_history(state, f"stop:{subcommand}", f"{literal}: {detail}")
+    save_state(path, state)
+    return stop_summary(state, path)
+
+
+def end_plan_complete(state: dict, subcommand: str) -> str:
+    """End the run normally on a finished plan: phase done, a plan-complete stop record.
+
+    The caller adds its history row, saves, and exits 0. Returns the line to print.
+    """
+    state["phase"] = "done"
+    state["ended"] = now_iso()
+    state["stop"] = {"reason": STOP_PLAN_COMPLETE, "detail": f"{state['plan']} is complete",
+                     "subcommand": subcommand, "at": state["ended"]}
+    return f"Plan complete: {state['plan']}"
+
+
+def stop_summary(state: dict, path: Path) -> list[str]:
+    stop = state.get("stop") or {}
+    return [
+        f"STOPPED: {stop.get('reason')}: {stop.get('detail')}",
+        f"State file: {state_text(path)}",
+        f"Resume: {resume_command(state)}",
+    ]
+
+
+def refuse(state: dict, path: Path, subcommand: str, stop: AutoRunStop) -> int:
+    """Print the stop summary, the marker and the JSON line; exit 1."""
+    lines = write_stop(state, path, subcommand, stop.literal, stop.detail)
+    emit(
+        [*lines, marker(state, path)],
+        {**base_payload(state, path), "error": stop.detail, "stop": stop.literal, "resume": resume_command(state),
+         **stop.extra},
+    )
+    return EXIT_USAGE
+
+
+# ---------------------------------------------------------------------------
+# Plan, backlog and settings readers
+# ---------------------------------------------------------------------------
+
+
+def project_path(config: dict, raw: str) -> Path:
+    """A relative path is read from the project root, never from the working directory."""
+    path = Path(raw)
+    if not path.is_absolute():
+        path = Path(config["_project_root"]) / path
+    return path.resolve()
+
+
+def rel_text(config: dict, path: Path) -> str:
+    try:
+        return path.resolve().relative_to(Path(config["_project_root"]).resolve()).as_posix()
+    except ValueError:
+        return path.resolve().as_posix()
+
+
+def session_id_of(orchestration: Path) -> str | None:
+    """`ABC-S01-02` from `ABC-S01-02-Orchestration.md`, or None."""
+    match = _ORCH_NAME_RE.match(orchestration.name)
+    if match is None:
+        return None
+    return f"{match['abbrev']}-S{match['sprint']}-{match['session']}"
+
+
+def master_status(master: Path) -> str:
+    """The Master Plan's `**Status:**` value, or an empty string."""
+    try:
+        text = master.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    match = _STATUS_LINE_RE.search(text)
+    return match.group(1).strip() if match else ""
+
+
+def awaits_user(status: str) -> bool:
+    lower = status.lower()
+    return "awaiting" in lower or "gate_pending" in lower
+
+
+def backlog_items(config: dict) -> dict[str, Path]:
+    """Map each top-level backlog item id (frontmatter `id:`) to its file."""
+    found: dict[str, Path] = {}
+    backlog_dir = Path(config["_backlog_dir"])
+    for path in sorted(backlog_dir.glob("*.md")):
+        if path.name.startswith("00-"):
+            continue
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:2000]
+        except OSError:
+            continue
+        if not head.startswith("---"):
+            continue
+        match = _FRONTMATTER_ID_RE.search(head)
+        if match:
+            found[match.group(1)] = path
+    return found
+
+
+def count_candidates(path: Path | None) -> int:
+    """Count candidate blocks: each block opens with a `label:` line."""
+    if path is None or not path.is_file():
+        return 0
+    return len(_CANDIDATE_LINE_RE.findall(path.read_text(encoding="utf-8", errors="replace")))
+
+
+def read_factsheet(path: Path | None) -> list[dict[str, str]]:
+    """Blocks of `KEY: value` lines; a `LABEL:` line opens each block."""
+    if path is None:
+        return []
+    if not path.is_file():
+        raise LoopExit(EXIT_USAGE, f"--factsheet file not found: {path.as_posix()}")
+    blocks: list[dict[str, str]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = _FACT_FIELD_RE.match(line)
+        if match is None:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        if key == "LABEL":
+            blocks.append({"LABEL": value})
+        elif blocks:
+            blocks[-1].setdefault(key, value)
+    return blocks
+
+
+def settings_allow_build_plan(config: dict) -> tuple[bool, list[str]]:
+    """True when a settings file the script reads allows the plan-build tool."""
+    root = Path(config["_project_root"])
+    files = [Path.home() / ".claude" / "settings.json", root / ".claude" / "settings.json",
+             root / ".claude" / "settings.local.json"]
+    read: list[str] = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        read.append(path.as_posix())
+        allow = (data.get("permissions") or {}).get("allow") if isinstance(data, dict) else None
+        if isinstance(allow, list) and any(entry in BUILD_PLAN_ALLOW_ENTRIES for entry in allow):
+            return True, read
+    return False, read
+
+
+def same_id(left: str, right: str) -> bool:
+    try:
+        return normalize_id(str(left)) == normalize_id(str(right))
+    except (TypeError, ValueError):
+        return str(left) == str(right)
+
+
+def cites_item(token: str, item_id: str) -> bool:
+    """True when an evidence token names the item: its exact id, or a backlog-id-shaped token.
+
+    A session id or a date ends in digits too, so neither shape counts.
+    """
+    return token == item_id or (_BACKLOG_ID_TOKEN_RE.match(token) is not None and same_id(token, item_id))
+
+
+def uncommitted_paths(config: dict) -> list[str]:
+    """Every path `git status` reports in the project; raises on a git failure."""
+    root = Path(config["_project_root"])
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+    except OSError as exc:
+        raise LoopExit(EXIT_USAGE, f"git status could not start: {exc}")
+    if done.returncode != 0:
+        raise LoopExit(EXIT_USAGE, f"git status failed in {root.as_posix()}: {done.stderr.strip()}")
+    paths = []
+    for line in done.stdout.splitlines():
+        if line.strip():
+            entry = line[3:]
+            paths.append(entry.split(" -> ", 1)[-1].strip('"'))
+    return paths
+
+
+def path_digest(config: dict, rel: str) -> str:
+    """The sha256 of a project file's bytes, or `absent` for a deleted path."""
+    try:
+        return hashlib.sha256((Path(config["_project_root"]) / rel).read_bytes()).hexdigest()
+    except OSError:
+        return "absent"
+
+
+def run_file_prefixes(config: dict) -> tuple[str, ...]:
+    """The project-relative folders of the run state files and the loop run files."""
+    return (rel_text(config, runs_dir_of(config)) + "/",
+            rel_text(config, Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME) + "/")
+
+
+def dirty_baseline(config: dict) -> dict[str, str] | None:
+    """Each dirty path with the digest of its bytes, or None when git cannot run."""
+    try:
+        dirty = uncommitted_paths(config)
+    except LoopExit:
+        return None
+    prefixes = run_file_prefixes(config)
+    return {rel: path_digest(config, rel) for rel in dirty if not rel.startswith(prefixes)}
+
+
+def new_dirty_paths(config: dict, state: dict) -> list[str]:
+    """Dirty paths that are new since the baseline, or whose bytes changed since it.
+
+    The run state files and the loop run files never count. Raises on a git failure.
+    """
+    baseline = state.get("git_baseline") or {}
+    prefixes = run_file_prefixes(config)
+    return [rel for rel in uncommitted_paths(config)
+            if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
+
+
+def require_master(config: dict, state: dict) -> Path:
+    """The run's Master Plan; a missing file is a stop, never a finished plan."""
+    master = project_path(config, state["plan"])
+    if not master.is_file():
+        raise AutoRunStop(STOP_MASTER_PLAN_MISSING, f"Master Plan not found: {state['plan']}")
+    return master
+
+
+def first_line(lines: list[str]) -> str:
+    return lines[0] if lines else "NEXT: none"
+
+
+def orchestration_from_next(config: dict, line: str) -> Path | None:
+    prefix = "NEXT: /planwise:planwise run @"
+    if not line.startswith(prefix):
+        return None
+    return project_path(config, line[len(prefix):].strip())
+
+
+# ---------------------------------------------------------------------------
+# Subcommands
+# ---------------------------------------------------------------------------
+
+
+def open_runs_for(config: dict, plan: str) -> list[tuple[Path, dict]]:
+    found = []
+    runs_dir = runs_dir_of(config)
+    for path in sorted(runs_dir.glob("*.json")) if runs_dir.is_dir() else []:
+        try:
+            state = load_state(path)
+        except LoopExit:
+            continue
+        if state["plan"] == plan and (state["phase"] in ("run", "backlog") or resumable(state)):
+            found.append((path, state))
+    return found
+
+
+def resumable(state: dict) -> bool:
+    """A stopped run whose stop is not the plan-complete end: `--enter` can resume it."""
+    return state["phase"] == "stopped" and (state.get("stop") or {}).get("reason") != STOP_PLAN_COMPLETE
+
+
+def cmd_init(args, config: dict) -> int:
+    if not args.plan:
+        raise LoopExit(EXIT_USAGE, "--init needs --plan <Master Plan file>")
+    master = project_path(config, args.plan)
+    if not master.is_file():
+        raise LoopExit(EXIT_USAGE, f"Master Plan not found: {master.as_posix()}")
+    plan = rel_text(config, master)
+    for path, state in open_runs_for(config, plan):
+        message = (f"{REFUSE_OPEN_RUN}: run {state['run_id']} is open or resumable for {plan} "
+                   f"(phase {state['phase']}); resume it with {resume_command(state)}")
+        raise LoopExit(EXIT_USAGE, message, refusal=REFUSE_OPEN_RUN, run=state["run_id"],
+                       state=state_text(path), resume=resume_command(state))
+    resolved = first_open_session(master, Path(config["_project_root"]))
+    head = first_line(resolved)
+    if head == "NEXT: none":
+        raise LoopExit(EXIT_USAGE, f"{STOP_PLAN_COMPLETE}: {plan} has no open session", refusal=STOP_PLAN_COMPLETE)
+    if head.startswith("NEXT_UNSCAFFOLDED:"):
+        raise LoopExit(EXIT_USAGE, f"{STOP_NEXT_UNSCAFFOLDED}: {head}", refusal=STOP_NEXT_UNSCAFFOLDED)
+    if args.max_sessions < 1 or args.max_items < 0:
+        raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1 and --max-items at least 0")
+
+    warnings: list[str] = []
+    if PERMISSION_GUARD_BRANCH == "keep-matcher":
+        warnings.append(PROMPTING_MODE_WARNING)
+    allowed, settings_read = settings_allow_build_plan(config)
+    if not allowed:
+        warnings.append(ALLOW_RULE_WARNING)
+
+    runs_dir = runs_dir_of(config)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    run_id, path = allocate_run_path(runs_dir)
+    state = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "plan": plan,
+        "created": now_iso(),
+        "ended": None,
+        "phase": "run",
+        "seq": 0,
+        "caps": {"max_sessions": args.max_sessions, "max_items": args.max_items},
+        "counters": {"sessions_closed": 0, "items_filed": 0, "items_closed": 0},
+        "current": {"session": None, "orchestration": None, "owner_token": None, "next": head},
+        "sessions": {},
+        "items": {},
+        "loop_candidates": [],
+        "stop": None,
+        "git_baseline": dirty_baseline(config) or {},
+        "history": [],
+    }
+    add_history(state, "init", head)
+    save_state(path, state)
+    lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, marker(state, path)]
+    emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
+                 "permission_guard": PERMISSION_GUARD_BRANCH})
+    return EXIT_OK
+
+
+def reconcile_loop(config: dict, state: dict) -> list[str]:
+    """Copy each item's loop outcome from the finished loop run file into the state."""
+    loop_id = state["current"].get("loop_run")
+    if not loop_id:
+        return []
+    loop_path = Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME / f"{loop_id}.json"
+    loop = load_run(loop_path)
+    if loop.get("ended") is None:
+        raise LoopExit(EXIT_USAGE, f"loop run {loop_id} has not ended: finish the backlog loop first",
+                       loop_state=state_text(loop_path))
+    notes = []
+    for item_id, record in state["items"].items():
+        if record.get("loop_run") != loop_id or record.get("closed"):
+            continue
+        outcome = next((rec.get("outcome") for key, rec in loop["items"].items()
+                        if isinstance(rec, dict) and same_id(key, item_id)), None)
+        record["loop_outcome"] = outcome
+        if outcome in LOOP_CLOSED_OUTCOMES:
+            record["closed"] = True
+            state["counters"]["items_closed"] += 1
+        notes.append(f"item {item_id}: loop outcome {outcome}")
+    state["current"]["loop_run"] = None
+    return notes
+
+
+def cmd_enter(args, config: dict) -> int:
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if state["phase"] == "done":
+        raise LoopExit(EXIT_USAGE, f"run {state['run_id']} has ended: the plan is complete")
+    notes: list[str] = []
+    # A run stopped during its backlog phase still holds the loop: reconcile it first.
+    if state["phase"] == "backlog" or state["current"].get("loop_run"):
+        dirty = new_dirty_paths(config, state)
+        if dirty:
+            lines = [f"{REFUSE_UNCOMMITTED}: commit the backlog phase's changes, then run --enter again", *dirty]
+            emit(lines, {**base_payload(state, path), "error": REFUSE_UNCOMMITTED, "paths": dirty})
+            return EXIT_UNCOMMITTED
+        notes = reconcile_loop(config, state)
+    if state["phase"] == "stopped":
+        notes.append(f"resuming after stop {(state.get('stop') or {}).get('reason')}")
+        state["stop"] = None
+        state["ended"] = None
+    state["phase"] = "run"
+
+    try:
+        blocking = [item for item, rec in state["items"].items() if rec.get("blocks_session") and not rec.get("closed")]
+        if blocking:
+            raise AutoRunStop(STOP_BLOCKING_ITEM_OPEN,
+                              f"blocking item(s) {', '.join(blocking)} left open by the backlog loop", items=blocking)
+        if state["counters"]["items_filed"] >= state["caps"]["max_items"] and state["caps"]["max_items"] > 0:
+            raise AutoRunStop(STOP_ITEM_CAP, f"{state['counters']['items_filed']} items filed, cap "
+                                             f"{state['caps']['max_items']}")
+        master = require_master(config, state)
+        resolved = first_open_session(master, Path(config["_project_root"]))
+        head = first_line(resolved)
+        if head == "NEXT: none" or is_complete(master_status(master)):
+            # A finished plan is the run's normal end, as in --boundary: phase done, exit 0.
+            lines = [*notes, end_plan_complete(state, "enter")]
+            add_history(state, "enter", f"plan complete: {state['plan']}")
+            save_state(path, state)
+            emit([*lines, *stop_summary(state, path)[:2], marker(state, path)],
+                 {**base_payload(state, path), "stop": STOP_PLAN_COMPLETE, "next": head})
+            return EXIT_OK
+        if awaits_user(master_status(master)):
+            raise AutoRunStop(STOP_PLAN_AWAITING_USER, f"Master Plan status: {master_status(master)}")
+        orchestration = orchestration_from_next(config, head)
+        if orchestration is None:
+            raise AutoRunStop(STOP_NEXT_UNSCAFFOLDED, head)
+        session = session_id_of(orchestration) or orchestration.stem
+        resume = session in state["sessions"]
+        if not resume and len(state["sessions"]) >= state["caps"]["max_sessions"]:
+            raise AutoRunStop(STOP_SESSION_CAP, f"{len(state['sessions'])} sessions entered, cap "
+                                                f"{state['caps']['max_sessions']}")
+    except AutoRunStop as stop:
+        return refuse(state, path, "enter", stop)
+
+    record = state["sessions"].setdefault(session, {
+        "attempts": 0, "incomplete": 0, "outcome": None, "candidates": 0, "admitted": 0,
+        "filed": [], "retired": [], "loop_run": None,
+    })
+    record["attempts"] += 1
+    token = f"{OWNER_TOKEN_PREFIX}{state['run_id']}"
+    snapshot = sorted(backlog_items(config))
+    state["current"] = {
+        "session": session,
+        "orchestration": rel_text(config, orchestration),
+        "owner_token": token,
+        "backlog_snapshot": snapshot,
+        "loop_run": None,
+        "next": None,
+    }
+    add_history(state, "enter", f"{session} attempt {record['attempts']}")
+    save_state(path, state)
+    lines = [*notes, f"Orchestration: {state['current']['orchestration']}", f"Owner token: {token}",
+             f"Resume: {'yes' if resume else 'no'}"]
+    emit(lines, {**base_payload(state, path), "session": session, "orchestration": state["current"]["orchestration"],
+                 "owner_token": token, "resume": resume, "attempt": record["attempts"],
+                 "backlog_snapshot": len(snapshot)})
+    return EXIT_OK
+
+
+def cmd_admit(args, config: dict) -> int:
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if args.count is None or args.count < 0:
+        raise LoopExit(EXIT_USAGE, "--admit needs --count N (N at least 0)")
+    session = state["current"].get("session")
+    if state["phase"] != "run" or not session:
+        raise LoopExit(EXIT_USAGE, "--admit needs an entered session in phase run: run --enter first")
+    record = state["sessions"][session]
+    try:
+        if record["admitted"] + args.count > MAX_ITEMS_PER_SESSION:
+            raise AutoRunStop(STOP_SESSION_ITEM_CAP, f"{record['admitted'] + args.count} items for {session}, "
+                                                     f"limit {MAX_ITEMS_PER_SESSION} per session")
+        # Items admitted earlier in this session and not filed yet count against the run cap.
+        pending = max(0, record["admitted"] - len(record.get("filed") or []))
+        total = state["counters"]["items_filed"] + pending + args.count
+        if state["caps"]["max_items"] > 0 and total > state["caps"]["max_items"]:
+            raise AutoRunStop(STOP_ITEM_CAP, f"{total} items for the run, cap {state['caps']['max_items']}")
+    except AutoRunStop as stop:
+        return refuse(state, path, "admit", stop)
+    record["admitted"] += args.count
+    add_history(state, "admit", f"{session} count {args.count}")
+    save_state(path, state)
+    emit([f"Admitted {args.count} item(s) for {session}"],
+         {**base_payload(state, path), "session": session, "admitted": record["admitted"]})
+    return EXIT_OK
+
+
+def start_loop(config: dict, args, state: dict, filed: list[str]) -> tuple[str | None, dict]:
+    """Run `backlog_loop.py --init` over the filed ids; return (loop run id or None, its JSON)."""
+    loop_script = Path(__file__).resolve().parent / "backlog_loop.py"
+    command = [sys.executable, "-B", str(loop_script), "--init", "--mode", "specific", "--items", ",".join(filed),
+               "--plan-exit", "--auto-run", state["run_id"]]
+    if args.config is not None:
+        command += ["--config", str(args.config)]
+    done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    try:
+        payload = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if done.returncode == 0 and payload.get("run"):
+        return str(payload["run"]), payload
+    if payload.get("error") == LOOP_NO_ELIGIBLE:
+        return None, payload
+    detail = payload.get("error") or done.stderr.strip() or f"exit {done.returncode}"
+    raise AutoRunStop(STOP_LOOP_START_FAILED, f"backlog_loop.py --init failed: {detail}")
+
+
+def cmd_boundary(args, config: dict) -> int:
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if args.outcome is None:
+        raise LoopExit(EXIT_USAGE, "--boundary needs --outcome=COMPLETE, --outcome=INCOMPLETE or --outcome=CHECKPOINT")
+    session = state["current"].get("session")
+    retry = state["phase"] == "stopped" and (state.get("stop") or {}).get("reason") in BOUNDARY_RETRY_STOPS
+    if not session or (state["phase"] != "run" and not retry):
+        raise LoopExit(EXIT_USAGE, "--boundary needs an entered session in phase run: run --enter first")
+    # Only a failed loop start comes after the session and its items were counted.
+    counted = retry and state["stop"]["reason"] == STOP_LOOP_START_FAILED
+    if retry:
+        state["phase"], state["stop"], state["ended"] = "run", None, None
+    record = state["sessions"][session]
+    lines = [f"Closing session {session}: {state['current'].get('orchestration')}"]
+
+    if args.outcome == "CHECKPOINT":
+        record["attempts"] = max(0, record["attempts"] - 1)
+        record["outcome"] = "CHECKPOINT"
+        add_history(state, "boundary", f"{session} CHECKPOINT")
+        save_state(path, state)
+        emit([*lines, "Checkpoint: the same session resumes", marker(state, path)],
+             {**base_payload(state, path), "session": session, "outcome": "CHECKPOINT", "filed": []})
+        return EXIT_OK
+
+    try:
+        items = backlog_items(config)
+        snapshot = set(state["current"].get("backlog_snapshot") or [])
+        filed = sorted(item for item in items if item not in snapshot)
+        facts = read_factsheet(args.factsheet)
+        retired = [block["LABEL"] for block in facts
+                   if block.get("DISPOSITION", "").split()[:1] in (["RESOLVED"], ["DUPLICATE"])]
+        candidates = count_candidates(args.candidates_file)
+        if candidates != len(filed) + len(retired):
+            raise AutoRunStop(STOP_COUNT_MISMATCH,
+                              f"{candidates} candidates, {len(filed)} filed + {len(retired)} retired",
+                              candidates=candidates, filed=filed, retired=retired)
+        unnamed = [item for item in filed
+                   if session not in items[item].read_text(encoding="utf-8", errors="replace")]
+        if unnamed:
+            raise AutoRunStop(STOP_SOURCE_MISSING, f"filed item(s) {', '.join(unnamed)} do not name session {session}",
+                              items=unnamed)
+        repeats = []
+        for block in facts:
+            if block.get("DISPOSITION", "").split()[:1] != ["DUPLICATE"]:
+                continue
+            for token in _ID_TOKEN_RE.findall(block.get("EVIDENCE", "")):
+                for item_id, item in state["items"].items():
+                    if not item.get("closed") and cites_item(token, item_id):
+                        item["repeats"] = item.get("repeats", 0) + 1
+                        repeats.append(item_id)
+        if repeats:
+            raise AutoRunStop(STOP_ITEM_FAILED_TWICE,
+                              f"a candidate duplicates open item(s) {', '.join(sorted(set(repeats)))} this run filed",
+                              items=sorted(set(repeats)))
+        blocking = {part.strip() for part in (args.blocking or "").split(",") if part.strip()}
+        unknown = sorted(b for b in blocking if not any(same_id(b, f) for f in filed))
+        if unknown:
+            raise LoopExit(EXIT_USAGE, f"--blocking names id(s) this session did not file: {', '.join(unknown)}")
+        # The second INCOMPLETE stops before the session's items are recorded, so no
+        # item the loop never ran can block every resume.
+        if args.outcome != "COMPLETE":
+            record["incomplete"] += 0 if counted else 1
+            if record["incomplete"] >= 2:
+                raise AutoRunStop(STOP_INCOMPLETE_TWICE, f"{session} closed INCOMPLETE twice")
+
+        record["outcome"] = args.outcome
+        record["candidates"] = candidates
+        record["filed"] = filed
+        record["retired"] = retired
+        new_ids = [item_id for item_id in filed if item_id not in state["items"]]
+        for item_id in new_ids:
+            state["items"][item_id] = {
+                "session": session, "blocks_session": any(same_id(b, item_id) for b in blocking),
+                "loop_outcome": None, "loop_run": None, "closed": False, "repeats": 0,
+            }
+        # A retried --boundary counts the session and its items once.
+        state["counters"]["items_filed"] += len(new_ids)
+        if args.outcome == "COMPLETE":
+            state["counters"]["sessions_closed"] += 0 if counted else 1
+        if filed:
+            lines.append(f"Filed: {', '.join(filed)}")
+
+        loop_id = None
+        if filed:
+            loop_id, _loop_payload = start_loop(config, args, state, filed)
+            if loop_id is None:
+                lines.append(f"Loop: {LOOP_NO_ELIGIBLE} The filed items stay open.")
+        if loop_id:
+            record["loop_run"] = loop_id
+            state["current"]["loop_run"] = loop_id
+            for item_id in filed:
+                state["items"][item_id]["loop_run"] = loop_id
+            state["phase"] = "backlog"
+            # The backlog phase is judged against the tree as it stood when the loop started.
+            baseline = dirty_baseline(config)
+            if baseline is not None:
+                state["git_baseline"] = baseline
+            lines.append(f"Loop run {loop_id} started over {len(filed)} item(s)")
+            next_line = None
+        else:
+            master = require_master(config, state)
+            status = master_status(master)
+            next_line = first_line(first_open_session(master, Path(config["_project_root"])))
+            if is_complete(status) or next_line == "NEXT: none":
+                lines.append(end_plan_complete(state, "boundary"))
+            elif awaits_user(status):
+                raise AutoRunStop(STOP_PLAN_AWAITING_USER, f"Master Plan status: {status}")
+            elif next_line.startswith("NEXT_UNSCAFFOLDED:"):
+                raise AutoRunStop(STOP_NEXT_UNSCAFFOLDED, next_line)
+            else:
+                lines.append(next_line)
+        state["current"]["next"] = next_line
+    except AutoRunStop as stop:
+        return refuse(state, path, "boundary", stop)
+
+    add_history(state, "boundary", f"{session} {args.outcome} filed {len(filed)} retired {len(retired)}")
+    save_state(path, state)
+    if state["phase"] == "done":
+        lines += stop_summary(state, path)[:2]
+    emit([*lines, marker(state, path)],
+         {**base_payload(state, path), "session": session, "outcome": args.outcome, "filed": filed,
+          "retired": retired, "candidates": candidates, "loop_run": loop_id, "next": next_line})
+    return EXIT_OK
+
+
+def cmd_loop_candidate(args, config: dict) -> int:
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if state["phase"] != "backlog":
+        raise LoopExit(EXIT_USAGE, "--loop-candidate applies in phase backlog only")
+    if not args.label or args.kind not in ("bug", "error"):
+        raise LoopExit(EXIT_USAGE, "--loop-candidate needs --label TEXT and --class bug|error")
+    entry = {"at": now_iso(), "label": args.label, "class": args.kind, "claim": args.claim,
+             "source": args.source, "loop_run": state["current"].get("loop_run")}
+    state["loop_candidates"].append(entry)
+    add_history(state, "loop-candidate", args.label)
+    save_state(path, state)
+    emit([f"Recorded loop candidate {len(state['loop_candidates'])}: {args.label}"],
+         {**base_payload(state, path), "loop_candidates": len(state["loop_candidates"])})
+    return EXIT_OK
+
+
+def cmd_stop(args, config: dict) -> int:
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if args.reason is None:
+        raise LoopExit(EXIT_USAGE, f"--stop needs --reason {'|'.join(MANUAL_STOP_REASONS)}")
+    if state["phase"] in ("done", "stopped"):
+        raise LoopExit(EXIT_USAGE, f"run {state['run_id']} has already ended (phase {state['phase']})")
+    lines = write_stop(state, path, "stop", args.reason, args.detail or args.reason)
+    emit([*lines, marker(state, path)],
+         {**base_payload(state, path), "stop": args.reason, "resume": resume_command(state)})
+    return EXIT_OK
+
+
+def status_lines(state: dict, path: Path) -> list[str]:
+    counters = state["counters"]
+    lines = [
+        f"Auto run {state['run_id']}: phase {state['phase']}, seq {state['seq']}, plan {state['plan']}",
+        (
+            f"sessions entered {len(state['sessions'])} of {state['caps']['max_sessions']} "
+            f"(closed {counters['sessions_closed']}), "
+            f"items filed {counters['items_filed']} of {state['caps']['max_items']}, "
+            f"items closed {counters['items_closed']}"
+        ),
+        f"current session: {state['current'].get('session')}",
+        f"state file: {state_text(path)}",
+    ]
+    if state.get("stop"):
+        lines.append(f"stop: {state['stop'].get('reason')}: {state['stop'].get('detail')}")
+    return [line for line in lines if not line.startswith(MARKER_PREFIX)]
+
+
+def cmd_status(args, config: dict) -> int:
+    if args.run:
+        path = resolve_state_path(config, args.run)
+        state = load_state(path)
+        emit(status_lines(state, path), {**base_payload(state, path), "record": state})
+        return EXIT_OK
+    runs_dir = runs_dir_of(config)
+    overviews, lines = [], []
+    for path in sorted(runs_dir.glob("*.json")) if runs_dir.is_dir() else []:
+        try:
+            state = load_state(path)
+        except LoopExit as exc:
+            lines.append(f"{path.stem}: unreadable: {exc.message}")
+            continue
+        lines.append(f"{state['run_id']}: phase {state['phase']}, plan {state['plan']}")
+        overviews.append(base_payload(state, path))
+    if not overviews and not lines:
+        lines.append("No auto runs.")
+    emit(lines, {"runs": overviews})
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+class AutoRunParser(argparse.ArgumentParser):
+    """argparse exits 2 on a usage error; here 2 means a bad state file, so use 1."""
+
+    def error(self, message):
+        raise LoopExit(EXIT_USAGE, f"usage error: {message}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = AutoRunParser(description="Run-state writer for /planwise run --auto-run.", allow_abbrev=False)
+    parser.add_argument("--config", type=Path, default=None, help="Path to config.yaml.")
+    parser.add_argument("--init", action="store_true", help="Create the run and resolve the first session.")
+    parser.add_argument("--enter", action="store_true", help="Enter the next session and issue the owner token.")
+    parser.add_argument("--admit", action="store_true", help="Check the item caps before the author dispatch.")
+    parser.add_argument("--boundary", action="store_true", help="Close a session and start the next step.")
+    parser.add_argument("--loop-candidate", action="store_true", dest="loop_candidate",
+                        help="Record a candidate found during the backlog phase.")
+    parser.add_argument("--stop", action="store_true", help="Record a stop reason and end the run.")
+    parser.add_argument("--status", action="store_true", help="Print one run, or list every run.")
+    parser.add_argument("--run", default=None, help="Run id (file stem) or path to the state file.")
+    parser.add_argument("--plan", default=None, help="With --init: the Master Plan file.")
+    parser.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS, dest="max_sessions",
+                        help=f"With --init: the session cap (default {DEFAULT_MAX_SESSIONS}).")
+    parser.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS, dest="max_items",
+                        help=f"With --init: the filed-item cap (default {DEFAULT_MAX_ITEMS}).")
+    parser.add_argument("--count", type=int, default=None, help="With --admit: the number of items to file.")
+    parser.add_argument("--outcome", choices=list(OUTCOMES), default=None, help="With --boundary: the outcome.")
+    parser.add_argument("--candidates-file", type=Path, default=None, dest="candidates_file",
+                        help="With --boundary: the session's candidates file; each block opens with a label: line.")
+    parser.add_argument("--factsheet", type=Path, default=None,
+                        help="With --boundary: the preflight fact sheet; LABEL/DISPOSITION/EVIDENCE blocks.")
+    parser.add_argument("--blocking", default=None,
+                        help="With --boundary: comma-separated filed ids that block their session.")
+    parser.add_argument("--label", default=None, help="With --loop-candidate: the candidate label.")
+    parser.add_argument("--class", default=None, dest="kind", help="With --loop-candidate: bug or error.")
+    parser.add_argument("--claim", default=None, help="With --loop-candidate: the claim.")
+    parser.add_argument("--source", default=None, help="With --loop-candidate: the source item or file.")
+    parser.add_argument("--reason", choices=list(MANUAL_STOP_REASONS), default=None, help="With --stop: the reason.")
+    parser.add_argument("--detail", default=None, help="With --stop: one line of detail.")
+    return parser
+
+
+def _fix_stdout() -> None:
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding and encoding.lower() != "utf-8" and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    _fix_stdout()
+    try:
+        args = build_parser().parse_args(argv)
+        actions = [name for name in ACTIONS if getattr(args, name)]
+        if len(actions) != 1:
+            raise LoopExit(
+                EXIT_USAGE,
+                "give exactly one of --init, --enter, --admit, --boundary, --loop-candidate, --stop, --status",
+            )
+        try:
+            config = load_config(Path(__file__), config_path=args.config)
+        except FileNotFoundError as exc:
+            raise LoopExit(EXIT_USAGE, str(exc))
+        handler = {
+            "init": cmd_init, "enter": cmd_enter, "admit": cmd_admit, "boundary": cmd_boundary,
+            "loop_candidate": cmd_loop_candidate, "stop": cmd_stop, "status": cmd_status,
+        }[actions[0]]
+        return handler(args, config)
+    except LoopExit as exc:
+        emit([exc.message], {"error": exc.message, **exc.extra})
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
