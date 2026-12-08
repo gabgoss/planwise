@@ -2,7 +2,8 @@
 name: plan-author
 description: >
   Authors the task bodies of one plan session for /planwise plan when
-  context.plan_authoring is delegated: writes the session's bodies files from
+  context.plan_authoring is delegated, or when the workflow mode falls back to
+  the per-session dispatches: writes the session's bodies files from
   the metadata spec, the plan_build.py keys output and the plan-notes state
   file, lints it, records progress, and stops. Returns BLOCKED when the notes
   file's Open Questions section is not empty. Never writes a task file and

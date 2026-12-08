@@ -237,6 +237,45 @@ def test_card_delegated_next_follows_the_delegated_loop(project):
     assert "/planwise:plan-bodies" not in workflow[0]  # the slash form sends a caller to the Skill tool
 
 
+def test_card_workflow_next_launches_without_the_question(project):
+    config = project / "planwise" / "config.yaml"
+    config.write_text(CONFIG_YAML.replace("plan_authoring: inline", "plan_authoring: workflow"), encoding="utf-8")
+    lines = block(run_router(project).stdout)
+    assert field(lines, "context.plan_authoring") == "workflow"
+    assert "NEXT: workflow" in lines
+    steps = numbered_steps(lines)
+    assert len(steps) == 8
+    assert 'plan_build.py" keys --spec ' in steps[0]
+    assert "{Abbrev}-bodies-plan.md inline" in steps[1]
+    assert "{Abbrev}-PlanNotes.md from templates/plan-notes.md" in steps[2]
+    assert "Open Question" in steps[3] and "## Decisions" in steps[3]
+    assert "planwise:plan-bodies" in steps[4] and "(a workflow, not a skill)" in steps[4]
+    assert "/planwise:plan-bodies" not in steps[4]
+    assert "scriptPath" in steps[4] and "workflows/plan-bodies.js" in steps[4]
+    # after the workflow returns, the card points to the plan handler's yes path
+    assert "plan handler's yes path" in steps[5]
+    for name in ("clean_sessions", "caller_actions", "open_questions", "Plan Boundary Note"):
+        assert name in steps[5]
+    assert 'plan_build.py" lint --spec ' in steps[6] and "until exit 0" in steps[6]
+    assert 'plan_build.py" build --spec ' in steps[7]
+    assert not any(ln.startswith("when the Workflow tool is listed") for ln in lines)  # the delegated opt-in line
+    fallback = [ln for ln in lines if "planwise:plan-author" in ln and not ln[0].isdigit()]
+    assert len(fallback) == 1
+    assert fallback[0] == plan_preflight.NEXT_WORKFLOW_FALLBACK
+    assert any(ln.startswith("when mcp__planwise__build_plan is listed, call it") for ln in lines)
+    assert "do not Read a template other than templates/plan-notes.md" in lines
+    assert NEXT_SENTENCES[0] in lines
+
+
+def test_card_absent_key_reads_workflow(project):
+    config = project / "planwise" / "config.yaml"
+    config.write_text(CONFIG_YAML.replace("  plan_authoring: inline\n", ""), encoding="utf-8")
+    assert "plan_authoring" not in config.read_text(encoding="utf-8")
+    lines = block(run_router(project).stdout)
+    assert field(lines, "context.plan_authoring") == "workflow"
+    assert "NEXT: workflow" in lines
+
+
 def test_card_absent_index_prints_a_distinct_unavailable_value(project):
     (project / "planwise" / "Plans" / "00-Index-Plans.md").unlink()
     lines = block(run_router(project).stdout)
