@@ -330,6 +330,7 @@ Before completing `/planwise plan`, verify:
 [ ] Task files follow naming: {Abbrev}-S{XX}-{YY}-{##}-{Agent}-{Task}.md
 [ ] Recovery file initialized
 [ ] Outputs/ folder created
+[ ] If the Master Plan cites {Abbrev}-Design-Document.md, that file exists beside the Master Plan
 [ ] All files follow naming conventions
 [ ] Plans index regenerated (generate_plans_index.py --write; no hand-written row)
 [ ] Session token estimates validated (< `practical_session_limit` per session — 100K on Pro, 400K on Max; see `references/session-context-budget.md` §5)

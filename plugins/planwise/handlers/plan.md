@@ -150,9 +150,21 @@ The flag runs ahead of mode detection only to be noticed. Turn 1 first finishes 
 Passing the flag approves this one plan-mode plan: the plugin's hooks module answers both plan dialogs. Without the module the dialogs render and you answer them. Whatever message comes next within 5 minutes is covered, so send nothing else. The limits are in `handlers/backlog-Part-2-LoopMode.md` § Route C in a loop run.
 
 1. **Turn 1.** Print `Send any message within 5 minutes to start the plan-mode design pass.` Then end the turn on this exact line, unfenced, with nothing after it: `PLANWISE PLAN-MODE: command=plan policy=auto`
-2. **Turn 2.** Call `EnterPlanMode`. Explore and design with foreground agents. Write the plan-mode plan file. Call `ExitPlanMode`, then continue with Steps 1-9 and the plan file as the approved approach. Keep all of this in one turn.
+2. **Turn 2.** Call `EnterPlanMode`. Explore and design with foreground agents. Write the plan-mode plan file. Call `ExitPlanMode`, then continue with Steps 1-9, where the [Design Document Step](#design-document-step) adopts the plan file as the approved approach. Keep all of this in one turn.
 
 When the previous answer ended on that line, this is turn 2.
+
+#### Design Document Step
+
+This step adopts an approved plan-mode design into the plan folder. [Standard Step 2](plan-Part-2-GatherAndGenerate.md#step-2-validate) and [Discovery Step 2](plan-discovery.md#discovery-step-2-validate-and-design) call it.
+
+1. **Find the source.** Use only a path the conversation names, such as the path `ExitPlanMode` printed or a path the user typed, and never take the newest file under `~/.claude/plans/`. The newest file may belong to another session.
+2. **No path.** When no path names a plan-mode file, skip this step: write no copy and no reference.
+3. **Copy.** Write `{plans_dir}/{PlanName}/{Abbrev}-Design-Document.md`. Its first line is `> Source: {source path}, copied {date}`. Write the source path with the home folder as `~`, so no user name reaches the repo. A blank line follows, then the source text as is. Add no template and change no other text.
+4. **Time the write.** The `build` command guards its output folder, so the two plan types write the copy at different times. The fallback path runs no guard, so it writes the copy with the Master Plan.
+   - A Meta plan writes the copy before its first `build`. The guard reads `Meta-{Abbrev}/`, and the copy sits in the parent of that folder.
+   - A Standard plan writes the copy after the first `build` that writes `{Abbrev}-build-manifest.json`. The guard reads the plan folder, and it refuses a folder that holds files and no manifest.
+5. **Cite.** The Master Plan cites the copy as the approved design. [Part 2](plan-Part-2-GatherAndGenerate.md#steps-4-7-generate-files) gives the Standard citation, and [Discovery Step 4](plan-discovery.md#discovery-step-4-generate-meta-plan-files) gives the Meta citation.
 
 #### Discovery Mode (Meta-Plan Creation)
 
