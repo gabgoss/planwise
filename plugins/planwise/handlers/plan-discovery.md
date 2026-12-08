@@ -55,6 +55,7 @@ Use `AskUserQuestion` to collect:
 3. **Confirm context exceeds 100K:** Sum total source tokens. If < 100K, recommend Standard plan instead
 4. **Group sources by domain/topic:** Each group becomes a discovery sprint or session focus area
 5. **Define expected Consolidated Context Parts:** One part per execution scope (each part < 22K measured tokens), with anticipated `Scope:` values. State the target in bytes beside the token figure, and add a split index when the estimate is within 20% of the ceiling.
+6. **Adopt the design:** run the [Design Document Step](plan.md#design-document-step). A Meta plan writes the copy now, before its first `build`. Create `{plans_dir}/{PlanName}/` for the write when it is absent.
 
 ## Discovery Step 3: Create Folder Structure
 
@@ -92,6 +93,7 @@ Use standard templates with the following overrides:
 - List all source files/documents to be read (by reference, not loaded into the Master Plan)
 - Expected output: Number and topics of Consolidated Context Parts
 - Headings: the metadata spec keeps `Discovery Inputs` in the master plan's `optional_sections`. Its `Source Material`, `Expected Consolidated Context Parts`, `Hypotheses` and `User-Action Gates` H3s then carry the source list, the Parts with their Scope, the hypotheses and the gates. Never add these as `Plan-Specific Sections` H3s
+- Design copy: when Discovery Step 2 wrote a copy, it is row 1 of `Source Material`, with Location `../{Abbrev}-Design-Document.md`
 - Hypotheses: write a row only for a claim a task in this plan tests. Name that task in Confirmed By. Give the task an execution step that tests the claim and a success criterion that returns CONFIRMED, REFUTED or UNVERIFIED. The session's orchestrator writes the verdict into Status when it closes the session. The scaffolder strips the template comment under Hypotheses, so this bullet is the copy a scaffolded plan's author reads
 
 **Sprint Plan overrides:**

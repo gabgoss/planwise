@@ -74,7 +74,7 @@ All directory paths resolve as `{planwise_root}/{dir_name}` (e.g., `planwise/Pla
 ---
 
 > [!practice] Session-Level Effort for Large Plans
-> This handler executes inline in the calling session. With `context.plan_authoring` at its default `inline`, no planner agent is dispatched, so no agent carries an `effort:` frontmatter field. With `delegated`, `planwise:plan-author` writes the task bodies (Part 2, Steps 4-7), and it pins no `effort:`, so the session level governs it too. On the fan-out scaffold path (`handlers/plan-scaffolding.md` Step 4), this session does dispatch agents: `planwise:ei-extractor` and `planwise:sprint-scaffolder` pin `effort: high`, and `planwise:scaffold-harmonizer` pins `effort: medium`, so the session level does not govern those three. For a large or multi-sprint scaffold, consider running `/effort high` (or your project's measured preference) before invoking this command, or set a standing default in *your own project's* `.claude/settings.json` (`effortLevel`, or a per-model entry under `modelSettings`). The plugin pins `effort:` only on the agents it measured and on agents it assigned by role class (`references/agent-authoring.md` § Shipped Effort Levels); nothing it ships changes the session level. This recommendation is advisory only.
+> This handler executes inline in the calling session. `context.plan_authoring` defaults to `workflow`. With `inline`, no `planwise:plan-author` agent is dispatched, so no planner agent carries an `effort:` frontmatter field. With `workflow`, the plan-bodies workflow dispatches its own agents, or the `delegated` dispatches when it falls back. `planwise:plan-preflight`, the workflow's first agent, pins `effort: high` in `agents/plan-preflight.md`. With `delegated`, `planwise:plan-author` writes the task bodies (Part 2, Steps 4-7), and it pins no `effort:`, so the session level governs it too. On the fan-out scaffold path (`handlers/plan-scaffolding.md` Step 4), this session does dispatch agents: `planwise:ei-extractor` and `planwise:sprint-scaffolder` pin `effort: high`, and `planwise:scaffold-harmonizer` pins `effort: medium`, so the session level does not govern those three. For a large or multi-sprint scaffold, consider running `/effort high` (or your project's measured preference) before invoking this command, or set a standing default in *your own project's* `.claude/settings.json` (`effortLevel`, or a per-model entry under `modelSettings`). The plugin pins `effort:` only on the agents it measured and on agents it assigned by role class (`references/agent-authoring.md` § Shipped Effort Levels); nothing it ships changes the session level. This recommendation is advisory only.
 
 ---
 
@@ -150,9 +150,21 @@ The flag runs ahead of mode detection only to be noticed. Turn 1 first finishes 
 Passing the flag approves this one plan-mode plan: the plugin's hooks module answers both plan dialogs. Without the module the dialogs render and you answer them. Whatever message comes next within 5 minutes is covered, so send nothing else. The limits are in `handlers/backlog-Part-2-LoopMode.md` § Route C in a loop run.
 
 1. **Turn 1.** Print `Send any message within 5 minutes to start the plan-mode design pass.` Then end the turn on this exact line, unfenced, with nothing after it: `PLANWISE PLAN-MODE: command=plan policy=auto`
-2. **Turn 2.** Call `EnterPlanMode`. Explore and design with foreground agents. Write the plan-mode plan file. Call `ExitPlanMode`, then continue with Steps 1-9 and the plan file as the approved approach. Keep all of this in one turn.
+2. **Turn 2.** Call `EnterPlanMode`. Explore and design with foreground agents. Write the plan-mode plan file. Call `ExitPlanMode`, then continue with Steps 1-9, where the [Design Document Step](#design-document-step) adopts the plan file as the approved approach. Keep all of this in one turn.
 
 When the previous answer ended on that line, this is turn 2.
+
+#### Design Document Step
+
+This step adopts an approved plan-mode design into the plan folder. [Standard Step 2](plan-Part-2-GatherAndGenerate.md#step-2-validate) and [Discovery Step 2](plan-discovery.md#discovery-step-2-validate-and-design) call it.
+
+1. **Find the source.** Use only a path the conversation names, such as the path `ExitPlanMode` printed or a path the user typed, and never take the newest file under `~/.claude/plans/`. The newest file may belong to another session.
+2. **No path.** When no path names a plan-mode file, skip this step: write no copy and no reference.
+3. **Copy.** Write `{plans_dir}/{PlanName}/{Abbrev}-Design-Document.md`. Its first line is `> Source: {source path}, copied {date}`. Write the source path with the home folder as `~`, so no user name reaches the repo. A blank line follows, then the source text as is. Add no template and change no other text.
+4. **Time the write.** The `build` command guards its output folder, so the two plan types write the copy at different times. The fallback path runs no guard, so it writes the copy with the Master Plan.
+   - A Meta plan writes the copy before its first `build`. The guard reads `Meta-{Abbrev}/`, and the copy sits in the parent of that folder.
+   - A Standard plan writes the copy after the first `build` that writes `{Abbrev}-build-manifest.json`. The guard reads the plan folder, and it refuses a folder that holds files and no manifest.
+5. **Cite.** The Master Plan cites the copy as the approved design. [Part 2](plan-Part-2-GatherAndGenerate.md#steps-4-7-generate-files) gives the Standard citation, and [Discovery Step 4](plan-discovery.md#discovery-step-4-generate-meta-plan-files) gives the Meta citation.
 
 #### Discovery Mode (Meta-Plan Creation)
 

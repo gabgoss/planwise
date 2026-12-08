@@ -144,7 +144,7 @@ MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     ("token_saver_orchestrator_advisory", "measured"),
     ("token_saver_session_checkpoint", "{window: 400000, turns: 194}"),
     ("run_layer_stop", "off"),
-    ("plan_authoring", "inline"),
+    ("plan_authoring", "workflow"),
     # Last CLI build planwise confirmed this project's harness against. This
     # is consumer-side, mutable state -- NOT a version pin baked into shipped
     # plugin source (see references/verify-against-shipped-artifact.md for why

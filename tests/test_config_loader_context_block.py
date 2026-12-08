@@ -313,7 +313,7 @@ class TestGetTokenSaverExtensionConfigDefaults(unittest.TestCase):
             {"window": 400000, "turns": 194},
         )
         self.assertEqual(result["run_layer_stop"], "off")
-        self.assertEqual(result["plan_authoring"], "inline")
+        self.assertEqual(result["plan_authoring"], "workflow")
 
     def test_absent_keys_within_a_present_context_block_use_defaults(self):
         config = {"context": {"plan_tier": "pro"}}
@@ -468,10 +468,15 @@ class TestGetTokenSaverExtensionConfigCoercion(unittest.TestCase):
         result = config_loader.get_token_saver_extension_config(config)
         self.assertEqual(result["run_layer_stop"], "off")
 
-    def test_plan_authoring_absent_key_defaults_to_inline(self):
+    def test_plan_authoring_absent_key_defaults_to_workflow(self):
         config = {"context": {"plan_tier": "pro"}}
         result = config_loader.get_token_saver_extension_config(config)
-        self.assertEqual(result["plan_authoring"], "inline")
+        self.assertEqual(result["plan_authoring"], "workflow")
+
+    def test_plan_authoring_accepts_workflow(self):
+        config = {"context": {"plan_authoring": "workflow"}}
+        result = config_loader.get_token_saver_extension_config(config)
+        self.assertEqual(result["plan_authoring"], "workflow")
 
     def test_plan_authoring_accepts_delegated(self):
         config = {"context": {"plan_authoring": "delegated"}}
@@ -491,7 +496,7 @@ class TestGetTokenSaverExtensionConfigCoercion(unittest.TestCase):
     def test_plan_authoring_unrecognized_value_falls_back(self):
         config = {"context": {"plan_authoring": "sometimes"}}
         result = config_loader.get_token_saver_extension_config(config)
-        self.assertEqual(result["plan_authoring"], "inline")
+        self.assertEqual(result["plan_authoring"], "workflow")
 
     def test_plan_authoring_non_string_falls_back(self):
         # Neither enum word is a YAML boolean, so no bool mapping exists: a
@@ -499,7 +504,7 @@ class TestGetTokenSaverExtensionConfigCoercion(unittest.TestCase):
         for value in (True, False, 1, None):
             config = {"context": {"plan_authoring": value}}
             result = config_loader.get_token_saver_extension_config(config)
-            self.assertEqual(result["plan_authoring"], "inline", repr(value))
+            self.assertEqual(result["plan_authoring"], "workflow", repr(value))
 
     def test_plan_authoring_bare_yaml_scalar_round_trips(self):
         # The exact text a consumer writes in config.yaml, parsed the way the
@@ -567,9 +572,9 @@ class TestMergeContextSubkeysAddsSprint08Keys(unittest.TestCase):
         self.assertIn("  run_layer_stop: off\n", result)
         # The added line is whole, on its own line, and inside the block.
         lines = result.split("\n")
-        self.assertIn("  plan_authoring: inline", lines)
-        self.assertEqual(lines.count("  plan_authoring: inline"), 1)
-        self.assertGreater(lines.index("  plan_authoring: inline"), lines.index("context:"))
+        self.assertIn("  plan_authoring: workflow", lines)
+        self.assertEqual(lines.count("  plan_authoring: workflow"), 1)
+        self.assertGreater(lines.index("  plan_authoring: workflow"), lines.index("context:"))
 
     def test_already_present_plan_authoring_is_skipped_not_replaced(self):
         text = "context:\n  token_saver: true\n  plan_authoring: delegated\n"
