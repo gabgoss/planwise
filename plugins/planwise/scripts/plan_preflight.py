@@ -13,8 +13,9 @@ holds every value a plan session would otherwise spend tool calls computing:
   directory, or `(unavailable: <reason>)` when the index cannot be read;
 - `fill_inventory`, per template kind, the distinct FILL marker names the
   scaffold renderer emits for a one-of-each spec with no optional sections;
-- a `NEXT:` block for the configured authoring mode (`inline` or `delegated`),
-  plus what is already done and what not to do.
+- a `NEXT:` block for the configured authoring mode (`workflow`, `delegated` or
+  `inline`), plus what is already done and what not to do. An absent
+  `plan_authoring` key reads as `workflow`.
 
 Each add-on field fails on its own: a failed field prints
 `<field>: (unavailable: <ExcType>)` and the card then prints no NEXT block.
@@ -48,6 +49,10 @@ NEXT_TOOL = ("when mcp__planwise__build_plan is listed, call it for keys, lint a
 NEXT_WORKFLOW = ("when the Workflow tool is listed, ask the opt-in question in the plan handler before step 4, "
                  "and on a yes call the Workflow tool with name planwise:plan-bodies (a workflow, not a skill) "
                  "in place of the per-session dispatches")
+NEXT_WORKFLOW_FALLBACK = ("if the Workflow tool cannot launch (the plan handler's Fallback sentence lists "
+                          "each case), dispatch "
+                          "planwise:plan-author once per session in order (Agent tool, run_in_background: false), "
+                          "as the delegated mode does")
 NEXT_NO_TEMPLATE = "do not Read a template"
 NEXT_NO_TEMPLATE_DELEGATED = "do not Read a template other than templates/plan-notes.md"
 NEXT_NO_TASK_FILE = "do not Write a task file; write bodies"
@@ -167,6 +172,23 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
         ]
         no_template = NEXT_NO_TEMPLATE_DELEGATED
         workflow = [NEXT_WORKFLOW]
+    elif mode == "workflow":
+        steps = [
+            keys,
+            f"Write {plan_bodies} inline (the MASTER and sprint documents)",
+            "Write <bodies-dir>/{Abbrev}-PlanNotes.md from templates/plan-notes.md",
+            ("put every recorded Open Question to the user, write each answer under ## Decisions, "
+             "and reset ## Open Questions to none"),
+            ("call the Workflow tool with name planwise:plan-bodies (a workflow, not a skill), "
+             "with no opt-in question, then wait for its task-notification; if the name does not "
+             "resolve, call it with scriptPath <plugin_root>/workflows/plan-bodies.js"),
+            ("when it returns, follow the plan handler's yes path: act on clean_sessions, "
+             "caller_actions and open_questions, then write the Plan Boundary Note"),
+            f"{lint}   (repeat until exit 0)",
+            build,
+        ]
+        no_template = NEXT_NO_TEMPLATE_DELEGATED
+        workflow = [NEXT_WORKFLOW_FALLBACK]
     else:
         steps = [
             keys,

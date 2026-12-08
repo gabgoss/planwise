@@ -135,3 +135,53 @@ def test_handler_launch_step_matches_the_script_contract():
     assert "Do not call `ScheduleWakeup`" in step
     assert "/planwise:plan-bodies" not in step  # the slash form sends a caller to the Skill tool
     assert "`plugin_root`" not in step  # the caller passes no plugin path
+
+
+def test_handler_workflow_mode_launches_without_the_question():
+    text = HANDLER.read_text(encoding="utf-8")
+    start = text.index("#### Plan Authoring Mode")
+    section = text[start:text.index("### Step 8", start)]
+    heading = section.splitlines()[0]
+    assert "(`workflow` by default)" in heading
+    assert "returns `inline`, `delegated` or `workflow`" in section
+    assert "any other value reads as `workflow`" in section
+    bullet_start = section.index("- **`workflow`**")
+    bullet = section[bullet_start:section.index("\n", bullet_start)]
+    assert "with no opt-in question" in bullet
+    assert "also under Auto Mode" in bullet
+    assert "put every recorded Open Question to the user" in bullet
+    assert "fall back to the delegated dispatches" in bullet
+    assert "On the fallback path, run inline" in bullet
+    # the delegated mode keeps its opt-in question
+    assert "ask the user once with `AskUserQuestion`" in section
+
+
+def _workflow_section_and_bullet():
+    text = HANDLER.read_text(encoding="utf-8")
+    start = text.index("#### Plan Authoring Mode")
+    section = text[start:text.index("### Step 8", start)]
+    bullet_start = section.index("- **`workflow`**")
+    return section, section[bullet_start:section.index("\n", bullet_start)]
+
+
+def test_handler_workflow_mode_orders_the_plan_bodies_before_the_notes():
+    # The launch's Preflight Globs the plan bodies file, so the workflow bullet itself
+    # orders keys, the plan bodies file and the notes file, and says the workflow
+    # replaces item 4's session bodies.
+    _section, bullet = _workflow_section_and_bullet()
+    keys = bullet.index("`keys`")
+    plan_bodies = bullet.index("`{Abbrev}-bodies-plan.md`")
+    notes = bullet.index("item 1")
+    assert keys < plan_bodies < notes
+    assert "replaces item 4's session bodies" in bullet
+
+
+def test_handler_states_one_fallback_list():
+    section, bullet = _workflow_section_and_bullet()
+    start = section.index("Fallback", section.index("**Workflow opt-in, before item 2.**"))
+    fallback = section[start:section.index("\n", start)]
+    fallback = fallback[:fallback.index(". ") + 1]
+    for case in ("not include `Workflow`", "listed but disabled", "host refuses the call", "`scriptPath`"):
+        assert case in fallback, case
+    assert section.count("host refuses the call") == 1  # one list, in one place
+    assert "Fallback sentence" in bullet  # the workflow bullet points to it

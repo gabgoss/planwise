@@ -1085,7 +1085,7 @@ def get_effective_token_saver_config(config: dict, plan_override=None) -> dict:
 
 _TOKEN_SAVER_ADVISORY_VALUES = ("measured", "off")
 _RUN_LAYER_STOP_VALUES = frozenset({"off", "on"})
-_PLAN_AUTHORING_VALUES = frozenset({"inline", "delegated"})
+_PLAN_AUTHORING_VALUES = frozenset({"inline", "delegated", "workflow"})
 
 
 def _as_int_default(value, default: int) -> int:
@@ -1130,7 +1130,8 @@ def get_token_saver_extension_config(config: dict) -> dict:
     `get_token_saver_config` already reads. They live in their own accessor
     rather than being folded into that function, because that function's
     docstring and existing callers assume exactly the original six-key
-    shape. Defaults are conservative / uncalibrated sentinels:
+    shape. Defaults are conservative / uncalibrated sentinels, except
+    plan_authoring, whose default is the chosen mode, not the cheapest:
 
       * token_saver_injection_ceiling       -> 40000 (the doctor
         sweep's per-glob-family worst-case warning ceiling. MUST agree with
@@ -1157,12 +1158,14 @@ def get_token_saver_extension_config(config: dict) -> dict:
         value falls back to "off". off = the shipped loop; on = the run
         handler stops at each dependency layer's Recovery reconcile instead
         of continuing to the next layer)
-      * plan_authoring                      -> "inline"
-        (enum "inline" | "delegated"; no boolean mapping, because neither
-        word is a YAML boolean; any other value -- another string, a bool,
-        an int, None -- falls back to "inline". inline = the plan handler
-        writes every task body itself; delegated = the plan handler
-        dispatches planwise:plan-author once per session to write them)
+      * plan_authoring                      -> "workflow"
+        (enum "inline" | "delegated" | "workflow"; no boolean mapping,
+        because none of the three words is a YAML boolean; any other value
+        -- another string, a bool, an int, None -- falls back to
+        "workflow". workflow = the plan handler launches the plan-bodies
+        workflow with no opt-in question; delegated = the plan handler
+        dispatches planwise:plan-author once per session to write the
+        bodies; inline = the plan handler writes every task body itself)
     """
     context = config.get("context", {})
     if not isinstance(context, dict):
@@ -1185,11 +1188,11 @@ def get_token_saver_extension_config(config: dict) -> dict:
     else:
         run_layer_stop = "off"
 
-    plan_authoring = context.get("plan_authoring", "inline")
+    plan_authoring = context.get("plan_authoring", "workflow")
     if isinstance(plan_authoring, str) and plan_authoring.strip().lower() in _PLAN_AUTHORING_VALUES:
         plan_authoring = plan_authoring.strip().lower()
     else:
-        plan_authoring = "inline"
+        plan_authoring = "workflow"
 
     return {
         "token_saver_injection_ceiling": _as_int_default(
