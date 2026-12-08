@@ -92,6 +92,7 @@ The annotations are inert during ordinary interactive runs — they guide Auto M
 Parse `$ARGUMENTS` to identify the orchestration file:
 - `$1` or `@file` syntax -- path to an orchestration file, a Master Plan, or one task file (a file with a `**Task ID:**` line). A task file runs that one task, and Step 0.2 item 6 says which orchestration the other items read.
 - `--resume` -- optional flag. Recorded for Step 1.3; it changes nothing in Phase 0.
+- In an auto run (`--auto-run`, or `--auto-resume <run-id>`; with `--auto-run`, optional `--max-sessions <n>` and `--max-items <n>`): before Step 0.2, follow `handlers/run-Part-2-AutoRun.md` heading "Start Turn" for `--auto-run` or heading "Entry" for `--auto-resume`.
 
 <!-- AUTO-MODE: critical -->
 If no argument provided, ask the user:
@@ -234,6 +235,8 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 > [!binding] Find out who is acting before a re-entry dispatches
 > Run this step when the Recovery file reads `**Session Status:** IN_PROGRESS`. Print its `**Orchestrator:**` line and the last Change Log row (status and date) as a Step 1.2a structural finding. Ask the user who owns the session, and dispatch nothing until the user answers. On a takeover, write your own `**Orchestrator:**` line and a Change Log row with Status `OWNER` and both tokens in Notes. Skip this step only when `--resume` was passed and the three Step 1.3 conditions hold. See [session-execution-protocol.md §4, "A Re-Entry Finds Out Who Is Acting Before It Dispatches"](../references/session-execution-protocol.md#a-re-entry-finds-out-who-is-acting-before-it-dispatches).
 
+In an auto run, an `**Orchestrator:**` line that holds this run's owner token takes over, and a foreign token stops the run: see `handlers/run-Part-2-AutoRun.md` heading "Entry".
+
 ### Step 1.2: CONFIRM
 
 Output the confirmation block. See [examples/confirmation-block.md](../examples/confirmation-block.md) for correctly formatted examples (standard, multiple files, fresh session, recovery, and structural-finding variants).
@@ -274,6 +277,8 @@ Only proceed after user approval. If Step 1.2a surfaced a structural finding, th
 >
 > When all three hold: append `Resume: --resume accepted — {the Next Dispatch line}` to the Step 1.2 `CONTEXT LOADED` block, log a Recovery Change Log row `RESUMED (--resume)` and write this orchestrator's `**Orchestrator:**` line in the same Recovery write, and proceed to Phase 2 with no question asked. Phase 0, Step 1.1, Step 1.1a, and Step 1.2 are NOT skipped — their reads are what a re-entry needs.
 > When any condition fails: ignore the flag, append `Resume: --resume ignored — {the failing condition}` to the block, and ask as usual. A structural finding at Step 1.2a always asks, flag or no flag.
+
+In an auto run, `auto_run.py --enter` exit 0 is the approval, and a Step 1.2a structural finding stops the run: see `handlers/run-Part-2-AutoRun.md` heading "Entry".
 
 ---
 
@@ -437,12 +442,16 @@ If a tool-permission prompt denies a write during dispatch or execution (DIRECT 
 3. Never re-issue the identical batch in the same mode.
 4. On resumption, apply only the remainder, recording any unclearable edit as a non-blocking residual in the Summary.
 
+In an auto run, a denied write files a candidate that carries an open question, and the session continues with independent tasks: see `handlers/run-Part-2-AutoRun.md` heading "Question and Stop Sites".
+
 ### Step 3.3: Post-Task Update
 
 > [!binding] Recovery Update After EVERY Task
 > Update the recovery file AFTER EACH TASK completes -- never batch updates.
 >
 > **Parallel-dispatch exception:** With 3+ task-runners in parallel in a DELEGATED session, the runners do NOT write Recovery. The orchestrator (you) reconciles it centrally once after the batch returns, before dispatching the next dependency layer. See Step 3.2's DELEGATED Mode (Parallel dispatch) and `references/agent-orchestration-delegated.md` §1.13 Recovery-file subsection.
+
+In an auto run, append each finding and each runner's `CANDIDATE:` file to this attempt's candidates file, `Candidates-{n}.md`, after a single task or a batch: see `handlers/run-Part-2-AutoRun.md` heading "Capture".
 
 After each task completes (DIRECT or DELEGATED, sequential):
 
@@ -503,6 +512,8 @@ After a **parallel batch** of 3+ task-runners returns:
 3. Decide: if remaining tasks depend on the blocked task, halt execution. If independent tasks remain, continue with those.
 4. Report to user: "Task {N} is BLOCKED: {reason}. Continue with remaining tasks?"
 
+In an auto run, a BLOCKED task files a candidate in place of item 4, independent tasks continue, and the session closes INCOMPLETE: see `handlers/run-Part-2-AutoRun.md` headings "Capture" and "Outcomes".
+
 **Unreported silence** — nothing arrives at all. This is a different branch, and it is the one where you must act on inference rather than on a report. A runner produces no observable output between dispatch and its final status block, so silence alone does not distinguish *working* from *dead* from *stalled*.
 
 1. **Do NOT re-dispatch yet.** Re-dispatching onto a live runner puts two writers on one task's declared output set (rationale: `agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30, cited in step 2).
@@ -537,6 +548,8 @@ Read both values through `scripts/config_loader.py::get_token_saver_extension_co
    <!-- Default: Continue (log the advisory and proceed). A split is disruptive, and an unattended run must not self-truncate on an advisory. -->
    Use `AskUserQuestion`: "Projected window is {current} against a {threshold} checkpoint ({which} tripped). Continue this session, or split here?" — options **Continue** and **Split here**.
 4. **Log the carrying-cost arithmetic either way** — the projected window, the threshold that tripped, and the break-even below — in Recovery's Key Findings, on both branches.
+
+In an auto run, a trip writes the resume state of item 2, skips item 3 and closes the session with outcome CHECKPOINT: see `handlers/run-Part-2-AutoRun.md` heading "Outcomes".
 
 **Break-even.** A split is not free: the next session pays a fresh session-start load, measured at medians of 43,724 and 68,224 tokens in two corpora. One split per session therefore breaks even at roughly 200,000 tokens, so splitting a light session is a net loss. A boundary taken where the heaviest sessions crossed 400,000 would roughly halve their peaks.
 
@@ -652,6 +665,10 @@ Ask the user: "Were any lessons learned during this session?"
 
 **If no lessons:** Write "No lessons captured this session." in the summary's Lessons Learned section.
 
+### Step 4.2a: Candidate Filing (auto run only)
+
+A normal run skips this step. In an auto run, file every candidate of the session once, before Step 4.3: see `handlers/run-Part-2-AutoRun.md` heading "Filing". The step skips on outcome CHECKPOINT and when the candidates file holds no block.
+
 ### Step 4.3: Update Plan Status
 
 1. Run the closeout writer as a dry run, read its report, then run it again with `--apply`. Take `--master-status` from item 4. Pass `--sprint-status` with `COMPLETE` when this was the sprint's last session and `IN_PROGRESS` otherwise. Omit it when no sprint plan exists.
@@ -742,6 +759,7 @@ git push
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
 - Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, **any downstream plan files that received propagated coordination flags in Step 4.4**
+- In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
 - Commit types: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - Step 4.0's prior-sprint Outputs guard MUST have passed (or carry a recorded Recovery override) before staging — a commit is what makes a silent overwrite of a completed sprint's artifact of record permanent
 
@@ -763,6 +781,8 @@ Plan status: {the Master Plan Status: line that Step 4.3 wrote}
 Unfinished earlier: {the resolver's labels; omit this line when it printed none}
 Destructive-diff review: {one state per diff, e.g. "this diff: N/A; upstream {session} diff: SATISFIED"; DEFERRED (user action required) adds: run {command}, routed to {session}}
 ```
+
+In an auto run, skip the branch below: print the closing Orchestration file and the filed ids, and end the turn on the marker line, as `handlers/run-Part-2-AutoRun.md` heading "Boundary" directs.
 
 Then branch on the Summary's `**Next run:**` line:
 

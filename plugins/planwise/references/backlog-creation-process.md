@@ -197,6 +197,7 @@ handover_dir: {absolute path}
 plugin_root: {absolute path}
 planwise_root: {absolute path}
 backlog_dir: {absolute path}
-{refine mode: item ids}"
+{refine mode: item ids}
+{file mode, one line per candidate whose block names a source session: source: {label} — {source document} {task id}}"
 }
 ```

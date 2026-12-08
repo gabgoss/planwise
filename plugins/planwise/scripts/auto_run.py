@@ -354,22 +354,33 @@ def count_candidates(path: Path | None) -> int:
 
 
 def read_factsheet(path: Path | None) -> list[dict[str, str]]:
-    """Blocks of `KEY: value` lines; a `LABEL:` line opens each block."""
+    """Blocks of `KEY: value` lines, each opened by a `### {label}` heading or a `LABEL:` line.
+
+    The preflight agent writes the heading form; its text after `### ` is the block's LABEL.
+    A heading block that never gets a `DISPOSITION:` line is a plain section heading, not a
+    block, and is dropped. A block opened by a `LABEL:` line is always kept.
+    """
     if path is None:
         return []
     if not path.is_file():
         raise LoopExit(EXIT_USAGE, f"--factsheet file not found: {path.as_posix()}")
     blocks: list[dict[str, str]] = []
+    from_heading: list[bool] = []
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("### "):
+            blocks.append({"LABEL": line[4:].strip()})
+            from_heading.append(True)
+            continue
         match = _FACT_FIELD_RE.match(line)
         if match is None:
             continue
         key, value = match.group(1), match.group(2).strip()
         if key == "LABEL":
             blocks.append({"LABEL": value})
+            from_heading.append(False)
         elif blocks:
             blocks[-1].setdefault(key, value)
-    return blocks
+    return [block for block, heading in zip(blocks, from_heading) if not heading or "DISPOSITION" in block]
 
 
 def settings_allow_build_plan(config: dict) -> tuple[bool, list[str]]:
@@ -640,9 +651,18 @@ def cmd_enter(args, config: dict) -> int:
         "attempts": 0, "incomplete": 0, "outcome": None, "candidates": 0, "admitted": 0,
         "filed": [], "retired": [], "loop_run": None,
     })
-    record["attempts"] += 1
     token = f"{OWNER_TOKEN_PREFIX}{state['run_id']}"
-    snapshot = sorted(backlog_items(config))
+    if attempt_is_open(state, session, record):
+        # A re-entry after a stop keeps the attempt: its number, its backlog snapshot and,
+        # because the history row says "resume", its pending admissions.
+        snapshot = list(state["current"].get("backlog_snapshot") or [])
+        event = f"{session} resume attempt {record['attempts']}"
+    else:
+        # A new attempt, or a checkpoint resume, which --boundary already took back.
+        record["attempts"] += 1
+        record["outcome"] = None
+        snapshot = sorted(backlog_items(config))
+        event = f"{session} attempt {record['attempts']}"
     state["current"] = {
         "session": session,
         "orchestration": rel_text(config, orchestration),
@@ -651,14 +671,40 @@ def cmd_enter(args, config: dict) -> int:
         "loop_run": None,
         "next": None,
     }
-    add_history(state, "enter", f"{session} attempt {record['attempts']}")
+    add_history(state, "enter", event)
     save_state(path, state)
     lines = [*notes, f"Orchestration: {state['current']['orchestration']}", f"Owner token: {token}",
-             f"Resume: {'yes' if resume else 'no'}"]
+             f"Resume: {'yes' if resume else 'no'}", f"Attempt: {record['attempts']}"]
     emit(lines, {**base_payload(state, path), "session": session, "orchestration": state["current"]["orchestration"],
                  "owner_token": token, "resume": resume, "attempt": record["attempts"],
                  "backlog_snapshot": len(snapshot)})
     return EXIT_OK
+
+
+def attempt_is_open(state: dict, session: str, record: dict) -> bool:
+    """True when the session's last attempt has not closed, so --enter resumes it.
+
+    --enter opens an attempt and sets its outcome to null. Only --boundary sets an outcome.
+    An attempt is open while it is the current session, it has been entered at least once,
+    and no --boundary has set its outcome since. A stop changes neither, so the attempt that
+    resumes after a stop is the same one. CHECKPOINT is the only outcome that does not close
+    the attempt, and --boundary handles it by taking the attempt back.
+    """
+    return (state["current"].get("session") == session and record["attempts"] > 0
+            and record.get("outcome") is None)
+
+
+def admitted_this_attempt(state: dict, session: str) -> int:
+    """The --admit counts recorded in history since this session's last --enter."""
+    total = 0
+    for row in reversed(state["history"]):
+        detail = str(row.get("detail", ""))
+        if row.get("event") == "enter" and detail.startswith(f"{session} attempt "):
+            break
+        if row.get("event") == "admit" and detail.startswith(f"{session} count "):
+            count = detail.rsplit(" ", 1)[-1]
+            total += int(count) if count.isdigit() else 0
+    return total
 
 
 def cmd_admit(args, config: dict) -> int:
@@ -671,11 +717,14 @@ def cmd_admit(args, config: dict) -> int:
         raise LoopExit(EXIT_USAGE, "--admit needs an entered session in phase run: run --enter first")
     record = state["sessions"][session]
     try:
-        if record["admitted"] + args.count > MAX_ITEMS_PER_SESSION:
-            raise AutoRunStop(STOP_SESSION_ITEM_CAP, f"{record['admitted'] + args.count} items for {session}, "
+        # Items admitted earlier in this attempt count against both caps until --boundary
+        # files them. An earlier attempt's admissions were settled at its boundary: filed ids
+        # are in items, and retired labels never become items.
+        pending = admitted_this_attempt(state, session)
+        earlier = sum(1 for item in state["items"].values() if item.get("session") == session)
+        if earlier + pending + args.count > MAX_ITEMS_PER_SESSION:
+            raise AutoRunStop(STOP_SESSION_ITEM_CAP, f"{earlier + pending + args.count} items for {session}, "
                                                      f"limit {MAX_ITEMS_PER_SESSION} per session")
-        # Items admitted earlier in this session and not filed yet count against the run cap.
-        pending = max(0, record["admitted"] - len(record.get("filed") or []))
         total = state["counters"]["items_filed"] + pending + args.count
         if state["caps"]["max_items"] > 0 and total > state["caps"]["max_items"]:
             raise AutoRunStop(STOP_ITEM_CAP, f"{total} items for the run, cap {state['caps']['max_items']}")
@@ -942,7 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--candidates-file", type=Path, default=None, dest="candidates_file",
                         help="With --boundary: the session's candidates file; each block opens with a label: line.")
     parser.add_argument("--factsheet", type=Path, default=None,
-                        help="With --boundary: the preflight fact sheet; LABEL/DISPOSITION/EVIDENCE blocks.")
+                        help="With --boundary: the preflight fact sheet; '### {label}' or LABEL: blocks with DISPOSITION/EVIDENCE.")
     parser.add_argument("--blocking", default=None,
                         help="With --boundary: comma-separated filed ids that block their session.")
     parser.add_argument("--label", default=None, help="With --loop-candidate: the candidate label.")

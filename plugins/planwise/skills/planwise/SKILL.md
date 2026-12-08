@@ -92,8 +92,9 @@ Available subcommands:
   plan --scaffold [abbrev]     Scaffold from Discovery phase
   plan --plan-mode [name]      Design in plan mode first; the hooks module answers the plan dialogs
   review [plan-path]           Review plan before execution
-  run [@orchestration-file] [--resume]  Execute a planned session
+  run [@orchestration-file] [--resume] [--auto-run] [--auto-resume <run-id>]  Execute a planned session
                                --resume skips the start approval on a proven mid-session resume
+                               --auto-run works through the plan session after session with no one present (needs the hooks module)
   upgrade                      Refresh installed rules/agents after a plugin update
   doctor                       Audit install health — version gate, rule scope,
                                stale/diverged rules, orphaned agent mirrors, index drift,

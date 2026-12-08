@@ -159,7 +159,7 @@ For detailed documentation on every command, agents, configuration options, and 
 | `/planwise plan [name]` | Create a new session plan |
 | `/planwise plan --scaffold [abbrev]` | Build a plan from a Discovery phase |
 | `/planwise review` | AI-review a plan before running it |
-| `/planwise run` | Execute a planned session |
+| `/planwise run` | Execute a planned session (`--auto-run` works through the plan session after session) |
 | `/planwise doctor` | Audit install health — version gate, stale/diverged rules, orphaned agent mirrors, index drift, backlog/lessons/plans index shape audits, backlog item body status lines, feedback capability, Token Saver staleness, upgrade leftovers (`--prune-stale` and `--prune-upgrade-leftovers` clean up, `--create-feedback-dir` creates the missing drafts directory, each opt-in) |
 | `/planwise token-saver on\|off\|status` | Toggle Token Saver mode anytime (`--plan` to override one plan) |
 | `/planwise backlog` | Triage and work on backlog items (optionally one per session, looping) |
