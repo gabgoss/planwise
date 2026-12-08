@@ -276,6 +276,14 @@ INDEX_WRITE_ROW = "| `src/orchard/index.py` | QZX-S01-01-02 |"
 EXPECTED_PLACEHOLDER = "<!-- FILL: {What the subagent should produce - be specific about format and content} -->"
 WRITE_SET_PROSE = "This declaration feeds the Master Plan's"
 ALIAS_LEGEND = "`S` = `src/orchard/`\n\n"
+# The producer's own rendering of the two layer rows in the Orchestration write-target table.
+PARSE_MEMBER_ROW = "| L1 | {1} | `src/orchard/parse.py`, `Outputs/QZX-parse.md` |"
+INDEX_MEMBER_ROW = "| L2 | {2} | `src/orchard/index.py` |"
+EXTRA_MEMBER_ROW = "| L2 | {2} | `src/orchard/index.py`, `src/orchard/extra.py` |"
+MEMBER_HEADER = "| Layer | Members | Member write-targets |"
+EXTRA_OUTPUT = "**Output:** `src/orchard/index.py`, and `src/orchard/extra.py`\n"
+NARROW_OUTPUT = "**Output:** `src/orchard/index.py` section 4 rows 1-2 only\n"
+NO_WRITE_SET = (SPRINT_ONE_PLAN, "## Write-Set <!-- REQUIRED -->", "## Edited Files <!-- REQUIRED -->")
 
 
 def _hook_row(path, task="QZX-S01-01-02"):
@@ -353,24 +361,172 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual(self.only(*edits), [])
 
     def test_good_a_sprint_plan_with_no_write_set_is_skipped(self):
+        # The Orchestration cell names the added path too, so only the Write-Set skip is under test.
         edits = ((SPRINT_ONE_PLAN, "## Write-Set <!-- REQUIRED -->", "## Edited Files <!-- REQUIRED -->"),
-                 (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py`, and `src/orchard/extra.py`\n"))
+                 (TASK_ONE_TWO, INDEX_OUTPUT, EXTRA_OUTPUT),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, EXTRA_MEMBER_ROW))
         self.assertEqual(self.only(*edits), [])
 
     def test_bad_an_output_path_no_write_set_row_covers(self):
-        edit = (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py`, and `src/orchard/extra.py`\n")
-        findings = self.only(edit)
+        # The Orchestration cell names the added path too, so only the Write-Set branch fires.
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, EXTRA_OUTPUT),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, EXTRA_MEMBER_ROW))
+        findings = self.only(*edits)
         self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
         self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+        self.assertIn("Write-Set row", findings[0]["message"])
 
-    def test_good_the_same_output_path_with_a_write_set_row(self):
-        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py`, and `src/orchard/extra.py`\n"),
-                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/orchard/extra.py")))
+    def test_good_the_same_output_path_on_all_three_surfaces(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, EXTRA_OUTPUT),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/orchard/extra.py")),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, EXTRA_MEMBER_ROW))
         self.assertEqual(self.only(*edits), [])
 
     def test_good_an_output_path_inside_an_outputs_folder_needs_no_row(self):
         edit = (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py`, and `Outputs/QZX-index.md`\n")
         self.assertEqual(self.only(edit), [])
+
+    def test_bad_an_orchestration_member_path_missing_from_the_output_line(self):
+        findings = self.only((ORCHESTRATION_ONE, INDEX_MEMBER_ROW, EXTRA_MEMBER_ROW))
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+        self.assertIn('"Member write-targets"', findings[0]["message"])
+        self.assertEqual(findings[0]["line"], 7)
+
+    def test_bad_a_two_member_cell_gives_each_part_to_its_member(self):
+        two = "| L1 | {1, 2} | `src/orchard/parse.py`, `Outputs/QZX-parse.md` / `src/orchard/extra.py` |"
+        findings = self.only((ORCHESTRATION_ONE, PARSE_MEMBER_ROW, two))
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("ERROR", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+
+    def test_bad_an_output_path_missing_from_the_orchestration_member_cell(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, EXTRA_OUTPUT),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/orchard/extra.py")))
+        findings = self.only(*edits)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "WARNING", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+        self.assertIn('"Member write-targets"', findings[0]["message"])
+
+    def test_good_a_member_cell_whose_part_count_differs_from_its_member_count_is_skipped(self):
+        split = "| L2 | {2} | `src/orchard/index.py` / `src/orchard/extra.py` |"
+        self.assertEqual(self.only((ORCHESTRATION_ONE, INDEX_MEMBER_ROW, split)), [])
+
+    def test_good_an_orchestration_with_no_member_write_targets_column_is_skipped(self):
+        edits = ((ORCHESTRATION_ONE, MEMBER_HEADER, "| Layer | Members | Targets |"),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, EXTRA_MEMBER_ROW))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_a_member_alias_the_orchestration_legend_expands_is_covered(self):
+        edits = ((ORCHESTRATION_ONE, MEMBER_HEADER, f"{ALIAS_LEGEND}{MEMBER_HEADER}"),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, "| L2 | {2} | `S/index.py` |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_bad_a_member_alias_the_orchestration_legend_expands_names_the_full_path(self):
+        edits = ((ORCHESTRATION_ONE, MEMBER_HEADER, f"{ALIAS_LEGEND}{MEMBER_HEADER}"),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, "| L2 | {2} | `S/index.py`, `S/extra.py` |"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("ERROR", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+
+    def test_good_a_code_span_that_is_no_path_stays_inside_the_qualifier(self):
+        scoped = "(the `ROWS` table only)"
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, f"**Output:** `src/orchard/index.py` {scoped}\n"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, f"| `src/orchard/index.py` {scoped} | QZX-S01-01-02 |"),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, f"| L2 | {{2}} | `src/orchard/index.py` {scoped} |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_bad_the_output_qualifier_differs_from_the_write_set_row(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, NARROW_OUTPUT),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 rows 1 to 3 | QZX-S01-01-02 |"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "WARNING", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/index.py'", findings[0]["message"])
+        self.assertIn("section 4 rows 1-2 only", findings[0]["message"])
+        self.assertIn("section 4 rows 1 to 3", findings[0]["message"])
+
+    def test_bad_the_output_qualifier_differs_from_the_orchestration_member_cell(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, NARROW_OUTPUT),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, "| L2 | {2} | `src/orchard/index.py` section 4 rows 1 to 3 |"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
+        self.assertIn('"Member write-targets"', findings[0]["message"])
+        self.assertIn("section 4 rows 1 to 3", findings[0]["message"])
+
+    def test_good_equal_qualifiers_after_case_and_space_folding(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py` Section 4  rows 1-2 ONLY\n"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 rows 1-2 only | QZX-S01-01-02 |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_a_qualifier_on_one_surface_only_is_not_compared(self):
+        self.assertEqual(self.only((TASK_ONE_TWO, INDEX_OUTPUT, NARROW_OUTPUT)), [])
+
+    def test_good_the_word_that_joins_two_output_paths_is_no_qualifier(self):
+        joined = "**Output:** `src/orchard/index.py` (section 4), and `Outputs/QZX-index.md`\n"
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, joined),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 | QZX-S01-01-02 |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_an_output_line_with_no_code_span_is_not_read_for_the_orchestration_branches(self):
+        # The task-file template shows the Output placeholder without backticks.
+        edits = (NO_WRITE_SET, (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** src/orchard/index.py\n"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_a_member_alias_the_sprint_plan_legend_expands_is_covered(self):
+        edits = ((SPRINT_ONE_PLAN, WRITE_SET_PROSE, f"{ALIAS_LEGEND}{WRITE_SET_PROSE}"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `S/index.py` | QZX-S01-01-02 |"),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, "| L2 | {2} | `S/index.py` |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_a_member_alias_that_no_legend_defines_is_not_compared(self):
+        row = "| L2 | {2} | `src/orchard/index.py`, `O/QZX-index.md` |"
+        self.assertEqual(self.only((ORCHESTRATION_ONE, INDEX_MEMBER_ROW, row)), [])
+
+    def test_good_a_shortened_member_span_is_not_compared(self):
+        row = "| L2 | {2} | `src/orchard/index.py`, `…/orchard/extra.py`, `src/orchard/more-...`, `.json`, `-control-2/` |"
+        self.assertEqual(self.only((ORCHESTRATION_ONE, INDEX_MEMBER_ROW, row)), [])
+
+    def test_good_a_cell_with_a_shortened_span_gives_no_missing_path_warning(self):
+        # The shortened span may be the path the Output line names, so the cell is not read as lacking it.
+        row = "| L2 | {2} | `…/orchard/index.py`, `src/orchard/extra.py` |"
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, EXTRA_OUTPUT),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/orchard/extra.py")),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, row))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_a_member_path_written_relative_to_the_session_folder_is_covered(self):
+        row = "| L2 | {2} | `../../index.py` |"
+        self.assertEqual(self.only((ORCHESTRATION_ONE, INDEX_MEMBER_ROW, row)), [])
+
+    def test_bad_text_after_a_bracket_is_kept_when_no_path_follows(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py` (EDIT) section 4 rows 1-2 only\n"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` (EDIT) | QZX-S01-01-02 |"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
+        self.assertIn("section 4 rows 1-2 only", findings[0]["message"])
+
+    def test_good_text_after_a_comma_leads_in_the_next_path(self):
+        led = "**Output:** `src/orchard/index.py` section 4, plus the report `Outputs/QZX-index.md`\n"
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, led),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 | QZX-S01-01-02 |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_a_leading_hyphen_is_no_part_of_the_text(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py` - section 4\n"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 | QZX-S01-01-02 |"))
+        self.assertEqual(self.only(*edits), [])
+
+    def test_good_two_texts_on_one_surface_only_are_not_compared(self):
+        rows = ("| `src/orchard/index.py` section 1 | QZX-S01-01-02 |\n"
+                "| `src/orchard/index.py` section 2 | QZX-S01-01-02 |")
+        self.assertEqual(self.only((SPRINT_ONE_PLAN, INDEX_WRITE_ROW, rows)), [])
+
+    def test_bad_every_occurrence_of_an_output_path_is_compared(self):
+        twice = "**Output:** `src/orchard/index.py` rows 1-2, and `src/orchard/index.py` rows 9-10\n"
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, twice),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` rows 1-2 | QZX-S01-01-02 |"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
+        self.assertIn("rows 9-10", findings[0]["message"])
 
     def test_bad_an_expected_output_path_neither_output_nor_required_context_names(self):
         edit = (TASK_ONE_TWO, EXPECTED_PLACEHOLDER, "Write `docs/notes.md` and `src/orchard/index.py`.")
@@ -402,6 +558,46 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         sub_heading = "### References Moved That May Now Be False (Required when the task moves or splits text)\n"
         edit = (TASK_ONE_TWO, sub_heading, f"{sub_heading}\nWrite `docs/notes.md`.\n")
         self.assertEqual(self.only(edit), [])
+
+
+TEXT_OUTPUT = "**Output:** `src/orchard/index.py (rows 1-2 only)`\n"
+TEXT_WRITE_ROW = "| `src/orchard/index.py (rows 1-2 only)` | QZX-S01-01-02 |"
+TEXT_MEMBER_ROW = "| L2 | {2} | `src/orchard/index.py (rows 1-2 only)` |"
+
+
+class TestCheck59OnASpecOutputWithText(_RenderedPlan):
+    """Task 2's spec output carries text, and the plan writer puts that text inside the code span."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = copy.deepcopy(_plan_spec())
+        spec["sprints"][0]["sessions"][0]["tasks"][1]["outputs"] = ["src/orchard/index.py (rows 1-2 only)"]
+        assert scaffold_plan.lint_spec(spec, scaffold_plan.DEFAULT_TEMPLATES) == []
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.template = Path(cls._tmp.name) / "plan"
+        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES)
+        scaffold_plan.write_tree(files, cls.template)
+
+    def test_good_the_rendered_plan_agrees(self):
+        self.assertEqual(self.lint(59), [])
+
+    def test_bad_the_output_text_differs_inside_the_code_span(self):
+        findings = self.lint(59, (TASK_ONE_TWO, TEXT_OUTPUT, "**Output:** `src/orchard/index.py (rows 1 only)`\n"))
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
+        self.assertIn("'rows 1 only'", findings[0]["message"])
+        self.assertIn("'rows 1-2 only'", findings[0]["message"])
+
+    def test_bad_the_write_set_text_differs_inside_the_code_span(self):
+        edit = (SPRINT_ONE_PLAN, TEXT_WRITE_ROW, TEXT_WRITE_ROW.replace("rows 1-2 only", "rows 1 to 3"))
+        findings = self.lint(59, edit)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
+        self.assertIn("the Sprint Plan Write-Set: 'rows 1 to 3'", findings[0]["message"])
+
+    def test_bad_a_member_path_with_text_missing_from_the_output_line(self):
+        row = "| L2 | {2} | `src/orchard/index.py (rows 1-2 only)`, `src/orchard/extra.py (all rows)` |"
+        findings = self.lint(59, (ORCHESTRATION_ONE, TEXT_MEMBER_ROW, row))
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("ERROR", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
 
 
 TASK_ONE_ONE_READ = "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ | the module |"
