@@ -1,0 +1,188 @@
+---
+description: Auto run of /planwise run — the shared definitions, the disposition of each finding, the candidate block, the run state file, the marker line and the stop conditions
+consult-when: A session runs under `/planwise run --auto-run` — classify a finding, write a candidate block, read the run state or the marker, or name the writer that enforces a stop
+---
+
+# Auto Run
+
+**Purpose:** Hold what the run handler, the orchestrator and every task-runner share during an auto run. An auto run is started by `/planwise run @<file> --auto-run`. It runs a plan session after session with no person present. The script `scripts/auto_run.py` writes the run state, and the hooks module compacts and starts each next turn.
+
+A normal `/planwise run` does not change. Read this file on demand, when a session runs in an auto run.
+
+---
+
+## Definitions
+
+- **Bug:** wrong behavior in the project's code that the session found or caused. Examples are a failing test, wrong output and a crash.
+- **Error:** a failure of the session's own process. Examples are a script or gate that exits non-zero, a refused tool call, an environment fault and a task that returns BLOCKED.
+- **Lesson:** a reusable insight about how to work. A bug or an error is never a lesson. A bug may also produce a lesson, but the backlog item carries the fix.
+- **Auto run:** Auto Mode plus session chaining. Every convenience default of [auto-mode-policy.md](auto-mode-policy.md) applies, including its auto-run rows in the Inference Defaults table. A critical question stops the run.
+
+---
+
+## Dispositions
+
+Each class of finding has one disposition.
+
+| Class | Example | Disposition |
+|---|---|---|
+| Bug | failing test, crash, wrong output | File a candidate |
+| Deterministic error | script exit non-zero after one retry, import error, BLOCKED task | File a candidate |
+| Transient error | network failure, timeout, file lock, stalled runner | Retry by the existing rules, then report only |
+| Transient error that survives its retry | second timeout on the same call | Treat as a deterministic error |
+| Refused tool call | permission denial on a write | File a candidate that carries an open question |
+| Session cannot start | unfilled session, structural finding, foreign owner token | Stop the run and report only |
+| User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Stop the run and report only |
+| Advisory question | lessons prompt | Take the documented default |
+
+A candidate with an open question is filed with `refined: false`. The backlog loop excludes such an item, so no loop item ever grants itself a permission.
+
+---
+
+## Candidate Block
+
+The orchestrator appends candidate blocks to `Outputs/{Abbrev}-S{XX}-{YY}-Candidates.md` in the session folder. A task-runner returns one `CANDIDATE:` bullet that names its own per-task candidates file. Each block holds seven fields, and the `label:` line opens it:
+
+```
+- label: {short label}
+  class: {bug|error}
+  claim: {one sentence: what is wrong}
+  paths: {the cited paths}
+  acceptance: {the acceptance criteria}
+  source: {Orchestration file} {task id}
+  blocks-session: {yes|no}
+```
+
+> [!constraint] The `label:` line opens every block
+> `auto_run.py --boundary` counts the candidates as the lines that open with `label:`. An optional `- ` or `* ` bullet and `**` around the key are allowed, and case does not matter. No other line of the file may open that way.
+>
+> WRONG — the label sits in a heading, so the script counts no candidate:
+> ```
+> ### Candidate: {short label}
+> class: bug
+> ```
+> CORRECT — the block opens with its `label:` line:
+> ```
+> - label: {short label}
+>   class: bug
+> ```
+
+The script reads three input shapes at the session boundary, exactly as follows:
+
+| Input | Flag | Shape the script reads |
+|---|---|---|
+| Candidates file | `--candidates-file` | The count of lines that open with `label:`. It must equal the filed ids plus the retired labels |
+| Preflight fact sheet | `--factsheet` | Blocks of `KEY: value` lines, each opened by a `LABEL:` line. The script reads `DISPOSITION:` and `EVIDENCE:` from each block. A `RESOLVED` or `DUPLICATE` disposition retires the label |
+| Blocking ids | `--blocking` | Comma-separated filed ids whose candidate carried `blocks-session: yes` |
+
+The script does not read the `blocks-session:` line from the candidates file. The run handler maps each `yes` candidate to its filed id and passes the ids with `--boundary --blocking <ids>`.
+
+**Filing.** One closeout step files every candidate once, after Step 4.2 and before Step 4.3 of the run handler. It runs the filing path of [backlog-creation-process.md](backlog-creation-process.md), heading "Filing path", with the unattended branch of its heading "The QUESTIONS round-trip". `auto_run.py --admit --count <n>` checks the item caps before the author dispatch. Each filed item names the session id that found it, and `--boundary` refuses a filed item that does not.
+
+**Backlog phase.** The backlog loop of an auto run files nothing. It records each candidate it finds with `auto_run.py --loop-candidate`.
+
+---
+
+## Script Interface
+
+Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] <one subcommand> [flags]`. Each call prints short lines, then one final single-line JSON object.
+
+| Subcommand | Job | Exit codes |
+|---|---|---|
+| `--init` | Create the run, resolve the first session, print the preflight warnings and the marker | 0; 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
+| `--enter` | Reconcile a finished loop, check the caps and attempts, snapshot the backlog ids, issue the owner token | 0; 1 on a stop or an unfinished loop; 2; 4 on uncommitted paths after a backlog phase |
+| `--admit` | Check the item caps before the author dispatch | 0; 1 on a stop |
+| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop |
+| `--loop-candidate` | Record a candidate found during the backlog phase | 0; 1 outside phase `backlog` |
+| `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
+| `--status` | Print one run, or list every run, in plain lines | 0; 2 |
+
+Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2.
+
+The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. A checkpoint takes back the attempt that `--enter` counted and files nothing. `--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
+
+---
+
+## State File
+
+`scripts/auto_run.py` is the only writer of `{plans_dir}/Plan-Runs/<run-id>.json`. The folder holds `.json` files only. The run id is the file stem, `YYYYMMDD-HHMMSS`, claimed by an exclusive create. The script writes `<path>.tmp` and then replaces the file.
+
+| Key | Shape |
+|---|---|
+| `schema_version` | 1 |
+| `run_id`, `plan`, `created`, `ended` | strings. `plan` is project-relative. `ended` is null while the run is live |
+| `phase` | `run`, `backlog`, `done` or `stopped` |
+| `seq` | an integer equal to the length of `history` |
+| `caps` | `max_sessions` (default 10), `max_items` (default 20) |
+| `counters` | `sessions_closed`, `items_filed`, `items_closed` |
+| `current` | `session`, `orchestration`, `owner_token`, `backlog_snapshot` (an id list), `loop_run`, `next` |
+| `sessions` by id | `attempts`, `incomplete`, `outcome`, `candidates`, `admitted`, `filed`, `retired`, `loop_run` |
+| `items` by id | `session`, `blocks_session`, `loop_outcome`, `loop_run`, `closed`, `repeats` |
+| `loop_candidates` | rows of `at`, `label`, `class`, `claim`, `source`, `loop_run` |
+| `stop` | null, or `reason`, `detail`, `subcommand`, `at` |
+| `history` | rows of `at`, `event`, `detail`, one row per writing subcommand |
+
+Every key except `ended` and `stop` is required with its type.
+
+---
+
+## Marker Line
+
+Only the script prints the marker. It is the last text line before the JSON line:
+
+```
+PLANWISE AUTO RUN: run=<run-id> seq=<n> phase=<run|backlog|done|stopped> state=<absolute path>
+```
+
+- `--init`, `--boundary` and `--stop` print it. Every refusal on a live run prints it too.
+- `seq` is the length of `history` after this call's row.
+- `state` is the absolute path of the state file, with forward slashes.
+- `--status` never prints a marker line.
+
+The hooks module reads the marker from the final line of a turn only. Phase `run` or `backlog` schedules the next turn. Phase `done` or `stopped` ends the run. Never print the marker by hand, and never quote it as the last line of a turn.
+
+---
+
+## Stop Conditions
+
+Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planwise run --auto-resume <run-id>` and the marker. The JSON line carries `stop`, `error` and `resume`.
+
+| Stop | Literal | Enforced by |
+|---|---|---|
+| Plan COMPLETE | `plan-complete` | `--boundary` and `--enter`, exit 0 with phase `done` |
+| Plan awaiting a user action | `plan-awaiting-user-action` | `--boundary`, exit 1 |
+| Next session not scaffolded | `next-session-unscaffolded` | `--boundary`, exit 1 |
+| Session cap reached | `session-cap-reached` | `--enter`, exit 1 |
+| Item cap reached | `item-cap-reached` | `--enter` and `--admit`, exit 1 |
+| More than 8 items in one session | `session-item-cap-reached` | `--admit`, exit 1 |
+| Same session INCOMPLETE twice | `session-incomplete-twice` | `--boundary`, exit 1 |
+| Same item failing twice: a DUPLICATE of an open item this run filed | `item-failed-twice` | `--boundary`, exit 1 |
+| Blocking item left open by the loop | `blocking-item-open` | `--enter`, exit 1 |
+| Critical question | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |
+| Push refused | `push-refused` | `--stop` from Step 4.5, exit 0 |
+| Turn ends without a marker | none | the hooks module's resume line |
+
+**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0.
+
+The script also refuses five cases that are not stops of the run:
+
+| Refusal | Literal | Subcommand and exit |
+|---|---|---|
+| Candidates differ from filed plus retired | `candidate-count-mismatch` | `--boundary`, exit 1 |
+| A filed item does not name its session | `filed-item-names-no-session` | `--boundary`, exit 1 |
+| The loop child failed for another reason | `loop-start-failed` | `--boundary`, exit 1 |
+| An open run exists for the plan | `open-run-exists` | `--init`, exit 1, no state written |
+| Uncommitted paths after a backlog phase | `backlog-phase-uncommitted` | `--enter`, exit 4, no state written |
+
+`--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. A halted loop item takes the default Skip, and the run continues.
+
+### Guards in an Auto-Run Turn
+
+These guard branches are live under `claude --bg`, and the hooks module uses each one:
+
+- **Session boundary.** The loop boundary compacts and starts the next turn under `claude --bg`, as it does in the terminal.
+- **Question deny.** In an auto-run turn, the hook on the question tool returns a deny with the gate text. The model receives it as an error, and the critical question stops the run through `--stop`.
+- **Permission deny.** The permission-request hook denies a tool call that the plan did not allow. The denial reaches the session as a refused tool call, which files a candidate.
+- **Unmatched permission hook.** The plugin validator accepts the permission-request hook with no matcher.
+
+`--init` warns when no allow rule for `mcp__planwise__build_plan` exists in the user, project or local settings. The script reads these files and never writes them.

@@ -19,7 +19,7 @@ PLUGIN_ROOT = REPO_ROOT / "plugins" / "planwise"
 SCRIPT = PLUGIN_ROOT / "scripts" / "resolve_next_session.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
-from resolve_next_session import resolve
+from resolve_next_session import first_open_session, resolve
 
 TABLE_HEAD = (
     "## Session Completion Tracking\n\n"
@@ -214,6 +214,51 @@ class ResolveNextSessionTests(unittest.TestCase):
         self.assertEqual(lines[0], "NEXT: none")
         self.assertEqual(lines[1], "Unfinished earlier: Sprint-01 Session-01")
         self.assertTrue(lines[2].startswith("Coverage:"))
+
+    def _first_open(self) -> list[str]:
+        master = self.tree.plan_dir / "DEM-Master-Plan.md"
+        return first_open_session(master, self.tree.root)
+
+    def test_first_open_returns_first_session_not_complete(self):
+        self.tree.master([
+            ("Sprint-01", "Session-01-Work1", "✅ COMPLETE"),
+            ("Sprint-01", "Session-02-Work2", "🔄 IN PROGRESS"),
+            ("Sprint-02", "Session-01-Work1", "⏳ NOT STARTED"),
+        ])
+        self.tree.orch(1, 1, "COMPLETE")
+        open_orch = self.tree.orch(1, 2)
+        self.tree.orch(2, 1)
+        self.assertEqual(
+            self._first_open(),
+            [f"NEXT: /planwise:planwise run @{self.tree.rel(open_orch)}"],
+        )
+
+    def test_first_open_unscaffolded_form(self):
+        self.tree.master([
+            ("Sprint-01", "Session-01-Work1", "✅ COMPLETE"),
+            ("Sprint-01", "Session-02-Later", "⏳ NOT STARTED"),
+        ])
+        self.tree.orch(1, 1, "COMPLETE")
+        self.assertEqual(
+            self._first_open(), ["NEXT_UNSCAFFOLDED: Sprint-01 Session-02-Later"]
+        )
+
+    def test_first_open_finished_plan_gives_none(self):
+        self.tree.master([
+            ("Sprint-01", "Session-01-Work1", "✅ COMPLETE"),
+            ("Sprint-02", "Session-01-Work1", "✅ COMPLETE (superseded)"),
+        ])
+        self.tree.orch(1, 1, "COMPLETE")
+        self.tree.orch(2, 1, "COMPLETE")
+        self.assertEqual(self._first_open(), ["NEXT: none"])
+
+    def test_first_open_without_table_reads_orchestration_status(self):
+        self.tree.master(None)
+        self.tree.orch(1, 1, "COMPLETE")
+        open_orch = self.tree.orch(1, 2, "IN_PROGRESS")
+        lines = self._first_open()
+        self.assertEqual(lines[0], f"NEXT: /planwise:planwise run @{self.tree.rel(open_orch)}")
+        self.assertTrue(lines[1].startswith("Coverage: no Session Completion Tracking table"))
 
     def test_cli_prints_outcome_and_exits_zero(self):
         (self.tree.root / "planwise" / "config.yaml").write_text(

@@ -56,6 +56,7 @@ Before proceeding, read these reference files from `{plugin_root}/references/`:
 - If a task creates or modifies agents: Read `references/agent-authoring.md`
 - If a task creates or modifies skills: Read `references/skill-authoring.md`
 - If a task creates or modifies rules: Read `references/rule-authoring.md`
+- If the run is an auto run (`--auto-run` or `--auto-resume`): Read `references/auto-run.md` — the definitions, dispositions, candidate block, state file, marker and stop conditions
 - If a task involves DB writes or MERGE/upsert briefs: Read `references/task-content-fidelity.md`, `references/schema-pin-requirement.md`
 - If a session is IPC/protocol/codec or runs a `git diff` gate: Read `references/verification-gates.md` and the `gate-*` files it names
 - If executing in DELEGATED mode (orchestrator dispatches `planwise:task-runner` subagents): Read all four parts of the DELEGATED dispatch discipline — `references/agent-orchestration-delegated.md` (§1.1–§1.13, foundations and spawn-prompt construction), `references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` (§1.14–§1.22, dispatch mechanics and returns), `references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` (§1.23–§1.28, cross-cutting discipline), and `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` (§1.29–§1.32, delivery, liveness and remediation). An orchestrator needs all four: Part 1 to build a spawn prompt, Part 2 to handle what comes back, Parts 3 and 4 for the constraints that bind every dispatch.

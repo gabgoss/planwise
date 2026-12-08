@@ -781,7 +781,7 @@ def cmd_init(args, config: dict) -> int:
             if k not in refused
         ]
     queue_pairs = [pair_of[key] for key in queue_keys]
-    if args.plan_exit and queue_pairs and queue_pairs[0][2] == "plan":
+    if args.plan_exit and not args.auto_run and queue_pairs and queue_pairs[0][2] == "plan":
         warnings.append(
             f"plan item {queue_pairs[0][0]['id']} is first in the queue: "
             "the first iteration is not armed, so the loop skips it"
@@ -894,6 +894,8 @@ def cmd_init(args, config: dict) -> int:
             "detail": f"mode={args.mode} n={run_n_text(args)} queue={len(queue)} excluded={len(excluded)}",
         }],
     }
+    if args.auto_run is not None:
+        run["auto_run"] = args.auto_run
     try:
         save_run(path, run)
     except BaseException:
@@ -1357,6 +1359,7 @@ def cmd_boundary(args, config: dict) -> int:
         "remaining": remaining,
         "state": state_text(path),
         "ended": run.get("ended"),
+        "auto_run": run.get("auto_run"),
         "marker": marker,
     })
     return EXIT_OK
@@ -1505,6 +1508,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", dest="dry_run",
         help="With --init: print the queue and the exclusions; write no run file.",
     )
+    parser.add_argument(
+        "--auto-run", default=None, dest="auto_run",
+        help="With --init: store this auto run id in the run file as auto_run.",
+    )
     parser.add_argument("--check", default=None, help="With --mark, alone: a verify command that ran.")
     parser.add_argument("--exit", type=int, default=None, help="With --mark --check: its exit code.")
     return parser
@@ -1534,6 +1541,8 @@ def main(argv: list[str] | None = None) -> int:
             raise LoopExit(EXIT_USAGE, "--dry-run applies to --init only")
         if args.plan_exit and not args.init:
             raise LoopExit(EXIT_USAGE, "--plan-exit applies to --init only")
+        if args.auto_run is not None and not args.init:
+            raise LoopExit(EXIT_USAGE, "--auto-run applies to --init only")
         try:
             config = load_config(Path(__file__), config_path=args.config)
         except FileNotFoundError as exc:

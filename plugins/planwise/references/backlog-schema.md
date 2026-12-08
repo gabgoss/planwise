@@ -409,6 +409,8 @@ BACKLOG LOOP: run=<run-id> done=<item-id> remaining=<N> state=<abs path>
 
 `queue` holds the ids not yet popped. `items` holds every id that was ever popped. `queue_meta` holds each queued item's score, initial route and feature. An item queued behind a blocker also carries `blocked_by_at_init`, and no other entry has that key. `warnings` holds the warning and note lines `--init` printed. `waiting` holds one record per item listed as waiting. A run file written before these keys existed lacks them, and every reader treats them as empty. `known_ids_at_init` lists every item id present at init, so the end summary can name items filed during the run. `history` events are `init`, `next`, `mark`, `refine`, `boundary`, `end`. An item that was refined carries an `items.<id>.refine` record with `outcome`, `at` and `sub_items`.
 
+The optional `auto_run` key holds an auto run id. `--init --auto-run <id>` writes it, and `--boundary` echoes it as `auto_run` (null when absent). A run file from a plain `--init` has no such key.
+
 `Backlog-Runs/` holds `.json` only; every reader globs `*.md` at the top level, so the folder is never an item.
 
 ---

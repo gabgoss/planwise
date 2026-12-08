@@ -679,5 +679,47 @@ class TestLoadScoredItems(_LoopFixtureBase):
         )
 
 
+class TestAutoRunKey(_LoopFixtureBase):
+    def test_init_with_the_flag_writes_the_key(self):
+        payload = self.init("--mode", "n", "--n", "1", "--auto-run", "ar-7")
+
+        self.assertEqual(self.read_run(payload)["auto_run"], "ar-7")
+
+    def test_plain_init_writes_no_key(self):
+        payload = self.init("--mode", "n", "--n", "1")
+
+        self.assertNotIn("auto_run", self.read_run(payload))
+
+    def test_the_flag_with_next_is_a_usage_error(self):
+        payload = self.init("--mode", "n", "--n", "1")
+
+        code, _text, refused = self.loop("--next", "--run", payload["run"], "--auto-run", "ar-7")
+
+        self.assertEqual(code, 1)
+        self.assertIn("--auto-run applies to --init only", refused["error"])
+
+    def test_boundary_echoes_the_key(self):
+        payload = self.init("--mode", "n", "--n", "1", "--auto-run", "ar-7")
+        run_id = payload["run"]
+        self.loop("--next", "--run", run_id)
+        self.loop("--mark", "--run", run_id, "--id", "001", "--outcome", "COMPLETE")
+
+        code, _text, last = self.loop("--boundary", "--run", run_id)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(last["auto_run"], "ar-7")
+
+    def test_boundary_echoes_null_without_the_key(self):
+        payload = self.init("--mode", "n", "--n", "1")
+        run_id = payload["run"]
+        self.loop("--next", "--run", run_id)
+        self.loop("--mark", "--run", run_id, "--id", "001", "--outcome", "COMPLETE")
+
+        _code, _text, last = self.loop("--boundary", "--run", run_id)
+
+        self.assertIn("auto_run", last)
+        self.assertIsNone(last["auto_run"])
+
+
 if __name__ == "__main__":
     unittest.main()
