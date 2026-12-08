@@ -15,9 +15,13 @@ single-line JSON object:
                     preflight warnings and the marker. Refuses while an open
                     run exists for the same plan, and prints its resume command
   --enter           reconcile a finished backlog loop, check the caps and the
-                    blocking items, snapshot the backlog ids, issue the owner
-                    token `auto-run:<run-id>`. Exit 4 while a finished backlog
-                    phase left paths uncommitted
+                    blocking items, then resume the current session's open
+                    attempt, or resolve the next session and open a new attempt
+                    with a backlog snapshot. Issues the owner token
+                    `auto-run:<run-id>` and prints `Filing: done` or
+                    `Filing: pending`. On a finished run it exits 0 on the
+                    `done` marker and writes nothing. Exit 4 while a finished
+                    backlog phase left paths uncommitted
   --admit           check the item caps before the backlog author is dispatched
   --boundary        close a session: check the candidate counts and each filed
                     item's source line, start the backlog loop over the filed
@@ -599,7 +603,10 @@ def cmd_enter(args, config: dict) -> int:
     path = resolve_state_path(config, args.run)
     state = load_state(path)
     if state["phase"] == "done":
-        raise LoopExit(EXIT_USAGE, f"run {state['run_id']} has ended: the plan is complete")
+        # A finished run is the normal end, not a stop: exit 0 on the done marker, write nothing.
+        emit([f"Run {state['run_id']} has ended: {state['plan']} is complete", marker(state, path)],
+             {**base_payload(state, path), "stop": (state.get("stop") or {}).get("reason")})
+        return EXIT_OK
     notes: list[str] = []
     # A run stopped during its backlog phase still holds the loop: reconcile it first.
     if state["phase"] == "backlog" or state["current"].get("loop_run"):
@@ -614,6 +621,10 @@ def cmd_enter(args, config: dict) -> int:
         state["stop"] = None
         state["ended"] = None
     state["phase"] = "run"
+    # An open attempt of the current session resumes before the resolver runs: the closeout
+    # may already have marked the plan row COMPLETE, and the attempt's items are not yet filed.
+    open_session = state["current"].get("session")
+    resuming = bool(open_session) and attempt_is_open(state, open_session)
 
     try:
         blocking = [item for item, rec in state["items"].items() if rec.get("blocks_session") and not rec.get("closed")]
@@ -623,6 +634,8 @@ def cmd_enter(args, config: dict) -> int:
         if state["counters"]["items_filed"] >= state["caps"]["max_items"] and state["caps"]["max_items"] > 0:
             raise AutoRunStop(STOP_ITEM_CAP, f"{state['counters']['items_filed']} items filed, cap "
                                              f"{state['caps']['max_items']}")
+        if resuming:
+            return resume_attempt(state, path, open_session, notes)
         master = require_master(config, state)
         resolved = first_open_session(master, Path(config["_project_root"]))
         head = first_line(resolved)
@@ -651,47 +664,141 @@ def cmd_enter(args, config: dict) -> int:
         "attempts": 0, "incomplete": 0, "outcome": None, "candidates": 0, "admitted": 0,
         "filed": [], "retired": [], "loop_run": None,
     })
-    token = f"{OWNER_TOKEN_PREFIX}{state['run_id']}"
-    if attempt_is_open(state, session, record):
-        # A re-entry after a stop keeps the attempt: its number, its backlog snapshot and,
-        # because the history row says "resume", its pending admissions.
-        snapshot = list(state["current"].get("backlog_snapshot") or [])
-        event = f"{session} resume attempt {record['attempts']}"
-    else:
-        # A new attempt, or a checkpoint resume, which --boundary already took back.
-        record["attempts"] += 1
-        record["outcome"] = None
-        snapshot = sorted(backlog_items(config))
-        event = f"{session} attempt {record['attempts']}"
+    # A new attempt: a fresh number, a fresh backlog snapshot, and no pending admissions.
+    record["attempts"] += 1
+    record["outcome"] = None
+    snapshot = sorted(backlog_items(config))
     state["current"] = {
         "session": session,
         "orchestration": rel_text(config, orchestration),
-        "owner_token": token,
+        "owner_token": f"{OWNER_TOKEN_PREFIX}{state['run_id']}",
         "backlog_snapshot": snapshot,
         "loop_run": None,
         "next": None,
     }
-    add_history(state, "enter", event)
+    add_history(state, "enter", f"{session} attempt {record['attempts']}")
+    return finish_enter(state, path, session, notes, resume)
+
+
+def resume_attempt(state: dict, path: Path, session: str, notes: list[str]) -> int:
+    """Resume the open attempt of `session` after a stop or a CHECKPOINT.
+
+    The attempt keeps its number, its backlog snapshot and its pending admissions: the history
+    row says "resume", so admitted_this_attempt still counts back to the attempt's opening row.
+    After a CHECKPOINT the attempt that --boundary took back is added back.
+    """
+    record = state["sessions"][session]
+    if checkpointed_since_entry(state, session):
+        record["attempts"] += 1
+    record["outcome"] = None
+    state["current"]["owner_token"] = f"{OWNER_TOKEN_PREFIX}{state['run_id']}"
+    state["current"]["loop_run"] = None
+    state["current"]["next"] = None
+    add_history(state, "enter", f"{session} resume attempt {record['attempts']}")
+    return finish_enter(state, path, session, notes, True)
+
+
+def finish_enter(state: dict, path: Path, session: str, notes: list[str], resume: bool) -> int:
+    """Save the entered attempt and print its lines, the Filing status and the JSON line."""
     save_state(path, state)
-    lines = [*notes, f"Orchestration: {state['current']['orchestration']}", f"Owner token: {token}",
-             f"Resume: {'yes' if resume else 'no'}", f"Attempt: {record['attempts']}"]
-    emit(lines, {**base_payload(state, path), "session": session, "orchestration": state["current"]["orchestration"],
-                 "owner_token": token, "resume": resume, "attempt": record["attempts"],
-                 "backlog_snapshot": len(snapshot)})
+    record = state["sessions"][session]
+    current = state["current"]
+    filing = "done" if filing_ran(state, session) else "pending"
+    lines = [*notes, f"Orchestration: {current['orchestration']}", f"Owner token: {current['owner_token']}",
+             f"Resume: {'yes' if resume else 'no'}", f"Attempt: {record['attempts']}", f"Filing: {filing}"]
+    emit(lines, {**base_payload(state, path), "session": session, "orchestration": current["orchestration"],
+                 "owner_token": current["owner_token"], "resume": resume, "attempt": record["attempts"],
+                 "backlog_snapshot": len(current.get("backlog_snapshot") or []), "filing": filing})
     return EXIT_OK
 
 
-def attempt_is_open(state: dict, session: str, record: dict) -> bool:
-    """True when the session's last attempt has not closed, so --enter resumes it.
+def _opens(row: dict, session: str) -> bool:
+    """An --enter row of the session: a new attempt or a resume."""
+    detail = str(row.get("detail", ""))
+    return row.get("event") == "enter" and detail.startswith((f"{session} attempt ", f"{session} resume attempt "))
 
-    --enter opens an attempt and sets its outcome to null. Only --boundary sets an outcome.
-    An attempt is open while it is the current session, it has been entered at least once,
-    and no --boundary has set its outcome since. A stop changes neither, so the attempt that
-    resumes after a stop is the same one. CHECKPOINT is the only outcome that does not close
-    the attempt, and --boundary handles it by taking the attempt back.
+
+def _closes(row: dict, session: str) -> bool:
+    """A --boundary row that closes the session's attempt: COMPLETE or INCOMPLETE only."""
+    detail = str(row.get("detail", ""))
+    return row.get("event") == "boundary" and detail.startswith((f"{session} COMPLETE ", f"{session} INCOMPLETE "))
+
+
+def attempt_opening_row(state: dict, session: str) -> int | None:
+    """The history index of the row that opened the session's open attempt, or None.
+
+    An attempt is open when the history holds an --enter row of the session after the last
+    closing --boundary row of the session. A CHECKPOINT row and a stop row never close it.
+    The history is the record: the session's `outcome` field is not read, because an older
+    state file may hold a closed attempt's outcome while the next attempt runs.
     """
-    return (state["current"].get("session") == session and record["attempts"] > 0
-            and record.get("outcome") is None)
+    opening = None
+    for index, row in enumerate(state["history"]):
+        if _closes(row, session):
+            opening = None
+        elif opening is None and _opens(row, session):
+            opening = index
+    return opening
+
+
+def attempt_is_open(state: dict, session: str) -> bool:
+    """True when the session has an open attempt, so --enter resumes it."""
+    return attempt_opening_row(state, session) is not None
+
+
+def checkpointed_since_entry(state: dict, session: str) -> bool:
+    """True when a CHECKPOINT row of the session follows its last --enter row."""
+    for row in reversed(state["history"]):
+        if _opens(row, session):
+            return False
+        if row.get("event") == "boundary" and str(row.get("detail", "")) == f"{session} CHECKPOINT":
+            return True
+    return False
+
+
+def close_counted(state: dict, session: str) -> bool:
+    """True when an earlier --boundary of the open attempt already counted its close.
+
+    A --boundary that stops on a failed loop start has already added the close to
+    `sessions_closed` or `incomplete` and recorded the items. Its stop row stays in the
+    history after a resuming --enter clears the stop record, so the retry counts the close once.
+    """
+    opening = attempt_opening_row(state, session)
+    if opening is None:
+        return False
+    return any(row.get("event") == "stop:boundary"
+               and str(row.get("detail", "")).startswith(f"{STOP_LOOP_START_FAILED}: ")
+               for row in state["history"][opening + 1:])
+
+
+_COUNTED_AS_RE = re.compile(r" \(counted (COMPLETE|INCOMPLETE)\)\Z")
+
+
+def counted_as(state: dict, session: str) -> str | None:
+    """The outcome the open attempt's last failed loop start counted, or None.
+
+    The stop row's detail ends "(counted COMPLETE)" or "(counted INCOMPLETE)". A row written
+    before the outcome was recorded has no such ending, and reads None: the retry then counts
+    the close once and moves nothing.
+    """
+    opening = attempt_opening_row(state, session)
+    if opening is None:
+        return None
+    for row in reversed(state["history"][opening + 1:]):
+        detail = str(row.get("detail", ""))
+        if row.get("event") == "stop:boundary" and detail.startswith(f"{STOP_LOOP_START_FAILED}: "):
+            found = _COUNTED_AS_RE.search(detail)
+            return found.group(1) if found else None
+    return None
+
+
+def filing_ran(state: dict, session: str) -> bool:
+    """True when an --admit row of the session follows the open attempt's opening row."""
+    opening = attempt_opening_row(state, session)
+    if opening is None:
+        return False
+    return any(row.get("event") == "admit" and str(row.get("detail", "")).startswith(f"{session} count ")
+               for row in state["history"][opening + 1:])
 
 
 def admitted_this_attempt(state: dict, session: str) -> int:
@@ -770,8 +877,10 @@ def cmd_boundary(args, config: dict) -> int:
     retry = state["phase"] == "stopped" and (state.get("stop") or {}).get("reason") in BOUNDARY_RETRY_STOPS
     if not session or (state["phase"] != "run" and not retry):
         raise LoopExit(EXIT_USAGE, "--boundary needs an entered session in phase run: run --enter first")
-    # Only a failed loop start comes after the session and its items were counted.
-    counted = retry and state["stop"]["reason"] == STOP_LOOP_START_FAILED
+    # Only a failed loop start comes after the session and its items were counted. Read it from
+    # the attempt's history, not from the stop record, which a resuming --enter clears.
+    counted = close_counted(state, session)
+    earlier = counted_as(state, session) if counted else None
     if retry:
         state["phase"], state["stop"], state["ended"] = "run", None, None
     record = state["sessions"][session]
@@ -820,10 +929,18 @@ def cmd_boundary(args, config: dict) -> int:
         unknown = sorted(b for b in blocking if not any(same_id(b, f) for f in filed))
         if unknown:
             raise LoopExit(EXIT_USAGE, f"--blocking names id(s) this session did not file: {', '.join(unknown)}")
+        # A retry that names the outcome the earlier boundary counted adds 0. A retry that
+        # names the other outcome takes the earlier count back and counts its own.
+        moved = earlier is not None and earlier != args.outcome
+        if moved and earlier == "COMPLETE":
+            state["counters"]["sessions_closed"] = max(0, state["counters"]["sessions_closed"] - 1)
+        if moved and earlier == "INCOMPLETE":
+            record["incomplete"] = max(0, record["incomplete"] - 1)
+        adds = 0 if counted and not moved else 1
         # The second INCOMPLETE stops before the session's items are recorded, so no
         # item the loop never ran can block every resume.
         if args.outcome != "COMPLETE":
-            record["incomplete"] += 0 if counted else 1
+            record["incomplete"] += adds
             if record["incomplete"] >= 2:
                 raise AutoRunStop(STOP_INCOMPLETE_TWICE, f"{session} closed INCOMPLETE twice")
 
@@ -840,13 +957,19 @@ def cmd_boundary(args, config: dict) -> int:
         # A retried --boundary counts the session and its items once.
         state["counters"]["items_filed"] += len(new_ids)
         if args.outcome == "COMPLETE":
-            state["counters"]["sessions_closed"] += 0 if counted else 1
+            state["counters"]["sessions_closed"] += adds
         if filed:
             lines.append(f"Filed: {', '.join(filed)}")
 
         loop_id = None
         if filed:
-            loop_id, _loop_payload = start_loop(config, args, state, filed)
+            try:
+                loop_id, _loop_payload = start_loop(config, args, state, filed)
+            except AutoRunStop as stop:
+                # The stop row records the outcome this boundary counted, for the retry to read.
+                if stop.literal == STOP_LOOP_START_FAILED:
+                    stop.detail = f"{stop.detail} (counted {args.outcome})"
+                raise
             if loop_id is None:
                 lines.append(f"Loop: {LOOP_NO_ELIGIBLE} The filed items stay open.")
         if loop_id:

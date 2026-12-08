@@ -17,8 +17,13 @@ export const ENTER_DECISION = { behavior: 'allow', updatedInput: {} } as const
 /** Logged on the debug channel when the module leaves a dialog to the person. */
 export const LEFT_TO_USER = 'plan exit: dialog left to the user (no planwise context)'
 
+/** The plan context of an auto run's run phase. Its line says that no one was asked. */
+export const AUTO_RUN_CONTEXT = 'auto-run'
+
 /** The transcript line for an answered dialog. */
-export const answeredLine = (tool: string, context: string): string =>
-  tool === 'ExitPlanMode'
-    ? `plan exit: answered ExitPlanMode (context=${context}, mode=previous)`
-    : `plan exit: answered EnterPlanMode (context=${context})`
+export const answeredLine = (tool: string, context: string): string => {
+  const where = context === AUTO_RUN_CONTEXT ? `context=${context}, unattended` : `context=${context}`
+  return tool === 'ExitPlanMode'
+    ? `plan exit: answered ExitPlanMode (${where}, mode=previous)`
+    : `plan exit: answered EnterPlanMode (${where})`
+}

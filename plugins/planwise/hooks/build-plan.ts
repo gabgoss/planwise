@@ -101,6 +101,14 @@ type Session = {
 
 const session: Session = { projectRoot: '', configPath: '', plansDirScalar: undefined, resolved: false, found: false }
 
+/** True while an unattended turn runs. The permission step then refuses an ask instead of asking. */
+let unattended = false
+
+/** Sets whether the current turn is unattended. The hooks module calls it with its auto-turn flag. */
+export const setUnattended = (value: boolean): void => {
+  unattended = value
+}
+
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 /** Logs a failure of one hook. Never throws. */
@@ -315,6 +323,7 @@ export function register(on: On, options: PluginOptions) {
       FULL_TOOL_NAME,
       { action: checked.action, out: checked.out, force: checked.force },
       `build_plan to run ${checked.action} for ${where}${checked.force ? ' with force' : ''}`,
+      unattended,
     )
     if (refusal !== null) return { deny: 'build_plan: ' + refusal }
 

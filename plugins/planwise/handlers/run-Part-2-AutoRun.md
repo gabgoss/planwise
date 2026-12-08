@@ -36,7 +36,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | Subcommand | Flags this handler passes | Exit codes |
 |---|---|---|
 | `--init` | `--plan <Master Plan>`, `--max-sessions <n>`, `--max-items <n>` | 0. 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
-| `--enter` | `--run <run-id>` | 0. 1 on a stop or an unfinished loop. 2 on a bad state file. 4 on uncommitted paths after a backlog phase |
+| `--enter` | `--run <run-id>` | 0, also on a finished run with phase `done`. 1 with a marker line on a stop. 1 with no marker line on an error, such as an unfinished loop. 2 on a bad state file. 4 on uncommitted paths after a backlog phase |
 | `--admit` | `--run <run-id>`, `--count <n>` | 0. 1 on a stop |
 | `--boundary` | `--run <run-id>`, `--outcome=<COMPLETE, INCOMPLETE or CHECKPOINT>`, `--candidates-file <path>`, `--factsheet <path>`, `--blocking <ids>` | 0 with phase `run`, `backlog` or `done`. 1 on a stop |
 | `--stop` | `--run <run-id>`, `--reason <critical-question, push-refused or other>`, `--detail <one line>` | 0. 1 on an ended run |
@@ -64,15 +64,15 @@ The start turn reads no session file, writes no Recovery file and dispatches not
 The hooks module starts each working turn with `run --auto-resume <run-id>`. Step 0.1 of `handlers/run.md` sends it here.
 
 1. Run `auto_run.py --enter --run <run-id>`.
-2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value and the attempt number. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these three changes:
+2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number and a Filing line, `Filing: done` or `Filing: pending`. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these three changes:
    - **Step 1.1g.** An `**Orchestrator:**` line that holds this run's owner token takes over: write the token as your `**Orchestrator:**` line, with a Change Log row. A line that holds any other token is foreign. Stop the run with `--stop --reason other`.
    - **Step 1.2a.** A structural finding stops the run with `--stop --reason other`. Never choose Option A or Option B alone.
-   - **Step 1.3.** Exit 0 of `--enter` is the approval. Ask nothing. When the resume value is `yes`, read the Recovery `## Session Boundary Note` and continue from its Next Dispatch line.
+   - **Step 1.3.** Exit 0 of `--enter` is the approval. Ask nothing. When the resume value is `yes` and the Recovery file holds a `## Session Boundary Note`, read it and continue from its Next Dispatch line. With no `## Session Boundary Note`, as after a plain stop, continue from the Recovery task table.
 3. **Exit 4.** Follow heading "Backlog-Phase Commit" below.
-4. **Exit 1.** The script recorded a stop or found an unfinished loop. Print its lines and end the turn on its marker line. When it printed no marker, end the turn on the state path and the resume command.
-5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines and end the turn on its marker line.
+4. **Exit 1.** With a marker line, the script recorded a stop: print its lines and end the turn on its marker line. With no marker line, `--enter` met an error, such as an unfinished loop or a git failure, and recorded no stop: print its error line and the state path, and end the turn.
+5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines and end the turn on its marker line. A finished run exits 0 on every later `--enter` and writes nothing.
 
-A re-entry after a stop keeps the attempt while "Boundary" has not closed it. `--enter` then prints the same attempt number and keeps the backlog snapshot and the admitted count. The attempt keeps its candidates file, and items filed before the stop are still filed at its boundary. A checkpoint resume keeps the attempt too. Only a boundary with outcome INCOMPLETE ends an attempt of a session that is re-entered.
+A re-entry after a stop keeps the attempt while "Boundary" has not closed it. `--enter` checks the open attempt of the current session before it resolves a next session, so a re-entry after the closeout marked the plan row COMPLETE resumes the attempt, not the next session. It prints the same attempt number and keeps the backlog snapshot and the admitted count. The attempt keeps its candidates file, and items filed before the stop are still filed at its boundary. A checkpoint resume keeps the attempt too, with its number, its snapshot and its admitted count. Only a boundary with outcome COMPLETE or INCOMPLETE closes an attempt. A stop and a checkpoint never close it.
 
 ---
 
@@ -134,14 +134,15 @@ Capture runs only in an auto run. The candidate block, its seven fields and its 
 2. A task-runner returns one `CANDIDATE:` bullet in its status block. The bullet names the runner's own per-task candidates file. At Step 3.3, append that file's blocks to this attempt's candidates file.
 3. Set `blocks-session: yes` only when the finding stops a task of this session from completing.
 4. Never open another line of the candidates file with `label:`. The script counts those lines as candidates.
+5. In the backlog phase, the loop records each finding with `auto_run.py --loop-candidate` and these flags: `--run <run-id>`, `--label <label>`, `--class <bug or error>`, `--claim <claim>` and `--source <source item or file>`. The orchestrator writes no candidates file in that phase.
 
 ---
 
 ## Filing
 
-One closeout step files every candidate of the session once. It runs after Step 4.2 and before Step 4.3. It skips on outcome CHECKPOINT, and it skips when this attempt's candidates file holds no block.
+One closeout step files every candidate of the session once. It runs after Step 4.2 and before Step 4.3. It skips on outcome CHECKPOINT, and it skips when this attempt's candidates file holds no block. It also skips when `--enter` printed `Filing: done`: this attempt's filing ran before a stop, so it runs once only.
 
-1. Count the candidate blocks. Run `auto_run.py --admit --run <run-id> --count <n>`. Exit 1 with a marker line is a cap stop: end the turn on that marker line. Exit 1 with no marker line is an error: print its error line, then end the turn on the state path and the resume command.
+1. Count the candidate blocks. Run `auto_run.py --admit --run <run-id> --count <n>`. Exit 1 with a marker line is a cap stop: end the turn on that marker line. Exit 1 with no marker line is an error: print its error line and the state path, and end the turn.
 2. Run the filing path of `references/backlog-creation-process.md` heading "Filing path", with the candidates as its candidate blocks. Name a scratch hand-over directory outside the backlog folder.
 3. Take the unattended branch of `references/backlog-creation-process.md` heading "The QUESTIONS round-trip". Ask nothing. Each planner question reaches the item as an unanswered block, and the item stays `refined: false`.
 4. Each filed item names the session id that found it. `--boundary` refuses an item that does not.
@@ -158,7 +159,7 @@ A session closes with one of three outcomes:
 
 - **COMPLETE.** Steps 4.3 to 4.5 run as in a normal run. The resolver names the next session.
 - **INCOMPLETE.** A task is BLOCKED. The session skips Step 4.3. It writes the Recovery `## Session Boundary Note`, commits its work at Step 4.5 and runs "Boundary" with `--outcome=INCOMPLETE`. The run re-enters the same session after the loop. A second INCOMPLETE of the same session stops the run.
-- **CHECKPOINT.** The session-length checkpoint of Step 3.5 tripped. The session writes the Boundary Note and runs "Boundary" with `--outcome=CHECKPOINT`. The module compacts and resumes the same session. A checkpoint is not an attempt, and it files nothing.
+- **CHECKPOINT.** The session-length checkpoint of Step 3.5 tripped. The session writes the Boundary Note and runs "Boundary" with `--outcome=CHECKPOINT`. The module compacts and resumes the same session. A checkpoint is not an attempt, and it files nothing. The resume keeps the attempt, with its number, its backlog snapshot and its admitted count.
 
 ---
 
@@ -174,7 +175,7 @@ Step 4.6 of `handlers/run.md` ends every working turn here.
 
 The script checks that the candidates equal the filed ids plus the retired labels. A retired label is a fact-sheet block whose disposition is `RESOLVED` or `DUPLICATE`. With filed ids, the script starts the backlog loop and prints phase `backlog`. With none, it resolves the next session and prints phase `run`. A plan with no open session ends with exit 0 and phase `done`.
 
-`--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. Repair the input the refusal names, then run it once more. Never edit the counts in the state file.
+`--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. Repair the input the refusal names, then run it once more. Never edit the counts in the state file. A `loop-start-failed` refusal has already counted the session's close, so the retry counts it once, also after an `--enter` that resumed the attempt.
 
 ---
 

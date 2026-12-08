@@ -77,7 +77,7 @@ The script reads three input shapes at the session boundary, exactly as follows:
 
 The script does not read the `blocks-session:` line from the candidates file. The run handler maps each `yes` candidate to its filed id and passes the ids with `--boundary --blocking <ids>`.
 
-**Filing.** One closeout step files every candidate once, after Step 4.2 and before Step 4.3 of the run handler. It runs the filing path of [backlog-creation-process.md](backlog-creation-process.md), heading "Filing path", with the unattended branch of its heading "The QUESTIONS round-trip". `auto_run.py --admit --count <n>` checks the item caps before the author dispatch. Each filed item names the session id that found it, and `--boundary` refuses a filed item that does not.
+**Filing.** One closeout step files every candidate once, after Step 4.2 and before Step 4.3 of the run handler. It runs the filing path of [backlog-creation-process.md](backlog-creation-process.md), heading "Filing path", with the unattended branch of its heading "The QUESTIONS round-trip". `auto_run.py --admit --count <n>` checks the item caps before the author dispatch. The step skips when `--enter` printed `Filing: done`, so a resume after a stop never files twice. Each filed item names the session id that found it, and `--boundary` refuses a filed item that does not.
 
 **Backlog phase.** The backlog loop of an auto run files nothing. It records each candidate it finds with `auto_run.py --loop-candidate`.
 
@@ -90,7 +90,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | Subcommand | Job | Exit codes |
 |---|---|---|
 | `--init` | Create the run, resolve the first session, print the preflight warnings and the marker | 0; 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
-| `--enter` | Reconcile a finished loop, check the caps and attempts, snapshot the backlog ids, issue the owner token | 0; 1 on a stop or an unfinished loop; 2; 4 on uncommitted paths after a backlog phase |
+| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, print `Filing: done` or `Filing: pending` | 0, also on a finished run with phase `done`; 1 with a marker on a stop; 1 with no marker on an error such as an unfinished loop; 2; 4 on uncommitted paths after a backlog phase |
 | `--admit` | Check the item caps before the author dispatch | 0; 1 on a stop |
 | `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop |
 | `--loop-candidate` | Record a candidate found during the backlog phase | 0; 1 outside phase `backlog` |
@@ -99,7 +99,15 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 
 Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2.
 
-The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. A checkpoint takes back the attempt that `--enter` counted and files nothing. A re-entry after a stop keeps the attempt while no `--boundary` has closed it: the same number, backlog snapshot and admitted count. `--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
+The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt of a session is open when the history holds an `--enter` row of the session after the last `--boundary` row that closed it with `COMPLETE` or `INCOMPLETE`. A stop and a checkpoint never close it.
+
+- **The open attempt before the resolver.** `--enter` checks the open attempt of the current session before it resolves a next session. An open attempt resumes with no resolver call and no plan-complete check, so a closeout that marked the plan row COMPLETE before a refused push still files the attempt's items.
+- **What a resume keeps.** A re-entry after a stop keeps the attempt while no `--boundary` has closed it: the same number, backlog snapshot and admitted count. The history row reads `<session> resume attempt <n>`. A checkpoint takes back the attempt that `--enter` counted and files nothing, and the resume after it adds that attempt back.
+- **The Filing line.** `--enter` prints `Filing: done` when an `--admit` row of the session follows the attempt's opening row, and `Filing: pending` otherwise. The JSON line carries `filing`. The run handler skips its filing step on `Filing: done`.
+- **A close counted once.** A `--boundary` that stops on `loop-start-failed` has already added the close to `sessions_closed` or `incomplete`. A retry with the same outcome adds 0, also after an `--enter` that resumed the attempt. A retry with the other outcome takes the earlier count back and adds 1 to its own counter. The stop row's detail ends `(counted <outcome>)`, and a row without that ending counts once and moves nothing. The script reads this from the attempt's history, not from the stop record that `--enter` clears.
+- **A finished run and an error.** `--enter` on a finished run exits 0, prints the marker with phase `done` and writes nothing. Exit 1 with a marker is a stop. Exit 1 with no marker is an error that recorded no stop, and the hooks module's resume line covers the hand resume.
+
+`--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
 
 ---
 
@@ -134,7 +142,7 @@ Only the script prints the marker. It is the last text line before the JSON line
 PLANWISE AUTO RUN: run=<run-id> seq=<n> phase=<run|backlog|done|stopped> state=<absolute path>
 ```
 
-- `--init`, `--boundary` and `--stop` print it. Every refusal on a live run prints it too.
+- `--init`, `--boundary` and `--stop` print it. Every refusal on a live run prints it too, and so does `--enter` on a plan-complete end or a finished run.
 - `seq` is the length of `history` after this call's row.
 - `state` is the absolute path of the state file, with forward slashes.
 - `--status` never prints a marker line.
