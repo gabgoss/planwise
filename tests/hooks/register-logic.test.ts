@@ -105,6 +105,9 @@ const harness = (
   const channels: string[] = []
   const calls = { compact: 0, runCommand: 0 }
   const reads: string[] = []
+  // Every `{ command, args }` the module ran, and every compaction request, in order.
+  const issued: unknown[] = []
+  const steers: unknown[] = []
   // Every path the module asked `$.fs.exists` about. The queued-draft offer asks about the drafts dir.
   const existsCalls: string[] = []
   const timers: { ms: number; fn: () => void; cancelled: boolean; fired: boolean; cancel: () => void }[] = []
@@ -116,8 +119,8 @@ const harness = (
         return t
       },
     },
-    session: { compact: () => (calls.compact++, (opts.compact ?? (async () => ({})))()), root: async () => opts.configRoot ?? Promise.reject(new Error('no root')) },
-    command: { run: () => (calls.runCommand++, (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
+    session: { compact: (o?: unknown) => (calls.compact++, steers.push(o), (opts.compact ?? (async () => ({})))()), root: async () => opts.configRoot ?? Promise.reject(new Error('no root')) },
+    command: { run: (o?: unknown) => (calls.runCommand++, issued.push(o), (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
     fs: {
       read: (path: string) => (reads.push(path), (opts.read ?? (async () => runFile('plan')))(path)),
       exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml'),
@@ -147,7 +150,7 @@ const harness = (
     const answer = await hooks.get('classic.PermissionRequest')!.run($, { tool_name: tool, ...extra }, (x: unknown) => (nexts.push(x), 'NEXT'))
     return { answer, nexts }
   }
-  return { run, caught, complete, fire, ask, logs, channels, calls, reads, existsCalls, timers, registrations }
+  return { run, caught, complete, fire, ask, logs, channels, calls, reads, existsCalls, timers, registrations, issued, steers }
 }
 
 test('load: no event has more than one unmatched registration across the composed module', () => {
@@ -329,7 +332,7 @@ test('plan exit 1: one classic.PermissionRequest registration carries the two-to
   const h = harness()
   const regs = h.registrations.filter((r) => r.name === 'classic.PermissionRequest')
   assert.equal(regs.length, 1)
-  assert.deepEqual(regs[0]?.matcher, { tool_name: ['ExitPlanMode', 'EnterPlanMode'] })
+  assert.equal(regs[0]?.matcher, undefined)
 })
 
 test('plan exit 2: after the boundary an ExitPlanMode ask gets the exit literal and the answered line', async () => {
@@ -814,4 +817,348 @@ test('feedback cards: a session start that is not interactive offers and counts 
   await flush()
   assert.deepEqual(feedbackWork(h, dir, before), { offers: 1, counts: 1 })
   assert.equal(h.timers.some((t) => t.ms === HOLD_MS), false)
+})
+
+// The auto run. The state keys are those auto_run.py --init writes, with --boundary's current.loop_run.
+const STATE = '/proj/planwise/Plans/Plan-Runs/A1.json'
+const autoMarker = (phase: string, seq: number) => `PLANWISE AUTO RUN: run=A1 seq=${seq} phase=${phase} state=${STATE}`
+const autoState = (phase: string, seq: number, loopRun: string | null = null): string =>
+  JSON.stringify({
+    schema_version: 1,
+    run_id: 'A1',
+    plan: 'planwise/Plans/X/X-Master-Plan.md',
+    created: '2026-01-01T00:00:00',
+    ended: null,
+    phase,
+    seq,
+    caps: { max_sessions: 5, max_items: 5 },
+    counters: { sessions_closed: 1, items_filed: 0, items_closed: 0 },
+    current: { session: null, orchestration: null, owner_token: null, next: null, loop_run: loopRun },
+    sessions: [],
+    items: [],
+    loop_candidates: [],
+    stop: null,
+    git_baseline: {},
+    history: Array.from({ length: seq }, (_, i) => ({ at: '2026-01-01T00:00:00', event: 'step', detail: String(i) })),
+  })
+const LOOP_END = 'Last item.\nBACKLOG LOOP: run=r1 done=7 remaining=0 state=a.json'
+const loopFileFor = (autoRun: string | null): string => JSON.stringify({ ...JSON.parse(runFile('plan')), ...(autoRun === null ? {} : { auto_run: autoRun }) })
+
+/** A harness whose reads come from a map the test may change. A path not in the map is unreadable. */
+const autoHarness = (files: Record<string, string>, extra: Parameters<typeof harness>[0] = {}) =>
+  harness({ read: async (path) => (path in files ? files[path] : Promise.reject(new Error('ENOENT'))), ...extra })
+
+/** Drives an auto marker in phase backlog through its boundary, so the module holds the run's state file. */
+const throughBacklogPhase = async (h: Harness) => {
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Sessions closed.\n' + autoMarker('backlog', 4))
+  await h.fire()
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'backlog --loop-resume r1' }])
+}
+
+test('auto run 1: phase run compacts once and runs run --auto-resume with the run id', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.compact, 1)
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'run --auto-resume A1' }])
+  assert.ok(JSON.stringify(h.steers[0]).includes(STATE), 'the steer text names the state file')
+  assert.ok(h.logs.includes('auto run: re-entry resolved for run A1'))
+})
+
+test('auto run 2: phase backlog runs backlog --loop-resume with the loop id from the state file', async () => {
+  const h = autoHarness({ [STATE]: autoState('backlog', 4, 'r1') })
+  await throughBacklogPhase(h)
+  assert.equal(h.calls.compact, 1)
+})
+
+test('auto run 3: phase done and phase stopped schedule nothing, compact nothing and run nothing', async () => {
+  for (const phase of ['done', 'stopped']) {
+    const h = autoHarness({ [STATE]: autoState(phase, 5) })
+    await h.run('session.start', { isInteractive: true })
+    const timersBefore = h.timers.length
+    h.complete('Run ended.\n' + autoMarker(phase, 5))
+    assert.equal(h.timers.length, timersBefore, phase)
+    await h.fire()
+    assert.equal(h.calls.compact, 0, phase)
+    assert.equal(h.calls.runCommand, 0, phase)
+  }
+})
+
+test('auto run 4: the same marker twice is latched, and the marker with seq plus one is not', async () => {
+  const files = { [STATE]: autoState('run', 3) }
+  const h = autoHarness(files)
+  await h.run('session.start', { isInteractive: true })
+  h.complete(autoMarker('run', 3))
+  await h.fire()
+  h.complete(autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.compact, 1, 'the repeated marker is latched')
+  files[STATE] = autoState('run', 4)
+  h.complete(autoMarker('run', 4))
+  await h.fire()
+  assert.equal(h.calls.compact, 2, 'the next seq is not latched')
+  assert.equal(h.calls.runCommand, 2)
+})
+
+test('auto run 5: an auto marker above a final sentence does nothing', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(autoMarker('run', 3) + '\nThat is all.')
+  await h.fire()
+  assert.equal(h.calls.compact, 0)
+  assert.equal(h.calls.runCommand, 0)
+})
+
+test('auto run 6: a state file that disagrees with the marker compacts nothing and logs one note', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 2) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.compact, 0)
+  assert.equal(h.calls.runCommand, 0)
+  assert.equal(h.logs.filter((l) => l.startsWith('auto run: state check failed for run A1')).length, 1)
+})
+
+test('auto run 7: a loop end whose run file has no auto_run key starts no boundary', async () => {
+  const files = { [STATE]: autoState('backlog', 4, 'r1'), 'a.json': loopFileFor(null) }
+  const h = autoHarness(files)
+  await throughBacklogPhase(h)
+  const timersBefore = h.timers.length
+  h.complete(LOOP_END)
+  await flush()
+  assert.equal(h.timers.length, timersBefore, 'no boundary is scheduled')
+  await h.fire()
+  assert.equal(h.calls.compact, 1, 'only the backlog-phase compaction')
+  assert.equal(h.calls.runCommand, 1, 'only the backlog-phase command')
+})
+
+test('auto run 8: a loop end whose run file names the auto run compacts and re-enters the plan', async () => {
+  const files = { [STATE]: autoState('backlog', 4, 'r1'), 'a.json': loopFileFor('A1') }
+  const h = autoHarness(files)
+  await throughBacklogPhase(h)
+  h.complete(LOOP_END)
+  await flush()
+  await h.fire()
+  assert.equal(h.calls.compact, 2)
+  assert.deepEqual(h.issued[1], { command: 'planwise:planwise', args: 'run --auto-resume A1' })
+})
+
+// The first loop iteration of the backlog phase. The path is the producer's:
+// {config dir}/{project.backlog_dir or Backlog}/Backlog-Runs/{loop id}.json.
+const CONFIG = '/proj/planwise/config.yaml'
+const LOOP_RUN = '/proj/planwise/Backlog/Backlog-Runs/r1.json'
+
+/** Drives the backlog phase and returns the plan-dialog answer the module gave while its command ran. */
+const askDuringBacklogEntry = async (files: Record<string, string>, configRoot?: string) => {
+  let probe: (() => Promise<{ answer: unknown }>) | undefined
+  let during: unknown
+  const h: Harness = autoHarness(files, {
+    configRoot,
+    runCommand: async () => void (during = (await probe!()).answer),
+  })
+  probe = () => h.ask('ExitPlanMode')
+  await throughBacklogPhase(h)
+  return { h, during }
+}
+
+test('auto run 9: a backlog-phase loop run file that queues a plan item first arms the turn before the command runs', async () => {
+  const { during } = await askDuringBacklogEntry({ [STATE]: autoState('backlog', 4, 'r1'), [CONFIG]: 'project:\n  name: x\n', [LOOP_RUN]: runFile('plan') }, '/proj')
+  assert.deepEqual(during, { decision: EXIT_LITERAL })
+})
+
+test('auto run 10: a backlog-phase loop run file that queues a run item first leaves the turn unarmed', async () => {
+  const { during } = await askDuringBacklogEntry({ [STATE]: autoState('backlog', 4, 'r1'), [CONFIG]: 'project:\n  name: x\n', [LOOP_RUN]: runFile('run') }, '/proj')
+  assert.deepEqual(during, { decision: { behavior: 'deny', message: 'ExitPlanMode opens a plan dialog that no one answers in an unattended auto run. Continue without it, or stop the run and give this as the stop reason.' } })
+})
+
+test('auto run 11: a missing config arms nothing, logs one note and still runs the command', async () => {
+  const { h, during } = await askDuringBacklogEntry({ [STATE]: autoState('backlog', 4, 'r1'), [LOOP_RUN]: runFile('plan') })
+  assert.deepEqual(during, { decision: { behavior: 'deny', message: 'ExitPlanMode opens a plan dialog that no one answers in an unattended auto run. Continue without it, or stop the run and give this as the stop reason.' } })
+  assert.equal(h.logs.filter((l) => l === 'auto run: no planwise config found; the first loop iteration is not armed').length, 1)
+})
+
+// The guards of an auto-run turn. The auto-turn flag is set just before the re-entry command runs.
+const RESUME_TAIL = `; resume with /planwise run --auto-resume A1 (state file ${STATE})`
+
+/** Drives a run-phase auto marker through its boundary, so the re-entered turn is an auto-run turn. */
+const intoRunPhase = async (extra: Parameters<typeof harness>[0] = {}) => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) }, extra)
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'run --auto-resume A1' }])
+  return h
+}
+
+/** Runs the question hook with a fake next, and returns its answer and how often next ran. */
+const askQuestion = async (h: Harness, extra: Record<string, unknown> = {}) => {
+  let nexts = 0
+  const answer = await h.run('tool.call', { tool: 'AskUserQuestion', ...extra }, () => (nexts++, 'NEXT'))
+  return { answer, nexts }
+}
+
+test('auto guard 1: with no auto run the question hook and the permission hook call next', async () => {
+  const h = harness()
+  await h.run('session.start', { isInteractive: true })
+  assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 })
+  for (const tool of ['Bash', 'ExitPlanMode']) {
+    const { answer, nexts } = await h.ask(tool)
+    assert.equal(answer, 'NEXT', tool)
+    assert.equal(nexts.length, 1, tool)
+  }
+})
+
+test('auto guard 2: in an auto-run turn the question hook denies and calls no next', async () => {
+  const h = await intoRunPhase()
+  const { answer, nexts } = await askQuestion(h)
+  assert.equal(nexts, 0)
+  const deny = (answer as { deny?: unknown }).deny
+  assert.ok(typeof deny === 'string' && deny.includes('AskUserQuestion'), 'the answer is a deny that names the tool')
+  assert.ok(h.logs.includes('auto run: refused AskUserQuestion in an unattended turn of run A1'))
+  // A subagent's question in the same turn is not refused.
+  assert.deepEqual(await askQuestion(h, { agentId: 'a1' }), { answer: 'NEXT', nexts: 1 })
+})
+
+test('auto guard 3: a turn of the run that ends on error logs the resume line, and the flag clears', async () => {
+  const h = await intoRunPhase()
+  await h.run('turn.complete', { reason: 'error' })
+  assert.equal(h.logs.filter((l) => l === 'auto run: the turn ended on error' + RESUME_TAIL).length, 1)
+  assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 })
+})
+
+test('auto guard 4: a turn of the run that ends with no marker logs the resume line', async () => {
+  const h = await intoRunPhase()
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === 'auto run: the turn ended with no marker' + RESUME_TAIL).length, 1)
+  h.complete('A typed turn after it.')
+  assert.equal(h.logs.filter((l) => l.startsWith('auto run: the turn ended')).length, 1, 'only the auto-run turn logs it')
+})
+
+test('auto guard 5: an armed run-phase turn answers ExitPlanMode with the auto-run context', async () => {
+  let probe: (() => Promise<{ answer: unknown }>) | undefined
+  let during: unknown
+  const h: Harness = autoHarness({ [STATE]: autoState('run', 3) }, { runCommand: async () => void (during = (await probe!()).answer) })
+  probe = () => h.ask('ExitPlanMode')
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.deepEqual(during, { decision: EXIT_LITERAL })
+  assert.ok(h.logs.some((l) => l.startsWith('plan exit: answered ExitPlanMode (context=auto-run, unattended')))
+})
+
+test('auto guard 6: a loop re-entry whose run file names the auto run is an auto-run turn', async () => {
+  const h = autoHarness({ 'a.json': loopFileFor('A1') })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(FINAL)
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1)
+  const { nexts } = await askQuestion(h)
+  assert.equal(nexts, 0, 'the question is refused')
+  h.complete('No marker.')
+  assert.ok(h.logs.includes('auto run: the turn ended with no marker; resume with /planwise run --auto-resume A1'), 'no state file is held')
+})
+
+test('auto guard 7: with no auto run a non-plan permission request calls next', async () => {
+  const h = harness()
+  await h.run('session.start', { isInteractive: true })
+  const { answer, nexts } = await h.ask('Bash')
+  assert.equal(answer, 'NEXT')
+  assert.equal(nexts.length, 1)
+})
+
+test('auto guard 8: in an auto-run turn a non-plan permission request is denied with the message', async () => {
+  const h = await intoRunPhase()
+  const { answer, nexts } = await h.ask('Bash')
+  assert.equal(nexts.length, 0)
+  const decision = (answer as { decision?: { behavior?: unknown; message?: unknown } }).decision
+  assert.equal(decision?.behavior, 'deny')
+  assert.ok(typeof decision?.message === 'string' && decision.message.startsWith('Bash needs a permission prompt'))
+  assert.ok(h.logs.includes('auto run: denied the permission prompt for Bash in an unattended turn of run A1'))
+  // A subagent's request in the same turn is denied too: no one answers it either.
+  assert.deepEqual((await h.ask('Bash', { agent_id: 'a1' })).answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended auto run asks no one. Add an allow rule for Bash to run it without a prompt, or stop the run and give this as the stop reason.' } })
+})
+
+test('auto guard 9: an auto-run turn that ends on an answer in a non-interactive session logs the interactive-session line', async () => {
+  const h = await intoRunPhase()
+  await h.run('session.start', { isInteractive: false })
+  h.complete('Session closed.\n' + autoMarker('run', 4))
+  await h.fire()
+  assert.equal(h.logs.filter((l) => l === 'auto run: an auto run needs an interactive session' + RESUME_TAIL).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('ended on answer')).length, 0)
+  assert.equal(h.calls.compact, 1, 'the marker starts no boundary')
+})
+
+test('auto guard 10: a state file whose target changes during compaction runs nothing, releases the latch and logs the resume line', async () => {
+  const files: Record<string, string> = { [STATE]: autoState('backlog', 4, 'r1') }
+  const h = autoHarness(files, { compact: async () => ((files[STATE] = autoState('backlog', 4, 'r2')), {}) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Sessions closed.\n' + autoMarker('backlog', 4))
+  await h.fire()
+  assert.equal(h.calls.compact, 1)
+  assert.equal(h.calls.runCommand, 0, 'no command the steer text does not name')
+  assert.equal(h.logs.filter((l) => l.startsWith('auto run: the state file changed during compaction for run A1 at seq 4') && l.endsWith(RESUME_TAIL)).length, 1)
+  // The latch is released: the same marker starts a new boundary, which now agrees with itself.
+  h.complete('Sessions closed.\n' + autoMarker('backlog', 4))
+  await h.fire()
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'backlog --loop-resume r2' }])
+})
+
+/** Asserts a permission answer is a deny whose message names the tool, and that next never ran. */
+const assertDenied = (got: { answer: unknown; nexts: unknown[] }, tool: string) => {
+  assert.equal(got.nexts.length, 0, tool)
+  const decision = (got.answer as { decision?: { behavior?: unknown; message?: unknown } }).decision
+  assert.equal(decision?.behavior, 'deny', tool)
+  assert.ok(typeof decision?.message === 'string' && decision.message.startsWith(tool + ' '), tool)
+}
+
+test('auto guard 11: in an auto-run turn with no plan context, both plan tools are denied', async () => {
+  // A loop re-entry whose run file names the auto run and queues a run item: an unarmed auto-run turn.
+  const h = autoHarness({ 'a.json': JSON.stringify({ ...JSON.parse(runFile('run')), auto_run: 'A1' }) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(FINAL)
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1)
+  for (const tool of ['ExitPlanMode', 'EnterPlanMode']) {
+    assertDenied(await h.ask(tool), tool)
+    assert.ok(h.logs.includes(`auto run: denied the permission prompt for ${tool} in an unattended turn of run A1`), tool)
+  }
+})
+
+test('auto guard 12: in an armed run-phase turn the main ExitPlanMode is answered and a subagent\'s is denied', async () => {
+  let probe: (() => Promise<unknown>) | undefined
+  const during: { main?: unknown; sub?: { answer: unknown; nexts: unknown[] } } = {}
+  const h: Harness = autoHarness({ [STATE]: autoState('run', 3) }, { runCommand: async () => void (await probe!()) })
+  probe = async () => {
+    during.main = (await h.ask('ExitPlanMode')).answer
+    during.sub = await h.ask('ExitPlanMode', { agent_id: 'a1' })
+  }
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.deepEqual(during.main, { decision: EXIT_LITERAL })
+  assertDenied(during.sub!, 'ExitPlanMode')
+})
+
+test('auto guard 13: with no auto run, a plan tool and a subagent\'s plan tool still call next', async () => {
+  const h = harness()
+  await h.run('session.start', { isInteractive: true })
+  for (const tool of ['ExitPlanMode', 'EnterPlanMode']) {
+    for (const extra of [{}, { agent_id: 'a1' }]) {
+      const { answer, nexts } = await h.ask(tool, extra)
+      assert.equal(answer, 'NEXT', tool)
+      assert.equal(nexts.length, 1, tool)
+    }
+  }
+})
+
+test('auto guard 14: a subagent\'s non-plan prompt is denied in an auto-run turn and calls next outside one', async () => {
+  const outside = harness()
+  await outside.run('session.start', { isInteractive: true })
+  const left = await outside.ask('Bash', { agent_id: 'a1' })
+  assert.equal(left.answer, 'NEXT')
+  assert.equal(left.nexts.length, 1)
+  const h = await intoRunPhase()
+  assertDenied(await h.ask('Bash', { agent_id: 'a1' }), 'Bash')
 })

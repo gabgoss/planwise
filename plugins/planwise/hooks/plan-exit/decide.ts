@@ -2,7 +2,8 @@
 // and whether the next queued loop item is one that may arm that answer.
 import { ENTER_DECISION, EXIT_DECISION } from './names.ts'
 
-export type PlanContext = 'none' | 'loop' | 'plan-session'
+/** `auto-run` is the run phase of an auto run. Its plan dialogs are answered as a loop's are. */
+export type PlanContext = 'none' | 'loop' | 'plan-session' | 'auto-run'
 
 /** A decision literal as the engine takes it. It carries no permission update, so no answer changes the mode. */
 export type PlanDecision = {
@@ -17,7 +18,7 @@ export type PlanAnswer = { action: 'answer'; decision: PlanDecision } | { action
  * @returns the decision to give, or `next` to leave the dialog to the person
  */
 export const decide = (input: { tool: string; context: PlanContext }): PlanAnswer => {
-  if (input.context !== 'loop' && input.context !== 'plan-session') return { action: 'next' }
+  if (input.context !== 'loop' && input.context !== 'plan-session' && input.context !== 'auto-run') return { action: 'next' }
   if (input.tool === 'ExitPlanMode') return { action: 'answer', decision: { ...EXIT_DECISION, updatedInput: {} } }
   if (input.tool === 'EnterPlanMode') return { action: 'answer', decision: { ...ENTER_DECISION, updatedInput: {} } }
   return { action: 'next' }

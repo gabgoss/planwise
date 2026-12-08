@@ -18,6 +18,7 @@ Run with:  python -m pytest tests/test_auto_run.py -q
 import contextlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -517,7 +518,7 @@ class BoundaryTests(_AutoRunBase):
             self.assertEqual(state["stop"]["reason"], "plan-complete")
             self.assertEqual(state["counters"]["sessions_closed"], 1)
             before = p.state_path(run).read_bytes()
-            self.assertEqual(p.auto("--enter", "--run", run)[0], 1)
+            self.assertEqual(p.auto("--enter", "--run", run)[0], 0)
             self.assertEqual(p.auto("--stop", "--run", run, "--reason", "other")[0], 1)
             self.assertEqual(p.state_path(run).read_bytes(), before)
 
@@ -1074,10 +1075,16 @@ class AttemptTests(_AutoRunBase):
         run = self.start(self.p)
         self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
         self.p.file_item("003", S1, needs_plan=True)
-        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "push-refused")[0], 0)
-        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
-        self.assertEqual(auto_run.admitted_this_attempt(self.p.state(run), S1), 1)
+        # The closeout marks the row COMPLETE before the push that is refused, so the row is
+        # DONE before the stop and before the re-entry, as in a real run.
         self.p.set_row(0, DONE)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "push-refused")[0], 0)
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["current"]["session"], S1,
+                         "open attempt lost after closeout: the re-entry resolved the next session "
+                         "instead of resuming the open attempt")
+        self.assertEqual(auto_run.admitted_this_attempt(self.p.state(run), S1), 1)
         code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
                                             "--candidates-file", str(self.p.candidates("one")))
         self.assertEqual(code, 0, payload)
@@ -1109,6 +1116,192 @@ class AttemptTests(_AutoRunBase):
         label_form = self.p.factsheet(("kept", "HOLDS", "none"))
         label_form.write_text("LABEL: bare\n\n" + label_form.read_text(encoding="utf-8"), encoding="utf-8")
         self.assertEqual([b["LABEL"] for b in auto_run.read_factsheet(label_form)], ["bare", "kept"])
+
+
+REGISTER_TS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "hooks" / "register.ts"
+
+
+class TransitionTests(_AutoRunBase):
+    """The stop, resume, checkpoint and filing transitions of one attempt, end to end.
+
+    An attempt stays open from its --enter until a --boundary closes it with COMPLETE or
+    INCOMPLETE. A stop or a checkpoint never closes it, and a re-entry resumes it whole.
+    """
+
+    def test_resume_after_the_closeout_of_the_last_session_does_not_end_the_run(self):
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "push-refused")[0], 0)
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertNotEqual(payload.get("stop"), "plan-complete",
+                            "open attempt lost after closeout: the re-entry ended the run as plan-complete "
+                            "before the boundary filed the attempt's items")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["current"]["session"], S1)
+
+    def test_resume_after_filing_reports_filing_done(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload.get("filing"), "pending",
+                         "filing runs twice: --enter does not report whether this attempt's filing ran")
+        self.assertIn("Filing: pending", lines)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "other")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload.get("filing"), "done",
+                         "filing runs twice: a resume after filing does not report filing done")
+        self.assertIn("Filing: done", lines)
+        self.assertEqual(auto_run.admitted_this_attempt(self.p.state(run), S1), 1)
+
+    def test_checkpoint_resume_keeps_the_snapshot_and_the_pending_admissions(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIn("Attempt: 1", lines)
+        state = self.p.state(run)
+        self.assertEqual(state["current"]["backlog_snapshot"], list(PRE_EXISTING_ITEMS),
+                         "checkpoint resume re-took the backlog snapshot")
+        self.assertEqual(auto_run.admitted_this_attempt(state, S1), 1,
+                         "checkpoint resume reset this attempt's pending admissions")
+        self.assertEqual(state["history"][-1]["detail"], f"{S1} resume attempt 1")
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["filed"], ["003"])
+
+    def test_an_older_state_file_with_an_outcome_on_a_running_attempt_resumes_it(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIn("Attempt: 2", lines)
+        # An older script left the closed attempt's outcome on the session while the next
+        # attempt ran. Write that shape into the file the script produced.
+        path = self.p.state_path(run)
+        state = self.p.state(run)
+        state["sessions"][S1]["outcome"] = "INCOMPLETE"
+        path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "other")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["attempt"], 2,
+                         "open attempt read from the outcome field: an older state file's outcome "
+                         "turned a resume into a new attempt")
+        self.assertIn("Attempt: 2", lines)
+
+    def test_enter_on_a_finished_run_exits_0_on_the_done_marker(self):
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")[0], 0)
+        self.assertEqual(self.p.state(run)["phase"], "done")
+        before = self.p.state_path(run).read_bytes()
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, f"enter on a finished run is read as a stop: exit {code}, {payload}")
+        self.assert_marker(lines, payload, "done")
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_a_resume_between_a_failed_loop_start_and_the_retry_counts_the_close_once(self):
+        for outcome, counter in (("COMPLETE", "sessions_closed"), ("INCOMPLETE", "incomplete")):
+            with self.subTest(outcome=outcome):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                p.file_item("003", S1)
+                p.set_row(0, DONE)
+                p.index_path.unlink()
+                args = ("--boundary", "--run", run, f"--outcome={outcome}",
+                        "--candidates-file", str(p.candidates("one")))
+                self.assert_stopped(p, run, p.auto(*args), "loop-start-failed", "boundary")
+                p.write_index()
+                code, lines, payload = p.auto("--enter", "--run", run)
+                self.assertEqual(code, 0, payload)
+                self.assertIn("Attempt: 1", lines)
+                code, _lines, payload = p.auto(*args)
+                self.assertEqual(code, 0, f"double count: the boundary retry after a resume counted the "
+                                          f"attempt's close again and stopped: {payload.get('error')}")
+                state = p.state(run)
+                closes = (state["counters"]["sessions_closed"] if counter == "sessions_closed"
+                          else state["sessions"][S1]["incomplete"])
+                self.assertEqual(closes, 1, f"double count: the boundary retry after a resume counted the "
+                                            f"attempt's close again ({counter} {closes})")
+                self.assertEqual(state["counters"]["items_filed"], 1)
+
+    def test_a_retry_with_the_other_outcome_moves_the_counted_close(self):
+        for first, retry in (("COMPLETE", "INCOMPLETE"), ("INCOMPLETE", "COMPLETE")):
+            with self.subTest(first=first, retry=retry):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                before = p.state(run)
+                closed_before = before["counters"]["sessions_closed"]
+                incomplete_before = before["sessions"][S1]["incomplete"]
+                p.file_item("003", S1)
+                p.set_row(0, DONE)
+                p.index_path.unlink()
+                tail = ("--candidates-file", str(p.candidates("one")))
+                self.assert_stopped(p, run, p.auto("--boundary", "--run", run, f"--outcome={first}", *tail),
+                                    "loop-start-failed", "boundary")
+                p.write_index()
+                code, _lines, payload = p.auto("--enter", "--run", run)
+                self.assertEqual(code, 0, payload)
+                code, _lines, payload = p.auto("--boundary", "--run", run, f"--outcome={retry}", *tail)
+                self.assertEqual(code, 0, payload)
+                state = p.state(run)
+                closed = state["counters"]["sessions_closed"]
+                incomplete = state["sessions"][S1]["incomplete"]
+                if retry == "INCOMPLETE":
+                    self.assertEqual((closed, incomplete), (closed_before, incomplete_before + 1),
+                                     f"wrong counter: a {first} close stayed counted after the retry "
+                                     f"closed {retry} (sessions_closed {closed}, incomplete {incomplete})")
+                else:
+                    self.assertEqual((closed, incomplete), (closed_before + 1, incomplete_before),
+                                     f"wrong counter: a {first} close stayed counted after the retry "
+                                     f"closed {retry} (sessions_closed {closed}, incomplete {incomplete})")
+                self.assertEqual(state["counters"]["items_filed"], 1)
+
+    def test_an_older_stop_row_with_no_counted_outcome_counts_the_close_once(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1)
+        self.p.set_row(0, DONE)
+        self.p.index_path.unlink()
+        tail = ("--candidates-file", str(self.p.candidates("one")))
+        self.assert_stopped(self.p, run, self.p.auto("--boundary", "--run", run, "--outcome=COMPLETE", *tail),
+                            "loop-start-failed", "boundary")
+        # An older script wrote the stop row with no counted outcome. Write that shape.
+        path = self.p.state_path(run)
+        state = self.p.state(run)
+        for row in state["history"]:
+            if row["event"] == "stop:boundary":
+                row["detail"] = re.sub(r" \(counted [A-Z]+\)\Z", "", row["detail"])
+        path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        self.p.write_index()
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome=INCOMPLETE", *tail)
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual((state["counters"]["sessions_closed"], state["sessions"][S1]["incomplete"]), (1, 0),
+                         "an older stop row with no counted outcome moved the count")
+
+    def test_loop_runs_dirname_matches_the_hooks_module(self):
+        found = re.findall(r"^const LOOP_RUNS_DIRNAME = '([^']+)'", REGISTER_TS.read_text(encoding="utf-8"),
+                           re.MULTILINE)
+        self.assertEqual(found, [backlog_loop.RUNS_DIRNAME],
+                         "the hooks module derives the loop run file from a different folder name")
 
 
 if __name__ == "__main__":

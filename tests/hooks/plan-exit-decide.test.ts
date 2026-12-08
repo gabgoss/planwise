@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decide, nextIsPlanItem } from '../../plugins/planwise/hooks/plan-exit/decide.ts'
+import { answeredLine } from '../../plugins/planwise/hooks/plan-exit/names.ts'
 
 const EXIT = { behavior: 'allow', updatedInput: {} }
 const ENTER = { behavior: 'allow', updatedInput: {} }
@@ -108,4 +109,24 @@ test('nextIsPlanItem: invalid JSON, or JSON that is no object, is false', () => 
 test('decide: an unknown tool in an armed context goes to next', () => {
   assert.deepEqual(decide({ tool: 'Bash', context: 'loop' }), { action: 'next' })
   assert.deepEqual(decide({ tool: 'AskUserQuestion', context: 'plan-session' }), { action: 'next' })
+})
+
+test('decide: both plan tools in an auto-run context answer with their literals and no permission update', () => {
+  assert.deepEqual(decide({ tool: 'ExitPlanMode', context: 'auto-run' }), { action: 'answer', decision: EXIT })
+  assert.deepEqual(decide({ tool: 'EnterPlanMode', context: 'auto-run' }), { action: 'answer', decision: ENTER })
+  for (const tool of ['ExitPlanMode', 'EnterPlanMode']) {
+    const answer = decide({ tool, context: 'auto-run' })
+    if (answer.action === 'answer') assert.equal('updatedPermissions' in answer.decision, false, tool)
+  }
+})
+
+test('decide: an unknown tool in an auto-run context goes to next', () => {
+  assert.deepEqual(decide({ tool: 'Bash', context: 'auto-run' }), { action: 'next' })
+})
+
+test('answeredLine: an auto-run answer names the context and says no one was asked', () => {
+  assert.equal(answeredLine('ExitPlanMode', 'auto-run'), 'plan exit: answered ExitPlanMode (context=auto-run, unattended, mode=previous)')
+  assert.equal(answeredLine('EnterPlanMode', 'auto-run'), 'plan exit: answered EnterPlanMode (context=auto-run, unattended)')
+  assert.equal(answeredLine('ExitPlanMode', 'loop'), 'plan exit: answered ExitPlanMode (context=loop, mode=previous)')
+  assert.equal(answeredLine('EnterPlanMode', 'plan-session'), 'plan exit: answered EnterPlanMode (context=plan-session)')
 })

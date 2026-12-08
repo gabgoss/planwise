@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { onSessionStart, register, resultText, validateInput } from '../../plugins/planwise/hooks/build-plan.ts'
+import { onSessionStart, register, resultText, setUnattended, validateInput } from '../../plugins/planwise/hooks/build-plan.ts'
 import type { Host } from '../../plugins/planwise/hooks/build-plan.ts'
 import { permit, refusedByRule } from '../../plugins/planwise/hooks/permission.ts'
 
@@ -281,6 +281,44 @@ test('buildplan permit refuses on a failed check and gives a default deny reason
   assert.equal(await permit(failing, REGISTERED, {}, 'x'), 'the permission check failed: engine gone')
   const bare = { check: async () => ({ decision: 'deny' as const }), ask: async () => 'Allow' }
   assert.equal(await permit(bare, REGISTERED, {}, 'x'), 'the permission settings refuse this call')
+})
+
+const UNATTENDED_TEXT = 'this call needs permission and an unattended run asks no one; add an allow rule for mcp__planwise__build_plan to run it without a question'
+
+test('buildplan permit with the unattended value refuses an ask with the allow-rule text and asks no one', async () => {
+  const asked: string[] = []
+  const gate = (decision: 'allow' | 'ask' | 'deny') => ({
+    check: async () => ({ decision }),
+    ask: async (question: string) => {
+      asked.push(question)
+      return 'Allow'
+    },
+  })
+  assert.equal(await permit(gate('ask'), REGISTERED, {}, 'x', true), UNATTENDED_TEXT)
+  assert.equal(asked.length, 0)
+  assert.equal(await permit(gate('allow'), REGISTERED, {}, 'x', true), null)
+  assert.equal(await permit(gate('deny'), REGISTERED, {}, 'x', true), 'the permission settings refuse this call')
+  assert.equal(await permit(gate('ask'), REGISTERED, {}, 'x', false), null)
+  assert.equal(asked.length, 1)
+})
+
+test('buildplan the unattended setter reaches the tool call: an ask refuses before any write, and unset asks again', async () => {
+  const w = world(GOOD_FILES, { exitCode: 0, stdout: KNOWN_REPORT, stderr: '' }, { verdict: { decision: 'ask' }, answer: 'Allow' })
+  await onSessionStart(w.host)
+  const hooks = capture()
+  setUnattended(true)
+  try {
+    const out = (await dispatch(hooks, w.engine, REGISTERED, KEYS_INPUT)) as { deny: string }
+    assert.equal(out.deny, 'build_plan: ' + UNATTENDED_TEXT)
+    assert.equal(w.questions.length, 0)
+    assert.equal(w.writes.length, 0)
+    assert.equal(w.runs.length, 0)
+  } finally {
+    setUnattended(false)
+  }
+  const ran = (await dispatch(hooks, w.engine, REGISTERED, KEYS_INPUT)) as { result: string }
+  assert.equal(ran.result, 'exitCode: 0\n' + KNOWN_REPORT)
+  assert.equal(w.questions.length, 1)
 })
 
 test('buildplan refusedByRule refuses only on a deny and never asks', async () => {

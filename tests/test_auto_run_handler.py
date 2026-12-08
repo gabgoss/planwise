@@ -265,6 +265,35 @@ class AutoRunPartFlowTests(unittest.TestCase):
         self.assertIn("[--auto-resume <run-id>]", run_line)
 
 
+LOOP_CANDIDATE_FLAGS = ("--run", "--label", "--class", "--claim", "--source")
+
+
+class AutoRunPartTransitionTests(unittest.TestCase):
+    """Pins for the Part's side of the stop, resume and filing transitions."""
+
+    def test_entry_resumes_without_a_boundary_note_after_a_plain_stop(self):
+        body = _section(_read(AUTO_RUN_PART), "Entry")
+        self.assertIn("no `## Session Boundary Note`", body,
+                      "Entry sends every resume to a Session Boundary Note that no plain stop writes")
+
+    def test_filing_skips_when_enter_reports_filing_done(self):
+        body = _section(_read(AUTO_RUN_PART), "Filing")
+        self.assertIn("`Filing: done`", body, "a resume after filing runs the filing step again")
+
+    def test_entry_exit_1_without_a_marker_is_an_error_not_a_stop(self):
+        body = _section(_read(AUTO_RUN_PART), "Entry")
+        step = next(line for line in body.splitlines() if line.startswith("4. "))
+        self.assertIn("error", step, "Entry reads every exit 1 of --enter as a stop")
+        self.assertNotIn("resume command", step,
+                         "Entry prints a resume command for an --enter error that recorded no stop")
+
+    def test_capture_names_the_loop_candidate_flags(self):
+        body = _section(_read(AUTO_RUN_PART), "Capture")
+        for flag in LOOP_CANDIDATE_FLAGS:
+            with self.subTest(flag=flag):
+                self.assertIn(f"`{flag}", body, f"the Capture heading does not name the --loop-candidate flag {flag}")
+
+
 class LoopPartTests(unittest.TestCase):
     def test_arming_rule_in_an_auto_run(self):
         self.assertTrue(
