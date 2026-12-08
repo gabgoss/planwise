@@ -172,7 +172,7 @@ Run this section only when all four conditions hold:
 1. `--next` reported disposition `plan`.
 2. Phase 3 still routes the item to C with `LARGE_SCOPE` false. An A or B result takes that route instead.
 3. The session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`.
-4. This iteration was entered with `--loop-resume`. The first iteration of a fresh run is never armed.
+4. This iteration was entered with `--loop-resume`. The first iteration of a fresh run is never armed. In an auto run the hooks module starts the first iteration too, so a `plan` item first in the queue is armed.
 
 When condition 3 or 4 fails, run `--mark --outcome SKIPPED --note "plan route not armed"`, regenerate the index and continue to Phase 7. The item is left as it was and stays eligible for a later run. When condition 2 fails because `LARGE_SCOPE` is true, take the documented skip with `--needs-plan`.
 
@@ -220,7 +220,7 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Phase 5 a gate fails | Documented skip. Revert nothing. The changes stay in the working tree, and the evidence names the failing gate and the changed files |
 | Phase 5 a `build_commands.verify` command fails | Fix it once. Route A returns the command's output to the same fix-agent. Route B fixes it in the main session. A second failure is a documented skip whose evidence names the command |
 | Phase 5 `/code-review` findings | Fix each confirmed finding, re-run the item's verification, then close. A failing verification is a documented skip whose evidence names the finding and the failing command |
-| Phase 7 follow-up candidates | File none. Print each candidate in the iteration summary |
+| Phase 7 follow-up candidates | File none. Print each candidate in the iteration summary. In an auto run, also record each candidate with `auto_run.py --loop-candidate`, and still file none |
 | Phase 8 lessons | Auto-capture (see § Phase 8 in loop mode) |
 | A feedback draft or post | Ask nothing. With `feedback.enabled: true`, post behind `prepare-post` through the engine's unattended post path. Otherwise keep the draft. A block or a failure keeps the draft and the iteration continues |
 
@@ -370,6 +370,8 @@ The run file is the record. `--next` reads it and decides.
 - Skip: mark it `SKIPPED` with the note `halted-mid-item` and continue
 - Retry: run Phases 3-9 again on the same item. When the HALT line carries `unlanded_blockers`, first run the Refine step again with that list
 - Abort: run `--end --run {run-id}` and stop the loop
+
+In an auto run, ask nothing: take the default Skip, with the note `halted-mid-item`, and continue.
 
 The exit codes are 0 ok, 1 usage or config error, 2 run file missing or unparseable, 3 ambiguous resume.
 

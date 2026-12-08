@@ -41,7 +41,7 @@ A candidate with an open question is filed with `refined: false`. The backlog lo
 
 ## Candidate Block
 
-The orchestrator appends candidate blocks to `Outputs/{Abbrev}-S{XX}-{YY}-Candidates.md` in the session folder. A task-runner returns one `CANDIDATE:` bullet that names its own per-task candidates file. Each block holds seven fields, and the `label:` line opens it:
+The orchestrator appends candidate blocks to `Outputs/{Abbrev}-S{XX}-{YY}-Candidates-{n}.md` in the session folder, where `{n}` is the attempt number that `--enter` prints. A task-runner returns one `CANDIDATE:` bullet that names its own per-task candidates file. Each block holds seven fields, and the `label:` line opens it:
 
 ```
 - label: {short label}
@@ -72,7 +72,7 @@ The script reads three input shapes at the session boundary, exactly as follows:
 | Input | Flag | Shape the script reads |
 |---|---|---|
 | Candidates file | `--candidates-file` | The count of lines that open with `label:`. It must equal the filed ids plus the retired labels |
-| Preflight fact sheet | `--factsheet` | Blocks of `KEY: value` lines, each opened by a `LABEL:` line. The script reads `DISPOSITION:` and `EVIDENCE:` from each block. A `RESOLVED` or `DUPLICATE` disposition retires the label |
+| Preflight fact sheet | `--factsheet` | Blocks of `KEY: value` lines, each opened by a `### {label}` heading, the form the preflight agent writes, or by a `LABEL:` line. The script reads `DISPOSITION:` and `EVIDENCE:` from each block. A `RESOLVED` or `DUPLICATE` disposition retires the label |
 | Blocking ids | `--blocking` | Comma-separated filed ids whose candidate carried `blocks-session: yes` |
 
 The script does not read the `blocks-session:` line from the candidates file. The run handler maps each `yes` candidate to its filed id and passes the ids with `--boundary --blocking <ids>`.
@@ -99,7 +99,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 
 Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2.
 
-The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. A checkpoint takes back the attempt that `--enter` counted and files nothing. `--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
+The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. A checkpoint takes back the attempt that `--enter` counted and files nothing. A re-entry after a stop keeps the attempt while no `--boundary` has closed it: the same number, backlog snapshot and admitted count. `--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
 
 ---
 

@@ -50,7 +50,7 @@ Three dependencies, and only the first is needed to use planwise at all. Each ro
 | **Python 3.10+** | Every script-backed step — backlog scoring, config read/write, `init`, `upgrade`, `doctor` | Most of the plugin does not function |
 | **PyYAML** | Config validation, the artifact manifest, and `/planwise upgrade` | `/planwise upgrade` stops with `PyYAML is required for --upgrade` and changes nothing. Elsewhere planwise degrades quietly: config writes go through unverified, and the artifact manifest reads as empty so categorization falls back to built-in defaults |
 | **[GitHub CLI](https://cli.github.com/) (`gh`), authenticated** | `/planwise feedback` posting upstream, and the optional `upgrade.github_issue` report | **Optional — nothing breaks.** Both flows degrade to a written draft plus the issues URL, so you file it by hand |
-| **A Claude Code build with the function-hooks runtime** (early access; no environment variable needed) | Automatic re-entry in `/planwise backlog` loop mode | **Optional — nothing else breaks.** The loop ends after the first item and you continue by hand with `--loop-resume` |
+| **A Claude Code build with the function-hooks runtime** (early access; no environment variable needed) | Automatic re-entry in `/planwise backlog` loop mode and in a `/planwise run --auto-run` run | **Optional — nothing else breaks.** The loop ends after the first item and you continue by hand with `--loop-resume`. An auto run ends after its first turn and you continue by hand with `--auto-resume` |
 
 **Installing them**
 
@@ -201,6 +201,21 @@ You approve once, before the first task starts.
 Before that prompt, `run` checks every gate in the plan for a versioned plugin path other than the installed one. A gate like that keeps running the old tool after an upgrade and still reports OK. When `run` finds one, it dispatches nothing and lists each stale gate in the approval prompt. You choose to route the installed path, re-scaffold the task files, or proceed anyway.
 
 If you need to stop mid-session, don't worry — planwise saves a recovery file so you can pick up exactly where you left off. `--resume` re-enters from that file when it shows a complete mid-session stop.
+
+#### Auto run
+
+`/planwise run --auto-run` works through a plan session after session with no one at the keyboard. The start turn writes one run state file, `Plan-Runs/{run-id}.json`, in your plans folder and prints the run id. Then the plugin's hooks module compacts the context and starts each next turn.
+
+```
+/planwise run @path/to/Orchestration.md --auto-run [--max-sessions N] [--max-items N]
+```
+
+- **Caps.** `--max-sessions` defaults to 10 sessions. `--max-items` defaults to 20 filed items. The run stops when it reaches either cap.
+- **What a session files.** Each session records the bugs and deterministic errors it finds as candidates. At close it files them as backlog items. The backlog loop then works through the filed items before the next session starts. A transient error is retried and reported only.
+- **No questions wait.** A convenience question takes its documented default. A critical question stops the run.
+- **Stop and resume.** A stop prints the state file path and the resume command. Run `/planwise run --auto-resume <run-id>` to continue.
+- **Allow rule.** Add an allow rule for `mcp__planwise__build_plan` to your user, project or local settings. The start turn warns when none exists. It never writes your settings.
+- **Graceful degradation.** Without the hooks module the marker line prints and nothing else happens. Continue by hand with `/planwise run --auto-resume <run-id>`.
 
 #### How `run` works
 

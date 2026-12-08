@@ -65,6 +65,27 @@ CANDIDATE_BLOCK = "- **label:** {label}\n  claim: {claim}\n\n"
 # line opens each block, which carries `DISPOSITION:` and `EVIDENCE:` lines.
 FACTSHEET_BLOCK = "LABEL: {label}\nDISPOSITION: {disposition}\nEVIDENCE: {evidence}\n\n"
 
+# The real fact sheet, in the block format that agents/backlog-preflight.md
+# section 3 writes: a `### {label or item id}` heading opens each block, and the
+# field names and their padding are copied from that format.
+PREFLIGHT_FACTSHEET = (
+    "### two\n"
+    "DISPOSITION:   RESOLVED\n"
+    "EVIDENCE:      abc1234 2026-12-01, the helper already returns the id\n"
+    "ANCHORS:       scripts/helper.py:find_id -> line 12\n"
+    "CRITERIA:      1. find_id returns the id -- MET -- `python -B scripts/helper.py` -> 003\n"
+    "SOURCE_PINS:   scripts/helper.py, 40 lines, first `import re`, last `main()`\n"
+    "NOTES:         fixed in place by an earlier commit\n"
+    "\n"
+    "### one\n"
+    "DISPOSITION:   HOLDS\n"
+    "EVIDENCE:      probe: the helper still miscounts by one\n"
+    "ANCHORS:       none\n"
+    "CRITERIA:      1. the count is right -- UNMET -- `python -B scripts/helper.py` -> 2\n"
+    "SOURCE_PINS:   none\n"
+    "NOTES:         none\n"
+)
+
 PRE_EXISTING_ITEMS = ("001", "002")
 PLAN_ARG = "planwise/Plans/Demo/DEM-Master-Plan.md"
 S1 = "DEM-S01-01"
@@ -372,7 +393,8 @@ class EnterAndAdmitTests(_AutoRunBase):
         code, lines, payload = self.p.auto("--enter", "--run", run)
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["resume"], True)
-        self.assertEqual(self.p.state(run)["sessions"][S1]["attempts"], 2)
+        # No --boundary closed the first attempt, so the second --enter resumes it.
+        self.assertEqual(self.p.state(run)["sessions"][S1]["attempts"], 1)
         self.assertIn("Resume: yes", lines)
 
     def test_enter_resumes_stopped_run_and_clears_stop(self):
@@ -559,6 +581,28 @@ class BoundaryTests(_AutoRunBase):
         self.assertEqual(state["sessions"][S1]["filed"], ["003"])
         self.assertEqual(state["sessions"][S1]["candidates"], 2)
         self.assertEqual(state["counters"]["items_filed"], 1)
+
+    def test_read_factsheet_reads_the_preflight_heading_form(self):
+        facts = self.p.inputs / "preflight.md"
+        facts.write_text(PREFLIGHT_FACTSHEET, encoding="utf-8")
+        blocks = auto_run.read_factsheet(facts)
+        self.assertEqual([(b["LABEL"], b["DISPOSITION"]) for b in blocks], [("two", "RESOLVED"), ("one", "HOLDS")])
+        self.assertEqual(blocks[0]["EVIDENCE"], "abc1234 2026-12-01, the helper already returns the id")
+
+    def test_boundary_retires_a_resolved_label_from_the_preflight_heading_form(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        facts = self.p.inputs / "preflight.md"
+        facts.write_text(PREFLIGHT_FACTSHEET, encoding="utf-8")
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one", "two")),
+                                            "--factsheet", str(facts))
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["sessions"][S1]["retired"], ["two"])
+        self.assertEqual(state["sessions"][S1]["filed"], ["003"])
 
     def test_boundary_filed_item_without_session_stops_run(self):
         self.p.two_session_plan()
@@ -969,6 +1013,102 @@ class ReviewFindingTests(_AutoRunBase):
         self.assertEqual(code, 1, payload)
         self.assertEqual(payload["resume"], f"/planwise run --auto-resume {run}")
         self.assertEqual(self.p.run_files(), [f"{run}.json"])
+
+
+class AttemptTests(_AutoRunBase):
+    """Each attempt of a session has its own number, candidates file and run-cap reading."""
+
+    def test_enter_prints_the_attempt_and_a_checkpoint_keeps_it(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIn("Attempt: 1", lines)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertIn("Attempt: 1", lines)
+        self.assertEqual(payload["attempt"], 1)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertIn("Attempt: 2", lines)
+        self.assertEqual(payload["attempt"], 2)
+
+    def test_second_attempt_run_cap_ignores_the_first_attempt_retired_labels(self):
+        self.p.two_session_plan()
+        run = self.start(self.p, "--max-items", "3")
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        facts = self.p.factsheet(("first", "RESOLVED", "fixed in place"))
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                                            "--candidates-file", str(self.p.candidates("first")),
+                                            "--factsheet", str(facts))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        code, _lines, payload = self.p.auto("--admit", "--run", run, "--count", "3")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["sessions"][S1]["admitted"], 4)
+
+    def test_boundary_with_no_candidates_needs_no_factsheet(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["candidates"], 0)
+
+    def test_resume_after_a_stop_keeps_the_open_attempt_and_its_candidates(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        blocks = self.p.candidates("one", "two")
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "other")[0], 0)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIn("Attempt: 1", lines)
+        self.assertEqual(payload["attempt"], 1)
+        self.p.set_row(0, DONE)
+        self.assert_stopped(self.p, run, self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                                     "--candidates-file", str(blocks)),
+                            "candidate-count-mismatch", "boundary")
+
+    def test_resume_after_a_stop_keeps_items_filed_before_the_stop(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", "push-refused")[0], 0)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.assertEqual(auto_run.admitted_this_attempt(self.p.state(run), S1), 1)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["filed"], ["003"])
+        state = self.p.state(run)
+        self.assertIn("003", state["items"])
+        self.assertEqual(state["counters"]["items_filed"], 1)
+
+    def test_session_item_cap_ignores_labels_an_earlier_attempt_retired(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        labels = ("a", "b", "c", "d", "e")
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "5")[0], 0)
+        facts = self.p.factsheet(*((label, "RESOLVED", "fixed in place") for label in labels))
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                                            "--candidates-file", str(self.p.candidates(*labels)),
+                                            "--factsheet", str(facts))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        code, _lines, payload = self.p.auto("--admit", "--run", run, "--count", "4")
+        self.assertEqual(code, 0, payload)
+
+    def test_read_factsheet_drops_a_heading_with_no_disposition(self):
+        facts = self.p.inputs / "preflight.md"
+        facts.write_text("### Fact sheet\nwritten by the preflight agent\n\n" + PREFLIGHT_FACTSHEET
+                         + "\n### Notes\nEVIDENCE: none\n", encoding="utf-8")
+        blocks = auto_run.read_factsheet(facts)
+        self.assertEqual([b["LABEL"] for b in blocks], ["two", "one"])
+        label_form = self.p.factsheet(("kept", "HOLDS", "none"))
+        label_form.write_text("LABEL: bare\n\n" + label_form.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual([b["LABEL"] for b in auto_run.read_factsheet(label_form)], ["bare", "kept"])
 
 
 if __name__ == "__main__":

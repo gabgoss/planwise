@@ -45,6 +45,7 @@ The spawn prompt supplies these values. Nothing else may be assumed:
 | `planwise_root` | The project's planwise root, which holds `config.yaml` |
 | `backlog_dir` | The directory that holds the item files |
 | item ids | `refine` only: the ids of the items to rewrite |
+| `source:` lines | `file` only, optional: one `source: {label} — {source document} {task id}` line for each candidate whose block names a source session |
 
 Read the inputs in this order:
 
@@ -176,7 +177,7 @@ Run in this order. `{plugin_root}` and `{planwise_root}` arrive in the spawn pro
 
    A non-zero exit does not make the item files wrong. They are the source of truth, and the index is derived from them. Do not roll them back or file them again. Capture stderr and continue to §4. A `stale-score` report alone never fails the exit code and needs no action. A `title(s) truncated` warning on stderr is one line that lists every item whose frontmatter `title:` exceeds 120 characters. Report each item you filed this run that appears in that list in `ISSUES`.
 
-**The executable sections.** `--create` writes the frontmatter and the `## Summary`, `## Problem`, `## Proposed Solution`, `## Acceptance Criteria` and `## Related` sections. It writes no `refined` or `needs_plan` key and none of `## Resolution`, `## Verification` or `## Open Questions`. The step 2 `Edit` adds each section the §2 mapping row names, between `## Acceptance Criteria` and `## Related`. The same `Edit` sets `refined` and `needs_plan` in the frontmatter as the row says.
+**The executable sections.** `--create` writes the frontmatter and the `## Summary`, `## Problem`, `## Proposed Solution`, `## Acceptance Criteria` and `## Related` sections. It writes no `refined` or `needs_plan` key and none of `## Resolution`, `## Verification` or `## Open Questions`. The step 2 `Edit` adds each section the §2 mapping row names, between `## Acceptance Criteria` and `## Related`. The same `Edit` sets `refined` and `needs_plan` in the frontmatter as the row says. When a candidate's block names a source session, the same `Edit` adds one line under the item's `## Related` that names the source document and the task id from its `source:` line. A candidate with no source session gets no such line.
 
 **Refine path (`mode: refine`).** Edit the existing item file in place with `Edit`. Never run `--create` for it, and never give it a new id. Keep `id`, `title`, `created`, `blocks` and every body section the §2 mapping row does not name. Write the sections the row names, and set `refined` and `needs_plan` in the frontmatter as the row says. Count each item rewritten this way in `ITEMS_REWRITTEN`, and list each item that received an `ALREADY_MET` close record in `ITEMS_ALREADY_MET`.
 

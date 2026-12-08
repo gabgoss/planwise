@@ -208,7 +208,7 @@ Disambiguation when unsure:
 
 1. Read the recovery file
 2. Update the task row: set Status to COMPLETE and add Completed timestamp
-3. Add any Key Findings discovered during execution. If an observation names a file or task that a different session owns and that session must act, also return it as a flag candidate (a `FLAG:` bullet in `KEY_FINDINGS` naming the owner and the action), not only as a Key Finding. A runner never writes a `Cross-Task Coordination Flags` row and never assigns a flag id. The orchestrator numbers every flag.
+3. Add any Key Findings discovered during execution. If an observation names a file or task that a different session owns and that session must act, also return it as a flag candidate (a `FLAG:` bullet in `KEY_FINDINGS` naming the owner and the action), not only as a Key Finding. A runner never writes a `Cross-Task Coordination Flags` row and never assigns a flag id. The orchestrator numbers every flag. In an auto run, write each candidate block to your own per-task candidates file in the session `Outputs/` folder, and return one `CANDIDATE:` bullet in `KEY_FINDINGS` that names that file. A runner never files a backlog item itself.
 4. Add all Files Modified during this task
 5. Add a Change Log row with date, step number, status, and notes — write a new row after each major step, not one batched row at task end
 6. Update Current Step to the next task number
@@ -229,7 +229,7 @@ In parallel mode you share the Recovery file with sibling runners dispatched in 
    ISSUES:         {one line per issue, or "none"}
    ```
 
-   If an observation names a file or task that a different session owns and that session must act, start its `KEY_FINDINGS` bullet with `FLAG:` and name the owner and the action, so the orchestrator can re-file it as a coordination flag. A runner never assigns a flag id. The orchestrator numbers the flag when it adds the row.
+   If an observation names a file or task that a different session owns and that session must act, start its `KEY_FINDINGS` bullet with `FLAG:` and name the owner and the action, so the orchestrator can re-file it as a coordination flag. A runner never assigns a flag id. The orchestrator numbers the flag when it adds the row. In an auto run, write each candidate block to your own per-task candidates file in the session `Outputs/` folder, and return one `CANDIDATE:` bullet in `KEY_FINDINGS` that names that file. A runner never files a backlog item itself.
 
 3. The status block MUST be the last content in your response — no trailing prose, no follow-up paragraphs. The orchestrator parses it by reading your final message.
 4. If you hit a partial-completion ceiling (early stop, edit ceiling, context pressure): emit `TASK_STATUS: PARTIAL` with OUTPUT_FILES listing what was written so far and ISSUES describing what remains. Do NOT write a recovery-style partial-progress note to Recovery — the orchestrator measures the landed state, then resumes you or accepts the work from disk. See `references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.6.

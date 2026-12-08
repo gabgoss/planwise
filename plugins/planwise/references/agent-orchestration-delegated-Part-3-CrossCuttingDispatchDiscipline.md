@@ -399,6 +399,8 @@ This section bounds the block's **payload**. It does not specify how the block r
    | `ISSUES` | 3 | mirrors `agents/task-runner.md`'s own Error Handling cap — "do NOT exceed 3 attempts per operation" |
    | **Total** | **18** | sum of per-field worst case — a ceiling, not a typical-case average |
 
+   In an auto run, a runner's `CANDIDATE:` bullet, which names its per-task candidates file, is one of the `KEY_FINDINGS` bullets and counts toward that field's 5 lines. The table gains no field for it.
+
    This table is the one status-block schema for Agent-tool runners: where the orchestration template, the task-runner agent, the delegated §1.13 parallel-dispatch block or `handlers/run.md` restates a field list, this table wins, and each restatement is to be replaced by a pointer to this section by heading text. A Workflow script's `agent()` call returns the JSON its `schema` option names, and this section does not govern it.
 
 4. **Bulk output routed to files.** Anything a field cannot carry within its allocation goes to the session `Outputs/` folder; the return names the path, and the orchestrator reads the file only if reconciliation needs it.
