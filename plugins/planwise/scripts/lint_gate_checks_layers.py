@@ -13,7 +13,7 @@ reader, the section and table readers and the path helpers.
 
 Every check here is advisory and reports at WARNING, except Check 57, which reports at
 ERROR because three layers that state one dependency set and disagree cannot all be
-right, the first branch of Check 59, which reports at ERROR because the overlap
+right, the two missing-path branches of Check 59, which report at ERROR because the overlap
 check cannot see a write the Output line leaves out, and the first branch of Check 60,
 which reports at ERROR because Reviewer Checks 037 and 038 are BLOCKER. Checks 72 to 74 read
 one task file for the three turn-cap counts: unpriced proof runs, many write deliverables with
@@ -28,7 +28,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import lint_execution_input_plan
-from dispatch_preflight import normalise_path, output_paths, paths_meet
+from dispatch_preflight import looks_like_path, normalise_path, output_paths, paths_meet
 from lint_gate_checks_dispatch import (
     _required_context_rows,
     _section_lines,
@@ -42,7 +42,13 @@ from lint_gate_checks_verify import (
     _task_files,
 )
 from token_saver_derived import _section_bounds, _token_tables
-from token_saver_writeback import _cells, _col, _split_eol
+from token_saver_writeback import (
+    _cells,
+    _col,
+    _split_eol,
+    _table_header_at,
+    _table_rows,
+)
 
 # --- Check 54: an Execution Step reads a path with no Required Context row (task-content-fidelity.md §9.A.17) ---
 _CODE_SPAN_RE = re.compile(r"`([^`]+)`")
@@ -372,10 +378,23 @@ def _check58_cross_sprint_read_without_refs_field(context) -> list:
     return findings
 
 
-# --- Check 59: the Sprint Plan Write-Set, a task's Output line and its Expected Output paths agree ---
+# --- Check 59: the Sprint Plan Write-Set, the Orchestration write-targets, a task's Output line and its Expected Output paths agree ---
 _OUTPUT_LINE_RE = re.compile(r"^\s*\*\*Output:\*\*")
 _OUTPUTS_FOLDER_RE = re.compile(r"(?:^|/)Outputs/")
 _SPRINT_PLAN_SUFFIX = "-Sprint-Plan.md"
+_MEMBERS_COLUMN = ("members",)
+_MEMBER_TARGETS_COLUMN = ("member write-targets",)
+# A slash that stands alone as a word parts one member's write-targets from the next.
+_MEMBER_PART_RE = re.compile(r"(?:^|(?<=\s))/(?=\s|$)")
+_QUALIFIER_EDGE = " \t,;.:+-/()—–"
+_QUALIFIER_JOINER_RE = re.compile(r"^(?:and|or)\b|\b(?:and|or)$")
+# A span that shortens a path, is a bare extension or starts with a hyphen names no one file.
+_SHORTENED_PATH_RE = re.compile(r"…|\.\.\.|^-|^\.[A-Za-z0-9]+$")
+# A first segment in the alias shape that no legend expanded.
+_UNEXPANDED_ALIAS_RE = re.compile(r"^[A-Z][A-Z0-9]{0,3}/")
+_OUTPUT_SURFACE = "the Output line"
+_WRITE_SET_SURFACE = "the Sprint Plan Write-Set"
+_MEMBER_SURFACE = 'the Orchestration "Member write-targets" cell'
 
 
 def _path_covers(declared: str, path: str) -> bool:
@@ -387,6 +406,54 @@ def _path_covers(declared: str, path: str) -> bool:
         folder.endswith("/") and f"/{folder}" in f"/{other}"
         for folder, other in ((declared, path), (path, declared))
     )
+
+
+def _attached_text(text: str, path_follows: bool) -> str:
+    """The free text attached to a path, folded for comparison. When another path follows,
+    the text ends where the lead-in to that path starts: at the matching close bracket when
+    the text opens with a round bracket, and otherwise at the first comma or semicolon outside
+    round brackets. With no path after it, the whole text counts. Backticks are dropped,
+    whitespace runs become one space and case is folded. Edge separators (a comma, a
+    semicolon, a period, a colon, a plus sign, a hyphen, a dash, a slash, a round bracket) and
+    an edge ``and`` or ``or`` are dropped, because they join two paths and qualify neither."""
+    text = text.replace("`", "").lstrip()
+    if path_follows:
+        opens = text.startswith("(")
+        depth = 0
+        for position, char in enumerate(text):
+            depth += (char == "(") - (char == ")")
+            if opens and depth == 0:
+                text = text[1:position]
+                break
+            if not opens and depth <= 0 and char in ",;":
+                text = text[:position]
+                break
+    text = " ".join(text.split()).casefold()
+    while True:
+        trimmed = _QUALIFIER_JOINER_RE.sub("", text.strip(_QUALIFIER_EDGE)).strip(_QUALIFIER_EDGE)
+        if trimmed == text:
+            return text
+        text = trimmed
+
+
+def _path_texts(text: str) -> list:
+    """``(path token, attached text)`` for each code span of ``text`` that names a path, in
+    order. A span names a path when its first word looks like one. The plan writer puts a
+    spec output's trailing text inside the span, so the words after the first belong to the
+    attached text. That text runs on to the next such span, or the end of ``text``, and
+    ``_attached_text`` folds it. A code span that names no path stays inside the text. HTML
+    comment text is removed first."""
+    text = _HTML_COMMENT_RE.sub("", text)
+    found = []
+    for span in _CODE_SPAN_RE.finditer(text):
+        words = span.group(1).split(None, 1)
+        if words and looks_like_path(words[0]):
+            found.append((words[0], words[1] if len(words) > 1 else "", span))
+    stops = [span.start() for _token, _inner, span in found[1:]] + [len(text)]
+    return [
+        (token, _attached_text(f"{inner} {text[span.end():stop]}", position + 1 < len(found)))
+        for position, ((token, inner, span), stop) in enumerate(zip(found, stops))
+    ]
 
 
 def _write_set_rows(lines) -> list:
@@ -403,17 +470,45 @@ def _write_set_rows(lines) -> list:
     ]
 
 
-def _sprint_write_set(task_path, cache):
-    """The Write-Set rows of the one Sprint Plan one folder above the task's session folder,
-    or None when that file is missing, not unique, unreadable or states no Write-Set rows.
-    Cached per Sprint Plan, so each plan is read once however many tasks it holds."""
+def _write_set_texts(lines) -> tuple:
+    """``([(path, task ids, attached text), ...], alias legend)`` of a Sprint Plan. The entries
+    come from the path cell of each row of the first Write-Set table, read by ``_path_texts``,
+    so a path whose text sits inside its code span is included. The legend is the one every
+    Write-Set section of the plan states, merged."""
+    import lint_execution_input as core
+
+    plan = lint_execution_input_plan
+    doc = core.Doc(Path("Sprint-Plan.md"), list(lines))
+    texts = []
+    for span in core.ranges_titled(doc.lines, plan.WRITE_SET_TITLE_RE):
+        legend = plan._alias_legend(doc.lines, span)
+        header, rows = core.first_table(doc.lines, span)
+        path_at = plan._column_index(header, r"path|file") or 0
+        task_at = plan._column_index(header, r"task")
+        for _index, cells in rows:
+            if path_at >= len(cells):
+                continue
+            tasks = plan.TASK_ID_RE.findall(cells[task_at]) if task_at is not None and task_at < len(cells) else []
+            for token, text in _path_texts(cells[path_at]):
+                texts.append((normalise_path(plan._expand_alias(token.rstrip(",.;"), legend)), tasks, text))
+        break
+    return texts, plan._plan_legend(doc)
+
+
+def _sprint_plan(task_path, cache) -> tuple:
+    """``(Write-Set rows, Write-Set texts, alias legend)`` of the one Sprint Plan one folder
+    above the task's session folder. The rows are None when that file is missing, not unique,
+    unreadable or states no Write-Set rows. The texts and the legend are empty when the file
+    is missing, not unique or unreadable. Cached per Sprint Plan, so each plan is read once
+    however many tasks it holds."""
     plans = sorted(task_path.parent.parent.glob(f"*{_SPRINT_PLAN_SUFFIX}"))
     if len(plans) != 1:
-        return None
+        return None, [], {}
     if plans[0] not in cache:
         lines = _read_lines(plans[0])
         rows = _write_set_rows(lines) if lines is not None else []
-        cache[plans[0]] = rows or None
+        texts, legend = _write_set_texts(lines) if lines is not None else ([], {})
+        cache[plans[0]] = (rows or None, texts, legend)
     return cache[plans[0]]
 
 
@@ -466,33 +561,140 @@ def _is_comparable(path: str) -> bool:
     return bool(path) and not _UNRESOLVED_RE.search(path)
 
 
+def _member_parts(cell: str) -> list:
+    """One text per member of a ``Member write-targets`` cell. The cell is cut at each slash
+    that stands alone as a word outside a code span, which is how the plan writer joins the
+    members' write-targets. HTML comment text is removed first."""
+    parts = [""]
+    for position, segment in enumerate(re.split(r"(`[^`]*`)", _HTML_COMMENT_RE.sub("", cell))):
+        if position % 2:
+            parts[-1] += segment
+            continue
+        pieces = _MEMBER_PART_RE.split(segment)
+        parts[-1] += pieces[0]
+        parts.extend(pieces[1:])
+    return parts
+
+
+def _member_path(token: str, legend: dict) -> str:
+    """The comparable path a ``Member write-targets`` span names, or an empty string. An alias
+    the legend defines is expanded, and leading ``../`` segments are dropped, because a cell
+    may name a file relative to the session folder. A span that shortens a path with an
+    ellipsis, is a bare extension, starts with a hyphen, or keeps an alias no legend defines
+    names no one file."""
+    path = normalise_path(lint_execution_input_plan._expand_alias(token.rstrip(",.;"), legend))
+    while path.startswith("../"):
+        path = path[3:]
+    shortened = _SHORTENED_PATH_RE.search(token.strip()) or _SHORTENED_PATH_RE.search(path)
+    if shortened or _UNEXPANDED_ALIAS_RE.match(path) or not _is_comparable(path):
+        return ""
+    return path
+
+
+def _member_write_targets(folder, sprint_legend):
+    """``{task number: [(path, attached text), ...]}`` from the one Orchestration in ``folder``.
+    None when that file is missing, not unique or unreadable, or when it does not hold exactly
+    one unfenced table with ``Members`` and ``Member write-targets`` columns. A row whose part
+    count differs from its member count is left out, because its parts cannot be given to
+    members. A task that sits in several rows takes the paths of each. A path written with an
+    alias is expanded from the legend the Orchestration's own prose states, in the Write-Set
+    legend form, and then from ``sprint_legend``, the Sprint Plan's. A span that
+    ``_member_path`` cannot resolve keeps its entry with an empty path, so a caller can tell
+    that the cell names something it could not read."""
+    files = sorted(folder.glob(f"*{_ORCHESTRATION_SUFFIX}"))
+    lines = _read_lines(files[0]) if len(files) == 1 else None
+    if lines is None:
+        return None
+    fenced = {number - 1 for number, _line, is_fenced in _fence_marked(lines) if is_fenced}
+    tables = []
+    for index in range(len(lines)):
+        header = None if index in fenced else _table_header_at(lines, index)
+        if header is None:
+            continue
+        columns = (_col(header, _MEMBERS_COLUMN), _col(header, _MEMBER_TARGETS_COLUMN))
+        if None not in columns:
+            tables.append((index, header, columns))
+    if len(tables) != 1:
+        return None
+    index, header, (members_col, targets_col) = tables[0]
+    plan = lint_execution_input_plan
+    legend: dict = {}
+    for position, line in enumerate(lines):
+        if position in fenced or line.lstrip().startswith("|"):
+            continue
+        for match in plan.ALIAS_LEGEND_RE.finditer(line):
+            legend.setdefault(match["alias"], match["prefix"])
+    for alias, prefix in sprint_legend.items():
+        legend.setdefault(alias, prefix)
+    targets: dict = {}
+    for row in _table_rows(lines, index):
+        cells = _cells(_split_eol(lines[row])[0], len(header))
+        if len(cells) != len(header):
+            continue
+        members = [int(found) for found in re.findall(r"\d+", _HTML_COMMENT_RE.sub("", cells[members_col]))]
+        parts = _member_parts(cells[targets_col])
+        if not members or len(parts) != len(members):
+            continue
+        for member, part in zip(members, parts):
+            targets.setdefault(member, []).extend(
+                (_member_path(token, legend), text) for token, text in _path_texts(part)
+            )
+    return targets
+
+
 def _check59_write_set_output_expected_output_agree(context) -> list:
-    """Check 59 -- a task's Sprint Plan Write-Set rows, its ``**Output:**`` line and the paths
-    its Expected Output section names disagree. ``dispatch_preflight overlap`` reads the
+    """Check 59 -- a task's Sprint Plan Write-Set rows, its Orchestration write-targets, its
+    ``**Output:**`` line and the paths its Expected Output section names disagree.
+    ``dispatch_preflight overlap`` reads the
     Output line as the task's write set (the task-file template's Output comment), so a write
     the Output line leaves out is invisible to it. Input: each task file's ``**Output:**``
     line and the code-span paths in the unfenced lines directly under its Expected Output
     heading, down to the first sub-heading, and the first
     Write-Set table of the one Sprint Plan one folder above the session folder, read with
     ``lint_execution_input_plan._write_set`` (alias legend expanded). The task is matched by
-    the full Task ID in the row's task cell. Two paths cover each other when they meet on a
+    the full Task ID in the row's task cell. A third input is the one Orchestration in the
+    task's own session folder: its one unfenced table with ``Members`` and ``Member
+    write-targets`` columns. That cell is cut at each slash that stands alone outside a code
+    span, and the parts go to the task numbers of the ``Members`` cell in order. The task is
+    matched by the number that ends its Task ID. Two paths cover each other when they meet on a
     path-component boundary or one is a folder, shown by a trailing slash, that holds the
-    other. Three branches. ERROR: a Write-Set path given to the task that no Output path
+    other. Six branches. ERROR: a Write-Set path given to the task that no Output path
     covers, because ``overlap`` cannot see that write. WARNING: an Output path outside an
     ``Outputs/`` folder that no Write-Set row of the task covers, when the Sprint Plan states
-    Write-Set rows. WARNING: a path in the Expected Output section that is neither covered by
+    Write-Set rows. ERROR: a ``Member write-targets`` path given to the task that no Output
+    path covers, unless the Write-Set branch already reported that path. WARNING: an Output
+    path outside an ``Outputs/`` folder that the task's ``Member write-targets`` paths do not
+    cover. WARNING: a path on the Output line whose attached text differs on two or more of the
+    three surfaces. The attached text is the words after the path inside its code span, where
+    the plan writer puts a spec output's text, plus what follows the span, up to the next code
+    span that names a path or the end of the line or cell, with HTML comment text left out.
+    Before another path, the text ends at the close of an opening round bracket, or at the
+    first comma or semicolon. It compares after whitespace and case folding, and edge
+    separators and a joining ``and`` or ``or`` are dropped. Two texts on one surface are not
+    compared with each other. The check reports the texts, and the reader decides whether one
+    is narrower.
+    WARNING: a path in the Expected Output section that is neither covered by
     the Output line nor by a Required Context row, as Check 54 reads a step's paths, with HTML
     comment text left out because the task-file template carries guidance comments there; a task
     with no Required Context heading is not read for this branch. A task with no ``**Output:**``
     line is skipped, because there is no write set to compare. A path with a placeholder, a
-    glob, a regex operator or a URL is skipped. It cannot see a Write-Set row whose task
-    cell names no full Task ID, a second Write-Set table, a Sprint Plan that is missing or not
-    unique, a write the plan states nowhere, or an Expected Output path written without a
-    code span.
+    glob, a regex operator or a URL is skipped. Two Orchestration cases are skipped: a row
+    whose part count differs from its member count, and an Orchestration that is missing, not
+    unique or without exactly one such table. A task whose ``Member write-targets`` part names
+    no path is not read for the two Orchestration path branches, and neither is a task whose
+    Output line holds no code-span path. A cell path takes its alias from the Orchestration's
+    own legend, then from the Sprint Plan's, and drops leading ``../`` segments. A cell span
+    that shortens a path with an ellipsis, is a bare extension, starts with a hyphen or keeps
+    an alias no legend defines is not compared, and a cell that holds one is not read for the
+    Output-path WARNING. It cannot see a Write-Set row
+    whose task cell names no full Task ID, a second Write-Set table, a Sprint Plan that is
+    missing or not unique, a write the plan states nowhere, an Expected Output path written
+    without a code span, or attached text that only one surface states.
     """
     findings = []
     root = Path(context.plan_root)
     cache: dict = {}
+    orchestrations: dict = {}
     for rel, lines in _task_files(context):
         output_line = next(((n, ln) for n, ln in enumerate(lines, start=1) if _OUTPUT_LINE_RE.match(ln)), None)
         output = output_paths("\n".join(lines))
@@ -501,8 +703,23 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
         header = list(_header_fields(lines))
         task_id = next((m.group(1) for _n, ln in header if (m := _TASK_ID_HEADER_RE.match(ln))), "")
         task_id = task_id.replace("`", "").replace("*", "").strip()
-        rows = _sprint_write_set(root / rel, cache) if task_id else None
+        plan_rows, plan_texts, sprint_legend = _sprint_plan(root / rel, cache)
+        rows = plan_rows if task_id else None
         number, text = output_line
+        folder = (root / rel).parent
+        if folder not in orchestrations:
+            orchestrations[folder] = _member_write_targets(folder, sprint_legend)
+        task_number = _TASK_NUMBER_RE.search(task_id)
+        member = (orchestrations[folder] or {}).get(int(task_number.group(1)), []) if task_number else []
+        output_texts = [
+            (normalise_path(token), own) for token, own in _path_texts(_OUTPUT_LINE_RE.sub("", text, count=1))
+        ]
+        # ``output_paths`` leaves out a span that holds a space, and ``_path_texts`` reads its first word.
+        stated_paths = output | {path for path, _own in output_texts}
+        write_set_texts = [
+            (path, other) for path, tasks, other in plan_texts if task_id and task_id in tasks and _is_comparable(path)
+        ]
+        reported = []
         if rows is not None:
             owned = []
             for _index, path, tasks in rows:
@@ -510,6 +727,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
                     owned.append(path)
             for path in owned:
                 if not any(_path_covers(declared, path) for declared in output):
+                    reported.append(path)
                     findings.append(_finding(
                         check=59, severity=SEVERITY_ERROR, file=rel, line=number, command=text.strip(),
                         message=(
@@ -533,6 +751,60 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
                             "(templates/sprint-plan.md, the Write-Set section)"
                         ),
                     ))
+        named = list(dict.fromkeys(path for path, _other in member if path))
+        # An Output line with no code-span path gives the cell nothing to compare with.
+        for path in named if stated_paths else ():
+            if any(_path_covers(declared, path) for declared in stated_paths):
+                continue
+            if any(_path_covers(done, path) for done in reported):
+                continue
+            findings.append(_finding(
+                check=59, severity=SEVERITY_ERROR, file=rel, line=number, command=text.strip(),
+                message=(
+                    f'The Orchestration "Member write-targets" cell gives {path!r} to {task_id}, and no '
+                    "path on this task's **Output:** line covers it. The overlap check reads the Output "
+                    "line as the task's write set, so it cannot see this write. Add the path to the Output "
+                    "line, or correct the cell (templates/task-file.md, the Output comment)"
+                ),
+            ))
+        # A span the reader could not resolve may be the path the Output line names.
+        resolved = named and all(path for path, _other in member)
+        for path in sorted(stated_paths) if resolved else ():
+            if _OUTPUTS_FOLDER_RE.search(path) or not _is_comparable(path):
+                continue
+            if not any(_path_covers(declared, path) for declared in named):
+                findings.append(_finding(
+                    check=59, severity=SEVERITY_WARNING, file=rel, line=number, command=text.strip(),
+                    message=(
+                        f"This task's **Output:** line names {path!r} outside an Outputs/ folder, and "
+                        f"{_MEMBER_SURFACE} does not give it to {task_id}. The layer's write-target "
+                        "intersection is computed from that cell, so the file is missing from it. Add the "
+                        "path to the cell, or drop it from the Output line "
+                        "(templates/orchestration.md, the Computed Write-Target Intersection table)"
+                    ),
+                ))
+        for path in dict.fromkeys(path for path, _own in output_texts if _is_comparable(path)):
+            surfaces = (
+                (_OUTPUT_SURFACE, [own for declared, own in output_texts if declared == path]),
+                (_WRITE_SET_SURFACE, [other for declared, other in write_set_texts if paths_meet(declared, path)]),
+                (_MEMBER_SURFACE, [other for declared, other in member if declared and paths_meet(declared, path)]),
+            )
+            # Each surface states a set of texts. Two texts on one surface are no disagreement.
+            if len({frozenset(other for other in texts if other) for _surface, texts in surfaces} - {frozenset()}) < 2:
+                continue
+            stated = [
+                (surface, other) for surface, texts in surfaces for other in dict.fromkeys(texts) if other
+            ]
+            shown = "; ".join(f"{surface}: {other!r}" for surface, other in stated)
+            findings.append(_finding(
+                check=59, severity=SEVERITY_WARNING, file=rel, line=number, command=text.strip(),
+                message=(
+                    f"The text attached to {path!r} differs across this task's write surfaces ({shown}). "
+                    "The runner reads the Output line, so a narrower text there narrows the work. Decide "
+                    "whether the texts state one scope, then make every surface state it "
+                    "(templates/task-file.md, the Output comment)"
+                ),
+            ))
         if not any(True for _hit in _walk_section(lines, ("required context",), first_only=True)):
             continue
         covered = [

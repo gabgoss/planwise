@@ -132,7 +132,7 @@ The size cells of a file a task cites copy the Required Context row that the tas
 
 ### Computed Write-Target Intersection <!-- REQUIRED for DELEGATED mode -->
 
-Collect every member task's `**Output:**` paths; intersect them pairwise. Also collect each member's Required Context and step text, and list every layer-mate `**Output:**` path it reads. Show the result for every layer, including the empty ones — an `∅` is as much a computation as a conflict, and leaving it implicit is what makes the claim unfalsifiable.
+Collect every member task's `**Output:**` paths; intersect them pairwise. Also collect each member's Required Context and step text, and list every layer-mate `**Output:**` path it reads. Show the result for every layer, including the empty ones — an `∅` is as much a computation as a conflict, and leaving it implicit is what makes the claim unfalsifiable. Lint Check 59 compares each member's part of the `Member write-targets` cell with that task's `**Output:**` line. Separate one member's part from the next with a slash that has a space on each side, in the order of the `Members` cell. The lint skips a row whose part count differs from its member count.
 
 In `Allocates from`, name each shared next-free namespace a member takes a value from (a reviewer-check number, a catalog row, a section number), or write `∅`. Two members that name one namespace collide even when their write-targets are disjoint.
 

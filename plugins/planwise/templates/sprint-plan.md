@@ -43,7 +43,7 @@ List every directory or file this sprint **EDITS** — not the ones it merely
 reads. The read/edit distinction is the whole point: an intersection computed
 over read-sets is meaningless, since nearly every sprint reads broadly but only
 a handful of paths are ever written to. Each row's paths also appear on the named
-task's `**Output:**` line, and lint Check 59 reconciles the two.
+task's `**Output:**` line and in its part of the Orchestration `Member write-targets` cell, and lint Check 59 reconciles the three.
 
 The size cells of a path a task cites copy the Required Context row that the task's `**Measured:**` footer pins. Any other path takes its file size or a plan-time estimate. See `references/session-context-budget.md` for the conversion rates.
 
