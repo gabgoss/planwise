@@ -177,6 +177,13 @@ def looks_like_path(token: str) -> bool:
     return "/" in token or "\\" in token or bool(_EXTENSION_RE.search(token))
 
 
+def span_path(span: str) -> str | None:
+    """The path a code span names, or ``None``. A span names a path when its first word looks
+    like one, so the text the plan writer puts after a path inside the span does not hide it."""
+    words = span.split(None, 1)
+    return words[0] if words and looks_like_path(words[0]) else None
+
+
 def unfenced(lines: list[str]) -> list[str]:
     """Drop fenced code blocks, fence lines included.
 
@@ -252,7 +259,7 @@ def output_paths(text: str) -> set[str] | None:
     """Paths in a task file's ``**Output:**`` line; ``None`` when no such line exists."""
     for line in text.splitlines():
         if _OUTPUT_LINE_RE.match(line):
-            return {normalise_path(t) for t in _CODE_SPAN_RE.findall(line) if looks_like_path(t)}
+            return {normalise_path(p) for t in _CODE_SPAN_RE.findall(line) if (p := span_path(t)) is not None}
     return None
 
 
@@ -407,19 +414,26 @@ def latest_date(text: str) -> date | None:
     return max(dates) if dates else None
 
 
+def bare_path_tokens(text: str) -> set[str]:
+    """Paths written outside a code span on one line of ``text``."""
+    paths = set()
+    outside = _CODE_SPAN_RE.sub(" ", text).strip().lstrip("-*")
+    for token in _TOKEN_SPLIT_RE.split(outside):
+        token = token.rstrip(".:").strip(_TOKEN_WRAPPERS).rstrip(".:")
+        if token.startswith("[") and token.endswith("]"):
+            token = token[1:-1]  # a pair only: ``[id]/page.tsx`` keeps its bracket
+        if looks_like_path(token):
+            paths.add(normalise_path(token))
+    return paths
+
+
 def files_modified(text: str) -> set[str]:
     """Paths under a Recovery's ``## Files Modified`` heading."""
     lines = section_lines(text, "Files Modified") or []
     paths = set()
     for line in lines:
         paths.update(normalise_path(s) for s in _CODE_SPAN_RE.findall(line) if looks_like_path(s))
-        outside = _CODE_SPAN_RE.sub(" ", line).strip().lstrip("-*")
-        for token in _TOKEN_SPLIT_RE.split(outside):
-            token = token.rstrip(".:").strip(_TOKEN_WRAPPERS).rstrip(".:")
-            if token.startswith("[") and token.endswith("]"):
-                token = token[1:-1]  # a pair only: ``[id]/page.tsx`` keeps its bracket
-            if looks_like_path(token):
-                paths.add(normalise_path(token))
+        paths.update(bare_path_tokens(line))
     return paths
 
 

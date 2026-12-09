@@ -327,6 +327,11 @@ def test_every_path_token_on_a_files_modified_line_is_read(line, met):
     assert dp.intersect(dp.files_modified(text), edit) == {met}
 
 
+def test_bare_path_tokens_reads_a_bare_path_and_not_a_code_span_path():
+    assert dp.bare_path_tokens("- plugins/x/a.md, and `plugins/x/b.md`") == {"plugins/x/a.md"}
+    assert dp.bare_path_tokens("- `plugins/x/b.md`") == set()
+
+
 def test_siblings_two_path_bullet_meets_the_second_path(tmp_path, capsys):
     rec = _w(
         tmp_path / "rec.md",

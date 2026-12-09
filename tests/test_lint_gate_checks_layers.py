@@ -483,10 +483,43 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
                  (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 | QZX-S01-01-02 |"))
         self.assertEqual(self.only(*edits), [])
 
-    def test_good_an_output_line_with_no_code_span_is_not_read_for_the_orchestration_branches(self):
+    def test_bad_an_output_line_with_no_code_span_is_one_finding_for_the_orchestration_cell(self):
         # The task-file template shows the Output placeholder without backticks.
         edits = (NO_WRITE_SET, (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** src/orchard/index.py\n"))
-        self.assertEqual(self.only(*edits), [])
+        findings = self.only(*edits)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
+        self.assertIn("outside a code span", findings[0]["message"])
+
+    def test_bad_a_bare_output_path_gives_one_finding_and_keeps_the_write_set(self):
+        findings = self.only((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** src/orchard/index.py\n"))
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
+        self.assertIn("outside a code span", findings[0]["message"])
+
+    def test_bad_two_bare_output_paths_give_one_finding(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** src/orchard/index.py, and src/orchard/extra.py\n"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/orchard/extra.py")),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, EXTRA_MEMBER_ROW))
+        findings = self.only(*edits)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+        self.assertIn("'src/orchard/index.py'", findings[0]["message"])
+
+    def test_good_prose_beside_a_code_span_path_is_not_a_bare_path(self):
+        # A slash-joined word pair, a dotted id and an abbreviation look like paths to a loose reader.
+        prose = "**Output:** `src/orchard/index.py` (read/write, §1.1, e.g. the parser and/or 027.A1)\n"
+        self.assertEqual(self.only((TASK_ONE_TWO, INDEX_OUTPUT, prose)), [])
+
+    def test_bad_a_bare_folder_path_is_read_as_a_bare_path(self):
+        edit = (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py` and src/orchard/extras/\n")
+        errors = [f for f in self.only(edit) if f["severity"] == "ERROR"]
+        self.assertEqual([f["file"] for f in errors], [TASK_ONE_TWO])
+        self.assertIn("'src/orchard/extras/'", errors[0]["message"])
+
+    def test_bad_an_output_line_with_no_path_reports_the_member_cell_path(self):
+        edits = (NO_WRITE_SET, (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** the index module\n"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
+        self.assertIn('"Member write-targets"', findings[0]["message"])
 
     def test_good_a_member_alias_the_sprint_plan_legend_expands_is_covered(self):
         edits = ((SPRINT_ONE_PLAN, WRITE_SET_PROSE, f"{ALIAS_LEGEND}{WRITE_SET_PROSE}"),
@@ -550,6 +583,17 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         findings = self.only(edit)
         self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_ONE_TWO)])
         self.assertIn("'docs/notes.md'", findings[0]["message"])
+
+    def test_bad_an_expected_output_path_after_a_text_disagreement_is_still_read(self):
+        # The text-disagreement branch builds a list of surface texts for the same task. The
+        # Expected Output branch that follows it must still read the task's Output paths.
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, NARROW_OUTPUT),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 rows 1 to 3 | QZX-S01-01-02 |"),
+                 (TASK_ONE_TWO, EXPECTED_PLACEHOLDER, "Write `docs/notes.md`."))
+        findings = self.only(*edits)
+        self.assertEqual([f["severity"] for f in findings], ["WARNING", "WARNING"])
+        self.assertTrue(any("'docs/notes.md'" in f["message"] for f in findings))
+        self.assertTrue(any("differs across this task's write surfaces" in f["message"] for f in findings))
 
     def test_good_an_expected_output_path_a_required_context_row_names(self):
         edit = (TASK_ONE_TWO, EXPECTED_PLACEHOLDER, "Match the shape of `src/orchard/ledger.py`.")
@@ -615,6 +659,19 @@ class TestCheck59OnASpecOutputWithText(_RenderedPlan):
         findings = self.lint(59, (ORCHESTRATION_ONE, TEXT_MEMBER_ROW, row))
         self.assertEqual([(f["severity"], f["file"]) for f in findings], [("ERROR", TASK_ONE_TWO)])
         self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
+
+    def test_good_both_readers_return_the_path_of_a_span_with_text(self):
+        task = (self.template / TASK_ONE_TWO).read_text(encoding="utf-8")
+        self.assertEqual(layers_module.output_paths(task), {"src/orchard/index.py"})
+        plan = (self.template / SPRINT_ONE_PLAN).read_text(encoding="utf-8").splitlines()
+        rows = layers_module._write_set_rows(plan)
+        self.assertEqual([path for _index, path, tasks in rows if "QZX-S01-01-02" in tasks], ["src/orchard/index.py"])
+
+    def test_bad_a_write_set_path_with_text_missing_from_the_output_line(self):
+        edit = (SPRINT_ONE_PLAN, TEXT_WRITE_ROW, TEXT_WRITE_ROW.replace("index.py", "other.py"))
+        errors = [f for f in self.lint(59, edit) if f["severity"] == "ERROR"]
+        self.assertEqual([f["file"] for f in errors], [TASK_ONE_TWO])
+        self.assertIn("'src/orchard/other.py'", errors[0]["message"])
 
 
 TASK_ONE_ONE_READ = "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ | the module |"
