@@ -145,6 +145,9 @@ MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     ("token_saver_session_checkpoint", "{window: 400000, turns: 194}"),
     ("run_layer_stop", "off"),
     ("plan_authoring", "workflow"),
+    # The model and effort level of the auto-run launch line.
+    ("launch_model", "opus"),
+    ("launch_effort", "high"),
     # Last CLI build planwise confirmed this project's harness against. This
     # is consumer-side, mutable state -- NOT a version pin baked into shipped
     # plugin source (see references/verify-against-shipped-artifact.md for why
@@ -386,6 +389,7 @@ class InitConfig:
     feedback_drafts: str | None = None
     feedback_enabled: bool | None = None  # True writes true, False writes false, None keeps the file's value
     no_calibrate: bool = False
+    allow_build_plan: bool = False  # True adds the plan build tool to permissions.allow in the settings file
 
     @property
     def context_window(self) -> int:

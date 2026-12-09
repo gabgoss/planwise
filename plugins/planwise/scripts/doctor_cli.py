@@ -56,6 +56,7 @@ except ImportError:
         "installed"
     )
 
+from config_loader import LAUNCH_EFFORT_LEVELS, LAUNCH_MODEL_RE
 from recovery_surfaces import (
     DEFAULT_ACTION,
     classify_backup_pair,
@@ -766,7 +767,39 @@ def _doctor_config_parse_check(cfg: "InitConfig") -> dict | None:
             "      action:  run /planwise upgrade. It writes the missing keys with the "
             "folders already in use, so no folder changes."
         )
-    return {"state": "ok", "report": "\n".join(lines), "missing_project_keys": missing}
+    bad_launch = _bad_launch_keys(parsed)
+    if bad_launch:
+        lines.append("  ! These launch keys hold a value the auto-run launch line cannot use:")
+        for key, value in bad_launch:
+            rule = ("one of " + ", ".join(LAUNCH_EFFORT_LEVELS) if key == "launch_effort"
+                    else "a model name of letters, digits, '.', '_', '-', '[' and ']'")
+            lines.append(f"      context.{key}: {value!r} (use {rule})")
+        lines.append(
+            "      action:  set the key in config.yaml, or delete it to use the default."
+        )
+    return {"state": "ok", "report": "\n".join(lines), "missing_project_keys": missing,
+            "bad_launch_keys": [key for key, _ in bad_launch]}
+
+
+def _bad_launch_keys(parsed) -> list[tuple[str, object]]:
+    """The `context` launch keys that are set to a value the launch line cannot use.
+
+    An absent key is fine: the loader uses its default. `launch_model` must
+    match LAUNCH_MODEL_RE. `launch_effort` must be one of LAUNCH_EFFORT_LEVELS.
+    """
+    context = parsed.get("context") if isinstance(parsed, dict) else None
+    if not isinstance(context, dict):
+        return []
+    bad: list[tuple[str, object]] = []
+    if "launch_model" in context:
+        model = context["launch_model"]
+        if not (isinstance(model, str) and LAUNCH_MODEL_RE.match(model.strip())):
+            bad.append(("launch_model", model))
+    if "launch_effort" in context:
+        effort = context["launch_effort"]
+        if not (isinstance(effort, str) and effort.strip().lower() in LAUNCH_EFFORT_LEVELS):
+            bad.append(("launch_effort", effort))
+    return bad
 
 
 def _norm_path(p: "str | Path") -> str:

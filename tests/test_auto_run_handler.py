@@ -59,7 +59,7 @@ HOOK_SITES = (
 OUTCOMES = ("COMPLETE", "INCOMPLETE", "CHECKPOINT")
 STOP_REASONS = ("critical-question", "push-refused", "other")
 
-# The seven subcommands of auto_run.py. The Part names all seven.
+# The eight subcommands of auto_run.py. The Part names all eight.
 SUBCOMMANDS = (
     "--init",
     "--enter",
@@ -68,6 +68,7 @@ SUBCOMMANDS = (
     "--loop-candidate",
     "--stop",
     "--status",
+    "--land",
 )
 
 FLAG_CONDITIONS = ("--auto-run", "--auto-resume", "auto run")
@@ -255,7 +256,7 @@ class AutoRunPartFlowTests(unittest.TestCase):
 
     def test_subcommand_table_has_no_semicolon(self):
         rows = [line for line in _lines(AUTO_RUN_PART) if re.match(r"^\| `--[a-z-]+` \|", line)]
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 7)
         for row in rows:
             with self.subTest(row=row[:20]):
                 self.assertNotIn(";", row)

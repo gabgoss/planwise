@@ -200,7 +200,7 @@ A deferred call threw `no session is bound in this process`. The error text name
 ## 7. A Harness Behaviour Measured on One Surface Is a Claim About That Surface Only
 
 > [!constraint] Record the surface beside the build, and check every surface the guidance reaches
-> A probe ran headless with `claude -p` on one CLI build. It found that an `Agent` call omitting `run_in_background` ran in the background in 15 of 15 spawns. It also found that `run_in_background: false` gave a foreground child.
+> A probe ran headless with `claude -p` on one CLI build. It found that an `Agent` call omitting `run_in_background` ran in the background in 15 of 15 spawns. On that build and surface, it also found that `run_in_background: false` gave a foreground child.
 >
 > A backlog item proposed adding the flag to every writer spawn, and a shipped reference already said the flag triggers the foreground. On the next build the two surfaces disagreed. The table lists each surface's reading.
 >
@@ -208,6 +208,7 @@ A deferred call threw `no session is bound in this process`. The error text name
 > |---|---|---|---|
 > | headless `claude -p` | accepted | yes | foreground |
 > | interactive session | absent, with `additionalProperties: false` | yes, accepted without error | background |
+> | `claude --bg` session, Claude Code 2.1.340 | absent | yes | background, for every subagent |
 >
 > The interactive harness ignored the flag and still routed the child's approval request to the user as a prompt. The defect the item fixed is a background child denied with no prompt. That defect exists headless, and the interactive surface behaves differently. The triage caught this only because it read its own `Agent` schema.
 >
@@ -218,9 +219,11 @@ A deferred call threw `no session is bound in this process`. The error text name
 > ```
 > CORRECT — the surface is named, and the other surface is measured or marked unmeasured:
 > ```
-> Measured 2026-10-28 on 2.1.312, headless (claude -p): run_in_background: false gives a foreground run.
+> Measured 2026-10-28 on 2.1.312, headless (claude -p): run_in_background: false gave a foreground run.
 > Interactive, same build: the Agent schema has no run_in_background field; the flag is accepted
 > and ignored, and the child runs in the background. Its approval prompts still reach the user.
+> Measured on 2.1.340, claude --bg: the Agent tool offered no run_in_background property,
+> and every subagent ran in the background.
 > ```
 
 Three rules follow.

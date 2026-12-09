@@ -355,23 +355,149 @@ class InitTests(_AutoRunBase):
                 self.assertIn(settings.as_posix(), payload["settings_read"])
                 self.assertEqual(settings.read_bytes(), before)
 
-    def test_init_no_prompting_mode_warning_on_live_branch(self):
-        self.assertEqual(auto_run.PERMISSION_GUARD_BRANCH, "permission-deny")
+    # The deny-prompts key is read from the user settings file only. `Path.home()` points at
+    # self.home (setUp), and the conftest unsets CLAUDE_CONFIG_DIR, so these cases never read
+    # or write the real user settings file.
+    def _write_settings(self, path: Path, permissions: dict) -> bytes:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"permissions": permissions}), encoding="utf-8")
+        return path.read_bytes()
+
+    def _prompting(self, lines: list[str], payload: dict) -> list[str]:
+        """The deny-prompts warning lines; the printed lines and the payload must agree."""
+        found = [line for line in lines if auto_run.DENY_PROMPTS_KEY in line]
+        self.assertEqual(found, [w for w in payload["warnings"] if auto_run.DENY_PROMPTS_KEY in w])
+        return found
+
+    def _warning_for(self, path: Path, model: str = "opus", effort: str = "high") -> str:
+        warning = auto_run.PROMPTING_MODE_WARNING.format(path=path.as_posix(), model=model, effort=effort,
+                                                         plan=PLAN_ARG)
+        self.assertIn(path.as_posix(), warning, "the warning names the settings file it read")
+        return warning
+
+    def test_init_prompting_warning_carries_the_launch_settings_of_the_config(self):
+        self.p.config_path.write_text(
+            CONFIG_YAML_FIXTURE + "context:\n  launch_model: sonnet\n  launch_effort: max\n", encoding="utf-8")
         self.p.two_session_plan()
         code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
         self.assertEqual(code, 0)
-        self.assertNotIn(auto_run.PROMPTING_MODE_WARNING, lines)
-        self.assertNotIn(auto_run.PROMPTING_MODE_WARNING, payload["warnings"])
-        self.assertEqual(payload["permission_guard"], "permission-deny")
+        found = self._prompting(lines, payload)
+        self.assertEqual(found, [self._warning_for(self.home / ".claude" / "settings.json", "sonnet", "max")])
+        self.assertIn("--model sonnet --effort max", found[0])
+        self.assertIn(f'"/planwise run @{PLAN_ARG} --auto-run"', found[0])
+        self.assertLess(len(found[0].split()), 70, "the warning stays under 70 words")
 
-    def test_init_prompting_mode_warning_on_keep_matcher_branch(self):
+    def test_init_prompting_warning_uses_the_default_launch_settings(self):
         self.p.two_session_plan()
-        with mock.patch.object(auto_run, "PERMISSION_GUARD_BRANCH", "keep-matcher"):
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertIn("--model opus --effort high", self._prompting(lines, payload)[0])
+
+    def test_init_prompting_warning_when_user_settings_lack_the_key(self):
+        user = self.home / ".claude" / "settings.json"
+        before = self._write_settings(user, {"defaultMode": "auto"})
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [self._warning_for(user)])
+        self.assertNotIn("permission_guard", payload)
+        self.assertEqual(user.read_bytes(), before)
+
+    def test_init_no_prompting_warning_when_user_settings_set_the_key(self):
+        user = self.home / ".claude" / "settings.json"
+        before = self._write_settings(user, {"denyInsteadOfPrompting": True})
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [])
+        self.assertIn(user.as_posix(), payload["settings_read"])
+        self.assertEqual(user.read_bytes(), before)
+
+    def test_init_prompting_warning_stands_when_only_project_settings_set_the_key(self):
+        # A repository cannot set the key, so a project settings file does not count.
+        self.p.two_session_plan()
+        project = self.p.root / ".claude" / "settings.json"
+        before = self._write_settings(project, {"denyInsteadOfPrompting": True})
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [self._warning_for(self.home / ".claude" / "settings.json")])
+        self.assertEqual(project.read_bytes(), before)
+
+    def test_init_reads_the_key_from_claude_config_dir(self):
+        # CLAUDE_CONFIG_DIR moves the user settings file. The home file lacks the key.
+        config_dir = self.tmp / "config-dir"
+        user = config_dir / "settings.json"
+        before = self._write_settings(user, {"denyInsteadOfPrompting": True})
+        self._write_settings(self.home / ".claude" / "settings.json", {"defaultMode": "auto"})
+        self.p.two_session_plan()
+        with mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(config_dir)}):
             code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
         self.assertEqual(code, 0)
-        self.assertIn(auto_run.PROMPTING_MODE_WARNING, lines)
-        self.assertIn(auto_run.PROMPTING_MODE_WARNING, payload["warnings"])
-        self.assertEqual(payload["permission_guard"], "keep-matcher")
+        self.assertEqual(self._prompting(lines, payload), [])
+        self.assertIn(user.as_posix(), payload["settings_read"])
+        self.assertEqual(user.read_bytes(), before)
+
+    def test_init_reads_a_user_settings_file_that_starts_with_a_bom(self):
+        # Some editors save JSON with a UTF-8 byte order mark. The file still sets the key.
+        user = self.home / ".claude" / "settings.json"
+        body = json.dumps({"permissions": {"denyInsteadOfPrompting": True}}).encode("utf-8")
+        user.write_bytes(b"\xef\xbb\xbf" + body)
+        before = user.read_bytes()
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [])
+        self.assertIn(user.as_posix(), payload["settings_read"])
+        self.assertEqual(user.read_bytes(), before)
+
+    def _protected(self, lines: list[str], payload: dict) -> list[str]:
+        """The protected-folder warning lines; the printed lines and the payload must agree."""
+        found = [line for line in lines if line == auto_run.PROTECTED_FOLDER_WARNING]
+        self.assertEqual(found, [w for w in payload["warnings"] if w == auto_run.PROTECTED_FOLDER_WARNING])
+        return found
+
+    def test_init_warns_when_the_project_sits_under_a_claude_folder(self):
+        # The match ignores case. Each spelling gets its own parent, for a case-insensitive file system.
+        for parent, segment in (("a", ".claude"), ("b", ".Claude")):
+            with self.subTest(segment=segment):
+                (self.tmp / parent / segment / "scratch").mkdir(parents=True)
+                p = _Project(self.tmp / parent / segment / "scratch" / "proj")
+                p.two_session_plan()
+                code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 0)
+                self.assertEqual(self._protected(lines, payload), [auto_run.PROTECTED_FOLDER_WARNING])
+
+    def test_the_host_worktree_layout_is_not_a_protected_folder(self):
+        # The host puts a --bg worktree under .claude/worktrees, and edits there succeeded in a live run.
+        (self.tmp / "c" / ".claude" / "worktrees").mkdir(parents=True)
+        p = _Project(self.tmp / "c" / ".claude" / "worktrees" / "x")
+        p.two_session_plan()
+        code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._protected(lines, payload), [])
+        for raw, expected in (("C:/Users/u/.claude/scratch/p", True), ("C:/Users/u/.claude/x", True),
+                              ("C:/Users/u/.claude/worktrees/x", False)):
+            with self.subTest(path=raw):
+                self.assertEqual(auto_run.in_protected_folder(Path(raw)), expected)
+
+    def test_the_protected_folder_warning_is_not_a_certainty(self):
+        self.assertIn("may stop", auto_run.PROTECTED_FOLDER_WARNING)
+
+    def test_an_unusable_launch_model_falls_back_to_the_default(self):
+        self.p.config_path.write_text(
+            CONFIG_YAML_FIXTURE + 'context:\n  launch_model: "claude opus"\n', encoding="utf-8")
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertIn("--model opus --effort high", self._prompting(lines, payload)[0])
+
+    def test_init_no_protected_folder_warning_for_a_sibling_name(self):
+        (self.tmp / "claude-x").mkdir()
+        p = _Project(self.tmp / "claude-x" / "proj")
+        p.two_session_plan()
+        code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._protected(lines, payload), [])
 
 
 class EnterAndAdmitTests(_AutoRunBase):
@@ -1302,6 +1428,181 @@ class TransitionTests(_AutoRunBase):
                            re.MULTILINE)
         self.assertEqual(found, [backlog_loop.RUNS_DIRNAME],
                          "the hooks module derives the loop run file from a different folder name")
+
+
+GIT_IDENTITY = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false")
+
+
+class LandTests(_AutoRunBase):
+    """`--land` pushes the worktree branch onto the remote's default branch, fast-forward only.
+
+    The git trees come from real git commands: a bare remote, a clone with one commit on
+    `main`, and a worktree branch with its own commits, as `claude --bg` leaves them.
+    """
+
+    def git(self, cwd: Path, *args: str) -> str:
+        done = subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def commit(self, cwd: Path, name: str) -> str:
+        (cwd / name).write_text(f"{name}\n", encoding="utf-8")
+        self.git(cwd, "add", name)
+        self.git(cwd, *GIT_IDENTITY, "commit", "-q", "-m", name)
+        return self.git(cwd, "rev-parse", "HEAD")
+
+    def build_repos(self) -> tuple[Path, Path, Path]:
+        """A bare remote, a clone on `main` and a worktree on branch `worktree-run`."""
+        remote = self.tmp / "remote.git"
+        clone = self.tmp / "clone"
+        worktree = self.tmp / "wt"
+        subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", "--bare", str(remote)],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
+        self.git(clone, "checkout", "-q", "-b", "main")
+        self.commit(clone, "base.txt")
+        self.git(clone, "push", "-q", "origin", "main")
+        self.git(clone, "worktree", "add", "-q", "-b", "worktree-run", str(worktree))
+        # The project is a checkout of the same remote, as the main checkout of a --bg run is.
+        subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", str(self.p.root)], check=True,
+                       capture_output=True)
+        self.git(self.p.root, "remote", "add", "origin", str(remote))
+        return remote, clone, worktree
+
+    def done_run(self) -> str:
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["phase"], "done")
+        return run
+
+    def land(self, cwd: Path, run: str) -> tuple[int, list[str], dict]:
+        with mock.patch.object(auto_run.Path, "cwd", return_value=cwd):
+            return self.p.auto("--land", "--run", run)
+
+    def last_history(self, run: str) -> dict:
+        return self.p.state(run)["history"][-1]
+
+    def test_a_fast_forward_lands_on_the_default_branch(self):
+        remote, clone, worktree = self.build_repos()
+        self.commit(worktree, "one.txt")
+        tip = self.commit(worktree, "two.txt")
+        local_main = self.git(clone, "rev-parse", "main")
+        run = self.done_run()
+        code, lines, payload = self.land(worktree, run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.git(remote, "rev-parse", "main"), tip)
+        self.assertEqual(self.git(clone, "rev-parse", "main"), local_main, "the local main checkout moved")
+        self.assertTrue(any("worktree-run" in line and "landed" in line for line in lines), lines)
+        self.assertEqual(payload["land"], "landed")
+        self.assertEqual(self.last_history(run)["event"], "land")
+        self.assertTrue(self.last_history(run)["detail"].startswith("landed"))
+        self.assert_marker(lines, payload, "done")
+
+    def test_a_diverged_default_branch_is_refused_and_reported(self):
+        remote, _clone, worktree = self.build_repos()
+        self.commit(worktree, "one.txt")
+        other = self.tmp / "other"
+        subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True, capture_output=True)
+        remote_tip = self.commit(other, "elsewhere.txt")
+        self.git(other, "push", "-q", "origin", "main")
+        run = self.done_run()
+        code, lines, payload = self.land(worktree, run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.git(remote, "rev-parse", "main"), remote_tip, "a refused push moved the remote")
+        self.assertIn("git merge worktree-run", "\n".join(lines))
+        self.assertEqual(payload["land"], "refused")
+        reason = payload["detail"].split(": ", 1)[1]
+        self.assertIn("rejected", reason)
+        self.assertFalse(reason.startswith("To "), reason)
+        self.assertEqual(self.last_history(run)["event"], "land")
+        self.assertTrue(self.last_history(run)["detail"].startswith("refused"))
+
+    def test_an_equal_branch_pushes_nothing(self):
+        remote, clone, _worktree = self.build_repos()
+        before = self.git(remote, "rev-parse", "main")
+        run = self.done_run()
+        code, lines, payload = self.land(clone, run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["land"], "skipped")
+        self.assertEqual(self.git(remote, "rev-parse", "main"), before)
+        self.assertTrue(any("pushed nothing" in line for line in lines), lines)
+
+    def test_a_detached_head_or_no_origin_pushes_nothing(self):
+        _remote, _clone, worktree = self.build_repos()
+        self.git(worktree, "checkout", "-q", "--detach")
+        lone = self.tmp / "lone"
+        subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", str(lone)], check=True,
+                       capture_output=True)
+        self.commit(lone, "solo.txt")
+        run = self.done_run()
+        for cwd in (worktree, lone):
+            with self.subTest(cwd=cwd.name):
+                code, lines, payload = self.land(cwd, run)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["land"], "skipped")
+                self.assertTrue(any("pushed nothing" in line for line in lines), lines)
+
+    def test_a_repo_with_another_origin_is_skipped(self):
+        remote, _clone, _worktree = self.build_repos()
+        before = self.git(remote, "rev-parse", "main")
+        other_remote = self.tmp / "other.git"
+        sibling = self.tmp / "sibling"
+        subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", "--bare", str(other_remote)],
+                       check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", str(other_remote), str(sibling)], check=True, capture_output=True)
+        self.git(sibling, "checkout", "-q", "-b", "main")
+        self.commit(sibling, "base.txt")
+        self.git(sibling, "push", "-q", "origin", "main")
+        self.git(sibling, "checkout", "-q", "-b", "feature")
+        self.commit(sibling, "feature.txt")
+        run = self.done_run()
+        code, _lines, payload = self.land(sibling, run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["land"], "skipped")
+        self.assertIn("not a checkout of this project", payload["detail"])
+        self.assertEqual(self.git(other_remote, "rev-parse", "main"), self.git(sibling, "rev-parse", "main"))
+        self.assertEqual(self.git(remote, "rev-parse", "main"), before)
+
+    def test_a_second_land_after_a_landing_pushes_nothing(self):
+        _remote, _clone, worktree = self.build_repos()
+        self.commit(worktree, "one.txt")
+        run = self.done_run()
+        self.assertEqual(self.land(worktree, run)[2]["land"], "landed")
+        self.commit(worktree, "two.txt")
+        code, _lines, payload = self.land(worktree, run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["land"], "skipped")
+        self.assertIn("already landed", payload["detail"])
+        landed = [row for row in self.p.state(run)["history"]
+                  if row["event"] == "land" and row["detail"].startswith("landed")]
+        self.assertEqual(len(landed), 1)
+
+    def test_git_runs_with_no_prompt_and_a_timeout(self):
+        printer = (sys.executable, "-c",
+                   "import os; print(os.environ.get('GIT_TERMINAL_PROMPT'), os.environ.get('GCM_INTERACTIVE'))")
+        with mock.patch.object(auto_run, "GIT_COMMAND", printer):
+            self.assertEqual(auto_run.run_git(self.tmp, "status").stdout.strip(), "0 never")
+        run = self.done_run()
+        sleeper = (sys.executable, "-c", "import time; time.sleep(10)")
+        for command, word in ((sleeper, "timed out"), (("no-such-git-binary-for-the-test",), "could not start")):
+            with self.subTest(word=word), mock.patch.object(auto_run, "GIT_COMMAND", command), \
+                    mock.patch.object(auto_run, "GIT_TIMEOUT_SECONDS", 1):
+                code, _lines, payload = self.land(self.tmp, run)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["land"], "skipped")
+                self.assertIn(word, payload["detail"])
+
+    def test_a_run_not_at_done_is_refused(self):
+        _remote, _clone, worktree = self.build_repos()
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, payload = self.land(worktree, run)
+        self.assertEqual(code, 1, payload)
+        self.assertIn("done", payload["error"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before, "a refused --land wrote the state")
 
 
 if __name__ == "__main__":

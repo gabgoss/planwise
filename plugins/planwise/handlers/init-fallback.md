@@ -160,7 +160,8 @@ The grant uses the **version-agnostic plugin-family root** — the parent of the
      }
    }
    ```
-5. **Write** the updated JSON back
+5. When `{allow_build_plan}` is `yes`, append `mcp__planwise__build_plan` to `permissions.allow` once. Create the list when it is absent. Keep every existing entry in its order. Skip the append when the entry is already there. When `permissions.allow` exists and is not a list, warn and leave it unchanged. When `{allow_build_plan}` is `no`, add no `allow` key.
+6. **Write** the updated JSON back
 
 **Important:** Preserve all existing settings and any existing entries in `additionalDirectories` that are not descendants of `{plugin_family_root}`. Only append the family root when no existing entry already covers it.
 

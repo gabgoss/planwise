@@ -493,6 +493,17 @@ def _write_settings_json(path: Path, settings: dict, original: bytes | None) -> 
     path.write_bytes(bom + body.encode("utf-8"))
 
 
+BUILD_PLAN_ALLOW = "mcp__planwise__build_plan"
+# configure_settings records here what it did with the allow entry, so main can print the right
+# banner line without a new return value. The state is "added", "present" or "skipped".
+ALLOW_STATE = {"state": None}
+ALLOW_BANNER = {
+    "added": ("+", ""),
+    "present": ("=", " (already present)"),
+    "skipped": ("!", " not added (permissions.allow is not a list)"),
+}
+
+
 def configure_settings(cfg: InitConfig) -> tuple[str | None, str | None, str | None]:
     """Apply all settings.json mutations in a single read-write cycle.
 
@@ -551,6 +562,17 @@ def configure_settings(cfg: InitConfig) -> tuple[str | None, str | None, str | N
         additional_dirs[:] = [d for d in additional_dirs if not _covers(grant_dir, d)]
         additional_dirs.append(grant_dir)
         plugin_dir = grant_dir
+
+    if cfg.allow_build_plan:
+        allow = permissions.setdefault("allow", [])
+        if not isinstance(allow, list):
+            print(f"  Warning: permissions.allow in {settings_path} is not a list — leaving it unchanged.", file=sys.stderr)
+            ALLOW_STATE["state"] = "skipped"
+        elif BUILD_PLAN_ALLOW in allow:
+            ALLOW_STATE["state"] = "present"
+        else:
+            allow.append(BUILD_PLAN_ALLOW)
+            ALLOW_STATE["state"] = "added"
 
     if original is not None and settings == before:
         return str(settings_path), plugin_dir, "unchanged"
@@ -837,6 +859,8 @@ def main():
     parser.add_argument("--no-calibrate", action="store_true",
                         help="With --upgrade: skip the Token Saver recalibration the "
                              "upgrade runs when Token Saver is on.")
+    parser.add_argument("--allow-build-plan", action="store_true",
+                        help="Add mcp__planwise__build_plan to permissions.allow in the settings file.")
     parser.add_argument("--project-root", default=None, help="Project root (default: cwd)")
     parser.add_argument("--auto-from", default=None,
                         help="Subroutine mode: caller handler name (e.g., 'plan', 'review'). "
@@ -1023,6 +1047,7 @@ def main():
         feedback_drafts=args.feedback_drafts,
         feedback_enabled=args.feedback_enabled,
         no_calibrate=args.no_calibrate,
+        allow_build_plan=args.allow_build_plan,
     )
 
     if args.prune_stale:
@@ -1254,6 +1279,9 @@ def main():
         print(f"  {settings_status}: Agent Teams + Task tools ({settings_path})")
         if plugin_dir:
             print(f"  + additionalDirectories: {plugin_dir}")
+        if cfg.allow_build_plan:
+            mark, note = ALLOW_BANNER[ALLOW_STATE["state"]]
+            print(f"  {mark} allow: {BUILD_PLAN_ALLOW}{note}")
     else:
         print("Settings: skipped (see warning above)")
         skipped.append(SkippedArtifact(

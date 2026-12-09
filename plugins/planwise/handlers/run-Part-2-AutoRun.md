@@ -29,7 +29,7 @@ Four rules hold in every auto-run turn:
 1. **The script owns the state.** `scripts/auto_run.py` is the only writer of `{plans_dir}/Plan-Runs/<run-id>.json`. The handler never edits, creates or deletes the state file. It changes the run only through a subcommand.
 2. **The marker is the script's own line.** Copy the `PLANWISE AUTO RUN: ...` line verbatim from the script's output, and make it the last line of the turn. Never type it, edit it or quote an older one. The hooks module reads only the final line of a turn.
 3. **Dispatch and review take the normal path.** Every task dispatch goes through the task-runner, as Phase 3 of `handlers/run.md` directs. Every code review goes through the `/code-review` skill. Neither is optional in an auto run, and neither is replaced by inline work.
-4. **No question waits for an answer.** A convenience question takes its documented default, per `references/auto-mode-policy.md`. A critical question stops the run (heading "Stop" below).
+4. **No question waits for an answer.** A convenience question takes its documented default, per `references/auto-mode-policy.md`. A critical question stops the run (heading "Stop" below). The rule also holds when the host offers no question tool, as in a session started with `permissions.denyInsteadOfPrompting` set: decide the same way, and never wait.
 
 Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] <one subcommand> [flags]`. Each call prints short lines, then one final JSON line. Write every close-word flag in the `=` form, for example `--outcome=COMPLETE`.
 
@@ -41,6 +41,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | `--boundary` | `--run <run-id>`, `--outcome=<COMPLETE, INCOMPLETE or CHECKPOINT>`, `--candidates-file <path>`, `--factsheet <path>`, `--blocking <ids>` | 0 with phase `run`, `backlog` or `done`. 1 on a stop |
 | `--stop` | `--run <run-id>`, `--reason <critical-question, push-refused or other>`, `--detail <one line>` | 0. 1 on an ended run |
 | `--status` | `--run <run-id>`, or no flag to list every run | 0. 2 on a bad state file |
+| `--land` | `--run <run-id>` | 0 on every outcome, a refused push included. 1 before phase `done`. 2 on a bad state file |
 
 The backlog loop, not this handler, calls `--loop-candidate`. Exit 2 means the state file is missing or invalid, and the script wrote nothing. Treat exit 2 as a stop: report it with the state path and end the turn.
 
@@ -52,7 +53,7 @@ Step 0.1 of `handlers/run.md` sends a `--auto-run` start here, before Step 0.2.
 
 1. Resolve the plan's Master Plan from the `@file` argument. An Orchestration argument resolves to the Master Plan of its plan.
 2. Run `auto_run.py --init --plan <Master Plan>`, with `--max-sessions <n>` and `--max-items <n>` when the person passed them. The defaults are 10 sessions and 20 filed items.
-3. Print every warning line the script printed, such as a missing allow rule for the plan-build tool.
+3. Print every warning line the script printed, such as a missing allow rule for the plan-build tool or a missing `permissions.denyInsteadOfPrompting` key. The launch line that sets the key is under "Guards in an Auto-Run Turn" in `references/auto-run.md`.
 4. End the turn. Its last line is the marker line, copied verbatim.
 
 The start turn reads no session file, writes no Recovery file and dispatches nothing. On exit 1 with `open-run-exists`, print the resume command the script printed and end the turn. That refusal writes no state.
@@ -64,13 +65,14 @@ The start turn reads no session file, writes no Recovery file and dispatches not
 The hooks module starts each working turn with `run --auto-resume <run-id>`. Step 0.1 of `handlers/run.md` sends it here.
 
 1. Run `auto_run.py --enter --run <run-id>`.
-2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number and a Filing line, `Filing: done` or `Filing: pending`. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these three changes:
+2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number and a Filing line, `Filing: done` or `Filing: pending`. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these four changes:
+   - **Worktree, before the first edit.** Under `claude --bg`, the host refuses an edit in the shared checkout. When the working directory is not already a git worktree, call `EnterWorktree` before the Step 1.1g write. In a worktree, `git rev-parse --git-dir` and `git rev-parse --git-common-dir` print different paths. Run every later command from that worktree, because `--land` pushes the branch of the working directory.
    - **Step 1.1g.** An `**Orchestrator:**` line that holds this run's owner token takes over: write the token as your `**Orchestrator:**` line, with a Change Log row. A line that holds any other token is foreign. Stop the run with `--stop --reason other`.
    - **Step 1.2a.** A structural finding stops the run with `--stop --reason other`. Never choose Option A or Option B alone.
    - **Step 1.3.** Exit 0 of `--enter` is the approval. Ask nothing. When the resume value is `yes` and the Recovery file holds a `## Session Boundary Note`, read it and continue from its Next Dispatch line. With no `## Session Boundary Note`, as after a plain stop, continue from the Recovery task table.
 3. **Exit 4.** Follow heading "Backlog-Phase Commit" below.
 4. **Exit 1.** With a marker line, the script recorded a stop: print its lines and end the turn on its marker line. With no marker line, `--enter` met an error, such as an unfinished loop or a git failure, and recorded no stop: print its error line and the state path, and end the turn.
-5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines and end the turn on its marker line. A finished run exits 0 on every later `--enter` and writes nothing.
+5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines, run `auto_run.py --land --run <run-id>` as in heading "Boundary", and end the turn on the marker line of `--land`. A finished run exits 0 on every later `--enter` and writes nothing.
 
 A re-entry after a stop keeps the attempt while "Boundary" has not closed it. `--enter` checks the open attempt of the current session before it resolves a next session, so a re-entry after the closeout marked the plan row COMPLETE resumes the attempt, not the next session. It prints the same attempt number and keeps the backlog snapshot and the admitted count. The attempt keeps its candidates file, and items filed before the stop are still filed at its boundary. A checkpoint resume keeps the attempt too, with its number, its snapshot and its admitted count. Only a boundary with outcome COMPLETE or INCOMPLETE closes an attempt. A stop and a checkpoint never close it.
 
@@ -122,7 +124,7 @@ Every site below has one disposition in an auto run. Each row of `references/aut
 | Step 4.5 Git Commit, the include list | "Filing" |
 | Step 4.6 Output Completion | "Boundary" |
 
-**A refused tool call is filed with an open question.** A permission denial at Step 3.2a writes its applied-versus-denied list to Recovery, as Step 3.2a directs, and then files a candidate. The candidate's claim names the denied tool and target. The author files it with `refined: false` and an unanswered question, so the backlog loop never selects it, and no loop item grants itself a permission. The session continues with the tasks that do not depend on the denied write.
+**A refused tool call is filed with an open question.** A permission denial at Step 3.2a writes its applied-versus-denied list to Recovery, as Step 3.2a directs, and then files a candidate. The candidate's claim names the denied tool and target. The author files it with `refined: false` and an unanswered question, so the backlog loop never selects it, and no loop item grants itself a permission. The session continues with the tasks that do not depend on the denied write. A refused edit whose text names `EnterWorktree` is neither a stop nor a candidate: call `EnterWorktree`, and retry the edit once.
 
 ---
 
@@ -171,7 +173,8 @@ Step 4.6 of `handlers/run.md` ends every working turn here.
 2. Add `--factsheet <preflight fact sheet>` only when heading "Filing" wrote the fact sheet. Filing skips when the candidates file holds no block, and the script refuses a fact-sheet path that does not exist.
 3. Add `--blocking <ids>` when a candidate carried `blocks-session: yes`. Map each such candidate to the id the author filed for it, and pass those ids comma-separated. The script never reads `blocks-session:` from the candidates file.
 4. Print the closing Orchestration file and the filed ids.
-5. End the turn. Its last line is the marker line the script printed, copied verbatim.
+5. When the script printed phase `done`, the last commit and its push are done. Run `auto_run.py --land --run <run-id>` from the session's working directory and print its lines. It pushes the branch onto the default branch of `origin` only as a fast-forward. On a refusal it prints the branch and the merge command.
+6. End the turn. Its last line is the marker line the last script call printed, copied verbatim.
 
 The script checks that the candidates equal the filed ids plus the retired labels. A retired label is a fact-sheet block whose disposition is `RESOLVED` or `DUPLICATE`. With filed ids, the script starts the backlog loop and prints phase `backlog`. With none, it resolves the next session and prints phase `run`. A plan with no open session ends with exit 0 and phase `done`.
 

@@ -241,7 +241,7 @@ The block carries no source-pin field. The preflight's status block carries the 
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true — a background subagent auto-denies its Write/Edit/Bash calls silently, and permission-bypass modes do not override that gate. Every dispatch of this agent is foreground.
+- `background` is omitted and MUST never be set true — a background subagent's permission prompt waits for an answer, and in an unattended session nobody answers it. Every dispatch of this agent is foreground.
 - Batch candidates into **one** dispatch rather than fanning out per candidate, up to **at most 8** candidates (file mode) or items (refine mode) per dispatch. The bound comes from `maxTurns: 40`. A dispatch spends about 5 fixed turns (read the fact sheet, list the designs, `--check`, `--write`, report) and about 3 per item (read the design, `--create`, `Edit`). (40 − 5) / 3 is 11 whole items. Eight items spend about 29 turns, so a bound of 8 leaves about 11 turns of slack for a title retry or a sub-item. A larger set runs as several dispatches of at most 8, as `references/backlog-creation-process.md` § 7 Constraints describes. One dispatch of up to 8 also costs less than several.
 - **The index-file race is retired, and no guard replaces it.** An earlier version of this agent appended index rows itself, so two dispatches could race on the index file. That race is gone. `--create` writes only the item file. `generate_backlog_index.py --write` rebuilds the whole index atomically from the item files on disk, so a later run always repairs an earlier one. Do not reinstate an index-file guard.
 - File the batch it was given — do not discover, infer, or add candidates of its own.

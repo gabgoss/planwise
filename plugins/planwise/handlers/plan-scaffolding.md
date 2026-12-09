@@ -145,7 +145,7 @@ Runs when Step 3.5 printed `fan-out`. Steps 4 and 5 then run in this order. This
 
 The scaffolders fill the rendered Sprint Plans, Orchestrations, Recovery files and task files. The extractor body carries every inline-path rule above: verbatim extraction, the four binding checks, the split rule, the Cross-References table and the Deferred / Out-of-Scope Log.
 
-**Dispatch shape.** Every dispatch passes `run_in_background: false`. An omitted flag runs the agent in the background, which silently denies its writes, so never set the flag to `true`. The `prompt` passes only the fields the agent's `## Inputs` table names: ids, absolute paths, the section-id map and the shared-file markers. It never passes a template heading or a rule, because the agent body carries both.
+**Dispatch shape.** Every dispatch passes `run_in_background: false`. An omitted flag runs the agent in the background, where a prompt for its writes waits for an answer. Never set the flag to `true`. The `prompt` passes only the fields the agent's `## Inputs` table names: ids, absolute paths, the section-id map and the shared-file markers. It never passes a template heading or a rule, because the agent body carries both.
 
 ```
 Agent(

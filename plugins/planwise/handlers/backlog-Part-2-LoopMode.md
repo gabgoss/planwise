@@ -167,14 +167,15 @@ A refine skip uses `--note`, never `--decision`. The `QUESTIONS` skip needs no `
 
 **Purpose:** Design and implement a small Route C item inside the loop, with no plan dialog left for a person. Starting a loop run is the approval. The user approves every such plan when they answer Yes to Q1, and no later question or per-item flag exists.
 
-Run this section only when all four conditions hold:
+Run this section only when all five conditions hold:
 
 1. `--next` reported disposition `plan`.
 2. Phase 3 still routes the item to C with `LARGE_SCOPE` false. An A or B result takes that route instead.
 3. The session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`.
 4. This iteration was entered with `--loop-resume`. The first iteration of a fresh run is never armed. In an auto run the hooks module starts the first iteration too, so a `plan` item first in the queue is armed.
+5. The session's tool list holds `EnterPlanMode`. A session started with `permissions.denyInsteadOfPrompting` set offers no plan-mode tools.
 
-When condition 3 or 4 fails, run `--mark --outcome SKIPPED --note "plan route not armed"`, regenerate the index and continue to Phase 7. The item is left as it was and stays eligible for a later run. When condition 2 fails because `LARGE_SCOPE` is true, take the documented skip with `--needs-plan`.
+When condition 3, 4 or 5 fails, run `--mark --outcome SKIPPED --note "plan route not armed"`, regenerate the index and continue to Phase 7. The item is left as it was and stays eligible for a later run. When condition 2 fails because `LARGE_SCOPE` is true, take the documented skip with `--needs-plan`.
 
 The handler cannot see whether a re-entry was armed. When it was not, the dialog renders and the loop waits for you.
 

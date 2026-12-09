@@ -81,12 +81,13 @@ claude plugin install planwise@{marketplace_name} --scope {scope}
 ### Step 1 — Gather project information
 
 <!-- AUTO-MODE: convenience -->
-<!-- All 10 sub-questions are convenience. Defaults: project_name = cwd basename (strip suffix);
+<!-- All 11 sub-questions are convenience. Defaults: project_name = cwd basename (strip suffix);
      install_scope = project; planwise_root = planwise; plans_dir = Plans;
      backlog_dir = Backlog; lessons_dir = LessonsLearned; plan_tier = pro;
-     token_saver = yes (recommended); questions 9 and 10 per references/auto-mode-policy.md
-     § Inference Defaults ("Feedback drafts level" and "Feedback drafts posting opt-in",
-     init.md Step 1 rows): ask nothing, pass neither flag, log the inference. -->
+     token_saver = yes (recommended); questions 9, 10 and 11 per references/auto-mode-policy.md
+     § Inference Defaults ("Feedback drafts level", "Feedback drafts posting opt-in" and
+     "Plan build tool allow rule", init.md Step 1 rows): ask nothing, pass no flag,
+     log the inference. -->
 Use `AskUserQuestion` to collect:
 
 1. **Project name** — The name of this project (e.g., "MyApp", "DataPipeline")
@@ -105,7 +106,11 @@ Use `AskUserQuestion` to collect:
 
     > "Enable upstream posting (`feedback.enabled: true`)? Posting needs `gh` installed and authenticated. An interactive run shows you each issue body and asks first. Auto Mode, backlog loop and harvest runs post without asking, once a privacy check passes. Options: "Yes (Recommended)" — set feedback.enabled: true | "No" — keep drafts local and set feedback.enabled: false"
 
-`AskUserQuestion` takes at most four questions per call, so split the ten questions across calls.
+<!-- AUTO-MODE: convenience -->
+<!-- Default: No -->
+11. **Plan build tool without a permission question** (`mcp__planwise__build_plan`) — ask: "Let the plan build tool run without a permission question? An unattended run needs this, because no one is there to answer." Options: "No (Recommended)" — the tool asks each time | "Yes" — add `mcp__planwise__build_plan` to `permissions.allow` in the settings file
+
+`AskUserQuestion` takes at most four questions per call, so split the eleven questions across calls.
 
 Store responses as:
 - `{project_name}` — from question 1
@@ -118,6 +123,7 @@ Store responses as:
 - `{token_saver}` — from question 8 (use `yes` if blank; must be one of: `yes`, `no`). When `yes`, pass `--token-saver` to `init_project.py` (Step 2 / Step 5) so the generated `config.yaml` sets `context.token_saver: true`.
 - `{feedback_drafts}` — from question 9 (`notify`, `quiet` or `off`; leave it unset if blank). When set, pass `--feedback-drafts {feedback_drafts}` to `init_project.py`.
 - `{feedback_enabled}` — from question 10 (`yes` or `no`; use `yes` if blank). A blank answer counts as `yes`, because the question recommends Yes. When `yes`, pass `--feedback-enabled`. When `no`, pass `--no-feedback-enabled`, so the config writes the value false.
+- `{allow_build_plan}` — from question 11 (`yes` or `no`; use `no` if blank). When `yes`, pass `--allow-build-plan` to `init_project.py`. When `no`, pass nothing and the settings file gets no `allow` entry.
 
 ---
 
@@ -127,13 +133,13 @@ Try running the Python init script first. It handles directory creation, seed fi
 
 **Resolve `{plugin_root}`:** For first-time init, use the root that Step 0 verified as `OK`, or the copy the user chose to keep at Step 0. Either one is the plugin base directory that SKILL.md provides. For re-init, read `plugin_root` from the existing `config.yaml`.
 
-Run the script (append `--token-saver` and `--feedback-drafts` only as Step 1 recorded them, and always end with `{feedback_enabled_flag}`, which is `--feedback-enabled` or `--no-feedback-enabled`):
+Run the script (append `--token-saver`, `--feedback-drafts` and `--allow-build-plan` only as Step 1 recorded them, and always end with `{feedback_enabled_flag}`, which is `--feedback-enabled` or `--no-feedback-enabled`):
 
 ```bash
-python "{plugin_root}/scripts/init_project.py" --name "{project_name}" --root "{planwise_root}" --plans-dir "{plans_dir}" --backlog-dir "{backlog_dir}" --lessons-dir "{lessons_dir}" --scope "{install_scope}" --plan-tier "{plan_tier}" --token-saver --feedback-drafts "{feedback_drafts}" {feedback_enabled_flag}
+python "{plugin_root}/scripts/init_project.py" --name "{project_name}" --root "{planwise_root}" --plans-dir "{plans_dir}" --backlog-dir "{backlog_dir}" --lessons-dir "{lessons_dir}" --scope "{install_scope}" --plan-tier "{plan_tier}" --token-saver --feedback-drafts "{feedback_drafts}" --allow-build-plan {feedback_enabled_flag}
 ```
 
-Omit the `--token-saver` flag when `{token_saver}` is `no` — the generated config then sets `context.token_saver: false`. Omit `--feedback-drafts` when `{feedback_drafts}` is unset. Always pass one of the two enabled flags: `{feedback_enabled_flag}` is `--feedback-enabled` for `yes` and `--no-feedback-enabled` for `no`. With no feedback flag at all the generated config keeps the template values, `feedback.drafts: notify` and `feedback.enabled: true`. The script writes the answers through the same splice writer `/planwise upgrade` uses and prints one `Feedback keys:` line with the values it read back.
+Omit the `--token-saver` flag when `{token_saver}` is `no` — the generated config then sets `context.token_saver: false`. Omit `--feedback-drafts` when `{feedback_drafts}` is unset. Omit `--allow-build-plan` when `{allow_build_plan}` is `no`. Always pass one of the two enabled flags: `{feedback_enabled_flag}` is `--feedback-enabled` for `yes` and `--no-feedback-enabled` for `no`. With no feedback flag at all the generated config keeps the template values, `feedback.drafts: notify` and `feedback.enabled: true`. The script writes the answers through the same splice writer `/planwise upgrade` uses and prints one `Feedback keys:` line with the values it read back.
 
 If `python` is not found, try `python3`.
 
@@ -386,6 +392,7 @@ Session env var (user + project settings):
 
 Plugin permissions:
   ✓ additionalDirectories: {plugin_root} → {settings_file}
+  ✓ allow: mcp__planwise__build_plan → {settings_file}   (only when question 11 was answered yes)
 
 Rules installed to .claude/rules/planwise/:
   ✓ agent-authoring.md              (paths: .claude/agents/**)
@@ -504,6 +511,7 @@ Auto-Init Fallback, the init handler runs in **subroutine mode**:
 - The calling handler passes `--auto-from {handler-name}` to `init_project.py`.
 - The team-sharing prompt (Step 9) is suppressed — no `AskUserQuestion` is issued.
 - The Step 10 banner is replaced by: "Init complete — resuming /planwise {caller}…"
+- The plan build tool question (Step 1 question 11) is suppressed: init asks nothing and passes no `--allow-build-plan`.
 - All other steps execute normally (directories, seeds, config, rules, settings).
 - If Auto Mode is active in the caller, all convenience questions in Step 1
   (project name, install scope, directories) use their inferred defaults

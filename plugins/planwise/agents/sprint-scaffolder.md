@@ -314,7 +314,7 @@ The batch gate rejects any block whose `FILL_REMAINING` or `STRAY_H2` is not 0. 
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. Backgrounding a write-producing agent silently denies its Write and Bash calls.
+- `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Fill one sprint per dispatch.
 - Write only the files `## Step 2: FILL` names, inside `sprint_folder`.
 - Never enter plan mode, and never ask the user a question directly. Return `BLOCKED` with the question in `ISSUES`.

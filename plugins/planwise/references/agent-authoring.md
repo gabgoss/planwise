@@ -128,7 +128,7 @@ The plugin pins `effort:` on the agents it measured, on agents assigned by role 
 
 **`maxTurns`** — Maximum API round-trips. No value = unlimited.
 
-**`background`** — `true` = always run as background task. `AskUserQuestion` unavailable; permissions must be pre-approved. An `Agent` call that omits `run_in_background` also runs in the background, so an agent that must run in the foreground needs `run_in_background: false` on the call (see [agent-orchestration.md](agent-orchestration.md) §9).
+**`background`** — `true` = always run as background task. `AskUserQuestion` unavailable; permissions must be pre-approved. An `Agent` call that omits `run_in_background` also runs in the background (see [agent-orchestration.md](agent-orchestration.md) §9). On Claude Code 2.1.340 the `Agent` tool had no `run_in_background` property, and the harness started every subagent in the background.
 
 **`isolation`** — `worktree` = isolated git worktree copy. Auto-cleaned if agent makes no changes.
 

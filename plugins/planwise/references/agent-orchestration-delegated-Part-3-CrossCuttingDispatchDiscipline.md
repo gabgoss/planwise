@@ -275,7 +275,7 @@ and halt and report after two consecutive polls with no advance.
 
 Emit the form for the project's platform, not both: POSIX `./.venv/bin/{tool}`, or Windows `.venv/Scripts/{tool}.exe` (Git Bash strips a backslash).
 
-Each tool path MUST match a form a permission allow entry grants. A path no allow entry grants is denied silently when the runner cannot prompt ([Part 2 §1.21](agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md)). If no entry grants a needed tool, tell the user before dispatch.
+Each tool path MUST match a form a permission allow entry grants. A call on a path no allow entry grants waits on a prompt nobody answers, or is denied when `permissions.denyInsteadOfPrompting` is on ([Part 2 §1.21](agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md)). If no entry grants a needed tool, tell the user before dispatch.
 
 **Spawn prompts are not the only surface.** A task file's own **Verification Commands** carry the project-relative interpreter path too. A dispatched bare interpreter resolves against the subagent's ambient environment wherever it appears, and a command copied out of a brief inherits that defect. Long-lived repository scripts SHOULD also self-heal: a script that detects the wrong interpreter re-executes itself under the project's, rather than failing or, worse, succeeding against the wrong one.
 

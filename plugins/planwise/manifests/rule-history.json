@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-06",
+  "generated_on": "2026-12-09",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, paths: and consult-when: keys removed, sha256 hex (rule_divergence.rule_history_digest)",
   "purpose": "Every body each installed, de-scoped and style rule reference has ever shipped with. rule_divergence._classify_diverged returns SUBSET at exact confidence for an installed body matching any listed digest, so an unedited older rule is adopted without a transfer. Regenerate with tools/gen_rule_history.py after editing a listed reference; tests/test_rule_history.py enforces it.",
   "rules": {
@@ -11,6 +11,7 @@
       "3654d1189060b73488951d88fad7e3dc9159dc71e0af4994c925d11005cd1ad9",
       "40b24618227fc68052fbb1919309e02cd1488604b038ca296dd09d64d56ec726",
       "4f5239c58b1f9f8d4e39b53384a11666e992d2f67b70a7af2f5f22c9ecea4d0e",
+      "5fad04592f380ee89b233a8617740d78440716320d070ca7bc793e870f225a82",
       "681ad0dfa5587580fe2af64215ed989b23ff78cd9a6b71a2def0da2c48ff304f",
       "68d7041bd1f9ac02204a06d525e0fbf22580543dc6ecbcd39976eb93fda46a5a",
       "8a01e1a1f59ee45e33498774537245d7bb4c13c228f86e81eb2813875c5bb34d",
@@ -82,6 +83,7 @@
       "9cbe621d644d828301b1683246ea42f3462f7d68c1780e5d7987bdc87a3cabbc",
       "9eb917ef1262277d0e8fbdc045fa15ade53e5b03dd92e708ae80d3c4d270607b",
       "9f3dfd9a805d0230270131eeea55367d61771e2d7b40f7245a754fe3dc6870b0",
+      "aa8537dc399ac5b109847a1f9352750e3fc0390ff5a985499a3d343f2682e7f9",
       "baaebe6e8a6ce379d72de67f6f6a4e790b890fc559db0a4b16f81a13e01a4ca4",
       "c2ce8e5c7e8d168ae8963c11460f4ca8bd19bb8abe48970e37d2e5c1b5782567",
       "d0916fb40dc673cd6c69f572a770e3f55ffd574d06aece7110c6d4613b6d8f37",
