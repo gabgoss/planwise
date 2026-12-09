@@ -72,11 +72,13 @@ type Session = {
   /**
    * The ids of the subagents whose turn has started and not completed. A main-loop turn of the run that
    * ends while one still runs is not a stop: the agent's notification wakes the main loop again.
+   * A re-entry boundary, an ended marker and a session end clear this set.
    */
   liveAgents: Set<string>
   /**
    * The ids of the subagents whose turn has completed but whose notification has not yet woken the main
    * loop. The next main-loop turn.start is that wake and clears the set.
+   * A re-entry boundary, an ended marker and a session end clear it too.
    */
   pendingAgents: Set<string>
 }
@@ -110,14 +112,22 @@ const resumeTail = (run: AutoTurn): string =>
 const resumeLine = (what: string, run: AutoTurn): string => `${AUTO_LOG_PREFIX} ${what}; ${resumeTail(run)}`
 
 /**
- * The line for a turn of the run that ends with no marker. While a subagent still runs, the turn end is
- * not a stop, so the line says the run goes on. It still names the resume command, for an agent that is
- * killed or a woken turn that ends silently. With no live subagent it is the resume line.
+ * The line for a turn of the run that ends with no marker. A subagent may still run, or may have finished
+ * without reporting yet. Either way the turn end is not a stop, so the line says the run goes on.
+ * It words each kind apart. A live agent still runs. A pending agent has finished and has not reported.
+ * The line still names the resume command, for an agent that is killed or a woken turn that ends silently.
+ * With neither kind it is the resume line.
  */
-const noMarkerLine = (run: AutoTurn, live: number): string =>
-  live === 0
-    ? resumeLine('the turn ended with no marker', run)
-    : `${AUTO_LOG_PREFIX} the turn ended with no marker while ${live} background ${live === 1 ? 'agent still runs; the run goes on when it reports. If it does not' : 'agents still run; the run goes on when they report. If they do not'}, ${resumeTail(run)}`
+const noMarkerLine = (run: AutoTurn, live: number, pending: number): string => {
+  const total = live + pending
+  if (total === 0) return resumeLine('the turn ended with no marker', run)
+  const agents = (n: number): string => `${n} background ${n === 1 ? 'agent' : 'agents'}`
+  const parts: string[] = []
+  if (live > 0) parts.push(`${agents(live)} ${live === 1 ? 'still runs' : 'still run'}`)
+  if (pending > 0) parts.push(`${agents(pending)} ${pending === 1 ? 'has' : 'have'} finished and ${pending === 1 ? 'has' : 'have'} not reported yet`)
+  const tail = total === 1 ? 'the run goes on when it reports. If it does not' : 'the run goes on when they report. If they do not'
+  return `${AUTO_LOG_PREFIX} the turn ended with no marker while ${parts.join(' and ')}; ${tail}, ${resumeTail(run)}`
+}
 
 /** The tools whose permission dialog is a plan dialog. They keep the plan-exit path. */
 const PLAN_TOOLS: readonly string[] = ['ExitPlanMode', 'EnterPlanMode']
@@ -478,6 +488,10 @@ export function register(on: On, options: PluginOptions) {
     const idle = !session.turnRunning && !session.pendingQuestion
     if (entry.runPhase === true && idle) session.planContext = AUTO_RUN_CONTEXT
     else if (entry.arm && session.armKey === d.key && idle) session.planContext = 'loop'
+    // The handler prints its marker after the work it waits on. An agent still tracked at this
+    // re-entry must not hold back the re-entered turn's resume line, so the boundary clears both sets.
+    session.liveAgents.clear()
+    session.pendingAgents.clear()
     // The auto-turn flag is set just before the command: its own turn end clears it.
     const auto = entry.auto ?? null
     setAutoTurn(auto)
@@ -615,7 +629,7 @@ export function register(on: On, options: PluginOptions) {
     }
     const marker = parseLoopMarker(e.answer)
     // A background agent of the turn may still run. Its notification wakes the main loop, so say that instead.
-    if (autoTurn !== null && marker === null) hostOf($).uiLog(noMarkerLine(autoTurn, session.liveAgents.size + session.pendingAgents.size))
+    if (autoTurn !== null && marker === null) hostOf($).uiLog(noMarkerLine(autoTurn, session.liveAgents.size, session.pendingAgents.size))
     // The loop end goes to its own check before decide(), which answers 'remaining-zero' for it. Not awaited.
     if (marker !== null && marker.remaining === 0) {
       const host = hostOf($)

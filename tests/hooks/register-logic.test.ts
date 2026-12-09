@@ -1065,6 +1065,9 @@ test('auto guard 4: a turn of the run that ends with no marker logs the resume l
 // wakes the main loop later, so that turn end is not a stop.
 // The waiting line still names the resume command, for an agent that is killed or a woken turn that ends silently.
 const WAITING_ONE = 'auto run: the turn ended with no marker while 1 background agent still runs; the run goes on when it reports. If it does not, resume with /planwise run --auto-resume A1 (state file ' + STATE + ')'
+// A finished agent has not reported yet, so the line words it as finished and not as still running.
+const WAITING_PENDING_ONE = 'auto run: the turn ended with no marker while 1 background agent has finished and has not reported yet; the run goes on when it reports. If it does not, resume with /planwise run --auto-resume A1 (state file ' + STATE + ')'
+const WAITING_MIXED = 'auto run: the turn ended with no marker while 1 background agent still runs and 1 background agent has finished and has not reported yet; the run goes on when they report. If they do not, resume with /planwise run --auto-resume A1 (state file ' + STATE + ')'
 const NO_MARKER_RESUME = 'auto run: the turn ended with no marker' + RESUME_TAIL
 
 test('auto guard 4f: the waiting line of a no-marker turn end with a live agent names the resume command', async () => {
@@ -1098,7 +1101,40 @@ test('auto guard 4d: a subagent that completed inside the turn still holds back 
   h.run('turn.complete', { agentId: 'a1', reason: 'answer', answer: 'done' })
   h.complete('I stopped here.')
   assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 0, 'no resume line before the wake')
-  assert.equal(h.logs.filter((l) => l === WAITING_ONE).length, 1)
+  assert.equal(h.logs.filter((l) => l === WAITING_ONE).length, 0, 'a finished agent is not worded as still running')
+  assert.equal(h.logs.filter((l) => l === WAITING_PENDING_ONE).length, 1)
+})
+
+test('auto guard 4k: a run marker\'s boundary clears a left-over agent, so the re-entered auto turn logs the resume line', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) })
+  await h.run('session.start', { isInteractive: true })
+  h.run('turn.start', { agentId: 'a1', text: 'an agent that never completes' })
+  // A second agent finished and never woke the main loop, so it sits in the pending set.
+  h.run('turn.start', { agentId: 'a2', text: 'an agent that finished' })
+  h.run('turn.complete', { agentId: 'a2', reason: 'answer', answer: 'done' })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1)
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('background agent')).length, 0)
+})
+
+test('auto guard 4m: a live and a finished agent are worded apart', async () => {
+  const h = await intoRunPhase()
+  h.run('turn.start', { agentId: 'a1', text: 'runner task' })
+  h.run('turn.start', { agentId: 'a2', text: 'second runner task' })
+  h.run('turn.complete', { agentId: 'a2', reason: 'answer', answer: 'done' })
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 0)
+  assert.equal(h.logs.filter((l) => l === WAITING_MIXED).length, 1)
+  // The plural wording: two live agents and two finished agents.
+  const p = await intoRunPhase()
+  for (const id of ['b1', 'b2', 'b3', 'b4']) p.run('turn.start', { agentId: id, text: 'runner task ' + id })
+  for (const id of ['b3', 'b4']) p.run('turn.complete', { agentId: id, reason: 'answer', answer: 'done' })
+  p.complete('I stopped here.')
+  const WAITING_MANY = 'auto run: the turn ended with no marker while 2 background agents still run and 2 background agents have finished and have not reported yet; the run goes on when they report. If they do not, resume with /planwise run --auto-resume A1 (state file ' + STATE + ')'
+  assert.equal(p.logs.filter((l) => l === WAITING_MANY).length, 1)
 })
 
 test('auto guard 4g: a main-loop turn start after the agent completed clears it, so the resume line is logged', async () => {
