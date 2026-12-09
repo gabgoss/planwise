@@ -110,7 +110,7 @@ your-project/
       planwise/          <-- 4 path-scoped author-time rules + 2 global style rules installed (the rest load on demand from the plugin)
 ```
 
-> **You only need to run `init` once per project.** After that, planwise remembers your setup. `init` also offers to enable [Token Saver mode](#9-planwise-token-saver).
+> **You only need to run `init` once per project.** After that, planwise remembers your setup. `init` also offers to enable [Token Saver mode](#9-planwise-token-saver), and to let the plan build tool run without a permission question, which an [auto run](#auto-run) needs.
 
 #### How `init` works
 
@@ -132,6 +132,8 @@ flowchart LR
 ```
 
 Claude asks for an abbreviation (like `APP` or `BUG`), the sprints, and the tasks in each session. It writes one metadata spec, then `plan_build.py keys` lists the sections that need prose. Claude writes those bodies, and `plan_build.py build` renders every plan file and prints a gate report. Claude edits the bodies or the spec until the plan is built: the report shows `fill_remaining=0` with `exit=0`, or with exit 1 from a recorded large-file scan finding alone. When `mcp__planwise__build_plan` is listed, Claude calls that tool instead and falls back to the Bash form if it is not listed or refuses the call. By default (`workflow` mode), Claude runs the plan-bodies workflow through the Workflow tool with no opt-in question, after it puts any open questions to you. The workflow checks the spec first and then writes the session bodies in parallel at a higher token cost. If the Workflow tool is missing or refused, Claude dispatches the plan-author agent once per session. In `delegated` mode Claude asks before it runs the workflow, and in `inline` mode Claude writes every body itself. If the script is missing or `build` keeps failing, Claude writes the files from the per-template steps.
+
+If you approved a design in plan mode, Claude copies that plan file into the plan folder as `{Abbrev}-Design-Document.md`, and the Master Plan cites it. Claude uses only a path the conversation names, never the newest file in `~/.claude/plans/`.
 
 > **What's a sprint?** A group of related work sessions. If your feature is small, one sprint with one session is enough. Bigger features might need multiple sprints.
 
@@ -210,11 +212,20 @@ If you need to stop mid-session, don't worry — planwise saves a recovery file 
 /planwise run @path/to/Orchestration.md --auto-run [--max-sessions N] [--max-items N]
 ```
 
+To run it unattended, launch it in the background. The settings file holds `{"permissions": {"denyInsteadOfPrompting": true}}`, so the host denies any prompt instead of waiting for an answer:
+
+```
+claude --bg --permission-mode auto --model <launch_model> --effort <launch_effort> --settings <settings file> "/planwise run @path/to/Orchestration.md --auto-run"
+```
+
+The start turn prints this line with `context.launch_model` and `context.launch_effort` filled in.
+
 - **Caps.** `--max-sessions` defaults to 10 sessions. `--max-items` defaults to 20 filed items. The run stops when it reaches either cap.
 - **What a session files.** Each session records the bugs and deterministic errors it finds as candidates. At close it files them as backlog items. The backlog loop then works through the filed items before the next session starts. A transient error is retried and reported only.
 - **No questions wait.** A convenience question takes its documented default. A critical question stops the run.
 - **Stop and resume.** A stop prints the state file path and the resume command. Run `/planwise run --auto-resume <run-id>` to continue.
-- **Allow rule.** Add an allow rule for `mcp__planwise__build_plan` to your user, project or local settings. The start turn warns when none exists. It never writes your settings.
+- **Worktree and landing.** Under `claude --bg` the run works in a git worktree. When the plan is complete, it pushes the worktree branch onto `origin`'s default branch, as a fast-forward only. It never forces a push. A refused push prints the branch and the merge command.
+- **Allow rule.** The run needs an allow rule for `mcp__planwise__build_plan` in your user, project or local settings. `/planwise init` offers to add it. The start turn warns when none exists, and it never writes your settings.
 - **Graceful degradation.** Without the hooks module the marker line prints and nothing else happens. Continue by hand with `/planwise run --auto-resume <run-id>`.
 
 #### How `run` works
@@ -391,7 +402,7 @@ flowchart LR
 - **Plans index shape audit** — classifies your plans index as generated, hand-authored, or unrecognized, counts what a migration would move, and names the fix: [`/planwise upgrade`](#10-planwise-upgrade) for a hand-authored index.
 - **Project read-gate scan** — checks your `.claude/` rules, agents and skills, and every in-progress plan's files, against the same Read-tool limits. For each file it flags, it names the open backlog item that tracks it, or prints a line to file one.
 - **Section-citation check** — resolves your own rules' citations of plugin reference sections against the installed plugin. It reports each citation whose section moved or no longer exists, so you can repoint it after an upgrade.
-- **Config path keys** — lists any of `project.planwise_root`, `plans_dir` or `backlog_dir` that is missing from `config.yaml`. [`/planwise upgrade`](#10-planwise-upgrade) fills them in.
+- **Config keys** — lists any of `project.planwise_root`, `plans_dir` or `backlog_dir` that is missing from `config.yaml`. [`/planwise upgrade`](#10-planwise-upgrade) fills them in. It also flags a `context.launch_model` or `context.launch_effort` value that the auto-run launch line cannot use.
 
 **Opt-in writers:** three `doctor` flags write, and none runs unless you ask for it by name. Two clean up; the third creates one missing directory. The index and body-status audits also offer a fix, which runs only after you say yes.
 
@@ -662,6 +673,7 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `build_commands.default` | Command to verify builds after changes | `echo '...'` |
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |
+| `context.launch_model`, `context.launch_effort` | Model and effort level in the [auto run](#auto-run) launch line. The effort is `low`, `medium`, `high`, `xhigh` or `max` | `opus`, `high` |
 | `plan_names.folder_max`, `plan_names.file_max`, `plan_names.path_max` | Length caps, in characters, for the names `/planwise plan` generates: a sprint or session folder, a task file, and any generated path from the project root. The plan writer cuts an over-cap Name on a word boundary and refuses a plan whose path is still over `path_max` | `40`, `80`, `160` |
 | `upgrade.customization_handoff` | How upgrade hands off files you've customised (see [§10](#10-planwise-upgrade)) | `report+relocate` |
 
@@ -700,14 +712,14 @@ planwise/                           # Plugin root
   .claude-plugin/
     plugin.json                     # Plugin identity
   skills/planwise/SKILL.md          # The /planwise command router
-  handlers/                         # 12 subcommand handlers across 22 files (init, plan, review, run, upgrade, doctor, token-saver, backlog, list, lessons, feedback, harvest; help is served inline by the skill router)
-  agents/                           # 13 custom AI agents (invoked as planwise:<name>; not mirrored into the project)
+  handlers/                         # 12 subcommand handlers across 26 files (init, plan, review, run, upgrade, doctor, token-saver, backlog, list, lessons, feedback, harvest; help is served inline by the skill router)
+  agents/                           # 15 custom AI agents (invoked as planwise:<name>; not mirrored into the project)
   references/                       # Knowledge base documents (4 installed as path-scoped rules + 2 installed as global style rules + the rest handler-loaded in-place / consumed inline, incl. the de-scoped session/scaffolding/orchestration/conventions/verification rules)
   templates/                        # Markdown templates
   manifests/                        # Artifact manifest and agent history
   seed/                             # Index file seeds for init
-  scripts/                          # Python scripts (backlog + index-reconcile utilities, init_project.py, token_saver.py, structural_compare.py, list_plans.py, skill_preflight.py (the zero-call list, the upgrade card and the plan Config Gate) and scaffold_plan.py (the plan skeleton render), plan_build.py (the plan build driver: keys, lint, build, add-sessions) and plan_add_sessions.py (its add-sessions mode))
-  hooks/                            # hooks.json and register.ts — the backlog loop's compaction-and-re-entry module; agent-guard.ts — the task-runner dispatch guard (plugin option agent_guard: reports by default, refuses when set to deny); update-check.ts and update-banner.tsx — the session update check and its banner (plugin option update_check: on, offline or off)
+  scripts/                          # Python scripts (backlog + index-reconcile utilities, init_project.py, token_saver.py, structural_compare.py, list_plans.py, skill_preflight.py (the zero-call list, the upgrade card and the plan Config Gate) and scaffold_plan.py (the plan skeleton render), plan_build.py (the plan build driver: keys, lint, build, add-sessions) and plan_add_sessions.py (its add-sessions mode), auto_run.py (the auto run's state file))
+  hooks/                            # hooks.json and register.ts — the compaction-and-re-entry module for the backlog loop and the auto run (logic in loop/ and auto-run/); agent-guard.ts — the task-runner dispatch guard (plugin option agent_guard: reports by default, refuses when set to deny); update-check.ts and update-banner.tsx — the session update check and its banner (plugin option update_check: on, offline or off)
   examples/                         # Sample outputs
   config.yaml.template              # Config template
 ```
