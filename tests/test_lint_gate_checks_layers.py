@@ -283,6 +283,8 @@ EXTRA_MEMBER_ROW = "| L2 | {2} | `src/orchard/index.py`, `src/orchard/extra.py` 
 MEMBER_HEADER = "| Layer | Members | Member write-targets |"
 EXTRA_OUTPUT = "**Output:** `src/orchard/index.py`, and `src/orchard/extra.py`\n"
 NARROW_OUTPUT = "**Output:** `src/orchard/index.py` section 4 rows 1-2 only\n"
+# The wider text of the fence the rule audit rendered: a section sign, a comma-joined list, a dependent pair.
+FENCE_WIDE = "§4 rows 1 to 3, dependent pair, L159, L172-173, §1.17.6"
 NO_WRITE_SET = (SPRINT_ONE_PLAN, "## Write-Set <!-- REQUIRED -->", "## Edited Files <!-- REQUIRED -->")
 
 
@@ -452,11 +454,26 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertIn('"Member write-targets"', findings[0]["message"])
         self.assertIn("section 4 rows 1 to 3", findings[0]["message"])
 
+    def test_bad_the_fence_shape_narrows_only_the_output_line(self):
+        edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py` §4 rows 1-2 only\n"),
+                 (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, f"| `src/orchard/index.py` {FENCE_WIDE} | QZX-S01-01-02 |"),
+                 (ORCHESTRATION_ONE, INDEX_MEMBER_ROW, f"| L2 | {{2}} | `src/orchard/index.py` {FENCE_WIDE} |"))
+        findings = self.only(*edits)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "WARNING", TASK_ONE_TWO)])
+        msg = findings[0]["message"]
+        self.assertIn("the Output line: '§4 rows 1-2 only'", msg)
+        self.assertIn("the Sprint Plan Write-Set: '§4 rows 1 to 3, dependent pair, l159, l172-173, §1.17.6'", msg)
+        self.assertIn("\"Member write-targets\" cell: '§4 rows 1 to 3, dependent pair, l159, l172-173, §1.17.6'", msg)
+
     def test_good_equal_qualifiers_after_case_and_space_folding(self):
         edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py` Section 4  rows 1-2 ONLY\n"),
                  (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, "| `src/orchard/index.py` section 4 rows 1-2 only | QZX-S01-01-02 |"))
         self.assertEqual(self.only(*edits), [])
 
+    # Decision, not an oversight: an attached text that only one surface states stays unreported.
+    # A warn on that form would have fired 577 times in 381 task files over 97 live plans
+    # (Output line 389, Write-Set 106, Member cell 82), measured 2026-12-08.
+    # A narrowing written only on the Output line, with bare plan surfaces, stays unreported too.
     def test_good_a_qualifier_on_one_surface_only_is_not_compared(self):
         self.assertEqual(self.only((TASK_ONE_TWO, INDEX_OUTPUT, NARROW_OUTPUT)), [])
 
