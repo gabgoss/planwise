@@ -450,6 +450,67 @@ class InitTests(_AutoRunBase):
         self.assertIn(user.as_posix(), payload["settings_read"])
         self.assertEqual(user.read_bytes(), before)
 
+    # A launch that passes the key with --settings starts a session with no plan-mode tools.
+    # --init cannot see that flag, so the handler passes --prompts-denied in its place.
+    def _notes(self, lines: list[str], payload: dict) -> list[str]:
+        """The NOTE lines; the printed lines and the payload must agree."""
+        found = [line for line in lines if line.startswith("NOTE: ")]
+        self.assertEqual(found, payload["notes"])
+        return found
+
+    def _note_for(self, path: Path) -> str:
+        return auto_run.PROMPTS_DENIED_NOTE.format(path=path.as_posix(), model="opus", effort="high",
+                                                   plan=PLAN_ARG)
+
+    def test_init_prompts_denied_prints_a_note_in_place_of_the_warning(self):
+        user = self.home / ".claude" / "settings.json"
+        before = self._write_settings(user, {"defaultMode": "auto"})
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG, "--prompts-denied")
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [])
+        note = self._note_for(user)
+        self.assertEqual(self._notes(lines, payload), [note])
+        self.assertIn(user.as_posix(), note, "the note names the settings file it read")
+        self.assertIn(f'"/planwise run @{PLAN_ARG} --auto-run"', note, "the note keeps the launch line")
+        self.assertNotIn(note, payload["warnings"])
+        self.assertIs(payload["prompts_denied"], True)
+        self.assertEqual(user.read_bytes(), before)
+
+    def test_init_without_prompts_denied_keeps_the_warning(self):
+        user = self.home / ".claude" / "settings.json"
+        self._write_settings(user, {"defaultMode": "auto"})
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [self._warning_for(user)])
+        self.assertEqual(self._notes(lines, payload), [])
+        self.assertIs(payload["prompts_denied"], False)
+
+    def test_init_prompts_denied_with_the_key_set_prints_neither_line(self):
+        user = self.home / ".claude" / "settings.json"
+        self._write_settings(user, {"denyInsteadOfPrompting": True})
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG, "--prompts-denied")
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [])
+        self.assertEqual(self._notes(lines, payload), [])
+        self.assertIs(payload["prompts_denied"], True)
+
+    def test_init_key_set_without_prompts_denied_prints_neither_line(self):
+        user = self.home / ".claude" / "settings.json"
+        self._write_settings(user, {"denyInsteadOfPrompting": True})
+        self.p.two_session_plan()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._prompting(lines, payload), [])
+        self.assertEqual(self._notes(lines, payload), [])
+        self.assertIs(payload["prompts_denied"], False)
+
+    def test_prompting_warning_no_longer_says_init_cannot_see_the_flag(self):
+        self.assertNotIn("cannot see", auto_run.PROMPTING_MODE_WARNING)
+        self.assertNotIn(auto_run.DENY_PROMPTS_KEY, auto_run.PROMPTS_DENIED_NOTE)
+
     def _protected(self, lines: list[str], payload: dict) -> list[str]:
         """The protected-folder warning lines; the printed lines and the payload must agree."""
         found = [line for line in lines if line == auto_run.PROTECTED_FOLDER_WARNING]
