@@ -3,10 +3,10 @@ export const meta = {
   description: 'Author, review and fix the bodies files of every listed plan session, linting each session with plan_build.py lint --session. Never builds the plan.',
   phases: [
     { title: 'Preflight', detail: 'one agent checks the spec and the inputs, and reports the plugin root' },
-    { title: 'Read', detail: 'one reader per Required Context cluster' },
-    { title: 'Author', detail: 'one author per session, at the same time' },
-    { title: 'Review', detail: 'one reviewer per authored session' },
-    { title: 'Apply', detail: 'one fixer per session with findings' },
+    { title: 'Read', detail: 'one reader per Required Context cluster', model: 'sonnet' },
+    { title: 'Author', detail: 'one author per session, at the same time', model: 'opus' },
+    { title: 'Review', detail: 'one reviewer per authored session', model: 'sonnet' },
+    { title: 'Apply', detail: 'one fixer per session with findings', model: 'sonnet' },
   ],
 }
 
@@ -26,6 +26,11 @@ export const meta = {
 // - Every session outside clean_sessions ends with status BLOCKED or PARTIAL.
 // - The workflow runs only the per-session lint. The whole-plan lint and the build
 //   belong to the caller, because the per-session lint prints no plan summary line.
+// - No stage inherits the session's model or effort. The preflight agent takes both from
+//   its agent definition. Every other agent() call names its own model and effort:
+//   read sonnet medium, author opus high, review sonnet high, apply sonnet medium.
+//   The author and review values match agents/plan-author.md and agents/plan-reviewer.md,
+//   and the other two follow the role-class rule of references/agent-authoring.md.
 
 const REQUIRED_ARGS = ['planwise_root', 'plan_name', 'abbrev', 'spec_path', 'notes_path', 'timestamp']
 
@@ -251,7 +256,7 @@ const readerResults = await pipeline(clusters, cluster => {
       'Report only what the files state. Report a measured size only when you ran the plugin measuring script: python "' + pluginRoot + '/scripts/measure_files.py" <files>.',
       NO_QUESTIONS.replace(' with status BLOCKED', ''),
     ].join('\n'),
-    { label: 'read ' + name, phase: 'Read', schema: factSchema },
+    { label: 'read ' + name, phase: 'Read', schema: factSchema, model: 'sonnet', effort: 'medium' },
   )
 })
 
@@ -400,7 +405,7 @@ function stopped(session, stage) {
 }
 
 const sessionResults = await pipeline(input.sessions, async session => {
-  const author = await agent(authorPrompt(session), { label: 'author ' + session, phase: 'Author', schema: authorSchema })
+  const author = await agent(authorPrompt(session), { label: 'author ' + session, phase: 'Author', schema: authorSchema, model: 'opus', effort: 'high' })
   if (!author) return stopped(session, 'author')
   const paths = asList(author.bodies_paths).filter(p => typeof p === 'string' && p.length > 0)
   const base = {
@@ -419,7 +424,7 @@ const sessionResults = await pipeline(input.sessions, async session => {
     return Object.assign(base, { status: author.status, stage: 'author' })
   }
 
-  const review = await agent(reviewPrompt(session, base.bodies_paths), { label: 'review ' + session, phase: 'Review', schema: reviewSchema })
+  const review = await agent(reviewPrompt(session, base.bodies_paths), { label: 'review ' + session, phase: 'Review', schema: reviewSchema, model: 'sonnet', effort: 'high' })
   if (!review) return Object.assign(base, { status: 'PARTIAL', reason: 'agent stopped', stage: 'review' })
   const findings = asList(review.findings)
   base.findings = findings.length
@@ -427,7 +432,7 @@ const sessionResults = await pipeline(input.sessions, async session => {
     return Object.assign(base, { status: 'COMPLETE', stage: 'review' })
   }
 
-  const applied = await agent(applyPrompt(session, base.bodies_paths, findings), { label: 'apply ' + session, phase: 'Apply', schema: applySchema })
+  const applied = await agent(applyPrompt(session, base.bodies_paths, findings), { label: 'apply ' + session, phase: 'Apply', schema: applySchema, model: 'sonnet', effort: 'medium' })
   if (!applied) {
     return Object.assign(base, { status: 'PARTIAL', reason: 'agent stopped', stage: 'apply', keys_missing: null, errors: null })
   }

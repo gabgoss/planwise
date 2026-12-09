@@ -103,6 +103,58 @@ def test_every_agent_call_names_a_declared_phase():
     assert undeclared == []
 
 
+STAGE_TIERS = {  # phase title: (model, effort) each untyped agent() call must name
+    "Read": ("sonnet", "medium"),
+    "Author": ("opus", "high"),
+    "Review": ("sonnet", "high"),
+    "Apply": ("sonnet", "medium"),
+}
+OPTIONS_MODEL_RE = re.compile(r"\bmodel: '([^']+)'")
+OPTIONS_EFFORT_RE = re.compile(r"\beffort: '([^']+)'")
+PHASE_MODEL_RE = re.compile(r"\{\s*title:\s*'([^']+)'[^\n]*?\bmodel:\s*'([^']+)'")
+
+
+def stage_tier_problems(text):
+    """One line per agent() call that would inherit the session's model or effort."""
+    problems = []
+    seen = set()
+    for option in AGENT_OPTIONS_RE.findall(text):
+        phase = OPTIONS_PHASE_RE.search(option)
+        title = phase.group(1) if phase else "(no phase)"
+        if "agentType:" in option:
+            continue  # a typed agent takes both values from its agent definition
+        seen.add(title)
+        model = OPTIONS_MODEL_RE.search(option)
+        effort = OPTIONS_EFFORT_RE.search(option)
+        found = (model.group(1) if model else None, effort.group(1) if effort else None)
+        if found != STAGE_TIERS.get(title):
+            problems.append(f"{title}: {found} != {STAGE_TIERS.get(title)}")
+    for title in sorted(set(STAGE_TIERS) - seen):
+        problems.append(f"{title}: no untyped agent() call found")
+    return problems
+
+
+def test_no_stage_inherits_the_session_model_or_effort():
+    # An untyped workflow agent runs on the session's model at the session's effort.
+    # Every such call therefore names both, and the values are pinned here.
+    assert stage_tier_problems(script_text()) == []
+
+
+def test_stage_tier_check_fails_on_an_unpinned_call():
+    # Known-bad arm: the same script with the author stage's two options removed.
+    text = script_text()
+    bad = text.replace(", model: 'opus', effort: 'high' }", " }")
+    assert bad != text, "the author stage's pinned options were not found in " + str(SCRIPT)
+    assert stage_tier_problems(bad) == ["Author: (None, None) != ('opus', 'high')"]
+
+
+def test_meta_phase_models_match_the_stage_calls():
+    match = PHASES_RE.search(script_text())
+    assert match, "meta.phases array not found in " + str(SCRIPT)
+    declared = dict(PHASE_MODEL_RE.findall(match.group(1)))
+    assert declared == {title: tier[0] for title, tier in STAGE_TIERS.items()}
+
+
 def test_caller_passes_no_plugin_root():
     text = script_text()
     match = REQUIRED_ARGS_RE.search(text)
