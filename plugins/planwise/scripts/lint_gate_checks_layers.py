@@ -28,7 +28,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import lint_execution_input_plan
-from dispatch_preflight import looks_like_path, normalise_path, output_paths, paths_meet
+from dispatch_preflight import (
+    bare_path_tokens,
+    looks_like_path,
+    normalise_path,
+    output_paths,
+    paths_meet,
+)
 from lint_gate_checks_dispatch import (
     _required_context_rows,
     _section_lines,
@@ -658,10 +664,12 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     span, and the parts go to the task numbers of the ``Members`` cell in order. The task is
     matched by the number that ends its Task ID. Two paths cover each other when they meet on a
     path-component boundary or one is a folder, shown by a trailing slash, that holds the
-    other. Six branches. ERROR: a Write-Set path given to the task that no Output path
-    covers, because ``overlap`` cannot see that write. WARNING: an Output path outside an
-    ``Outputs/`` folder that no Write-Set row of the task covers, when the Sprint Plan states
-    Write-Set rows. ERROR: a ``Member write-targets`` path given to the task that no Output
+    other. Seven branches. ERROR: a path on the Output line outside a code span, one finding
+    for the line, because ``overlap`` reads code-span paths only. A bare token is a path when it
+    ends in a known file extension or in a slash. ERROR: a Write-Set path given to the task
+    that no Output path covers, because ``overlap`` cannot see that write. WARNING: an Output
+    path outside an ``Outputs/`` folder that no Write-Set row of the task covers, when the
+    Sprint Plan states Write-Set rows. ERROR: a ``Member write-targets`` path given to the task that no Output
     path covers, unless the Write-Set branch already reported that path. WARNING: an Output
     path outside an ``Outputs/`` folder that the task's ``Member write-targets`` paths do not
     cover. WARNING: a path on the Output line whose attached text differs on two or more of the
@@ -681,9 +689,10 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     glob, a regex operator or a URL is skipped. Two Orchestration cases are skipped: a row
     whose part count differs from its member count, and an Orchestration that is missing, not
     unique or without exactly one such table. A task whose ``Member write-targets`` part names
-    no path is not read for the two Orchestration path branches, and neither is a task whose
-    Output line holds no code-span path. A cell path takes its alias from the Orchestration's
-    own legend, then from the Sprint Plan's, and drops leading ``../`` segments. A cell span
+    no path is not read for the two Orchestration path branches. A bare path on the Output
+    line is one ERROR and counts as stated for every other branch, and an Output line with no
+    path at all is compared with an empty set. A cell path takes its alias from the
+    Orchestration's own legend, then from the Sprint Plan's, and drops leading ``../`` segments. A cell span
     that shortens a path with an ellipsis, is a bare extension, starts with a hyphen or keeps
     an alias no legend defines is not compared, and a cell that holds one is not read for the
     Output-path WARNING. It cannot see a Write-Set row
@@ -714,19 +723,33 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
         output_texts = [
             (normalise_path(token), own) for token, own in _path_texts(_OUTPUT_LINE_RE.sub("", text, count=1))
         ]
-        # ``output_paths`` leaves out a span that holds a space, and ``_path_texts`` reads its first word.
-        stated_paths = output | {path for path, _own in output_texts}
+        # A word pair such as ``read/write`` and an id such as ``1.1`` look like paths to a loose reader.
+        # Only a token with a known file extension, or a trailing slash, is read as a path written bare.
+        bare = {
+            path for path in bare_path_tokens(_HTML_COMMENT_RE.sub("", _OUTPUT_LINE_RE.sub("", text, count=1)))
+            if _is_file_path(path) or path.endswith("/")
+        } - output
+        stated_paths = output | bare
         write_set_texts = [
             (path, other) for path, tasks, other in plan_texts if task_id and task_id in tasks and _is_comparable(path)
         ]
         reported = []
+        if bare:
+            findings.append(_finding(
+                check=59, severity=SEVERITY_ERROR, file=rel, line=number, command=text.strip(),
+                message=(
+                    f"This task's **Output:** line names {sorted(bare)!r} outside a code span. The overlap "
+                    "check reads code-span paths only, so it cannot see these writes. Wrap each path in "
+                    "backticks (templates/task-file.md, the Output comment)"
+                ),
+            ))
         if rows is not None:
             owned = []
             for _index, path, tasks in rows:
                 if task_id in tasks and _is_comparable(path) and path not in owned:
                     owned.append(path)
             for path in owned:
-                if not any(_path_covers(declared, path) for declared in output):
+                if not any(_path_covers(declared, path) for declared in stated_paths):
                     reported.append(path)
                     findings.append(_finding(
                         check=59, severity=SEVERITY_ERROR, file=rel, line=number, command=text.strip(),
@@ -752,8 +775,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
                         ),
                     ))
         named = list(dict.fromkeys(path for path, _other in member if path))
-        # An Output line with no code-span path gives the cell nothing to compare with.
-        for path in named if stated_paths else ():
+        for path in named:
             if any(_path_covers(declared, path) for declared in stated_paths):
                 continue
             if any(_path_covers(done, path) for done in reported):
@@ -816,7 +838,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
             if _NEGATION_RE.search(line):
                 continue
             for path in _step_reads(line):
-                if path in seen or any(_path_covers(declared, path) for declared in output):
+                if path in seen or any(_path_covers(declared, path) for declared in stated_paths):
                     continue
                 if any(_row_covers(row, path) for row in covered):
                     continue

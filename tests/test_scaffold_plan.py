@@ -1116,7 +1116,7 @@ def test_template_h2_inside_a_stuck_fence_still_resyncs():
     assert sp.check_text(stuck, patterns, catch) == (2, [])
 
 
-OUTPUT_LINE = "**Output:** {path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}"
+OUTPUT_LINE = "**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`"
 
 
 def test_handler_rewrites_a_wrapped_field_line_whole(tmp_path, rendered):

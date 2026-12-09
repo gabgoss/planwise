@@ -210,11 +210,20 @@ def _column_index(header: list[str], pattern: str) -> int | None:
     return next((i for i, cell in enumerate(header) if test.search(cell)), None)
 
 
-def _paths(text: str) -> list[str]:
-    """Backticked file paths in `text`, without wildcards or placeholders."""
+def _paths(text: str, first_word: bool = False) -> list[str]:
+    """Backticked file paths in `text`, without wildcards or placeholders.
+
+    With `first_word` set, a code span names a path when its first word does, so a span that
+    holds text after the path (the plan writer's form for a spec output) still yields it.
+    """
+    if first_word:
+        words = (match["inner"].split(None, 1) for match in CODE_SPAN_RE.finditer(text))
+        tokens = [word[0] for word in words if word and not set(word[0]) & set("*{}<>")]
+    else:
+        tokens = [match["path"] for match in PATH_TOKEN_RE.finditer(text)]
     paths = []
-    for match in PATH_TOKEN_RE.finditer(text):
-        token = match["path"].rstrip(",.;")
+    for token in tokens:
+        token = token.rstrip(",.;")
         if "/" in token or FILE_EXTENSION_RE.fullmatch(Path(token).suffix or "-"):
             paths.append(token)
     return paths
@@ -748,7 +757,7 @@ def _write_set(doc: Any) -> list[tuple[int, str, list[str]]]:
             if path_at >= len(cells):
                 continue
             tasks = TASK_ID_RE.findall(cells[task_at]) if task_at is not None and task_at < len(cells) else []
-            entries += [(index, _expand_alias(path, legend), tasks) for path in _paths(cells[path_at])]
+            entries += [(index, _expand_alias(path, legend), tasks) for path in _paths(cells[path_at], first_word=True)]
         break
     return entries
 
