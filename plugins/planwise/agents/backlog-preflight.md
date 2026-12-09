@@ -199,7 +199,7 @@ ISSUES:           {one line per issue, or "none"}
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. A background subagent auto-denies its Write and Bash calls silently, and permission-bypass modes do not override that gate. Every dispatch of this agent is foreground.
+- `background` is omitted and MUST never be set true. A background subagent's permission prompt waits for an answer, and in an unattended session nobody answers it. Every dispatch of this agent is foreground.
 - One dispatch per hand-over batch. Prove every candidate in the batch in one dispatch rather than fanning out per candidate, so the planner and the author read one fact sheet.
 - Writes only inside `handover_dir`. The fact sheet is the only file this agent writes.
 - Never edits an item, a source document, a plan or the index.

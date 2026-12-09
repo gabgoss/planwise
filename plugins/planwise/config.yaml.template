@@ -79,6 +79,12 @@ context:
   # workflow. inline = the handler writes every body itself in the calling
   # session. Read by the plan handler at Steps 4-7 ("Plan Authoring Mode").
   plan_authoring: workflow
+  # Model and effort level of an unattended auto run. `auto_run.py --init`
+  # prints the launch line with `--model <launch_model> --effort
+  # <launch_effort>`. launch_effort is one of low, medium, high, xhigh or
+  # max. /planwise doctor reports a value the launch line cannot use.
+  launch_model: opus
+  launch_effort: high
   # Last Claude Code CLI build planwise confirmed THIS project's harness
   # against. Consumer-side, mutable state — never a version pin baked into
   # shipped plugin source, which would need editing on every CLI point

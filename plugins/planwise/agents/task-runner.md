@@ -18,7 +18,7 @@ maxTurns: 50
 # Task Runner Protocol
 
 > [!constraint] Foreground Execution Only
-> Task-runner writes output files and updates recovery state — it MUST be launched in foreground mode. Background subagents auto-deny Write/Edit/Bash permissions not pre-approved at launch, and `bypassPermissions` does NOT override this gate. The agent will complete but produce no files.
+> Task-runner writes output files and updates recovery state — never launch it with `run_in_background: true`. A background subagent's permission prompt waits for an answer, and in an unattended session nobody answers it. On Claude Code 2.1.340 the `Agent` tool offered no `run_in_background` property, and every subagent ran in the background. Pass `false` anyway: it is harmless where a build offers the property.
 >
 > WRONG: `Agent(subagent_type: "planwise:task-runner", run_in_background: true, ...)`
 > CORRECT: `Agent(subagent_type: "planwise:task-runner", run_in_background: false, ...)`

@@ -181,7 +181,7 @@ A dispatch that ends with no status block reaches the caller as `PARTIAL`. The c
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. Backgrounding a write-producing agent silently denies its Write and Bash calls.
+- `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Design one backlog item per dispatch.
 - Write only the design file inside `handover_dir`. Never write the index, an item, a plan file, a lesson or a source document.
 - Never enter plan mode, and never ask the user a question directly. Return `QUESTIONS` instead.

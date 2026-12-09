@@ -175,7 +175,7 @@ The canonical policy's Inline Tagging Convention applies: critical sites emit a 
 
 **Work set (decided):** the union of `promoted-to:` values across the lessons stage 2 archived this run — re-derivable from disk with no bookkeeping at all — extended to pre-existing `NOT_STARTED` items only under `--include-existing` (which requires `--max-items=N`, call-site H4).
 
-**Per-item dispatch contract.** Dispatch is foreground-only for every write-producing agent (the fix agent) — never `run_in_background: true`, never `background: true` in frontmatter; a background subagent auto-denies Write/Edit/Bash silently. Per the delegated-orchestration reference's own table: file output → foreground; shell → foreground; read-only research → background OK. Foreground does not mean sequential: parallel-foreground via multiple dispatch calls in one turn is live precedent.
+**Per-item dispatch contract.** Dispatch is foreground-only for every write-producing agent (the fix agent) — never `run_in_background: true`, never `background: true` in frontmatter; a background subagent's permission prompt waits for an answer, and in an unattended run nobody answers it. Per the delegated-orchestration reference's own table: file output → foreground; shell → foreground; read-only research → background OK. Foreground does not mean sequential: parallel-foreground via multiple dispatch calls in one turn is live precedent.
 
 - Sequential-foreground for 1–2 items, or any edit-target collision (the same source file, or the shared index).
 - Parallel-foreground for 3+ independent items with disjoint targets — multiple dispatch calls in one turn.

@@ -1217,6 +1217,34 @@ def get_token_saver_extension_config(config: dict) -> dict:
     }
 
 
+LAUNCH_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+LAUNCH_DEFAULTS = {"launch_model": "opus", "launch_effort": "high"}
+# A model name the launch line can carry as one shell word: an alias or a model id.
+LAUNCH_MODEL_RE = re.compile(r"^[A-Za-z0-9._\-\[\]]+$")
+
+
+def get_launch_config(config: dict) -> dict:
+    """The model and effort level of the auto-run launch line, with defaults.
+
+    `context.launch_model` matches LAUNCH_MODEL_RE, default "opus".
+    `context.launch_effort` is one of LAUNCH_EFFORT_LEVELS, default "high".
+    An absent or unusable value falls back to its default; /planwise doctor
+    reports an unusable one.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        context = {}
+    model = context.get("launch_model")
+    model = model.strip() if isinstance(model, str) else ""
+    if not LAUNCH_MODEL_RE.match(model):
+        model = LAUNCH_DEFAULTS["launch_model"]
+    effort = context.get("launch_effort")
+    effort = effort.strip().lower() if isinstance(effort, str) else ""
+    if effort not in LAUNCH_EFFORT_LEVELS:
+        effort = LAUNCH_DEFAULTS["launch_effort"]
+    return {"launch_model": model, "launch_effort": effort}
+
+
 PLAN_NAME_CAP_DEFAULTS = {"folder_max": 40, "file_max": 80, "path_max": 160}
 
 

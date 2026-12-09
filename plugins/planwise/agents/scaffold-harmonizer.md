@@ -200,7 +200,7 @@ Each status applies in one case:
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. Backgrounding a write-producing agent silently denies its Write and Bash calls.
+- `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Harmonize one pass per dispatch.
 - Edit only headings and formatting lines, plus a missing skeleton block copied from the template. Never change other body text, a task id or an Output path.
 - Write only files under `plan_root`. Never create a folder outside it.

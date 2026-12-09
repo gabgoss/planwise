@@ -575,6 +575,31 @@ test('plan exit 25: a turn started before the expiry stays armed past it and cle
   await assertLeftToUser(h)
 })
 
+test('plan exit 25b: a subagent turn.start leaves the plan-session wait armed', async () => {
+  // A subagent's turn raises turn.start with agentId set. It is not the main-loop turn the arming waits for.
+  const h = harness()
+  await h.run('session.start', { isInteractive: true })
+  h.complete(PLAN_MARKER)
+  const timer = h.timers.find((t) => t.ms === EXPIRY_MS)
+  assert.ok(timer !== undefined, 'the expiry timer must exist')
+  h.run('turn.start', { agentId: 'a1', text: 'sub task' })
+  assert.equal(timer.cancelled, false, 'a subagent turn must not cancel the wait')
+  await assertAnswered(h)
+  await h.fire(EXPIRY_MS)
+  await assertLeftToUser(h)
+})
+
+test('plan exit 25c: a subagent turn.start before the boundary does not defer it', async () => {
+  // A background agent's turn can start after the marker turn ends. It is not a main-loop turn.
+  const h = harness()
+  await h.run('session.start', { isInteractive: true })
+  h.complete(MARKER)
+  h.run('turn.start', { agentId: 'a1', text: 'sub task' })
+  await h.fire()
+  assert.equal(h.calls.compact, 1, 'the boundary must compact at its first firing')
+  assert.equal(h.calls.runCommand, 1)
+})
+
 test('plan exit 26: the expiry of an older set never clears a newer one', async () => {
   const h = harness()
   await h.run('session.start', { isInteractive: true })
@@ -1034,6 +1059,107 @@ test('auto guard 4: a turn of the run that ends with no marker logs the resume l
   assert.equal(h.logs.filter((l) => l === 'auto run: the turn ended with no marker' + RESUME_TAIL).length, 1)
   h.complete('A typed turn after it.')
   assert.equal(h.logs.filter((l) => l.startsWith('auto run: the turn ended')).length, 1, 'only the auto-run turn logs it')
+})
+
+// A main-loop turn of the run can end while a background agent it started still works. Its notification
+// wakes the main loop later, so that turn end is not a stop.
+// The waiting line still names the resume command, for an agent that is killed or a woken turn that ends silently.
+const WAITING_ONE = 'auto run: the turn ended with no marker while 1 background agent still runs; the run goes on when it reports. If it does not, resume with /planwise run --auto-resume A1 (state file ' + STATE + ')'
+const NO_MARKER_RESUME = 'auto run: the turn ended with no marker' + RESUME_TAIL
+
+test('auto guard 4f: the waiting line of a no-marker turn end with a live agent names the resume command', async () => {
+  const h = await intoRunPhase()
+  h.run('turn.start', { agentId: 'a1', text: 'runner task' })
+  h.complete('Dispatched the runner.')
+  const waiting = h.logs.filter((l) => l.includes('background agent'))
+  assert.equal(waiting.length, 1)
+  assert.ok(waiting[0].includes('--auto-resume A1'), waiting[0])
+})
+
+test('auto guard 4b: a turn of the run that ends with no marker while its subagent runs logs the waiting line, not the resume line', async () => {
+  const h = await intoRunPhase()
+  h.run('turn.start', { agentId: 'a1', text: 'runner task' })
+  h.complete('Dispatched the runner.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 0, 'no resume line while the agent runs')
+  assert.equal(h.logs.filter((l) => l === WAITING_ONE).length, 1)
+})
+
+test('auto guard 4c: with no live subagent the no-marker turn end logs the resume line and no waiting line', async () => {
+  const h = await intoRunPhase()
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('background agent')).length, 0)
+})
+
+// A finished agent's notification has not woken the main loop yet, so it still counts until the next main-loop turn starts.
+test('auto guard 4d: a subagent that completed inside the turn still holds back the resume line until the main loop wakes', async () => {
+  const h = await intoRunPhase()
+  h.run('turn.start', { agentId: 'a1', text: 'runner task' })
+  h.run('turn.complete', { agentId: 'a1', reason: 'answer', answer: 'done' })
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 0, 'no resume line before the wake')
+  assert.equal(h.logs.filter((l) => l === WAITING_ONE).length, 1)
+})
+
+test('auto guard 4g: a main-loop turn start after the agent completed clears it, so the resume line is logged', async () => {
+  const h = await intoRunPhase()
+  h.run('turn.start', { agentId: 'a1', text: 'runner task' })
+  h.run('turn.complete', { agentId: 'a1', reason: 'answer', answer: 'done' })
+  h.run('turn.start', { text: 'the wake' })
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('background agent')).length, 0)
+})
+
+test('auto guard 4i: an ended marker clears a left-over agent, so a later auto turn logs the resume line', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) })
+  await h.run('session.start', { isInteractive: true })
+  h.run('turn.start', { agentId: 'a1', text: 'an agent that never completes' })
+  h.complete('Run stopped.\n' + autoMarker('stopped', 5))
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1)
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('background agent')).length, 0)
+})
+
+test('auto guard 4j: a second turn of the same agent after its first turn end counts it once', async () => {
+  const h = await intoRunPhase()
+  h.run('turn.start', { agentId: 'a1', text: 'runner task' })
+  h.run('turn.complete', { agentId: 'a1', reason: 'answer', answer: 'first turn' })
+  h.run('turn.start', { agentId: 'a1', text: 'second turn' })
+  h.complete('Dispatched the runner.')
+  assert.equal(h.logs.filter((l) => l === WAITING_ONE).length, 1)
+})
+
+test('auto guard 4h: a session end clears the finished agents whose notification was pending', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) })
+  await h.run('session.start', { isInteractive: true })
+  h.run('turn.start', { agentId: 'a1', text: 'an agent of the old session' })
+  h.run('turn.complete', { agentId: 'a1', reason: 'answer', answer: 'done' })
+  h.run('classic.SessionEnd', {})
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1)
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('background agent')).length, 0)
+})
+
+test('auto guard 4e: a session end clears the live subagents', async () => {
+  const h = autoHarness({ [STATE]: autoState('run', 3) })
+  await h.run('session.start', { isInteractive: true })
+  h.run('turn.start', { agentId: 'a1', text: 'an agent of the old session' })
+  h.run('classic.SessionEnd', {})
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Session closed.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1)
+  h.complete('I stopped here.')
+  assert.equal(h.logs.filter((l) => l === NO_MARKER_RESUME).length, 1)
+  assert.equal(h.logs.filter((l) => l.includes('background agent')).length, 0)
 })
 
 test('auto guard 5: an armed run-phase turn answers ExitPlanMode with the auto-run context', async () => {

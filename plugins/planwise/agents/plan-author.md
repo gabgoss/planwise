@@ -166,7 +166,7 @@ Each status applies in one case:
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. Backgrounding a write-producing agent silently denies its Write and Bash calls.
+- `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Author one session per dispatch.
 - Write only this session's bodies files (the main file and its `-part{n}` files) and the notes file.
 - Never write a task file, the Master Plan, the plans index, the plan-level bodies file, the spec, an Execution Input, another session's files or a source file.

@@ -30,9 +30,13 @@ single-line JSON object:
   --stop            record a stop reason, print the stop summary and the marker
   --status          print one run, or list every run, in plain lines; never
                     prints a marker line
+  --land            at phase `done`, push the working directory's branch onto
+                    the default branch of `origin`, fast-forward only. A refused
+                    push prints the branch and the merge command. Exit 0 on
+                    every outcome, 1 before phase `done`
 
-The marker is the last text line before the JSON line of --init, --boundary and
---stop, from MARKER_FORMAT. `seq` is the length of the state's history.
+The marker is the last text line before the JSON line of --init, --boundary,
+--stop and --land, from MARKER_FORMAT. `seq` is the length of the state's history.
 
 Exit codes: 0 ok; 1 usage error or refusal (a refusal on a live run writes the
 stop into the state and prints the stop summary); 2 state file missing or
@@ -46,6 +50,7 @@ ever reads it as a plan file.
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -63,7 +68,8 @@ from backlog_loop import (
     now_iso,
     state_text,
 )
-from config_loader import load_config
+from config_loader import get_launch_config, load_config
+from install_check import default_config_dir
 from markdown_parser import normalize_id
 from resolve_next_session import first_open_session, is_complete
 
@@ -89,21 +95,34 @@ BUILD_PLAN_ALLOW_ENTRIES = (BUILD_PLAN_TOOL, "mcp__planwise", "mcp__planwise__*"
 LOOP_CLOSED_OUTCOMES = ("COMPLETE", "CLOSED")
 LOOP_NO_ELIGIBLE = "No eligible items for the loop."
 
-# Which permission guard the hooks module runs in an auto-run turn. The guard
-# was measured to end a prompting tool call by denying it, so the module keeps
-# no matcher and --init prints no warning about prompting modes. Set this to
-# "keep-matcher" when a host build stops honouring the deny: --init then warns
-# that a prompting permission mode can stall an unattended run.
-PERMISSION_GUARD_BRANCH = "permission-deny"
-PERMISSION_GUARD_BRANCHES = ("permission-deny", "keep-matcher")
+# The settings key that makes the host deny a call that would otherwise wait on a
+# prompt. Only user settings, managed settings and --settings can set it; a project
+# file cannot. --init reads the user settings file and cannot see a --settings flag.
+DENY_PROMPTS_KEY = "denyInsteadOfPrompting"
+# The launch line of an unattended run. --init fills {model} and {effort} from
+# context.launch_model and context.launch_effort, and {plan} with the Master Plan.
+LAUNCH_LINE = (
+    'claude --bg --permission-mode auto --model {model} --effort {effort} '
+    '--settings <settings file> "/planwise run @{plan} --auto-run"'
+)
+# A template: --init fills {path} with the user settings file it read, and the launch line's fields.
 PROMPTING_MODE_WARNING = (
-    "WARNING: a permission mode that prompts can stall this run: no person is present to answer. "
-    "Start the run in a mode that does not prompt."
+    f"WARNING: {{path}} does not set permissions.{DENY_PROMPTS_KEY} to true, so a prompt in this run "
+    "can wait for an answer. Ignore this line when the launch line passes the key with --settings: "
+    "--init cannot see that flag. Otherwise start the run with this launch line: " + LAUNCH_LINE
 )
 ALLOW_RULE_WARNING = (
     f"WARNING: no settings file holds an allow entry for {BUILD_PLAN_TOOL}. "
     "The tool asks a permission dialog even in auto mode, and an unattended run cannot answer it. "
     f'Add "{BUILD_PLAN_TOOL}" to permissions.allow in .claude/settings.json.'
+)
+# The host protects every folder named .claude, and no allow rule pre-approves an edit there.
+PROTECTED_FOLDER_SEGMENT = ".claude"
+WORKTREES_SEGMENT = "worktrees"
+PROTECTED_FOLDER_WARNING = (
+    f"WARNING: the project path holds a {PROTECTED_FOLDER_SEGMENT} folder. {PROTECTED_FOLDER_SEGMENT} is a "
+    "protected folder, and no allow rule pre-approves an edit there. An unattended run in this project "
+    "may stop at its first plan-file edit. Run it from a checkout outside any .claude folder."
 )
 
 # Stop and refusal literals. Each names one stop row of the auto-run design or
@@ -130,7 +149,14 @@ MANUAL_STOP_REASONS = (STOP_CRITICAL_QUESTION, STOP_PUSH_REFUSED, STOP_OTHER)
 # A --boundary run may be repeated after one of these, once the cause is fixed.
 BOUNDARY_RETRY_STOPS = (STOP_COUNT_MISMATCH, STOP_SOURCE_MISSING, STOP_LOOP_START_FAILED)
 
-ACTIONS = ("init", "enter", "admit", "boundary", "loop_candidate", "stop", "status")
+ACTIONS = ("init", "enter", "admit", "boundary", "loop_candidate", "stop", "status", "land")
+# The outcomes of --land. Each is the first word of its `land` history row.
+LAND_LANDED = "landed"
+LAND_REFUSED = "refused"
+LAND_SKIPPED = "skipped"
+# --land runs git as GIT_COMMAND, and stops a call that outlives GIT_TIMEOUT_SECONDS.
+GIT_COMMAND = ("git",)
+GIT_TIMEOUT_SECONDS = 60
 
 REQUIRED_KEYS = {
     "schema_version": int,
@@ -387,22 +413,56 @@ def read_factsheet(path: Path | None) -> list[dict[str, str]]:
     return [block for block, heading in zip(blocks, from_heading) if not heading or "DISPOSITION" in block]
 
 
+def user_settings_path() -> Path:
+    """The user settings file: under CLAUDE_CONFIG_DIR when it is set, else under ~/.claude."""
+    return default_config_dir() / "settings.json"
+
+
+def read_settings_permissions(path: Path) -> dict | None:
+    """The `permissions` block of one settings file, or None when the file cannot be read as JSON.
+
+    `utf-8-sig` also reads a file that starts with a byte order mark.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    permissions = data.get("permissions") if isinstance(data, dict) else None
+    return permissions if isinstance(permissions, dict) else {}
+
+
 def settings_allow_build_plan(config: dict) -> tuple[bool, list[str]]:
     """True when a settings file the script reads allows the plan-build tool."""
     root = Path(config["_project_root"])
-    files = [Path.home() / ".claude" / "settings.json", root / ".claude" / "settings.json",
+    files = [user_settings_path(), root / ".claude" / "settings.json",
              root / ".claude" / "settings.local.json"]
     read: list[str] = []
     for path in files:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        permissions = read_settings_permissions(path)
+        if permissions is None:
             continue
         read.append(path.as_posix())
-        allow = (data.get("permissions") or {}).get("allow") if isinstance(data, dict) else None
+        allow = permissions.get("allow")
         if isinstance(allow, list) and any(entry in BUILD_PLAN_ALLOW_ENTRIES for entry in allow):
             return True, read
     return False, read
+
+
+def user_settings_deny_prompts() -> bool:
+    """True when the user settings file sets the deny-prompts key to true."""
+    permissions = read_settings_permissions(user_settings_path())
+    return permissions is not None and permissions.get(DENY_PROMPTS_KEY) is True
+
+
+def in_protected_folder(root: Path) -> bool:
+    """True when the project root's resolved path holds a `.claude` segment, in any case.
+
+    A `.claude` segment followed by `worktrees` is the host's own worktree layout, where edits
+    succeeded in a live run, so it does not count.
+    """
+    parts = [part.lower() for part in root.resolve().parts]
+    return any(part == PROTECTED_FOLDER_SEGMENT and (i + 1 == len(parts) or parts[i + 1] != WORKTREES_SEGMENT)
+               for i, part in enumerate(parts))
 
 
 def same_id(left: str, right: str) -> bool:
@@ -539,11 +599,16 @@ def cmd_init(args, config: dict) -> int:
         raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1 and --max-items at least 0")
 
     warnings: list[str] = []
-    if PERMISSION_GUARD_BRANCH == "keep-matcher":
-        warnings.append(PROMPTING_MODE_WARNING)
+    if not user_settings_deny_prompts():
+        launch = get_launch_config(config)
+        warnings.append(PROMPTING_MODE_WARNING.format(
+            path=user_settings_path().as_posix(), model=launch["launch_model"],
+            effort=launch["launch_effort"], plan=plan))
     allowed, settings_read = settings_allow_build_plan(config)
     if not allowed:
         warnings.append(ALLOW_RULE_WARNING)
+    if in_protected_folder(Path(config["_project_root"])):
+        warnings.append(PROTECTED_FOLDER_WARNING)
 
     runs_dir = runs_dir_of(config)
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -569,8 +634,7 @@ def cmd_init(args, config: dict) -> int:
     add_history(state, "init", head)
     save_state(path, state)
     lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, marker(state, path)]
-    emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
-                 "permission_guard": PERMISSION_GUARD_BRANCH})
+    emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read})
     return EXIT_OK
 
 
@@ -1080,6 +1144,123 @@ def cmd_status(args, config: dict) -> int:
     return EXIT_OK
 
 
+class GitUnavailable(Exception):
+    """A git call that could not start or did not finish in time."""
+
+
+def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    """One git call in `repo`, with no credential prompt and a timeout.
+
+    Raises GitUnavailable when git cannot start or outlives GIT_TIMEOUT_SECONDS.
+    """
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    try:
+        return subprocess.run([*GIT_COMMAND, "-C", str(repo), *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False, env=env,
+                              timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise GitUnavailable(f"git {args[0]} timed out after {GIT_TIMEOUT_SECONDS} s")
+    except OSError as exc:
+        raise GitUnavailable(f"git could not start: {exc}")
+
+
+def push_refusal_reason(stderr: str) -> str:
+    """The line of a refused push that says why: ` ! `, `rejected`, `error:` or `fatal:`, else the first line."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    for line in lines:
+        if line.startswith("!") or "rejected" in line or "error:" in line or "fatal:" in line:
+            return line
+    return lines[0] if lines else "push refused"
+
+
+def origin_url(repo: Path) -> str | None:
+    done = run_git(repo, "remote", "get-url", "origin")
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def already_landed(state: dict) -> bool:
+    return any(row.get("event") == "land" and str(row.get("detail", "")).startswith(LAND_LANDED + ":")
+               for row in state["history"])
+
+
+def remote_default_branch(repo: Path) -> str | None:
+    """The branch `origin` names as its HEAD, from `git ls-remote --symref origin HEAD`."""
+    done = run_git(repo, "ls-remote", "--symref", "origin", "HEAD")
+    if done.returncode != 0:
+        return None
+    for line in done.stdout.splitlines():
+        if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+            return line[len("ref: refs/heads/"):-len("\tHEAD")]
+    return None
+
+
+def land_outcome(repo: Path, project_root: Path) -> tuple[str, str, list[str]]:
+    """Push the current branch onto the remote's default branch, fast-forward only.
+
+    Returns (outcome, detail, lines). Never forces a push and never touches a
+    local branch: the push names `HEAD` and the remote ref only. A git call that
+    cannot start or times out pushes nothing.
+    """
+    try:
+        return _land(repo, project_root)
+    except GitUnavailable as exc:
+        return LAND_SKIPPED, str(exc), [f"Land: pushed nothing: {exc}"]
+
+
+def _land(repo: Path, project_root: Path) -> tuple[str, str, list[str]]:
+    if run_git(repo, "rev-parse", "--git-dir").returncode != 0:
+        detail = f"{repo.as_posix()} is not in a git repository"
+        return LAND_SKIPPED, detail, [f"Land: pushed nothing: {detail}"]
+    head = run_git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if head.returncode != 0:
+        detail = "HEAD is detached"
+        return LAND_SKIPPED, detail, [f"Land: pushed nothing: {detail}"]
+    branch = head.stdout.strip()
+    origin = origin_url(repo)
+    if origin is None:
+        detail = f"branch {branch} has no origin remote"
+        return LAND_SKIPPED, detail, [f"Land: pushed nothing: {detail}"]
+    # Under --bg the branch lives in the worktree and the project root is the main checkout:
+    # both must be checkouts of one origin.
+    if origin != origin_url(project_root):
+        detail = "the working directory is not a checkout of this project"
+        return LAND_SKIPPED, detail, [f"Land: pushed nothing: {detail}"]
+    default = remote_default_branch(repo)
+    if default is None:
+        detail = f"origin names no default branch for {branch}"
+        return LAND_SKIPPED, detail, [f"Land: pushed nothing: {detail}"]
+    if branch == default:
+        detail = f"branch {branch} is the default branch"
+        return LAND_SKIPPED, detail, [f"Land: pushed nothing: {detail}"]
+    push = run_git(repo, "push", "origin", f"HEAD:refs/heads/{default}")
+    if push.returncode == 0:
+        detail = f"branch {branch} onto {default}"
+        return LAND_LANDED, detail, [f"Land: branch {branch} landed on {default} (a fast-forward push)"]
+    detail = f"branch {branch} onto {default}: {push_refusal_reason(push.stderr)}"
+    return LAND_REFUSED, detail, [
+        f"Land: the push of branch {branch} onto {default} was refused, so {default} did not move.",
+        f"Next step: in a checkout of {default}, run git merge {branch}, then push.",
+    ]
+
+
+def cmd_land(args, config: dict) -> int:
+    """Land a finished run's branch on the remote's default branch, in the working directory's repo."""
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if state["phase"] != "done":
+        raise LoopExit(EXIT_USAGE, f"--land needs a run in phase done; run {state['run_id']} is in phase "
+                                   f"{state['phase']}")
+    if already_landed(state):
+        outcome, detail = LAND_SKIPPED, "already landed: an earlier --land of this run landed its branch"
+        lines = [f"Land: pushed nothing: {detail}"]
+    else:
+        outcome, detail, lines = land_outcome(Path.cwd(), Path(config["_project_root"]))
+    add_history(state, "land", f"{outcome}: {detail}")
+    save_state(path, state)
+    emit([*lines, marker(state, path)], {**base_payload(state, path), "land": outcome, "detail": detail})
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -1103,6 +1284,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Record a candidate found during the backlog phase.")
     parser.add_argument("--stop", action="store_true", help="Record a stop reason and end the run.")
     parser.add_argument("--status", action="store_true", help="Print one run, or list every run.")
+    parser.add_argument("--land", action="store_true",
+                        help="At phase done: push the current branch onto origin's default branch, "
+                             "fast-forward only.")
     parser.add_argument("--run", default=None, help="Run id (file stem) or path to the state file.")
     parser.add_argument("--plan", default=None, help="With --init: the Master Plan file.")
     parser.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS, dest="max_sessions",
@@ -1140,7 +1324,8 @@ def main(argv: list[str] | None = None) -> int:
         if len(actions) != 1:
             raise LoopExit(
                 EXIT_USAGE,
-                "give exactly one of --init, --enter, --admit, --boundary, --loop-candidate, --stop, --status",
+                "give exactly one of --init, --enter, --admit, --boundary, --loop-candidate, --stop, --status, "
+                "--land",
             )
         try:
             config = load_config(Path(__file__), config_path=args.config)
@@ -1148,7 +1333,7 @@ def main(argv: list[str] | None = None) -> int:
             raise LoopExit(EXIT_USAGE, str(exc))
         handler = {
             "init": cmd_init, "enter": cmd_enter, "admit": cmd_admit, "boundary": cmd_boundary,
-            "loop_candidate": cmd_loop_candidate, "stop": cmd_stop, "status": cmd_status,
+            "loop_candidate": cmd_loop_candidate, "stop": cmd_stop, "status": cmd_status, "land": cmd_land,
         }[actions[0]]
         return handler(args, config)
     except LoopExit as exc:

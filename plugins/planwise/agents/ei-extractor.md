@@ -239,7 +239,7 @@ Each status applies in one case:
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. Backgrounding a write-producing agent silently denies its Write and Bash calls.
+- `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Extract one sprint per dispatch.
 - Write only inside `sprint_folder`: the Execution Input file or its parts, and the Deferred / Out-of-Scope Log. Never write the metadata spec, a rendered plan file, another sprint's folder, anything under `meta_root`, the plans index or a source file.
 - Never enter plan mode, and never ask the user a question directly. Return `BLOCKED` with the question in `ISSUES` instead.

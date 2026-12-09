@@ -96,6 +96,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | `--loop-candidate` | Record a candidate found during the backlog phase | 0; 1 outside phase `backlog` |
 | `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
 | `--status` | Print one run, or list every run, in plain lines | 0; 2 |
+| `--land` | At phase `done`, push the working directory's branch onto the default branch of `origin`, fast-forward only, and print the marker | 0 on every outcome; 1 before phase `done`, with nothing written; 2 |
 
 Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2.
 
@@ -142,7 +143,7 @@ Only the script prints the marker. It is the last text line before the JSON line
 PLANWISE AUTO RUN: run=<run-id> seq=<n> phase=<run|backlog|done|stopped> state=<absolute path>
 ```
 
-- `--init`, `--boundary` and `--stop` print it. Every refusal on a live run prints it too, and so does `--enter` on a plan-complete end or a finished run.
+- `--init`, `--boundary`, `--stop` and `--land` print it. Every refusal on a live run prints it too, and so does `--enter` on a plan-complete end or a finished run.
 - `seq` is the length of `history` after this call's row.
 - `state` is the absolute path of the state file, with forward slashes.
 - `--status` never prints a marker line.
@@ -186,11 +187,26 @@ The script also refuses five cases that are not stops of the run:
 
 ### Guards in an Auto-Run Turn
 
+Start an unattended auto run with this launch line. `<settings file>` names a JSON file that holds `{"permissions": {"denyInsteadOfPrompting": true}}`:
+
+```
+claude --bg --permission-mode auto --model <launch_model> --effort <launch_effort> --settings <settings file> "/planwise run @<file> --auto-run"
+```
+
+- **Model and effort** come from the config keys `context.launch_model` (default `opus`) and `context.launch_effort` (default `high`). The effort is one of `low`, `medium`, `high`, `xhigh` or `max`. `--init` prints this line with both values filled in, and `/planwise doctor` reports a value the line cannot use.
+
+- **Auto mode** approves the work, workflow launches and their agents' calls included. Pass `--permission-mode auto` where the project's settings set another default mode.
+- **The key `permissions.denyInsteadOfPrompting`** makes the host deny whatever would still open a prompt, so no call waits for an answer. Only user settings, managed settings and `--settings` can set it. A project settings file cannot.
+- **With the key on**, the host offers no question tool and no plan-mode tools. A step that would ask takes its documented default.
+- **Under `claude --bg`**, the host makes the session work in a git worktree. The run calls `EnterWorktree` before its first edit, because the host refuses an edit in the shared checkout. The run commits and pushes that worktree's branch, not the default branch. At phase `done`, `--land` pushes the branch onto the default branch of `origin` when that is a fast-forward. It pushes nothing when the working directory's `origin` differs from the project's, or when an earlier `--land` of the run landed. It never forces a push and never touches the local default-branch checkout. A refused push leaves the default branch where it was, and `--land` prints the branch and the `git merge <branch>` command to run next. Every outcome is a `land` row in the state file's history.
+
+Measured once on Claude Code 2.1.340: with this line, no prompt waited, from the main loop or from a background subagent that outlived its turn. A full two-session run with one backlog phase then ran to its end with every tool call answered.
+
 These guard branches are live under `claude --bg`, and the hooks module uses each one:
 
 - **Session boundary.** The loop boundary compacts and starts the next turn under `claude --bg`, as it does in the terminal.
 - **Question deny.** In an auto-run turn, the hook on the question tool returns a deny with the gate text. The model receives it as an error, and the critical question stops the run through `--stop`.
-- **Permission deny.** The permission-request hook denies a tool call that the plan did not allow. The denial reaches the session as a refused tool call, which files a candidate.
+- **Permission deny.** In an auto-run turn, the permission-request hook denies a tool call that the plan did not allow. The denial reaches the session as a refused tool call, which files a candidate. The hook's deny holds only inside that turn. The key on the launch line covers a subagent that outlives the turn.
 - **Unmatched permission hook.** The plugin validator accepts the permission-request hook with no matcher.
 
-`--init` warns when no allow rule for `mcp__planwise__build_plan` exists in the user, project or local settings. The script reads these files and never writes them.
+`--init` warns when no allow rule for `mcp__planwise__build_plan` exists in the user, project or local settings. It also warns, naming the file, when the user settings file does not set `permissions.denyInsteadOfPrompting` to `true`. That file sits under `CLAUDE_CONFIG_DIR` when it is set. Ignore that warning when the launch line passes the key, because `--init` cannot see a `--settings` flag. It also warns when the project's path holds a `.claude` folder: the host protects that folder, no allow rule pre-approves an edit there, and an unattended run may stop at its first plan-file edit. A `.claude/worktrees` folder, where the host puts a `claude --bg` worktree, does not count. The script reads these files and never writes them.

@@ -155,7 +155,7 @@ ISSUES:            {one line per issue, or "none"}
 
 ## Constraints
 
-- `background` is omitted and MUST never be set true. Backgrounding a write-producing agent silently denies its Write and Bash calls.
+- `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Use `Read`, `Glob` and `Grep` for every file read and search. Bash runs only the writer's list mode and the title length call.
 - Never enter plan mode, and never ask the user a question. A choice you cannot make goes in `ISSUES`.
 - Every entry traces to text in an item file. Never guess.

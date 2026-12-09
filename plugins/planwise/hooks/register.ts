@@ -69,6 +69,16 @@ type Session = {
    * command runs; cleared at every main-loop turn end and at session end.
    */
   autoTurn: AutoTurn | null
+  /**
+   * The ids of the subagents whose turn has started and not completed. A main-loop turn of the run that
+   * ends while one still runs is not a stop: the agent's notification wakes the main loop again.
+   */
+  liveAgents: Set<string>
+  /**
+   * The ids of the subagents whose turn has completed but whose notification has not yet woken the main
+   * loop. The next main-loop turn.start is that wake and clears the set.
+   */
+  pendingAgents: Set<string>
 }
 
 /** The auto run one turn belongs to. The state path is null when this session holds no state file for it. */
@@ -95,8 +105,19 @@ type Entry = { args: string; arm: boolean; runPhase?: boolean; auto?: AutoTurn |
  * The resume line: what stopped, the command that picks the run up again, and the state file when
  * the module holds it.
  */
-const resumeLine = (what: string, run: AutoTurn): string =>
-  `${AUTO_LOG_PREFIX} ${what}; resume with /planwise run --auto-resume ${run.runId}${run.statePath === null ? '' : ` (state file ${run.statePath})`}`
+const resumeTail = (run: AutoTurn): string =>
+  `resume with /planwise run --auto-resume ${run.runId}${run.statePath === null ? '' : ` (state file ${run.statePath})`}`
+const resumeLine = (what: string, run: AutoTurn): string => `${AUTO_LOG_PREFIX} ${what}; ${resumeTail(run)}`
+
+/**
+ * The line for a turn of the run that ends with no marker. While a subagent still runs, the turn end is
+ * not a stop, so the line says the run goes on. It still names the resume command, for an agent that is
+ * killed or a woken turn that ends silently. With no live subagent it is the resume line.
+ */
+const noMarkerLine = (run: AutoTurn, live: number): string =>
+  live === 0
+    ? resumeLine('the turn ended with no marker', run)
+    : `${AUTO_LOG_PREFIX} the turn ended with no marker while ${live} background ${live === 1 ? 'agent still runs; the run goes on when it reports. If it does not' : 'agents still run; the run goes on when they report. If they do not'}, ${resumeTail(run)}`
 
 /** The tools whose permission dialog is a plan dialog. They keep the plan-exit path. */
 const PLAN_TOOLS: readonly string[] = ['ExitPlanMode', 'EnterPlanMode']
@@ -317,6 +338,8 @@ export function register(on: On, options: PluginOptions) {
     planTimer: null,
     autoRun: null,
     autoTurn: null,
+    liveAgents: new Set(),
+    pendingAgents: new Set(),
   }
 
   /** Sets or clears the auto-turn flag, and hands it to the build_plan permission step. */
@@ -473,6 +496,9 @@ export function register(on: On, options: PluginOptions) {
   const onAutoMarker = (host: Host, marker: AutoMarker): void => {
     if (ENDED_PHASES.includes(marker.phase)) {
       session.autoRun = null
+      // An agent whose turn never completed must not hold back a later run's resume line.
+      session.liveAgents.clear()
+      session.pendingAgents.clear()
       return
     }
     const decision = decideAuto({ marker, lastKey: session.lastKey, turnRunning: false, pendingQuestion: session.pendingQuestion })
@@ -519,7 +545,15 @@ export function register(on: On, options: PluginOptions) {
   })
 
   on('turn.start', ($, e, next) => {
-    // A subagent's run raises no turn.start; its turns surface only as turn.complete with agentId set.
+    // A subagent's turn also raises turn.start, with agentId set. It never counts as a main-loop turn.
+    if (e.agentId !== undefined) {
+      // A new turn of a finished agent counts it as live again, once.
+      session.pendingAgents.delete(e.agentId)
+      session.liveAgents.add(e.agentId)
+      return next(e)
+    }
+    // A main-loop turn start is the wake of every finished agent's notification.
+    session.pendingAgents.clear()
     session.turnRunning = true
     // The opted-in turn may outlast the wait. Its own turn.complete clears the arming.
     cancelPlanWait()
@@ -550,7 +584,11 @@ export function register(on: On, options: PluginOptions) {
   })
 
   on('turn.complete', ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
+    if (e.agentId !== undefined) {
+      // The agent stays counted until its notification wakes the main loop.
+      if (session.liveAgents.delete(e.agentId)) session.pendingAgents.add(e.agentId)
+      return next(e)
+    }
     // Not awaited: a block written during this turn shows once the count returns.
     const blockedHost = blockedHostOf($)
     void currentDraftsDir(draftFeedbackHostOf($)).then((dir) => recountBlocked(blockedHost, dir))
@@ -576,7 +614,8 @@ export function register(on: On, options: PluginOptions) {
       return next(e)
     }
     const marker = parseLoopMarker(e.answer)
-    if (autoTurn !== null && marker === null) hostOf($).uiLog(resumeLine('the turn ended with no marker', autoTurn))
+    // A background agent of the turn may still run. Its notification wakes the main loop, so say that instead.
+    if (autoTurn !== null && marker === null) hostOf($).uiLog(noMarkerLine(autoTurn, session.liveAgents.size + session.pendingAgents.size))
     // The loop end goes to its own check before decide(), which answers 'remaining-zero' for it. Not awaited.
     if (marker !== null && marker.remaining === 0) {
       const host = hostOf($)
@@ -647,6 +686,8 @@ export function register(on: On, options: PluginOptions) {
     disarm()
     session.armKey = null
     setAutoTurn(null)
+    session.liveAgents.clear()
+    session.pendingAgents.clear()
     return next(e)
   }).catch(($, e, next) => {
     failed(hostOf($), 'classic.SessionEnd hook', failureText(next.error))
