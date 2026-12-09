@@ -97,7 +97,8 @@ LOOP_NO_ELIGIBLE = "No eligible items for the loop."
 
 # The settings key that makes the host deny a call that would otherwise wait on a
 # prompt. Only user settings, managed settings and --settings can set it; a project
-# file cannot. --init reads the user settings file and cannot see a --settings flag.
+# file cannot. --init reads the user settings file. For a --settings launch the handler
+# passes --prompts-denied, because the launched session offers no plan-mode tools.
 DENY_PROMPTS_KEY = "denyInsteadOfPrompting"
 # The launch line of an unattended run. --init fills {model} and {effort} from
 # context.launch_model and context.launch_effort, and {plan} with the Master Plan.
@@ -108,8 +109,15 @@ LAUNCH_LINE = (
 # A template: --init fills {path} with the user settings file it read, and the launch line's fields.
 PROMPTING_MODE_WARNING = (
     f"WARNING: {{path}} does not set permissions.{DENY_PROMPTS_KEY} to true, so a prompt in this run "
-    "can wait for an answer. Ignore this line when the launch line passes the key with --settings: "
-    "--init cannot see that flag. Otherwise start the run with this launch line: " + LAUNCH_LINE
+    "can wait for an answer. Start the run with this launch line: " + LAUNCH_LINE
+)
+# Printed in place of the warning when the handler passes --prompts-denied, with the same
+# fields. The handler's report is an inference, so the note keeps the launch line. It must
+# not name the settings key, so a reader of the warning lines does not count it as one.
+PROMPTS_DENIED_NOTE = (
+    "NOTE: {path} does not set the deny-prompts key, and the handler reports no plan-mode tools. "
+    "A launch that passes the key with --settings removes those tools. If this run did not start "
+    "that way, a prompt can wait for an answer: start it with this launch line: " + LAUNCH_LINE
 )
 ALLOW_RULE_WARNING = (
     f"WARNING: no settings file holds an allow entry for {BUILD_PLAN_TOOL}. "
@@ -599,11 +607,15 @@ def cmd_init(args, config: dict) -> int:
         raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1 and --max-items at least 0")
 
     warnings: list[str] = []
+    notes: list[str] = []
     if not user_settings_deny_prompts():
         launch = get_launch_config(config)
-        warnings.append(PROMPTING_MODE_WARNING.format(
-            path=user_settings_path().as_posix(), model=launch["launch_model"],
-            effort=launch["launch_effort"], plan=plan))
+        fields = {"path": user_settings_path().as_posix(), "model": launch["launch_model"],
+                  "effort": launch["launch_effort"], "plan": plan}
+        if args.prompts_denied:
+            notes.append(PROMPTS_DENIED_NOTE.format(**fields))
+        else:
+            warnings.append(PROMPTING_MODE_WARNING.format(**fields))
     allowed, settings_read = settings_allow_build_plan(config)
     if not allowed:
         warnings.append(ALLOW_RULE_WARNING)
@@ -633,8 +645,9 @@ def cmd_init(args, config: dict) -> int:
     }
     add_history(state, "init", head)
     save_state(path, state)
-    lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, marker(state, path)]
-    emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read})
+    lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes, marker(state, path)]
+    emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
+                 "notes": notes, "prompts_denied": bool(args.prompts_denied)})
     return EXIT_OK
 
 
@@ -1293,6 +1306,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"With --init: the session cap (default {DEFAULT_MAX_SESSIONS}).")
     parser.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS, dest="max_items",
                         help=f"With --init: the filed-item cap (default {DEFAULT_MAX_ITEMS}).")
+    parser.add_argument("--prompts-denied", action="store_true", dest="prompts_denied",
+                        help="With --init: the session offers no plan-mode tools, so its launch denies prompts.")
     parser.add_argument("--count", type=int, default=None, help="With --admit: the number of items to file.")
     parser.add_argument("--outcome", choices=list(OUTCOMES), default=None, help="With --boundary: the outcome.")
     parser.add_argument("--candidates-file", type=Path, default=None, dest="candidates_file",

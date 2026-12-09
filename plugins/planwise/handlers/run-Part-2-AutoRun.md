@@ -35,7 +35,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 
 | Subcommand | Flags this handler passes | Exit codes |
 |---|---|---|
-| `--init` | `--plan <Master Plan>`, `--max-sessions <n>`, `--max-items <n>` | 0. 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
+| `--init` | `--plan <Master Plan>`, `--max-sessions <n>`, `--max-items <n>`, `--prompts-denied` | 0. 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
 | `--enter` | `--run <run-id>` | 0, also on a finished run with phase `done`. 1 with a marker line on a stop. 1 with no marker line on an error, such as an unfinished loop. 2 on a bad state file. 4 on uncommitted paths after a backlog phase |
 | `--admit` | `--run <run-id>`, `--count <n>` | 0. 1 on a stop |
 | `--boundary` | `--run <run-id>`, `--outcome=<COMPLETE, INCOMPLETE or CHECKPOINT>`, `--candidates-file <path>`, `--factsheet <path>`, `--blocking <ids>` | 0 with phase `run`, `backlog` or `done`. 1 on a stop |
@@ -52,8 +52,8 @@ The backlog loop, not this handler, calls `--loop-candidate`. Exit 2 means the s
 Step 0.1 of `handlers/run.md` sends a `--auto-run` start here, before Step 0.2.
 
 1. Resolve the plan's Master Plan from the `@file` argument. An Orchestration argument resolves to the Master Plan of its plan.
-2. Run `auto_run.py --init --plan <Master Plan>`, with `--max-sessions <n>` and `--max-items <n>` when the person passed them. The defaults are 10 sessions and 20 filed items.
-3. Print every warning line the script printed, such as a missing allow rule for the plan-build tool or a missing `permissions.denyInsteadOfPrompting` key. The launch line that sets the key is under "Guards in an Auto-Run Turn" in `references/auto-run.md`.
+2. Run `auto_run.py --init --plan <Master Plan>`, with `--max-sessions <n>` and `--max-items <n>` when the person passed them. The defaults are 10 sessions and 20 filed items. Add `--prompts-denied` when the session's tool list holds no `EnterPlanMode`. A name in the deferred-tools list counts as present. A session started with `permissions.denyInsteadOfPrompting` set offers no plan-mode tools.
+3. Print every warning line and every NOTE line the script printed, such as a missing allow rule for the plan-build tool or a missing `permissions.denyInsteadOfPrompting` key. The launch line that sets the key is under "Guards in an Auto-Run Turn" in `references/auto-run.md`.
 4. End the turn. Its last line is the marker line, copied verbatim.
 
 The start turn reads no session file, writes no Recovery file and dispatches nothing. On exit 1 with `open-run-exists`, print the resume command the script printed and end the turn. That refusal writes no state.
