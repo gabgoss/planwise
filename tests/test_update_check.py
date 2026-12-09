@@ -289,11 +289,43 @@ def test_cli_usage_error_exits_2():
 
 # --- update, with subprocess.run stubbed -----------------------------------------
 
-def _fake_run(calls, update_stdout="", update_code=0, update_stderr="update failed"):
+def _bump_install(version: str) -> None:
+    """What `claude plugin update` writes on success: a new cache copy, and every planwise entry
+    repointed at it with its new version. `projectPath` and `scope` stay as they were."""
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    target = _cache(config, version)
+    path = config / "plugins" / "installed_plugins.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for entry in data["plugins"].get(f"planwise@{MARKET}", []):
+        entry.update(installPath=str(target), version=version)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _set_clone(version: str) -> None:
+    """What a successful `git pull` in the marketplace clone leaves behind: a newer plugin.json."""
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    _plugin(config / "plugins" / "marketplaces" / MARKET / "plugins" / "planwise", version)
+
+
+def _fake_run(calls, update_stdout="", update_code=0, update_stderr="update failed", update_to="1.0.9",
+              refresh_code=0, git_status="", git_pull_code=0, pull_to=None):
+    """A stand-in for the CLI and git. A `plugin update` that exits 0 installs `update_to`, as the
+    real CLI does, unless `update_to` is None (a no-op update). A `git pull` that exits 0 moves the
+    clone to `pull_to`. `shutil.which` is stubbed to one path, so git calls are told apart by `-C`."""
     def run(cmd, **kwargs):
         calls.append((cmd, kwargs))
         if cmd[1:3] == ["plugin", "update"]:
+            if update_code == 0 and update_to is not None:
+                _bump_install(update_to)
             return subprocess.CompletedProcess(cmd, update_code, stdout=update_stdout, stderr=update_stderr)
+        if cmd[1:3] == ["plugin", "marketplace"]:
+            return subprocess.CompletedProcess(cmd, refresh_code, stdout="", stderr="refresh timed out")
+        if cmd[1] == "-C" and cmd[3] == "status":
+            return subprocess.CompletedProcess(cmd, 0, stdout=git_status, stderr="")
+        if cmd[1] == "-C" and cmd[3] == "pull":
+            if git_pull_code == 0 and pull_to is not None:
+                _set_clone(pull_to)
+            return subprocess.CompletedProcess(cmd, git_pull_code, stdout="", stderr="fatal: Not possible to fast-forward, aborting.")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
     return run
 
@@ -571,6 +603,8 @@ def test_update_refresh_failure_still_updates(env, monkeypatch):
     def run(cmd, **kwargs):
         calls.append(cmd)
         code = 1 if cmd[1:3] == ["plugin", "marketplace"] else 0
+        if cmd[1:3] == ["plugin", "update"]:
+            _bump_install("1.0.9")  # the clone already carried a newer version
         return subprocess.CompletedProcess(cmd, code, stdout="", stderr="network unreachable")
 
     monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
@@ -595,6 +629,203 @@ def test_update_without_install_runs_nothing(tmp_path, monkeypatch):
     dev = _plugin(tmp_path / "dev" / "planwise", "1.0.8")
     code, report = update_check.update(dev, _project(tmp_path))
     assert code == update_check.EXIT_FAILED and report["argv"] is None
+
+
+# --- the version the update installed -----------------------------------------------
+
+def test_update_reports_the_version_it_installed(env, monkeypatch):
+    _, running, project = env(clone="1.0.13")
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, update_to="1.0.9"))
+    code, report = update_check.update(running, project)
+    assert code == update_check.EXIT_UPDATED and report["result"] == update_check.UPDATED
+    # The version on disk, not the clone's and not a release the caller named.
+    assert report["installed"] == "1.0.9"
+
+
+def test_update_that_changes_no_version_is_failed(env, monkeypatch):
+    """`claude plugin update` exits 0 and installs nothing: never UPDATED, and the card never says so."""
+    _, running, project = env(clone="1.0.9")
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, update_to=None))
+    code, report = update_check.update(running, project)
+    assert code == update_check.EXIT_FAILED and report["result"] == update_check.FAILED
+    assert "still 1.0.8" in report["detail"] and "carries 1.0.9" in report["detail"]
+    assert report["installed"] == "1.0.8"
+    # The clone offers a newer version, so the plugin update is the command to retry.
+    assert report["retry"] == f"claude plugin update planwise@{MARKET} --scope project"
+
+
+def test_update_noop_after_a_failed_refresh_names_the_refresh_command(env, monkeypatch):
+    _, running, project = env()
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, update_to=None, refresh_code=1))
+    code, report = update_check.update(running, project)
+    assert code == update_check.EXIT_FAILED
+    assert "marketplace refresh failed: exit 1: refresh timed out" in report["detail"]
+    assert report["retry"] == f"claude plugin marketplace update {MARKET}"
+
+
+# --- --latest: confirm the marketplace clone reached the latest release --------------
+
+def _git_clone(config: Path) -> Path:
+    """Mark the fixture clone as a git checkout, as `claude plugin marketplace add` leaves it."""
+    clone = config / "plugins" / "marketplaces" / MARKET
+    (clone / ".git").mkdir()
+    return clone
+
+
+def _git_calls(calls):
+    return [c[0][3:] for c in calls if c[0][1] == "-C"]
+
+
+def test_update_with_a_current_clone_runs_no_git(env, monkeypatch):
+    _, running, project = env(clone="1.0.9")
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls))
+    code, report = update_check.update(running, project, latest="planwise--v1.0.9")
+    assert code == update_check.EXIT_UPDATED
+    assert (report["latest"], report["clone"], report["sync"]) == ("1.0.9", "1.0.9", None)
+    assert _git_calls(calls) == []
+    assert len(calls) == 2
+
+
+def test_update_fast_forwards_a_stale_clone_then_refreshes_again(env, monkeypatch):
+    config, running, project = env(clone="1.0.8")
+    clone = _git_clone(config)
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, pull_to="1.0.9"))
+    code, report = update_check.update(running, project, latest="1.0.9")
+    assert code == update_check.EXIT_UPDATED and report["installed"] == "1.0.9"
+    assert (report["clone"], report["sync"]) == ("1.0.9", "fast-forwarded")
+    assert _git_calls(calls) == [["status", "--porcelain", "--untracked-files=no"], ["pull", "--ff-only", "--quiet"]]
+    assert all(c[0][2] == str(clone) for c in calls if c[0][1] == "-C")
+    # git never waits on input, a credential prompt or a sign-in window.
+    for cmd, kwargs in calls:
+        if cmd[1] == "-C":
+            assert kwargs["stdin"] is subprocess.DEVNULL
+            assert (kwargs["env"]["GIT_TERMINAL_PROMPT"], kwargs["env"]["GCM_INTERACTIVE"]) == ("0", "never")
+    # refresh, git status, git pull, refresh again, then the plugin update.
+    assert [c[0][1:3] for c in calls if c[0][1] != "-C"] == [
+        ["plugin", "marketplace"], ["plugin", "marketplace"], ["plugin", "update"]]
+
+
+def test_update_leaves_a_clone_with_local_changes_alone(env, monkeypatch):
+    config, running, project = env(clone="1.0.8")
+    clone = _git_clone(config)
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, git_status=" M .claude-plugin/marketplace.json\n", pull_to="1.0.9"))
+    code, report = update_check.update(running, project, latest="1.0.9")
+    assert code == update_check.EXIT_FAILED
+    assert _git_calls(calls) == [["status", "--porcelain", "--untracked-files=no"]]  # no pull
+    assert "local changes" in report["sync"]
+    assert "carries 1.0.8, not the latest 1.0.9" in report["detail"]
+    # A refresh would leave the clone as it is, so the retry shows the person what is in the way.
+    assert report["retry"] == f'git -C "{clone}" status'
+    assert not any(c[0][1:3] == ["plugin", "update"] for c in calls)
+
+
+def test_update_with_a_clone_that_cannot_fast_forward_fails_before_the_plugin_update(env, monkeypatch):
+    config, running, project = env(clone="1.0.8")
+    clone = _git_clone(config)
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, git_pull_code=128, refresh_code=1))
+    code, report = update_check.update(running, project, latest="1.0.9")
+    assert code == update_check.EXIT_FAILED and report["result"] == update_check.FAILED
+    assert "marketplace refresh failed: exit 1: refresh timed out" in report["detail"]
+    assert "clone sync failed: git pull --ff-only exit 128: fatal: Not possible to fast-forward" in report["detail"]
+    # In a terminal, git can ask for credentials and prints its whole error.
+    assert report["retry"] == f'git -C "{clone}" pull --ff-only'
+    assert not any(c[0][1:3] == ["plugin", "update"] for c in calls)
+
+
+def test_update_with_a_clone_behind_latest_but_newer_than_the_install_still_updates(env, monkeypatch):
+    """A clone that cannot reach latest, for example one pinned to a ref, still carries progress."""
+    config, running, project = env(clone="1.0.9")
+    _git_clone(config)
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, git_pull_code=1, update_to="1.0.9"))
+    code, report = update_check.update(running, project, latest="1.0.10")
+    assert code == update_check.EXIT_UPDATED and report["installed"] == "1.0.9"
+    assert "carries 1.0.9, not the latest 1.0.10" in report["detail"]
+    assert any(c[0][1:3] == ["plugin", "update"] for c in calls)
+
+
+def test_update_with_a_clone_that_is_not_a_git_checkout_touches_nothing(env, monkeypatch):
+    _, running, project = env(clone="1.0.8")
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, pull_to="1.0.9"))
+    code, report = update_check.update(running, project, latest="1.0.9")
+    assert code == update_check.EXIT_FAILED
+    assert report["sync"] == "the marketplace clone is not a git checkout"
+    assert _git_calls(calls) == []
+
+
+_CLONE = "C:/x/clone"
+
+
+@pytest.mark.parametrize("sync, expected", [
+    ("the marketplace clone has local changes, so it was left as it is", f'git -C "{_CLONE}" status'),
+    ("git pull --ff-only exit 1: fatal: not on a branch", f'git -C "{_CLONE}" pull --ff-only'),
+    ("git status exit 128: fatal: bad object", f'git -C "{_CLONE}" pull --ff-only'),
+    ("TimeoutExpired: timed out after 60 seconds", f'git -C "{_CLONE}" pull --ff-only'),
+    ("git is not on PATH", f"claude plugin marketplace update {MARKET}"),
+    ("the marketplace clone is not a git checkout", f"claude plugin marketplace update {MARKET}"),
+    (None, f"claude plugin marketplace update {MARKET}"),
+], ids=["local-changes", "pull-failed", "status-failed", "timeout", "no-git", "not-a-checkout", "no-sync"])
+def test_sync_retry_names_the_command_for_each_cause(sync, expected):
+    assert update_check._sync_retry(sync, _CLONE, MARKET) == expected
+
+
+def test_update_cli_passes_latest(env, monkeypatch, capsys):
+    _, running, project = env(clone="1.0.9")
+    calls = []
+    monkeypatch.setattr(shutil_mod(), "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls))
+    code = update_check.main(["update", "--running-root", str(running), "--project-root", str(project),
+                              "--latest", "planwise--v1.0.9"])
+    data = json.loads(capsys.readouterr().out)
+    assert code == update_check.EXIT_UPDATED
+    assert (data["latest"], data["clone"], data["installed"]) == ("1.0.9", "1.0.9", "1.0.9")
+
+
+def test_sync_clone_runs_real_git_on_a_real_clone(tmp_path):
+    """The real producer: a bare remote, a shallow clone of it, and a new commit pushed after."""
+    def git(*args, cwd):
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.test",
+                        "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True, capture_output=True)
+
+    seed = tmp_path / "seed"
+    _plugin(seed / "plugins" / "planwise", "1.0.8")
+    git("init", "-q", "-b", "main", cwd=seed)
+    git("add", "-A", cwd=seed)
+    git("commit", "-q", "-m", "1.0.8", cwd=seed)
+    remote = tmp_path / "remote.git"
+    git("clone", "-q", "--bare", str(seed), str(remote), cwd=tmp_path)
+    clone = tmp_path / "clone"
+    git("clone", "-q", "--depth", "1", remote.as_uri(), str(clone), cwd=tmp_path)
+    _plugin(seed / "plugins" / "planwise", "1.0.9")
+    git("commit", "-q", "-am", "1.0.9", cwd=seed)
+    git("push", "-q", str(remote), "main", cwd=seed)
+    # An untracked file does not block the fast-forward, and it survives it.
+    (clone / "Thumbs.db").write_text("os", encoding="utf-8")
+    assert update_check.sync_clone(clone) is None
+    assert install_check.plugin_version(clone / "plugins" / "planwise") == "1.0.9"
+    assert (clone / "Thumbs.db").read_text(encoding="utf-8") == "os"
+    # A change to a tracked file stops the next sync, and the change survives.
+    manifest = clone / "plugins" / "planwise" / ".claude-plugin" / "plugin.json"
+    manifest.write_text('{"name": "planwise", "version": "mine"}', encoding="utf-8")
+    assert "local changes" in update_check.sync_clone(clone)
+    assert "mine" in manifest.read_text(encoding="utf-8")
 
 
 def shutil_mod():

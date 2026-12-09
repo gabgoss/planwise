@@ -7,7 +7,7 @@
 // only; the script finds the CLI itself.
 import type { CommandInfo, EngineInterface, HttpInit, HttpResponse, PluginOptions, Timer } from 'claude-code'
 
-import { PYTHON_CANDIDATES } from './feedback/names.ts'
+import { PYTHON_CANDIDATES, START_FAILURE_WINDOW_MS } from './feedback/names.ts'
 import { skillNameOf } from './loop/reentry.ts'
 import { compareVersions, latestRelease } from './update/tags.ts'
 import type { PlanwiseUpdateOffer } from '../types'
@@ -30,8 +30,12 @@ export const CACHE_TTL_MS = 6 * 60 * 60 * 1000
 /** The limit on one `update_check.py check` run. */
 export const CHECK_TIMEOUT_MS = 30000
 
-/** The limit on one `update_check.py update` run, which updates the marketplace and the plugin. */
-export const UPDATE_TIMEOUT_MS = 300000
+/**
+ * The limit on one `update_check.py update` run, which updates the marketplace and the plugin. It
+ * covers the script's own limits in sequence: refresh 120 s, git status 60 s, git pull 60 s, a
+ * second refresh 120 s and the plugin update 300 s, 660 s in all, plus a minute of margin.
+ */
+export const UPDATE_TIMEOUT_MS = 720000
 
 /**
  * The delay before a redraw request. On CLI 2.1.330 a card answered while the terminal was still
@@ -255,14 +259,20 @@ export const offerOf = (check: CheckResult): PlanwiseUpdateOffer | null => {
 
 /**
  * Runs `scripts/update_check.py` with each interpreter name in turn, moving on only when the
- * launch rejects. Returns `null` when no python could start.
+ * launch rejects at once. Returns `null` when no python could start. A rejection after the start
+ * window is a run stopped at its timeout, which may have done part of its work, so it is never
+ * re-run with the next name: it returns as a failed run with exit code -1.
  */
 export const runScript = async (host: Pick<Host, 'run' | 'pluginRoot' | 'uiLog'>, args: readonly string[], timeoutMs: number): Promise<RunResult | null> => {
   let lastError: unknown = null
   for (const python of PYTHON_CANDIDATES) {
+    const started = Date.now()
     try {
       return await host.run([python, '-B', host.pluginRoot() + '/scripts/update_check.py', ...args], { timeoutMs })
     } catch (err) {
+      if (Date.now() - started >= START_FAILURE_WINDOW_MS) {
+        return { exitCode: -1, stdout: '', stderr: 'update_check.py ' + String(args[0]) + ' stopped: ' + errText(err) }
+      }
       lastError = err
     }
   }
@@ -455,13 +465,17 @@ const pressProjectUpgrade = async (host: PressHost): Promise<void> => {
 }
 
 /**
- * Update Now on `PLUGIN_BEHIND`: run `update_check.py update`. On `UPDATED` write the marker and
- * switch the card to `RESTART`. On `NEEDS_CONFIRM` show the declared command and the terminal command
- * that lets the person accept it.
+ * Update Now on `PLUGIN_BEHIND`: run `update_check.py update` with the offer's latest version, so the
+ * script confirms the marketplace clone reached it before it updates the plugin. On `UPDATED` write
+ * the marker and switch the card to `RESTART`. Both take the version the script reports as
+ * installed, never the latest release. On `NEEDS_CONFIRM` show the declared command and the terminal
+ * command that lets the person accept it. On a failure, log the terminal command the script names.
  */
 const pressPluginUpdate = async (host: PressHost, offer: PlanwiseUpdateOffer): Promise<void> => {
   const projectRoot = slashed(await host.projectRoot())
-  const result = await runScript(host, ['update', '--running-root', host.pluginRoot(), '--project-root', projectRoot], UPDATE_TIMEOUT_MS)
+  const args = ['update', '--running-root', host.pluginRoot(), '--project-root', projectRoot]
+  if (offer.latest !== null) args.push('--latest', offer.latest)
+  const result = await runScript(host, args, UPDATE_TIMEOUT_MS)
   if (result === null) {
     host.uiLog('update check: no python could start; the plugin was not updated', 'transcript')
     return
@@ -469,12 +483,13 @@ const pressPluginUpdate = async (host: PressHost, offer: PlanwiseUpdateOffer): P
   const parsed = parseJsonLine(result.stdout)
   const outcome = parsed === null ? null : parsed['result']
   if (result.exitCode === 0 && outcome === 'UPDATED') {
-    if (offer.latest !== null) {
+    const installed = textOrNull(parsed['installed'])
+    if (installed !== null) {
       const pending = pendingMapOf(await host.storeGet(PENDING_KEY))
-      pending[slashed(textOrNull(parsed['main_root']) ?? projectRoot)] = { target: offer.latest, writtenAt: await host.now() }
+      pending[slashed(textOrNull(parsed['main_root']) ?? projectRoot)] = { target: installed, writtenAt: await host.now() }
       await host.storeSet(PENDING_KEY, pending)
     }
-    await host.setOffer({ ...offer, verdict: 'RESTART', installed: offer.latest ?? offer.installed })
+    await host.setOffer({ ...offer, verdict: 'RESTART', installed: installed ?? offer.installed })
     return
   }
   if (result.exitCode === 3 && outcome === 'NEEDS_CONFIRM') {
@@ -489,7 +504,11 @@ const pressPluginUpdate = async (host: PressHost, offer: PlanwiseUpdateOffer): P
     return
   }
   const detail = parsed === null ? result.stderr.trim() : String(parsed['detail'] ?? '')
-  host.uiLog('update check: plugin update failed (exit ' + String(result.exitCode) + '): ' + detail, 'transcript')
+  const retry = parsed === null ? null : textOrNull(parsed['retry'])
+  host.uiLog(
+    'update check: plugin update failed (exit ' + String(result.exitCode) + '): ' + detail + (retry === null ? '' : '. Run this in a terminal: ' + retry),
+    'transcript',
+  )
 }
 
 /** Button 2 on `RESTART`: reload plugins. The reload re-runs session.start, which re-checks. */

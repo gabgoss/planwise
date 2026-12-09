@@ -32,15 +32,31 @@ the person runs in a terminal. The pending-upgrade marker lives in the plugin
 store, which only the TypeScript module can write, so this script writes no
 marker file.
 
+With `--latest`, `update` confirms the marketplace refresh before it updates the
+plugin. When the clone still carries an older version than latest, it runs
+`git pull --ff-only` in the clone, with git's prompts off, and refreshes again.
+It touches a clone only when the clone is a git checkout whose tracked files have
+no local changes, and a fast-forward never discards a commit. A clone that stays
+behind latest still updates the plugin when it carries a newer version than the
+install. When it carries nothing newer, the run is `FAILED` before the plugin
+update, and `retry` names the git or refresh command that can move the clone.
+
+`update` reports `UPDATED` only when the version of the install that applies to
+the project rose. `installed` holds that version. A plugin update that exits 0
+and changes no version is `FAILED` with exit code 1, and `retry` holds the
+terminal command that fixes it.
+
 `check()` reads files only. It makes no network call and starts no process.
 
 CLI: python -B update_check.py check  --running-root R --project-root P [--latest V] [--data-dir D]
-     python -B update_check.py update --running-root R --project-root P [--data-dir D]
-Exit codes: check 0, usage 2. update 0 updated, 3 NEEDS_CONFIRM, 1 failed, 2 usage.
+     python -B update_check.py update --running-root R --project-root P [--latest V] [--data-dir D]
+Exit codes: check 0, usage 2. update 0 updated, 3 NEEDS_CONFIRM, 1 failed (a no-op update
+included), 2 usage.
 """
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -70,6 +86,8 @@ MARKER_HOME = "store"
 OPT_OUT_HOME = "userConfig"
 
 UPDATE_TIMEOUT = 300
+# The limit on each git call that brings a stale marketplace clone forward.
+SYNC_TIMEOUT = 60
 TAG_PREFIX = "planwise--v"
 _PLAIN_VERSION = re.compile(r"\d+(?:\.\d+)+")
 # The key a `claude plugin ... --json` result uses when a marketplace declares a command that a
@@ -177,18 +195,11 @@ def is_cache_copy(running_root) -> bool:
     )
 
 
-# --- check -----------------------------------------------------------------
-
-def check(running_root, project_root, latest=None, data_dir=None) -> dict:
-    """Return the verdict and its fields. Reads files only.
-
-    `data_dir` is accepted for the CLI contract and unused: the pending marker
-    lives in the plugin store, so `pending` is always None.
-    """
-    del data_dir  # the store branch reads no marker file
-    config_dir = install_check.default_config_dir()
-    running = install_check.plugin_version(running_root)
-    installed_map = _installed_plugins(config_dir)
+def applicable_install(config_dir, running_root, project_root) -> "tuple[str | None, dict | None, str, str | None]":
+    """The marketplace, the install entry that applies to the project, its install path and its
+    version. Reads `installed_plugins.json` afresh on every call, so a caller can read it before
+    and after `claude plugin update`."""
+    installed_map = _installed_plugins(Path(config_dir))
     marketplace = install_check.marketplace_name(running_root, installed_map)
     entry = None
     if marketplace:
@@ -200,6 +211,26 @@ def check(running_root, project_root, latest=None, data_dir=None) -> dict:
         installed = (install_check.plugin_version(install_path) if install_path else None) or (
             str(entry["version"]) if entry.get("version") else None
         )
+    return marketplace, entry, install_path, installed
+
+
+def at_least(version, target) -> bool:
+    """True when both versions parse and `version` is not older than `target`."""
+    return bool(version) and bool(target) and install_check.compare_versions(version, target) >= 0
+
+
+# --- check -----------------------------------------------------------------
+
+def check(running_root, project_root, latest=None, data_dir=None) -> dict:
+    """Return the verdict and its fields. Reads files only.
+
+    `data_dir` is accepted for the CLI contract and unused: the pending marker
+    lives in the plugin store, so `pending` is always None.
+    """
+    del data_dir  # the store branch reads no marker file
+    config_dir = install_check.default_config_dir()
+    running = install_check.plugin_version(running_root)
+    marketplace, entry, install_path, installed = applicable_install(config_dir, running_root, project_root)
     clone = install_check.marketplace_clone(config_dir, marketplace)[0] if marketplace else None
     record = marketplace_record(config_dir, marketplace)
     pin, config_path = read_pin(project_root)
@@ -279,19 +310,75 @@ def confirm_command(result) -> "str | None":
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def update(running_root, project_root, data_dir=None) -> "tuple[int, dict]":
-    """Refresh the marketplace, then update the plugin. Returns (exit code, report)."""
+def _exit_cause(label, proc) -> str:
+    """`<label> exit N`, then the last line the process printed, when it printed one."""
+    lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+    return f"{label} exit {proc.returncode}" + (f": {lines[-1]}" if lines else "")
+
+
+def sync_clone(location) -> "str | None":
+    """Bring a stale marketplace clone forward with `git pull --ff-only`. Return None on success,
+    else the cause.
+
+    The clone is touched only when it is a git checkout whose tracked files have no local changes.
+    An untracked file does not block it, because `git pull --ff-only` refuses on its own to
+    overwrite an untracked file that an incoming one would replace. A fast-forward never discards
+    a commit. Git reads no input and shows no credential prompt or window, so a remote that asks
+    for credentials fails instead of waiting for input nobody can give.
+    """
+    if not location or not (Path(str(location)) / ".git").exists():
+        return "the marketplace clone is not a git checkout"
+    git = shutil.which("git")
+    if git is None:
+        return "git is not on PATH"
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+
+    def run(*args):
+        return subprocess.run(
+            [git, "-C", str(location), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=SYNC_TIMEOUT, check=False, env=env,
+        )
+
+    try:
+        status = run("status", "--porcelain", "--untracked-files=no")
+        if status.returncode != 0:
+            return _exit_cause("git status", status)
+        if status.stdout.strip():
+            return "the marketplace clone has local changes, so it was left as it is"
+        pull = run("pull", "--ff-only", "--quiet")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if pull.returncode != 0:
+        return _exit_cause("git pull --ff-only", pull)
+    return None
+
+
+def _clone_version(config_dir, marketplace) -> "str | None":
+    return install_check.marketplace_clone(config_dir, marketplace)[0]
+
+
+def _sync_retry(sync, location, marketplace) -> str:
+    """The terminal command that can move a clone the sync left behind. A refresh is the same step
+    that already failed, so it is named only when git never ran on the clone."""
+    if sync and "local changes" in sync:
+        return f'git -C "{location}" status'
+    if sync and sync.startswith(("git status ", "git pull ", "TimeoutExpired")):
+        # In a terminal, git can ask for credentials and prints its full error.
+        return f'git -C "{location}" pull --ff-only'
+    return f"claude plugin marketplace update {marketplace}"
+
+
+def update(running_root, project_root, data_dir=None, latest=None) -> "tuple[int, dict]":
+    """Refresh the marketplace, confirm the clone reached `latest`, then update the plugin.
+    Returns (exit code, report)."""
     del data_dir  # the store branch writes no marker file
     config_dir = install_check.default_config_dir()
-    installed_map = _installed_plugins(config_dir)
-    marketplace = install_check.marketplace_name(running_root, installed_map)
-    entry = None
-    if marketplace:
-        key = f"{install_check.PLUGIN_NAME}@{marketplace}"
-        entry = install_check.applicable_entry(installed_map.get(key) or [], project_root)
+    marketplace, entry, _install_path, before = applicable_install(config_dir, running_root, project_root)
+    latest = parse_version(latest)
     report = {"result": FAILED, "command": None, "retry": None, "marketplace": marketplace,
               "scope": (entry or {}).get("scope"), "argv": None, "refresh": None, "detail": "",
-              "main_root": main_root_of(project_root)}
+              "main_root": main_root_of(project_root), "latest": latest, "clone": None, "sync": None,
+              "installed": before}
     if entry is None or not report["scope"]:
         report["detail"] = "no planwise marketplace install applies to this project"
         return EXIT_FAILED, report
@@ -300,6 +387,31 @@ def update(running_root, project_root, data_dir=None) -> "tuple[int, dict]":
     if exe is None:
         report["detail"] = "claude is not on PATH"
         return EXIT_FAILED, report
+    refresh_retry = f"claude plugin marketplace update {marketplace}"
+    clone = _clone_version(config_dir, marketplace)
+    location = None
+    if latest and not at_least(clone, latest):
+        # The refresh did not bring the clone to the latest release. Fast-forward it, then let the
+        # CLI refresh again so its marketplace cache matches the clone.
+        location = (marketplace_record(config_dir, marketplace) or {}).get("installLocation")
+        cause = sync_clone(location)
+        report["sync"] = cause or "fast-forwarded"
+        if cause is None:
+            report["refresh"] = install_check.refresh(marketplace)
+            clone = _clone_version(config_dir, marketplace)
+    report["clone"] = clone
+    behind = bool(latest) and not at_least(clone, latest)
+    behind_note = ""
+    if behind:
+        causes = [f"marketplace refresh failed: {report['refresh']}" if report["refresh"] else "",
+                  f"clone sync failed: {report['sync']}" if report["sync"] not in (None, "fast-forwarded") else ""]
+        behind_note = (f"the marketplace clone carries {clone or 'no planwise version'}, not the latest {latest}"
+                       + "".join("; " + c for c in causes if c))
+        if not newer(clone, before):
+            # Nothing newer to install, so the plugin update would be a no-op.
+            report["detail"] = behind_note
+            report["retry"] = _sync_retry(report["sync"], location, marketplace)
+            return EXIT_FAILED, report
     scope = report["scope"]
     argv = [exe, "plugin", "update", f"{install_check.PLUGIN_NAME}@{marketplace}", "--scope", scope, "--json"]
     report["argv"] = argv
@@ -331,9 +443,24 @@ def update(running_root, project_root, data_dir=None) -> "tuple[int, dict]":
         lines = (proc.stderr or proc.stdout or "").strip().splitlines()
         report["detail"] = f"exit {proc.returncode}" + (f": {lines[-1]}" if lines else "")
         return EXIT_FAILED, report
-    report["result"] = UPDATED
-    report["detail"] = "restart required to apply"
-    return EXIT_UPDATED, report
+    # A zero exit is not proof of an install: the CLI exits 0 when the clone offers nothing newer.
+    after = applicable_install(config_dir, running_root, project_root)[3]
+    report["installed"] = after
+    if after and (before is None or newer(after, before)):
+        report["result"] = UPDATED
+        report["detail"] = "restart required to apply" + (f"; {behind_note}" if behind_note else "")
+        return EXIT_UPDATED, report
+    report["detail"] = (f"the update finished but planwise is still {after or before or 'not installed'}; "
+                        f"the marketplace clone carries {clone or 'no planwise version'}")
+    if report["refresh"]:
+        report["detail"] += f"; marketplace refresh failed: {report['refresh']}"
+    if report["sync"] not in (None, "fast-forwarded"):
+        report["retry"] = _sync_retry(report["sync"], location, marketplace)
+    elif report["refresh"] or not newer(clone, before):
+        report["retry"] = refresh_retry
+    else:
+        report["retry"] = f"claude plugin update {install_check.PLUGIN_NAME}@{marketplace} --scope {scope}"
+    return EXIT_FAILED, report
 
 
 # --- CLI -------------------------------------------------------------------
@@ -351,13 +478,12 @@ def main(argv=None) -> int:
         cmd.add_argument("--running-root", required=True)
         cmd.add_argument("--project-root", required=True)
         cmd.add_argument("--data-dir", default=None)
-        if name == "check":
-            cmd.add_argument("--latest", default=None)
+        cmd.add_argument("--latest", default=None)
     args = parser.parse_args(argv)
     if args.command == "check":
         _emit(check(args.running_root, args.project_root, latest=args.latest, data_dir=args.data_dir))
         return 0
-    code, report = update(args.running_root, args.project_root, data_dir=args.data_dir)
+    code, report = update(args.running_root, args.project_root, data_dir=args.data_dir, latest=args.latest)
     _emit(report)
     return code
 
