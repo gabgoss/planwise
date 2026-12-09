@@ -18,7 +18,7 @@ registerLoader(stubUrl(loaderSource), import.meta.url)
 
 // The module under test. UPDATE_CHECK_URL points the same tests at another copy of the module.
 const target = process.env.UPDATE_CHECK_URL ?? new URL('../../plugins/planwise/hooks/update-check.ts', import.meta.url).href
-const { onSessionStart, checkNow, pressUpdateNow, cardLines, buttonsOf, CACHE_KEY, PENDING_KEY, CACHE_TTL_MS, REDRAW_MS, HOLD_MS } = await import(target)
+const { onSessionStart, checkNow, pressUpdateNow, runScript, cardLines, buttonsOf, CACHE_KEY, PENDING_KEY, CACHE_TTL_MS, REDRAW_MS, HOLD_MS } = await import(target)
 
 /** Lets the promise chain of a fired timer body run to its end. */
 const flush = async (): Promise<void> => {
@@ -310,7 +310,7 @@ test('11 with no marker for this project, PROJECT_BEHIND sets the offer and runs
 
 test('12 the marker lives in the store under pendingUpgrade, and no script call gets --data-dir', async () => {
   const w = world({
-    update: { exitCode: 0, stdout: JSON.stringify({ result: 'UPDATED' }) + '\n' },
+    update: { exitCode: 0, stdout: JSON.stringify({ result: 'UPDATED', installed: '1.0.9' }) + '\n' },
     check: () => ({ verdict: 'CURRENT', repo: null }),
   })
   w.setOffer({ verdict: 'PLUGIN_BEHIND', running: '1.0.7', installed: '1.0.7', latest: '1.0.9', pin: null, confirmCommand: null, declaredCommand: null })
@@ -391,7 +391,7 @@ test('17 a worktree session finds the marker stored under its main root and runs
 
 test('18 a press from a worktree writes the marker under main_root', async () => {
   const w = world({
-    update: { exitCode: 0, stdout: JSON.stringify({ result: 'UPDATED', main_root: MAIN }) + '\n' },
+    update: { exitCode: 0, stdout: JSON.stringify({ result: 'UPDATED', installed: '1.0.9', main_root: MAIN }) + '\n' },
     check: () => ({ verdict: 'CURRENT', repo: null }),
   })
   w.setOffer({ verdict: 'PLUGIN_BEHIND', running: '1.0.7', installed: '1.0.7', latest: '1.0.9', pin: null, confirmCommand: null, declaredCommand: null })
@@ -399,6 +399,69 @@ test('18 a press from a worktree writes the marker under main_root', async () =>
   const written = w.store.get(PENDING_KEY) as Record<string, { target: string }>
   assert.equal(written[MAIN]?.target, '1.0.9')
   assert.equal(written[SLASHED], undefined)
+})
+
+test('19 the RESTART card and marker name the version the script installed, not latest', async () => {
+  const w = world({
+    update: { exitCode: 0, stdout: JSON.stringify({ result: 'UPDATED', installed: '1.0.8' }) + '\n' },
+    check: () => ({ verdict: 'CURRENT', repo: null }),
+  })
+  w.setOffer({ verdict: 'PLUGIN_BEHIND', running: '1.0.7', installed: '1.0.7', latest: '1.0.9', pin: null, confirmCommand: null, declaredCommand: null })
+  await pressUpdateNow(w.host as never)
+  const written = w.store.get(PENDING_KEY) as Record<string, { target: string }>
+  assert.equal(written[SLASHED]?.target, '1.0.8')
+  const shown = lastOffer(w) as { verdict: string; installed: string }
+  assert.equal(shown.verdict, 'RESTART')
+  assert.equal(shown.installed, '1.0.8')
+  assert.ok((cardLines(shown) as string[])[0]!.includes('Planwise 1.0.8 is installed'))
+})
+
+test('20 a no-op update logs the terminal command and keeps the PLUGIN_BEHIND offer', async () => {
+  const report = { result: 'FAILED', detail: 'the update finished but planwise is still 1.0.7', retry: 'claude plugin marketplace update planwise-marketplace' }
+  const w = world({ update: { exitCode: 1, stdout: JSON.stringify(report) + '\n' }, check: () => ({ verdict: 'CURRENT', repo: null }) })
+  w.setOffer({ verdict: 'PLUGIN_BEHIND', running: '1.0.7', installed: '1.0.7', latest: '1.0.9', pin: null, confirmCommand: null, declaredCommand: null })
+  await pressUpdateNow(w.host as never)
+  assert.equal(w.offers.length, 0)
+  assert.equal(w.storeSets.filter((s) => s.key === PENDING_KEY).length, 0)
+  const line = w.logs.find((l) => l.to === 'transcript' && l.text.includes('plugin update failed (exit 1)'))
+  assert.ok(line !== undefined && line.text.endsWith('Run this in a terminal: ' + report.retry))
+})
+
+test('22 a run stopped late is never re-run with the next python; a failed start still moves on', async () => {
+  const realNow = Date.now
+  let clock = 0
+  Date.now = () => clock
+  try {
+    const late: (readonly string[])[] = []
+    const lateHost = {
+      pluginRoot: () => 'C:/plugins/planwise',
+      uiLog: () => undefined,
+      run: async (argv: readonly string[]) => {
+        late.push(argv)
+        clock += 700_000 // the update ran until its timeout, and may have done part of its work
+        throw new Error('timed out')
+      },
+    }
+    const stopped = await runScript(lateHost as never, ['update'], 720_000)
+    assert.equal(late.length, 1)
+    assert.equal(stopped?.exitCode, -1)
+    assert.ok(stopped?.stderr.includes('update_check.py update stopped: '))
+
+    const early: (readonly string[])[] = []
+    const earlyHost = { ...lateHost, run: async (argv: readonly string[]) => (early.push(argv), Promise.reject(new Error('ENOENT'))) }
+    assert.equal(await runScript(earlyHost as never, ['check'], 30_000), null)
+    assert.ok(early.length > 1)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('21 Update Now passes the offer latest, so the script can confirm the marketplace clone', async () => {
+  const w = world({ update: { exitCode: 0, stdout: JSON.stringify({ result: 'UPDATED', installed: '1.0.9' }) + '\n' }, check: () => ({ verdict: 'CURRENT', repo: null }) })
+  w.setOffer({ verdict: 'PLUGIN_BEHIND', running: '1.0.7', installed: '1.0.7', latest: '1.0.9', pin: null, confirmCommand: null, declaredCommand: null })
+  await pressUpdateNow(w.host as never)
+  const updateRun = w.runs.find((a) => a.includes('update'))!
+  assert.deepEqual(updateRun.slice(updateRun.indexOf('--latest')), ['--latest', '1.0.9'])
 })
 
 test('14 an unset update_check behaves as on: a stale cache fetches', async () => {
