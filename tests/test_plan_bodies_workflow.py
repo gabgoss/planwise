@@ -23,6 +23,7 @@ SCRIPT = Path(os.environ.get("PLAN_BODIES_JS") or PLUGIN_DIR / "workflows" / "pl
 PLAN_BUILD = PLUGIN_DIR / "scripts" / "plan_build.py"
 PREFLIGHT_AGENT = PLUGIN_DIR / "agents" / "plan-preflight.md"
 HANDLER = PLUGIN_DIR / "handlers" / "plan-Part-2-GatherAndGenerate.md"
+PLAN_AUTHOR = PLUGIN_DIR / "agents" / "plan-author.md"
 
 PHASES_RE = re.compile(r"phases:\s*\[(.*?)\]\s*,?\s*\n\}", re.DOTALL)
 PHASE_TITLE_RE = re.compile(r"\{\s*title:\s*'([^']+)'")
@@ -103,7 +104,7 @@ def test_every_agent_call_names_a_declared_phase():
     assert undeclared == []
 
 
-STAGE_TIERS = {  # phase title: (model, effort) each untyped agent() call must name
+STAGE_TIERS = {  # phase title: (model, effort) each agent() call of these phases must name
     "Read": ("sonnet", "medium"),
     "Author": ("opus", "high"),
     "Review": ("sonnet", "high"),
@@ -121,8 +122,8 @@ def stage_tier_problems(text):
     for option in AGENT_OPTIONS_RE.findall(text):
         phase = OPTIONS_PHASE_RE.search(option)
         title = phase.group(1) if phase else "(no phase)"
-        if "agentType:" in option:
-            continue  # a typed agent takes both values from its agent definition
+        if "agentType:" in option and title not in STAGE_TIERS:
+            continue  # a typed call outside the pinned phases takes both values from its agent definition
         seen.add(title)
         model = OPTIONS_MODEL_RE.search(option)
         effort = OPTIONS_EFFORT_RE.search(option)
@@ -130,7 +131,7 @@ def stage_tier_problems(text):
         if found != STAGE_TIERS.get(title):
             problems.append(f"{title}: {found} != {STAGE_TIERS.get(title)}")
     for title in sorted(set(STAGE_TIERS) - seen):
-        problems.append(f"{title}: no untyped agent() call found")
+        problems.append(f"{title}: no agent() call found")
     return problems
 
 
@@ -146,6 +147,45 @@ def test_stage_tier_check_fails_on_an_unpinned_call():
     bad = text.replace(", model: 'opus', effort: 'high' }", " }")
     assert bad != text, "the author stage's pinned options were not found in " + str(SCRIPT)
     assert stage_tier_problems(bad) == ["Author: (None, None) != ('opus', 'high')"]
+
+
+def test_author_stage_runs_as_the_plan_author_agent():
+    # The author runs typed, for the agent's turn ceiling and tool denials, and still names its tier.
+    options = [o for o in AGENT_OPTIONS_RE.findall(script_text()) if "phase: 'Author'" in o]
+    assert len(options) == 1, options
+    for needle in ("agentType: 'planwise:plan-author'", "model: 'opus'", "effort: 'high'"):
+        assert needle in options[0], (needle, options[0])
+    assert "\nname: plan-author\n" in PLAN_AUTHOR.read_text(encoding="utf-8")
+
+
+LIFT_SENTENCE = "The five-block stop in your budget rules does not apply to this run"
+AUTHOR_PROMPT_RE = re.compile(r"function authorPrompt\(session\) \{(.*?)\n\}", re.DOTALL)
+
+
+def author_prompt_problems(text):
+    """One line per way the workflow author prompt fails to lift the five-block stop."""
+    match = AUTHOR_PROMPT_RE.search(text)
+    if not match:
+        return ["authorPrompt function not found"]
+    body = match.group(1)
+    problems = []
+    if LIFT_SENTENCE not in body:
+        problems.append("the prompt does not lift the five-block stop")
+    if "/agents/plan-author.md" in body:
+        problems.append("the prompt still points at the agent file the typed agent already holds")
+    return problems
+
+
+def test_author_prompt_lifts_the_five_block_stop():
+    assert author_prompt_problems(script_text()) == []
+
+
+def test_author_prompt_check_fails_without_the_lift():
+    # Known-bad arm: the same script with the lift sentence replaced by an empty string.
+    text = script_text()
+    bad = text.replace(LIFT_SENTENCE, "")
+    assert bad != text, "the lift sentence was not found in " + str(SCRIPT)
+    assert author_prompt_problems(bad) == ["the prompt does not lift the five-block stop"]
 
 
 def test_meta_phase_models_match_the_stage_calls():
