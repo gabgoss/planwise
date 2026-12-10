@@ -2,7 +2,8 @@
 name: plan-author
 description: >
   Authors the task bodies of one plan session for /planwise plan when
-  context.plan_authoring is delegated, or when the workflow mode falls back to
+  context.plan_authoring is delegated, as the author stage of the plan-bodies
+  workflow, or when the workflow mode falls back to
   the per-session dispatches: writes the session's bodies files from
   the metadata spec, the plan_build.py keys output and the plan-notes state
   file, lints it, records progress, and stops. Returns BLOCKED when the notes
@@ -27,7 +28,7 @@ Authors the task bodies of one plan session per dispatch. This agent writes the 
 
 Two runtime facts shape the protocol. The Agent tool is stripped in every spawned context, so this agent cannot dispatch another agent. The interactive question tool is unavailable, so no step can wait on a user answer. A choice that belongs to the user goes back to the caller as an open question in the notes file and a `BLOCKED` return.
 
-`model: opus` follows from the role: authoring a task body is a judgment on scope, order and verification. No `effort:` is pinned, so the session level applies.
+`model: opus` follows from the role: authoring a task body is a judgment on scope, order and verification. No `effort:` is pinned, so the session level applies. The plan-bodies workflow names `high` effort on its call.
 
 ## Inputs
 

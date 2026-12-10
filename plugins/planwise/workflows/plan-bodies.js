@@ -27,7 +27,9 @@ export const meta = {
 // - The workflow runs only the per-session lint. The whole-plan lint and the build
 //   belong to the caller, because the per-session lint prints no plan summary line.
 // - No stage inherits the session's model or effort. The preflight agent takes both from
-//   its agent definition. Every other agent() call names its own model and effort:
+//   its agent definition. The author runs as the plan-author agent type, for its turn
+//   ceiling and tool denials, and still names opus high on its call. Every other agent()
+//   call names its own model and effort:
 //   read sonnet medium, author opus high, review sonnet high, apply sonnet medium.
 //   The author and review values match agents/plan-author.md and agents/plan-reviewer.md,
 //   and the other two follow the role-class rule of references/agent-authoring.md.
@@ -337,7 +339,7 @@ const CALLER_ACTIONS = [
 
 function authorPrompt(session) {
   return [
-    'Author the bodies of plan session ' + session + '. Follow the protocol in ' + pluginRoot + '/agents/plan-author.md, Steps 1 to 3, with the changes listed under "This run".',
+    'Author the bodies of plan session ' + session + '. Follow your plan-author protocol, Steps 1 to 3, with the changes listed under "This run".',
     'Inputs:',
     '  plugin_root: ' + pluginRoot,
     '  planwise_root: ' + planwiseRoot,
@@ -360,6 +362,8 @@ function authorPrompt(session) {
     '  - Never write to the notes file\'s Open Questions section. Return each question only in open_questions in your result.',
     '  - The caller started this run with Open Questions reading none. Never return BLOCKED because of an entry another session wrote in the notes file.',
     '  - Leave the Plan Boundary Note to the caller. Do not rewrite it.',
+    '  - Write every document block of this session in this dispatch. The five-block stop in your budget rules does not apply to this run. Your other budget rules still apply.',
+    '  - End with the result object, not the status block of your Step 4.',
     '  - Never run build and never run the lint without --session. The caller owns both.',
     '  - ' + NO_QUESTIONS,
     CALLER_ACTIONS,
@@ -405,7 +409,7 @@ function stopped(session, stage) {
 }
 
 const sessionResults = await pipeline(input.sessions, async session => {
-  const author = await agent(authorPrompt(session), { label: 'author ' + session, phase: 'Author', schema: authorSchema, model: 'opus', effort: 'high' })
+  const author = await agent(authorPrompt(session), { label: 'author ' + session, phase: 'Author', agentType: 'planwise:plan-author', schema: authorSchema, model: 'opus', effort: 'high' })
   if (!author) return stopped(session, 'author')
   const paths = asList(author.bodies_paths).filter(p => typeof p === 'string' && p.length > 0)
   const base = {
