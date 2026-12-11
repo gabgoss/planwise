@@ -35,6 +35,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scr
 sys.path.insert(0, str(SCRIPTS))
 
 import auto_run
+import plan_chain
 from resolve_next_session import first_open_session
 
 CONFIG_YAML_FIXTURE = """project:
@@ -127,6 +128,65 @@ class TestPlanRunsDirInvisible(_PlanRunsFixtureBase):
         after = self.script("reconcile_plans.py")
         self.assertEqual(after, before)
         self.assertNotIn("Plan-Runs", after)
+
+
+class TestPlanChainsDirInvisible(_PlanRunsFixtureBase):
+    """`Plan-Chains/` holds one chain state file per plan chain, beside the plan folders.
+
+    The chain file is written by `plan_chain.py --init`, the folder's only writer.
+    """
+
+    def plant_chains_dir(self) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = plan_chain.main(["--config", str(self.config_path), "--init",
+                                    "--input", "prompt", "--mode", "unattended"])
+        payload = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(code, 0, payload)
+        self.assertEqual([p.name for p in self.chains_dir.iterdir()], [f"{payload['run']}.json"])
+        return payload["run"]
+
+    def setUp(self):
+        super().setUp()
+        self.chains_dir = self.plans_dir / "Plan-Chains"
+
+    def test_first_open_session_ignores_chains_dir(self):
+        before = first_open_session(self.master_path, self.root)
+        self.assertEqual(len(before), 1)
+        self.plant_chains_dir()
+        self.assertEqual(first_open_session(self.master_path, self.root), before)
+
+    def _assert_cli_unchanged(self, name: str, *argv: str) -> None:
+        before = self.script(name, *argv)
+        self.assertTrue(before.startswith("exit 0"), before)
+        self.plant_chains_dir()
+        after = self.script(name, *argv)
+        self.assertEqual(after, before)
+        self.assertNotIn("Plan-Chains", after)
+
+    def test_generate_plans_index_ignores_chains_dir(self):
+        self._assert_cli_unchanged("generate_plans_index.py", "--dry-run", "--json")
+
+    def test_list_plans_ignores_chains_dir(self):
+        self._assert_cli_unchanged("list_plans.py")
+
+    def test_reconcile_plans_ignores_chains_dir(self):
+        self._assert_cli_unchanged("reconcile_plans.py")
+
+    def test_auto_run_status_names_no_chain(self):
+        def status() -> str:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = auto_run.main(["--config", str(self.config_path), "--status"])
+            self.assertEqual(code, 0, out.getvalue())
+            return out.getvalue()
+
+        before = status()
+        run = self.plant_chains_dir()
+        after = status()
+        self.assertEqual(after, before)
+        self.assertNotIn(run, after)
+        self.assertNotIn("Plan-Chains", after)
 
 
 if __name__ == "__main__":

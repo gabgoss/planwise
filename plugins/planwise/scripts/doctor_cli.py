@@ -777,8 +777,17 @@ def _doctor_config_parse_check(cfg: "InitConfig") -> dict | None:
         lines.append(
             "      action:  set the key in config.yaml, or delete it to use the default."
         )
+    bad_chain = _bad_chain_keys(parsed)
+    if bad_chain:
+        lines.append("  ! These plan chain keys hold a value that is not a boolean, so they read false:")
+        for key, value in bad_chain:
+            lines.append(f"      context.{key}: {value!r} (use true or false)")
+        lines.append(
+            "      action:  set the key in config.yaml to true or false, or delete it."
+        )
     return {"state": "ok", "report": "\n".join(lines), "missing_project_keys": missing,
-            "bad_launch_keys": [key for key, _ in bad_launch]}
+            "bad_launch_keys": [key for key, _ in bad_launch],
+            "bad_chain_keys": [key for key, _ in bad_chain]}
 
 
 def _bad_launch_keys(parsed) -> list[tuple[str, object]]:
@@ -800,6 +809,19 @@ def _bad_launch_keys(parsed) -> list[tuple[str, object]]:
         if not (isinstance(effort, str) and effort.strip().lower() in LAUNCH_EFFORT_LEVELS):
             bad.append(("launch_effort", effort))
     return bad
+
+
+def _bad_chain_keys(parsed) -> list[tuple[str, object]]:
+    """The `context` plan chain keys that are set to a value that is not a boolean.
+
+    An absent key is fine: the loader reads false. A bare `on` or `off` is a
+    YAML boolean, so it is fine too.
+    """
+    context = parsed.get("context") if isinstance(parsed, dict) else None
+    if not isinstance(context, dict):
+        return []
+    return [(key, context[key]) for key in ("plan_auto_run", "skip_review")
+            if key in context and not isinstance(context[key], bool)]
 
 
 def _norm_path(p: "str | Path") -> str:

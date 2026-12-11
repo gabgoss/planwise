@@ -1245,6 +1245,33 @@ def get_launch_config(config: dict) -> dict:
     return {"launch_model": model, "launch_effort": effort}
 
 
+def get_plan_chain_config(config: dict) -> dict:
+    """The settings of the unattended plan chain, with defaults.
+
+    * plan_auto_run -> `context.plan_auto_run`, default False. True turns the
+      chain on.
+    * skip_review   -> `context.skip_review`, default False. True skips the
+      review step of the chain.
+    * gate_limit    -> the `window` of `context.token_saver_session_checkpoint`,
+      default 400000. It is read through get_token_saver_extension_config, so
+      the chain and the run handler share one limit and one coercion.
+
+    Only a YAML boolean counts for the two flags. A quoted word, a number or
+    None reads as False, and /planwise doctor reports the key.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        context = {}
+    flags = {}
+    for key in ("plan_auto_run", "skip_review"):
+        value = context.get(key)
+        flags[key] = value if isinstance(value, bool) else False
+    checkpoint = get_token_saver_extension_config(config if isinstance(config, dict) else {})[
+        "token_saver_session_checkpoint"
+    ]
+    return {**flags, "gate_limit": checkpoint["window"]}
+
+
 def get_auto_run_land(config: dict) -> str:
     """Whether a finished auto run lands its branch by itself: "on" or "off".
 
