@@ -274,7 +274,7 @@ Those two defaults are chosen operating points derived from measured accumulatio
 Two tool families share a word. The **Agent tool** spawns a subagent. The **Task tools** (`TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList`) are the session checklist shown by `Ctrl+T`, and they replaced the legacy `TodoWrite`. This section governs the Task tools only.
 
 > [!gate] Presence Gate
-> The Task tools are present only when `TaskCreate` appears in the session's tool list. Since Claude Code 2.1.233 they are absent on Opus 4.8, Sonnet 5, Fable 5, Mythos 5 and newer models unless the project opts in. The opt-in is `"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"` in the `env` block of `.claude/settings.json`. Check the tool list. Never infer presence from the model name or the client.
+> The Task tools are present only when `TaskCreate` appears in the session's tool list. A name in the deferred-tools list counts as present. Since Claude Code 2.1.233 they are absent on Opus 4.8, Sonnet 5, Fable 5, Mythos 5 and newer models unless the project opts in. The opt-in is `"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"` in the `env` block of `.claude/settings.json`. Check the tool list. Never infer presence from the model name or the client.
 
 > [!decide] Track Selection
 > | If... | Then... |

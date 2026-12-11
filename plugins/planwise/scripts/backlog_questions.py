@@ -20,7 +20,8 @@ a single-line JSON object:
   --fold (--id N | --all) [--dry-run]  move every `## Loop Decision Needed`
                                        section into a block; --dry-run
                                        prints the plan and writes nothing
-  --answer --id N --q K --text-file F  fill the empty `Answer:` line of `### Q{K}.`
+  --answer --id N --q K --text-file F  fill the empty `Answer:` line of `### Q{K}.`,
+                                       or add one at the block's end when it has none
   --list [--id N] [--json]             print every unanswered block over the
                                        backlog index, then the count of
                                        sections still to fold; reads only. An
@@ -108,11 +109,22 @@ _OPTIONS_LABEL = "Options:"
 _RECOMMENDATION_LABEL = "Recommendation:"
 _EVIDENCE_LABEL = "Evidence:"
 _BLOCK_LABELS = (_OPTIONS_LABEL, _RECOMMENDATION_LABEL, _EVIDENCE_LABEL)
-# `(A) first (B) second` -> the letters and the texts between them.
-_CHOICE_SPLIT_RE = re.compile(r"\(([A-Z])\)\s*")
-# `A. why`, `(A) why`, `A: why`, `A) why` -> the letter and the reason. A bare
-# capital followed by a space (`I think ...`) is prose, not a letter.
-_RECOMMENDED_RE = re.compile(r"^(?:\(([A-Z])\)|([A-Z])[.:)])\s*(.*)$", re.DOTALL)
+# The order a one-line block writes its labels in.
+_QUESTION_LABEL = "Question:"
+_LABEL_ORDER = (_QUESTION_LABEL, *_BLOCK_LABELS)
+_LABEL_AFTER_SPACE_RE = re.compile(r"(?<=\s)(" + "|".join(re.escape(label) for label in _LABEL_ORDER) + ")")
+# `(A) first (B) second` -> the letters and the texts between them. A letter in
+# parentheses directly after a letter or digit (`f(a)`) stays prose. The letter
+# is upper-cased when it is read, and lower-case letters count only on a line
+# that holds no capital letter (see `_choices`).
+_CHOICE_SPLIT_RE = re.compile(r"(?<![A-Za-z0-9])\(([A-Za-z])\)\s*")
+# `A. why`, `(A) why`, `(a). why`, `A: why`, `A) why` -> the letter and the
+# reason. A bare capital followed by a space (`I think ...`) is prose, not a
+# letter. A bare lower-case letter counts only when white space or the line end
+# follows its punctuation, so `e.g. keep both` stays prose.
+_RECOMMENDED_RE = re.compile(
+    r"^(?:\(([A-Za-z])\)[.:]?|([A-Z])[.:)]|([a-z])[.:)](?=\s|$))\s*(.*)$", re.DOTALL
+)
 # The item sections the brief reads the first paragraph of.
 _SUMMARY_TITLE = "Summary"
 _PROBLEM_TITLE = "Problem"
@@ -152,7 +164,7 @@ def validate_question_text(
     if max_chars is not None and len(text) > max_chars:
         raise QuestionError(
             f"{label} is {len(text)} characters; the cap is {max_chars}. "
-            "Write it as: Question: ... Options: (A) ... (B) ... Evidence: at most 3 lines."
+            "Write one line each: Question: ..., Options: (A) ... (B) ..., Evidence: at most 3 lines."
         )
     body = text.replace("\r\n", "\n").strip()
     lines = body.split("\n")
@@ -384,12 +396,12 @@ def fold_item(path: Path, dry_run: bool = False) -> dict:
 def answer_question(path: Path, number: int, text: str, today: str | None = None) -> None:
     """Fill the empty `Answer:` line of `### Q{number}.` with `Answer: {date}: {text}`.
 
+    A block with no `Answer:` line gets one after its last non-blank line.
     Later lines of a multi-line text are indented two spaces. Raises
     QuestionError, before any write, on an empty text, a heading line, an
     unfenced thematic-break line in the text (it would end the section), an
     unclosed fence (in the text, the item file, or the item as it would be
-    written), an absent block, an answered block, or a block with no empty
-    `Answer:` line.
+    written), an absent block, or an answered block.
     """
     answer = text.replace("\r\n", "\n").strip()
     if not answer:
@@ -420,11 +432,17 @@ def answer_question(path: Path, number: int, text: str, today: str | None = None
     if block_answered(lines, flags, *block):
         raise QuestionError(f"Q{number} is already answered")
     at = next((i for i in range(block[0] + 1, block[1]) if not flags[i] and _EMPTY_ANSWER_RE.match(lines[i])), None)
-    if at is None:
-        raise QuestionError(f"Q{number} has no empty Answer: line")
     first, *rest = answer.split("\n")
     date = today or datetime.now().astimezone().date().isoformat()
-    lines[at:at + 1] = [f"Answer: {date}: {first}", *(("  " + line) if line.strip() else "" for line in rest)]
+    filled = [f"Answer: {date}: {first}", *(("  " + line) if line.strip() else "" for line in rest)]
+    if at is None:
+        # A block written by hand may carry no `Answer:` line: add one after its last non-blank line.
+        at = block[1]
+        while at > block[0] + 1 and not lines[at - 1].strip():
+            at -= 1
+        lines[at:at] = filled
+    else:
+        lines[at:at + 1] = filled
     result = body[:span[0]] + "\n".join(lines) + body[span[1]:]
     if fence_left_open(result):
         # A fence opened on the Answer: line itself is not a fence, so its
@@ -448,12 +466,17 @@ def _choices(options: str | None) -> list[dict]:
     """`Options: (A) first (B) second` -> `[{"letter": "A", "text": "first"}, ...]`."""
     if not options:
         return []
-    parts = _CHOICE_SPLIT_RE.split(options[len(_OPTIONS_LABEL):])
+    body = options[len(_OPTIONS_LABEL):]
+    markers = list(_CHOICE_SPLIT_RE.finditer(body))
+    if any(marker.group(1).isupper() for marker in markers):
+        # A capital letter marks the options, so `(b)` inside an option's text is prose.
+        markers = [marker for marker in markers if marker.group(1).isupper()]
     found = []
-    for letter, text in zip(parts[1::2], parts[2::2]):
+    for marker, following in zip(markers, [*markers[1:], None]):
+        text = body[marker.end():following.start() if following else len(body)]
         text = text.strip().rstrip(",;").strip()
         if text:
-            found.append({"letter": letter, "text": text})
+            found.append({"letter": marker.group(1).upper(), "text": text})
     return found
 
 
@@ -464,7 +487,29 @@ def _recommended(recommendation: str | None) -> tuple[str | None, str | None]:
     match = _RECOMMENDED_RE.match(recommendation)
     if match is None:
         return None, recommendation
-    return match.group(1) or match.group(2), match.group(3).strip() or None
+    letter = match.group(1) or match.group(2) or match.group(3)
+    return letter.upper(), match.group(4).strip() or None
+
+
+def _split_labels(line: str) -> list[str]:
+    """Split a one-line block at each later label, in the order Question, Options, Recommendation, Evidence.
+
+    Only a line that starts with `Question:`, `Options:` or `Recommendation:`
+    is split, and only at a label that comes later in that order and follows
+    white space. A line that starts with no label, or with `Evidence:`, comes
+    back whole.
+    """
+    first = next((label for label in _LABEL_ORDER if line.startswith(label)), None)
+    if first is None or first == _EVIDENCE_LABEL:
+        return [line]
+    rank = _LABEL_ORDER.index(first)
+    starts = [0]
+    for found in _LABEL_AFTER_SPACE_RE.finditer(line):
+        later = _LABEL_ORDER.index(found.group(1))
+        if later > rank:
+            starts.append(found.start())
+            rank = later
+    return [line[a:b].strip() for a, b in zip(starts, [*starts[1:], len(line)])]
 
 
 def unanswered_questions(text: str) -> list[dict]:
@@ -488,6 +533,7 @@ def unanswered_questions(text: str) -> list[dict]:
         title = lines[start][_QUESTION_HEADING_RE.match(lines[start]).end():].lstrip(". ").strip()
         body = [lines[i].strip() for i in range(start + 1, end) if not flags[i] and lines[i].strip()]
         body = [line for line in body if not _LOOP_MARKER_RE.match(line) and not _EMPTY_ANSWER_RE.match(line)]
+        body = [part for line in body for part in _split_labels(line)]
         title_index = None
         if not title or title.startswith(_LOOP_TITLE):
             title_index = next((n for n, line in enumerate(body) if not line.startswith(_BLOCK_LABELS)), None)

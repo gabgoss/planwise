@@ -896,23 +896,31 @@ def cmd_post(args: argparse.Namespace) -> int:
         _set_related_line(promoted, related)
     except OSError:
         return _kept("the draft file could not be updated", promoted)
+    # The privacy gate scans the promoted draft first, on both routes. A retry never rebuilds that file,
+    # so an edit to the file the refusal names changes the next result. The line number is its own.
+    try:
+        verdict, found, line, _data = feedback_drafts.prepare_post(promoted, include_environment=include_environment, repo=repo)
+    except feedback_drafts._CONFIG_ERRORS:
+        return _kept("the privacy check could not run", promoted)
+    if verdict != "clean":
+        # The record goes beside the promoted draft on both routes, before the kept line prints.
+        _record_block(promoted, found, line, route)
+        return _kept(f"the privacy check blocked it ({found} at line {line})", promoted)
     posted = promoted
     if route == "comment" and number is not None:
+        # The comment draft is rebuilt from the prepared promoted draft on every run, so it is never the named file.
         posted = promoted.with_name(_comment_draft_name(number, promoted))
         try:
             feedback_drafts._write(posted, COMMENT_LEAD_IN.format(title=title) + "\n\n" + feedback_drafts._read(promoted))
         except OSError:
             return _kept("the comment draft could not be written", promoted)
-
-    # The privacy gate runs on the exact file the route posts, after the last write to it.
-    try:
-        verdict, found, line, _data = feedback_drafts.prepare_post(posted, include_environment=include_environment, repo=repo)
-    except feedback_drafts._CONFIG_ERRORS:
-        return _kept("the privacy check could not run", posted)
-    if verdict != "clean":
-        # The record goes beside the promoted draft on both routes, before the kept line prints.
-        _record_block(promoted, found, line, route)
-        return _kept(f"the privacy check blocked it ({found} at line {line})", posted)
+        # The promoted draft is clean, so a block here sits in the lead-in line, which holds the title.
+        try:
+            verdict, found, _line, _data = feedback_drafts.prepare_post(posted, include_environment=include_environment, repo=repo)
+        except feedback_drafts._CONFIG_ERRORS:
+            return _kept("the privacy check could not run", posted)
+        if verdict != "clean":
+            return _kept(f"the privacy check blocked its title ({found})", promoted)
     # The issue route sends the title outside the body file, so the same rules scan it too.
     if route == "issue":
         title_hit = feedback_drafts.scan_post_bytes(title.encode("utf-8", errors="surrogateescape"), repo)

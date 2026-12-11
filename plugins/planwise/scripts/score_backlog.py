@@ -41,7 +41,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from config_loader import get_scoring_weights, load_config
-from constants import OPEN_STATUSES
+from constants import CLOSED_STATUSES, OPEN_STATUSES
 
 # The frontmatter readers live in `item_frontmatter` and are re-exported here for existing importers.
 from item_frontmatter import (
@@ -56,10 +56,12 @@ from item_frontmatter import (
 from item_shape import (
     _ANSWER_LINE_RE,  # noqa: F401 -- re-exported for callers of score_backlog
     _H2_RE,
+    _NUMBERED_RE,
     _QUESTION_HEADING_RE,  # noqa: F401 -- re-exported for callers of score_backlog
     REFINED_SECTION_HEADINGS,
     _blank_fenced_blocks,
     _longest_numbered_run,
+    _reads_true,
     _section_spans,
     compute_item_shape,
     read_item_sections,  # noqa: F401 -- re-exported for callers of score_backlog
@@ -885,12 +887,57 @@ def reconcile_route_hint(
     }
 
 
+_WHOLE_NUMBER_RE = re.compile(r"(?<!\d)\d+(?!\d)")
+
+
+def ready_to_close_block(frontmatter: dict, blocking_rows: list[tuple[str, str]] | None) -> dict | None:
+    """Whether a decomposed parent has every sub-item closed, or None.
+
+    `blocking_rows` holds the `(row id, status)` pair of every row whose
+    `blocks:` names this item (`parse_backlog.blocking_rows_map`). A sub-item
+    is such a row that a numbered step of the item's own `## Resolution`
+    names. A step names a row when it holds the row's id as a whole-number
+    token, so a linked id and a bare id both count. The step's own leading
+    number is not a token. A fence in `## Resolution` is not read.
+
+    Returns None unless the item does not read `refined: true` (a missing
+    key counts as unrefined, as everywhere else) and at least one step
+    names a blocking row. A refined item, or a prerequisite that no
+    step names, never makes a parent. Otherwise returns `sub_items` (the row
+    ids), `closed` (how many of them are COMPLETE or CLOSED) and `ready`:
+    at least one sub-item, and every row that blocks the item closed.
+    """
+    if not blocking_rows or _reads_true(frontmatter.get("refined")):
+        return None
+    body = frontmatter.get("_body") or ""
+    blanked = _blank_fenced_blocks(body)
+    span = _section_spans(blanked).get("Resolution")
+    if span is None:
+        return None
+    lines, blank_lines = body.split("\n"), blanked.split("\n")
+    named: set[str] = set()
+    for index in range(*span):
+        match = _NUMBERED_RE.match(blank_lines[index])
+        if match:
+            named.update(normalize_id(token) for token in _WHOLE_NUMBER_RE.findall(lines[index][match.end():]))
+    sub_items = [(row_id, status) for row_id, status in blocking_rows if normalize_id(row_id) in named]
+    if not sub_items:
+        return None
+    closed = sum(1 for _row_id, status in sub_items if status in CLOSED_STATUSES)
+    return {
+        "sub_items": [row_id for row_id, _status in sub_items],
+        "closed": closed,
+        "ready": all(status in CLOSED_STATUSES for _row_id, status in blocking_rows),
+    }
+
+
 def compute_route_signals(
     item: dict,
     frontmatter: dict,
     config: dict | None = None,
     *,
     open_blockers: list[str] | None = None,
+    blocking_rows: list[tuple[str, str]] | None = None,
 ) -> dict:
     """The mechanical signal vector for one open item, plus the provisional
     route `decide_route` derives from it.
@@ -936,6 +983,11 @@ def compute_route_signals(
     The result repeats it and sets `routable` to False when it names an id.
     Both are None when the caller passes nothing. The gate never changes the
     route letter.
+
+    `blocking_rows` is the caller's entry from `parse_backlog.blocking_rows_map`.
+    The result's `ready_to_close` is `ready_to_close_block` over it: None for
+    an item that is no decomposed parent, and for a caller that passes nothing.
+    It never changes the route letter either.
     """
     raw_body = frontmatter.get("_body") or ""
     loop_body, _ = strip_loop_sections(raw_body)
@@ -1069,6 +1121,7 @@ def compute_route_signals(
         "branch": branch,
         "open_blockers": open_blockers,
         "routable": None if open_blockers is None else not open_blockers,
+        "ready_to_close": ready_to_close_block(frontmatter, blocking_rows),
         "hint": hint,
         "scoped_rules": (
             None
@@ -1129,6 +1182,7 @@ def format_route_line(signals: dict, score: int) -> str:
         f"blk={len(signals['open_blockers'] or []) or '-'} files={signals['file_count']} "
         f"rules={rules} "
         f"| hint {hint_text}"
+        + (" | READY TO CLOSE" if (signals.get("ready_to_close") or {}).get("ready") else "")
     )
 
 
@@ -1151,6 +1205,15 @@ def _format_scoped_rules(block: dict | None) -> list[str]:
         lines.append(
             "  scoped_rules warning: every body path resolves to nothing under the project root; "
             "if the item writes paths relative to a nested tree, rewrite them project-relative and re-run"
+        )
+    unresolved = block.get("unresolved") or []
+    if unresolved:
+        n = len(unresolved)
+        lines.append(
+            f"  scoped_rules warning: {n} bare file name{'s' if n != 1 else ''} "
+            f"{'resolve' if n != 1 else 'resolves'} to no "
+            f"project path, so no rule was matched for them: {', '.join(unresolved)}; "
+            "rewrite them project-relative and re-run"
         )
     lines.append(f"  rules_to_inject:   {', '.join(block['rules_to_inject']) or 'none'}")
     return lines
@@ -1190,6 +1253,16 @@ def _format_open_blockers(blockers: list[str] | None) -> str:
     return f"  open_blockers:     {text}"
 
 
+def _format_sub_items(block: dict | None) -> list[str]:
+    """The `sub_items:` line of the `--route --id N` detail, or no line."""
+    if block is None:
+        return []
+    text = f"{', '.join(block['sub_items'])} ({block['closed']} of {len(block['sub_items'])} closed)"
+    if block["ready"]:
+        text += " -> READY TO CLOSE: close this item, do not route it"
+    return [f"  sub_items:         {text}"]
+
+
 def format_route_detail(signals: dict, score: int) -> str:
     """The full signal vector for one item (`--route --id N`)."""
     yes_no = lambda flag: "yes" if flag else "no"
@@ -1198,6 +1271,7 @@ def format_route_detail(signals: dict, score: int) -> str:
          f"  (score {score})"),
         f"  branch:            {signals['branch']}",
         _format_open_blockers(signals["open_blockers"]),
+        *_format_sub_items(signals.get("ready_to_close")),
         f"  abbrev/is_bug:     {signals['abbrev']} / {yes_no(signals['is_bug'])}",
         (f"  line_count/short:  {signals['line_count']} / {yes_no(signals['is_short'])}"
          f"  (< {SHORT_ITEM_LINES}; {signals['excluded_lines']} loop-written and open-question lines excluded)"),
@@ -1334,6 +1408,7 @@ def main():
     # Local import: a module-level one closes the cycle described in the
     # `parse_index_table` docstring.
     from parse_backlog import (
+        blocking_rows_map,
         duplicate_row_ids,
         duplicate_row_ids_message,
         open_blocker_map,
@@ -1357,6 +1432,7 @@ def main():
         key: [row_ids.get(blocker, blocker) for blocker in blockers]
         for key, blockers in blocked_by.items()
     }
+    blocking_rows = blocking_rows_map(config) if args.route else {}
 
     if args.id:
         target = normalize_id(args.id)
@@ -1371,7 +1447,8 @@ def main():
         if args.route:
             fm = frontmatters.get(matched_item["id"], {})
             signals = compute_route_signals(
-                matched_item, fm, config=config, open_blockers=blocked_by.get(target, [])
+                matched_item, fm, config=config, open_blockers=blocked_by.get(target, []),
+                blocking_rows=blocking_rows.get(target, []),
             )
             print(format_route_detail(signals, breakdown.total))
             if args.json:
@@ -1402,6 +1479,7 @@ def main():
                 frontmatters.get(item["id"], {}),
                 config=config,
                 open_blockers=blocked_by.get(normalize_id(item["id"]), []),
+                blocking_rows=blocking_rows.get(normalize_id(item["id"]), []),
             )
             score = _score_total(scores.get(item["id"]))
             rows.append({**signals, "score": score})

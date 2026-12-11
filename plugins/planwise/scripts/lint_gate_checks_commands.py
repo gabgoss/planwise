@@ -11,7 +11,7 @@ with the same six keys the linter's ``make_finding`` writes. The severity
 strings equal the linter's ``SEVERITY_*`` constants. A test pins both
 agreements, so a change on either side shows up.
 
-Checks 39 to 41 read the command text alone. Check 40 also reads the task
+Checks 39 to 41 and Check 78 read the command text alone. Check 40 also reads the task
 file that holds the command, to count the test names it lists.
 
 Every check here is static except Check 18, which in execute mode asks git
@@ -866,6 +866,39 @@ def _check23_keyword_count_coverage_denominator(context) -> list:
     return findings
 
 
+def _grep_digit_escape_as_letter(pattern: str) -> str:
+    """Rewrite ``\\d`` and ``\\D`` the way grep reads them without ``-P``.
+
+    grep's basic and extended syntax have no digit class. GNU grep reads
+    ``\\d`` as the letter ``d`` and ``\\D`` as the letter ``D``, where Python
+    reads a digit and a non-digit. A gate written ``grep -c '\\d'`` therefore
+    counts lines that hold a ``d``. The rewrite covers the escape outside a
+    bracket expression only, and leaves an escaped backslash alone.
+    """
+    out = []
+    index = 0
+    inside = False
+    length = len(pattern)
+    while index < length:
+        char = pattern[index]
+        if char == "\\" and index + 1 < length:
+            nxt = pattern[index + 1]
+            if not inside and nxt in "dD":
+                out.append(nxt)
+            else:
+                out.append(char)
+                out.append(nxt)
+            index += 2
+            continue
+        if char == "[":
+            inside = True
+        elif char == "]":
+            inside = False
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _check24_basic_grep_escaped_plus_header_filter(context) -> list:
     """Check 24 -- a basic-syntax grep (no ``-E``, ``-F`` or ``-P``) whose
     pattern carries ``\\+\\+``, the shape of a diff header filter
@@ -899,6 +932,45 @@ def _check24_basic_grep_escaped_plus_header_filter(context) -> list:
                         "the item before it instead of matching a plus, so a header filter "
                         "built on it removes every added line. Use grep -Ev '^\\+\\+\\+' "
                         "or grep -v '^+++'"
+                    ),
+                ))
+                break
+    return findings
+
+
+def _check78_grep_digit_escape_without_perl(context) -> list:
+    """Check 78 -- a ``grep`` or ``egrep`` stage whose pattern holds ``\\d`` or
+    ``\\D`` outside a bracket expression, with neither ``-P`` nor ``-F``
+    (gate-command-semantics.md §10.9). grep's basic and extended syntax have no
+    digit class, so grep reads ``\\d`` as the letter ``d`` and the gate counts
+    lines that hold a ``d``. The message names ``[0-9]`` and ``-P`` as the two
+    repairs. WARNING, once per pipeline.
+    """
+    findings = []
+    for command in context.commands:
+        if command.is_placeholder:
+            continue
+        for stages in _command_pipelines(command):
+            for stage in stages:
+                if stage[0] not in ("grep", "egrep"):
+                    continue
+                flags = _short_flags(stage)
+                long_flags = set(stage[1:])
+                if any(f in flags for f in "FP") or long_flags & {
+                    "--fixed-strings", "--perl-regexp"
+                }:
+                    continue
+                pattern, _ = _grep_pattern_and_target(stage)
+                if not pattern or _grep_digit_escape_as_letter(pattern) == pattern:
+                    continue
+                findings.append(_finding(
+                    check=78, severity=SEVERITY_WARNING, file=command.file,
+                    line=command.line, command=command.command,
+                    message=(
+                        f"The pattern {pattern!r} writes \\d or \\D outside a bracket "
+                        "expression, and this grep has neither -P nor -F. Without -P, grep "
+                        "reads \\d as the letter d, so the gate counts lines that hold a d. "
+                        "Write [0-9] for a digit, or add -P"
                     ),
                 ))
                 break
@@ -1192,4 +1264,5 @@ CHECKS = [
     _check39_pytest_quiet_with_verbose,
     _check40_selector_paired_with_pass_count,
     _check41_star_import_then_private_name,
+    _check78_grep_digit_escape_without_perl,
 ]

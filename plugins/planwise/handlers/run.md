@@ -134,7 +134,7 @@ Example: /planwise run @Plans/MyPlan/Sprint-01/APM-S01-01-Orchestration.md
 ### Step 0.3: Check Master Plan Status
 
 Read the Master Plan. Check the `Status:` field.
-- If `READY_TO_EXECUTE` or `REVIEWED` or `APPROVED` -- proceed
+- If `READY_TO_EXECUTE`, `REVIEWED`, `APPROVED` or `PLANNING` -- proceed. A `PLANNING` plan may hold unfilled sessions, and Step 1.1 refuses an unfilled session.
 <!-- AUTO-MODE: critical -->
 - Otherwise -- warn the user: "Master Plan status is `{status}`. Run `/planwise plan` or `/planwise review` first. Proceed anyway?" Use `AskUserQuestion`.
 
@@ -285,7 +285,7 @@ In an auto run, `auto_run.py --enter` exit 0 is the approval, and a Step 1.2a st
 ## Phase 2: Task List Setup (Track B)
 
 > [!gate] Run this phase only when the Task tools are present
-> Check your tool list. If `TaskCreate` is present, run Phase 2 and every later step marked **(Track B)**. If it is absent, skip Phase 2 and every **(Track B)** step, and never call a tool you do not have. The Recovery file is the tracker on both tracks. `references/session-execution-protocol.md` §5 carries the gate, the two tracks, and what survives a compaction or a `/clear`.
+> Check your tool list. A name in the deferred-tools list counts as present. If `TaskCreate` is present, run Phase 2 and every later step marked **(Track B)**. If it is absent, skip Phase 2 and every **(Track B)** step, and never call a tool you do not have. The Recovery file is the tracker on both tracks. `references/session-execution-protocol.md` §5 carries the gate, the two tracks, and what survives a compaction or a `/clear`.
 
 ### Step 2.1: Check Existing Tasks
 

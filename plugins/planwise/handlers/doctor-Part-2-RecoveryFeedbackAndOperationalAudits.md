@@ -305,7 +305,7 @@ by `Ctrl+T`, and `/planwise run` uses them under Track B
 they are absent on Opus 4.8, Sonnet 5, Fable 5, Mythos 5 and newer models
 unless the project opts in.
 
-Check whether `TaskCreate` is in your tool list, then print verbatim.
+Check whether `TaskCreate` is in your tool list. A name in the deferred-tools list counts as present. Then print verbatim.
 
 When present:
 

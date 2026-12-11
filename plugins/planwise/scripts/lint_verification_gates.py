@@ -67,6 +67,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from lint_gate_checks_commands import _grep_digit_escape_as_letter
 from lint_gate_git_policy import git_refusal, hardened_git_argv_env
 from lint_gate_grep_tool import measured_value as grep_tool_measured_value
 from lint_gate_grep_tool import parse_grep_call, run_grep_call, translate_posix_classes
@@ -1123,39 +1124,6 @@ def _has_perl_flag(argv) -> bool:
                 if ch in _SHORT_OPTIONS_WITH_ARGUMENT:
                     break
     return False
-
-
-def _grep_digit_escape_as_letter(pattern: str) -> str:
-    """Rewrite ``\\d`` and ``\\D`` the way grep reads them without ``-P``.
-
-    grep's basic and extended syntax have no digit class. GNU grep reads
-    ``\\d`` as the letter ``d`` and ``\\D`` as the letter ``D``, where Python
-    reads a digit and a non-digit. A gate written ``grep -c '\\d'`` therefore
-    counts lines that hold a ``d``. The rewrite covers the escape outside a
-    bracket expression only, and leaves an escaped backslash alone.
-    """
-    out = []
-    index = 0
-    inside = False
-    length = len(pattern)
-    while index < length:
-        char = pattern[index]
-        if char == "\\" and index + 1 < length:
-            nxt = pattern[index + 1]
-            if not inside and nxt in "dD":
-                out.append(nxt)
-            else:
-                out.append(char)
-                out.append(nxt)
-            index += 2
-            continue
-        if char == "[":
-            inside = True
-        elif char == "]":
-            inside = False
-        out.append(char)
-        index += 1
-    return "".join(out)
 
 
 def _compile_grep_pattern(pattern: str, extended: bool, fixed: bool = False,

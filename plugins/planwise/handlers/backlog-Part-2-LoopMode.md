@@ -48,6 +48,7 @@ python {plugin_root}/scripts/backlog_loop.py --config {planwise_root}/config.yam
 | Selectable, route C by a strong signal (`LARGE_SCOPE` true), or `refined: true` with a passing shape gate and route C | No, listed as excluded | `plans deferred in loop mode` |
 | Selectable, status PLANNING (a ready plan names it in **Resolves:**) | No, listed as excluded. A queued item that turns PLANNING is skipped at `--next` | `owned by a plan (status PLANNING)` |
 | Selectable, marked `needs_plan: true` in its frontmatter | No, listed as excluded | `marked for a planning session` |
+| Selectable, a decomposed parent (`refined: false`, with a numbered `## Resolution` step that names each sub-item) whose every blocking row is COMPLETE or CLOSED | No, listed as excluded. A queued parent whose last sub-item closes during the run is skipped at `--next` with the same note. The user checks its acceptance criteria and closes it | `ready to close (every sub-item closed)` |
 | Selectable, still carrying a legacy `## Loop Decision Needed` section | No, listed as excluded | `decision pending` |
 | Selectable, with the scoped-rule verdict `placement` (a new file that needs a placement decision and that its `placement_approved` list omits; see the verdict table in `handlers/backlog.md` step 7) | No, listed as excluded | `placement` |
 | Selectable, with a `# user-run:` line inside its `## Verification` fence | No, listed as excluded | `user-run verification` |
@@ -102,6 +103,7 @@ Each session handles exactly one item. The numbered steps run in order.
    | Every acceptance criterion already met (Phase 3 step 5) | `COMPLETE`, with `--resolution-file` (§ Unattended close); Phases 4 and 5 are skipped for the item |
    | A decision is needed, or a gate failed | `SKIPPED`, with `--decision` |
    | Phase 3 open-blocker gate names a blocker | `SKIPPED`, with `--note "blocker-open: {ids}"` |
+   | Phase 3 ready-to-close gate fires | `SKIPPED`, with `--note "ready to close (every sub-item closed)"` |
    | Route C re-assessed in Phase 4, for an item without disposition `plan` | `SKIPPED`, with `--needs-plan` and `--decision` |
    | Halted item skipped at the HALT question | `SKIPPED`, with `--note halted-mid-item` |
    | Refine step returned `QUESTIONS` (§ Refine step) | `SKIPPED`, with `--note "open questions"` |
@@ -171,9 +173,9 @@ Run this section only when all five conditions hold:
 
 1. `--next` reported disposition `plan`.
 2. Phase 3 still routes the item to C with `LARGE_SCOPE` false. An A or B result takes that route instead.
-3. The session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`.
+3. The session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`. A name in the deferred-tools list counts as present.
 4. This iteration was entered with `--loop-resume`. The first iteration of a fresh run is never armed. In an auto run the hooks module starts the first iteration too, so a `plan` item first in the queue is armed.
-5. The session's tool list holds `EnterPlanMode`. A session started with `permissions.denyInsteadOfPrompting` set offers no plan-mode tools.
+5. The session's tool list holds `EnterPlanMode`. A session started with `permissions.denyInsteadOfPrompting` set offers no plan-mode tools. A name in the deferred-tools list counts as present.
 
 When condition 3, 4 or 5 fails, run `--mark --outcome SKIPPED --note "plan route not armed"`, regenerate the index and continue to Phase 7. The item is left as it was and stays eligible for a later run. When condition 2 fails because `LARGE_SCOPE` is true, take the documented skip with `--needs-plan`.
 
@@ -351,7 +353,7 @@ Then run `--init` with the answers:
 python {plugin_root}/scripts/backlog_loop.py --config {planwise_root}/config.yaml --init --mode {all|specific|n} [--n {N}] [--items {004,009}] [--no-check] [--refine-max {N}] [--plan-exit]
 ```
 
-Pass the Phase 1 filters (`--priority`, `--abbrev`, `--status`) through. Pass `--no-check` when the run was started with it. Pass `--refine-max {N}` when the run was started with it, so the cap in § Eligibility is the one the user typed. Pass `--plan-exit` only when the session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`, which the hooks module registers. When neither is listed, or you are unsure, leave the flag out. Print the init report to the user: the queue with each score and provisional route, then the excluded list with reasons.
+Pass the Phase 1 filters (`--priority`, `--abbrev`, `--status`) through. Pass `--no-check` when the run was started with it. Pass `--refine-max {N}` when the run was started with it, so the cap in § Eligibility is the one the user typed. Pass `--plan-exit` only when the session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`, which the hooks module registers. A name in the deferred-tools list counts as present. When neither is listed, or you are unsure, leave the flag out. Print the init report to the user: the queue with each score and provisional route, then the excluded list with reasons.
 
 ---
 

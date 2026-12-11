@@ -544,6 +544,68 @@ class TestClassify(_ScratchProject):
         self.assertEqual(verdicts, {"src/approved.py": "inject", "src/sibling.py": "placement"})
         self.assertEqual(block["verdict"], "placement")
 
+    def test_bare_names_under_a_stated_folder_are_listed_as_unresolved(self):
+        self.write_rule("behaviour-rule.md", 'paths: "tests/**"')
+        self.touch("tests/test_section_citations.py")
+        body = (
+            "Paths are under refs/dir/. Edit `native-tool-use.md` and "
+            "`measurement-discipline.md`. Test `tests/test_section_citations.py`.\n"
+        )
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["verdict"], "inject")
+        self.assertEqual([d["path"] for d in block["destinations"]], ["tests/test_section_citations.py"])
+        self.assertEqual(block["unresolved"], ["native-tool-use.md", "measurement-discipline.md"])
+
+    def test_bare_name_equal_to_a_cited_basename_is_not_unresolved(self):
+        body = "Edit `tests/test_a.py`, see `test_a.py` and `other.py`, `other.py` again.\n"
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["unresolved"], ["other.py"])
+
+    def test_dotted_tokens_that_are_not_files_are_not_unresolved(self):
+        body = "Edit `tests/test_a.py`; see `os.path`, `1.0.12`, `e.g.`, `v1.2` and `a.b.c`.\n"
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["unresolved"], [])
+
+    def test_bare_name_filters_match_the_path_filters(self):
+        body = (
+            "Edit `tests/test_a.py`. Skip `https://x.example/a.md`, `--flag.json`, `~x.md`, "
+            "`two words.md`, `*.md`, `{a,b}.md` and `.md`. Keep `notes.md:12`, `Tail.TXT.`.\n"
+        )
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["unresolved"], ["notes.md", "Tail.TXT"])
+
+    def test_bare_name_in_a_fence_or_a_loop_section_is_not_unresolved(self):
+        body = (
+            "Edit `tests/test_a.py`.\n\n```\n`fenced.md`\n```\n\n"
+            "## Loop Decision Needed\n\nSee `loop-only.md`.\n<!-- loop-decision-end -->\n"
+        )
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["unresolved"], [])
+
+    def test_files_touched_source_gives_an_empty_unresolved_list(self):
+        body = self.table(("src/a.py", "EDIT")) + "\nAlso edit `loose.md` here.\n"
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["source"], "files-touched")
+        self.assertEqual(block["unresolved"], [])
+
+    def test_body_naming_only_bare_files_lists_them(self):
+        block = scoped_rules_block(
+            "001", "Edit `native-tool-use.md` and `measurement-discipline.md`.\n", self.config())
+        self.assertEqual(block["source"], "none")
+        self.assertEqual(block["destinations"], [])
+        self.assertEqual(block["unresolved"], ["native-tool-use.md", "measurement-discipline.md"])
+
+    def test_bare_name_that_is_a_root_file_is_not_unresolved(self):
+        self.touch("CLAUDE.md")
+        body = "Edit `tests/test_a.py`, then update `CLAUDE.md` and `missing.md`.\n"
+        block = scoped_rules_block("001", body, self.config())
+        self.assertEqual(block["unresolved"], ["missing.md"])
+
+    def test_no_destinations_gives_an_empty_unresolved_list(self):
+        block = scoped_rules_block("001", "# Item\n\nNothing named.\n", self.config())
+        self.assertEqual(block["source"], "none")
+        self.assertEqual(block["unresolved"], [])
+
     def test_approval_for_another_path_does_not_clear_placement(self):
         self.write_rule("placement-rule.md", 'paths: "src/**"\nplacement: true')
         body = self.table(("src/new_module.py", "CREATE"))
