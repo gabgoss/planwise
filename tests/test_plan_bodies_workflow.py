@@ -188,6 +188,46 @@ def test_author_prompt_check_fails_without_the_lift():
     assert author_prompt_problems(bad) == ["the prompt does not lift the five-block stop"]
 
 
+FREE_READ_PHRASE = "Read what you need yourself"
+BOUNDED_READ_PHRASE = "Read the sources each document block cites yourself."
+AUTHOR_STEP_2_RE = re.compile(r"\n## Step 2: AUTHOR\n(.*?)\n## Step 3", re.DOTALL)
+
+
+def author_read_problems(text):
+    """One line per way the workflow script leaves the author free to read plugin files."""
+    problems = []
+    if "agentType: 'planwise:plan-author'" not in text:
+        problems.append("the author call is not typed as the plan-author agent")
+    if FREE_READ_PHRASE in text:
+        problems.append("the facts fallback invites free reading")
+    return problems
+
+
+def test_author_reads_only_what_the_protocol_names():
+    assert author_read_problems(script_text()) == []
+
+
+def test_author_read_check_fails_on_the_free_read_fallback():
+    # Known-bad arm: the same script with the bounded fallback put back to the free-read wording.
+    text = script_text()
+    bad = text.replace(BOUNDED_READ_PHRASE, FREE_READ_PHRASE + ".")
+    assert bad != text, "the bounded fallback was not found in " + str(SCRIPT)
+    assert author_read_problems(bad) == ["the facts fallback invites free reading"]
+
+
+def test_plan_author_step_2_forbids_reading_templates_and_script_source():
+    agent = PLAN_AUTHOR.read_text(encoding="utf-8")
+    match = AUTHOR_STEP_2_RE.search(agent)
+    assert match, "## Step 2: AUTHOR section not found in " + str(PLAN_AUTHOR)
+    step = match.group(1)
+    assert "Take every marker and heading from the `keys` output." in step
+    assert (
+        "Read no file under `{plugin_root}/templates/`, `{plugin_root}/scripts/` or `{plugin_root}/agents/`."
+        in step
+    )
+    assert "templates/plan-notes.md" not in agent  # the agent file names no template the author must not read
+
+
 def test_meta_phase_models_match_the_stage_calls():
     match = PHASES_RE.search(script_text())
     assert match, "meta.phases array not found in " + str(SCRIPT)

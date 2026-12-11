@@ -268,7 +268,7 @@ for (const r of readerResults) {
 }
 const readersSkipped = readerResults.filter(r => !r).length
 const factsBlock = facts.length === 0
-  ? 'No reader facts were collected. Read what you need yourself.'
+  ? 'No reader facts were collected. Read the sources each document block cites yourself.'
   : 'Facts the readers collected (claim -- anchor):\n' + facts.map(f => '- ' + f.claim + ' -- ' + f.anchor).join('\n')
 
 // ---- Stage 2: per session, Author, then Review, then Apply. No barrier between sessions.
