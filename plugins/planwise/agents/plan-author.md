@@ -76,7 +76,7 @@ Author the whole session into `{Abbrev}-bodies-S{XX}-{YY}.md` and its `-part{n}`
    - Write no `##` line outside a fence.
    - Never let a section body overlap another body. Its text replaces every marker under its heading, so a fill inside that span is an error.
    - A marker in the kept text of `Schema Pin` or `Cross-Sprint Prerequisite` needs its own body, because a section body stops at that text.
-4. Put a section that no template heading covers in the body of `## Plan-Specific Sections`, as an `###` H3, but write that body only when `keys` lists that heading for the document. Otherwise return `BLOCKED` and name the section in `ISSUES`, so the caller adds it to `optional_sections`. This agent never writes the spec.
+4. Put a section that no template heading covers in the body of `## Plan-Specific Sections`, as an `###` H3, but write that body only when `keys` lists that heading for the document. Otherwise return `BLOCKED` and name the section in `ISSUES`, so the caller adds it to `optional_sections`. This agent never writes the spec. A task's new definition goes in its home module. When that module is not among the task's outputs in the spec, return `BLOCKED` and name the task, the definition and the module in `ISSUES`, so the caller adds the module to the task's outputs. Never place a definition in another file to fit the task's outputs.
 5. Measure every size figure the body states with the plugin's measuring script, a shell call. Write a figure you cannot obtain as `unmeasured ({reason})`:
    ```
    python "{plugin_root}/scripts/measure_files.py" {files...}

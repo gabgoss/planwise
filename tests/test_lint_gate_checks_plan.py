@@ -524,6 +524,99 @@ def test_check56_ignores_a_path_that_embeds_the_id(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Check 75 -- a requirement surface that no owning task's Output line writes
+# ---------------------------------------------------------------------------
+
+_TRACE_HEAD = (
+    "# ABC Master Plan\n\n"
+    "## Requirement Traceability\n\n"
+    "| Req | Requirement | Surface | Owning Task | File |\n"
+    "|-----|-------------|---------|-------------|------|\n"
+)
+_TRACE_REQUIREMENT = "The `report` command accepts `--as-table`"
+
+
+def _trace_findings(
+    tmp_path: Path, rows: list, output: str = "`cli/report.py`", master: str = "",
+    task_name: str = "ABC-01-01-Task.md",
+) -> list:
+    """Check 75 findings for a plan whose one task file, named ``task_name``, writes ``output``."""
+    _write(tmp_path / "ABC-Master-Plan.md", master or _TRACE_HEAD + "".join(row + "\n" for row in rows))
+    _write(
+        tmp_path / _sprint(1, "Demo") / _session(1, "Work") / task_name,
+        _task("A", output),
+    )
+    return [f for f in lint_plan(tmp_path, execute=False) if f["check"] == 75]
+
+
+def _trace_row(surface: str, owner: str = "ABC-01-01", file: str = "`cli/report.py`") -> str:
+    return f"| R-1 | {_TRACE_REQUIREMENT} | {surface} | {owner} | {file} |"
+
+
+def test_check75_fires_error_for_a_declared_file_off_the_owners_output_line(tmp_path):
+    rows = [_trace_row("`report` command", file="`cli/other.py`"), _trace_row("`--as-table` flag")]
+    findings = _trace_findings(tmp_path, rows)
+    assert [(f["severity"], f["file"], f["line"]) for f in findings] == [("ERROR", "ABC-Master-Plan.md", 7)]
+    assert "cli/other.py" in findings[0]["message"]
+
+
+def test_check75_fires_error_for_an_owner_with_no_task_file(tmp_path):
+    rows = [_trace_row("`report` command"), _trace_row("`--as-table` flag", owner="ABC-09-09")]
+    findings = _trace_findings(tmp_path, rows)
+    assert [(f["severity"], f["line"]) for f in findings] == [("ERROR", 8)]
+    assert "ABC-09-09" in findings[0]["message"]
+
+
+def test_check75_fires_warning_for_a_requirement_token_no_surface_names(tmp_path):
+    findings = _trace_findings(tmp_path, [_trace_row("`report` command")])
+    assert [(f["severity"], f["line"]) for f in findings] == [("WARNING", 7)]
+    assert "--as-table" in findings[0]["message"]
+
+
+def test_check75_silent_when_every_surface_maps_to_the_owners_output(tmp_path):
+    rows = [_trace_row("`report` command"), _trace_row("`--as-table` flag")]
+    assert _trace_findings(tmp_path, rows) == []
+
+
+def test_check75_fires_error_for_an_empty_owner_or_file_cell(tmp_path):
+    rows = [_trace_row("`report` command", owner=""), _trace_row("`--as-table` flag", file="")]
+    findings = _trace_findings(tmp_path, rows)
+    assert [(f["severity"], f["line"]) for f in findings] == [("ERROR", 7), ("ERROR", 8)]
+
+
+def test_check75_accepts_a_file_under_an_output_directory(tmp_path):
+    rows = [_trace_row("`report` command"), _trace_row("`--as-table` flag")]
+    assert _trace_findings(tmp_path, rows, output="`cli/`") == []
+
+
+def test_check75_continues_a_requirement_over_rows_with_an_empty_req_cell(tmp_path):
+    rows = [_trace_row("`report` command"), "|     | | `--as-table` flag | ABC-01-01 | `cli/report.py` |"]
+    assert _trace_findings(tmp_path, rows) == []
+
+
+def test_check75_owner_match_respects_the_id_boundary(tmp_path):
+    rows = [_trace_row("`report` command"), _trace_row("`--as-table` flag")]
+    findings = _trace_findings(tmp_path, rows, task_name="ABC-01-010-Task.md")
+    assert [(f["severity"], f["line"]) for f in findings] == [("ERROR", 7), ("ERROR", 8)]
+
+
+def test_check75_token_match_is_word_bounded(tmp_path):
+    row = "| R-2 | The `run` command accepts `--dry-run` | `--dry-run` flag | ABC-01-01 | `cli/report.py` |"
+    findings = _trace_findings(tmp_path, [row])
+    assert [(f["severity"], f["command"]) for f in findings] == [("WARNING", "run")]
+
+
+def test_check75_ignores_a_spaced_code_span_in_a_requirement(tmp_path):
+    row = "| R-3 | The `report` command prints `exit 0` | `report` command | ABC-01-01 | `cli/report.py` |"
+    assert _trace_findings(tmp_path, [row]) == []
+
+
+def test_check75_silent_when_the_master_plan_has_no_traceability_table(tmp_path):
+    master = "# ABC Master Plan\n\n## Decisions\n\n| ID | Decision |\n|----|----------|\n| D2 | keep it |\n"
+    assert _trace_findings(tmp_path, [], master=master) == []
+
+
+# ---------------------------------------------------------------------------
 # Registration and contract
 # ---------------------------------------------------------------------------
 
@@ -532,7 +625,7 @@ def test_each_plan_check_is_registered_once():
     for check in plan_module.CHECKS:
         assert lint_module.CHECK_REGISTRY.count(check) == 1, check.__name__
     numbers = [int(c.__name__.split("_")[1].removeprefix("check")) for c in plan_module.CHECKS]
-    assert numbers == [26, 27, 28, 29, 34, 55, 56]
+    assert numbers == [26, 27, 28, 29, 34, 55, 56, 75]
 
 
 def test_local_constants_and_finding_keys_match_the_linter():
@@ -555,3 +648,37 @@ def test_cli_run_as_script_reports_a_plan_check(tmp_path):
     )
     assert completed.returncode == 1, completed.stderr
     assert "[WARNING] Check 26:" in completed.stdout
+
+
+# ---------------------------------------------------------------------------
+# The Master Plan template's traceability table matches what Check 75 reads
+# ---------------------------------------------------------------------------
+
+_MASTER_PLAN_TEMPLATE = SCRIPTS.parent / "templates" / "master-plan.md"
+_TRACE_SECTION = "## Requirement Traceability"
+
+
+def _template_trace_header_cells() -> list:
+    """The cells of the first table row under the template's traceability heading."""
+    lines = _MASTER_PLAN_TEMPLATE.read_text(encoding="utf-8").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(_TRACE_SECTION)]
+    assert len(starts) == 1, f"expected one {_TRACE_SECTION!r} heading, found {len(starts)}"
+    for line in lines[starts[0] + 1:]:
+        if line.startswith("## "):
+            break
+        if line.startswith("|"):
+            return [cell.strip() for cell in line.strip().strip("|").split("|")]
+    raise AssertionError(f"no table row under {_TRACE_SECTION!r}")
+
+
+def test_template_traceability_header_equals_the_header_check75_reads():
+    cells = _template_trace_header_cells()
+    assert tuple(cell.strip("*_` ").lower() for cell in cells) == plan_module._TRACE_HEADER
+
+
+def test_template_traceability_section_is_optional():
+    heading = next(
+        line for line in _MASTER_PLAN_TEMPLATE.read_text(encoding="utf-8").splitlines()
+        if line.startswith(_TRACE_SECTION)
+    )
+    assert "<!-- OPTIONAL" in heading

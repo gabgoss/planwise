@@ -136,6 +136,8 @@ context:
   plan_authoring: inline
   launch_model: opus
   launch_effort: high
+  auto_run_land: on
+  auto_run_questions: leave-open
   verified_cli_version: "2.1.263"
   verified_cli_version_measured_on: "2026-09-07"
 

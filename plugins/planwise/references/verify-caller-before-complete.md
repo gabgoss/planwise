@@ -151,7 +151,7 @@ An `**Output:**` line is the author's decomposition of the change. The live tree
 
 - **Severity / Role / Type:** ERROR (HIGH confidence) | Task Reviewer | NEW
 - **What:** A task that adds a parameter, flag or field, or changes a shared function's side effect, MUST carry a Change-Surface Census, and every definition site its Execution Steps name MUST appear on its `**Output:**` line.
-- **Detection:** For each task whose steps add a parameter, flag or field or change a shared side effect, find its Change-Surface Census section. Flag the task when the section is absent. Flag each definition site, file or module an Execution Step names for the new symbol that is missing from the `**Output:**` line and carries no one-line reason. → ERROR.
+- **Detection:** For each task whose steps add a parameter, flag or field or change a shared side effect, find its Change-Surface Census section. Flag the task when the section is absent. Flag each definition site, file or module an Execution Step names for the new symbol that is missing from the `**Output:**` line and carries no one-line reason. → ERROR. Also flag an Execution Step that places a new definition outside its home module because that module is off the Output line.
 - **Finding template:**
 ```
 [ERROR] Named definition site missing from the task's Output line
@@ -197,6 +197,30 @@ File: {task file path} | Location: {Output line, Required Context or Verificatio
 Issue: The task edits "{artifact}" and {pin test file} pins its shape, but the pin test is missing from {the Output line | Required Context | the test gate}
 Fix: Add the pin tests to all three places and run them at the base commit before the first edit, per references/verify-caller-before-complete.md §6 | Confidence: HIGH
 ```
+
+### 6.2 A Definition Goes in Its Home Module, and the Output Line Names It
+
+A new definition is a function, a class, a constant or any other module-level name. It goes in the module its readers import it from. The task's `**Output:**` line names that module. A step never places the definition in another file because its home is off the Output line. The Output line follows the design. The design never bends to fit the Output line.
+
+- **Find the home before the Output line is written.** Read how the definition's readers reach it. The module they import it from is the home.
+- **Put the home on the Output line.** The census in this section lists the module as a definition site, so the line already carries it.
+- **Never let the Output line pick the placement.** A step that says the home is not on the Output line, so the definition goes elsewhere, has the order reversed.
+- **Widen the outputs when the home is missing.** The author returns `BLOCKED` and names the module. The caller adds the module to the task's outputs.
+
+> [!constraint] A placement chosen to fit the Output line moves the definition away from its readers
+> A task added a constant that three modules read from one shared settings module. The Output line named a runner module and its test. The step read "That file is not on this task's Output line, so define the constant in the runner module". The constant then lived beside one reader. The other two readers imported it from the runner module, or kept their own copy.
+>
+> WRONG — the step picks a file because it is on the Output line:
+> ```
+> Output: scripts/runner.py, tests/test_runner.py
+> Step 2: scripts/settings.py is not on this task's Output line, so define RETRY_LIMIT in scripts/runner.py
+> ```
+> CORRECT — the home module is named, and the Output line carries it:
+> ```
+> census (definition site): RETRY_LIMIT is read by scripts/runner.py, scripts/queue.py and scripts/settings.py -> home: scripts/settings.py
+> Output: scripts/settings.py, scripts/runner.py, tests/test_runner.py
+> Step 2: define RETRY_LIMIT in scripts/settings.py
+> ```
 
 ---
 

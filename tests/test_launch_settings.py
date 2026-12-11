@@ -73,6 +73,9 @@ class MigrateTests(_Base):
         context = self.context()
         self.assertEqual(context.get("launch_model"), "opus")
         self.assertEqual(context.get("launch_effort"), "high")
+        # A bare `on` is a YAML boolean, so the getter, not the raw value, is what the script reads.
+        self.assertIn("  auto_run_land: on\n", self.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(config_loader.get_auto_run_land({"context": context}), "on")
         self.assertEqual(context.get("plan_tier"), "pro")
 
     def test_migrate_keeps_a_value_the_person_set(self):
@@ -99,6 +102,15 @@ class LoaderTests(unittest.TestCase):
         config = {"context": {"launch_model": "sonnet", "launch_effort": "max"}}
         self.assertEqual(config_loader.get_launch_config(config),
                          {"launch_model": "sonnet", "launch_effort": "max"})
+
+    def test_the_land_key_reads_on_when_absent_and_off_when_unreadable(self):
+        cases = (({}, "on"), ({"context": {}}, "on"), ({"context": None}, "on"), ({"context": {"auto_run_land": "on"}}, "on"),
+                 ({"context": {"auto_run_land": " Off "}}, "off"), ({"context": {"auto_run_land": True}}, "on"),
+                 ({"context": {"auto_run_land": False}}, "off"), ({"context": {"auto_run_land": "onn"}}, "off"),
+                 ({"context": {"auto_run_land": None}}, "off"), ({"context": {"auto_run_land": 1}}, "off"))
+        for config, expected in cases:
+            with self.subTest(config=config):
+                self.assertEqual(config_loader.get_auto_run_land(config), expected)
 
     def test_the_effort_levels_are_the_five_cli_levels(self):
         self.assertEqual(tuple(config_loader.LAUNCH_EFFORT_LEVELS), EFFORT_LEVELS)

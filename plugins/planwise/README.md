@@ -224,7 +224,7 @@ The start turn prints this line with `context.launch_model` and `context.launch_
 - **What a session files.** Each session records the bugs and deterministic errors it finds as candidates. At close it files them as backlog items. The backlog loop then works through the filed items before the next session starts. A transient error is retried and reported only.
 - **No questions wait.** A convenience question takes its documented default. A critical question stops the run.
 - **Stop and resume.** A stop prints the state file path and the resume command. Run `/planwise run --auto-resume <run-id>` to continue.
-- **Worktree and landing.** Under `claude --bg` the run works in a git worktree. When the plan is complete, it pushes the worktree branch onto `origin`'s default branch, as a fast-forward only. It never forces a push. A refused push prints the branch and the merge command.
+- **Worktree and landing.** Under `claude --bg` the run works in a git worktree. When the plan is complete, the run pushes the worktree branch onto `origin`'s default branch, as a fast-forward only. Starting the run is the authorization, and the config key `context.auto_run_land` (default `on`) turns it off. It never forces a push. A refused push prints the branch and the merge command, and `--land` lands the branch by hand.
 - **Allow rule.** The run needs an allow rule for `mcp__planwise__build_plan` in your user, project or local settings. `/planwise init` offers to add it. The start turn warns when none exists, and it never writes your settings.
 - **Graceful degradation.** Without the hooks module the marker line prints and nothing else happens. Continue by hand with `/planwise run --auto-resume <run-id>`.
 
@@ -674,6 +674,8 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |
 | `context.launch_model`, `context.launch_effort` | Model and effort level in the [auto run](#auto-run) launch line. The effort is `low`, `medium`, `high`, `xhigh` or `max` | `opus`, `high` |
+| `context.auto_run_land` | Whether an [auto run](#auto-run) that completes its plan pushes its branch onto `origin`'s default branch. `on` pushes, as a fast-forward only. `off` pushes nothing. Any other value reads as `off` | `on` |
+| `context.auto_run_questions` | What an [auto run](#auto-run) does with a filed item that holds an unanswered question. `leave-open` files the item with the question open, and the backlog loop excludes it. `stop` ends the run at the boundary with the stop `unanswered-question`. `assume` answers each question that names a recommended option, marked `Assumed:`, and never answers an item from a refused tool call. Any other value reads as `leave-open` | `leave-open` |
 | `plan_names.folder_max`, `plan_names.file_max`, `plan_names.path_max` | Length caps, in characters, for the names `/planwise plan` generates: a sprint or session folder, a task file, and any generated path from the project root. The plan writer cuts an over-cap Name on a word boundary and refuses a plan whose path is still over `path_max` | `40`, `80`, `160` |
 | `upgrade.customization_handoff` | How upgrade hands off files you've customised (see [§10](#10-planwise-upgrade)) | `report+relocate` |
 

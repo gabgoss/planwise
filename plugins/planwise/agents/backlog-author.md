@@ -135,7 +135,7 @@ The shape gate reads an item as executable only when this predicate holds, quote
 
 An answered `### Q` block still fails the gate with `shape gate: FAIL -- missing: ## Open Questions must be empty`. So in `mode: refine`, do these steps before writing `refined: true`:
 
-1. Fold each answered question into `## Resolution`. The answer becomes part of the approach paragraph or of a numbered step.
+1. Fold each answered question into `## Resolution`. The answer becomes part of the approach paragraph or of a numbered step. An answer that starts `Assumed:` keeps the word `Assumed` and the option letter in the folded text, so the item still shows that no person chose it.
 2. Delete the whole `### Q{n}.` block of that question.
 3. When no block remains, remove `## Open Questions` or leave it reading `None.`.
 

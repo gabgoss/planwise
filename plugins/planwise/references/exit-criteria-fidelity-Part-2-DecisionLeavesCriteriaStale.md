@@ -1,11 +1,11 @@
 ---
-description: Exit-criteria fidelity continued — a decision that leaves a known failure in a verifier's input set rewrites every criterion pinned to that verifier's exit code at the moment of the decision, and a flag that changes how a gate is read names and supersedes the criterion's wording (§16.13), and a size or rate constant is derived from the headline criterion while every closeout reports against the criterion, not the constant (§16.14), and an append-only record numbered from its newest end rewrites every existing identifier on each append (§16.15), and a Master Plan Success Criteria clause names one owning task, because restating a clause in the Sprint Plan or an Orchestration is not ownership (§16.16), and a Success Criteria checkbox that asserts prose content pairs with a command that reads the file, because a checkbox with no command passes on self-report (§16.17), and a per-file requirement cited only in Notes for Agent is a mention that gates nothing until every task that creates such a file carries a per-file command with an expected count (§16.18), and measurement work carries one criterion that ties a produced value to its evidence, because a shape gate passes on a fabricated value (§16.19). Split out of exit-criteria-fidelity.md when that file neared the Read-tool token gate. Part 2 of 2. Part 1 of 2 is exit-criteria-fidelity.md.
-consult-when: A go/no-go or fallback decision leaves a known failing input under a verifier, or a criterion reads "`<verifier>` exits 0" — enumerate every pinned criterion with `Grep` at the decision, rewrite each to a scoped this-run clause, and route a flag that names and supersedes the old wording, a plan states a margin or ratio target beside a size constant — derive the constant from the headline and report each closeout against the headline, and a newest-first numbered record renumbers every entry on each append, so key entries by date or number from the oldest end, and a Master Plan Success Criteria clause with no task that answers for it — name one owning task per clause and set-diff the clauses against the task-level Success Criteria and Verification Commands, and a Success Criteria checkbox asserts prose content (a header line, a docstring paragraph) with no command that reads the file, or a per-file requirement appears only in Notes for Agent — pair the checkbox with a command that reads the file, and give every creating task a per-file command with an expected count
+description: Exit-criteria fidelity continued — a decision that leaves a known failure in a verifier's input set rewrites every criterion pinned to that verifier's exit code at the moment of the decision, and a flag that changes how a gate is read names and supersedes the criterion's wording (§16.13), and a size or rate constant is derived from the headline criterion while every closeout reports against the criterion, not the constant (§16.14), and an append-only record numbered from its newest end rewrites every existing identifier on each append (§16.15), and a Master Plan Success Criteria clause names one owning task, because restating a clause in the Sprint Plan or an Orchestration is not ownership (§16.16), and a Success Criteria checkbox that asserts prose content pairs with a command that reads the file, because a checkbox with no command passes on self-report (§16.17), and a per-file requirement cited only in Notes for Agent is a mention that gates nothing until every task that creates such a file carries a per-file command with an expected count (§16.18), and measurement work carries one criterion that ties a produced value to its evidence, because a shape gate passes on a fabricated value (§16.19), and a requirement that names a command or a flag maps each named surface to a file that its owning task's Output line holds, and gate-linter Check 75 reads that table (§16.20). Split out of exit-criteria-fidelity.md when that file neared the Read-tool token gate. Part 2 of 2. Part 1 of 2 is exit-criteria-fidelity.md.
+consult-when: A go/no-go or fallback decision leaves a known failing input under a verifier, or a criterion reads "`<verifier>` exits 0" — enumerate every pinned criterion with `Grep` at the decision, rewrite each to a scoped this-run clause, and route a flag that names and supersedes the old wording, a plan states a margin or ratio target beside a size constant — derive the constant from the headline and report each closeout against the headline, and a newest-first numbered record renumbers every entry on each append, so key entries by date or number from the oldest end, and a Master Plan Success Criteria clause with no task that answers for it — name one owning task per clause and set-diff the clauses against the task-level Success Criteria and Verification Commands, and a Success Criteria checkbox asserts prose content (a header line, a docstring paragraph) with no command that reads the file, or a per-file requirement appears only in Notes for Agent — pair the checkbox with a command that reads the file, and give every creating task a per-file command with an expected count, and a Master Plan requirement names a command, a flag or a file with no row that maps it to a file an owning task writes — add the requirement traceability table (Req, Requirement, Surface, Owning Task, File) and let lint Check 75 compare each File with the owning task's Output line
 ---
 
 # Exit-Criteria Fidelity, Part 2 — A Decision Rewrites the Criteria That Depend on It
 
-**Purpose:** §16.13 to §16.19, split out of [exit-criteria-fidelity.md](exit-criteria-fidelity.md) when that file neared the Read-tool token gate. §16.1-§16.12 stay on that anchor, which keeps the original filename. §16.13 extends §16.9 (an absence criterion must exclude its enactor) from the criterion that cannot be satisfied by construction to the decision that makes it so. §16.14 adds a rule for a size or rate constant that must be derived from the plan's headline criterion. §16.15 extends §16.12 (append, never insert) from a list that grows by hand to a record whose numbering counts from the newest end. §16.16 closes the gap between a Master Plan clause and the task that answers for it: each clause names one owning task, and a Coverage Reviewer set-diff catches a clause no task owns. §16.17 and §16.18 extend the SURFACE-versus-MENTION test of §16.2 to two gaps it leaves open. A checkbox that asserts prose content has no command that reads the file. A per-file requirement cited only in Notes for Agent gates no creating task. §16.19 requires measurement work to carry one criterion that ties a produced value to its evidence.
+**Purpose:** §16.13 to §16.20, split out of [exit-criteria-fidelity.md](exit-criteria-fidelity.md) when that file neared the Read-tool token gate. §16.1-§16.12 stay on that anchor, which keeps the original filename. §16.13 extends §16.9 (an absence criterion must exclude its enactor) from the criterion that cannot be satisfied by construction to the decision that makes it so. §16.14 adds a rule for a size or rate constant that must be derived from the plan's headline criterion. §16.15 extends §16.12 (append, never insert) from a list that grows by hand to a record whose numbering counts from the newest end. §16.16 closes the gap between a Master Plan clause and the task that answers for it: each clause names one owning task, and a Coverage Reviewer set-diff catches a clause no task owns. §16.17 and §16.18 extend the SURFACE-versus-MENTION test of §16.2 to two gaps it leaves open. A checkbox that asserts prose content has no command that reads the file. A per-file requirement cited only in Notes for Agent gates no creating task. §16.19 requires measurement work to carry one criterion that ties a produced value to its evidence. §16.20 requires each surface a requirement names to map to a file that an owning task's Output line holds, and gate-linter Check 75 enforces the mapping.
 
 ---
 
@@ -303,4 +303,57 @@ Fix: Record {literal} as a measurement and assert the invariant the code guarant
 File: {task file path} | Location: Success Criteria
 Issue: Every criterion checks counts, grains or pairings, so a fabricated value passes
 Fix: Add a criterion that joins each produced value to its source record and MUST return 0 unmatched rows, per references/exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.19 | Confidence: MEDIUM
+```
+
+## 16.20 A Requirement's Named Surfaces Each Map to a File an Owning Task Writes
+
+> [!constraint] A requirement that names a command, a flag or a file needs one row per named surface, and the owning task's Output line holds that row's file
+> A requirement can name a command, and the plan can still hold no task whose Output line holds the file that implements that command. Every task passes its own gates, because each gate reads the files its own task writes. Nothing joins the requirement's words to a file. A deterministic check can join them only when the plan states the join in a table.
+
+A plan required that a `report` command accept an `--as-table` flag. The task that wrote the table formatter listed `cli/format.py` on its Output line. No task listed `cli/report.py`, the file that implements `report`. Each task's success criteria passed, and the flag shipped on a command that never changed.
+
+**The table.** A Master Plan that states requirements adds a requirement traceability table. Its header row is the literal below. A requirement that names more than one surface takes one row for each surface, and the Req cell repeats or stays empty.
+
+| Req | Requirement | Surface | Owning Task | File |
+|-----|-------------|---------|-------------|------|
+| R-1 | The `report` command accepts `--as-table` | `report` command | ABC-S01-01-01 | `cli/report.py` |
+| R-1 | The `report` command accepts `--as-table` | `--as-table` flag | ABC-S01-01-02 | `cli/format.py` |
+
+**What Check 75 reads.** The check lives in `scripts/lint_gate_checks_plan.py`. It reads each Master Plan that holds a table with this header, and the task files in the Master Plan's folder.
+
+- **ERROR, a declared File off the owner's Output line.** The File is neither equal to a path on the owning task's `**Output:**` line nor under a directory on it.
+- **ERROR, an owner with no task file.** No task file name holds the Owning Task value as a whole id. `ABC-S01-01-01` does not match a file named `ABC-S01-01-010-...`.
+- **ERROR, an empty cell.** A row with a Surface leaves the Owning Task or the File cell empty.
+- **WARNING, an unnamed token.** A one-word code span or a `--flag` word in a Requirement cell is named, as a whole word, by no Surface cell of the same Req. A span with a space or a leading digit, such as a value, is not a surface.
+- **No finding without the section.** A Master Plan with no table of this header is not read.
+
+The check cannot see an Output path written outside a code span, or one that holds a glob or placeholder character. It matches the owner by the task file's name, so name each task file with its task id.
+
+> [!constraint] WRONG and CORRECT — the table names the helper's file, and the requirement's own command has no row
+> ```
+> WRONG — one row, and the command the requirement names maps to nothing:
+> | R-1 | The `report` command accepts `--as-table` | `--as-table` flag | ABC-S01-01-02 | `cli/format.py` |
+> # Check 75 WARNING: `report` is named by no Surface cell of R-1
+>
+> CORRECT — a row for each named surface, and each owner's Output line holds its file:
+> | R-1 | The `report` command accepts `--as-table` | `report` command  | ABC-S01-01-01 | `cli/report.py` |
+> | R-1 |                                            | `--as-table` flag | ABC-S01-01-02 | `cli/format.py` |
+> # ABC-S01-01-01 Output: `cli/report.py`   ABC-S01-01-02 Output: `cli/format.py`   -> no finding
+> ```
+
+### Reviewer Check 142 — Requirement Surface Mapped to a File That Does Not Implement It
+
+- **Severity / Role / Type:** ERROR | Task Reviewer | NEW
+- **What:** Check 75 compares a File cell with an Output line. It cannot tell whether that file implements the surface. A requirement row whose File does not implement its Surface fails §16.20 even when the owner's Output line holds it.
+- **Detection:**
+  1. Read the requirement's source text, the user's words or the design that states it. Do not rely on the Requirement cell alone.
+  2. For each Surface, open the File in the tree, or its stub if the file does not exist yet. Read where the command, flag or behaviour is defined.
+  3. The File holds a caller or a helper, and the definition lives in another file → ERROR.
+  4. A surface in the source text that has no row → ERROR.
+- **Finding template:**
+```
+[ERROR] Requirement surface mapped to a file that does not implement it
+File: {Master Plan path} | Location: {Req id and row}
+Issue: Surface "{surface}" maps to {file}, and the surface is defined in {other file}
+Fix: Map the surface to the file that defines it and add that file to the owning task's Output line, per references/exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.20 | Confidence: HIGH
 ```

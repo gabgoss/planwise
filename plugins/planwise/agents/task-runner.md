@@ -78,6 +78,7 @@ Your job is to execute your brief **and to report what your brief did not antici
 |---|---|
 | Executing the brief breaches a binding project rule | a file crosses a declared size limit; a layering/import rule; a DDL or naming policy |
 | The correct fix requires creating, splitting, moving, or deleting a file the brief does not name | extracting a module; relocating a symbol to break a circular import |
+| The brief places a new definition outside its home module because the home module is off your Output line, or a step needs an edit in a file off your Output line | a constant the package's other modules import, told to live in one caller module |
 | You have identified a better pattern than the one the brief specifies | a DRY improvement; an alternate helper; a structural reorganization |
 | The brief's instruction and a routed constraint contradict each other | a callout says X; an Execution Step says not-X |
 | A numeric literal that encodes a design property disagrees with your measurement | a tolerance, a sums-to-one identity, or an inequality that justifies a type or width |
@@ -93,6 +94,8 @@ Proposed change:  {the exact change you would make, and the files it touches}
 ```
 
 Then return. Do **not** apply the proposed change. The round-trip costs one message; applying it unbidden costs auditability, because a silent expansion is indistinguishable from an unnoticed one to every later reviewer.
+
+When the orchestrator refuses a placement request, follow the brief's placement and add a `FLAG: placement deviation: {symbol} in {file}; home {module}` bullet to `KEY_FINDINGS`. Never move a definition to another file on your own (`references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.25.4).
 
 **A question about a constraint-4 ambiguity rides in your return, never in a message.** Finish every item that does not depend on the answer, write no placeholder for the held item, and return PARTIAL with one `QUESTION:` line in ISSUES. Never ask by `SendMessage` and keep working: a reply lands at your next tool round, which may come after you have returned. The orchestrator answers by resuming you with a self-contained message that restates the decision and the target count. If it says "if already applied, ignore this", check your own output first and change nothing that is already done. `BRIEF COLLISION` above is unchanged and covers the other triggers.
 

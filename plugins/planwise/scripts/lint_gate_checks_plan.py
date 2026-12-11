@@ -16,7 +16,8 @@ imports nothing from the linter either, so the import adds no cycle.
 
 These checks read files the command extractor never opens: a Signoff's anchor
 tables, a sibling task's ``**Output:**`` line, a task file's Verification Commands
-section, and a sprint's Recovery files.
+section, a sprint's Recovery files, and a Master Plan's requirement traceability
+table.
 Each reads them itself from ``markdown_files()``. Nothing here runs a command.
 
 A sprint folder is a directory named ``Sprint-NN-{Name}``; a task file is a
@@ -1075,6 +1076,153 @@ def _check56_plan_level_id_without_definition(context) -> list:
     return findings
 
 
+# ---------------------------------------------------------------------------
+# A requirement surface that no owning task's Output line writes (Check 75)
+# ---------------------------------------------------------------------------
+
+_TRACE_HEADER = ("req", "requirement", "surface", "owning task", "file")
+_FLAG_TOKEN_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
+
+
+def _trace_tables(lines: list):
+    """Requirement traceability tables of one Master Plan: ``(line, cells)`` for each
+    data row of a table whose header cells equal ``_TRACE_HEADER``, compared in
+    lower case."""
+    in_table, previous_was_row = False, False
+    for number, text in _outside_fences(lines):
+        if not text.startswith("|"):
+            previous_was_row = False
+            in_table = False
+            continue
+        cells = _cells(text)
+        if not previous_was_row:
+            in_table = tuple(cell.strip("*_` ").lower() for cell in cells) == _TRACE_HEADER
+        elif in_table and not _TABLE_SEPARATOR_RE.match(text):
+            yield number, cells
+        previous_was_row = True
+
+
+_SURFACE_SPAN_RE = re.compile(r"[A-Za-z_./-][\w./:-]*")
+
+
+def _requirement_tokens(text: str) -> list:
+    """The command, flag and path tokens of a Requirement cell, once each: the
+    backticked spans that are one word starting with a letter, ``_``, ``.``, ``/``
+    or ``-``, and the ``--flag`` words. A span with a space or a leading digit, such
+    as ``exit 0``, is a value and not a surface."""
+    tokens = [span.strip() for span in _INLINE_CODE_RE.findall(text)]
+    tokens = [token for token in tokens if _SURFACE_SPAN_RE.fullmatch(token)]
+    tokens.extend(_FLAG_TOKEN_RE.findall(text))
+    return list(dict.fromkeys(tokens))
+
+
+def _names_token(text: str, token: str) -> bool:
+    """True when ``token`` stands in ``text`` as a whole word: no word character or
+    hyphen sits directly before or after it, so ``run`` is not in ``--dry-run``."""
+    return re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text) is not None
+
+
+def _check75_requirement_surface_without_owner(context) -> list:
+    """Check 75 -- a Master Plan requirement names a surface that no owning task's
+    ``**Output:**`` line writes (exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md
+    §16.20, Reviewer Check 142). A requirement that names a command can map to a task
+    whose Output never holds the file that implements it, and no other check notices.
+    Input: each ``*-Master-Plan.md`` under ``plan_root`` and the task files in its
+    folder. The check reads the table whose header cells are ``Req``, ``Requirement``,
+    ``Surface``, ``Owning Task`` and ``File``; a row with an empty Req cell continues
+    the Req above it. ERROR when a row's File is not on the Output line of its owning
+    task (equal to an Output path, or under an Output directory), when no task file
+    name holds the owner as a whole id, or when the Owning Task or File cell of a row
+    with a Surface is empty. WARNING when a command, flag or path token in a
+    Requirement cell (a one-word code span or a ``--flag`` word) is named as a whole
+    word by no Surface cell of the same Req. A Master Plan with no such table gets no
+    finding. It reads the Output line through ``_output_paths``, so an Output path
+    written without a code span, or with a placeholder or glob character, is invisible
+    to it, and it matches the owner by the name of the task file.
+    """
+    root = Path(context.plan_root)
+    files = list(context.markdown_files())
+    findings = []
+    for master in files:
+        if not _MASTER_PLAN_NAME_RE.search(master.name):
+            continue
+        rows = list(_trace_tables(_lines(master)))
+        if not rows:
+            continue
+        rel = _rel(master, root)
+        tasks = [
+            (path, _output_paths(_lines(path)))
+            for path in files
+            if _is_task_file(path) and master.parent in path.parents
+        ]
+        groups: dict = {}
+        current = ""
+        for number, cells in rows:
+            cells = (cells + [""] * 5)[:5]
+            req, requirement, surface, owner, declared = (cell.strip() for cell in cells)
+            current = req or current
+            group = groups.setdefault(current, {"line": number, "requirement": [], "surface": []})
+            group["requirement"].append(requirement)
+            group["surface"].append(surface)
+            owner_name = owner.strip("`")
+            declared_path = _norm(declared.strip("`"))
+            if not (surface or owner_name or declared_path):
+                continue
+            if not owner_name or not declared_path:
+                missing = "Owning Task" if not owner_name else "File"
+                findings.append(_finding(
+                    check=75, severity=SEVERITY_ERROR, file=rel, line=number, command=surface,
+                    message=(
+                        f"Requirement {current} maps the surface {surface!r} with an empty {missing} cell, "
+                        "so no task is shown to write it. Name the owning task and the file it writes "
+                        "(exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.20)"
+                    ),
+                ))
+                continue
+            owner_re = re.compile(rf"(?<![\w-]){re.escape(owner_name)}(?![\w])")
+            owned = [(path, outputs) for path, outputs in tasks if owner_re.search(path.name)]
+            if not owned:
+                findings.append(_finding(
+                    check=75, severity=SEVERITY_ERROR, file=rel, line=number, command=declared,
+                    message=(
+                        f"Requirement {current} names the file {declared_path!r} with owning task "
+                        f"{owner_name!r}, and no task file under {master.parent.name!r} has that name in "
+                        "its file name. No task owns the surface, so nothing writes it "
+                        "(exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.20)"
+                    ),
+                ))
+                continue
+            if not any(
+                declared_path == out.rstrip("/") or declared_path.startswith(out.rstrip("/") + "/")
+                for _path, outputs in owned
+                for out in outputs
+            ):
+                findings.append(_finding(
+                    check=75, severity=SEVERITY_ERROR, file=rel, line=number, command=declared,
+                    message=(
+                        f"Requirement {current} names the file {declared_path!r}, and the Output line of "
+                        f"the owning task {owner_name!r} does not hold it. The task that owns the "
+                        "surface never writes its file. Add the file to that task's Output line, or "
+                        "name the task that writes it "
+                        "(exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.20)"
+                    ),
+                ))
+        for req, group in groups.items():
+            named = " ".join(group["surface"])
+            for token in _requirement_tokens(" ".join(group["requirement"])):
+                if not _names_token(named, token):
+                    findings.append(_finding(
+                        check=75, severity=SEVERITY_WARNING, file=rel, line=group["line"], command=token,
+                        message=(
+                            f"Requirement {req} names {token!r}, and no Surface cell of that requirement "
+                            "names it. Add a row that maps the token to a file an owning task writes, or "
+                            "reword the requirement "
+                            "(exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.20)"
+                        ),
+                    ))
+    return findings
+
+
 CHECKS = [
     _check26_anchor_branch_count,
     _check27_anchor_path_outside_declared_cwd,
@@ -1083,4 +1231,5 @@ CHECKS = [
     _check34_verification_path_outside_working_directory,
     _check55_count_expect_exceeds_pathspecs,
     _check56_plan_level_id_without_definition,
+    _check75_requirement_surface_without_owner,
 ]
