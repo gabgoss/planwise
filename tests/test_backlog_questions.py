@@ -295,6 +295,62 @@ class TestAnswer(_QuestionsFixture):
         after = score_backlog.compute_item_shape(score_backlog.read_item_frontmatter(path))
         self.assertEqual(after["open_questions"], "answered")
 
+    def test_a_block_with_no_answer_line_gets_one_at_its_end(self):
+        # A hand-written block may carry no `Answer:` line. `--list` offers it, so `--answer` fills it.
+        questions = "### Q1. Which reader?\n\nProse only, no labelled lines.\n\n### Q2. Which writer?\n\nAnswer:"
+        path = self.add_item("100", item_body("100", questions=questions))
+        _code, _text, listed = self.run_cli("--list", "--json")
+        self.assertEqual([q["q"] for q in listed["questions"]], [1, 2])
+
+        code, _text, payload = self.run_cli(
+            "--answer", "--id", "100", "--q", "1", "--text-file", str(self.answer_file("Option A.\nSecond line.")),
+        )
+
+        self.assertEqual(code, 0, payload)
+        today = datetime.now().astimezone().date().isoformat()
+        self.assertIn(
+            f"Prose only, no labelled lines.\nAnswer: {today}: Option A.\n  Second line.\n\n### Q2. Which writer?",
+            self.raw(path),
+        )
+        _code, _text, after = self.run_cli("--list", "--json")
+        self.assertEqual([q["q"] for q in after["questions"]], [2])
+
+    def test_the_only_block_with_no_answer_line_reads_answered_after_the_answer(self):
+        path = self.add_item("100", item_body("100", questions="### Q1. Which reader?\nProse only."))
+        before = score_backlog.compute_item_shape(score_backlog.read_item_frontmatter(path))
+        self.assertEqual(before["open_questions"], "unanswered")
+
+        code, _text, payload = self.run_cli(
+            "--answer", "--id", "100", "--q", "1", "--text-file", str(self.answer_file("Option A.")),
+        )
+
+        self.assertEqual(code, 0, payload)
+        after = score_backlog.compute_item_shape(score_backlog.read_item_frontmatter(path))
+        self.assertEqual(after["open_questions"], "answered")
+
+    def test_a_block_with_no_answer_line_before_a_footer_break_keeps_the_answer_in_the_section(self):
+        path = self.add_item("100", item_body("100", questions="### Q1. Which reader?\nProse only."))
+
+        code, _text, payload = self.run_cli(
+            "--answer", "--id", "100", "--q", "1", "--text-file", str(self.answer_file("Option A.")),
+        )
+
+        self.assertEqual(code, 0, payload)
+        today = datetime.now().astimezone().date().isoformat()
+        self.assertIn(f"Prose only.\nAnswer: {today}: Option A.\n\n## Related", self.raw(path))
+
+    def test_a_block_with_no_answer_line_and_an_open_fence_is_refused(self):
+        questions = "### Q1. Which reader?\n\n```text\nopen fence"
+        path = self.add_item("100", item_body("100", questions=questions))
+        before = path.read_bytes()
+
+        code, _text, payload = self.run_cli(
+            "--answer", "--id", "100", "--q", "1", "--text-file", str(self.answer_file("Option A.")),
+        )
+
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_each_refusal_exits_1_and_leaves_the_bytes(self):
         path = self.add_item("100", item_body("100"))
         backlog_questions.append_question(path, RUN_1, "Question: A or B?")
@@ -517,6 +573,81 @@ class TestList(_QuestionsFixture):
         self.assertEqual(payload["legacy_sections"], 0)
         self.assertEqual(path.read_bytes(), before)
 
+
+    def test_list_splits_a_one_line_question_options_evidence_block(self):
+        questions = "### Q1.\nQuestion: Which? Options: (A) x (B) y Evidence: z\n\nAnswer:\n"
+        self.add_item("100", item_body("100", questions=questions))
+
+        _code, _text, payload = self.run_cli("--list", "--json")
+
+        (q1,) = payload["questions"]
+        self.assertEqual(q1["question"], "Question: Which?")
+        self.assertEqual(q1["options"], "Options: (A) x (B) y")
+        self.assertEqual(q1["choices"], [{"letter": "A", "text": "x"}, {"letter": "B", "text": "y"}])
+        self.assertEqual(q1["evidence"], "z")
+        self.assertIsNone(q1["context"])
+
+    def test_list_splits_a_one_line_block_with_a_recommendation(self):
+        questions = "### Q1.\nQuestion: Which? Options: (A) x (B) y Recommendation: B. simpler Evidence: z\n\nAnswer:\n"
+        self.add_item("100", item_body("100", questions=questions))
+
+        _code, _text, payload = self.run_cli("--list", "--json")
+
+        (q1,) = payload["questions"]
+        self.assertEqual((q1["recommended"], q1["reason"], q1["evidence"]), ("B", "simpler", "z"))
+        self.assertEqual([c["letter"] for c in q1["choices"]], ["A", "B"])
+
+    def test_list_never_splits_a_line_that_starts_with_no_label_or_with_evidence(self):
+        questions = (
+            "### Q1. Which reader?\n\n"
+            "Prose that says Options: (A) x (B) y inside a sentence.\n"
+            "Evidence: the probe said Options: (A) none and Recommendation: A here.\n"
+            "Answer:\n"
+        )
+        self.add_item("100", item_body("100", questions=questions))
+
+        _code, _text, payload = self.run_cli("--list", "--json")
+
+        (q1,) = payload["questions"]
+        self.assertIsNone(q1["options"])
+        self.assertEqual(q1["choices"], [])
+        self.assertEqual(q1["evidence"], "the probe said Options: (A) none and Recommendation: A here.")
+        self.assertEqual(q1["context"], "Prose that says Options: (A) x (B) y inside a sentence.")
+
+    def test_list_reads_lower_case_option_letters_as_upper_case_choices(self):
+        questions = (
+            "### Q1. Which writer?\n\n"
+            "Options: (a) x (b) y (c) z\nRecommendation: (a). why\nEvidence: e\n\nAnswer:\n"
+        )
+        self.add_item("100", item_body("100", questions=questions))
+
+        _code, _text, payload = self.run_cli("--list", "--json")
+
+        (q1,) = payload["questions"]
+        self.assertEqual([c["letter"] for c in q1["choices"]], ["A", "B", "C"])
+        self.assertEqual([c["text"] for c in q1["choices"]], ["x", "y", "z"])
+        self.assertEqual((q1["recommended"], q1["reason"]), ("A", "why"))
+
+    def test_a_letter_inside_prose_is_not_a_choice_or_a_recommendation(self):
+        self.assertEqual(
+            backlog_questions._choices("Options: (A) use f(a) (B) y"),
+            [{"letter": "A", "text": "use f(a)"}, {"letter": "B", "text": "y"}],
+        )
+        # Options glued to the text before them still split.
+        self.assertEqual(
+            backlog_questions._choices("Options: (A) keep,(B) drop;(C) both"),
+            [{"letter": "A", "text": "keep"}, {"letter": "B", "text": "drop"}, {"letter": "C", "text": "both"}],
+        )
+        # A lower-case marker inside an option's text is prose when a capital marks the options.
+        self.assertEqual(
+            backlog_questions._choices("Options: (A) use X (see note (b) below) (B) use Y"),
+            [{"letter": "A", "text": "use X (see note (b) below)"}, {"letter": "B", "text": "use Y"}],
+        )
+        self.assertEqual(backlog_questions._recommended("e.g. keep both"), (None, "e.g. keep both"))
+        self.assertEqual(backlog_questions._recommended("a. keep both"), ("A", "keep both"))
+        self.assertEqual(backlog_questions._recommended("(b): keep both"), ("B", "keep both"))
+        self.assertEqual(backlog_questions._recommended("c) keep both"), ("C", "keep both"))
+        self.assertEqual(backlog_questions._recommended("I think so"), (None, "I think so"))
 
     def test_list_and_shape_check_give_one_verdict(self):
         # Text above answered blocks is decided context: --list reports no question and the shape check

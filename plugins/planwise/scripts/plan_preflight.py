@@ -53,9 +53,12 @@ NEXT_WORKFLOW_FALLBACK = ("if the Workflow tool cannot launch (the plan handler'
                           "each case), dispatch "
                           "planwise:plan-author once per session in order (Agent tool, run_in_background: false), "
                           "as the delegated mode does")
-NEXT_NO_TEMPLATE = "do not Read a template"
-NEXT_NO_TEMPLATE_DELEGATED = "do not Read a template other than templates/plan-notes.md"
-NEXT_NO_TASK_FILE = "do not Write a task file; write bodies"
+NEXT_AFTER_DESIGN = ("these steps start after the plan handler's Design Document Step, which may Read the "
+                     "plan-mode file and Write {Abbrev}-Design-Document.md")
+NEXT_NO_TEMPLATE = "in the numbered steps above, do not Read a template"
+NEXT_NO_TEMPLATE_DELEGATED = ("in the numbered steps above, do not Read a template other than "
+                              "templates/plan-notes.md")
+NEXT_NO_TASK_FILE = "in the numbered steps above, do not Write a task file; write bodies"
 INDEX_GATE_FIRST = ("INDEX GATE FIRST: the {names} index is hand-authored. Run the index-shape gate in "
                     "references/index-shape-gate.md before any write. Nothing above is resolved for building, "
                     "so this card prints no NEXT block")
@@ -201,6 +204,7 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
         workflow = []
     return [
         f"NEXT: {mode}",
+        NEXT_AFTER_DESIGN,
         *(f"{n}. {step}" for n, step in enumerate(steps, 1)),
         NEXT_TOOL,
         *workflow,

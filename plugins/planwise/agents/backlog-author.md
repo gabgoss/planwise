@@ -89,6 +89,7 @@ A stored hint rots exactly like any other claim. Triage re-derives the route fro
 
 > [!binding] Write every path in an item relative to the project root
 > The scoped-rule gate resolves each path in the item body from the project root, the same root the rule `paths:` globs use. A sentence that rebases paths onto a nested tree resolves to nothing. The gate then labels every existing file `CREATE`, reports no scoped rules and prints a warning.
+> The rule covers every command in `## Verification`. Copy each `VERIFICATION` line as the design wrote it. The one token that stays unresolved is the literal `{plugin_root}`, written for a plugin script outside the project tree. A `VERIFICATION` line that holds an absolute path files the item `refined: false`, with one `ISSUES` line `{id}: absolute path in Verification -- {path}`.
 >
 > WRONG — a rebasing sentence and a short path:
 > ```

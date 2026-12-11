@@ -611,6 +611,52 @@ def _body_candidate(span: str, project_root: Path) -> str | None:
     return _normalize_path(token, project_root)
 
 
+# The file-name suffixes that make a backtick span with no `/` read as a file
+# name. The set is closed on purpose: `os.path`, `1.0.12` and `e.g.` carry a
+# dot and are not files.
+_BARE_NAME_SUFFIXES = frozenset(
+    ("md", "py", "json", "yaml", "yml", "toml", "ts", "js", "mjs", "sh", "ps1",
+     "ini", "txt", "template")
+)
+
+
+def unresolved_names(body: str, destinations: list[Destination], project_root: Path) -> list[str]:
+    """Return the bare file names in a body that resolve to no destination.
+
+    A bare name is a backtick span with no `/` whose suffix after the last dot
+    is in `_BARE_NAME_SUFFIXES`. The body scan keeps only spans that hold a
+    `/`, so such a name never becomes a destination and no rule is matched for
+    it. Loop-written sections are stripped and fenced blocks blanked first, as
+    `extract_destinations` does. The span filters of `_body_candidate` apply
+    with the `/` test inverted. A name equal to the last segment of a
+    destination is already covered and is dropped. A name that is a file at
+    the top of `project_root` is a valid project-relative path and is dropped
+    too. The list keeps first-seen order and holds at most `MAX_DESTINATIONS`
+    names.
+    """
+    stripped, _ = strip_loop_sections(body)
+    text = _blank_fenced_blocks(stripped)
+    covered = {d.path.rsplit("/", 1)[-1] for d in destinations}
+    names: list[str] = []
+    for match in _SPAN_RE.finditer(text):
+        span = match.group(1)
+        if "/" in span or any(ch.isspace() for ch in span):
+            continue
+        if any(ch in _FORBIDDEN_SPAN_CHARS for ch in span):
+            continue
+        if span.startswith(("http", "-", "~")):
+            continue
+        token = span.rstrip(_TRAILING_PUNCT)
+        token = _LINE_SUFFIX_RE.sub("", token).rstrip(_TRAILING_PUNCT)
+        stem, dot, suffix = token.rpartition(".")
+        if not dot or not stem or suffix.lower() not in _BARE_NAME_SUFFIXES:
+            continue
+        if token in covered or token in names or (project_root / token).is_file():
+            continue
+        names.append(token)
+    return names[:MAX_DESTINATIONS]
+
+
 def _proposes_creation(text: str, start: int, end: int) -> bool:
     """Say whether the segment around `text[start:end]` carries a creation cue.
 
@@ -812,7 +858,10 @@ def scoped_rules_block(item_id: str, body: str, config: dict, approved: Any = No
     (one dict per destination), `rules_to_inject` (sorted rel paths of every
     matched rule), `rules_bytes` (their total size on disk), `inject_form`
     (`content` at or under `INJECT_CONTENT_MAX_BYTES`, else `paths`, and
-    `none` with no rule to inject) and `truncated`.
+    `none` with no rule to inject), `truncated` and `unresolved` (the bare
+    file names the body scan could not resolve, from `unresolved_names`; an
+    empty list when `source` is `files-touched`, and a body that names only
+    bare files (`source` is `none`) still lists them).
 
     The `SIGNAL_EXCLUDED_HEADINGS` sections are removed before the scan, so
     a path quoted only in an open question is not a destination.
@@ -824,6 +873,9 @@ def scoped_rules_block(item_id: str, body: str, config: dict, approved: Any = No
         scopes = load_rule_scopes(project_root)
     scanned, _ = strip_sections(body, SIGNAL_EXCLUDED_HEADINGS)
     destinations, source, truncated = extract_destinations(scanned, project_root)
+    unresolved = (
+        unresolved_names(scanned, destinations, project_root) if source != "files-touched" else []
+    )
     lessons = owning_lessons(item_id, Path(lessons_dir) if lessons_dir else None) or []
     approved_set = _approved_paths(approved, project_root)
     verdict = classify(destinations, scopes, bool(lessons), approved_set)
@@ -847,6 +899,7 @@ def scoped_rules_block(item_id: str, body: str, config: dict, approved: Any = No
         "rules_bytes": rules_bytes,
         "inject_form": inject_form,
         "truncated": truncated,
+        "unresolved": unresolved,
     }
 
 

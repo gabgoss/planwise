@@ -40,9 +40,11 @@ NEW_FIELDS = ("context.plan_authoring", "token_saver", "index_shape", "abbreviat
 NEXT_SENTENCES = (
     ("the config, index gate and abbreviations above are already resolved: "
      "do not re-read config.yaml or the plans index"),
-    "do not Read a template",
-    "do not Write a task file; write bodies",
+    "in the numbered steps above, do not Read a template",
+    "in the numbered steps above, do not Write a task file; write bodies",
 )
+NEXT_AFTER_DESIGN = ("these steps start after the plan handler's Design Document Step, which may Read the "
+                     "plan-mode file and Write {Abbrev}-Design-Document.md")
 CONFIG_YAML = (
     "project:\n"
     '  name: "CardFixtureProject"\n'
@@ -197,6 +199,7 @@ def test_card_inline_next_mirrors_the_default_path(project):
     lines = block(run_router(project).stdout)
     assert sum(ln.startswith("NEXT:") for ln in lines) == 1
     assert "NEXT: inline" in lines
+    assert lines[lines.index("NEXT: inline") + 1] == NEXT_AFTER_DESIGN  # the scope line follows the NEXT line
     steps = numbered_steps(lines)
     assert len(steps) == 4
     assert 'plan_build.py" keys --spec ' in steps[0]
@@ -218,6 +221,7 @@ def test_card_delegated_next_follows_the_delegated_loop(project):
     lines = block(run_router(project).stdout)
     assert field(lines, "context.plan_authoring") == "delegated"
     assert "NEXT: delegated" in lines
+    assert lines[lines.index("NEXT: delegated") + 1] == NEXT_AFTER_DESIGN
     steps = numbered_steps(lines)
     assert len(steps) == 6
     assert 'plan_build.py" keys --spec ' in steps[0]
@@ -228,9 +232,9 @@ def test_card_delegated_next_follows_the_delegated_loop(project):
     assert 'plan_build.py" build --spec ' in steps[5]
     assert NEXT_SENTENCES[0] in lines
     assert any(ln.startswith("when mcp__planwise__build_plan is listed, call it") for ln in lines)
-    assert "do not Read a template" not in lines  # the delegated loop reads templates/plan-notes.md
-    assert "do not Read a template other than templates/plan-notes.md" in lines
-    assert "do not Write a task file; write bodies" in lines
+    assert NEXT_SENTENCES[1] not in lines  # the delegated loop reads templates/plan-notes.md
+    assert "in the numbered steps above, do not Read a template other than templates/plan-notes.md" in lines
+    assert NEXT_SENTENCES[2] in lines
     workflow = [ln for ln in lines if ln.startswith("when the Workflow tool is listed")]
     assert len(workflow) == 1
     assert "call the Workflow tool with name planwise:plan-bodies (a workflow, not a skill)" in workflow[0]
@@ -263,7 +267,8 @@ def test_card_workflow_next_launches_without_the_question(project):
     assert len(fallback) == 1
     assert fallback[0] == plan_preflight.NEXT_WORKFLOW_FALLBACK
     assert any(ln.startswith("when mcp__planwise__build_plan is listed, call it") for ln in lines)
-    assert "do not Read a template other than templates/plan-notes.md" in lines
+    assert "in the numbered steps above, do not Read a template other than templates/plan-notes.md" in lines
+    assert lines[lines.index("NEXT: workflow") + 1] == NEXT_AFTER_DESIGN
     assert NEXT_SENTENCES[0] in lines
 
 

@@ -12,7 +12,9 @@ supplies the task-file reader and the finding builder.
 
 Every check here is advisory: it prints the lines it found and reports at
 WARNING, so none decides a verdict alone. Each is a text heuristic, and each
-docstring states what its heuristic cannot see.
+docstring states what its heuristic cannot see. Checks 76 and 77 read the same
+task and Orchestration files the subject line already counts, so they add no
+subject count.
 
 ``subject_counts`` returns how many files and lines each check examined, so a
 reader can tell an empty input from a clean one. ``subject_line`` formats those
@@ -93,6 +95,20 @@ _CODE_PATH_RE = re.compile(r"[\w./{}-]+\.(?:py|js|ts|sh|ps1)\b")
 _FLAG_SECTION = "pre-known cross-task coordination flags"
 _STAMP_RE = re.compile(r"^✅\s*ROUTED\s+\d{4}-\d{2}-\d{2}\s+into\s+\S")
 _EMPTY_ROW_WORDS = frozenset({"none", "n/a", "-", "—", "–"})
+
+# --- Check 76: a merge pin with no settings read in the same file (dispatch-preflight-claim-expiry.md §13.4) ---
+_MERGE_PIN_RE = re.compile(r"gh pr merge [^\n]*--(?:merge|squash|rebase)\b")
+_MERGE_SETTINGS_RE = re.compile(r"allow_merge_commit|allow_squash_merge|allow_rebase_merge")
+
+# --- Check 77: a step that writes a file and annotates it (measurement-discipline-Part-3-RecordedDeltaAndPinnedCount.md §8.16) ---
+_ANNOTATE_REGENERATED_RE = re.compile(
+    r"(?i)(\binto `[^`]+`|> ?`?[\w./{}-]+\.(?:txt|md|json|csv))[^\n]*\b(?:annotate|table under)\b"
+)
+# The filter after the pattern: the written target must be a file, and the annotate
+# clause must not name a different file.
+_WRITTEN_PATH_RE = re.compile(r"[\w./{}-]+\.[A-Za-z0-9]+")
+_ANNOTATE_VERB_RE = re.compile(r"(?i)\b(?:annotate|table under)\b")
+_BACKTICK_FILE_RE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]+)`")
 
 
 def _strip_spans(line: str) -> str:
@@ -547,6 +563,123 @@ def _check47_flag_row_without_routed_stamp(context) -> list:
     return findings
 
 
+def _under_outputs(rel: str) -> bool:
+    """True when a file's plan-relative path holds an ``Outputs`` folder. A file there is
+    a record of a run, so a command in it is history and not an instruction. A file
+    that sits outside the plan root arrives as a bare name and is never excluded."""
+    return any(part.lower() == "outputs" for part in Path(rel).parts[:-1])
+
+
+def _merge_scope_files(context):
+    """Yield ``(rel, lines)`` for each Orchestration file and each task file whose path
+    holds no ``Outputs`` part. Each file is yielded once."""
+    seen = set()
+    for source in (_orchestration_files(context), _task_files(context)):
+        for rel, lines in source:
+            if rel in seen:
+                continue
+            seen.add(rel)
+            if _under_outputs(rel):
+                continue
+            yield rel, lines
+
+
+def _check76_merge_pin_without_settings_read(context) -> list:
+    """Check 76 -- a pinned merge command names a merge style (``gh pr merge ... --merge``,
+    ``--squash`` or ``--rebase``) and no line of the same file reads the repository's
+    allowed merge styles (``allow_merge_commit``, ``allow_squash_merge`` or
+    ``allow_rebase_merge``) (dispatch-preflight-claim-expiry.md §13.4). A repository can
+    refuse the pinned style, and the plan finds out at the merge. Input: every
+    Orchestration file and every task file with no ``Outputs`` path part, every line
+    including fenced ones. A line that holds ``WRONG`` is skipped. One WARNING fires at
+    each pin line of a file that holds no settings-read line anywhere. Advisory, so
+    WARNING. It cannot see a merge command with no style flag, a short style flag
+    (``-m``, ``-s`` or ``-r``), a command split across lines, a merge done in the web
+    interface, a settings read in another file, or whether the read runs again at CONFIRM.
+    It also cannot tell a real read from a line that only names a setting in prose, or
+    from a read placed after the pin.
+    """
+    findings = []
+    for rel, lines in _merge_scope_files(context):
+        if any(_MERGE_SETTINGS_RE.search(line) for line in lines):
+            continue
+        for number, line in enumerate(lines, start=1):
+            if "WRONG" in line or _MERGE_PIN_RE.search(line) is None:
+                continue
+            findings.append(_finding(
+                check=76, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                message=(
+                    "This line pins a merge style and the file holds no read of the repository's "
+                    "allowed merge styles. The repository may refuse the pinned style, and the "
+                    "plan then learns it at the merge. Read allow_merge_commit, allow_squash_merge "
+                    "and allow_rebase_merge before the pin, and read them again at CONFIRM "
+                    "(dispatch-preflight-claim-expiry.md, \"A Repository Setting Read at Scaffold "
+                    "Changes Before the Merge\")"
+                ),
+            ))
+    return findings
+
+
+def _same_file(first: str, second: str) -> bool:
+    return Path(first.replace("\\", "/")).name == Path(second.replace("\\", "/")).name
+
+
+def _annotates_written_file(line: str) -> bool:
+    """True when the line writes a file and annotates that same file. The pattern finds
+    a write phrase and an annotate verb. Three filters then remove its false positives.
+    A ``>`` that is the tail of an arrow (``->``, ``=>``) is not a redirect. A write
+    target with no file extension, such as a branch name, is not a file. An annotate
+    clause that names a different file than the written one is the repaired form."""
+    for match in _ANNOTATE_REGENERATED_RE.finditer(line):
+        start = match.start(1)
+        if line[start] == ">" and start > 0 and line[start - 1] in "-=":
+            continue
+        written = _WRITTEN_PATH_RE.findall(match.group(1))
+        if not written:
+            continue
+        verb = _ANNOTATE_VERB_RE.search(line, match.end(1))
+        named = _BACKTICK_FILE_RE.findall(line[verb.end():]) if verb else []
+        if named and not any(_same_file(name, path) for name in named for path in written):
+            continue
+        return True
+    return False
+
+
+def _check77_annotate_regenerated_output(context) -> list:
+    """Check 77 -- a task step writes ``into`` a file or redirects with ``>`` to one and,
+    on the same line, tells the runner to annotate that file or to write a table under it
+    (measurement-discipline-Part-3-RecordedDeltaAndPinnedCount.md §8.16). The next run
+    of the pinned command replaces the file, and the notes go with it. Input: the
+    unfenced lines of task files with no ``Outputs`` path part. A line that holds
+    ``WRONG`` is skipped, and so is a line whose annotate clause names a different file
+    than the written one. One WARNING fires at each matching line. Advisory, so WARNING.
+    It cannot see an annotate instruction on a later line or in another step, other
+    verbs such as "record in" or "add a section to", an inflected verb such as
+    "annotated", a redirect to a file whose extension is not txt, md, json or csv, a
+    write target with no extension, or a fix-round brief that re-runs a generator over a
+    file an earlier round annotated.
+    """
+    findings = []
+    for rel, lines in _task_files(context):
+        if _under_outputs(rel):
+            continue
+        for number, line in _unfenced(lines):
+            if "WRONG" in line or not _annotates_written_file(line):
+                continue
+            findings.append(_finding(
+                check=77, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                message=(
+                    "This step writes a file and annotates the same file. A re-run of the pinned "
+                    "command replaces the file, and the notes go with it. Write the notes to a "
+                    "separate file, or have the brief that re-runs the command re-derive them, "
+                    "and copy any text that cannot be regenerated first "
+                    "(measurement-discipline-Part-3-RecordedDeltaAndPinnedCount.md, \"Notes written "
+                    "into a file a pinned command regenerates are lost on the next run\")"
+                ),
+            ))
+    return findings
+
+
 def subject_counts(context) -> dict:
     """Return how many subjects each check examined: files and lines read.
 
@@ -554,7 +687,9 @@ def subject_counts(context) -> dict:
     ``context_rows`` (check 44), ``unfenced_lines`` (check 45),
     ``expected_output_sections`` (check 46), ``flag_tables``,
     ``flag_tables_without_routed_column`` (reported as column absent) and
-    ``flag_rows`` (check 47). ``subject_line`` formats these counts, and the review
+    ``flag_rows`` (check 47). Checks 76 and 77 read the same ``task_files`` and
+    ``orchestration_files`` the line already counts, so they add no key.
+    ``subject_line`` formats these counts, and the review
     lint's CLI prints that line second in its report, before the findings, so an
     empty input reads differently from a clean one."""
     tasks = list(_task_files(context))
@@ -598,4 +733,6 @@ CHECKS = [
     _check45_remeasure_without_threshold_and_action,
     _check46_expected_output_without_label_list,
     _check47_flag_row_without_routed_stamp,
+    _check76_merge_pin_without_settings_read,
+    _check77_annotate_regenerated_output,
 ]

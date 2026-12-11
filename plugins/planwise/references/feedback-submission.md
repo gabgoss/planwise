@@ -511,17 +511,25 @@ python -B "{plugin_root}/scripts/feedback_drafts.py" prepare-post --config "{pla
 "{gh_path}" issue create -R {feedback.repo} --title "{title}" --body-file "{draft_path}" --label {label}
 ```
 
-**The comment route** (a comment target). Write `{comment_draft_path}` first. It holds the
-draft body plus the one lead-in line of the comment variant (Part 3, Issue Body Spec). It
-carries no related line. Then scan that file, and post that file only when the scan prints
-`clean`. `{NN}` is the comment target's number:
+**The comment route** (a comment target). Scan `{draft_path}` first. A retry never rebuilds that
+file, so an edit to the file a refusal names changes the next result. Stop on exit 3 with the
+fallback line that names `{draft_path}`:
+
+```
+python -B "{plugin_root}/scripts/feedback_drafts.py" prepare-post --config "{planwise_root}/config.yaml" --draft "{draft_path}"
+```
+
+Then write `{comment_draft_path}`. It holds the draft body plus the one lead-in line of the
+comment variant (Part 3, Issue Body Spec). It carries no related line. Scan that file, and post
+it only when the scan prints `clean`. A block there sits in the lead-in line, so report it as
+the title. `{NN}` is the comment target's number:
 
 ```
 python -B "{plugin_root}/scripts/feedback_drafts.py" prepare-post --config "{planwise_root}/config.yaml" --draft "{comment_draft_path}"
 "{gh_path}" issue comment -R {feedback.repo} {NN} --body-file "{comment_draft_path}"
 ```
 
-A block on the comment body keeps both drafts, posts nothing, records the block with the route `comment` and exits 0.
+A block on `{draft_path}` keeps both drafts, posts nothing, records the block with the route `comment` and exits 0.
 
 **The blocked record.** When `prepare-post` exits 3 on either route, record the block before the
 fallback line prints. `scripts/feedback_post.py post` writes the record itself. A route that runs

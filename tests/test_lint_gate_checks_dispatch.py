@@ -327,6 +327,173 @@ class TestCheck47FlagRowWithoutStamp(unittest.TestCase):
         self.assertEqual(_lint(47, text, name=self.NAME), [])
 
 
+def _lint_tree(check, files):
+    """Write ``files`` (relative path -> text) under a temporary plan root and lint it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for rel, text in files.items():
+            target = Path(tmp) / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8", newline="\n")
+        return [f for f in lint_plan(Path(tmp), execute=False) if f["check"] == check]
+
+
+# Known-bad and settings-read lines, copied verbatim from the plans that carried them.
+MERGE_PIN_MERGE_STYLE = (
+    "5. Merge it with a merge commit, so local `main` fast-forwards: "
+    "`gh pr merge gwp/worktree-hooks --merge --delete-branch`, then `git pull --ff-only origin main`. "
+    "A squash merge would leave local `main` diverged, so do not squash here."
+)
+MERGE_PIN_SQUASH_STYLE = (
+    "- [ ] **Merge the PR** — run `gh pr checks <PR number> --repo gabgoss/planwise --watch`. "
+    "When all four checks pass, mark the PR ready and squash-merge it with "
+    "`gh pr merge <PR number> --repo gabgoss/planwise --squash --delete-branch`. "
+    "On a red check, leave the PR open, record the failing check in Recovery, and stop"
+)
+SETTINGS_READ_ROW = (
+    "| start | the Mid-Session Merge runs `gh pr merge --merge` | Orchestration § Mid-Session Merge "
+    "Before Task 04, step 5 | the outer repo allows squash only (`allow_merge_commit` false) | "
+    "`gh api repos/<owner>/planwise-development --jq "
+    "'{merge:.allow_merge_commit,squash:.allow_squash_merge}'` | "
+    "structural finding at CONFIRM: the pinned merge cannot run |"
+)
+MERGE_PIN_IN_RECORD = (
+    "| The Mid-Session Merge pinned `gh pr merge --merge`; the outer repo allows squash only | B | "
+    "Option A at CONFIRM: squash merge, tree-equality check, `git reset --soft origin/main` |"
+)
+
+
+class TestCheck76MergePinWithoutSettingsRead(unittest.TestCase):
+    ORCH = "# Orchestration\n\n## Mid-Session Merge\n\n{line}\n"
+
+    def _orch(self, *lines):
+        return self.ORCH.format(line="\n".join(lines))
+
+    def test_bad_merge_style_pin_in_orchestration(self):
+        findings = _lint(76, self._orch(MERGE_PIN_MERGE_STYLE), name="XX-S01-01-Orchestration.md")
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(76, "WARNING")])
+        self.assertEqual(findings[0]["line"], 5)
+
+    def test_bad_squash_pin_in_orchestration(self):
+        findings = _lint(76, self._orch(MERGE_PIN_SQUASH_STYLE), name="XX-S01-02-Orchestration.md")
+        self.assertEqual(len(findings), 1)
+
+    def test_bad_pin_in_a_task_file_with_no_settings_read(self):
+        findings = _lint(76, _task(steps=f"1. {MERGE_PIN_SQUASH_STYLE}"))
+        self.assertEqual(len(findings), 1)
+
+    def test_good_same_file_with_the_settings_read(self):
+        text = self._orch(MERGE_PIN_MERGE_STYLE, SETTINGS_READ_ROW)
+        self.assertEqual(_lint(76, text, name="XX-S01-01-Orchestration.md"), [])
+
+    def test_good_pin_under_outputs_is_a_record(self):
+        files = {"Outputs/XX-S01-01-Orchestration.md": self._orch(MERGE_PIN_IN_RECORD)}
+        self.assertEqual(_lint_tree(76, files), [])
+
+    def test_good_summary_record_under_outputs(self):
+        files = {"Outputs/XX-S01-01-Summary.md": f"# Summary\n\n{MERGE_PIN_IN_RECORD}\n"}
+        self.assertEqual(_lint_tree(76, files), [])
+
+    def test_good_recovery_file_is_not_read(self):
+        files = {"XX-S01-01-Recovery.md": f"# Recovery\n\n{SETTINGS_READ_ROW}\n"}
+        self.assertEqual(_lint_tree(76, files), [])
+
+    def test_good_recovery_file_beside_a_bad_orchestration_stays_bad(self):
+        files = {
+            "XX-S01-01-Orchestration.md": self._orch(MERGE_PIN_MERGE_STYLE),
+            "XX-S01-01-Recovery.md": f"# Recovery\n\n{SETTINGS_READ_ROW}\n",
+        }
+        self.assertEqual(len(_lint_tree(76, files)), 1)
+
+    def test_good_wrong_labelled_line(self):
+        text = self._orch(f"WRONG — {MERGE_PIN_MERGE_STYLE}")
+        self.assertEqual(_lint(76, text, name="XX-S01-01-Orchestration.md"), [])
+
+    def test_good_merge_without_a_style_flag(self):
+        text = self._orch("Run `gh pr merge 12 --repo o/r --delete-branch` after the checks pass.")
+        self.assertEqual(_lint(76, text, name="XX-S01-01-Orchestration.md"), [])
+
+    def test_bad_pin_inside_a_fence_is_read(self):
+        text = self._orch("```", MERGE_PIN_SQUASH_STYLE, "```")
+        self.assertEqual(len(_lint(76, text, name="XX-S01-01-Orchestration.md")), 1)
+
+
+# The real annotate-a-regenerated-file step, and the two real lines that write `into` a file and do not annotate it.
+ANNOTATE_STEP = (
+    "8. **The after-dump.** Run `DUMP` into `OUT/ROUTES-after.txt`, then `diff` the two files. "
+    "Annotate every changed row in the status block or in a short table under "
+    "`OUT/ROUTES-after.txt`'s `ITEMS` line, as `{id}: refined (change 1)` or "
+    "`{id}: open questions (change 2)`. A row with neither cause is a FAIL: HALT and report it. "
+    "The four refined items 649, 216, 217 and 184 are expected at `route=B`."
+)
+BEFORE_DUMP_STEP = (
+    "3. **Before.** Run `DUMP` into `OUT/ROUTES-before-fold.txt`. "
+    "Take a binary CRLF/LF tally of every `FOLD_SET` file into the record."
+)
+AFTER_DUMP_STEP = (
+    "6. **After.** Run `DUMP` into `OUT/ROUTES-after-fold.txt`. Compare the two dumps with `DIFF` "
+    "(`python -B DIFF OUT/ROUTES-before-fold.txt OUT/ROUTES-after-fold.txt`). "
+    "It must print `DIFF: PASS`, with `rest_changed 0` and `oq_other 0`."
+)
+
+
+class TestCheck77AnnotateRegeneratedOutput(unittest.TestCase):
+    def test_bad_annotate_step_in_a_task_file(self):
+        findings = _lint(77, _task(steps=ANNOTATE_STEP))
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(77, "WARNING")])
+
+    def test_bad_redirect_form(self):
+        step = "1. Run `DUMP` > `OUT/ROUTES-after.txt`, then annotate every changed row."
+        self.assertEqual(len(_lint(77, _task(steps=step))), 1)
+
+    def test_good_writes_into_a_file_with_no_annotate_verb(self):
+        steps = f"{BEFORE_DUMP_STEP}\n{AFTER_DUMP_STEP}"
+        self.assertEqual(_lint(77, _task(steps=steps)), [])
+
+    def test_good_step_inside_a_fence(self):
+        self.assertEqual(_lint(77, _task(steps=f"```\n{ANNOTATE_STEP}\n```")), [])
+
+    def test_good_wrong_labelled_line(self):
+        self.assertEqual(_lint(77, _task(steps=f"WRONG — {ANNOTATE_STEP}")), [])
+
+    def test_good_notes_go_to_their_own_file(self):
+        step = (
+            "1. Run `DUMP` into `OUT/ROUTES-after.txt`, then write the notes for every "
+            "changed row in `OUT/ROUTES-after-notes.md`."
+        )
+        self.assertEqual(_lint(77, _task(steps=step)), [])
+
+    def test_good_orchestration_file_is_not_read(self):
+        text = f"# Orchestration\n\n{ANNOTATE_STEP}\n"
+        self.assertEqual(_lint(77, text, name="XX-S01-01-Orchestration.md"), [])
+
+    def test_good_the_documented_correct_sentence(self):
+        step = (
+            "Run `DUMP` into `OUT/ROUTES-after.txt`, then annotate every changed row in a "
+            "short table in `OUT/ROUTES-after-notes.md`."
+        )
+        self.assertEqual(_lint(77, _task(steps=step)), [])
+
+    def test_bad_the_annotate_clause_names_the_written_file(self):
+        step = "Run `DUMP` into `OUT/ROUTES-after.txt`, then annotate `OUT/ROUTES-after.txt` in place."
+        self.assertEqual(len(_lint(77, _task(steps=step))), 1)
+
+    def test_good_into_names_a_branch_and_not_a_file(self):
+        step = "Fold `a` into `main`, then annotate the changelog."
+        self.assertEqual(_lint(77, _task(steps=step)), [])
+
+    def test_good_arrow_is_not_a_redirect(self):
+        step = "Route -> notes.md, then annotate the table."
+        self.assertEqual(_lint(77, _task(steps=step)), [])
+
+    def test_good_task_file_under_outputs_is_a_record(self):
+        files = {"Outputs/TASK-01-Fixture.md": _task(steps=ANNOTATE_STEP)}
+        self.assertEqual(_lint_tree(77, files), [])
+
+    def test_bad_the_same_task_outside_outputs_fires(self):
+        files = {"TASK-01-Fixture.md": _task(steps=ANNOTATE_STEP)}
+        self.assertEqual(len(_lint_tree(77, files)), 1)
+
+
 class TestSubjectCounts(unittest.TestCase):
     def test_counts_distinguish_empty_from_clean(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -357,7 +524,9 @@ class TestRegistrationContract(unittest.TestCase):
 
     def test_check_numbers(self):
         names = [check.__name__.split("_")[1] for check in dispatch_module.CHECKS]
-        self.assertEqual(names, [f"check{number}" for number in range(42, 48)])
+        self.assertEqual(
+            names, ["check42", "check43", "check44", "check45", "check46", "check47", "check76", "check77"]
+        )
 
     def test_severity_constant_matches_the_linter(self):
         self.assertEqual(dispatch_module.SEVERITY_WARNING, lint_module.SEVERITY_WARNING)
@@ -396,6 +565,21 @@ class TestRegistrationContract(unittest.TestCase):
             )
         self.assertIn("[WARNING] Check 46:", completed.stdout, completed.stderr)
         self.assertIn("[WARNING] Check 47:", completed.stdout, completed.stderr)
+
+    def test_cli_reports_checks_76_and_77(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "TASK-01-Fixture.md").write_text(
+                _task(steps=ANNOTATE_STEP), encoding="utf-8", newline="\n"
+            )
+            (Path(tmp) / "XX-S01-01-Orchestration.md").write_text(
+                f"# Orchestration\n\n{MERGE_PIN_SQUASH_STYLE}\n", encoding="utf-8", newline="\n"
+            )
+            completed = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "lint_verification_gates.py"), tmp, "--no-execute"],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+        self.assertIn("[WARNING] Check 76:", completed.stdout, completed.stderr)
+        self.assertIn("[WARNING] Check 77:", completed.stdout, completed.stderr)
 
 
 if __name__ == "__main__":

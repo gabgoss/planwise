@@ -548,6 +548,41 @@ def test_build_notes_each_ignored_run_time_fill_and_keeps_the_literal(tmp_path, 
     assert "{plugin_root}" in text and "C:/old/value" not in text
 
 
+def _master_status(build):
+    """The value of the Master Plan's `**Status:**` line, taken from the built file."""
+    text = next(build.out.rglob("QZX-Master-Plan.md")).read_text(encoding="utf-8")
+    return re.search(r"^\*\*Status:\*\* ([^\r\n]*)", text, re.MULTILINE).group(1)
+
+
+def test_build_with_unfilled_markers_writes_planning_status(tmp_path, capsys, index):
+    plan_only = {"QZX-bodies-plan.md": bodies_set(index)["QZX-bodies-plan.md"]}  # no session document is filled
+    build = Build(tmp_path, capsys, plan_only)
+    code, out = build.run()
+    assert code == 1, out
+    assert int(re.search(r"fill_remaining=(\d+)", out).group(1)) > 0
+    assert _master_status(build) == "PLANNING"
+
+
+def test_build_at_fill_zero_writes_ready_status(tmp_path, capsys, index):
+    build = Build(tmp_path, capsys, bodies_set(index))
+    code, out = build.run()
+    assert code == 0, out
+    assert "fill_remaining=0" in out
+    assert _master_status(build) == "READY_TO_EXECUTE"
+
+
+def test_rebuild_with_all_bodies_flips_planning_back_to_ready(tmp_path, capsys, index):
+    full = bodies_set(index)
+    build = Build(tmp_path, capsys, {"QZX-bodies-plan.md": full["QZX-bodies-plan.md"]})
+    build.run()
+    assert _master_status(build) == "PLANNING"
+    for name, text in full.items():
+        (build.bodies / name).write_bytes(text.encode("utf-8"))
+    code, out = build.run()
+    assert code == 0, out
+    assert _master_status(build) == "READY_TO_EXECUTE"
+
+
 def test_lint_a_marker_of_another_doc_is_unknown_here(tmp_path, capsys, index):
     other = "session-base value"
     assert any(m[0] == other for m in index[ORCH_DOC]["markers"])

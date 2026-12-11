@@ -321,6 +321,8 @@ ESTIMATE_KEYS = ("output_k", "working_k")
 ESTIMATE_MARKERS = ("O", "W")  # the `{O}` and `{W}` placeholders of the Context subtotal line, in the order of ESTIMATE_KEYS
 HEADER_RE = re.compile(r"^\*\*Estimated Tokens:\*\*\s*~(\d+(?:\.\d+)?)K", re.MULTILINE)
 PLAN_GROUP = "PLAN"
+PARTIAL_STATUS = "PLANNING"
+READY_STATUS_RE = re.compile(r"^(\*\*Status:\*\* )READY_TO_EXECUTE\b", re.MULTILINE)  # the Master Plan template's status line
 
 MARKER_RE = re.compile(r"<!-- FILL: \{(.*?)\} -->")
 HEADING_TAIL_RE = re.compile(r"\s*<!--\s*(?:REQUIRED|OPTIONAL|CONDITIONAL)\b.*?-->\s*$")
@@ -483,12 +485,12 @@ def heading_levels(lines, patterns):
     An H2 inside a fence follows `scaffold_plan.check_text`: it is fence content unless
     it matches a template H2 and the fence never closes.
     """
-    levels, depth = {}, 0
+    levels, depth = {}, ()
     for k, ln in enumerate(lines):
         if ln.startswith("## "):
             if not depth or (sp._matches(sp.norm_heading(ln), patterns)
                              and not sp._fence_closes_later(lines, k, depth)):
-                depth, levels[k] = 0, 2
+                depth, levels[k] = (), 2
         elif ln.startswith("### ") and not depth:
             levels[k] = 3
         elif ln.startswith("# ") and not depth:
@@ -510,7 +512,7 @@ def footer_separator(lines, start, end):
     runs to end of file. The footer belongs to the file, not to the section above it.
     """
     last_text = max((j for j in range(start, end) if lines[j].strip()), default=-1)
-    depth, found = 0, end
+    depth, found = (), end
     for j in range(start, end):
         if not depth and lines[j].strip() == SEPARATOR and j < last_text:
             found = j
@@ -824,7 +826,7 @@ def parse_bodies(text, source="bodies"):
     errors is a list of (doc id or None, message).
     """
     docs, errors = {}, []
-    doc, label, slot, key, buf, depth = None, "none", None, None, [], 0
+    doc, label, slot, key, buf, depth = None, "none", None, None, [], ()
 
     def close():
         if slot is not None:
@@ -1139,6 +1141,15 @@ def apply_bodies(files, docs, templates_dir):
             out[rel], remaining = apply_doc(text, docs.get(doc), sets[sp.file_kind(rel)][0])
             left += remaining
     return out, left
+
+
+def partial_status(files):
+    """Return the tree with the Master Plan's ready status replaced by PARTIAL_STATUS, for a build that leaves markers unfilled."""
+    out = dict(files)
+    for rel, text in files.items():
+        if doc_id(rel) == "MASTER":
+            out[rel] = READY_STATUS_RE.sub(rf"\g<1>{PARTIAL_STATUS}", text, count=1)
+    return out
 
 
 # ---------------------------------------------------------------- manifest
@@ -1597,6 +1608,8 @@ def cmd_build(args):
         refuse_errors(lines, "bodies lint", "correct the bodies files, then re-run this command.")
         return 2
     files, left = apply_bodies(skeleton, docs, args.templates)
+    if left:
+        files = partial_status(files)
     if is_meta(spec):
         root = f"Meta-{core['abbrev']}"
         if Path(args.out).resolve().name == root:

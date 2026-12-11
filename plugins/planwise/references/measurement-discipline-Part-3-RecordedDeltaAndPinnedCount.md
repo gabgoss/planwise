@@ -1,12 +1,12 @@
 ---
-description: Recorded-figure discipline continued — a recorded delta states both endpoints and says whether it is net or set size, with the figure stated on both sides of any transform (§8.10), and a pinned count names the artifact and version it was read from, carries the commit sha, matches a pytest summary with a suffix-tolerant pattern and copies the exact command into a dry-run annotation, with the diff-gate header-line corollary (§8.11), and a byte pin names its instrument because blob bytes and checkout bytes differ by the line count under `core.autocrlf` (§8.12), and a size estimate for a compress, collapse or split has three terms, fixed overhead, keep orders and added pairs, which a flat per-heading figure leaves out (§8.13), and a task that grows a near-cap file measures it before and after against a stated ceiling with a HALT, while tasks that share one near-cap file split one budget line whose terms sum below the headroom (§8.14), and a size ceiling names its gate or says it is an estimate, an overflow rule repeats until every part measures OK, and a cost bound names the planned additions it excludes (§8.15). Split out of measurement-discipline.md when that file crossed the Read-tool token gate. Part 3 of 3. Part 1 of 3 is measurement-discipline.md.
-consult-when: Writing a spec delta, a test assertion copied from a spec, or a pinned count — record both endpoints beside a "+A/-R" delta and say whether it is net or set size, state the figure on both sides of a transform, write the artifact and version beside a pinned count, stamp it with the commit sha, match a pytest summary with a suffix-tolerant pattern, copy the exact command into a dry-run annotation, and count diff lines with a filter anchored on the sign alone that removes the `---` and `+++` header lines by name; a byte count from a blob and one from the checkout differ by the line count under `core.autocrlf`, so name the instrument beside every byte pin; sizing a compress, collapse or split of a reference library, or any savings forecast built from heading counts, takes three terms (fixed overhead, keep orders, added pairs) read from the live file; writing or reviewing a task that edits a file near a Read gate (0.9 of the token warn, the line cap or the byte warn) — measure it before and after against a stated ceiling with a HALT, and when two or more tasks of one session edit it, give the Orchestration one budget line whose terms sum below the headroom; writing a size ceiling, an overflow rule or a cost bound in a plan — label the ceiling as a guard or an estimate, state the overflow rule as a repeat procedure, and name the planned additions a cost bound excludes; carries §8.10 to §8.15 of `measurement-discipline.md`
+description: Recorded-figure discipline continued — a recorded delta states both endpoints and says whether it is net or set size, with the figure stated on both sides of any transform (§8.10), and a pinned count names the artifact and version it was read from, carries the commit sha, matches a pytest summary with a suffix-tolerant pattern and copies the exact command into a dry-run annotation, with the diff-gate header-line corollary (§8.11), and a byte pin names its instrument because blob bytes and checkout bytes differ by the line count under `core.autocrlf` (§8.12), and a size estimate for a compress, collapse or split has three terms, fixed overhead, keep orders and added pairs, which a flat per-heading figure leaves out (§8.13), and a task that grows a near-cap file measures it before and after against a stated ceiling with a HALT, while tasks that share one near-cap file split one budget line whose terms sum below the headroom (§8.14), and a size ceiling names its gate or says it is an estimate, an overflow rule repeats until every part measures OK, and a cost bound names the planned additions it excludes (§8.15), and notes written into a file that a pinned command regenerates are lost on the next run, so the notes live in a separate file or the brief that re-runs the command says to re-derive them (§8.16). Split out of measurement-discipline.md when that file crossed the Read-tool token gate. Part 3 of 3. Part 1 of 3 is measurement-discipline.md.
+consult-when: Writing a spec delta, a test assertion copied from a spec, or a pinned count — record both endpoints beside a "+A/-R" delta and say whether it is net or set size, state the figure on both sides of a transform, write the artifact and version beside a pinned count, stamp it with the commit sha, match a pytest summary with a suffix-tolerant pattern, copy the exact command into a dry-run annotation, and count diff lines with a filter anchored on the sign alone that removes the `---` and `+++` header lines by name; a byte count from a blob and one from the checkout differ by the line count under `core.autocrlf`, so name the instrument beside every byte pin; sizing a compress, collapse or split of a reference library, or any savings forecast built from heading counts, takes three terms (fixed overhead, keep orders, added pairs) read from the live file; writing or reviewing a task that edits a file near a Read gate (0.9 of the token warn, the line cap or the byte warn) — measure it before and after against a stated ceiling with a HALT, and when two or more tasks of one session edit it, give the Orchestration one budget line whose terms sum below the headroom; writing a size ceiling, an overflow rule or a cost bound in a plan — label the ceiling as a guard or an estimate, state the overflow rule as a repeat procedure, and name the planned additions a cost bound excludes; no notes in a regenerated file; carries §8.10 to §8.16 of `measurement-discipline.md`
 paths: {planwise_root}/{plans_dir}/**
 ---
 
 # Measurement Discipline, Part 3 — Recorded Delta and Pinned Count
 
-**Purpose:** §8.10, §8.11, §8.12, §8.13, §8.14 and §8.15, split out of [measurement-discipline.md](measurement-discipline.md) when that file crossed the Read-tool token gate. §8.1–§8.7 and §8.9 stay on that anchor, which keeps the original filename, and §8.8 lives in [measurement-discipline-Part-2-BehaviorChangeSurfaceSweeps.md](measurement-discipline-Part-2-BehaviorChangeSurfaceSweeps.md). §8.10 to §8.14 extend §8.9 sub-rule A, which re-measures a recorded figure at execution time. §8.15 covers a figure that an author writes before anything is measured.
+**Purpose:** §8.10, §8.11, §8.12, §8.13, §8.14, §8.15 and §8.16, split out of [measurement-discipline.md](measurement-discipline.md) when that file crossed the Read-tool token gate. §8.1–§8.7 and §8.9 stay on that anchor, which keeps the original filename, and §8.8 lives in [measurement-discipline-Part-2-BehaviorChangeSurfaceSweeps.md](measurement-discipline-Part-2-BehaviorChangeSurfaceSweeps.md). §8.10 to §8.14 extend §8.9 sub-rule A, which re-measures a recorded figure at execution time. §8.15 covers a figure that an author writes before anything is measured. §8.16 covers notes that a task writes into a file which a pinned command regenerates.
 
 ---
 
@@ -313,3 +313,60 @@ One number set before the plan's text exists can fail content that the user alre
 - a "report only" instrument that a later step promotes to a gate
 
 Applies to any size ceiling, overflow rule or cost bound that a plan states before the files it measures exist.
+
+## 8.16 Notes written into a file a pinned command regenerates are lost on the next run
+
+A file that a pinned command writes is a generated artifact. Notes written into it live only until the next run. A task can pin a command that redirects into a file and then tell the runner to annotate that file. A later re-run replaces the file, and the notes go with it.
+
+- Put the notes in a separate file that the command never writes.
+- Or make the brief that re-runs the command say to re-derive the notes after every regeneration.
+- Copy any content that cannot be regenerated, such as an edit's before-text, somewhere else first.
+
+The rule covers a task brief that pairs a `>` redirect with "annotate it in place". It also covers a fix round or a resume that re-runs a pinned generator over an output an earlier round annotated. Section "8.11 A pinned count names the artifact and version it was read from" states the same expiry for a pinned count.
+
+In the measured case, a task pinned its after-dump as a `>` redirect into an Outputs file. It told the runner to annotate every changed row in a short table under the file's last line. The runner also recorded an edit's before-text and after-text in that table. A later fix round re-ran the same pinned command. The redirect replaced the whole file, and the table went with it. That table held the only on-disk copy of the before-text. The record was recoverable only because the orchestrator had quoted two cells in an earlier Grep result.
+
+### The notes live inside the generated file
+
+The first shape keeps the annotation table in the file that the command writes.
+
+> [!constraint] Keep the notes and the generated file apart
+> WRONG — the notes live inside the generated file:
+> ```
+> route_dump.py ... > ROUTES-after.txt
+> # then: append the annotation table under the ITEMS line
+> # a later re-run of the same command deletes the table
+> ```
+> CORRECT — the generated file and its notes are separate:
+> ```
+> route_dump.py ... > ROUTES-after.txt          # regenerated freely
+> ROUTES-after-notes.md                         # one row per changed row; edit before/after text
+> # or: the brief that re-runs the command also says "re-write the notes; copy non-derivable text first"
+> ```
+
+### The same defect written as one task step
+
+The second shape is one sentence of an Execution Step. Check 77 matches it.
+
+> [!constraint] A step that writes a file never annotates the same file
+> WRONG — one step writes the file and annotates it:
+> ```
+> Run `DUMP` into `OUT/ROUTES-after.txt`, then annotate every changed row in a short table under `OUT/ROUTES-after.txt`'s `ITEMS` line.
+> ```
+> CORRECT — the step writes the notes to their own file:
+> ```
+> Run `DUMP` into `OUT/ROUTES-after.txt`, then annotate every changed row in a short table in `OUT/ROUTES-after-notes.md`.
+> ```
+
+### What the lint check reads
+
+**Check 77** of `scripts/lint_gate_checks_dispatch.py` warns on an unfenced task-file line that redirects or writes `into` a file and then holds `annotate` or `table under`. It skips a line that holds `WRONG`. It skips a task file under an `Outputs` folder, because that file records a past run. It skips a line whose annotate clause names a different file than the written one, which is the repaired form above. It also skips an arrow such as `->` and a write target with no file extension. It warns and exits 1, and it blocks nothing.
+
+**Check 77 cannot see:**
+
+- an annotate instruction on a later line or in another step
+- other verbs, such as "record in" or "add a section to", and inflected forms such as "annotated"
+- a redirect to a file whose extension is not txt, md, json or csv
+- a fix-round brief that re-runs a generator over a file an earlier round annotated
+
+Applies to any task step that pins a command which writes a file, and to any fix round or resume that re-runs such a command.
