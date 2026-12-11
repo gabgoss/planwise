@@ -125,9 +125,9 @@ MIGRATABLE_TOP_LEVEL_KEYS = [
 # reach an existing install without this nested merge. Each tuple is
 # (sub_key, default_value_literal) where the literal is rendered verbatim
 # into the YAML line. Existing sub-keys are NEVER overwritten — purely
-# additive. Most entries are Token Saver keys; run_layer_stop and
-# plan_authoring are not, but they ride the same nested merge since they also
-# live under context:.
+# additive. Most entries are Token Saver keys; run_layer_stop, plan_authoring,
+# plan_auto_run, skip_review and the launch keys are not, but they ride the
+# same nested merge since they also live under context:.
 MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     ("token_saver", "false"),
     ("token_saver_session_target", "150000"),
@@ -145,6 +145,9 @@ MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     ("token_saver_session_checkpoint", "{window: 400000, turns: 194}"),
     ("run_layer_stop", "off"),
     ("plan_authoring", "workflow"),
+    # The unattended plan chain: both keys default to false.
+    ("plan_auto_run", "false"),
+    ("skip_review", "false"),
     # The model and effort level of the auto-run launch line.
     ("launch_model", "opus"),
     ("launch_effort", "high"),

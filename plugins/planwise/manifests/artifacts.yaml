@@ -245,6 +245,24 @@ artifacts:
       bands, NOT a "top-decile onset" threshold. Mirrors the nested-flow
       shape of token_saver_session_start_range.
 
+  - id: plan_chain_keys
+    on_disk: "{planwise_root}/config.yaml (keys: context.plan_auto_run, context.skip_review)"
+    config_keys:
+      - "context.plan_auto_run"
+      - "context.skip_review"
+    producer: "generate_config() / --migrate"
+    consumers:
+      - "/planwise plan (unattended plan chain and its review step)"
+    missing_key_behavior: migrate_only
+    upgrade_behavior: preserve
+    notes: >
+      Two YAML booleans, both default false. plan_auto_run turns the plan
+      chain on. skip_review skips the review step of the chain. Read by
+      config_loader.get_plan_chain_config(), which reads any other value as
+      false; /planwise doctor reports a value that is not a boolean.
+      --migrate adds a missing key with false and never rewrites a value
+      the person set.
+
   - id: plugin_root_key
     on_disk: "{planwise_root}/config.yaml (key: plugin_root)"
     config_keys:

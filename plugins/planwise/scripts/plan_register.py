@@ -1,0 +1,190 @@
+"""The `register` command of `plan_build.py`: register a plan before any task file exists.
+
+`plan_build.py` documents the command line and the report. The command writes the plan
+folder, the bodies folder, the Design Document, a stub Master Plan and the build manifest,
+then runs the index gate. Every refusal is checked before the first write, so a refused
+run writes nothing.
+
+The manifest lists the stub and no other file. A later `build` into the plan folder then
+finds the manifest, sees the stub unchanged, and replaces it with the built Master Plan.
+The Design Document is not a built file, so the manifest never lists it, and `build`
+leaves it alone.
+"""
+
+import datetime
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # a direct import must not grow scripts/__pycache__
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import plan_build as pb
+import scaffold_plan as sp
+
+# The fixed first line of a plan-mode file. `{chain}` is the chain id. With --plan-mode-file,
+# the first non-blank line of the design source must equal this line, or the run refuses.
+PLAN_MODE_FIRST_LINE = "> /planwise plan continues when this session leaves plan mode. Chain: {chain}"
+
+BODIES_ROOT = "Plan-Build"  # the bodies folder of plan X is {plans_dir}/Plan-Build/X/
+
+# Sibling folders of the plans folder that hold no plan, so a plan may not take their name.
+# Each name is restated here, because importing its owner would load a run driver:
+#   Plan-Build   BODIES_ROOT above, the bodies folders
+#   Plan-Chains  CHAINS_DIRNAME in plan_chain.py, the chain state files
+#   Plan-Runs    RUNS_DIRNAME in auto_run.py, the run state files
+RESERVED_FOLDERS = (BODIES_ROOT, "Plan-Chains", "Plan-Runs")
+
+
+def stub_name(abbrev):
+    """The Master Plan path, relative to the plan folder, that `build` renders for a Standard plan."""
+    return f"{abbrev}-Master-Plan.md"
+
+
+def stub_text(plan_name, abbrev, date):
+    """A Master Plan stub: the status the plans index reads, and a link to the Design Document."""
+    return (f"# {plan_name} - Master Plan\n\n"
+            f"**Status:** PLANNING\n"
+            f"**Created:** {date}\n"
+            f"**Last Updated:** {date}\n\n"
+            "This plan is registered and not built yet. The next `build` replaces this file.\n\n"
+            f"- [Design Document]({abbrev}-Design-Document.md) - the approved design\n")
+
+
+def source_label(path):
+    """The design source path for the `> Source:` line, with the home folder written as `~`."""
+    full = Path(path).resolve()
+    try:
+        return "~/" + full.relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return full.as_posix()
+
+
+def first_text_line(data):
+    """The first non-blank line of `data`, without its line ending, or None."""
+    for line in data.decode("utf-8-sig", errors="replace").splitlines():
+        if line.strip():
+            return line.rstrip()
+    return None
+
+
+def line_ending(data):
+    """The line ending of the first line of `data`: CRLF when it ends in one, else LF (LF too when no line ends)."""
+    end = data.find(b"\n")
+    return b"\r\n" if end > 0 and data[end - 1:end] == b"\r" else b"\n"
+
+
+def name_refusal(args, plans_dir, caps, root):
+    """The one REFUSED line for a plan name or abbreviation that register may not write from, or None.
+
+    The abbreviation takes the spec loader's rule, and the caps are the `plan_names` caps that
+    `build` enforces: the plan folder name is a folder name, and each written path is measured
+    from the project root the way `build` measures its generated paths.
+    """
+    name, abbrev = args.plan_name, args.abbrev
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return (f"REFUSED: --plan-name {name} is not one folder name. "
+                "Fix: pass a name with no / or \\ that is not . or .., such as OrchardLedger.")
+    reserved = next((r for r in RESERVED_FOLDERS if r.casefold() == name.casefold()), None)
+    if reserved:
+        return (f"REFUSED: --plan-name {name} is reserved, because {plans_dir / reserved} holds no plan. "
+                "Fix: pass another plan name.")
+    if not sp.ABBREV_RE.match(abbrev):
+        return (f"REFUSED: --abbrev {abbrev} is not a plan abbreviation, which must be 2-6 of A-Z and 0-9, "
+                "letter first. Fix: pass the abbreviation the plan's spec will carry, such as QZX.")
+    if len(name) > caps["folder_max"]:
+        return (f"REFUSED: --plan-name {name} is {len(name)} characters, over the folder_max cap of "
+                f"{caps['folder_max']}. Fix: pass a shorter plan name, or raise folder_max in the config's "
+                "plan_names block.")
+    paths = [f"{name}/{abbrev}-Design-Document.md", f"{name}/{stub_name(abbrev)}",
+             f"{BODIES_ROOT}/{name}/{abbrev}-build-manifest.json"]
+    prefix, measured = sp.repo_prefix(plans_dir, root)
+    over = sp.over_cap_paths(paths, prefix, caps["path_max"])
+    if over:
+        path, size = max(over, key=lambda hit: hit[1])
+        where = "from the project root" if measured else "inside the plans folder only, because it is outside the project root"
+        return (f"REFUSED: {len(over)} path(s) register would write are over the path_max cap of "
+                f"{caps['path_max']}, the longest {path} at {size} characters, measured {where}. "
+                "Fix: pass a shorter plan name, or raise path_max in the config's plan_names block.")
+    return None
+
+
+def refusal(args, folder, manifest, source):
+    """The one REFUSED line of a run that may not write, or None."""
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+        return (f"REFUSED: {folder} holds files. "
+                "Fix: pass a new plan name, or move the files out of the folder.")
+    if manifest.exists():
+        return (f"REFUSED: {manifest} already exists, so the plan is registered. "
+                "Fix: run `build` into the plan folder, or pass a new plan name.")
+    try:
+        data = source.read_bytes()
+    except OSError:
+        data = None
+    if data is None or not data.strip():
+        return (f"REFUSED: the design source {source} is missing or empty. "
+                "Fix: pass the path of a design file that holds text.")
+    if args.plan_mode_file:
+        expected = PLAN_MODE_FIRST_LINE.format(chain=args.chain)
+        if first_text_line(data) != expected:
+            return (f"REFUSED: the first non-blank line of {source} is not the plan-mode line for chain "
+                    f"{args.chain} (--plan-mode-file). Fix: open the file with the line `{expected}`.")
+    return None
+
+
+def cmd_register(args):
+    from config_loader import load_config
+
+    try:
+        if not Path(args.config).is_file():
+            raise OSError("not a file")
+        plans_dir = Path(load_config(config_path=Path(args.config))["_plans_dir"])
+    except Exception as exc:  # noqa: BLE001 - any unreadable config refuses before a write
+        print(f"REFUSED: cannot read --config {args.config} ({type(exc).__name__}: {exc}). "
+              "Fix: pass the project's config file.")
+        print("exit=2")
+        return 2
+    line = name_refusal(args, plans_dir, pb.name_caps(args), sp.config_root(args.config))
+    folder = plans_dir / args.plan_name
+    bodies = plans_dir / BODIES_ROOT / args.plan_name
+    manifest = bodies / f"{args.abbrev}-build-manifest.json"
+    source = Path(args.design)
+    line = line or refusal(args, folder, manifest, source)
+    if line:
+        print(line)
+        print("exit=2")
+        return 2
+    date = args.date or datetime.datetime.now().astimezone().date().isoformat()
+    copy = folder / f"{args.abbrev}-Design-Document.md"
+    stub = folder / stub_name(args.abbrev)
+    try:
+        data = source.read_bytes()
+        folder.mkdir(parents=True, exist_ok=True)
+        bodies.mkdir(parents=True, exist_ok=True)
+        eol = line_ending(data)
+        header = f"> Source: {source_label(source)}, copied {date}".encode() + eol + eol
+        copy.write_bytes(header + data)
+        stub.write_bytes(stub_text(args.plan_name, args.abbrev, date).encode("utf-8"))
+        pb.store_manifest(manifest, {stub.name: pb.file_hash(stub)}, {})
+    except OSError as exc:
+        reason = " ".join(f"{type(exc).__name__}: {exc}".split())
+        # The refusals proved the plan folder empty and the manifest absent, so a file here is this run's.
+        if any(path.exists() for path in (copy, stub, manifest)):
+            print(f"FAILED: the registration stopped after a file write ({reason}). "
+                  "Fix: free the plans folder, remove the partial files, then re-run.")
+        else:
+            print(f"FAILED: the registration wrote no file ({reason}). "
+                  "Fix: free the plans folder, then re-run.")
+        print("exit=3")
+        return 3
+    print(f"registered {args.plan_name} ({args.abbrev}) at {folder}")
+    for path in (copy, stub, manifest):
+        print(f"WROTE: {path}")
+    try:
+        gate = ("index", *pb.gate_index(args.config, args.skip_index, args.abbrev, folder))
+    except Exception as exc:  # noqa: BLE001 - a gate that raises is a finding, as in `build`
+        reason = " ".join(f"{type(exc).__name__}: {exc}".split())
+        gate = ("index", "finding", "crashed=1", [f"the gate raised {reason[:300]}"])
+    pb.print_gates([gate], 1)
+    code = 0 if gate[1] in ("ok", "skipped") else 1
+    print(f"exit={code}")
+    return code

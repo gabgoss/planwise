@@ -125,6 +125,21 @@ Commands (run with `python -B`):
         line that still holds a FILL marker adds one `NOTE:` line and exit 1. The report
         ends as `build` does.
 
+    register --plan-name NAME --abbrev ABBREV --design FILE --chain ID --config FILE
+          [--date YYYY-MM-DD] [--skip-index] [--plan-mode-file]
+        Register a Standard plan before any task file exists. In order, it creates
+        `{plans_dir}/NAME/` and the bodies folder `{plans_dir}/Plan-Build/NAME/`, writes
+        `ABBREV-Design-Document.md` (line 1 `> Source: <path, home folder as ~>, copied
+        <date>`, a blank line, then the source bytes), writes the stub `ABBREV-Master-Plan.md`
+        with `**Status:** PLANNING`, writes `ABBREV-build-manifest.json` in the bodies folder
+        listing only the stub, and runs the index gate. A later `build` with its spec in the
+        bodies folder replaces the stub. Before any write it refuses a plan folder that holds
+        a file, an existing manifest, a missing or empty design source, an unreadable --config,
+        and with --plan-mode-file a source whose first non-blank line is not
+        `plan_register.PLAN_MODE_FIRST_LINE` for the chain. Exit 0 registered with the index
+        gate ok or skipped, 1 a gate finding, 2 refused (one `REFUSED:` line, nothing
+        written), 3 a write failed after the first write.
+
 Document ids: `MASTER`, `S01` (Sprint Plan), `S01-01-ORCH`, `S01-01-RECOVERY`, and
 `S01-01-03` (task 3 of session 01 of sprint 01).
 
@@ -1686,11 +1701,23 @@ def main(argv=None):
     a.add_argument("--date", help="YYYY-MM-DD for every date placeholder (default: the spec's created)")
     a.add_argument("--skip-index", action="store_true", help="do not run generate_plans_index.py --write")
     a.add_argument("--templates", default=str(sp.DEFAULT_TEMPLATES))
+    r = sub.add_parser("register", help="register a plan before its build: folders, Design Document, stub, manifest")
+    r.add_argument("--plan-name", required=True, help="the plan folder name, such as OrchardLedger")
+    r.add_argument("--abbrev", required=True, help="the plan abbreviation, such as QZX")
+    r.add_argument("--design", required=True, help="the design source file to copy")
+    r.add_argument("--chain", required=True, help="the chain id that the plan-mode line names")
+    r.add_argument("--config", required=True, help="the project config: it names the plans folder")
+    r.add_argument("--date", help="YYYY-MM-DD for the copy line and the stub (default: today)")
+    r.add_argument("--skip-index", action="store_true", help="do not run generate_plans_index.py --write")
+    r.add_argument("--plan-mode-file", action="store_true",
+                   help="the design source is a plan-mode file: its first non-blank line must be the fixed line")
     args = ap.parse_args(argv)
-    # Imported here, because that module imports this one.
+    # Imported here, because those modules import this one.
     from plan_add_sessions import cmd_add_sessions
+    from plan_register import cmd_register
 
-    return {"keys": cmd_keys, "lint": cmd_lint, "build": cmd_build, "add-sessions": cmd_add_sessions}[args.cmd](args)
+    return {"keys": cmd_keys, "lint": cmd_lint, "build": cmd_build, "add-sessions": cmd_add_sessions,
+            "register": cmd_register}[args.cmd](args)
 
 
 if __name__ == "__main__":

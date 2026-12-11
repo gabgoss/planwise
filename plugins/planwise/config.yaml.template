@@ -79,6 +79,19 @@ context:
   # workflow. inline = the handler writes every body itself in the calling
   # session. Read by the plan handler at Steps 4-7 ("Plan Authoring Mode").
   plan_authoring: workflow
+  # Unattended plan chain. plan_auto_run: true makes /planwise plan carry a
+  # design through the plan, the build, the review and the hand-off to the run
+  # with no prompt between the steps. false (the default) keeps the plan
+  # handler as it is. Read by the plan handler and by plan_chain.py.
+  # Accepted values: a YAML boolean (a bare on, off, yes or no counts as one).
+  # A quoted word, a number or null reads as false, and /planwise doctor
+  # reports the key.
+  plan_auto_run: false
+  # skip_review: true skips the review of the plan in the chain, including the
+  # review of a plan with two or more sprints. false (the default) reviews the
+  # plan, applies one fix pass, then starts the run. Read by the plan handler.
+  # Accepted values: a YAML boolean, as for plan_auto_run.
+  skip_review: false
   # Model and effort level of an unattended auto run. `auto_run.py --init`
   # prints the launch line with `--model <launch_model> --effort
   # <launch_effort>`. launch_effort is one of low, medium, high, xhigh or
