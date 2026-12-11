@@ -38,10 +38,10 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | `--init` | `--plan <Master Plan>`, `--max-sessions <n>`, `--max-items <n>`, `--prompts-denied` | 0. 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
 | `--enter` | `--run <run-id>` | 0, also on a finished run with phase `done`. 1 with a marker line on a stop. 1 with no marker line on an error, such as an unfinished loop. 2 on a bad state file. 4 on uncommitted paths after a backlog phase |
 | `--admit` | `--run <run-id>`, `--count <n>` | 0. 1 on a stop |
-| `--boundary` | `--run <run-id>`, `--outcome=<COMPLETE, INCOMPLETE or CHECKPOINT>`, `--candidates-file <path>`, `--factsheet <path>`, `--blocking <ids>` | 0 with phase `run`, `backlog` or `done`. 1 on a stop |
+| `--boundary` | `--run <run-id>`, `--outcome=<COMPLETE, INCOMPLETE or CHECKPOINT>`, `--candidates-file <path>`, `--factsheet <path>`, `--blocking <ids>`, `--refused <ids>`, `--verdict <PASS or FAIL>` | 0 with phase `run`, `backlog` or `done`. 1 on a stop |
 | `--stop` | `--run <run-id>`, `--reason <critical-question, push-refused or other>`, `--detail <one line>` | 0. 1 on an ended run |
 | `--status` | `--run <run-id>`, or no flag to list every run | 0. 2 on a bad state file |
-| `--land` | `--run <run-id>` | 0 on every outcome, a refused push included. 1 before phase `done`. 2 on a bad state file |
+| `--land` | `--run <run-id>` | The manual route: the person runs it to land a run that the script did not. 0 on every outcome, a refused push included. 1 before phase `done`. 2 on a bad state file |
 
 The backlog loop, not this handler, calls `--loop-candidate`. Exit 2 means the state file is missing or invalid, and the script wrote nothing. Treat exit 2 as a stop: report it with the state path and end the turn.
 
@@ -66,13 +66,13 @@ The hooks module starts each working turn with `run --auto-resume <run-id>`. Ste
 
 1. Run `auto_run.py --enter --run <run-id>`.
 2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number and a Filing line, `Filing: done` or `Filing: pending`. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these four changes:
-   - **Worktree, before the first edit.** Under `claude --bg`, the host refuses an edit in the shared checkout. When the working directory is not already a git worktree, call `EnterWorktree` before the Step 1.1g write. In a worktree, `git rev-parse --git-dir` and `git rev-parse --git-common-dir` print different paths. Run every later command from that worktree, because `--land` pushes the branch of the working directory.
+   - **Worktree, before the first edit.** Under `claude --bg`, the host refuses an edit in the shared checkout. When the working directory is not already a git worktree, call `EnterWorktree` before the Step 1.1g write. In a worktree, `git rev-parse --git-dir` and `git rev-parse --git-common-dir` print different paths. Run every later command from that worktree, because the land at done pushes the branch of the working directory.
    - **Step 1.1g.** An `**Orchestrator:**` line that holds this run's owner token takes over: write the token as your `**Orchestrator:**` line, with a Change Log row. A line that holds any other token is foreign. Stop the run with `--stop --reason other`.
    - **Step 1.2a.** A structural finding stops the run with `--stop --reason other`. Never choose Option A or Option B alone.
    - **Step 1.3.** Exit 0 of `--enter` is the approval. Ask nothing. When the resume value is `yes` and the Recovery file holds a `## Session Boundary Note`, read it and continue from its Next Dispatch line. With no `## Session Boundary Note`, as after a plain stop, continue from the Recovery task table.
 3. **Exit 4.** Follow heading "Backlog-Phase Commit" below.
 4. **Exit 1.** With a marker line, the script recorded a stop: print its lines and end the turn on its marker line. With no marker line, `--enter` met an error, such as an unfinished loop or a git failure, and recorded no stop: print its error line and the state path, and end the turn.
-5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines, run `auto_run.py --land --run <run-id>` as in heading "Boundary", and end the turn on the marker line of `--land`. A finished run exits 0 on every later `--enter` and writes nothing.
+5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines, the land line included, and end the turn on its marker line. Starting the run with `context.auto_run_land` on is the authorization to land. With the key off, or on a `skipped` or `refused` land, the person lands the branch by hand with `--land`. A finished run exits 0 on every later `--enter` and writes nothing.
 
 A re-entry after a stop keeps the attempt while "Boundary" has not closed it. `--enter` checks the open attempt of the current session before it resolves a next session, so a re-entry after the closeout marked the plan row COMPLETE resumes the attempt, not the next session. It prints the same attempt number and keeps the backlog snapshot and the admitted count. The attempt keeps its candidates file, and items filed before the stop are still filed at its boundary. A checkpoint resume keeps the attempt too, with its number, its snapshot and its admitted count. Only a boundary with outcome COMPLETE or INCOMPLETE closes an attempt. A stop and a checkpoint never close it.
 
@@ -172,9 +172,11 @@ Step 4.6 of `handlers/run.md` ends every working turn here.
 1. Run `auto_run.py --boundary --run <run-id> --outcome=<outcome> --candidates-file <this attempt's candidates file>`.
 2. Add `--factsheet <preflight fact sheet>` only when heading "Filing" wrote the fact sheet. Filing skips when the candidates file holds no block, and the script refuses a fact-sheet path that does not exist.
 3. Add `--blocking <ids>` when a candidate carried `blocks-session: yes`. Map each such candidate to the id the author filed for it, and pass those ids comma-separated. The script never reads `blocks-session:` from the candidates file.
-4. Print the closing Orchestration file and the filed ids.
-5. When the script printed phase `done`, the last commit and its push are done. Run `auto_run.py --land --run <run-id>` from the session's working directory and print its lines. It pushes the branch onto the default branch of `origin` only as a fast-forward. On a refusal it prints the branch and the merge command.
-6. End the turn. Its last line is the marker line the last script call printed, copied verbatim.
+4. Add `--verdict PASS` or `--verdict FAIL` when the session wrote a verification report. Copy the value of its `**Verdict:**` line.
+5. Add `--refused <ids>` when a candidate came from a refused tool call. Map each one to the id the author filed for it, as for `--blocking`. A run that assumes answers never assumes these.
+6. Print the closing Orchestration file and the filed ids.
+7. When the script printed phase `done`, the last commit and its push are done. Print the land line the script printed. It pushed the branch onto the default branch of `origin` only as a fast-forward, with `context.auto_run_land` on. On a refusal it printed the branch and the merge command.
+8. End the turn. Its last line is the marker line the last script call printed, copied verbatim.
 
 The script checks that the candidates equal the filed ids plus the retired labels. A retired label is a fact-sheet block whose disposition is `RESOLVED` or `DUPLICATE`. With filed ids, the script starts the backlog loop and prints phase `backlog`. With none, it resolves the next session and prints phase `run`. A plan with no open session ends with exit 0 and phase `done`.
 

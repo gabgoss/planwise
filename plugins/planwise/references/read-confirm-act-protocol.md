@@ -157,10 +157,10 @@ The audit trail is NOT optional when the expansion is approved. A scope-expanded
 #### Reviewer Check 062 — Phase-1 Scope-Expansion Approval Reference Required
 
 - **Severity / Role / Type:** BLOCKER | Design-Extension Reviewer | NEW
-- **What:** When a Recovery file's `Scope-Expansion Decisions` section contains a row (or when the session diff shows changes outside the literal task scope declared in the Orchestration), the row MUST cite a Phase-1 approval reference (AskUserQuestion turn or timestamp), AND the Summary file's Context Notes MUST mirror the row. Recovery without Summary mirror, or Summary without Recovery row, or a Recovery row missing the approval reference → BLOCKER.
+- **What:** When a Recovery file's `Scope-Expansion Decisions` section contains a row (or when the session diff shows changes outside the literal task scope declared in the Orchestration), the row MUST cite a Phase-1 approval reference (AskUserQuestion turn or timestamp), AND the Summary file's Context Notes MUST mirror the row. A row that grants a runner exactly one extra file mid-run may carry `orchestrator placement grant {timestamp}` as its Phase-1 Approval Ref, as the placement-request subsection of `agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` rules. That form on any other row is an untraceable expansion. Recovery without Summary mirror, or Summary without Recovery row, or a Recovery row missing the approval reference → BLOCKER.
 - **Detection:**
   1. Open the session Recovery file; grep `^## Scope-Expansion Decisions` and read the table rows.
-  2. For each row, verify the `Phase-1 Approval Ref` column is populated with a non-`-` value (AskUserQuestion turn or timestamp).
+  2. For each row, verify the `Phase-1 Approval Ref` column is populated with a non-`-` value (AskUserQuestion turn or timestamp). A row that grants a runner exactly one extra file mid-run passes with `orchestrator placement grant {timestamp}`. The same value on any other row is an untraceable expansion (BLOCKER).
   3. Open the session Summary file; grep `^### Scope-Expansion Decisions` under Context Notes. Verify a mirroring row exists for each Recovery row (same Step number).
   4. If the Orchestration task scope and the session diff show file/heading/line changes outside the literal scope AND Recovery has no `Scope-Expansion Decisions` row → BLOCKER (silent expansion).
   5. If a Recovery row exists but Summary mirror is absent → BLOCKER (audit-trail gap).

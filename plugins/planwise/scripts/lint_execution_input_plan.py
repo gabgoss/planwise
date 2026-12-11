@@ -118,6 +118,7 @@ WHOLE_TASK_ID_RE = re.compile(r"(?<![\w-])" + TASK_ID_RE.pattern + r"(?![\w-])")
 CONTRACT_KEYS_TITLE_RE = re.compile(r"^Contract Keys\b")
 UNFILLED_LITERAL = "{exact name}"  # the Literal cell of the plan templates' register row
 FILL_MARKER = "<!-- FILL:"
+EXTERNAL_CONSUMER = "external"  # a Consuming Tasks cell for a name that only code outside the plan consumes
 FIRST_STEP_RE = re.compile(r"[ \t]*1\.[ \t]")
 PATH_TOKEN_RE = re.compile(r"`(?P<path>[^`\s*{}<>]+)`")
 FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]+")
@@ -797,7 +798,9 @@ def _contract_keys(ctx: Any) -> tuple[list[tuple[str, str, set[str]]], list[str]
     A row whose Literal cell is blank or the template's unfilled cell routes
     nothing and is dropped in silence. A row whose cell count differs from the
     header's is re-cut once with backtick spans kept whole. A row still
-    malformed, or a filled row that names no whole task id, gives a note.
+    malformed, or a filled row that names no whole task id, gives a note. A
+    Consuming Tasks cell that reads `external` names a consumer outside the
+    plan and gives no note. A blank cell still notes.
     """
     found: list[tuple[str, str, set[str]]] = []
     notes: list[str] = []
@@ -819,7 +822,7 @@ def _contract_keys(ctx: Any) -> tuple[list[tuple[str, str, set[str]]], list[str]
                     if not literal or literal == UNFILLED_LITERAL or FILL_MARKER in literal:
                         continue
                     consuming = set(WHOLE_TASK_ID_RE.findall(cells[consuming_at]))
-                    if not consuming:
+                    if not consuming and cells[consuming_at].strip("` ").lower() != EXTERNAL_CONSUMER:
                         notes.append(f"{path.name}:{index + 1} Contract Keys literal {literal} has no whole task id in its Consuming Tasks cell")
                     found.append((literal, cells[defining_at].strip("` "), consuming))
     return found, notes
@@ -852,7 +855,9 @@ def check_cross_sprint_touch(ctx: Any) -> Any:
     without stating a legend (such a path matches no full-path row, so it reads
     as undeclared), a later sprint's obligations, a prior task's marker that no
     Contract Keys row names, or a Contract Keys row it can only note: a malformed
-    row, or one whose Consuming Tasks cell holds no whole task id.
+    row, or one whose Consuming Tasks cell holds no whole task id and does not
+    read `external`. A row that reads `external` is consumed outside the plan,
+    so no task of the plan owes its Literal.
     """
     word = "cross-sprint-touch"
     result = core.RuleResult()

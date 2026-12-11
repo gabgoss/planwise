@@ -24,8 +24,10 @@ single-line JSON object:
                     backlog phase left paths uncommitted
   --admit           check the item caps before the backlog author is dispatched
   --boundary        close a session: check the candidate counts and each filed
-                    item's source line, start the backlog loop over the filed
-                    ids, resolve the next session, print the marker
+                    item's source line, apply `context.auto_run_questions` to
+                    an item whose questions nobody answered, start the backlog
+                    loop over the filed ids, resolve the next session, print
+                    the marker
   --loop-candidate  record a candidate found during the backlog phase
   --stop            record a stop reason, print the stop summary and the marker
   --status          print one run, or list every run, in plain lines; never
@@ -68,8 +70,16 @@ from backlog_loop import (
     now_iso,
     state_text,
 )
-from config_loader import get_launch_config, load_config
+from backlog_questions import QuestionError, answer_question, unanswered_questions
+from config_loader import (
+    get_auto_run_land,
+    get_auto_run_questions,
+    get_launch_config,
+    load_config,
+)
 from install_check import default_config_dir
+from item_frontmatter import read_item_frontmatter
+from item_shape import compute_item_shape
 from markdown_parser import normalize_id
 from resolve_next_session import first_open_session, is_complete
 
@@ -136,6 +146,8 @@ PROTECTED_FOLDER_WARNING = (
 # Stop and refusal literals. Each names one stop row of the auto-run design or
 # one refusal of a subcommand. A stop ends the run in phase `stopped`.
 STOP_PLAN_COMPLETE = "plan-complete"
+STOP_PLAN_COMPLETE_OPEN = "plan-complete-open-items"
+STOP_UNANSWERED_QUESTION = "unanswered-question"
 STOP_PLAN_AWAITING_USER = "plan-awaiting-user-action"
 STOP_NEXT_UNSCAFFOLDED = "next-session-unscaffolded"
 STOP_SESSION_CAP = "session-cap-reached"
@@ -155,13 +167,15 @@ REFUSE_OPEN_RUN = "open-run-exists"
 REFUSE_UNCOMMITTED = "backlog-phase-uncommitted"
 MANUAL_STOP_REASONS = (STOP_CRITICAL_QUESTION, STOP_PUSH_REFUSED, STOP_OTHER)
 # A --boundary run may be repeated after one of these, once the cause is fixed.
-BOUNDARY_RETRY_STOPS = (STOP_COUNT_MISMATCH, STOP_SOURCE_MISSING, STOP_LOOP_START_FAILED)
+BOUNDARY_RETRY_STOPS = (STOP_COUNT_MISMATCH, STOP_SOURCE_MISSING, STOP_UNANSWERED_QUESTION,
+                        STOP_LOOP_START_FAILED)
 
 ACTIONS = ("init", "enter", "admit", "boundary", "loop_candidate", "stop", "status", "land")
 # The outcomes of --land. Each is the first word of its `land` history row.
 LAND_LANDED = "landed"
 LAND_REFUSED = "refused"
 LAND_SKIPPED = "skipped"
+LAND_DISABLED = "disabled"
 # --land runs git as GIT_COMMAND, and stops a call that outlives GIT_TIMEOUT_SECONDS.
 GIT_COMMAND = ("git",)
 GIT_TIMEOUT_SECONDS = 60
@@ -291,24 +305,39 @@ def write_stop(state: dict, path: Path, subcommand: str, literal: str, detail: s
 
 
 def end_plan_complete(state: dict, subcommand: str) -> str:
-    """End the run normally on a finished plan: phase done, a plan-complete stop record.
+    """End the run normally on a finished plan: phase done, a stop record.
 
+    The run's own record decides the literal. A filed item that is still open, or a last
+    verification verdict of FAIL, ends the run as plan-complete-open-items. Any other end
+    stays plan-complete. Both ends store the open item ids and the last verdict.
     The caller adds its history row, saves, and exits 0. Returns the line to print.
     """
+    open_items = sorted(item for item, rec in state["items"].items() if not rec.get("closed"))
+    last_verdict = state.get("last_verdict")
+    literal = STOP_PLAN_COMPLETE_OPEN if open_items or last_verdict == "FAIL" else STOP_PLAN_COMPLETE
     state["phase"] = "done"
     state["ended"] = now_iso()
-    state["stop"] = {"reason": STOP_PLAN_COMPLETE, "detail": f"{state['plan']} is complete",
-                     "subcommand": subcommand, "at": state["ended"]}
+    state["stop"] = {"reason": literal, "detail": f"{state['plan']} is complete",
+                     "subcommand": subcommand, "at": state["ended"],
+                     "open_items": open_items, "last_verdict": last_verdict}
     return f"Plan complete: {state['plan']}"
 
 
-def stop_summary(state: dict, path: Path) -> list[str]:
+def stop_summary(state: dict, path: Path, resume: bool = True) -> list[str]:
     stop = state.get("stop") or {}
-    return [
-        f"STOPPED: {stop.get('reason')}: {stop.get('detail')}",
-        f"State file: {state_text(path)}",
-        f"Resume: {resume_command(state)}",
-    ]
+    lines = [f"STOPPED: {stop.get('reason')}: {stop.get('detail')}"]
+    open_items = stop.get("open_items")
+    if open_items:
+        shown = ", ".join(
+            f"{item} (loop outcome {(state['items'].get(item) or {}).get('loop_outcome') or 'not run'})"
+            for item in open_items)
+        lines.append(f"Open items: {shown}")
+    if stop.get("last_verdict"):
+        lines.append(f"Last verdict: {stop['last_verdict']}")
+    lines.append(f"State file: {state_text(path)}")
+    if resume:
+        lines.append(f"Resume: {resume_command(state)}")
+    return lines
 
 
 def refuse(state: dict, path: Path, subcommand: str, stop: AutoRunStop) -> int:
@@ -645,9 +674,14 @@ def cmd_init(args, config: dict) -> int:
     }
     add_history(state, "init", head)
     save_state(path, state)
-    lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes, marker(state, path)]
+    land_setting = get_auto_run_land(config)
+    questions_setting = get_auto_run_questions(config)
+    lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes,
+             f"Land at done: context.auto_run_land is {land_setting}",
+             f"Unattended questions: {questions_setting}", marker(state, path)]
     emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
-                 "notes": notes, "prompts_denied": bool(args.prompts_denied)})
+                 "notes": notes, "prompts_denied": bool(args.prompts_denied), "auto_run_land": land_setting,
+                 "questions": questions_setting})
     return EXIT_OK
 
 
@@ -720,9 +754,11 @@ def cmd_enter(args, config: dict) -> int:
             # A finished plan is the run's normal end, as in --boundary: phase done, exit 0.
             lines = [*notes, end_plan_complete(state, "enter")]
             add_history(state, "enter", f"plan complete: {state['plan']}")
+            land, land_lines = land_at_done(config, state)
             save_state(path, state)
-            emit([*lines, *stop_summary(state, path)[:2], marker(state, path)],
-                 {**base_payload(state, path), "stop": STOP_PLAN_COMPLETE, "next": head})
+            emit([*lines, *stop_summary(state, path, resume=False), *land_lines, marker(state, path)],
+                 {**base_payload(state, path), "stop": state["stop"]["reason"],
+                  "open_items": state["stop"]["open_items"], "land": land, "next": head})
             return EXIT_OK
         if awaits_user(master_status(master)):
             raise AutoRunStop(STOP_PLAN_AWAITING_USER, f"Master Plan status: {master_status(master)}")
@@ -922,6 +958,52 @@ def cmd_admit(args, config: dict) -> int:
     return EXIT_OK
 
 
+def items_with_unanswered_questions(items: dict[str, Path], filed: list[str]) -> list[str]:
+    """The filed ids whose `## Open Questions` section holds a question nobody answered.
+
+    The reading is the backlog loop's own (`compute_item_shape`), so an item this lists is an
+    item the loop would leave out as `open questions unanswered`.
+    """
+    return [item_id for item_id in filed
+            if compute_item_shape(read_item_frontmatter(items[item_id]))["open_questions"] == "unanswered"]
+
+
+def assume_recommended_options(path: Path) -> tuple[list[tuple[str, str]], list[str]]:
+    """Answer each unanswered question of one item with its recommended option.
+
+    Returns the (`Q<n>`, letter) pairs it answered and one reason for each block it left open.
+    A block with no recommended letter, a letter that names no listed option, and a block that
+    `answer_question` refuses stay open. So does an item whose questions are not in `### Q`
+    blocks, and an item file that cannot be read or written. The answer text starts `Assumed:`,
+    so a reader sees that no person chose it.
+    """
+    answered: list[tuple[str, str]] = []
+    left_open: list[str] = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    except OSError as error:
+        return answered, [f"the item file could not be read: {error}"]
+    blocks = unanswered_questions(text)
+    if not blocks:
+        return answered, ["its open questions are not in `### Q` blocks"]
+    for block in blocks:
+        label = f"Q{block['q']}"
+        letter = block["recommended"]
+        option = next((choice["text"] for choice in block["choices"] if choice["letter"] == letter), None)
+        if letter is None or option is None:
+            left_open.append(f"{label} names no recommended option")
+            continue
+        answer = (f"Assumed: ({letter}) {option.rstrip('.')}. No person answered. The auto run took the "
+                  f"recommended option, because context.auto_run_questions is assume.")
+        try:
+            answer_question(path, block["q"], answer)
+        except (QuestionError, OSError) as error:
+            left_open.append(f"{label}: {error}")
+            continue
+        answered.append((label, letter))
+    return answered, left_open
+
+
 def start_loop(config: dict, args, state: dict, filed: list[str]) -> tuple[str | None, dict]:
     """Run `backlog_loop.py --init` over the filed ids; return (loop run id or None, its JSON)."""
     loop_script = Path(__file__).resolve().parent / "backlog_loop.py"
@@ -962,6 +1044,8 @@ def cmd_boundary(args, config: dict) -> int:
         state["phase"], state["stop"], state["ended"] = "run", None, None
     record = state["sessions"][session]
     lines = [f"Closing session {session}: {state['current'].get('orchestration')}"]
+    assumed: dict[str, list[str]] = {}
+    not_assumed: dict[str, str] = {}
 
     if args.outcome == "CHECKPOINT":
         record["attempts"] = max(0, record["attempts"] - 1)
@@ -1006,6 +1090,17 @@ def cmd_boundary(args, config: dict) -> int:
         unknown = sorted(b for b in blocking if not any(same_id(b, f) for f in filed))
         if unknown:
             raise LoopExit(EXIT_USAGE, f"--blocking names id(s) this session did not file: {', '.join(unknown)}")
+        refused = {part.strip() for part in (args.refused or "").split(",") if part.strip()}
+        unfiled = sorted(r for r in refused if not any(same_id(r, f) for f in filed))
+        if unfiled:
+            raise LoopExit(EXIT_USAGE, f"--refused names id(s) this session did not file: {', '.join(unfiled)}")
+        questions_setting = get_auto_run_questions(config)
+        unanswered = [] if questions_setting == "leave-open" else items_with_unanswered_questions(items, filed)
+        if questions_setting == "stop" and unanswered:
+            # Before the counters, so a retried boundary counts the session once.
+            raise AutoRunStop(STOP_UNANSWERED_QUESTION,
+                              f"filed item(s) {', '.join(unanswered)} hold unanswered questions; "
+                              f"answer them, then resume", items=unanswered)
         # A retry that names the outcome the earlier boundary counted adds 0. A retry that
         # names the other outcome takes the earlier count back and counts its own.
         moved = earlier is not None and earlier != args.outcome
@@ -1022,6 +1117,9 @@ def cmd_boundary(args, config: dict) -> int:
                 raise AutoRunStop(STOP_INCOMPLETE_TWICE, f"{session} closed INCOMPLETE twice")
 
         record["outcome"] = args.outcome
+        if args.verdict is not None:
+            record["verdict"] = args.verdict
+            state["last_verdict"] = args.verdict
         record["candidates"] = candidates
         record["filed"] = filed
         record["retired"] = retired
@@ -1037,6 +1135,21 @@ def cmd_boundary(args, config: dict) -> int:
             state["counters"]["sessions_closed"] += adds
         if filed:
             lines.append(f"Filed: {', '.join(filed)}")
+
+        if questions_setting == "assume":
+            for item_id in unanswered:
+                if any(same_id(item_id, r) for r in refused):
+                    not_assumed[item_id] = "a refused tool call: its answers are never assumed"
+                    lines.append(f"Not assumed: {item_id}: {not_assumed[item_id]}")
+                    continue
+                answered, left_open = assume_recommended_options(items[item_id])
+                if answered:
+                    assumed[item_id] = [label for label, _letter in answered]
+                    state["items"][item_id]["assumed"] = assumed[item_id]
+                    lines.append(f"Assumed: {item_id} " + ", ".join(f"{label} ({letter})" for label, letter in answered))
+                if left_open:
+                    not_assumed[item_id] = "; ".join(left_open)
+                    lines.append(f"Not assumed: {item_id}: {not_assumed[item_id]}")
 
         loop_id = None
         if filed:
@@ -1078,12 +1191,16 @@ def cmd_boundary(args, config: dict) -> int:
         return refuse(state, path, "boundary", stop)
 
     add_history(state, "boundary", f"{session} {args.outcome} filed {len(filed)} retired {len(retired)}")
+    land, land_lines = land_at_done(config, state) if state["phase"] == "done" else (None, [])
     save_state(path, state)
+    payload = {**base_payload(state, path), "session": session, "outcome": args.outcome, "filed": filed,
+               "retired": retired, "candidates": candidates, "loop_run": loop_id, "next": next_line,
+               "assumed": assumed, "not_assumed": not_assumed}
     if state["phase"] == "done":
-        lines += stop_summary(state, path)[:2]
-    emit([*lines, marker(state, path)],
-         {**base_payload(state, path), "session": session, "outcome": args.outcome, "filed": filed,
-          "retired": retired, "candidates": candidates, "loop_run": loop_id, "next": next_line})
+        lines += [*stop_summary(state, path, resume=False), *land_lines]
+        payload["open_items"] = state["stop"]["open_items"]
+        payload["land"] = land
+    emit([*lines, marker(state, path)], payload)
     return EXIT_OK
 
 
@@ -1256,6 +1373,33 @@ def _land(repo: Path, project_root: Path) -> tuple[str, str, list[str]]:
     ]
 
 
+def land_at_done(config: dict, state: dict) -> tuple[str, list[str]]:
+    """Land a run that has just moved to phase done, and write its `land` history row.
+
+    Runs in the same call that ends the run, before the save. The first rule that holds
+    decides: the key is off (disabled), the run already landed (skipped), the stop reason
+    is not plan-complete (skipped, plus the manual command), else land_outcome() decides
+    in the working directory's repo. Returns (outcome, lines to print). `--land` stays
+    the by-hand route and ignores the key.
+    """
+    run_id = state["run_id"]
+    reason = (state.get("stop") or {}).get("reason")
+    if get_auto_run_land(config) == "off":
+        outcome, detail = LAND_DISABLED, "context.auto_run_land is off"
+        lines = [f"Land: pushed nothing: {detail}"]
+    elif already_landed(state):
+        outcome, detail = LAND_SKIPPED, "already landed: an earlier land of this run landed its branch"
+        lines = [f"Land: pushed nothing: {detail}"]
+    elif reason != STOP_PLAN_COMPLETE:
+        outcome, detail = LAND_SKIPPED, str(reason)
+        lines = [f"Land: pushed nothing: the run ended as {reason}",
+                 f"Land by hand once the cause is fixed: auto_run.py --land --run {run_id}"]
+    else:
+        outcome, detail, lines = land_outcome(Path.cwd(), Path(config["_project_root"]))
+    add_history(state, "land", f"{outcome}: {detail}")
+    return outcome, lines
+
+
 def cmd_land(args, config: dict) -> int:
     """Land a finished run's branch on the remote's default branch, in the working directory's repo."""
     path = resolve_state_path(config, args.run)
@@ -1310,12 +1454,17 @@ def build_parser() -> argparse.ArgumentParser:
                         help="With --init: the session offers no plan-mode tools, so its launch denies prompts.")
     parser.add_argument("--count", type=int, default=None, help="With --admit: the number of items to file.")
     parser.add_argument("--outcome", choices=list(OUTCOMES), default=None, help="With --boundary: the outcome.")
+    parser.add_argument("--verdict", choices=["PASS", "FAIL"], default=None,
+                        help="With --boundary: the session's verification verdict.")
     parser.add_argument("--candidates-file", type=Path, default=None, dest="candidates_file",
                         help="With --boundary: the session's candidates file; each block opens with a label: line.")
     parser.add_argument("--factsheet", type=Path, default=None,
                         help="With --boundary: the preflight fact sheet; '### {label}' or LABEL: blocks with DISPOSITION/EVIDENCE.")
     parser.add_argument("--blocking", default=None,
                         help="With --boundary: comma-separated filed ids that block their session.")
+    parser.add_argument("--refused", default=None,
+                        help="With --boundary: comma-separated filed ids whose candidate is a refused tool call. "
+                             "Their answers are never assumed.")
     parser.add_argument("--label", default=None, help="With --loop-candidate: the candidate label.")
     parser.add_argument("--class", default=None, dest="kind", help="With --loop-candidate: bug or error.")
     parser.add_argument("--claim", default=None, help="With --loop-candidate: the claim.")

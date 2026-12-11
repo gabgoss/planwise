@@ -1,12 +1,12 @@
 ---
-description: An anchor accepts exactly the outcome set its own task's Execution Steps can produce — set equality derived at scaffold close, with the branch count carried inline, and never hardened into a count equality (§10.7, Reviewer Check 095); and a re-capture gate over a directory a tool regenerates in place names the environment-attributable files (fetched, session, timing, cost) apart from the extractor-attributable ones, so only the remainder halts (§10.10); and a task that discharges a sprint criterion quotes it and names a gate that measures the criterion's own property, with sibling criteria reconciled against one real artifact (§10.11, Reviewer Check 112); and an anchor names the phase that produces its subject so a closeout-phase anchor is marked post-verdict, and a stale anchor pattern is widened while a committed artifact of record is never edited to fit it (§10.7.1-§10.7.2, Reviewer Check 095). A criterion that matches an internal table against an external listing names all four cells, and the present-but-unlisted cell is a PARTIAL verdict (§10.12, Reviewer Check 119).
-consult-when: Writing a Signoff anchor, exit criterion, Execution Input gate, or a `git diff --stat` allowed set over a regenerated directory — the anchor accepts exactly the task's terminal branches (§10.7, Check 095), the anchor names the phase that produces its subject and a stale anchor pattern is widened, never satisfied by editing the artifact of record (§10.7.1-§10.7.2), the allowed set names environment-attributable files apart from extractor-attributable ones (§10.10), a task's Success Criteria discharge a sprint criterion and its gate must measure that criterion's own property (§10.11), a success criterion matches an internal table against an external listing and must name all four cells (§10.12)
+description: An anchor accepts exactly the outcome set its own task's Execution Steps can produce — set equality derived at scaffold close, with the branch count carried inline, and never hardened into a count equality (§10.7, Reviewer Check 095); and a re-capture gate over a directory a tool regenerates in place names the environment-attributable files (fetched, session, timing, cost) apart from the extractor-attributable ones, so only the remainder halts (§10.10); and a task that discharges a sprint criterion quotes it and names a gate that measures the criterion's own property, with sibling criteria reconciled against one real artifact, and a verification row that claims a Master Plan requirement reads every surface the requirement names, never only the owning task's Output files (§10.11 and §10.11.1, Reviewer Check 112); and an anchor names the phase that produces its subject so a closeout-phase anchor is marked post-verdict, and a stale anchor pattern is widened while a committed artifact of record is never edited to fit it (§10.7.1-§10.7.2, Reviewer Check 095). A criterion that matches an internal table against an external listing names all four cells, and the present-but-unlisted cell is a PARTIAL verdict (§10.12, Reviewer Check 119).
+consult-when: Writing a Signoff anchor, exit criterion, Execution Input gate, or a `git diff --stat` allowed set over a regenerated directory — the anchor accepts exactly the task's terminal branches (§10.7, Check 095), the anchor names the phase that produces its subject and a stale anchor pattern is widened, never satisfied by editing the artifact of record (§10.7.1-§10.7.2), the allowed set names environment-attributable files apart from extractor-attributable ones (§10.10), a task's Success Criteria discharge a sprint criterion and its gate must measure that criterion's own property (§10.11), a verification row claims a Master Plan requirement and must read every surface the requirement names (§10.11.1), a success criterion matches an internal table against an external listing and must name all four cells (§10.12)
 paths: {planwise_root}/{plans_dir}/**
 ---
 
 # Gate Anchor Outcome Set and Re-Capture Allowed Set
 
-**Purpose:** The mirror of a vacuous gate is a gate that cannot pass. Both ship green-looking artifacts and both report a wrong verdict on a correct execution. §10.7 covers an anchor's accepted outcomes; §10.10 covers the allowed set of changed paths after a re-capture. §10.11 covers a task gate that measures a weaker property than the sprint criterion it discharges. §10.12 covers a criterion over an external listing that names fewer than four cells. Split from `verification-task-authoring.md` on 2026-10-08. Section numbers are kept from that reference, so an existing `verification-task-authoring.md §N` citation translates by filename alone. The family index is `verification-task-authoring.md`.
+**Purpose:** The mirror of a vacuous gate is a gate that cannot pass. Both ship green-looking artifacts and both report a wrong verdict on a correct execution. §10.7 covers an anchor's accepted outcomes; §10.10 covers the allowed set of changed paths after a re-capture. §10.11 covers a task gate that measures a weaker property than the sprint criterion it discharges. §10.11.1 covers a verification row that reads only the owning task's Output files for a requirement that names more surfaces. §10.12 covers a criterion over an external listing that names fewer than four cells. Split from `verification-task-authoring.md` on 2026-10-08. Section numbers are kept from that reference, so an existing `verification-task-authoring.md §N` citation translates by filename alone. The family index is `verification-task-authoring.md`.
 
 **Read this when** you write or review a Signoff anchor, an exit criterion, an Execution Input gate, or a `git diff --stat` allowed set over a snapshot, fixture, golden-file or report directory.
 
@@ -17,6 +17,7 @@ paths: {planwise_root}/{plans_dir}/**
     - [10.7.2 Repair the measurement, not the evidence](#1072-repair-the-measurement-not-the-evidence)
   - [10.10 A re-capture gate's allowed set names the files that change on every capture](#1010-a-re-capture-gates-allowed-set-names-the-files-that-change-on-every-capture)
   - [10.11 A task gate measures the property of the sprint criterion it discharges](#1011-a-task-gate-measures-the-property-of-the-sprint-criterion-it-discharges)
+    - [10.11.1 A requirement row reads every surface the requirement names](#10111-a-requirement-row-reads-every-surface-the-requirement-names)
   - [10.12 A criterion over an external listing names all four cells](#1012-a-criterion-over-an-external-listing-names-all-four-cells)
 
 ---
@@ -168,17 +169,40 @@ A verification gate is a claim about a criterion. An unanchored gate is a claim 
 
 **Reconcile sibling criteria against one real artifact.** Take the sprint's criteria that name the same artifact and apply each to one real instance of it. A delta that one criterion requires and a sibling forbids is a defect in the sprint plan. No task gate can discharge both. Report it once against the sprint criteria, not once per task.
 
+#### 10.11.1 A requirement row reads every surface the requirement names
+
+§10.11 compares a task gate with a sprint criterion. This subsection covers a verification row that claims a Master Plan requirement. A requirement can name a command, a flag and a file. A row that reads only the files its owning task wrote can never fail on a surface that no task wrote.
+
+> [!constraint] A requirement row reads every surface the requirement names, never only the owner's Output files
+> A requirement-level verification row measures the requirement's own population, which is every surface the requirement's text names. With a `## Requirement Traceability` table, the row reads the File that each Surface row maps (`exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md` section 16.20). Without a table, the row searches the whole tree for each named surface, and a surface with no hit reads FAIL. A row that reads only the owning task's Output files, or rests only on a session's pinned verdict, differs from the requirement on population.
+>
+> WRONG — one row counts the flag in the two files the owning task wrote:
+> ```markdown
+> Requirement:  the `report` command accepts `--as-table`
+> Row:          Grep pattern='--as-table' path='cli/format.py cli/args.py' output_mode='count'   (expect: 1 in each)
+> Result:       1+1, PASS   <- cli/report.py was never written, so the flag sits on no command
+> ```
+> CORRECT — one row for each named surface, each reading the file that implements it:
+> ```markdown
+> Row A:  Grep pattern='--as-table' path='cli/report.py'  output_mode='count'   (expect: 1; the File the traceability row maps to the `report` command)
+> Row B:  Grep pattern='--as-table' path='cli/format.py'  output_mode='count'   (expect: 1; the File mapped to the flag)
+> No table:  search the whole tree for `report` and for `--as-table`; a surface with no hit is FAIL
+> ```
+
+Gate-linter Check 75 reports the unowned surface at plan time, and this subsection is the verify-time half.
+
 #### Reviewer Check 112 — Task Gate Measures a Different Property Than the Sprint Criterion It Discharges
 
 - **Severity / Role / Type:** WARNING when a task discharges a sprint criterion without quoting it or naming its gate; ERROR when no gate of the claiming task measures the criterion's stated property, or when two sibling criteria cannot both hold on one real artifact | Task Reviewer | NEW
-- **What:** A task that discharges a sprint Success Criterion MUST quote the criterion and MUST carry a gate whose comparand, population and operator match the criterion's own. A gate that measures a weaker property passes while the criterion is unmet.
+- **What:** A task that discharges a sprint Success Criterion, or a verification row that claims a Master Plan requirement, MUST quote the criterion and MUST carry a gate whose comparand, population and operator match the criterion's own. A gate that measures a weaker property passes while the criterion is unmet.
 - **Detection:**
-  1. List each sprint Success Criterion. For each one, find the tasks that claim to discharge it. A task claims a criterion when its Success Criteria, Execution Input or Notes for Agent cite the criterion.
+  1. List each sprint Success Criterion, and each Master Plan requirement a verification row claims. For each one, find the tasks or rows that claim to discharge it. A task claims a criterion when its Success Criteria, Execution Input or Notes for Agent cite the criterion.
   2. For each claiming task, check that the task quotes the criterion verbatim and names the gate that measures it. A claim with no quote, or with no named gate, is a WARNING.
   3. Read the criterion's property as three parts: comparand, population, operator. Read each claiming gate's property the same way.
   4. Compare the two. When no gate of the claiming task matches the criterion on all three parts, report an ERROR that names the differing part, such as "source notebook" against "first generated notebook".
   5. Group the sprint criteria that name the same artifact. Apply each to one real instance of the artifact, read from disk. When one criterion requires a delta that a sibling forbids, report an ERROR against the sprint criteria.
   6. A task with an extra gate beside the matching one is not a finding.
+  7. When the claimed criterion is a Master Plan requirement, read its population as every surface the requirement's text names, or that Req's Requirement Traceability rows when the plan carries them. A claiming gate whose reads are only the owner's **Output:** files, or only a session's pinned verdict, differs on population: ERROR.
 - **Finding template:**
 ```
 [ERROR] Task gate measures a different property than the sprint criterion it discharges

@@ -35,7 +35,7 @@ Each class of finding has one disposition.
 | User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Stop the run and report only |
 | Advisory question | lessons prompt | Take the documented default |
 
-A candidate with an open question is filed with `refined: false`. The backlog loop excludes such an item, so no loop item ever grants itself a permission.
+A candidate with an open question is filed with `refined: false`. By default the backlog loop excludes such an item. With `context.auto_run_questions` set to `assume`, the script answers each question that names a recommended option, except for the ids that `--boundary --refused` names. A refused tool call is never assumed, so no loop item ever grants itself a permission.
 
 ---
 
@@ -96,7 +96,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | `--loop-candidate` | Record a candidate found during the backlog phase | 0; 1 outside phase `backlog` |
 | `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
 | `--status` | Print one run, or list every run, in plain lines | 0; 2 |
-| `--land` | At phase `done`, push the working directory's branch onto the default branch of `origin`, fast-forward only, and print the marker | 0 on every outcome; 1 before phase `done`, with nothing written; 2 |
+| `--land` | The manual route. At phase `done`, push the working directory's branch onto the default branch of `origin`, fast-forward only, and print the marker. It ignores `context.auto_run_land` | 0 on every outcome; 1 before phase `done`, with nothing written; 2 |
 
 Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2.
 
@@ -159,6 +159,7 @@ Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planw
 | Stop | Literal | Enforced by |
 |---|---|---|
 | Plan COMPLETE | `plan-complete` | `--boundary` and `--enter`, exit 0 with phase `done` |
+| Plan COMPLETE with open items or a FAIL verdict | `plan-complete-open-items` | `--boundary` and `--enter`, exit 0 with phase `done` |
 | Plan awaiting a user action | `plan-awaiting-user-action` | `--boundary`, exit 1 |
 | Next session not scaffolded | `next-session-unscaffolded` | `--boundary`, exit 1 |
 | Session cap reached | `session-cap-reached` | `--enter`, exit 1 |
@@ -167,11 +168,12 @@ Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planw
 | Same session INCOMPLETE twice | `session-incomplete-twice` | `--boundary`, exit 1 |
 | Same item failing twice: a DUPLICATE of an open item this run filed | `item-failed-twice` | `--boundary`, exit 1 |
 | Blocking item left open by the loop | `blocking-item-open` | `--enter`, exit 1 |
+| Filed item holds an unanswered question, with `context.auto_run_questions` set to `stop` | `unanswered-question` | `--boundary`, exit 1 |
 | Critical question | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |
 | Push refused | `push-refused` | `--stop` from Step 4.5, exit 0 |
 | Turn ends without a marker | none | the hooks module's resume line |
 
-**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0.
+**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, or a last verdict of FAIL, records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item and the verdict.
 
 The script also refuses five cases that are not stops of the run:
 
@@ -194,11 +196,13 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 ```
 
 - **Model and effort** come from the config keys `context.launch_model` (default `opus`) and `context.launch_effort` (default `high`). The effort is one of `low`, `medium`, `high`, `xhigh` or `max`. `--init` prints this line with both values filled in, and `/planwise doctor` reports a value the line cannot use.
+- **Landing** is set by the config key `context.auto_run_land` (default `on`). With the key on, starting the run is the authorization to land. The script lands the branch when the run reaches phase `done`. With the key off, or with a value that is neither `on` nor `off`, it pushes nothing. `--init` prints the key's value.
+- **Unattended questions** are set by the config key `context.auto_run_questions` (default `leave-open`). The value `leave-open` files the item with its question open, and the loop excludes it. The value `stop` ends the run at `--boundary` with the stop `unanswered-question`, and names each item. The value `assume` writes the recommended option of each question that names one as an answer that starts with `Assumed:`. It leaves any other question open and prints a `Not assumed:` line. Any other value reads as `leave-open`. `--init` prints the key's value.
 
 - **Auto mode** approves the work, workflow launches and their agents' calls included. Pass `--permission-mode auto` where the project's settings set another default mode.
 - **The key `permissions.denyInsteadOfPrompting`** makes the host deny whatever would still open a prompt, so no call waits for an answer. Only user settings, managed settings and `--settings` can set it. A project settings file cannot.
 - **With the key on**, the host offers no question tool and no plan-mode tools. A step that would ask takes its documented default.
-- **Under `claude --bg`**, the host makes the session work in a git worktree. The run calls `EnterWorktree` before its first edit, because the host refuses an edit in the shared checkout. The run commits and pushes that worktree's branch, not the default branch. At phase `done`, `--land` pushes the branch onto the default branch of `origin` when that is a fast-forward. It pushes nothing when the working directory's `origin` differs from the project's, or when an earlier `--land` of the run landed. It never forces a push and never touches the local default-branch checkout. A refused push leaves the default branch where it was, and `--land` prints the branch and the `git merge <branch>` command to run next. Every outcome is a `land` row in the state file's history.
+- **Under `claude --bg`**, the host makes the session work in a git worktree. The run calls `EnterWorktree` before its first edit, because the host refuses an edit in the shared checkout. The run commits and pushes that worktree's branch, not the default branch. When the run moves to phase `done`, the script lands the branch with `context.auto_run_land` on: it pushes the branch onto the default branch of `origin` when that is a fast-forward. It pushes nothing when the key is off, when the run ended for another reason than a complete plan, when the working directory's `origin` differs from the project's, or when an earlier land of the run landed. It never forces a push and never touches the local default-branch checkout. A refused push leaves the default branch where it was, and the script prints the branch and the `git merge <branch>` command to run next. Every outcome, `disabled` included, is a `land` row in the state file's history. The person runs `--land` to land by hand.
 
 Measured once on Claude Code 2.1.340: with this line, no prompt waited, from the main loop or from a background subagent that outlived its turn. A full two-session run with one backlog phase then ran to its end with every tool call answered.
 
