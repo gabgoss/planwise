@@ -76,6 +76,7 @@ Before proceeding, read these reference files from `{plugin_root}/references/`:
 - If reviewing pinned `grep`, `diff`, `wc` or `awk` gates, the Verification Commands of any task, or a gate pinned before its subject exists: Read `references/gate-command-semantics.md` (the four semantics traps, the dialect, boundary and window rules, the seven count, selector and smoke anchors that misread correct output, which the linter's Checks 39 to 41 flag for a pytest `-q` with `-v`, a `-k` selector gated on a pass count and a star import then a private name, and whether each Verification Command runs in the target environment) and `references/gate-pinned-from-real-content.md` (was the gate run over the content it judges, and does a verdict grep copy the skeleton's bytes)
 - If reviewing a gate that matches a literal another task writes, or a token audit: Read `references/gate-pinned-from-real-content.md` for Check 141, where every matched gate literal cites its producer line (§11.7) and a token audit bounds its ids (§11.8)
 - If reviewing a plan whose deliverable is a gate (guard, hook, linter, validation pass), or whose acceptance criteria cite a gate run as proof: Read `references/verification-gate-evidence.md` (the family index), then `references/gate-positive-and-mutation-controls.md` and `references/gate-fixture-provenance.md` — check that the gate was exercised in the direction that fires and that the reported proof states what its fixture set does not cover — and `references/gate-artifact-over-instrument.md` where a task's content is a live gate's subject (the dispatch brief pre-classifies the collision, §13)
+- If the Master Plan carries a `## Requirement Traceability` section: Read `references/exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md` §16.20 (Check 142, a Task Reviewer check) — read each row's File against the requirement's own source text
 - If reviewing a plan whose gates check an extraction boundary or anchor, a sweep that several runners share, a fixture set scored against a threshold, or a per-item gate fed a precomputed value: Read `references/gate-discriminating-case.md` — check that the input set could have contained the case that fails each gate
 - If reviewing a citation sweep after a reference split, a gate over a generated path list or row count, a byte-preservation claim, a grader over a decision log or an exit code, or a proof run's scratch root or import order: Read `references/gate-old-home-citation-sweep.md`, `references/gate-generated-input-integrity.md`, `references/gate-script-output-assertions.md` and `references/gate-environment-inputs.md` as the plan's gates require
 - If a plan's Verification Commands assert a property of a diff (comment-only, no-logic-change, N-files-touched): Read `references/gate-baseline-independence.md` — check each named target is tracked, that no `git add -N` precedes such a gate, and that any baseline was recorded before the first edit (§5 is the pre-dispatch checklist)
@@ -204,7 +205,7 @@ The third line is `Findings by check:` or `No findings.`. The first form lists o
 
 4. If the script could not be run at all, exit `2` produced no findings, the exit code was `4`, or the first line starts `Coverage: NOT CHECKED`, continue the review with `{GateLintPath}` recorded as **unavailable** and say so in the report — the owning reviewer then derives its verification-gate findings by hand and states that it did. When only some gates were refused, the reviewer derives just those by hand.
 
-5. Pass `{GateLintPath}` into the spawn prompt of the reviewer that owns verification gates on the selected path: the No-Team Path's combined content reviewer, or the Team Path's Verification-Gate Reviewer.
+5. Pass `{GateLintPath}` into the spawn prompt of the reviewer that owns verification gates on the selected path: the No-Team Path's combined content reviewer, or the Team Path's Verification-Gate Reviewer. On the Team Path also pass it to the Task Reviewer, which classifies the Check 75 findings.
 
 6. Check plugin-path currency. The lead owns these findings, because this phase runs before any reviewer is spawned. Run the check and record its result in the review report:
 
@@ -513,6 +514,11 @@ Agent(
     byte, and token counts, heading map, and check anchors for every plan file. Cite its
     row for any count you report; if your own reading contradicts it, re-measure
     and say explicitly that you re-measured.
+    Gate lint findings: {GateLintPath absolute path} -- mechanical findings from
+    scripts/lint_verification_gates.py. Classify each Check 75 finding (a requirement
+    surface with no owning task or no matching Output file) into your finding format.
+    If the path reads `unavailable`, derive the requirement-to-task mapping yourself
+    and say explicitly that you did.
     {DelegatedReviewBlock}
 
     Execute the Task Reviewer checklist from your protocol.

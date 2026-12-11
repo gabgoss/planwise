@@ -63,6 +63,7 @@ from parse_backlog import (
     _enumerate_generated_files,
     _index_naming,
     _read_backlog_items,
+    blocking_rows_map,
     collect_archived_closed_ids,
     duplicate_row_ids,
     duplicate_row_ids_message,
@@ -85,6 +86,7 @@ from score_backlog import (
     get_first_file_path,
     load_scored_items,
     read_item_frontmatter,
+    ready_to_close_block,
 )
 from update_backlog import (
     RESOLUTION_HEADING,
@@ -139,6 +141,8 @@ PLACEMENT_HINT = (
 )
 # The item's Verification fence holds a `# user-run:` line: only the user can run that step.
 USER_RUN_REASON = "user-run verification"
+# A decomposed parent whose sub-items are all closed: the user checks its own criteria and closes it.
+READY_TO_CLOSE_REASON = "ready to close (every sub-item closed)"
 USER_INPUT_NOTE = "USER INPUT NEEDED: see ## Open Questions in the item file"
 ACTIONS = ("init", "next", "mark", "boundary", "end")
 
@@ -358,6 +362,26 @@ def open_blockers_now(config: dict, rows_by_norm: dict, item_id: str, cache: dic
     return still_open
 
 
+def ready_to_close_now(config: dict, rows_by_norm: dict, item_id: str, frontmatter: dict, cache: dict) -> bool:
+    """True when `item_id` is a decomposed parent whose every blocking row is closed now.
+
+    The row list comes from `blocking_rows_map`, read once into `cache`. Each
+    row's status is then re-read through `blocker_closed_now`, because a
+    sub-item may have closed during the run before the index was regenerated.
+    `frontmatter` is the parent's live item file.
+    """
+    if _reads_true(frontmatter.get("refined")):
+        # A refined item is never a decomposed parent, so skip the index read.
+        return False
+    if "blocking" not in cache:
+        cache["blocking"] = blocking_rows_map(config)
+    rows = [
+        (row_id, "COMPLETE" if blocker_closed_now(config, rows_by_norm, normalize_id(row_id), cache) else "NOT_STARTED")
+        for row_id, _status in cache["blocking"].get(normalize_id(item_id), [])
+    ]
+    return bool((ready_to_close_block(frontmatter, rows) or {}).get("ready"))
+
+
 def live_shape(config: dict, rows_by_norm: dict, item_id: str) -> dict:
     """The shape of the item's file as it is now. A file that is not found reads unrefined."""
     path, _status = item_status_of(config, rows_by_norm, item_id)
@@ -566,6 +590,8 @@ def cmd_init(args, config: dict) -> int:
     # The scored rows carry no `blocks`, so the hub rows from parse_backlog's own
     # reader feed the shared open-blocker map.
     blocked_by = open_blocker_map(config, rows=hub_rows)
+    # Closed rows stay in this map, so a parent whose sub-items all closed is still seen.
+    blocking_rows = blocking_rows_map(config, rows=hub_rows)
 
     criteria = FilterCriteria(
         status=args.status or None, priority=args.priority, abbrev=args.abbrev
@@ -601,8 +627,13 @@ def cmd_init(args, config: dict) -> int:
         # waiting for an answer, then a placement verdict. Neither is written.
         if loop_sections(frontmatter.get("_body") or ""):
             return None, DECISION_PENDING_REASON
-        signals = compute_route_signals(item, frontmatter, config)
+        signals = compute_route_signals(
+            item, frontmatter, config, blocking_rows=blocking_rows.get(normalize_id(item["id"]), [])
+        )
         shape = signals["shape"]
+        if (signals["ready_to_close"] or {}).get("ready"):
+            # The user checks the parent's own criteria and closes it. The loop never does.
+            return signals, READY_TO_CLOSE_REASON
         if (signals["scoped_rules"] or {}).get("verdict") == VERDICT_PLACEMENT:
             return signals, PLACEMENT_REASON
         if shape["user_run_verification"]:
@@ -739,7 +770,7 @@ def cmd_init(args, config: dict) -> int:
                 # that holds whatever the cap can drop it here.
                 if excluded_reason[key] in (
                     PLANNING_REASON, NEEDS_PLAN_REASON, DECISION_PENDING_REASON, PLACEMENT_REASON,
-                    USER_RUN_REASON, OPEN_QUESTIONS_REASON,
+                    USER_RUN_REASON, OPEN_QUESTIONS_REASON, READY_TO_CLOSE_REASON,
                 ):
                     why = excluded_reason[key]
                 else:
@@ -997,8 +1028,13 @@ def cmd_next(args, config: dict) -> int:
         # The status before this loop touched the item, so a documented skip can
         # hand the item back the way it was found.
         item_path, status_now = item_status_of(config, rows_by_norm, item_id)
+        live_frontmatter = read_item_frontmatter(item_path) if item_path else {}
+        # A parent whose last sub-item closed during the run is the user's to close.
+        if ready_to_close_now(config, rows_by_norm, item_id, live_frontmatter, live_blockers):
+            skip(item_id, record, READY_TO_CLOSE_REASON)
+            continue
         # The refine state is read from the live file, not from init.
-        shape = compute_item_shape(read_item_frontmatter(item_path) if item_path else {})
+        shape = compute_item_shape(live_frontmatter)
         if shape["open_questions"] == "unanswered":
             skip(item_id, record, OPEN_QUESTIONS_NOTE)
             continue

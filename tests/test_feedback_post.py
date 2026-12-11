@@ -616,7 +616,8 @@ def test_a_privacy_block_posts_nothing(tmp_path, ranked):
     result = post(config, env)
     assert result.returncode == 3
     assert posts(log) == before == (0, 0)
-    posted = next((tmp_path / "Feedback" / "Feedback-Drafts").glob("*-comment-42-*.md")) if ranked else promoted_files(tmp_path)[0]
+    # Both routes name the promoted draft, because a retry never rebuilds it.
+    posted = promoted_files(tmp_path)[0]
     line = result.stdout.strip()
     prefix = "Feedback draft kept, not posted: the privacy check blocked it (email at line "
     assert line.startswith(prefix) and line.endswith(f"). Draft: {posted.resolve()}"), line
@@ -630,6 +631,29 @@ def test_a_privacy_block_posts_nothing(tmp_path, ranked):
     assert (fields["class"], fields["route"]) == ("email", "comment" if ranked else "issue")
     assert line == f"{prefix}{fields['line']}). Draft: {posted.resolve()}"
     assert fp.feedback_drafts.count_blocked(tmp_path / "Feedback" / "Feedback-Drafts") == 1
+    # The number is the named file's own, on both routes.
+    assert int(fields["line"]) == fp.feedback_drafts.scan_post_bytes(promoted.read_bytes(), REPO)[1]
+    assert "someone@example.com" in promoted.read_text(encoding="utf-8").splitlines()[int(fields["line"]) - 1]
+
+
+def test_editing_the_named_draft_clears_a_comment_route_block(tmp_path):
+    scenario = match_scenario(tmp_path, [OPEN_42])
+    config, _draft = post_setup(tmp_path, body=POST_BODY + "\nReach me at someone@example.com for details.\n")
+    env, log = url_env(tmp_path, scenario=scenario)
+    first = post(config, env)
+    assert first.returncode == 3
+    assert posts(log) == (0, 0)
+    prefix = "Feedback draft kept, not posted: the privacy check blocked it (email at line "
+    assert first.stdout.startswith(prefix), first.stdout
+    named = Path(first.stdout.strip().rsplit("Draft: ", 1)[1])
+    assert named.is_file() and "-comment-" not in named.name
+    named.write_text("".join(row for row in named.read_text(encoding="utf-8").splitlines(keepends=True)
+                             if "someone@example.com" not in row), encoding="utf-8")
+    second = post(config, env)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert posts(log) == (0, 1)
+    [comment] = [argv for argv in read_calls(log) if argv[:2] == ["issue", "comment"]]
+    assert comment[comment.index("--body-file") + 1].endswith(".md") and "-comment-42-" in comment[comment.index("--body-file") + 1]
 
 
 def test_a_failed_post_keeps_the_draft_unmarked(tmp_path):
@@ -739,6 +763,23 @@ def test_a_title_that_fails_the_privacy_rules_posts_nothing(tmp_path, title, fou
     [promoted] = promoted_files(tmp_path)
     assert result.stdout == f"Feedback draft kept, not posted: the privacy check blocked its title ({found}). Draft: {promoted.resolve()}\n"
     assert posts(log) == (0, 0)
+
+
+@pytest.mark.parametrize("title,found", [("List skips a queued row under C:\\Users\\someone\\project", "absolute-path"),
+                                         ("List skips a queued row, mail someone@example.com", "email")],
+                         ids=["absolute-path", "email"])
+def test_a_title_that_fails_the_privacy_rules_on_the_comment_route_posts_nothing(tmp_path, title, found):
+    config, _draft = post_setup(tmp_path, title=title)
+    env, log = url_env(tmp_path, scenario=match_scenario(tmp_path, [OPEN_42]))
+    result = post(config, env)
+    assert result.returncode == 3
+    [promoted] = promoted_files(tmp_path)
+    assert result.stdout == f"Feedback draft kept, not posted: the privacy check blocked its title ({found}). Draft: {promoted.resolve()}\n"
+    assert posts(log) == (0, 0)
+    # The comment draft exists, so the run took the comment route and the lead-in line held the title.
+    assert list((tmp_path / "Feedback" / "Feedback-Drafts").glob("*-comment-42-*.md"))
+    # A block in the lead-in line writes no sidecar, as the issue route's title block writes none.
+    assert not list((tmp_path / "Feedback" / "Feedback-Drafts").glob("*.blocked"))
 
 
 def test_a_marker_that_cannot_be_written_still_exits_0(tmp_path):

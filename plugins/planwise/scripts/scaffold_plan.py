@@ -163,9 +163,11 @@ XX and YY substitutions). A comment that opens on a plain line is stripped up
 to its close, even across a line that looks like a callout or a fence.
 A template line whose braces open past its end is joined with the next lines
 until they balance, and a field handler then rewrites the whole joined span.
-Fence state is a depth: a fence line with an info string opens a level, a bare
-fence line closes one (or opens one at depth 0), and every H2 section starts
-at depth 0, so an odd fence count cannot spread past its own section.
+Fence state is a stack of open backtick-run lengths: a fence line with an info
+string opens a level, a bare fence line closes one (or opens one on an empty
+stack), and a run shorter than the innermost open run is content. Every H2
+section starts on an empty stack, so an odd fence count cannot spread past its
+own section.
 """
 
 import argparse
@@ -233,7 +235,7 @@ KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
 FILL = "<!-- FILL: {%s} -->"
 # The run fills these names at dispatch, so a render keeps them literal.
 RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+")
-FENCE_RE = re.compile(r"^```(.*)$")
+FENCE_RE = re.compile(r"^(`{3,})(.*)$")
 TASK_FILE_RE = re.compile(r"-S\d{2}-\d{2}-\d{2}-[A-Za-z]+-[^/\\]+\.md$")
 NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 ABBREV_RE = re.compile(r"^[A-Z][A-Z0-9]{1,5}$")
@@ -302,13 +304,21 @@ def norm_heading(line):
 
 
 def fence_step(line, depth):
-    """Fence depth after `line`: an info-string fence opens a level, a bare one closes."""
+    """Fence stack after `line`: a tuple of the open backtick-run lengths.
+
+    A run shorter than the innermost open run is content. An info-string run
+    opens a level. A bare run closes the innermost level, or opens one when
+    the stack is empty.
+    """
     m = FENCE_RE.match(line)
     if not m:
         return depth
-    if m.group(1).strip():
-        return depth + 1
-    return depth - 1 if depth else 1
+    run = len(m.group(1))
+    if depth and run < depth[-1]:
+        return depth
+    if m.group(2).strip():
+        return depth + (run,)
+    return depth[:-1] if depth else (run,)
 
 
 def read_lf(path):
@@ -357,7 +367,7 @@ def strip_plain_comments(text):
     `process()` passes through. A comment opened on a plain line is stripped up
     to its close, even across a line that would otherwise be protected.
     """
-    out, run, depth, skel, in_comment = [], [], 0, False, False
+    out, run, depth, skel, in_comment = [], [], (), False, False
 
     def flush():
         if run:
@@ -368,13 +378,13 @@ def strip_plain_comments(text):
             run.clear()
 
     for ln in text.split("\n"):
-        if not in_comment and (skel or (depth == 0 and ln.startswith("```markdown")) or depth
+        if not in_comment and (skel or (not depth and ln.startswith("```markdown")) or depth
                                or ln.startswith("```") or ln.lstrip().startswith(">")):
             flush()
             out.append(ln)
             if skel:
                 skel = ln.strip() != "```"
-            elif depth == 0 and ln.startswith("```markdown"):
+            elif not depth and ln.startswith("```markdown"):
                 skel = True
             else:
                 depth = fence_step(ln, depth)
@@ -555,7 +565,7 @@ def write_paths(sprint):
 # ---------------------------------------------------------------- engine
 
 def process(lines, env, handlers):
-    out, i, depth, skel = [], 0, 0, False
+    out, i, depth, skel = [], 0, (), False
     while i < len(lines):
         line = lines[i]
         if skel:
@@ -563,7 +573,7 @@ def process(lines, env, handlers):
             skel = line.strip() != "```"
             i += 1
             continue
-        if depth == 0 and line.startswith("```markdown"):
+        if not depth and line.startswith("```markdown"):
             skel = True
             out.append(line)
             i += 1
@@ -1390,16 +1400,16 @@ def write_tree(files, out_dir):
 
 def unmasked_braces(text):
     """Brace names that survive outside FILL markers, callouts, fences and the skeleton fence."""
-    hits, depth, skel = [], 0, False
+    hits, depth, skel = [], (), False
     for ln in text.split("\n"):
         if skel:
             skel = ln.strip() != "```"
             continue
-        if depth == 0 and ln.startswith("```markdown"):
+        if not depth and ln.startswith("```markdown"):
             skel = True
             continue
         if ln.startswith("## "):
-            depth = 0
+            depth = ()
         if depth or ln.startswith(("```", "| Source Task |")) or ln.lstrip().startswith(">"):
             depth = fence_step(ln, depth)
             continue
@@ -1782,10 +1792,10 @@ def _matches(heading, patterns):
 
 
 def _fence_closes_later(lines, k, depth):
-    """Whether the fence open at line k returns to depth 0 on some later line."""
+    """Whether the fence open at line k returns to an empty stack on some later line."""
     for ln in lines[k + 1:]:
         depth = fence_step(ln, depth)
-        if depth == 0:
+        if not depth:
             return True
     return False
 
@@ -1797,14 +1807,14 @@ def check_text(text, patterns, catch_all):
     a fence that does close is fence content (a pasted example), so it leaves the
     depth alone and the fence's own closing line still closes it.
     """
-    count, strays, depth, after = 0, [], 0, False
+    count, strays, depth, after = 0, [], (), False
     lines = text.replace("\r\n", "\n").split("\n")
     for k, ln in enumerate(lines):
         if ln.startswith("## "):
             h = norm_heading(ln)
             if depth and (not _matches(h, patterns) or _fence_closes_later(lines, k, depth)):
                 continue
-            depth = 0
+            depth = ()
             count += 1
             if after or not _matches(h, patterns):
                 strays.append(h)

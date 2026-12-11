@@ -39,7 +39,7 @@ The spawn prompt supplies `plugin_root`, `planwise_root`, the session id in the 
 | Metadata spec | The path `{spec_path}`: the plan's `abbrev`, the session's objective, its tasks with their agent tiers, dependencies and outputs, and the Execution Input sections each task cites |
 | `keys` output | What the session's bodies must cover, or the command that prints it. Read only the `doc` blocks whose id starts `S{XX}-{YY}-` |
 | Bodies folder | The path `{bodies_dir}`: the folder that holds the plan's bodies files, which the caller later passes to `build` |
-| Notes file | The plan's state file, built from `templates/plan-notes.md`: measured facts, decisions, open questions, authoring progress and the boundary note |
+| Notes file | The plan's state file: measured facts, decisions, open questions, authoring progress and the boundary note |
 | Plan bodies file | `{Abbrev}-bodies-plan.md`: the plan's goal, its decisions and its sprint list, read for context only |
 
 When the spawn prompt gives the command in place of the `keys` output, run it:
@@ -62,6 +62,8 @@ Read the notes file before any other file.
 
 Author the whole session into `{Abbrev}-bodies-S{XX}-{YY}.md` and its `-part{n}` files in the bodies folder. `{Abbrev}` is the spec's `abbrev`. The session's `doc` blocks are its Orchestration (`-ORCH`), its Recovery file (`-RECOVERY`) and each task, so the files cover them all. Author Orchestration and Recovery before any task block, then the tasks in task-number order. Plan-level documents belong to the caller, so never write `{Abbrev}-bodies-plan.md`.
 
+Take every marker and heading from the `keys` output. The lint's `MISSING:` lines name the heading each missing marker sits under. Read no file under `{plugin_root}/templates/`, `{plugin_root}/scripts/` or `{plugin_root}/agents/`. Run the plugin's scripts, and never read their source.
+
 1. For each `doc` block, read the metadata spec's entry and the Execution Input sections it cites. Bodies files from an earlier dispatch may already exist. Read them and keep the bodies that still hold.
 2. Compose the document with the directives below. Each directive sits alone on one line outside a fence. Name a marker as `keys` prints it, without its braces, and copy a heading exactly as `keys` prints it:
    ```
@@ -76,7 +78,7 @@ Author the whole session into `{Abbrev}-bodies-S{XX}-{YY}.md` and its `-part{n}`
    - Write no `##` line outside a fence.
    - Never let a section body overlap another body. Its text replaces every marker under its heading, so a fill inside that span is an error.
    - A marker in the kept text of `Schema Pin` or `Cross-Sprint Prerequisite` needs its own body, because a section body stops at that text.
-4. Put a section that no template heading covers in the body of `## Plan-Specific Sections`, as an `###` H3, but write that body only when `keys` lists that heading for the document. Otherwise return `BLOCKED` and name the section in `ISSUES`, so the caller adds it to `optional_sections`. This agent never writes the spec.
+4. Put a section that no template heading covers in the body of `## Plan-Specific Sections`, as an `###` H3, but write that body only when `keys` lists that heading for the document. Otherwise return `BLOCKED` and name the section in `ISSUES`, so the caller adds it to `optional_sections`. This agent never writes the spec. A task's new definition goes in its home module. When that module is not among the task's outputs in the spec, return `BLOCKED` and name the task, the definition and the module in `ISSUES`, so the caller adds the module to the task's outputs. Never place a definition in another file to fit the task's outputs.
 5. Measure every size figure the body states with the plugin's measuring script, a shell call. Write a figure you cannot obtain as `unmeasured ({reason})`:
    ```
    python "{plugin_root}/scripts/measure_files.py" {files...}

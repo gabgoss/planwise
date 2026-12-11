@@ -161,7 +161,7 @@ Three requirements, in order of durability:
 
 ## 1.25 Adjudicating Runner-Surfaced Decisions
 
-A runner that returns a `BRIEF COLLISION` report — a breach, a better pattern, or a contradiction its brief did not anticipate — has done the right thing. The orchestrator, not the runner, owns the decision. Two classes, decided differently.
+A runner that returns a `BRIEF COLLISION` report — a breach, a better pattern, or a contradiction its brief did not anticipate — has done the right thing. The orchestrator, not the runner, owns the decision. Two classes, decided differently, and a placement request that §1.25.4 rules.
 
 A collision at a write-set boundary is the cheapest to prevent. [Part 4](agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md) §1.32 ("Derive a Remediation Brief's Write Set From Where Each Fix Lands") says how the author derives the write set before dispatch, so the runner never meets the boundary.
 
@@ -211,6 +211,29 @@ When a runner surfaces a constraint violation together with a proposed remedy, t
 Capability inverts here: a more capable runner reaches for a more elaborate remedy because it can see one. In the measured case, **docstring compression** (rank 1, a ~12% trim) brought a module slightly over its declared size budget under it, after the runner proposed a **parser split with lazy imports to break the resulting circular dependency** (rank 3). The rank-3 proposal was competent and unnecessary.
 
 **This is distinct from §1.9**, which ranks how a follow-up fix is **dispatched** (inline message / targeted dispatch / new session). This section ranks **which remedy is applied**. A correctly-dispatched over-invasive fix is still an over-invasive fix.
+
+### 1.25.4 Placement request → grant one file or record a placement deviation
+
+A runner that must place a definition in its home module, and finds that module off its `**Output:**` line, returns a placement request through `BRIEF COLLISION`. An example is a constant that the package's other modules import, which the brief tells it to put in one caller module. The orchestrator decides with a two-fact guard:
+
+- No other task of the session lists the file on its `**Output:**` line.
+- The file is not a foreign dirty path under `handlers/run.md` Step 1.1b (PEER-WORK READ).
+
+**Both facts hold: grant one file.** Make one edit that adds the path to the task's `**Output:**` line, to the Orchestration "Member write-targets" cell and to the Sprint Plan Write-Set row. Write the Recovery `Scope-Expansion Decisions` row with `orchestrator placement grant {timestamp}` as its Phase-1 Approval Ref. Then resume the same runner with `SendMessage`. The grant covers that one file, and a second file is a second request.
+
+**Either fact fails: refuse.** Resume the runner to follow the brief's placement, and to return a `FLAG: placement deviation: {symbol} in {file}; home {module}` bullet. Re-file the bullet as a Cross-Task Coordination Flag to the next task or session that lists the home module. When no task lists it, record a backlog candidate at closeout.
+
+> [!constraint] A Runner Never Relocates a Definition on Its Own
+> WRONG — the runner moves the definition to its home module, which sits off its `**Output:**` line, and reports COMPLETE:
+> ```
+> TASK_STATUS: COMPLETE
+> OUTPUT_FILES: caller.py, home.py        # home.py was never granted
+> ```
+> CORRECT — the runner stops, the orchestrator grants or refuses, and the record shows which:
+> ```
+> BRIEF COLLISION -> grant: Recovery row "orchestrator placement grant {timestamp}", then resume
+> BRIEF COLLISION -> refuse: runner keeps the brief's placement, returns the FLAG: placement deviation bullet
+> ```
 
 ## 1.26 The Ownership Window — Orchestrator Verification Is Read-Only
 

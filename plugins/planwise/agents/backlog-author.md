@@ -89,6 +89,7 @@ A stored hint rots exactly like any other claim. Triage re-derives the route fro
 
 > [!binding] Write every path in an item relative to the project root
 > The scoped-rule gate resolves each path in the item body from the project root, the same root the rule `paths:` globs use. A sentence that rebases paths onto a nested tree resolves to nothing. The gate then labels every existing file `CREATE`, reports no scoped rules and prints a warning.
+> The rule covers every command in `## Verification`. Copy each `VERIFICATION` line as the design wrote it. The one token that stays unresolved is the literal `{plugin_root}`, written for a plugin script outside the project tree. A `VERIFICATION` line that holds an absolute path files the item `refined: false`, with one `ISSUES` line `{id}: absolute path in Verification -- {path}`.
 >
 > WRONG — a rebasing sentence and a short path:
 > ```
@@ -135,7 +136,7 @@ The shape gate reads an item as executable only when this predicate holds, quote
 
 An answered `### Q` block still fails the gate with `shape gate: FAIL -- missing: ## Open Questions must be empty`. So in `mode: refine`, do these steps before writing `refined: true`:
 
-1. Fold each answered question into `## Resolution`. The answer becomes part of the approach paragraph or of a numbered step.
+1. Fold each answered question into `## Resolution`. The answer becomes part of the approach paragraph or of a numbered step. An answer that starts `Assumed:` keeps the word `Assumed` and the option letter in the folded text, so the item still shows that no person chose it.
 2. Delete the whole `### Q{n}.` block of that question.
 3. When no block remains, remove `## Open Questions` or leave it reading `None.`.
 

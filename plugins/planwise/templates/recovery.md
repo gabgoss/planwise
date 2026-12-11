@@ -82,7 +82,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ## Scope-Expansion Decisions
 
-*Populated only when Phase-1 READ surfaces a structural finding and the user approves an expansion beyond the literal task scope. See `references/read-confirm-act-protocol.md` §1.2.*
+*Populated only when Phase-1 READ surfaces a structural finding and the user approves an expansion beyond the literal task scope, or when an orchestrator placement grant gives a runner one extra file mid-run. See `references/read-confirm-act-protocol.md` §1.2.*
 
 | Step | Literal Scope | Expanded Scope | Structural Rationale | Impact | Phase-1 Approval Ref |
 |------|---------------|----------------|----------------------|--------|----------------------|
@@ -97,7 +97,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 | Expanded Scope | What was actually touched (e.g., "promote §X → H2, relocate after §Y, add §X/§Y/§Z to ToC") |
 | Structural Rationale | Why the literal scope produced a self-inconsistent artifact |
 | Impact | Concrete delta (lines moved, heading levels changed, files touched beyond directive) |
-| Phase-1 Approval Ref | AskUserQuestion turn / timestamp from CONFIRM block where user picked Option A |
+| Phase-1 Approval Ref | AskUserQuestion turn / timestamp from CONFIRM block where user picked Option A, or `orchestrator placement grant {timestamp}` for a placement grant |
 
 ---
 

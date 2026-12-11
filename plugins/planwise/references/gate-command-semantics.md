@@ -88,6 +88,8 @@ Reflowing that tag onto its own line — a change with zero semantic content —
 > **Two rules:** write `grep -E` explicitly whenever the pattern contains alternation, escaping, or grouping; and for every gate containing `\|`, `\(`, `\{` or `\+`, confirm the intended dialect — with no `-E`, those escapes are operators, not literals. Under `-E` the polarity flips, and the pipe must be escaped to be literal.
 >
 > **The detection note:** a vacuous match returns a *large* number, which is exactly the shape a `≥ N` threshold silently accepts. `scripts/lint_verification_gates.py` Check 3 (`_check3_bre_ere_and_line_count_absorption`) flags the `grep` form, and Check 8 (`_check8_grep_tool_escaped_pipe_alternation`) flags a native `Grep` call that writes alternation as a backslash-pipe.
+>
+> **The digit class:** shell `grep` has no digit class outside `-P`. It reads `\d` as the letter `d`, so write `[0-9]`, or add `-P`. `scripts/lint_gate_checks_commands.py` Check 78 flags `\d` or `\D` outside a bracket expression in a `grep` or `egrep` stage that carries neither `-P` nor `-F`.
 
 > [!constraint] A fixed-size window is a measurement instrument — the subject must fit inside it
 > ```bash

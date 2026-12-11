@@ -215,6 +215,16 @@ recomputed: {today's date}.
 
 ---
 
+## Requirement Traceability <!-- OPTIONAL — include when the plan's requirements arrive as a numbered list -->
+
+A row maps one command, flag or module that a requirement names to the task that writes its file. The File must sit on the owning task's `**Output:**` line. A requirement that names several surfaces takes one row for each, and the Req cell may stay empty on a continuation row.
+
+| Req | Requirement | Surface | Owning Task | File |
+|-----|-------------|---------|-------------|------|
+| {R-1} | {the requirement's own words} | {the command, flag or module it names} | {Abbrev}-S{XX}-{YY}-{ZZ} | `{path}` |
+
+---
+
 ## Risk Mitigation
 
 | Risk | Impact | Mitigation |

@@ -795,6 +795,18 @@ def test_cross_sprint_touch_notes_a_filled_row_that_routes_to_no_task(tmp_path, 
     assert len(notes) == 1 and "load_map" in notes[0] and "no whole task id" in notes[0], out
 
 
+@pytest.mark.parametrize(("consuming", "noted"), [("external", 0), ("`external`", 0), ("External", 0), ("", 1)])
+def test_cross_sprint_touch_external_consumer_cell_gives_no_note(tmp_path, capsys, consuming, noted):
+    """A name only code outside the plan consumes is legal, and a blank cell still notes."""
+    files = edited(master=with_rows(key_row("`load_map`", consuming)), task1=NO_LITERAL)
+    code, out = run(tmp_path, capsys, files)
+    assert code == 0, out
+    assert findings(out, "cross-sprint-touch") == [], out
+    notes = register_notes(out)
+    assert len(notes) == noted, out
+    assert all("load_map" in note and "no whole task id" in note for note in notes), out
+
+
 # --------------------------------------------------------------------------- repoint-cluster
 
 

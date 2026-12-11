@@ -628,6 +628,34 @@ def open_blocker_map(
     return build_blocked_by_map(dependencies, rows, archived_closed_ids)
 
 
+def blocking_rows_map(
+    config: dict,
+    rows: list[dict] | None = None,
+) -> dict[str, list[tuple[str, str]]]:
+    """The map of each normalized parent id to the rows whose ``blocks`` name it.
+
+    Each value is a list of ``(row id, status)`` pairs, the row id spelled as
+    its row writes it. Unlike ``open_blocker_map``, closed rows stay in: the
+    route report needs to see that every row blocking a parent has closed.
+    The rows come from the hub family and from every Archive shard, because a
+    closed sub-item moves to a shard. A caller that already holds the hub rows
+    passes them. ``rows=None`` reads the hub family. The shards are always read.
+    """
+    naming = _index_naming(config["_index_path"])
+    if rows is None:
+        rows = []
+        for path in _enumerate_generated_files(config["_backlog_dir"], naming):
+            rows.extend(_read_backlog_items(path))
+    shard_rows: list[dict] = []
+    for path in _enumerate_generated_files(config["_archive_dir"], naming):
+        shard_rows.extend(_read_backlog_items(path))
+    blocking: dict[str, list[tuple[str, str]]] = {}
+    for row in [*rows, *shard_rows]:
+        for blocked_id in row.get("blocks", []):
+            blocking.setdefault(normalize_id(blocked_id), []).append((row["id"], row["status"]))
+    return blocking
+
+
 def order_with_blockers(
     base_order: list[str],
     blocked_by: dict[str, list[str]],

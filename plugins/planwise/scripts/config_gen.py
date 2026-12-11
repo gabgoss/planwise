@@ -151,6 +151,8 @@ MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     # The model and effort level of the auto-run launch line.
     ("launch_model", "opus"),
     ("launch_effort", "high"),
+    ("auto_run_land", "on"),
+    ("auto_run_questions", "leave-open"),
     # Last CLI build planwise confirmed this project's harness against. This
     # is consumer-side, mutable state -- NOT a version pin baked into shipped
     # plugin source (see references/verify-against-shipped-artifact.md for why

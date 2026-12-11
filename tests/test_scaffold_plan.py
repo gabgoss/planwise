@@ -952,10 +952,10 @@ def test_meta_plan_sections_render_only_when_opted_in():
 
 
 def test_schema_pin_fence_parity_is_bounded(rendered):
-    depth = 0
+    depth = ()
     for line in ("```", "**Schema Pin**", "```sql", "DDL", "```", "Live as of", "```"):
         depth = sp.fence_step(line, depth)
-    assert depth == 0
+    assert depth == ()
     task = rendered["Sprint-01-LedgerCore/Session-01-ReadPath/QZX-S01-01-01-Sonnet-ParseRows.md"]
     assert "Live as of: {YYYY-MM-DD}" in task
     assert "> [!constraint] No `~?` Placeholders in Token Estimates" in task
@@ -1114,6 +1114,52 @@ def test_template_h2_inside_a_stuck_fence_still_resyncs():
     patterns, catch = sp.template_heading_sets(TEMPLATES)["task"]
     stuck = "## Objective\n\n```\nnever closed\n\n## Notes for Agent\n"
     assert sp.check_text(stuck, patterns, catch) == (2, [])
+
+
+def _open_runs(lines):
+    """The count of fence levels still open after `lines`, from an empty stack."""
+    depth = ()
+    for line in lines:
+        depth = sp.fence_step(line, depth)
+    return len(depth)
+
+
+def test_fence_step_run_length():
+    four, three = "`" * 4, "`" * 3
+    assert _open_runs([four, "text", four]) == 0
+    assert _open_runs([four + "markdown", three]) == 1
+    assert _open_runs([four + "markdown", three, "x", three]) == 1
+    assert _open_runs([four + "markdown", three, "x", three, four]) == 0
+    assert _open_runs([four + "markdown", three + "bash", "x", three]) == 1
+    assert _open_runs([four + "markdown", three + "bash", "x", three, four]) == 0
+    assert _open_runs([three, "s", three + "sql", "d", three, "l"]) == 1
+    assert _open_runs([three, "s", three + "sql", "d", three, "l", three]) == 0
+
+
+def test_check_text_four_backtick_block_hides_inner_h2():
+    patterns, catch = sp.template_heading_sets(TEMPLATES)["task"]
+    inner = "## Objective\n\n" + "`" * 4 + "markdown\n" + "`" * 3 + "\n## Objective\n" + "`" * 3 + "\n" + "`" * 4 + "\n\n## Notes for Agent\n"
+    assert sp.check_text(inner, patterns, catch) == (2, [])
+
+
+def test_fence_stack_callers_treat_an_inner_three_backtick_run_as_content():
+    import plan_build as pb
+    import scaffold_deviations as sd
+
+    four, three = "`" * 4, "`" * 3
+    patterns, _ = sp.template_heading_sets(TEMPLATES)["task"]
+    wrapped = [four + "markdown", three, "{}", three, four]
+    levels = pb.heading_levels(["## Objective"] + [wrapped[0], wrapped[1], "### Inner", wrapped[3], wrapped[4], "### Real"], patterns)
+    assert levels == {0: 2, 6: 3}
+    lines = ["a", "---", "b", wrapped[0], wrapped[1], "---", wrapped[3], wrapped[4], "c"]
+    assert pb.footer_separator(lines, 0, len(lines)) == 1
+    text = "\n".join(["<!-- doc: D1 -->", "<!-- section: ## Objective -->", wrapped[0], wrapped[1],
+                      "<!-- fill: x -->", wrapped[3], wrapped[4]])
+    docs, errors = pb.parse_bodies(text)
+    assert errors == [] and docs["D1"]["fills"] == {}
+    heads, plain = sd.outside_fence("\n".join(["## Objective", wrapped[0], wrapped[1], "## Notes for Agent",
+                                               wrapped[3], wrapped[4], "plain line"]), patterns)
+    assert list(heads) == ["## Objective"] and plain == ["plain line"]
 
 
 OUTPUT_LINE = "**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`"

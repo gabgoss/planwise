@@ -98,6 +98,21 @@ context:
   # max. /planwise doctor reports a value the launch line cannot use.
   launch_model: opus
   launch_effort: high
+  # Whether a finished auto run lands its branch by itself. on = the run
+  # pushes its branch onto origin's default branch as a fast-forward only,
+  # and starting the run is the authorization. off = the run pushes nothing
+  # and writes a `disabled` land row. A value that is neither on nor off
+  # reads as off, so a typo never pushes.
+  auto_run_land: on
+  # What an unattended auto run does with a filed backlog item whose
+  # questions nobody answered. leave-open keeps the item open, and the run
+  # goes on. stop makes the session boundary stop the run with
+  # unanswered-question and name the item. assume writes each question's
+  # recommended option as an answer whose text starts "Assumed:", so the
+  # backlog loop refines and runs the item. A refused tool call is never
+  # assumed.
+  # An unknown value reads as leave-open.
+  auto_run_questions: leave-open
   # Last Claude Code CLI build planwise confirmed THIS project's harness
   # against. Consumer-side, mutable state — never a version pin baked into
   # shipped plugin source, which would need editing on every CLI point

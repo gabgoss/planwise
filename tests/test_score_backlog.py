@@ -2394,8 +2394,10 @@ class TestRouteReportMode(unittest.TestCase):
         self.assertEqual(
             set(block),
             {"verdict", "source", "rules_scanned", "owning_lessons", "placement_approved",
-             "destinations", "rules_to_inject", "rules_bytes", "inject_form", "truncated"},
+             "destinations", "rules_to_inject", "rules_bytes", "inject_form", "truncated",
+             "unresolved"},
         )
+        self.assertEqual(block["unresolved"], [])
         self.assertEqual(block["verdict"], "inject")
         self.assertEqual(block["destinations"][0]["path"], "scripts/thing.py")
         self.assertEqual(rows[1]["scoped_rules"]["verdict"], "none")

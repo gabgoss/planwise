@@ -96,6 +96,8 @@ The three `route_*` fields are optional: an item without them is valid and score
 
 The `# user-run:` line is optional. Write it for a step only the user can run, such as a live probe, an interactive slash command or a credentialed install. It carries the step and its expected result on one line, and it takes no `# expect:` line.
 
+Write every path in a command relative to the project root, because the session runs each command from there. Name a plugin script by its project-relative path when it lies under the project root. Write the literal `{plugin_root}` token for a plugin script outside the project tree. Never write an absolute path or a versioned plugin-cache path.
+
 ## Open Questions
 
 None.

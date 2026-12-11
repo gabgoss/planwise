@@ -31,6 +31,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import auto_run
 import backlog_loop
+import backlog_questions
+import config_loader
+from item_frontmatter import read_item_frontmatter
+from item_shape import compute_item_shape
 
 CONFIG_YAML_FIXTURE = """project:
   name: "AutoRunFixtureProject"
@@ -40,6 +44,10 @@ CONFIG_YAML_FIXTURE = """project:
   index_files:
     backlog: "00-Index-Backlog.md"
 """
+
+# A run that reaches done lands by itself unless the key is off. Every project starts with it off,
+# so no test runs git in the pytest working directory. The tests of the key set it by hand.
+LAND_KEY_OFF = "  auto_run_land: off\n"
 
 HUB_HEADER = (
     "| ID | Title | Priority | Status | Domain | Created | Blocks | Score | File |\n"
@@ -117,13 +125,18 @@ class _Project:
         self.plan_dir.mkdir(parents=True)
         self.backlog_dir.mkdir(parents=True)
         self.config_path = self.planwise_dir / "config.yaml"
-        self.config_path.write_text(CONFIG_YAML_FIXTURE, encoding="utf-8")
-        self.index_path = self.backlog_dir / "00-Index-Backlog.md"
+        self.write_config()
+        self.index_path =self.backlog_dir / "00-Index-Backlog.md"
         self.hub_rows: list[str] = []
         for item_id in PRE_EXISTING_ITEMS:
             self.file_item(item_id, session="an earlier plan")
         self.rows: list[list[str]] = []
         self.status = "IN_PROGRESS"
+
+    def write_config(self, context: str = LAND_KEY_OFF) -> None:
+        """Write config.yaml with one `context:` block; `context` holds its indented key lines."""
+        text = CONFIG_YAML_FIXTURE + (f"context:\n{context}" if context else "")
+        self.config_path.write_text(text, encoding="utf-8")
 
     # Plan tree -----------------------------------------------------------
 
@@ -167,14 +180,26 @@ class _Project:
     def write_index(self) -> None:
         self.index_path.write_text(HUB_HEADER + "".join(self.hub_rows), encoding="utf-8")
 
-    def file_item(self, item_id: str, session: str | None, needs_plan: bool = False) -> Path:
-        """File an item as the backlog author does: an item file plus its hub row."""
-        lines = ["---", f"id: {item_id}", "status: NOT_STARTED", "refined: true"]
+    def file_item(self, item_id: str, session: str | None, needs_plan: bool = False,
+                  questions: tuple[str, ...] | None = None) -> Path:
+        """File an item as the backlog author does: an item file plus its hub row.
+
+        Each entry of `questions` becomes one unanswered `### Q<n>.` block in the shape of
+        templates/backlog-item.md: an `Options:` line, a `Recommendation:` line holding the entry
+        and an empty `Answer:` line. An item with questions reads `refined: false`.
+        """
+        refined = "false" if questions else "true"
+        lines = ["---", f"id: {item_id}", "status: NOT_STARTED", f"refined: {refined}"]
         if needs_plan:
             lines.append("needs_plan: true")
         lines += ["---", "", f"# Item {item_id}", "", "A small, well-bounded change to one helper.", ""]
         if session is not None:
             lines.append(f"**Source:** {session}")
+        if questions:
+            lines += ["", "## Open Questions", ""]
+            for number, recommendation in enumerate(questions, start=1):
+                lines += [f"### Q{number}. Keep the helper?", "Options: (A) keep (B) change",
+                          f"Recommendation: {recommendation}", "Answer:", ""]
         path = self.backlog_dir / f"{item_id}-INFRA-fixture-item.md"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.hub_rows.append(
@@ -309,6 +334,22 @@ class InitTests(_AutoRunBase):
         self.assertIn(self.p.next_line(1, 1), lines)
         self.assert_marker(lines, payload, "run")
 
+    def test_init_prints_one_line_with_the_land_key(self):
+        # An absent key reads on. A typo reads off. A YAML boolean maps to its word.
+        cases = (("", "on"), ("  auto_run_land: off\n", "off"), ("  auto_run_land: on\n", "on"),
+                 ("  auto_run_land: onn\n", "off"), ("  auto_run_land: false\n", "off"),
+                 ("  auto_run_land: [on]\n", "off"))
+        for context, word in cases:
+            with self.subTest(context=context):
+                p = self.new_project()
+                p.write_config(context)
+                p.two_session_plan()
+                code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 0, payload)
+                shown = [line for line in lines if line.startswith("Land at done:")]
+                self.assertEqual(shown, [f"Land at done: context.auto_run_land is {word}"])
+                self.assertEqual(payload["auto_run_land"], word)
+
     def test_init_refuses_open_run_for_same_plan(self):
         self.p.two_session_plan()
         run = self.init(self.p)
@@ -376,8 +417,7 @@ class InitTests(_AutoRunBase):
         return warning
 
     def test_init_prompting_warning_carries_the_launch_settings_of_the_config(self):
-        self.p.config_path.write_text(
-            CONFIG_YAML_FIXTURE + "context:\n  launch_model: sonnet\n  launch_effort: max\n", encoding="utf-8")
+        self.p.write_config(LAND_KEY_OFF + "  launch_model: sonnet\n  launch_effort: max\n")
         self.p.two_session_plan()
         code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
         self.assertEqual(code, 0)
@@ -545,8 +585,7 @@ class InitTests(_AutoRunBase):
         self.assertIn("may stop", auto_run.PROTECTED_FOLDER_WARNING)
 
     def test_an_unusable_launch_model_falls_back_to_the_default(self):
-        self.p.config_path.write_text(
-            CONFIG_YAML_FIXTURE + 'context:\n  launch_model: "claude opus"\n', encoding="utf-8")
+        self.p.write_config(LAND_KEY_OFF + '  launch_model: "claude opus"\n')
         self.p.two_session_plan()
         code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
         self.assertEqual(code, 0)
@@ -835,6 +874,57 @@ class BoundaryTests(_AutoRunBase):
         self.assertEqual(state["current"]["next"], self.p.next_line(1, 2))
         self.assertFalse(self.p.loop_runs_dir.is_dir() and any(self.p.loop_runs_dir.glob("*.json")))
 
+    def test_boundary_plan_complete_with_open_item_ends_open_items(self):
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.file_item("003", S1, needs_plan=True)
+        self.p.set_row(0, DONE)
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", "--verdict", "FAIL",
+                                           "--candidates-file", str(self.p.candidates("one")))
+        # The end stays a normal end: exit 0 and phase done. Only the literal and the record differ.
+        self.assertEqual(code, 0, payload)
+        self.assert_marker(lines, payload, "done")
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "done")
+        self.assertEqual(state["stop"]["reason"], "plan-complete-open-items")
+        self.assertEqual(state["stop"]["open_items"], ["003"])
+        self.assertEqual(state["stop"]["last_verdict"], "FAIL")
+        self.assertEqual(state["sessions"][S1]["verdict"], "FAIL")
+        self.assertEqual(payload["open_items"], ["003"])
+        self.assertIn("Open items: 003 (loop outcome not run)", lines)
+        self.assertIn("Last verdict: FAIL", lines)
+        self.assertFalse(any(line.startswith("Resume:") for line in lines), lines)
+        # A later --enter reads the finished run and writes nothing.
+        before = self.p.state_path(run).read_bytes()
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_boundary_plan_complete_with_fail_verdict_and_no_open_item(self):
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", "--verdict", "FAIL")
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["stop"]["reason"], "plan-complete-open-items")
+        self.assertEqual(state["stop"]["open_items"], [])
+        self.assertIn("Last verdict: FAIL", lines)
+        self.assertFalse(any(line.startswith("Open items:") for line in lines), lines)
+
+    def test_clean_end_keeps_plan_complete(self):
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", "--verdict", "PASS")
+        self.assertEqual(code, 0, payload)
+        self.assert_marker(lines, payload, "done")
+        state = self.p.state(run)
+        self.assertEqual(state["stop"]["reason"], "plan-complete")
+        self.assertEqual(state["stop"]["open_items"], [])
+        self.assertEqual(state["stop"]["last_verdict"], "PASS")
+        self.assertIn("Last verdict: PASS", lines)
+        self.assertFalse(any(line.startswith("Open items:") for line in lines), lines)
+
     def test_boundary_counts_only_items_filed_after_the_snapshot(self):
         self.p.two_session_plan()
         run = self.start(self.p)
@@ -863,6 +953,169 @@ class BoundaryTests(_AutoRunBase):
         self.assertEqual(code, 1)
         self.assertIn("--blocking", payload["error"])
         self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+
+class UnansweredQuestionTests(_AutoRunBase):
+    """`context.auto_run_questions` decides what `--boundary` does with a filed item that holds
+    questions nobody answered. The items come from `file_item(questions=...)`, and the loop
+    child is the real `backlog_loop.py`."""
+
+    def prepare(self, context: str, questions: tuple[str, ...] | None = ("B. the change is smaller",),
+                needs_plan: bool = False) -> tuple[str, Path]:
+        """A two-session plan, a run entered at session one, and item 003 filed by that session."""
+        self.p.write_config(LAND_KEY_OFF + context)
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        item = self.p.file_item("003", S1, needs_plan=needs_plan, questions=questions)
+        self.p.set_row(0, DONE)
+        return run, item
+
+    def boundary(self, run: str, *extra: str) -> tuple[int, list[str], dict]:
+        return self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                           "--candidates-file", str(self.p.candidates("one")), *extra)
+
+    def test_leave_open_is_the_default_and_the_item_stays_byte_identical(self):
+        for context in ("", "  auto_run_questions: leave-open\n", "  auto_run_questions: maybe\n"):
+            with self.subTest(context=context):
+                self.p = self.new_project()
+                run, item = self.prepare(context)
+                before = item.read_bytes()
+                code, lines, payload = self.boundary(run)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(item.read_bytes(), before)
+                self.assertIsNone(payload["loop_run"])
+                self.assertTrue(any(auto_run.LOOP_NO_ELIGIBLE in line for line in lines), lines)
+                self.assertEqual(self.p.state(run)["phase"], "run")
+
+    def test_stop_names_each_item_and_counts_nothing(self):
+        run, item = self.prepare("  auto_run_questions: stop\n")
+        before = item.read_bytes()
+        result = self.boundary(run)
+        state = self.assert_stopped(self.p, run, result, "unanswered-question", "boundary")
+        self.assertEqual(result[2]["items"], ["003"])
+        self.assertIn("003", state["stop"]["detail"])
+        self.assertEqual(state["counters"], {"sessions_closed": 0, "items_filed": 0, "items_closed": 0})
+        self.assertEqual(item.read_bytes(), before)
+
+    def test_stopped_boundary_retries_once_the_question_is_answered(self):
+        run, item = self.prepare("  auto_run_questions: stop\n")
+        self.assert_stopped(self.p, run, self.boundary(run), "unanswered-question", "boundary")
+        backlog_questions.answer_question(item, 1, "B, keep the change small")
+        code, _lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "backlog")
+        self.assertEqual(state["counters"], {"sessions_closed": 1, "items_filed": 1, "items_closed": 0})
+
+    def test_stop_does_nothing_for_an_item_without_questions(self):
+        run, _item = self.prepare("  auto_run_questions: stop\n", questions=None, needs_plan=True)
+        code, _lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["phase"], "run")
+
+    def test_assume_writes_the_recommended_option_and_starts_the_loop(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        code, lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        text = item.read_text(encoding="utf-8")
+        answers = [line for line in text.splitlines() if line.startswith("Answer:")]
+        self.assertEqual(len(answers), 1, text)
+        self.assertIn("Assumed: (B) change", answers[0])
+        self.assertIn("No person answered", text)
+        shape = compute_item_shape(read_item_frontmatter(item))
+        self.assertEqual(shape["open_questions"], "answered")
+        self.assertIsNotNone(payload["loop_run"])
+        self.assertEqual(payload["assumed"], {"003": ["Q1"]})
+        self.assertEqual(payload["not_assumed"], {})
+        state = self.p.state(run)
+        self.assertEqual(state["phase"], "backlog")
+        self.assertEqual(state["items"]["003"]["assumed"], ["Q1"])
+        self.assertTrue(any(line.startswith("Assumed: 003") for line in lines), lines)
+
+    def test_assume_never_answers_a_refused_item(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        before = item.read_bytes()
+        code, lines, payload = self.boundary(run, "--refused", "003")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(item.read_bytes(), before)
+        self.assertTrue(any(line.startswith("Not assumed: 003") for line in lines), lines)
+        self.assertEqual(payload["assumed"], {})
+        self.assertIn("003", payload["not_assumed"])
+
+    def test_assume_skips_a_block_with_no_recommended_letter(self):
+        run, item = self.prepare("  auto_run_questions: assume\n", questions=("keep it as it is",))
+        before = item.read_bytes()
+        code, lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(item.read_bytes(), before)
+        self.assertTrue(any(line.startswith("Not assumed: 003") for line in lines), lines)
+        self.assertEqual(self.p.state(run)["phase"], "run")
+
+    def test_assume_reports_an_item_whose_questions_are_not_in_blocks(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        text = item.read_text(encoding="utf-8")
+        item.write_text(text.split("### Q1.")[0] + "Is the helper still needed?\n", encoding="utf-8")
+        before = item.read_bytes()
+        code, lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(item.read_bytes(), before)
+        self.assertEqual(payload["assumed"], {})
+        self.assertIn("not in `### Q` blocks", payload["not_assumed"]["003"])
+        self.assertTrue(any(line.startswith("Not assumed: 003") for line in lines), lines)
+
+    def test_assume_reports_a_write_failure_and_keeps_the_boundary_alive(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        before = item.read_bytes()
+        with mock.patch.object(auto_run, "answer_question", side_effect=PermissionError("locked")):
+            code, _lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(item.read_bytes(), before)
+        self.assertEqual(payload["assumed"], {})
+        self.assertIn("locked", payload["not_assumed"]["003"])
+        self.assertEqual(self.p.state(run)["phase"], "run")
+
+    def test_assume_answers_only_the_blocks_that_name_a_letter(self):
+        run, item = self.prepare("  auto_run_questions: assume\n", questions=("A. keep", "no letter here"))
+        code, _lines, payload = self.boundary(run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["assumed"], {"003": ["Q1"]})
+        self.assertIn("003", payload["not_assumed"])
+        text = item.read_text(encoding="utf-8")
+        self.assertEqual(len([line for line in text.splitlines() if line.startswith("Answer: ")]), 1, text)
+        self.assertEqual(compute_item_shape(read_item_frontmatter(item))["open_questions"], "unanswered")
+
+    def test_refused_names_an_id_this_session_did_not_file(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        before = (item.read_bytes(), self.p.state_path(run).read_bytes())
+        code, _lines, payload = self.boundary(run, "--refused", "999")
+        self.assertEqual(code, 1)
+        self.assertIn("--refused", payload["error"])
+        self.assertEqual((item.read_bytes(), self.p.state_path(run).read_bytes()), before)
+
+    def test_getter_reads_the_three_values_and_falls_back_to_leave_open(self):
+        cases = (({}, "leave-open"), (None, "leave-open"), ({"context": None}, "leave-open"),
+                 ({"context": {}}, "leave-open"), ({"context": {"auto_run_questions": None}}, "leave-open"),
+                 ({"context": {"auto_run_questions": "maybe"}}, "leave-open"),
+                 ({"context": {"auto_run_questions": ["stop"]}}, "leave-open"),
+                 ({"context": {"auto_run_questions": " Assume "}}, "assume"),
+                 ({"context": {"auto_run_questions": "STOP"}}, "stop"),
+                 ({"context": {"auto_run_questions": "leave-open"}}, "leave-open"))
+        for config, word in cases:
+            with self.subTest(config=config):
+                self.assertEqual(config_loader.get_auto_run_questions(config), word)
+
+    def test_init_prints_the_key_before_the_marker(self):
+        for context, word in (("", "leave-open"), ("  auto_run_questions: stop\n", "stop"),
+                              ("  auto_run_questions: assume\n", "assume")):
+            with self.subTest(context=context):
+                p = self.new_project()
+                p.write_config(LAND_KEY_OFF + context)
+                p.two_session_plan()
+                code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 0, payload)
+                self.assertIn(f"Unattended questions: {word}", lines)
+                self.assertEqual(payload["questions"], word)
+                self.assert_marker(lines, payload, "run")
 
 
 class BacklogPhaseTests(_AutoRunBase):
@@ -946,10 +1199,16 @@ class BacklogPhaseTests(_AutoRunBase):
         self.assertEqual(state["phase"], "done")
         self.assertIsNotNone(state["ended"])
         self.assertEqual(state["stop"]["reason"], "plan-complete")
+        self.assertEqual(state["stop"]["open_items"], [])
         self.assertEqual(state["stop"]["subcommand"], "enter")
         self.assertEqual(state["items"]["003"]["closed"], True)
         self.assertEqual(state["counters"]["items_closed"], 1)
-        self.assertEqual(state["history"][-1]["event"], "enter")
+        # The end also writes its land row, the last event. The key is off here.
+        self.assertEqual([row["event"] for row in state["history"][-2:]], ["enter", "land"])
+        self.assertTrue(state["history"][-1]["detail"].startswith("disabled: "), state["history"][-1])
+        self.assertEqual(payload["land"], "disabled")
+        self.assertIn("Land: pushed nothing: context.auto_run_land is off", lines)
+        self.assertTrue(lines[-2].startswith("Land:"), lines)
         self.assertEqual(state["seq"], len(state["history"]))
 
     def test_enter_refuses_uncommitted_backlog_phase(self):
@@ -1664,6 +1923,130 @@ class LandTests(_AutoRunBase):
         self.assertEqual(code, 1, payload)
         self.assertIn("done", payload["error"])
         self.assertEqual(self.p.state_path(run).read_bytes(), before, "a refused --land wrote the state")
+
+    # Landing at done ------------------------------------------------------
+
+    def to_done(self, cwd: Path, context: str, *extra: str) -> tuple[str, int, list[str], dict]:
+        """Run a one-session plan to done through --boundary, with the key lines `context`."""
+        self.p.write_config(context)
+        self.p.one_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        with mock.patch.object(auto_run.Path, "cwd", return_value=cwd):
+            code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", *extra)
+        return run, code, lines, payload
+
+    def test_the_boundary_at_done_lands_when_the_key_is_on_or_absent(self):
+        for context in ("  auto_run_land: on\n", ""):
+            with self.subTest(context=context):
+                self.setUp()
+                remote, clone, worktree = self.build_repos()
+                tip = self.commit(worktree, "one.txt")
+                local_main = self.git(clone, "rev-parse", "main")
+                run, code, lines, payload = self.to_done(worktree, context)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["phase"], "done")
+                self.assertEqual(payload["land"], "landed")
+                self.assertEqual(self.git(remote, "rev-parse", "main"), tip)
+                self.assertEqual(self.git(clone, "rev-parse", "main"), local_main, "the local main checkout moved")
+                self.assertTrue(lines[-2].startswith("Land: branch worktree-run landed on main"), lines)
+                self.assert_marker(lines, payload, "done")
+                state = self.p.state(run)
+                self.assertEqual([row["event"] for row in state["history"][-2:]], ["boundary", "land"])
+                self.assertTrue(state["history"][-1]["detail"].startswith("landed: "))
+                self.assertEqual(state["seq"], len(state["history"]))
+
+    def test_the_boundary_at_done_reports_a_refused_push(self):
+        remote, _clone, worktree = self.build_repos()
+        self.commit(worktree, "one.txt")
+        other = self.tmp / "other"
+        subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True, capture_output=True)
+        remote_tip = self.commit(other, "elsewhere.txt")
+        self.git(other, "push", "-q", "origin", "main")
+        run, code, lines, payload = self.to_done(worktree, "  auto_run_land: on\n")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["land"], "refused")
+        self.assertEqual(self.git(remote, "rev-parse", "main"), remote_tip, "a refused push moved the remote")
+        self.assertIn("git merge worktree-run", "\n".join(lines))
+        self.assertTrue(self.p.state(run)["history"][-1]["detail"].startswith("refused: "))
+        self.assert_marker(lines, payload, "done")
+
+    def test_the_boundary_at_done_skips_when_the_branch_is_the_default_branch(self):
+        remote, clone, _worktree = self.build_repos()
+        before = self.git(remote, "rev-parse", "main")
+        run, code, lines, payload = self.to_done(clone, "  auto_run_land: on\n")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["land"], "skipped")
+        self.assertEqual(self.git(remote, "rev-parse", "main"), before)
+        self.assertTrue(any("pushed nothing" in line for line in lines), lines)
+        self.assertTrue(self.p.state(run)["history"][-1]["detail"].startswith("skipped: "))
+
+    def test_the_boundary_at_done_pushes_nothing_when_the_key_is_off_or_a_typo(self):
+        for context in ("  auto_run_land: off\n", "  auto_run_land: onn\n"):
+            with self.subTest(context=context):
+                self.setUp()
+                remote, _clone, worktree = self.build_repos()
+                self.commit(worktree, "one.txt")
+                before = self.git(remote, "rev-parse", "main")
+                run, code, lines, payload = self.to_done(worktree, context)
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["land"], "disabled")
+                self.assertEqual(self.git(remote, "rev-parse", "main"), before, "a disabled land pushed")
+                self.assertIn("Land: pushed nothing: context.auto_run_land is off", lines)
+                state = self.p.state(run)
+                self.assertEqual(state["history"][-1]["event"], "land")
+                self.assertEqual(state["history"][-1]["detail"], "disabled: context.auto_run_land is off")
+
+    def test_an_open_items_end_skips_the_land_and_names_the_manual_command(self):
+        remote, _clone, worktree = self.build_repos()
+        self.commit(worktree, "one.txt")
+        before = self.git(remote, "rev-parse", "main")
+        run, code, lines, payload = self.to_done(worktree, "  auto_run_land: on\n", "--verdict", "FAIL")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(run)["stop"]["reason"], "plan-complete-open-items")
+        self.assertEqual(payload["land"], "skipped")
+        self.assertEqual(self.git(remote, "rev-parse", "main"), before, "an open-items end pushed")
+        self.assertEqual(self.p.state(run)["history"][-1]["detail"], "skipped: plan-complete-open-items")
+        self.assertIn(f"Land by hand once the cause is fixed: auto_run.py --land --run {run}", lines)
+        # The by-hand route ignores the key and still lands.
+        code, _lines, payload = self.land(worktree, run)
+        self.assertEqual((code, payload["land"]), (0, "landed"))
+
+    def test_land_at_done_writes_skipped_for_a_stop_reason_other_than_plan_complete(self):
+        for reason in ("plan-complete-open-items", "item-cap", "other"):
+            with self.subTest(reason=reason):
+                state = {"run_id": "r1", "history": [], "seq": 0, "stop": {"reason": reason}}
+                config = {"_project_root": str(self.p.root), "context": {"auto_run_land": "on"}}
+                with mock.patch.object(auto_run, "land_outcome", side_effect=AssertionError("pushed")):
+                    outcome, lines = auto_run.land_at_done(config, state)
+                self.assertEqual(outcome, "skipped")
+                self.assertEqual(state["history"][-1]["event"], "land")
+                self.assertEqual(state["history"][-1]["detail"], f"skipped: {reason}")
+                self.assertEqual(lines[-1], "Land by hand once the cause is fixed: auto_run.py --land --run r1")
+
+    def test_land_at_done_decides_in_a_fixed_order(self):
+        calls: list[str] = []
+
+        def pushed(repo, root):
+            calls.append("push")
+            return "landed", "branch b onto main", ["Land: landed"]
+
+        config = {"_project_root": str(self.p.root), "context": {"auto_run_land": "on"}}
+        landed_row = {"event": "land", "detail": "landed: branch b onto main"}
+        cases = (
+            ("off beats everything", {"auto_run_land": "off"}, "plan-complete", [], "disabled"),
+            ("already landed", {"auto_run_land": "on"}, "plan-complete", [landed_row], "skipped"),
+            ("stop reason", {"auto_run_land": "on"}, "other", [], "skipped"),
+            ("land_outcome decides", {"auto_run_land": "on"}, "plan-complete", [], "landed"),
+        )
+        for label, context, reason, history, expected in cases:
+            with self.subTest(label=label):
+                calls.clear()
+                state = {"run_id": "r1", "history": list(history), "seq": len(history), "stop": {"reason": reason}}
+                with mock.patch.object(auto_run, "land_outcome", pushed):
+                    outcome, _lines = auto_run.land_at_done({**config, "context": context}, state)
+                self.assertEqual(outcome, expected)
+                self.assertEqual(calls, ["push"] if expected == "landed" else [])
 
 
 if __name__ == "__main__":

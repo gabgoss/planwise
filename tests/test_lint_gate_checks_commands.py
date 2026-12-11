@@ -359,6 +359,36 @@ class TestCheck24BasicGrepEscapedPlusHeaderFilter(unittest.TestCase):
         self.assertEqual(findings, [])
 
 
+class TestCheck78GrepDigitEscapeWithoutPerl(unittest.TestCase):
+    def test_fires_without_perl(self):
+        for cmd in (
+            "grep -c '\\d+' notes.md",
+            "grep -cE 'v\\d' notes.md",
+            "egrep -c '\\D' notes.md",
+            "git diff -- x.py | grep -c '^+.*\\d'",
+        ):
+            with self.subTest(cmd=cmd):
+                findings = _lint_lines(78, [cmd + "   # expect 1"])
+                self.assertEqual([(f["check"], f["severity"]) for f in findings], [(78, "WARNING")])
+
+    def test_silent_with_perl_fixed_or_bracket(self):
+        for cmd in (
+            "grep -cP '\\d' notes.md",
+            "grep -cF '\\d' notes.md",
+            "grep -c '[0-9]' notes.md",
+            "grep -c '[\\d]' notes.md",
+            "grep -c 'a\\\\d' notes.md",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(_lint_lines(78, [cmd + "   # expect 1"]), [])
+
+    def test_one_copy_of_the_rewrite(self):
+        self.assertIs(
+            lint_module._grep_digit_escape_as_letter,
+            commands_module._grep_digit_escape_as_letter,
+        )
+
+
 class TestCheck25ToleranceWordWithoutBand(unittest.TestCase):
     BAD = "The verifier passes a count that is approximately right.\n\n"
     GOOD = "Counts within tolerance (±2 of 40) pass.\n\n"

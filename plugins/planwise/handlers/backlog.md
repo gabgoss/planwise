@@ -188,6 +188,8 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
 
    **Open-blocker gate (before the refine offer and every later step).** Run step 6a's `--route --id` command. When its `open_blockers:` line names an id, the item is NOT ROUTABLE: stop for this item, name each blocker, restore the item's `status` from the Phase 1 JSON with `update_backlog.py --status`, regenerate the index, and tell the user to triage the blocker first. In loop mode, ask nothing and record the outcome from the open-blocker row of Part 2 § Per-iteration contract.
 
+   **Ready-to-close gate (after the open-blocker gate).** When step 6a's `--route --id` detail line `sub_items:` contains `READY TO CLOSE`, do not route the item. Name its closed sub-items. Ask the user whether to close it with `update_backlog.py --status=COMPLETE`, after the user checks its acceptance criteria. Otherwise restore the item's `status` from the Phase 1 JSON and regenerate the index. In loop mode, ask nothing and record the outcome from the ready-to-close row of Part 2 § Per-iteration contract. The loop normally skips such a parent at `--init` and `--next` first.
+
    **Refine offer.** Skip this block in loop mode and on `--loop-resume`. Read the `Answer:` lines under the item's `## Open Questions`.
    - An empty `Answer:` line: make no offer. Print one hint line: run `/planwise backlog --answer {item_id}` first.
    - Otherwise, when the item is `refined: false`, or `refined: true` with a filled `Answer:` line, make the offer below. A refined item with no filled `Answer:` line gets none.
@@ -371,8 +373,8 @@ A backlog item whose deliverable edits the permission configuration is not a Rou
 For medium-scope items with 2-5 discrete steps:
 
 1. Analyze the backlog item file to extract discrete steps
-2. **(Track B)** When `TaskCreate` is in your tool list: run `TaskList` first, then `TaskCreate` one task per step with subject `[{item-id}-{n}] {step}`. Mark each `in_progress` when you start it and `completed` when it is done. When `TaskCreate` is absent, track the steps as a checklist in the item file and call none of the Task tools. The gate is `references/session-execution-protocol.md` §5.
-3. Work through each step sequentially
+2. **(Track B)** A name in the deferred-tools list counts as present. When `TaskCreate` is in your tool list: run `TaskList` first, then `TaskCreate` one task per step with subject `[{item-id}-{n}] {step}`. Mark each `in_progress` when you start it and `completed` when it is done. When `TaskCreate` is absent, track the steps as a checklist in the item file and call none of the Task tools. The gate is `references/session-execution-protocol.md` §5.
+3. Work through each step sequentially. Then run each command in the item's `## Verification` fence from the project root, with the literal `{plugin_root}` replaced by the plugin root.
 4. After all steps complete, proceed to Phase 5
 
 ### Route C: Session Planning
@@ -700,6 +702,7 @@ Use this logic to determine the recommended route in Phase 3.
    because it is thoroughly documented still has a clear, surgical fix.
 
 Open-blocker gate, before step 0. IF open_blockers (from --route) -> NOT ROUTABLE: name each blocker. Do NOT route.
+Ready-to-close gate, after the open-blocker gate. IF sub_items (from --route) contains READY TO CLOSE -> name the closed sub-items and ask whether to close the item. Do NOT route.
 
 0.  Pivot check (High-priority / top-scoring / aged items only).
     IF pivot confirmed -> COHORT SWEEP: batch BLOCKED transition, shared rationale. Do NOT route.

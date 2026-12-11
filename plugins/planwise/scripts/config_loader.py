@@ -1272,6 +1272,44 @@ def get_plan_chain_config(config: dict) -> dict:
     return {**flags, "gate_limit": checkpoint["window"]}
 
 
+def get_auto_run_land(config: dict) -> str:
+    """Whether a finished auto run lands its branch by itself: "on" or "off".
+
+    `context.auto_run_land` is read like `run_layer_stop`: a YAML boolean maps to
+    its enum word, and a string is matched without case or padding. An absent key
+    reads "on". Any other value reads "off", so a typo never pushes.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict) or "auto_run_land" not in context:
+        return "on"
+    value = context["auto_run_land"]
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, str) and value.strip().lower() in ("on", "off"):
+        return value.strip().lower()
+    return "off"
+
+
+AUTO_RUN_QUESTIONS_VALUES = ("stop", "leave-open", "assume")
+
+
+def get_auto_run_questions(config: dict) -> str:
+    """What an unattended auto run does with a filed item whose questions nobody answered.
+
+    `context.auto_run_questions` is one of AUTO_RUN_QUESTIONS_VALUES. A string is
+    matched without case or padding. An absent key, a value that is not a string
+    and an unknown word all read "leave-open", the behaviour the run had before the
+    key existed: the item stays open and the run goes on.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        return "leave-open"
+    value = context.get("auto_run_questions")
+    if isinstance(value, str) and value.strip().lower() in AUTO_RUN_QUESTIONS_VALUES:
+        return value.strip().lower()
+    return "leave-open"
+
+
 PLAN_NAME_CAP_DEFAULTS = {"folder_max": 40, "file_max": 80, "path_max": 160}
 
 

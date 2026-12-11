@@ -223,18 +223,18 @@ def outside_fence(text, patterns):
     a fence counts, and resets the depth, when it matches a template heading and the
     fence never closes later. One unbalanced fence then cannot hide every later heading.
     """
-    heads, plain, depth = {}, [], 0
+    heads, plain, depth = {}, [], ()
     lines = text.split("\n")
     for k, ln in enumerate(lines):
         if ln.startswith("## "):
             h = sp.norm_heading(ln)
             if depth and (not sp._matches(h, patterns) or sp._fence_closes_later(lines, k, depth)):
                 continue
-            depth = 0
+            depth = ()
             heads.setdefault(h, k)
             continue
         after = sp.fence_step(ln, depth)
-        if depth == 0 and after == 0:
+        if not depth and not after:
             plain.append(ln)
         depth = after
     return heads, plain
