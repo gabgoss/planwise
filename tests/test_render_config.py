@@ -1,0 +1,125 @@
+"""The optional project config argument of the scaffold render.
+
+`render_all` and `plan_build.render_core` take `config=None` as their last parameter. Every production
+path that renders passes the config it holds, and no template kind reads a key of it yet, so a real
+config renders the same bytes as no config.
+"""
+import inspect
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.dont_write_bytecode = True
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parent / "plugins" / "planwise" / "scripts"))
+sys.path.insert(0, str(TESTS))
+
+import config_loader
+import plan_build as pb
+import plan_preflight
+import scaffold_plan as sp
+import scaffold_render
+from test_scaffold_plan import make_spec
+
+TEMPLATE = TESTS.parent / "plugins" / "planwise" / "config.yaml.template"
+MISSING = object()
+
+
+def copy_template(tmp_path):
+    path = tmp_path / "config.yaml"
+    shutil.copyfile(TEMPLATE, path)
+    return path
+
+
+def real_config(tmp_path):
+    return config_loader.load_config(config_path=copy_template(tmp_path))
+
+
+def spec_file(tmp_path):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(make_spec()), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def spy(monkeypatch):
+    """Replace render_all with a recorder that delegates to the real render."""
+    real = sp.render_all
+    seen = []
+
+    def record(*args, **kwargs):
+        if "config" in kwargs:
+            seen.append(kwargs["config"])
+        else:
+            seen.append(args[4] if len(args) > 4 else MISSING)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sp, "render_all", record)
+    return seen
+
+
+def test_none_config_renders_as_no_config():
+    files, _ = sp.render_all(make_spec())
+    with_none, _ = sp.render_all(make_spec(), config=None)
+    assert with_none == files
+
+
+def test_real_config_renders_the_same_bytes(tmp_path):
+    files, _ = sp.render_all(make_spec())
+    with_config, _ = sp.render_all(make_spec(), config=real_config(tmp_path))
+    assert with_config == files
+
+
+@pytest.mark.parametrize("func", [scaffold_render.render_all, pb.render_core])
+def test_config_is_the_last_parameter_with_default_none(func):
+    params = list(inspect.signature(func).parameters.values())
+    assert params[-1].name == "config"
+    assert params[-1].default is None
+
+
+def keys(tmp_path, *extra):
+    return pb.main(["keys", "--spec", str(spec_file(tmp_path)), *extra])
+
+
+def test_keys_passes_the_loaded_config(tmp_path, spy):
+    keys(tmp_path, "--config", str(copy_template(tmp_path)))
+    assert spy and isinstance(spy[0], dict)
+
+
+def test_keys_without_config_passes_none(tmp_path, spy):
+    keys(tmp_path)
+    assert spy == [None]
+
+
+def test_keys_with_unreadable_config_passes_none(tmp_path, spy):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("plans: [unclosed\n  : : :\n", encoding="utf-8")
+    code_bad = keys(tmp_path, "--config", str(bad))
+    code_none = keys(tmp_path)
+    assert spy == [None, None]
+    assert code_bad == code_none
+
+
+def test_scaffold_render_passes_the_loaded_config(tmp_path, spy):
+    sp.main(["render", "--spec", str(spec_file(tmp_path)), "--out", str(tmp_path / "out"),
+             "--config", str(copy_template(tmp_path))])
+    assert spy and isinstance(spy[0], dict)
+
+
+def test_fill_inventory_passes_its_config(tmp_path, spy):
+    config = real_config(tmp_path)
+    plan_preflight.fill_inventory(config)
+    plan_preflight.fill_inventory()
+    assert spy[0] is config
+    assert spy[1] is None
+    assert len(spy) == 2
+
+
+def test_template_holds_an_empty_lint_command_after_default(tmp_path):
+    commands = real_config(tmp_path)["build_commands"]
+    assert commands["lint"] == ""
+    names = list(commands)
+    assert names.index("lint") == names.index("default") + 1

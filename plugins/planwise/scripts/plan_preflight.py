@@ -142,11 +142,11 @@ def folder_abbreviations(plans_dir: Path) -> set[str]:
     return found
 
 
-def fill_inventory() -> dict[str, int]:
-    """Per template kind, the distinct FILL marker names the scaffold renderer emits."""
+def fill_inventory(config=None) -> dict[str, int]:
+    """Per template kind, the distinct FILL marker names the scaffold renderer emits for `config`."""
     import scaffold_plan
 
-    files, _rec = scaffold_plan.render_all(INVENTORY_SPEC)
+    files, _rec = scaffold_plan.render_all(INVENTORY_SPEC, config=config)
     names: dict[str, set] = {kind: set() for kind in scaffold_plan.TEMPLATE_FILES}
     for rel, text in files.items():
         kind = scaffold_plan.file_kind(Path(rel).name)
@@ -260,7 +260,7 @@ def _card_lines(config_path: Path, config: dict, plans_path: str) -> list[str]:
         failed = True
 
     try:
-        inventory = fill_inventory()
+        inventory = fill_inventory(config)
         lines.append("fill_inventory: " + " ".join(f"{kind}={n}" for kind, n in inventory.items()))
     except Exception as exc:  # noqa: BLE001
         lines.append(_unavailable("fill_inventory", exc))
