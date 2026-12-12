@@ -1,0 +1,496 @@
+"""Text-pin tests for the plan chain text of the plan handler.
+
+`handlers/plan.md` and its Parts hold one-line hooks that name `handlers/plan-chaining.md`.
+Every hook must carry its key condition on the same line, so a plan with
+`context.plan_auto_run` false never reads the chain procedure. These tests pin the hooks,
+the chain procedure's script calls and stop rows, and the behaviour of a plan with the
+key off.
+
+The plugin root comes from one module-level constant. The environment variable
+PLANWISE_PLAN_CHAIN_HANDLER_ROOT overrides it, which lets a proof run point the tests at
+a scratch copy. A missing root fails the tests and never skips them.
+
+Run with:  python -m pytest tests/test_plan_chain_handler.py -q
+"""
+
+import os
+import re
+import unittest
+from pathlib import Path
+
+PLUGIN = Path(
+    os.environ.get("PLANWISE_PLAN_CHAIN_HANDLER_ROOT")
+    or Path(__file__).resolve().parent.parent / "plugins" / "planwise"
+)
+HANDLERS = PLUGIN / "handlers"
+PLAN = HANDLERS / "plan.md"
+PART_2 = HANDLERS / "plan-Part-2-GatherAndGenerate.md"
+PART_3 = HANDLERS / "plan-Part-3-VerifyConfirmAndReview.md"
+CHAIN = HANDLERS / "plan-chaining.md"
+SCRIPT = PLUGIN / "scripts" / "plan_chain.py"
+
+CHAIN_FILE_NAME = "plan-chaining.md"
+
+# The files that hold a hook into the chain procedure, with the least number of hook
+# lines each must hold. The tables are copied here once and never read from a design file.
+HOOK_FILES = (
+    (PLAN, 4),
+    (PART_2, 3),
+    (PART_3, 1),
+)
+
+# A hook line names one of these conditions on the same line.
+KEY_CONDITIONS = (
+    "`context.plan_auto_run` true",
+    "`--auto-resume",
+    "In a plan chain",
+)
+
+# One real hook line of plan.md, and the condition text the known-bad arm removes.
+REAL_HOOK_PREFIX = "- In a plan chain (`context.plan_auto_run` true), finish the Discovery"
+REAL_HOOK_CONDITION = "In a plan chain (`context.plan_auto_run` true), f"
+
+# The five actions of plan_chain.py. The chain procedure names all five.
+ACTIONS = ("--init", "--boundary", "--stop", "--resume", "--status")
+
+# The four stop literals of plan_chain.py. The Stops section names all four.
+STOP_LITERALS = ("build-failed", "critical-question", "review-needs-user", "other")
+
+STOP_SENTENCE = "End the turn on the marker the stop printed."
+
+SECTIONS = (
+    "Rules of Every Chain Turn",
+    "Start Turn",
+    "Design Turn",
+    "Author Turn",
+    "Final Boundary",
+    "Fix Turn",
+    "Close Without a Chain",
+    "Stops",
+)
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _lines(path: Path) -> list:
+    return _read(path).splitlines()
+
+
+def _sentences(text: str):
+    for line in text.splitlines():
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if sentence.strip():
+                yield sentence
+
+
+def _section(text: str, heading: str) -> str:
+    """The body of one `## ` heading of a markdown file, up to the next `## ` heading."""
+    match = re.search(rf"(?ms)^## {re.escape(heading)}\r?$(.*?)(?=^## |\Z)", text)
+    if match is None:
+        raise AssertionError(f"heading {heading!r} is missing")
+    return match.group(1)
+
+
+def _hook_lines(lines: list) -> list:
+    return [line for line in lines if CHAIN_FILE_NAME in line]
+
+
+def _hooks_without_condition(lines: list) -> list:
+    return [line for line in _hook_lines(lines) if not any(c in line for c in KEY_CONDITIONS)]
+
+
+def _critical_rows_without_stop(lines: list) -> list:
+    rows = [line for line in lines if line.startswith("| ") and "| critical |" in line]
+    return [row for row in rows if STOP_SENTENCE not in row]
+
+
+def _script_text() -> str:
+    return _read(SCRIPT)
+
+
+def _parser_flags() -> set:
+    return set(re.findall(r'add_argument\(\s*"(--[a-z-]+)"', _script_text()))
+
+
+def _script_stop_literals() -> set:
+    return set(re.findall(r'(?m)^STOP_[A-Z_]+ = "([a-z-]+)"', _script_text()))
+
+
+def _script_stages() -> set:
+    match = re.search(r"(?m)^STAGES = \(([^)]*)\)", _script_text())
+    if match is None:
+        raise AssertionError("STAGES is missing from plan_chain.py")
+    return set(re.findall(r'"([a-z]+)"', match.group(1)))
+
+
+def _chain_commands(text: str) -> list:
+    """Each backticked plan_chain.py command line the chain procedure names."""
+    return re.findall(r"plan_chain\.py ([^`]*)`", text)
+
+
+class PluginRootTests(unittest.TestCase):
+    def test_plugin_root_exists(self):
+        self.assertTrue(PLUGIN.is_dir(), f"plugin root {PLUGIN} is not a directory")
+
+
+class HookConditionTests(unittest.TestCase):
+    def test_every_hook_line_carries_its_key_condition(self):
+        for path, least in HOOK_FILES:
+            with self.subTest(file=path.name):
+                lines = _lines(path)
+                self.assertGreaterEqual(len(_hook_lines(lines)), least, f"{path.name} lost a hook line")
+                self.assertEqual(_hooks_without_condition(lines), [])
+
+    def test_a_hook_line_without_its_condition_fails_the_check(self):
+        real = next(line for line in _lines(PLAN) if line.startswith(REAL_HOOK_PREFIX))
+        self.assertEqual(_hooks_without_condition([real]), [])
+        bad = real.replace(REAL_HOOK_CONDITION, "R")
+        self.assertNotEqual(bad, real, "the known-bad arm removed nothing")
+        self.assertEqual(_hooks_without_condition([bad]), [bad])
+
+    def test_reading_order_line_routes_the_chain_on_its_condition(self):
+        line = next(line for line in _lines(PLAN) if "Reading order by mode" in line)
+        self.assertIn(f"`{CHAIN_FILE_NAME}`", line)
+        self.assertIn("`context.plan_auto_run` true or the argument `--auto-resume`", line)
+
+
+class ChainProcedureTests(unittest.TestCase):
+    def test_sections_in_order(self):
+        text = _read(CHAIN)
+        positions = []
+        for heading in SECTIONS:
+            with self.subTest(heading=heading):
+                match = re.search(rf"(?m)^## {re.escape(heading)}\r?$", text)
+                self.assertIsNotNone(match, f"heading {heading!r} is missing")
+                positions.append(match.start())
+        self.assertEqual(positions, sorted(positions), "the sections are out of order")
+
+    def test_never_tells_the_session_to_write_the_state_file(self):
+        text = _read(CHAIN)
+        self.assertIn("The handler never edits, creates or deletes the state file.", text)
+        write_verb = re.compile(
+            r"\b(edit|write|rewrite|create|delete|modify|update|patch)\b.{0,60}\bstate file",
+            re.IGNORECASE,
+        )
+        allowed = re.compile(r"\b(never|only writer|only through)\b", re.IGNORECASE)
+        for sentence in _sentences(text):
+            with self.subTest(sentence=sentence[:80]):
+                if write_verb.search(sentence):
+                    self.assertRegex(sentence, allowed, f"instruction to change the state file: {sentence!r}")
+
+    def test_every_action_is_a_parser_action_and_all_four_are_named(self):
+        flags = _parser_flags()
+        commands = _chain_commands(_read(CHAIN))
+        self.assertGreater(len(commands), 5, "the chain procedure names too few plan_chain.py commands")
+        named = set()
+        for command in commands:
+            first = re.search(r"--[a-z-]+", command.replace("[--config PATH]", ""))
+            if first and first.group(0) in ACTIONS:
+                named.add(first.group(0))
+        for action in ACTIONS:
+            with self.subTest(action=action):
+                self.assertIn(action, flags, f"{action} is not a flag of the parser")
+                self.assertIn(action, named, f"the chain procedure never runs {action}")
+
+    def test_every_flag_the_commands_name_is_a_parser_flag(self):
+        flags = _parser_flags()
+        for command in _chain_commands(_read(CHAIN)):
+            for flag in re.findall(r"--[a-z-]+", command):
+                with self.subTest(command=command[:60], flag=flag):
+                    self.assertIn(flag, flags)
+
+    def test_every_stage_the_commands_name_is_a_script_stage(self):
+        stages = _script_stages()
+        named = set()
+        for command in _chain_commands(_read(CHAIN)):
+            named |= set(re.findall(r"--stage ([a-z]+)", command))
+        self.assertTrue(named, "no --stage value found")
+        for stage in sorted(named):
+            with self.subTest(stage=stage):
+                self.assertIn(stage, stages)
+
+    def test_every_stop_literal_is_a_script_literal_and_all_four_are_named(self):
+        script = _script_stop_literals()
+        self.assertEqual(script, set(STOP_LITERALS), "the stop literals of plan_chain.py changed")
+        stops = _section(_read(CHAIN), "Stops")
+        named = set(re.findall(r"--reason ([a-z-]+)", stops)) | set(re.findall(r"records `([a-z-]+)`", stops))
+        for literal in sorted(named):
+            with self.subTest(named=literal):
+                self.assertIn(literal, script)
+        self.assertEqual(named, set(STOP_LITERALS))
+
+    def test_stops_name_the_resume_command(self):
+        self.assertIn("/planwise plan --auto-resume <chain id>", _section(_read(CHAIN), "Stops"))
+        self.assertIn('RESUME_COMMAND = "/planwise plan --auto-resume {run}"', _script_text())
+
+    def test_every_critical_site_carries_the_stop_sentence(self):
+        lines = _section(_read(CHAIN), "Stops").splitlines()
+        critical = [line for line in lines if "| critical |" in line]
+        self.assertGreaterEqual(len(critical), 5)
+        self.assertEqual(_critical_rows_without_stop(lines), [])
+
+    def test_a_critical_site_without_the_stop_sentence_fails_the_check(self):
+        lines = _section(_read(CHAIN), "Stops").splitlines()
+        real = next(line for line in lines if "| critical |" in line)
+        bad = real.replace(" " + STOP_SENTENCE, "")
+        self.assertNotEqual(bad, real, "the known-bad arm removed nothing")
+        self.assertEqual(_critical_rows_without_stop([bad]), [bad])
+
+    def test_each_convenience_site_cites_its_policy_row_or_a_section(self):
+        lines = _section(_read(CHAIN), "Stops").splitlines()
+        for row in (line for line in lines if "| convenience |" in line):
+            with self.subTest(row=row[:60]):
+                self.assertTrue("row of references/auto-mode-policy.md" in row or "heading " in row, row)
+
+    def test_unattended_design_turn_enters_the_worktree_before_plan_mode(self):
+        design = _section(_read(CHAIN), "Design Turn")
+        self.assertLess(design.index("call `EnterWorktree`"), design.index("Call `EnterPlanMode`"))
+        start = _section(_read(CHAIN), "Start Turn")
+        self.assertIn("call `EnterWorktree` before `--init`", start)
+        self.assertLess(start.index("EnterWorktree"), start.index("plan_chain.py --init"))
+
+
+class KeyOffBlastRadiusTests(unittest.TestCase):
+    """One case per row of the default blast radius: what a plan with the key off reads."""
+
+    def test_key_false_and_a_design_given_reads_step_0_as_written(self):
+        lines = _lines(PLAN)
+        self.assertIn("- With `context.plan_auto_run` false and no `--auto-resume`, continue with this step as written.", lines)
+        row = next(line for line in lines if line.startswith("| No `--plan-mode` flag,"))
+        self.assertIn("`context.plan_auto_run` false, a bare prompt by Step 0's input class", row)
+
+    def test_key_false_and_a_bare_prompt_enters_plan_mode_and_the_person_answers(self):
+        row = next(line for line in _lines(PLAN) if line.startswith("| No `--plan-mode` flag,"))
+        self.assertIn("Plan mode is the default entry.", row)
+        self.assertIn("The person answers its dialog.", row)
+
+    def test_key_false_still_stops_at_the_review_gate(self):
+        line = next(line for line in _lines(PART_3) if line.startswith("**`skip_review` branch.**"))
+        self.assertIn("With `context.skip_review` true", line)
+        self.assertIn("overrides the Mega-Scaffold Gate", line)
+        self.assertIn("With the key false or absent, the gate and the questions run as written.", line)
+
+    def test_plan_mode_flag_keeps_its_meaning(self):
+        lines = _lines(PLAN)
+        row = next(line for line in lines if line.startswith("| `--plan-mode` flag, and the mode detection below"))
+        self.assertIn("Run the two-turn flow below", row)
+        self.assertIn("| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs an interactive Standard plan`, then continue |", lines)
+
+
+# The review handler's chain text. Every line that names the chain carries this condition.
+REVIEW = HANDLERS / "review.md"
+CHAIN_REFERENCE = PLUGIN / "references" / "plan-chain.md"
+REVIEW_CONDITION = "With the argument `--chain <chain id>`"
+REVIEW_ENTRY_PREFIX = "   - With the argument `--chain <chain id>`, run `plan_chain.py --status --run <chain id>` first"
+REVIEW_EXIT_PREFIX = "7. With the argument `--chain <chain id>`, items 5 and 6 print nothing"
+REVIEW_STATUS_WRITE = "1. Update the plan's Master Plan with status `REVIEWED` (or `APPROVED` / `NEEDS_FIXES`)"
+REVIEW_STOP_SENTENCE = "stop the chain with verdict `needs-user` by item 7 of Post-Report Actions."
+
+# The critical question sites of review.md, each named by the start of its line.
+REVIEW_CRITICAL_SITES = (
+    "   e. If still NOT found: FAIL LOUD and STOP.",
+    "> If `config.yaml` is present but malformed (YAMLError)",
+)
+
+REVIEW_CHAIN_MARKS = ("plan_chain.py", CHAIN_FILE_NAME, "--chain")
+
+
+def _review_chain_lines(lines: list) -> list:
+    return [line for line in lines if any(mark in line for mark in REVIEW_CHAIN_MARKS)]
+
+
+def _review_chain_lines_without_condition(lines: list) -> list:
+    return [line for line in _review_chain_lines(lines) if REVIEW_CONDITION not in line]
+
+
+def _review_critical_sites_without_stop(lines: list) -> list:
+    sites = [line for line in lines if line.startswith(REVIEW_CRITICAL_SITES)]
+    return [line for line in sites if REVIEW_STOP_SENTENCE not in line]
+
+
+def _script_interface_actions() -> set:
+    interface = _section(_read(CHAIN_REFERENCE), "Script Interface")
+    action_table = interface.split("The stage flags of `--boundary`")[0]
+    return set(re.findall(r"(?m)^\| `(--[a-z]+)` \|", action_table))
+
+
+class ReviewChainTests(unittest.TestCase):
+    """The `--chain` entry and exit of the review handler, and a review without the argument."""
+
+    def _line(self, prefix: str) -> str:
+        return next(line for line in _lines(REVIEW) if line.startswith(prefix))
+
+    def test_entry_and_exit_hooks_carry_the_chain_condition(self):
+        text = _read(REVIEW)
+        phase_0 = _section(text, "Phase 0: Plan Discovery")
+        entry = self._line(REVIEW_ENTRY_PREFIX)
+        self.assertIn(entry, phase_0.splitlines())
+        self.assertIn(f"[`{CHAIN_FILE_NAME}`]", entry)
+        post_report = text[text.index("### Post-Report Actions"):]
+        exit_hook = self._line(REVIEW_EXIT_PREFIX)
+        self.assertIn(exit_hook, post_report.splitlines())
+        self.assertIn("`plan_chain.py --boundary --run <chain id> --stage review --verdict <verdict>`", exit_hook)
+        self.assertIn("End the turn on the script's last line", exit_hook)
+        for hook in (entry, exit_hook):
+            with self.subTest(hook=hook[:60]):
+                self.assertEqual(_review_chain_lines_without_condition([hook]), [])
+
+    def test_exit_hook_is_the_last_post_report_item(self):
+        text = _read(REVIEW)
+        tail = [line for line in text[text.index("### Post-Report Actions"):].splitlines() if line.strip()]
+        self.assertTrue(tail[-1].startswith(REVIEW_EXIT_PREFIX), "the exit hook is not the last line of the handler")
+
+    def test_a_chain_line_without_the_condition_fails_the_check(self):
+        real = self._line(REVIEW_EXIT_PREFIX)
+        self.assertEqual(_review_chain_lines_without_condition([real]), [])
+        bad = real.replace(REVIEW_CONDITION + ", ", "")
+        self.assertNotEqual(bad, real, "the known-bad arm removed nothing")
+        self.assertEqual(_review_chain_lines_without_condition([bad]), [bad])
+
+    def test_review_names_only_script_interface_actions(self):
+        actions = _script_interface_actions()
+        self.assertEqual(actions, set(ACTIONS), "the Script Interface table of plan-chain.md changed")
+        interface = _section(_read(CHAIN_REFERENCE), "Script Interface")
+        named = re.findall(r"plan_chain\.py ([^`]*)`", _read(REVIEW))
+        self.assertGreaterEqual(len(named), 2, "review.md names too few plan_chain.py commands")
+        firsts = set()
+        for command in named:
+            flags = re.findall(r"--[a-z-]+", command)
+            firsts.add(flags[0])
+            for flag in flags:
+                with self.subTest(command=command[:60], flag=flag):
+                    self.assertIn(f"`{flag}", interface)
+        self.assertLessEqual(firsts, actions)
+        self.assertEqual(firsts, {"--status", "--boundary"})
+
+    def test_each_critical_site_carries_the_stop_sentence(self):
+        lines = _lines(REVIEW)
+        for prefix in REVIEW_CRITICAL_SITES:
+            with self.subTest(site=prefix.strip()[:40]):
+                self.assertEqual(sum(line.startswith(prefix) for line in lines), 1)
+        self.assertEqual(_review_critical_sites_without_stop(lines), [])
+        exit_hook = self._line(REVIEW_EXIT_PREFIX)
+        self.assertIn("`needs-user`, which stops the chain with `review-needs-user`", exit_hook)
+        self.assertIn("review-needs-user", STOP_LITERALS)
+
+    def test_a_critical_site_without_the_stop_sentence_fails_the_check(self):
+        real = self._line(REVIEW_CRITICAL_SITES[0])
+        bad = real.replace(" " + REVIEW_CONDITION + ", " + REVIEW_STOP_SENTENCE, "")
+        self.assertNotEqual(bad, real, "the known-bad arm removed nothing")
+        self.assertEqual(_review_critical_sites_without_stop([bad]), [bad])
+
+    def test_review_without_chain_reaches_no_chain_line(self):
+        lines = _lines(REVIEW)
+        self.assertGreaterEqual(len(_review_chain_lines(lines)), 4, "review.md lost a chain line")
+        self.assertEqual(_review_chain_lines_without_condition(lines), [])
+        self.assertIn(REVIEW_STATUS_WRITE, lines)
+
+
+# The Step 0 lines of plan.md that route a chain, named by the start of each line.
+RESUME_BULLET = "- With the argument `--auto-resume <chain id>`, read [`plan-chaining.md`]"
+CHAIN_BULLET = "- In a plan chain (`context.plan_auto_run` true)"
+INPUT_CLASS = "**Input class.**"
+# The chain bullet before the fix, copied from the real line, for the known-bad arm of the order test.
+OLD_CHAIN_BULLET = ("- In a plan chain (`context.plan_auto_run` true), read [`plan-chaining.md`](plan-chaining.md) "
+                    "and follow its Start Turn instead of the rest of this step.")
+PLAN_NAME_RULE = "A single token with no spaces is a plan name, and goes straight to Step 1 as before."
+NO_INPUT_RULE = "An `--auto-resume <chain id>` argument is no input and is never classified."
+DEFAULT_ROW_RULE = "a bare prompt by Step 0's input class (a multi-word prompt, never a single-token plan name)"
+START_TURN_RULE = "A plan name, a single token with no spaces, is `prompt`"
+FINDINGS_SKIP = "item 1 is skipped when the verdict is `findings`"
+REENTRY_REVIEW = "`review` runs `/planwise review --chain <chain id>`"
+REENTRY_STOPPED = "At stage `stopped`, run `plan_chain.py --resume --run <chain id>`"
+
+
+def _first_index(lines: list, prefix: str) -> int:
+    return next(i for i, line in enumerate(lines) if line.startswith(prefix))
+
+
+def _resume_checked_first(lines: list) -> bool:
+    return _first_index(lines, RESUME_BULLET) < _first_index(lines, CHAIN_BULLET)
+
+
+def _chain_waits_for_mode_detection(line: str) -> bool:
+    mode = line.find("Discovery and Scaffolding detection")
+    return 0 <= mode < line.find(CHAIN_FILE_NAME) and "Only when the result is Standard" in line
+
+
+def _missing(line: str, needles: tuple) -> list:
+    return [needle for needle in needles if needle not in line]
+
+
+class ReviewFixRoundTests(unittest.TestCase):
+    """One case per handler finding of the code review, each with a known-bad arm."""
+
+    def test_auto_resume_is_checked_before_the_chain_route(self):
+        lines = _lines(PLAN)
+        self.assertTrue(_resume_checked_first(lines))
+        self.assertEqual(_missing(next(l for l in lines if l.startswith(INPUT_CLASS)), (NO_INPUT_RULE,)), [])
+        bad = list(lines)
+        i, j = _first_index(bad, RESUME_BULLET), _first_index(bad, CHAIN_BULLET)
+        bad[i], bad[j] = bad[j], bad[i]
+        self.assertFalse(_resume_checked_first(bad))
+
+    def test_the_chain_route_waits_for_discovery_and_scaffolding(self):
+        line = next(l for l in _lines(PLAN) if l.startswith(CHAIN_BULLET))
+        self.assertTrue(_chain_waits_for_mode_detection(line))
+        self.assertIn("`--scaffold` flag", line)
+        self.assertFalse(_chain_waits_for_mode_detection(OLD_CHAIN_BULLET))
+
+    def test_a_single_token_is_a_plan_name_on_every_surface(self):
+        plan = _lines(PLAN)
+        sites = (
+            (next(l for l in plan if l.startswith(INPUT_CLASS)), (PLAN_NAME_RULE,)),
+            (next(l for l in plan if l.startswith("| No `--plan-mode` flag,")), (DEFAULT_ROW_RULE,)),
+            (_section(_read(CHAIN), "Start Turn"), (START_TURN_RULE,)),
+        )
+        for text, needles in sites:
+            with self.subTest(site=text.strip()[:40]):
+                self.assertEqual(_missing(text, needles), [])
+                self.assertEqual(_missing(text.replace(needles[0], ""), needles), list(needles))
+
+    def test_item_1_is_skipped_on_findings_under_chain_only(self):
+        line = next(l for l in _lines(REVIEW) if l.startswith(REVIEW_EXIT_PREFIX))
+        self.assertEqual(_missing(line, (REVIEW_CONDITION, FINDINGS_SKIP)), [])
+        self.assertIn(REVIEW_STATUS_WRITE, _lines(REVIEW))
+        self.assertEqual(_missing(line.replace(FINDINGS_SKIP, ""), (FINDINGS_SKIP,)), [FINDINGS_SKIP])
+        self.assertIn("finds no review edit in the built Master Plan to refuse", _section(_read(CHAIN), "Fix Turn"))
+
+    def test_re_entry_routes_review_and_stopped(self):
+        line = next(l for l in _lines(CHAIN) if l.startswith("On re-entry with `--auto-resume <chain id>`"))
+        self.assertEqual(_missing(line, (REENTRY_REVIEW, REENTRY_STOPPED)), [])
+        self.assertEqual(_missing(line.replace(REENTRY_REVIEW, ""), (REENTRY_REVIEW,)), [REENTRY_REVIEW])
+
+
+# The two forms the review entry accepts after `--chain`, and the rule of its two config-failure sites.
+REVIEW_FORMS = "The `--chain` value is the chain id or the state file path"
+REVIEW_PATH_RULE = "Give `--run` the `--chain` value when it is the state file path, because no config loads."
+REVIEW_ID_RULE = "When it is a bare chain id, the script prints one error line: print it and end the turn."
+
+
+class ReviewChainFormTests(unittest.TestCase):
+    """The review entry takes the chain id or the state file path, on a line with the chain condition."""
+
+    def test_the_entry_names_both_forms_on_its_condition_line(self):
+        entry = next(line for line in _lines(REVIEW) if line.startswith(REVIEW_ENTRY_PREFIX))
+        self.assertEqual(_missing(entry, (REVIEW_CONDITION, REVIEW_FORMS)), [])
+        self.assertEqual(_missing(entry.replace(REVIEW_FORMS, ""), (REVIEW_FORMS,)), [REVIEW_FORMS])
+
+    def test_each_config_failure_site_passes_a_path_and_ends_on_an_id(self):
+        lines = _lines(REVIEW)
+        for prefix in REVIEW_CRITICAL_SITES:
+            with self.subTest(site=prefix.strip()[:40]):
+                site = next(line for line in lines if line.startswith(prefix))
+                self.assertEqual(_missing(site, (REVIEW_CONDITION, REVIEW_PATH_RULE, REVIEW_ID_RULE)), [])
+
+    def test_the_re_entry_command_names_both_forms(self):
+        reference = _section(_read(CHAIN_REFERENCE), "Stage Machine")
+        self.assertIn("`/planwise review --chain <chain id>` also accepts the state file path", reference)
+        line = next(l for l in _lines(CHAIN) if l.startswith("On re-entry with `--auto-resume <chain id>`"))
+        self.assertIn(REENTRY_REVIEW + ", or with the state file path in place of the id", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

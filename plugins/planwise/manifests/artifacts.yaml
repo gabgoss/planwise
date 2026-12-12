@@ -252,12 +252,13 @@ artifacts:
       - "context.skip_review"
     producer: "generate_config() / --migrate"
     consumers:
-      - "/planwise plan (unattended plan chain and its review step)"
+      - "/planwise plan (the plan chain, and the Step 10 review gate of every plan)"
     missing_key_behavior: migrate_only
     upgrade_behavior: preserve
     notes: >
       Two YAML booleans, both default false. plan_auto_run turns the plan
-      chain on. skip_review skips the review step of the chain. Read by
+      chain on. skip_review skips the review step of every plan, chain or
+      not. Read by
       config_loader.get_plan_chain_config(), which reads any other value as
       false; /planwise doctor reports a value that is not a boolean.
       --migrate adds a missing key with false and never rewrites a value

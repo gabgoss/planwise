@@ -162,6 +162,7 @@ PLAN CREATED: {PlanName}
 
 **Sprints Authored:** {sprint_count}   **Sessions Authored:** {sum of session_count}
 **Task Files Created:** {N} files total (one per task, per session)
+{In a plan chain only: **Plan Chain:** {chain id}, review {pending at the final boundary, or skipped by context.skip_review}. A fix pass, when one runs, is not reviewed again.}
 {If any sprint or session was deliberately not authored, name it here and point at the Master Plan's `## Deferred Authoring` section.}
 
 **Next Steps:**
@@ -248,6 +249,10 @@ Record the outcome — the classes found and what was harmonized, or `clean` —
 ### Step 10: Plan Review Gate
 
 After outputting the Step 9 confirmation and running Step 9b, offer plan review options.
+
+In a plan chain (`context.plan_auto_run` true), the chain takes its review branch at the Final Boundary of [`plan-chaining.md`](plan-chaining.md), and runs this step only at stage `close`.
+
+**`skip_review` branch.** With `context.skip_review` true, ask neither question below. Print `Plan ready. Run: /planwise run @{first Orchestration path}` and end the step. The key also skips the mandatory review of a plan with 2 or more sprints, so it overrides the Mega-Scaffold Gate below. With the key false or absent, the gate and the questions run as written.
 
 **Mega-Scaffold Gate — count sprints authored this pass.**
 

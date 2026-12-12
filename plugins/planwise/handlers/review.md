@@ -39,10 +39,10 @@
    b. Resolve `{plugin_root}` from the handler's own known location.
    c. Invoke init subroutine with `--auto-from "review"` (interactive or auto per Auto Mode).
    d. After init completes, RE-RESOLVE config.yaml (loop to step 1).
-   e. If still NOT found: FAIL LOUD and STOP.
+   e. If still NOT found: FAIL LOUD and STOP. With the argument `--chain <chain id>`, stop the chain with verdict `needs-user` by item 7 of Post-Report Actions. Give `--run` the `--chain` value when it is the state file path, because no config loads. When it is a bare chain id, the script prints one error line: print it and end the turn.
 
 > [!gate] Config Malformed → FAIL LOUD
-> If `config.yaml` is present but malformed (YAMLError), DO NOT auto-init. FAIL LOUD: "config.yaml parse error at {path}: {error}. Fix or delete the file before running /planwise review." STOP.
+> If `config.yaml` is present but malformed (YAMLError), DO NOT auto-init. FAIL LOUD: "config.yaml parse error at {path}: {error}. Fix or delete the file before running /planwise review." STOP. With the argument `--chain <chain id>`, stop the chain with verdict `needs-user` by item 7 of Post-Report Actions. Give `--run` the `--chain` value when it is the state file path, because no config loads. When it is a bare chain id, the script prints one error line: print it and end the turn.
 
 All directory paths resolve as `{planwise_root}/{dir_name}` (e.g., `planwise/Plans`).
 
@@ -105,6 +105,7 @@ Before proceeding, read these reference files from `{plugin_root}/references/`:
 ## Phase 0: Plan Discovery
 
 1. Parse `$ARGUMENTS` -- `$1` is the plan folder path or name; check for `--sprint NN`
+   - With the argument `--chain <chain id>`, run `plan_chain.py --status --run <chain id>` first. The `--chain` value is the chain id or the state file path, the `state=` value of the chain marker, and `--run` takes either form. Run it as [`plan-chaining.md`](plan-chaining.md) heading "Rules of Every Chain Turn" says for a re-entry. A `stage` line other than `review` takes no turn: print the status lines and end the turn. Otherwise bind `$1` to the Master Plan the status lines name, and ask nothing, by the "Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain)" row of `references/auto-mode-policy.md` and `references/plan-chain.md` heading "Dispositions".
 2. Locate plan in `{plans_dir}` (resolve `$1` as subfolder name or direct path)
 3. Read Master Plan -- extract abbreviation and plan type (Standard vs Meta-Plan)
 4. Detect plan type:
@@ -766,3 +767,4 @@ Every reviewer spawn prompt MUST include these eight elements:
 4. For each systemic finding with a non-empty Other Known Instances row, the fix pass sweeps every listed path or records each unswept path in a backlog item. Write each disposition back into the row. A path left untouched keeps the finding at CLASS OPEN.
 5. If **APPROVED**: "Plan validated. Execute with `/planwise run @{orch-path}`"
 6. If **NEEDS_FIXES**: "Review found issues. Fix findings in the report, then re-run `/planwise review` or proceed to `/planwise run`". Name each CLASS OPEN finding with its untouched paths.
+7. With the argument `--chain <chain id>`, items 5 and 6 print nothing, item 1 is skipped when the verdict is `findings` (the fix turn rebuilds, and the build writes the status), and every end of the review runs this item last, a blockers-only STOP included. Map the verdict: APPROVED is `clean`. NEEDS_FIXES is `findings` when every finding is fixable without the user, by the "Review fix pass (review.md `--chain`, plan chain)" row of `references/auto-mode-policy.md`. A finding that needs a user decision is `needs-user`, which stops the chain with `review-needs-user`. Run `plan_chain.py --boundary --run <chain id> --stage review --verdict <verdict>`, and add `--detail <the finding in one line>` for `needs-user`. End the turn on the script's last line, as [`plan-chaining.md`](plan-chaining.md) heading "Rules of Every Chain Turn" and `references/plan-chain.md` heading "Marker Line" say.

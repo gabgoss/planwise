@@ -88,10 +88,11 @@ Usage: /planwise <subcommand> [args]
 
 Available subcommands:
   init                         Initialize project structure
-  plan [name]                  Create a new plan
+  plan [name]                  Create a new plan (context.plan_auto_run chains it into review and run)
   plan --scaffold [abbrev]     Scaffold from Discovery phase
   plan --plan-mode [name]      Design in plan mode first; the hooks module answers the plan dialogs
-  review [plan-path]           Review plan before execution
+  plan --auto-resume <chain id>  Re-enter a plan chain (the hooks module starts it)
+  review [plan-path] [--chain <chain id>]  Review plan before execution; --chain re-enters a plan chain
   run [@orchestration-file] [--resume] [--auto-run] [--auto-resume <run-id>]  Execute a planned session
                                --resume skips the start approval on a proven mid-session resume
                                --auto-run works through the plan session after session with no one present (needs the hooks module)

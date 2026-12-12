@@ -38,6 +38,7 @@ PROVENANCE = "> Source: {source path}, copied {date}"
 COPY_PATH = "{plans_dir}/{PlanName}/{Abbrev}-Design-Document.md"
 META_TIMING = "A Meta plan writes the copy before its first `build`"
 STANDARD_TIMING = "A Standard plan writes the copy after the first `build` that writes `{Abbrev}-build-manifest.json`"
+CHAIN_TIMING = "In a plan chain, `plan_build.py register` writes the copy in the design turn, before any `build`"
 CALL = "[Design Document Step](plan.md#design-document-step)"
 MASTER_CITATION = "- [Design Document]({Abbrev}-Design-Document.md) - the approved design"
 SOURCE_ROW_LOCATION = "`../{Abbrev}-Design-Document.md`"
@@ -80,6 +81,11 @@ class TestStepInPlanHandler(unittest.TestCase):
         self.assertIn("`Meta-{Abbrev}/`", meta_line)
         self.assertIn("refuses a folder that holds files and no manifest", standard_line)
 
+    def test_chain_timing_sentence(self) -> None:
+        body = _step_body()
+        chain_line = next(line for line in body.splitlines() if CHAIN_TIMING in line)
+        self.assertIn("so this step writes no copy", chain_line)
+
     def test_turn_two_adopts_the_plan_file_through_the_step(self) -> None:
         turn_two = next(line for line in _read("plan.md").splitlines() if line.startswith("2. **Turn 2.**"))
         self.assertIn("(#design-document-step)", turn_two)
@@ -120,9 +126,11 @@ class TestCallSitesAndCitations(unittest.TestCase):
         line = next(line for line in discovery.splitlines() if SOURCE_ROW_LOCATION in line)
         self.assertIn("row 1 of `Source Material`", line)
 
-    def test_only_the_three_handlers_name_the_step(self) -> None:
+    def test_only_the_four_handlers_name_the_step(self) -> None:
         named = sorted(p.name for p in HANDLERS.glob("*.md") if "Design Document Step" in p.read_text(encoding="utf-8"))
-        self.assertEqual(named, ["plan-Part-2-GatherAndGenerate.md", "plan-discovery.md", "plan.md"])
+        self.assertEqual(
+            named, ["plan-Part-2-GatherAndGenerate.md", "plan-chaining.md", "plan-discovery.md", "plan.md"]
+        )
 
 
 class TestBuildGuardMatchesTheTimingSentences(unittest.TestCase):

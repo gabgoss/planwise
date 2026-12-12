@@ -364,6 +364,7 @@ class TestStops(_ChainBase):
                 self.assertEqual(code, 0, payload)
                 state = self.state(run)
                 self.assertEqual((state["stage"], state["stop"]["reason"]), ("stopped", literal))
+                self.assertEqual(state["stop"]["from"], "design")
                 self.assert_marker(lines[-1], run, "stopped")
                 before = (self.chains_dir / f"{run}.json").read_bytes()
                 code, _, payload = self.call("--stop", "--run", run, "--reason", literal, "--detail", "again")
@@ -408,6 +409,100 @@ class TestStops(_ChainBase):
         self.assertEqual((state["stage"], state["stop"]["reason"], state["stop"]["detail"]),
                          ("stopped", "other", cause))
         self.assert_marker(lines[-1], run, "stopped")
+
+
+class TestResume(_ChainBase):
+    """`--resume` moves a stopped chain back to the stage it stopped from."""
+
+    def path_of(self, run: str) -> Path:
+        return self.chains_dir / f"{run}.json"
+
+    def test_a_stop_records_the_stage_it_stopped_from(self):
+        run = self.to_author()
+        self.call("--stop", "--run", run, "--reason", "critical-question", "--detail", "scope?")
+        self.assertEqual(self.state(run)["stop"]["from"], "author")
+
+    def test_resume_returns_a_stopped_chain_to_its_stage_and_prints_the_marker(self):
+        run = self.to_author()
+        self.call("--stop", "--run", run, "--reason", "critical-question", "--detail", "scope?")
+        code, lines, payload = self.call("--resume", "--run", run)
+        self.assertEqual(code, 0, payload)
+        state = self.state(run)
+        self.assertEqual(state["stage"], "author")
+        self.assertIsNone(state["stop"])
+        self.assertEqual(state["gate"]["kind"], "tokens")
+        self.assertEqual(state["history"][-1]["event"], "resume")
+        self.assert_marker(lines[-1], run, "author")
+        self.assertEqual(payload["resume"], f"/planwise plan --auto-resume {run}")
+
+    def test_resume_after_a_needs_user_review_returns_to_review(self):
+        run = self.to_review()
+        code, _, payload = self.boundary(run, "review", "--verdict", "needs-user", "--detail", "ask")
+        self.assertEqual(code, 1, payload)
+        code, lines, payload = self.call("--resume", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.state(run)["stage"], "review")
+        self.assert_marker(lines[-1], run, "review")
+        self.assertEqual(payload["resume"], f"/planwise review --chain {run}")
+
+    def test_resume_refuses_a_done_chain_and_a_live_chain(self):
+        run = self.to_author()
+        before = self.path_of(run).read_bytes()
+        code, _, payload = self.call("--resume", "--run", run)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(self.path_of(run).read_bytes(), before)
+        self.configure(run=False, skip=False)
+        closed = self.to_author()
+        self.assertEqual(self.last_sprint(closed)[0], 0)
+        self.assertEqual(self.boundary(closed, "close")[0], 0)
+        before = self.path_of(closed).read_bytes()
+        code, _, payload = self.call("--resume", "--run", closed)
+        self.assertEqual(code, 1, payload)
+        self.assertIn("done", payload["error"])
+        self.assertEqual(self.path_of(closed).read_bytes(), before)
+
+
+class TestStopWithoutConfig(_ChainBase):
+    """A stop records with no readable config when `--run` is the state file path."""
+
+    def stop_argv(self, run: str) -> list[str]:
+        path = str(self.chains_dir / f"{run}.json")
+        return ["--stop", "--run", path, "--reason", "other", "--detail", "no config"]
+
+    def test_stop_with_a_missing_config_and_a_state_path_records_the_stop(self):
+        run = self.init()
+        missing = self.tmp / "absent" / "config.yaml"
+        code, lines, payload = _run_main(["--config", str(missing), *self.stop_argv(run)])
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.state(run)["stage"], "stopped")
+        self.assert_marker(lines[-1], run, "stopped")
+
+    def test_needs_user_verdict_with_a_malformed_config_records_the_stop(self):
+        run = self.to_review()
+        self.config_path.write_text("project: [unclosed\n  : :\n", encoding="utf-8")
+        path = str(self.chains_dir / f"{run}.json")
+        code, lines, payload = _run_main(["--config", str(self.config_path), "--boundary", "--run", path,
+                                          "--stage", "review", "--verdict", "needs-user", "--detail", "x"])
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(self.state(run)["stop"]["reason"], "review-needs-user")
+        self.assert_marker(lines[-1], run, "stopped")
+
+    def test_a_malformed_config_on_another_action_prints_one_error_line(self):
+        self.init()
+        self.config_path.write_text("project: [unclosed\n  : :\n", encoding="utf-8")
+        code, lines, payload = _run_main(["--config", str(self.config_path), "--status"])
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("config", payload["error"])
+
+    def test_a_stem_run_with_no_config_refuses_with_one_line(self):
+        run = self.init()
+        missing = self.tmp / "absent" / "config.yaml"
+        code, lines, payload = _run_main(["--config", str(missing), "--stop", "--run", run,
+                                          "--reason", "other", "--detail", "x"])
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(self.state(run)["stage"], "design")
 
 
 class TestReviewFixes(_ChainBase):
@@ -532,6 +627,74 @@ class TestStatus(_ChainBase):
         code, lines, payload = self.call("--status")
         self.assertEqual((code, payload["chains"]), (0, []))
         self.assertEqual(lines, ["No plan chains."])
+
+
+# A wrapper that runs the script with the yaml module made unimportable.
+NO_YAML_WRAPPER = (
+    "import runpy, sys; script, config = sys.argv[1], sys.argv[2]; sys.modules['yaml'] = None; "
+    "sys.argv = [script, '--config', config, '--status']; runpy.run_path(script, run_name='__main__')"
+)
+
+
+class TestSecondReviewFixes(_ChainBase):
+    """One case per script finding of the second code review."""
+
+    def test_the_script_runs_without_pyyaml(self):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", NO_YAML_WRAPPER, str(SCRIPTS / "plan_chain.py"), str(self.config_path)],
+            capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout.strip().splitlines()[-1]), {"chains": []})
+
+    def test_a_failed_last_sprint_stays_unrecorded_and_resume_runs_it_again(self):
+        run = self.to_author()
+        code, _, payload = self.last_sprint(run, lint_exit="1")
+        self.assertEqual(code, 1, payload)
+        self.assertNotIn("1", self.state(run)["sprints"])
+        code, _, payload = self.call("--resume", "--run", run)
+        self.assertEqual((code, self.state(run)["stage"]), (0, "author"), payload)
+        code, _, payload = self.last_sprint(run)
+        self.assertEqual(code, 0, payload)
+        state = self.state(run)
+        self.assertEqual(state["stage"], "review")
+        self.assertTrue(state["sprints"]["1"]["last"])
+
+    def test_a_failed_hand_off_leaves_the_last_sprint_unrecorded(self):
+        self.configure(run=True, skip=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            planted = auto_run.main(["--config", str(self.config_path), "--init", "--plan", str(self.master_path)])
+        self.assertEqual(planted, 0, out.getvalue())
+        run = self.to_author()
+        code, _, payload = self.last_sprint(run)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(self.state(run)["stop"]["reason"], "other")
+        self.assertNotIn("1", self.state(run)["sprints"])
+
+    def test_a_missing_config_names_the_config_not_an_exit_code(self):
+        run = self.init()
+        # With no --config and no config.yaml found, load_config prints to stderr and calls sys.exit(1).
+        with mock.patch.object(plan_chain, "load_config", side_effect=SystemExit(1)):
+            code, lines, payload = _run_main(["--status", "--run", run])
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(payload["error"], "the config did not load: config.yaml not found or not loadable")
+
+    def test_a_stop_from_that_is_not_a_string_is_the_state_file_exit(self):
+        for bad in (["author"], {"stage": "author"}, 3):
+            with self.subTest(bad=bad):
+                run = self.init()
+                self.call("--stop", "--run", run, "--reason", "other", "--detail", "x")
+                path = self.chains_dir / f"{run}.json"
+                data = json.loads(path.read_text(encoding="utf-8"))
+                data["stop"]["from"] = bad
+                path.write_text(json.dumps(data), encoding="utf-8")
+                before = path.read_bytes()
+                code, lines, payload = self.call("--resume", "--run", run)
+                self.assertEqual(code, 2, payload)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":
