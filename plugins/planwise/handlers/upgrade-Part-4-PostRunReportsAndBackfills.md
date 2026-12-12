@@ -117,6 +117,8 @@ The current layout keeps two working folders one level down:
 | `{planwise_root}/plan-build/` | `{planwise_root}/{plans_dir}/Plan-Build/` |
 | `{planwise_root}/feedback-drafts/` and the loose files in `{planwise_root}/Feedback/` | `{planwise_root}/Feedback/Feedback-Drafts/` |
 
+In a linked git worktree, the destination is the main checkout's `Feedback/Feedback-Drafts/`, the folder `feedback-dir` prints.
+
 The script then does these things, in order:
 
 1. Creates `Plan-Build/` when no `plan-build/` exists. When `plan-build/` exists, it moves the folder and its files. When both exist, it moves file by file.
