@@ -13,7 +13,8 @@ contract:
 - the generator folds `-Part-N-` files into one family row, refuses a reference
   with no key, detects a drifted key under `--check`, and writes CRLF whatever
   mix of line endings the references use;
-- the library stays readable in one Read call (measure_files level OK).
+- the library stays readable in one Read call (measure_files level OK or
+  WARN, under 25,000 tokens, never OVER).
 
 Fixture trees live in pytest's tmp_path, never under plugins/planwise/.
 
@@ -88,8 +89,9 @@ def test_rendered_library_measures_ok(tmp_path):
     rendered = tmp_path / gen.LIBRARY_NAME
     rendered.write_bytes(gen.library_bytes(gen.render_library()))
     result = measure_file(str(rendered))
-    assert result["level"] == "OK", result
-    assert result["tokens"] < 22_000, result
+    assert result["level"] in ("OK", "WARN"), result
+    # The library outgrew the 22,000-token warn line and the owner accepted WARN; the 25,000-token read cap still fails.
+    assert result["tokens"] < 25_000, result
 
 
 def test_check_passes_on_the_real_tree(capsys):

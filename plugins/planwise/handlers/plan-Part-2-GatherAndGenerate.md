@@ -12,6 +12,8 @@ This file covers **Steps 1-8c**: gather and validate the plan details, create th
 
 Parse `$1` for the plan name. If `$1` is empty, use `AskUserQuestion` to collect it.
 
+In a plan chain (`context.plan_auto_run` true), bind every value below from the chain's Design Document and ask nothing, as [`plan-chaining.md`](plan-chaining.md) heading "Author Turn" says.
+
 <!-- AUTO-MODE: critical -->
 Use `AskUserQuestion` to collect:
 
@@ -152,6 +154,7 @@ Read `context.plan_authoring` once, before any file is generated, through `scrip
   2. For each session in order, dispatch `planwise:plan-author` once through the Agent tool, in the foreground. Pass `run_in_background: false`, because an omitted flag runs the agent in the background. Never set it to `true`. The prompt passes `plugin_root`, `planwise_root`, the session id in the `S{XX}-{YY}` form, the spec path, the `keys` output or the command `python -B "{plugin_root}/scripts/plan_build.py" keys --spec {spec_path} --session S{XX}-{YY}`, `{bodies_dir}`, the notes path and the plan bodies file, `{bodies_dir}/{Abbrev}-bodies-plan.md`, which the agent reads for context only. The prompt also passes the current timestamp for the notes file's `**Written At:**` line, because the agent has no clock. It states that the agent reads **and writes** the notes file: the agent updates it with `Edit` after each lint run.
   3. Act on the agent's status block, using the fields `agents/plan-author.md` defines (`TASK_STATUS`, `OUTPUT_FILES`, `KEYS_MISSING`, `ISSUES`, `NOTES_PATH`, `OPEN_QUESTIONS`). Never ask the agent for another block shape.
      - `BLOCKED`: put each open question from `ISSUES` to the user. Write each answer under the notes file's `## Decisions` and reset `## Open Questions` to `none`. Only then dispatch again for the same session. When `ISSUES` names a missing input instead, restore the input, then dispatch again. When `ISSUES` names a cited heading or symbol that no longer resolves, correct the spec or the Execution Input, then dispatch again. When `ISSUES` names a section that needs `## Plan-Specific Sections`, add `"Plan-Specific Sections"` to that document's `optional_sections` in the spec, run `keys` again, then dispatch again. Do not put any of these three causes to the user as an open question.
+       In a plan chain (`context.plan_auto_run` true), an open question takes its default or stops the chain by [`plan-chaining.md`](plan-chaining.md) heading "Stops", and never goes to the user.
      - `COMPLETE`: the session's lint shows `keys_missing=0` and `errors=0`, so go to the next session.
      - `PARTIAL`: dispatch again for the same session. The agent resumes from the notes file's `## Authoring Progress` row. If a re-dispatch returns `PARTIAL` and its `KEYS_MISSING` is not lower than the previous dispatch's, finish that session's bodies file inline, set its progress row to `complete`, and go to the next session. Read `KEYS_MISSING: unknown` as not lower.
      - A return with no `TASK_STATUS:` line: treat the dispatch as `PARTIAL`, because the agent stopped at its turn limit before it reported. Its bodies files are on disk, since it writes each block as it composes it. Run `python -B "{plugin_root}/scripts/plan_build.py" lint --spec {spec} --bodies-dir {bodies_dir} --session S{XX}-{YY}` first. When it prints `keys_missing=0 errors=0`, resume the same agent with `SendMessage` to its agent id, and ask only for Step 3 and Step 4. Otherwise resume it with a write-first instruction that names the document blocks still missing, because its context still holds the verified sources. See `references/dispatch-boundary-evidence.md` §4. Dispatch a fresh agent only when `SendMessage` is not listed or the resume also ends with no status block. A name in the deferred-tools list counts as present. Then apply the `PARTIAL` rule above to that dispatch, including its `KEYS_MISSING` fallback. For a return with no block, take `KEYS_MISSING` from the lint line you ran.
@@ -208,6 +211,8 @@ Then run `python -B "{plugin_root}/scripts/scaffold_plan.py" check-scope-line {p
 ### Step 8: Generate Task Files
 
 **Steps 8 through 8e repeat for EVERY Orchestration file created in Step 6 — every session of every sprint, not one per sprint.** Finish one session's task files before moving to the next, and one sprint's sessions before moving to the next sprint. Step 8d (Update Plans Index) is the one exception: it runs once, after every sprint has been scaffolded.
+
+In a plan chain (`context.plan_auto_run` true), each sprint ends its turn on the `--boundary --stage author` call of [`plan-chaining.md`](plan-chaining.md) heading "Author Turn".
 
 **Search the lessons index for the artifact classes this plan will touch, before authoring task files.**
 

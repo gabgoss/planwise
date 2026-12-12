@@ -16,7 +16,9 @@ Auto Mode is a harness-level execution flag that signals the skill is running un
 for example, when a handler is invoked as a subroutine by another handler, or when the user
 invokes a skill with `--auto` in a scripted context. An auto run of `/planwise run`
 (`--auto-run`) is Auto Mode plus session chaining: every convenience default below applies,
-and a critical question stops the run (see [auto-run.md](auto-run.md)). In Auto Mode, `AskUserQuestion` calls
+and a critical question stops the run (see [auto-run.md](auto-run.md)). An unattended plan chain of
+`/planwise plan` is Auto Mode plus stage chaining: every convenience default below applies, its
+plan-chain rows included, and a critical question stops the chain (see [plan-chain.md](plan-chain.md)). In Auto Mode, `AskUserQuestion` calls
 that are classified as **convenience** questions MUST be answered by inference (no prompt
 issued). Questions classified as **critical** MUST emit a `[!gate] User Decision Required`
 block and still attempt `AskUserQuestion`; if the harness auto-denies the question, the
@@ -238,5 +240,9 @@ Two rules follow, and a handler must satisfy both:
 | Candidate filing (run.md Phase 4, the closeout step between Step 4.2 and Step 4.3, auto run) | File every candidate of the session once, through the filing path of `references/backlog-creation-process.md` with its unattended branch. `auto_run.py --admit` checks the item caps first. A candidate that carries an open question is filed with `refined: false`. |
 | Backlog-phase candidate filing (backlog.md Phase 7, loop mode in an auto run) | File none. Record each candidate with `auto_run.py --loop-candidate`, which writes it to the run state. |
 | HALT question (backlog-Part-2-LoopMode.md, the HALT question, auto run) | Skip, the default. The halted item stays open and the auto run continues. |
+| Plan name (plan.md Step 0, plan chain) | Derive the name from the input: the design's title, or the subject of the prompt. Ask nothing. The abbreviation follows the "Abbreviation" row, and a collision stops the chain with `critical-question`. |
+| Open question with a documented default (plan authoring, plan chain) | Take the documented default, and record it under `## Decisions` in PlanNotes. A question on scope, architecture or an invariant is critical and stops the chain with `critical-question`. |
+| Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain) | Ask nothing. With `context.skip_review` false, the chain moves to stage `review` and the next turn runs `/planwise review --chain <chain id>`. With `context.skip_review` true, the chain skips the review, also for a plan with 2 or more sprints, and starts the auto run. This row replaces the Step 10 Q1 and Q2 rows inside a chain. |
+| Review fix pass (review.md `--chain`, plan chain) | Apply the review's findings once with no approval question, rebuild, and record the fix with the fix boundary. The chain then starts the auto run with no second review. A finding that needs a user decision records the verdict `needs-user`, which stops the chain with `review-needs-user`. |
 
 The only questions a loop run asks after setup are Q1, Q2, Q3 (in `specific` mode) and the HALT question for an item that died mid-work.

@@ -402,6 +402,7 @@ This file is the §14 expansion referenced from the Companion Files and Extracte
 > 1. The scaffolder counts `n_sprints_scaffolded_this_pass` — the number of distinct Sprint Plan files authored during the current `/planwise plan` invocation.
 > 2. If `n_sprints_scaffolded_this_pass ≥ 2`, the plan's Step-10 plan-review gate (in `handlers/plan-Part-3-VerifyConfirmAndReview.md`) MUST remove the "Skip to /planwise run" option. Only "Auto-review with /planwise review" or "Review manually first" remain.
 > 3. The session may defer the *content* review for cause (e.g., a follow-up session is already scheduled), but the explicit decision to defer MUST be recorded in the Master Plan's status note.
+> 4. `context.skip_review: true` overrides this gate. The key is the user's explicit choice to skip the review, and it also applies to a pass that authored 2 or more sprints. The key in `config.yaml` records the skip. In a plan chain, the chain state's `chain.review` value and the `**Plan Chain:**` line of the Step 9 confirmation record it too.
 >
 > WRONG — scaffold N sprints inline, declare the scaffold "done", proceed toward `/planwise run` without a review:
 >

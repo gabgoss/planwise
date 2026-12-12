@@ -156,7 +156,7 @@ For detailed documentation on every command, agents, configuration options, and 
 |---------|-------------|
 | `/planwise init` | Set up planwise in your project (once) |
 | `/planwise upgrade` | Refresh installed rules + config after a plugin update |
-| `/planwise plan [name]` | Create a new session plan |
+| `/planwise plan [name]` | Create a new session plan (with `context.plan_auto_run`, the chain continues into review and the auto run) |
 | `/planwise plan --scaffold [abbrev]` | Build a plan from a Discovery phase |
 | `/planwise review` | AI-review a plan before running it |
 | `/planwise run` | Execute a planned session (`--auto-run` works through the plan session after session) |

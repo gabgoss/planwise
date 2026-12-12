@@ -20,17 +20,25 @@ single-line JSON object:
               the lint exit code. When the chain hands off to the run, the
               script runs `auto_run.py --init` and prints the child's marker
               as its own last line
-  --stop      record a stop reason, set stage=stopped and print the marker
+  --stop      record a stop reason and the stage it stopped from, set
+              stage=stopped and print the marker
+  --resume    move a stopped chain back to the stage it stopped from, write
+              that stage's gate and print its marker; refuses any other stage
   --status    print one chain, or list every chain, in plain lines; never
               prints a marker line and writes nothing
 
-The marker is the last text line before the JSON line of --init, --boundary
-and --stop, from MARKER_FORMAT. `seq` is the length of the state's history.
+The marker is the last text line before the JSON line of --init, --boundary,
+--stop and --resume, from MARKER_FORMAT. `seq` is the length of the state's history.
 The close boundary ends the chain at stage `done` with no marker line.
 
 Exit codes: 0 ok; 1 usage error or refusal (a stop on a live chain writes the
 stop into the state and prints the marker); 2 state file missing or fails
 validation (the file is never touched on this path).
+
+A `--run` that is a path to the state file needs no readable config for --stop
+and for --boundary --stage review --verdict needs-user, so a chain stops even
+when config.yaml is missing or malformed. Any other call prints one error line
+when the config cannot load.
 
 `Plan-Chains/` holds `.json` files only, so no plan reader that globs `*.md`
 ever reads it as a plan file.
@@ -42,6 +50,13 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+try:
+    import yaml
+
+    HAS_YAML = True
+except ImportError:  # the script runs without PyYAML, as config_loader does
+    HAS_YAML = False
 
 # Import shared helpers from the sibling scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -84,8 +99,11 @@ STOP_OTHER = "other"
 STOP_REASONS = (STOP_BUILD_FAILED, STOP_CRITICAL_QUESTION, STOP_REVIEW_NEEDS_USER, STOP_OTHER)
 # The keys of the `review` record that the fix boundary reads and writes.
 REVIEW_KEYS = ("verdict", "at", "fix")
+# The gate each live stage takes when --resume moves a stopped chain back to it.
+RESUME_GATES = {"design": GATE_TOKENS, "author": GATE_TOKENS, "review": GATE_ALWAYS, "fix": GATE_ALWAYS,
+                "close": GATE_ALWAYS}
 
-ACTIONS = ("init", "boundary", "stop", "status")
+ACTIONS = ("init", "boundary", "stop", "resume", "status")
 
 # A key maps to the types its value may hold. `None` is valid until the stage that sets it.
 REQUIRED_KEYS = {
@@ -120,12 +138,18 @@ def chains_dir_of(config: dict) -> Path:
     return Path(config["_plans_dir"]) / CHAINS_DIRNAME
 
 
-def resolve_state_path(config: dict, run: str | None) -> Path:
+def is_state_path(run: str | None) -> bool:
+    return bool(run) and ("/" in run or "\\" in run or Path(run).is_absolute())
+
+
+def resolve_state_path(config: dict | None, run: str | None) -> Path:
     """A `--run` value is a file stem or a path to the state file."""
     if not run:
         raise LoopExit(EXIT_USAGE, "--run is required for this action")
-    if "/" in run or "\\" in run or Path(run).is_absolute():
+    if is_state_path(run):
         return Path(run)
+    if config is None:
+        raise LoopExit(EXIT_USAGE, "the config did not load: give --run the state file path")
     name = run if run.endswith(".json") else f"{run}.json"
     return chains_dir_of(config) / name
 
@@ -158,6 +182,9 @@ def load_state(path: Path) -> dict:
     chain = data["chain"]
     if not all(isinstance(chain.get(key), bool) for key in ("run", "review")):
         raise LoopExit(EXIT_STATE_FILE, f"state file chain record needs boolean run and review: {state_text(path)}")
+    stop = data["stop"]
+    if stop is not None and not isinstance(stop.get("from"), (str, type(None))):
+        raise LoopExit(EXIT_STATE_FILE, f"state file stop record needs a string or null from: {state_text(path)}")
     review = data["review"]
     if review is not None and any(key not in review for key in REVIEW_KEYS):
         raise LoopExit(EXIT_STATE_FILE,
@@ -196,20 +223,21 @@ def base_payload(state: dict, path: Path) -> dict:
             "resume": resume_command(state)}
 
 
-def gate_record(kind: str | None, config: dict) -> dict | None:
+def gate_record(kind: str | None, config: dict | None) -> dict | None:
     """The gate the hooks module reads before it compacts. A tokens gate carries the limit."""
     if kind == GATE_TOKENS:
-        return {"kind": GATE_TOKENS, "limit": get_plan_chain_config(config)["gate_limit"]}
+        return {"kind": GATE_TOKENS, "limit": get_plan_chain_config(config or {})["gate_limit"]}
     if kind == GATE_ALWAYS:
         return {"kind": GATE_ALWAYS, "limit": None}
     return None
 
 
 def write_stop(state: dict, path: Path, action: str, literal: str, detail: str) -> list[str]:
-    """Record a stop, save the state, and return the lines that end on the marker."""
+    """Record a stop and the stage it ended, save the state, and return the lines that end on the marker."""
+    stopped_from = state["stage"]
     state["stage"] = "stopped"
     state["gate"] = None
-    state["stop"] = {"reason": literal, "detail": detail, "action": action, "at": now_iso()}
+    state["stop"] = {"reason": literal, "detail": detail, "action": action, "from": stopped_from, "at": now_iso()}
     add_history(state, f"stop:{action}", f"{literal}: {detail}")
     save_state(path, state)
     return [f"Plan chain {state['run_id']} stopped: {literal}: {detail}", marker(state, path)]
@@ -272,7 +300,7 @@ def cmd_init(args, config: dict) -> int:
     return EXIT_OK
 
 
-def advance(state: dict, path: Path, config: dict, stage: str, gate_kind: str | None, event: str,
+def advance(state: dict, path: Path, config: dict | None, stage: str, gate_kind: str | None, event: str,
             detail: str) -> int:
     """Move to the next stage, write its gate, save, and print the marker."""
     state["stage"] = stage
@@ -308,8 +336,12 @@ def last_sprint_failures(config: dict, state: dict, lint_exit: int) -> list[str]
     return failures
 
 
-def hand_off(args, config: dict, state: dict, path: Path, event: str, detail: str) -> int:
-    """Run `auto_run.py --init` and relay its marker, or stop the chain on any other result."""
+def hand_off(args, config: dict, state: dict, path: Path, event: str, detail: str,
+             sprint: tuple[str, dict] | None = None) -> int:
+    """Run `auto_run.py --init` and relay its marker, or stop the chain on any other result.
+
+    `sprint` is the last sprint's record, written only when the hand-off succeeds.
+    """
     script = Path(__file__).resolve().parent / "auto_run.py"
     command = [sys.executable, "-B", str(script), "--init", "--plan", str(project_path(config, state["plan"]))]
     if args.config is not None:
@@ -329,6 +361,8 @@ def hand_off(args, config: dict, state: dict, path: Path, event: str, detail: st
     child_marker = human[-1] if human and human[-1].startswith(AUTO_RUN_MARKER_PREFIX) else None
     add_history(state, event, detail)
     if done.returncode == 0 and child_marker and payload.get("run"):
+        if sprint is not None:
+            state["sprints"][sprint[0]] = sprint[1]
         state["stage"] = "done"
         state["gate"] = None
         state["handoff"] = {"run": str(payload["run"]), "state": payload.get("state"), "marker": child_marker,
@@ -362,10 +396,12 @@ def boundary_author(args, config: dict, state: dict, path: Path) -> int:
         raise LoopExit(EXIT_USAGE, "--last-sprint needs --lint-exit <the exit code of the last lint>")
     if state["plan"] is None:
         raise LoopExit(EXIT_USAGE, "the chain records no Master Plan: run the design boundary first")
-    state["sprints"][str(args.sprint)] = {"at": now_iso(), "last": bool(args.last_sprint),
-                                          "lint_exit": args.lint_exit}
+    # The sprint record is written only once the boundary succeeds, so a stopped boundary leaves the
+    # sprint unrecorded and the resumed author turn runs that sprint's boundary again.
+    record = (str(args.sprint), {"at": now_iso(), "last": bool(args.last_sprint), "lint_exit": args.lint_exit})
     detail = f"sprint {args.sprint} authored"
     if not args.last_sprint:
+        state["sprints"][record[0]] = record[1]
         return advance(state, path, config, "author", GATE_TOKENS, "boundary:author", detail)
     failures = last_sprint_failures(config, state, args.lint_exit)
     if failures:
@@ -373,11 +409,11 @@ def boundary_author(args, config: dict, state: dict, path: Path) -> int:
         lines = write_stop(state, path, "boundary", STOP_BUILD_FAILED, "; ".join(failures))
         emit(lines, {**base_payload(state, path), "stop": STOP_BUILD_FAILED, "failures": failures})
         return EXIT_USAGE
-    if not state["chain"]["run"]:
-        return advance(state, path, config, "close", GATE_ALWAYS, "boundary:author", f"{detail}, the last sprint")
-    if state["chain"]["review"]:
-        return advance(state, path, config, "review", GATE_ALWAYS, "boundary:author", f"{detail}, the last sprint")
-    return hand_off(args, config, state, path, "boundary:author", f"{detail}, the last sprint")
+    if state["chain"]["run"] and not state["chain"]["review"]:
+        return hand_off(args, config, state, path, "boundary:author", f"{detail}, the last sprint", sprint=record)
+    state["sprints"][record[0]] = record[1]
+    next_stage = "review" if state["chain"]["run"] else "close"
+    return advance(state, path, config, next_stage, GATE_ALWAYS, "boundary:author", f"{detail}, the last sprint")
 
 
 def boundary_review(args, config: dict, state: dict, path: Path) -> int:
@@ -437,6 +473,21 @@ def cmd_stop(args, config: dict) -> int:
     return EXIT_OK
 
 
+def cmd_resume(args, config: dict | None) -> int:
+    path = resolve_state_path(config, args.run)
+    state = load_state(path)
+    if state["stage"] != "stopped":
+        raise LoopExit(EXIT_USAGE, f"chain {state['run_id']} is at stage {state['stage']}, not stopped: "
+                                   "only a stopped chain resumes", stage=state["stage"], state=state_text(path))
+    stopped_from = (state["stop"] or {}).get("from")
+    if stopped_from not in RESUME_GATES:
+        raise LoopExit(EXIT_USAGE, f"chain {state['run_id']} records no stage to resume", state=state_text(path))
+    reason = state["stop"].get("reason")
+    state["stop"] = None
+    return advance(state, path, config, stopped_from, RESUME_GATES[stopped_from], "resume",
+                   f"resumed at stage {stopped_from} after {reason}")
+
+
 def cmd_status(args, config: dict) -> int:
     if args.run:
         path = resolve_state_path(config, args.run)
@@ -482,6 +533,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--init", action="store_true", help="Create the chain and print the design marker.")
     parser.add_argument("--boundary", action="store_true", help="Record the end of a stage and print the next marker.")
     parser.add_argument("--stop", action="store_true", help="Record a stop reason and end the chain.")
+    parser.add_argument("--resume", action="store_true",
+                        help="Move a stopped chain back to the stage it stopped from and print its marker.")
     parser.add_argument("--status", action="store_true", help="Print one chain, or list every chain.")
     parser.add_argument("--run", default=None, help="Chain id (file stem) or path to the state file.")
     parser.add_argument("--input", choices=list(INPUTS), default=None, help="With --init: the input class.")
@@ -505,6 +558,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def stops_without_config(args, action: str) -> bool:
+    """A stop needs no config when `--run` is the state file path."""
+    if not is_state_path(args.run):
+        return False
+    return action == "stop" or (action == "boundary" and args.stage == "review" and args.verdict == "needs-user")
+
+
 def _fix_stdout() -> None:
     encoding = getattr(sys.stdout, "encoding", None)
     if encoding and encoding.lower() != "utf-8" and hasattr(sys.stdout, "reconfigure"):
@@ -517,12 +577,21 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
         actions = [name for name in ACTIONS if getattr(args, name)]
         if len(actions) != 1:
-            raise LoopExit(EXIT_USAGE, "give exactly one of --init, --boundary, --stop, --status")
+            raise LoopExit(EXIT_USAGE, "give exactly one of --init, --boundary, --stop, --resume, --status")
+        refusals = (OSError, ValueError, SystemExit) + ((yaml.YAMLError,) if HAS_YAML else ())
         try:
             config = load_config(Path(__file__), config_path=args.config)
-        except FileNotFoundError as exc:
-            raise LoopExit(EXIT_USAGE, str(exc))
-        handler = {"init": cmd_init, "boundary": cmd_boundary, "stop": cmd_stop, "status": cmd_status}[actions[0]]
+        except refusals as exc:  # one line, never a traceback
+            if isinstance(exc, SystemExit):
+                # load_config exits with a bare status code, which reads as "1".
+                message = "config.yaml not found or not loadable"
+            else:
+                message = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+            if not stops_without_config(args, actions[0]):
+                raise LoopExit(EXIT_USAGE, f"the config did not load: {message}")
+            config = None
+        handler = {"init": cmd_init, "boundary": cmd_boundary, "stop": cmd_stop, "resume": cmd_resume,
+                   "status": cmd_status}[actions[0]]
         return handler(args, config)
     except LoopExit as exc:
         emit([exc.message], {"error": exc.message, **exc.extra})

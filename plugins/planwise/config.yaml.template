@@ -87,9 +87,10 @@ context:
   # A quoted word, a number or null reads as false, and /planwise doctor
   # reports the key.
   plan_auto_run: false
-  # skip_review: true skips the review of the plan in the chain, including the
-  # review of a plan with two or more sprints. false (the default) reviews the
-  # plan, applies one fix pass, then starts the run. Read by the plan handler.
+  # skip_review: true skips the review of every plan, chain or not, including
+  # the review of a plan with two or more sprints. false (the default) reviews
+  # the plan; in a chain it applies one fix pass, then starts the run. Read by
+  # the plan handler.
   # Accepted values: a YAML boolean, as for plan_auto_run.
   skip_review: false
   # Model and effort level of an unattended auto run. `auto_run.py --init`

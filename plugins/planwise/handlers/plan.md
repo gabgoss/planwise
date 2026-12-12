@@ -10,7 +10,7 @@ This handler spans **three files**, split by step range because the combined tex
 | 2 | [`plan-Part-2-GatherAndGenerate.md`](plan-Part-2-GatherAndGenerate.md) | Steps 1, 2, 3, 4-7, 8, 8b, 8c | Gather and validate the plan details, create the folder structure, generate the plan files and task files, and validate the token estimates |
 | 3 | [`plan-Part-3-VerifyConfirmAndReview.md`](plan-Part-3-VerifyConfirmAndReview.md) | Steps 8d, 8e, 9, 9a, 9b, 10, Validation Checklist, Deferred Authoring | Update the plans index, populate the Verification Commands, confirm the output, harmonize the pass, gate the plan review, and check completeness |
 
-Reading order by mode: Standard mode reads this file, then Part 2, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, and Part 2 when it follows a Step 3, 4-7, 8 or 8c link.
+Reading order by mode: Standard mode reads this file, then Part 2, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, and Part 2 when it follows a Step 3, 4-7, 8 or 8c link. A plan chain, with `context.plan_auto_run` true or the argument `--auto-resume`, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3, 4-7, 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
 
 ## Table of Contents
 
@@ -138,12 +138,20 @@ This status is the **execution gate**. The `/planwise run` command checks this b
 
 Before gathering information, check the user's prompt for **Discovery Mode** and **Scaffolding Mode** indicators. Check Discovery first — it is upstream of Scaffolding.
 
+**Input class.** Classify the argument once, before mode detection. An `--auto-resume <chain id>` argument is no input and is never classified. An argument that names an existing file is a design file. Inline text with a markdown heading line, or over 200 words, is an inline design. A single token with no spaces is a plan name, and goes straight to Step 1 as before. Any other text is a bare prompt.
+
+**Plan chain.** Read `context.plan_auto_run` from `config.yaml`, and read an absent key as false.
+- With the argument `--auto-resume <chain id>`, read [`plan-chaining.md`](plan-chaining.md) and run the section that the chain's stage names. Check this first, and start no new chain.
+- In a plan chain (`context.plan_auto_run` true), finish the Discovery and Scaffolding detection of this step first, the `--scaffold` flag included. Only when the result is Standard, read [`plan-chaining.md`](plan-chaining.md) and follow its Start Turn instead of the rest of this step. A Discovery or Scaffolding result runs as written.
+- With `context.plan_auto_run` false and no `--auto-resume`, continue with this step as written.
+
 #### Plan-Mode Design Pass (`--plan-mode`)
 
 | Indicator | Action |
 |-----------|--------|
 | `--plan-mode` flag, and the mode detection below, phrases and implicit indicators included, resolves to Standard, in an interactive session with Auto Mode not active | Run the two-turn flow below |
 | `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs an interactive Standard plan`, then continue |
+| No `--plan-mode` flag, `context.plan_auto_run` false, a bare prompt by Step 0's input class (a multi-word prompt, never a single-token plan name), and mode detection resolves to Standard in an interactive session with Auto Mode not active | Plan mode is the default entry. When the tool list holds `EnterPlanMode` (a name in the deferred-tools list counts as present), call it in this turn, design, write the plan-mode file and call `ExitPlanMode`. The person answers its dialog. Then continue with Steps 1-9 as turn 2 does |
 
 The flag runs ahead of mode detection only to be noticed. Turn 1 first finishes the rest of Step 0's mode detection. It runs the flow only when the result is Standard. Any other mode prints the ignored line and continues.
 
@@ -164,6 +172,7 @@ This step adopts an approved plan-mode design into the plan folder. [Standard St
 4. **Time the write.** The `build` command guards its output folder, so the two plan types write the copy at different times. The fallback path runs no guard, so it writes the copy with the Master Plan.
    - A Meta plan writes the copy before its first `build`. The guard reads `Meta-{Abbrev}/`, and the copy sits in the parent of that folder.
    - A Standard plan writes the copy after the first `build` that writes `{Abbrev}-build-manifest.json`. The guard reads the plan folder, and it refuses a folder that holds files and no manifest.
+   - In a plan chain, `plan_build.py register` writes the copy in the design turn, before any `build`, and writes the manifest with it, so this step writes no copy. See [`plan-chaining.md`](plan-chaining.md) heading "Design Turn".
 5. **Cite.** The Master Plan cites the copy as the approved design. [Part 2](plan-Part-2-GatherAndGenerate.md#steps-4-7-generate-files) gives the Standard citation, and [Discovery Step 4](plan-discovery.md#discovery-step-4-generate-meta-plan-files) gives the Meta citation.
 
 #### Discovery Mode (Meta-Plan Creation)

@@ -145,6 +145,10 @@ If you approved a design in plan mode, Claude copies that plan file into the pla
 
 This takes a Discovery plan you've already written and automatically builds out all the sprints and tasks from it.
 
+#### Plan chain
+
+Set `context.plan_auto_run` to `true` and one `/planwise plan <prompt>` carries the whole chain. A bare prompt enters plan mode first, and the design is registered at once. Claude then authors the plan sprint by sprint, compacts the session at the token limit (`context.token_saver_session_checkpoint.window`), reviews the plan or skips the review, and starts the [auto run](#auto-run). The chain runs in a terminal or under `claude --bg`. A stop needs you: `plan --auto-resume <chain id>` re-enters it. With the key `false`, the default, `plan` works as described above.
+
 #### How `plan` works
 
 ```mermaid
@@ -175,6 +179,8 @@ You'll get a report with an **APPROVED** or **NEEDS_FIXES** verdict, written alo
 
 > **Why review?** Catching problems in a plan is much cheaper than catching them mid-execution. Think of it like proofreading before you hit send.
 
+A [plan chain](#plan-chain) starts this review itself (`review --chain <chain id>`) and applies one fix pass. `context.skip_review: true` skips the review, including for a plan of 2 or more sprints.
+
 #### How `review` works
 
 ```mermaid
@@ -203,6 +209,8 @@ You approve once, before the first task starts.
 Before that prompt, `run` checks every gate in the plan for a versioned plugin path other than the installed one. A gate like that keeps running the old tool after an upgrade and still reports OK. When `run` finds one, it dispatches nothing and lists each stale gate in the approval prompt. You choose to route the installed path, re-scaffold the task files, or proceed anyway.
 
 If you need to stop mid-session, don't worry — planwise saves a recovery file so you can pick up exactly where you left off. `--resume` re-enters from that file when it shows a complete mid-session stop.
+
+A [plan chain](#plan-chain) ends by starting the [auto run](#auto-run), with no command typed.
 
 #### Auto run
 
@@ -613,7 +621,7 @@ flowchart LR
 | Command | What it does |
 |---------|-------------|
 | `/planwise init` | Set up planwise in your project (once) |
-| `/planwise plan [name]` | Create a new session plan |
+| `/planwise plan [name]` | Create a new session plan (with `context.plan_auto_run`, the chain continues into review and the auto run) |
 | `/planwise plan --scaffold [abbrev]` | Build a plan from a Discovery phase |
 | `/planwise review` | AI-review a plan before running it |
 | `/planwise run` | Execute a planned session |
@@ -673,6 +681,8 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `build_commands.default` | Command to verify builds after changes | `echo '...'` |
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |
+| `context.plan_auto_run` | Whether one `/planwise plan` continues into review and the [auto run](#auto-run) (see [Plan chain](#plan-chain)). `true` turns the chain on. No command-line flag does | `false` |
+| `context.skip_review` | Whether `/planwise plan` skips the review, for every plan, chain or not. `true` skips it, a plan of 2 or more sprints included | `false` |
 | `context.launch_model`, `context.launch_effort` | Model and effort level in the [auto run](#auto-run) launch line. The effort is `low`, `medium`, `high`, `xhigh` or `max` | `opus`, `high` |
 | `context.auto_run_land` | Whether an [auto run](#auto-run) that completes its plan pushes its branch onto `origin`'s default branch. `on` pushes, as a fast-forward only. `off` pushes nothing. Any other value reads as `off` | `on` |
 | `context.auto_run_questions` | What an [auto run](#auto-run) does with a filed item that holds an unanswered question. `leave-open` files the item with the question open, and the backlog loop excludes it. `stop` ends the run at the boundary with the stop `unanswered-question`. `assume` answers each question that names a recommended option, marked `Assumed:`, and never answers an item from a refused tool call. Any other value reads as `leave-open` | `leave-open` |
@@ -720,7 +730,7 @@ planwise/                           # Plugin root
   templates/                        # Markdown templates
   manifests/                        # Artifact manifest and agent history
   seed/                             # Index file seeds for init
-  scripts/                          # Python scripts (backlog + index-reconcile utilities, init_project.py, token_saver.py, structural_compare.py, list_plans.py, skill_preflight.py (the zero-call list, the upgrade card and the plan Config Gate) and scaffold_plan.py (the plan skeleton render), plan_build.py (the plan build driver: keys, lint, build, add-sessions) and plan_add_sessions.py (its add-sessions mode), auto_run.py (the auto run's state file))
+  scripts/                          # Python scripts (backlog + index-reconcile utilities, init_project.py, token_saver.py, structural_compare.py, list_plans.py, skill_preflight.py (the zero-call list, the upgrade card and the plan Config Gate) and scaffold_plan.py (the plan skeleton render), plan_build.py (the plan build driver: keys, lint, build, add-sessions, register) and plan_add_sessions.py (its add-sessions mode), plan_register.py (its register mode) and plan_chain.py (the plan chain's state file), auto_run.py (the auto run's state file))
   hooks/                            # hooks.json and register.ts — the compaction-and-re-entry module for the backlog loop and the auto run (logic in loop/ and auto-run/); agent-guard.ts — the task-runner dispatch guard (plugin option agent_guard: reports by default, refuses when set to deny); update-check.ts and update-banner.tsx — the session update check and its banner (plugin option update_check: on, offline or off)
   examples/                         # Sample outputs
   config.yaml.template              # Config template
