@@ -88,6 +88,8 @@ const harness = (
     read?: (path: string) => Promise<unknown>
     /** A session root that holds planwise/config.yaml, so draft feedback resolves a drafts dir. */
     configRoot?: string
+    /** The `$.session.usage()` script. Absent, the read throws, as on a build without the call. */
+    usage?: () => Promise<unknown>
   } = {},
 ) => {
   const hooks = new Map<string, { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown }>()
@@ -119,7 +121,11 @@ const harness = (
         return t
       },
     },
-    session: { compact: (o?: unknown) => (calls.compact++, steers.push(o), (opts.compact ?? (async () => ({})))()), root: async () => opts.configRoot ?? Promise.reject(new Error('no root')) },
+    session: {
+      compact: (o?: unknown) => (calls.compact++, steers.push(o), (opts.compact ?? (async () => ({})))()),
+      root: async () => opts.configRoot ?? Promise.reject(new Error('no root')),
+      usage: () => (opts.usage ?? (async () => Promise.reject(new Error('no usage'))))(),
+    },
     command: { run: (o?: unknown) => (calls.runCommand++, issued.push(o), (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
     fs: {
       read: (path: string) => (reads.push(path), (opts.read ?? (async () => runFile('plan')))(path)),
@@ -1323,4 +1329,234 @@ test('auto guard 14: a subagent\'s non-plan prompt is denied in an auto-run turn
   assert.equal(left.nexts.length, 1)
   const h = await intoRunPhase()
   assertDenied(await h.ask('Bash', { agent_id: 'a1' }), 'Bash')
+})
+
+// The plan chain. The state keys are those plan_chain.py --init writes, as plan-chain-decide.test.ts copies them.
+const CHAIN_STATE = '/proj/planwise/Plans/Plan-Chains/C1.json'
+const chainMarker = (stage: string, seq: number, state = CHAIN_STATE) => `PLANWISE PLAN CHAIN: run=C1 seq=${seq} stage=${stage} state=${state}`
+const chainState = (stage: string, seq: number, mode = 'unattended', gate: unknown = { kind: 'tokens', limit: 400000 }): string =>
+  JSON.stringify({
+    schema_version: 1, run_id: 'C1', created: '2026-12-12T13:11:05-06:00', seq, stage, mode, chain: { run: false, review: true },
+    input: 'prompt', plan: null, design: null, gate, sprints: {}, review: null, handoff: null, stop: null,
+    history: Array.from({ length: seq }, () => ({ at: '2026-12-12T13:11:05-06:00', event: 'step', detail: 'x' })),
+  })
+/** A usage result in the shape the live read gave: `context.tokens`, `window` and `percent`. */
+const usageOf = (tokens: number) => async () => ({ context: { tokens, window: 1000000, percent: 11 } })
+const CHAIN_RESUME = `resume with /planwise plan --auto-resume C1 (state file ${CHAIN_STATE})`
+
+/** Drives one chain marker through its boundary. The state file agrees with the marker unless `files` says otherwise. */
+const intoChain = async (stage: string, seq: number, o: { mode?: string; gate?: unknown; usage?: () => Promise<unknown>; files?: Record<string, string>; state?: string } = {}) => {
+  const files = o.files ?? { [o.state ?? CHAIN_STATE]: chainState(stage, seq, o.mode, o.gate) }
+  const h = autoHarness(files, o.usage === undefined ? {} : { usage: o.usage })
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Stage done.\n' + chainMarker(stage, seq, o.state))
+  await h.fire()
+  return { h, files }
+}
+
+test('chain 1: stage author with a tokens gate below the limit re-enters plan --auto-resume with no compaction', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(113174) })
+  assert.equal(h.calls.compact, 0)
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume C1' }])
+  assert.ok(h.logs.includes('plan chain: compaction skipped (113174 tokens below the limit 400000); re-entering run C1'))
+  assert.ok(h.logs.includes('plan chain: re-entry resolved for run C1'))
+})
+
+test('chain 2: at the limit, and with the gate of kind always, the boundary compacts once', async () => {
+  for (const [name, o] of [
+    ['at the limit', { usage: usageOf(400000) }],
+    ['kind always', { gate: { kind: 'always', limit: null }, usage: usageOf(10) }],
+  ] as const) {
+    const { h } = await intoChain('author', 2, o)
+    assert.equal(h.calls.compact, 1, name)
+    assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume C1' }], name)
+    assert.ok(h.logs.includes('plan chain: compacted; re-entering run C1'), name)
+  }
+})
+
+test('chain 3: a usage read with no context.tokens, or one that throws, reads null and a tokens gate compacts once', async () => {
+  for (const [name, usage] of [
+    ['no context', async () => ({ tokens: 10 })],
+    ['context without tokens', async () => ({ context: { window: 1000000 } })],
+    ['tokens not a number', async () => ({ context: { tokens: '10' } })],
+    ['throws', async () => Promise.reject(new Error('usage is not available'))],
+  ] as const) {
+    const { h } = await intoChain('author', 2, { usage })
+    assert.equal(h.calls.compact, 1, name)
+    assert.equal(h.calls.runCommand, 1, name)
+  }
+})
+
+test('chain 4: stage review re-enters review --chain with the marker state path, and with the id for a path with a space', async () => {
+  const { h } = await intoChain('review', 5, { gate: { kind: 'always', limit: null } })
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: `review --chain ${CHAIN_STATE}` }])
+  const spaced = '/home/my plans/C1.json'
+  const { h: s } = await intoChain('review', 5, { gate: { kind: 'always', limit: null }, state: spaced })
+  assert.deepEqual(s.issued, [{ command: 'planwise:planwise', args: 'review --chain C1' }])
+})
+
+test('chain 5: stages done and stopped start nothing', async () => {
+  for (const stage of ['done', 'stopped']) {
+    const { h } = await intoChain(stage, 6, { gate: null })
+    assert.equal(h.calls.compact, 0, stage)
+    assert.equal(h.calls.runCommand, 0, stage)
+  }
+})
+
+test('chain 6: the same marker twice is latched, and the marker with seq plus one is not', async () => {
+  const { h, files } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.complete(chainMarker('author', 2))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1, 'the repeated marker is latched')
+  files[CHAIN_STATE] = chainState('author', 3)
+  h.complete(chainMarker('author', 3))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 2, 'the next seq is not latched')
+})
+
+test('chain 7: a state file that disagrees with the marker re-enters nothing and logs the chain resume line', async () => {
+  const { h } = await intoChain('author', 3, { files: { [CHAIN_STATE]: chainState('author', 2) } })
+  assert.equal(h.calls.compact, 0)
+  assert.equal(h.calls.runCommand, 0)
+  assert.deepEqual(h.logs.filter((l) => l.startsWith('plan chain:')), [`plan chain: state check failed for run C1 at seq 3; nothing re-entered; ${CHAIN_RESUME}`])
+})
+
+test('chain 8: stage design arms the re-entered turn, and ExitPlanMode is answered in it', async () => {
+  const { h } = await intoChain('design', 1, { mode: 'attended', usage: usageOf(10) })
+  h.run('turn.start', {})
+  const { answer, nexts } = await h.ask('ExitPlanMode')
+  assert.equal((answer as { decision?: { behavior?: string } }).decision?.behavior, 'allow')
+  assert.equal(nexts.length, 0)
+  assert.ok(h.logs.includes('plan exit: answered ExitPlanMode (context=plan-session, mode=previous)'))
+})
+
+test('chain 9: an unattended chain keeps its flag across a turn end with no marker, and the next turn denies both prompts', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.complete('The workflow runs in the background.')
+  h.run('turn.start', {})
+  const question = await askQuestion(h)
+  assert.equal(question.nexts, 0)
+  assert.ok(String((question.answer as { deny?: unknown }).deny).includes('unattended plan chain'))
+  const prompt = await h.ask('Bash')
+  assert.deepEqual(prompt.answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended plan chain asks no one. Add an allow rule for Bash to run it without a prompt, or stop the chain and give this as the stop reason.' } })
+  assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of chain C1'))
+  assert.ok(h.logs.includes('plan chain: denied the permission prompt for Bash in an unattended turn of chain C1'))
+})
+
+test('chain 10: in an attended chain, and with no chain marker, both hooks call next', async () => {
+  const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
+  const none = autoHarness({})
+  await none.run('session.start', { isInteractive: true })
+  none.complete('Plain answer.')
+  for (const s of [h, none]) {
+    assert.deepEqual(await askQuestion(s), { answer: 'NEXT', nexts: 1 })
+    const { answer, nexts } = await s.ask('Bash')
+    assert.equal(answer, 'NEXT')
+    assert.equal(nexts.length, 1)
+  }
+})
+
+test('chain 11: a chain turn that ends on error logs the chain resume line', async () => {
+  const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.run('turn.complete', { reason: 'error', answer: '' })
+  assert.ok(h.logs.includes(`plan chain: the turn ended on error; ${CHAIN_RESUME}`))
+})
+
+test('chain 12: an auto-run marker after a chain clears the chain flag and takes the auto-run path', async () => {
+  const { h, files } = await intoChain('author', 2, { usage: usageOf(10) })
+  files[STATE] = autoState('run', 3)
+  h.run('turn.start', {})
+  h.complete('Plan built.\n' + autoMarker('run', 3))
+  await h.fire()
+  assert.deepEqual(h.issued.at(-1), { command: 'planwise:planwise', args: 'run --auto-resume A1' })
+  h.run('turn.start', {})
+  h.complete('Session closed with no marker.')
+  assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 })
+})
+
+test('chain 13: a quoted auto-run marker above a final chain marker takes the chain path only', async () => {
+  const files = { [CHAIN_STATE]: chainState('author', 2), [STATE]: autoState('run', 3) }
+  const h = autoHarness(files, { usage: usageOf(10) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(`The run will print:\n${autoMarker('run', 3)}\nNow:\n${chainMarker('author', 2)}`)
+  await h.fire()
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume C1' }])
+})
+
+test('chain 14: an unattended chain turn that ends on error, or in a session that is not interactive, clears the flag', async () => {
+  for (const end of ['error', 'not interactive']) {
+    const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+    if (end !== 'error') await h.run('session.start', { isInteractive: false })
+    h.run('turn.start', {})
+    h.run('turn.complete', end === 'error' ? { reason: 'error', answer: '' } : { reason: 'answer', answer: 'Done.' })
+    h.run('turn.start', {})
+    assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 }, end)
+    assert.equal((await h.ask('Bash')).answer, 'NEXT', end)
+  }
+})
+
+test('chain 15: a chain boundary that fails its state check clears the unattended flag of its own run', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.complete('Stage done.\n' + chainMarker('author', 3))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 1, 'the state file still reads seq 2')
+  h.run('turn.start', {})
+  assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 })
+  assert.equal((await h.ask('Bash')).answer, 'NEXT')
+})
+
+test('chain 16: a turn that starts during the reads of a skipped compaction defers the re-entry until it ends', async () => {
+  let typed = false
+  const files = { [CHAIN_STATE]: chainState('author', 2) }
+  const h: Harness = autoHarness(files, {
+    usage: async () => {
+      if (!typed) (typed = true), h.run('turn.start', {})
+      return { context: { tokens: 10 } }
+    },
+  })
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Stage done.\n' + chainMarker('author', 2))
+  await h.fire()
+  assert.equal(h.calls.runCommand, 0, 'no re-entry while the typed turn runs')
+  h.complete('Typed reply.')
+  await h.fire()
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume C1' }])
+})
+
+test('chain 17: a mode or a gate that changes during compaction re-enters nothing and logs the chain resume line', async () => {
+  const always = { kind: 'always', limit: null }
+  for (const after of [chainState('author', 2, 'unattended', always), chainState('author', 2, 'attended', { kind: 'tokens', limit: 1 })]) {
+    const files = { [CHAIN_STATE]: chainState('author', 2, 'attended', always) }
+    const h = autoHarness(files, { compact: async () => ((files[CHAIN_STATE] = after), {}) })
+    await h.run('session.start', { isInteractive: true })
+    h.complete('Stage done.\n' + chainMarker('author', 2))
+    await h.fire()
+    assert.equal(h.calls.compact, 1)
+    assert.equal(h.calls.runCommand, 0)
+    assert.ok(h.logs.includes(`plan chain: the state file changed during compaction for run C1 at seq 2; nothing re-entered; ${CHAIN_RESUME}`))
+  }
+})
+
+test('chain 18: a chain turn that ends with no marker logs the chain resume line, unless an agent still runs', async () => {
+  const line = `plan chain: the turn ended with no marker; ${CHAIN_RESUME}`
+  const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.complete('Summary, and no marker.')
+  assert.ok(h.logs.includes(line))
+  const { h: w } = await intoChain('author', 2, { usage: usageOf(10) })
+  w.run('turn.start', {})
+  w.run('turn.start', { agentId: 'w1' })
+  w.complete('The workflow runs in the background.')
+  assert.ok(!w.logs.includes(line))
+})
+
+test('chain 19: the design arming expires when no turn starts in time', async () => {
+  const { h } = await intoChain('design', 1, { mode: 'attended', usage: usageOf(10) })
+  await h.fire(EXPIRY_MS)
+  const { answer, nexts } = await h.ask('ExitPlanMode')
+  assert.equal(answer, 'NEXT')
+  assert.equal(nexts.length, 1)
 })

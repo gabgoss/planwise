@@ -34,10 +34,20 @@ import { endsOnLoopMarker, isPlanModeMarker } from './plan-exit/marker.ts'
 import { AUTO_RUN_CONTEXT, LEFT_TO_USER, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
 import { decide as decideWorkflow } from './workflow-approval/decide.ts'
 import { LEFT_AS_DECIDED, answeredLine as workflowAnsweredLine } from './workflow-approval/names.ts'
+import { chainKeyOf, checkChainState, decideChain, gateDecision } from './plan-chain/decide.ts'
+import type { ChainStateView } from './plan-chain/decide.ts'
+import { CHAIN_LOG_PREFIX, ENDED_CHAIN_STAGES, GATE_TOKENS } from './plan-chain/names.ts'
+import type { ChainMode } from './plan-chain/names.ts'
+import type { ChainMarker } from './plan-chain/parse-marker.ts'
+import { parseChainMarker } from './plan-chain/parse-marker.ts'
+import { chainReentryArgs, chainResumeCommand } from './plan-chain/reentry.ts'
+import { chainSteerText } from './plan-chain/steer-text.ts'
 
 type Host = {
   after: (ms: number, fn: () => void) => Timer
   compact: (instructions: string) => Promise<{ skip?: string }>
+  /** The session's context token count before any compaction, or null when the read fails or has no count. */
+  usage: () => Promise<number | null>
   runCommand: (command: string, args: string) => Promise<unknown>
   listCommands: () => Promise<CommandInfo[]>
   read: (path: string) => Promise<unknown>
@@ -81,10 +91,21 @@ type Session = {
    * A re-entry boundary, an ended marker and a session end clear it too.
    */
   pendingAgents: Set<string>
+  /**
+   * The plan chain whose re-entered turn runs now, or null. Set just before the chain's re-entry command.
+   * An attended chain's turn end clears it. An unattended chain keeps it across turn ends, so a turn that a
+   * background notification wakes stays unattended. An ended chain marker, an auto marker and session end clear it.
+   */
+  chainTurn: ChainTurn | null
+  /** Key of the chain boundary that set the 'plan-session' arming, or null. Only that boundary's release clears it. */
+  chainArmKey: string | null
 }
 
 /** The auto run one turn belongs to. The state path is null when this session holds no state file for it. */
 type AutoTurn = { runId: string; statePath: string | null }
+
+/** The plan chain one turn belongs to, with the mode its state file gave. A null mode counts as attended. */
+type ChainTurn = { runId: string; statePath: string; mode: ChainMode | null }
 
 /** The lines one boundary logs. Each marker kind keeps its own prefix. */
 type Say = {
@@ -101,7 +122,22 @@ type Say = {
  * What the boundary runs after compaction, and whether that turn may be armed for a plan dialog.
  * `runPhase` arms the auto-run plan context. `auto` names the run the re-entered turn belongs to.
  */
-type Entry = { args: string; arm: boolean; runPhase?: boolean; auto?: AutoTurn | null }
+type Entry = {
+  args: string
+  arm: boolean
+  runPhase?: boolean
+  auto?: AutoTurn | null
+  /** Arms the 'plan-session' context for the re-entered turn: a chain's design stage. */
+  planSession?: boolean
+  /** The chain the re-entered turn belongs to. Only a chain boundary sets it. */
+  chain?: ChainTurn
+}
+
+/** A chain's resume line: what stopped, the chain's own resume command, and its state file. */
+const chainResumeLine = (what: string, run: ChainTurn): string => {
+  const command = chainResumeCommand(run.runId)
+  return `${CHAIN_LOG_PREFIX} ${what}; ${command === null ? 'resume from the state file' : `resume with ${command}`} (state file ${run.statePath})`
+}
 
 /**
  * The resume line: what stopped, the command that picks the run up again, and the state file when
@@ -147,6 +183,21 @@ const QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended auto run: no one is present to answer. ' +
   'Take the default the handler names for this question, or stop the run and give the question as the stop reason.'
 
+/** The deny message a non-plan permission prompt gets in an unattended plan chain turn. */
+const chainPermissionDenied = (tool: string): string =>
+  `${tool} needs a permission prompt, and an unattended plan chain asks no one. ` +
+  `Add an allow rule for ${tool} to run it without a prompt, or stop the chain and give this as the stop reason.`
+
+/** The deny message a plan dialog the module cannot answer gets in an unattended plan chain turn. */
+const chainPlanDialogDenied = (tool: string): string =>
+  `${tool} opens a plan dialog that no one answers in an unattended plan chain. ` +
+  'Continue without it, or stop the chain and give this as the stop reason.'
+
+/** The refusal a question gets in an unattended plan chain turn. */
+const CHAIN_QUESTION_DENIED =
+  'AskUserQuestion is refused in an unattended plan chain: no one is present to answer. ' +
+  'Take the default the handler names for this question, or stop the chain and give the question as the stop reason.'
+
 /**
  * One boundary: the latch key, the run id, the steer text and the two checks around compaction.
  * The loop marker, the auto-run marker and the auto-run loop end each build one.
@@ -156,11 +207,18 @@ type Descriptor = {
   runId: string
   /** Runs before compaction. False logs its own note, releases the latch and compacts nothing. Absent means admitted. */
   admit?: (host: Host) => Promise<boolean>
+  /**
+   * Runs after the admit check and before compaction. A string skips the compaction and names why; the
+   * boundary goes on to `resolve`. Null compacts. Absent compacts, as every non-chain boundary does.
+   */
+  gate?: (host: Host) => Promise<string | null>
   /** The compaction instructions, built after the admit check passed. */
   steer: () => string
   /** Runs after compaction. Null logs its own note, releases the latch and runs nothing. */
   resolve: (host: Host) => Promise<Entry | null>
   say: Say
+  /** The run id of a chain boundary. A failed chain boundary clears the unattended chain turn of this run. */
+  chainRun?: string
 }
 
 /** The loop marker's lines. Their text is unchanged from the loop-only module. */
@@ -281,6 +339,91 @@ const autoDescriptor = (marker: AutoMarker): Descriptor => {
   }
 }
 
+/** The plan chain's lines, in the same shapes as the auto run's. Every abandon line is a chain resume line. */
+const chainSay = (run: ChainTurn): Say => ({
+  abandoned: () => chainResumeLine(`abandoned after ${MAX_DEFERRALS} deferrals`, run),
+  compacted: (skipped) =>
+    skipped === undefined
+      ? `${CHAIN_LOG_PREFIX} compacted; re-entering run ${run.runId}`
+      : `${CHAIN_LOG_PREFIX} compaction skipped (${skipped}); re-entering run ${run.runId}`,
+  resolved: () => `${CHAIN_LOG_PREFIX} re-entry resolved for run ${run.runId}`,
+  rejected: (why) => chainResumeLine(`re-entry rejected: ${why}`, run),
+  failed: (why) => chainResumeLine(`boundary failed: ${why}`, run),
+  unrun: () => chainResumeLine('no planwise skill to re-enter', run),
+})
+
+/**
+ * The token count of one usage read: its `context.tokens` when that is a finite number, else null.
+ * A null reading makes a token gate compact.
+ */
+const usageTokensOf = (usage: unknown): number | null => {
+  if (typeof usage !== 'object' || usage === null) return null
+  const context = (usage as { context?: unknown }).context
+  if (typeof context !== 'object' || context === null) return null
+  const tokens = (context as { tokens?: unknown }).tokens
+  return typeof tokens === 'number' && Number.isFinite(tokens) ? tokens : null
+}
+
+/**
+ * The boundary of one live chain marker. The state file must agree with the marker before compaction
+ * and again after it. The gate and the mode come from that check, and the args from the marker's
+ * stage, run id and state path, so the review stage re-enters by the state path.
+ */
+const chainDescriptor = (marker: ChainMarker): Descriptor => {
+  const run: ChainTurn = { runId: marker.runId, statePath: marker.statePath, mode: null }
+  const check = async (host: Host): Promise<{ view: ChainStateView; args: string } | null> => {
+    const view = checkChainState((await readText(host, marker.statePath)) ?? '', marker)
+    const args = view === null ? null : chainReentryArgs(marker.stage, marker.runId, marker.statePath)
+    if (view === null || args === null) {
+      host.uiLog(chainResumeLine(`state check failed for run ${marker.runId} at seq ${marker.seq}; nothing re-entered`, run))
+      return null
+    }
+    return { view, args }
+  }
+  let admitted: { view: ChainStateView; args: string } | null = null
+  return {
+    key: chainKeyOf(marker),
+    runId: marker.runId,
+    admit: async (host) => {
+      admitted = await check(host)
+      return admitted !== null
+    },
+    gate: async (host) => {
+      const gate = admitted?.view.gate ?? null
+      // Only a token gate reads the usage. A failed read is null, and a null reading compacts.
+      const tokens = gate !== null && gate.kind === GATE_TOKENS ? await host.usage() : null
+      const decision = gateDecision(gate, tokens)
+      if (decision.compact) return null
+      return `${tokens} tokens below the limit ${gate?.limit}`
+    },
+    steer: () =>
+      chainSteerText({
+        runId: marker.runId,
+        statePath: marker.statePath,
+        stage: marker.stage,
+        args: admitted?.args ?? '',
+        closed: `the turn that handed the chain to stage ${marker.stage}`,
+      }),
+    resolve: async (host) => {
+      const checked = await check(host)
+      if (checked === null) return null
+      // The compaction summary names the admitted command, and the admitted mode and gate. Run no other one.
+      if (admitted === null || checked.args !== admitted.args || !sameView(checked.view, admitted.view)) {
+        host.uiLog(chainResumeLine(`the state file changed during compaction for run ${marker.runId} at seq ${marker.seq}; nothing re-entered`, run))
+        return null
+      }
+      const chain: ChainTurn = { runId: marker.runId, statePath: marker.statePath, mode: checked.view.mode }
+      return { args: checked.args, arm: false, planSession: marker.stage === 'design', chain }
+    },
+    say: chainSay(run),
+    chainRun: marker.runId,
+  }
+}
+
+/** Whether two state checks agree on the parts the state file may change: the mode and the gate. */
+const sameView = (a: ChainStateView, b: ChainStateView): boolean =>
+  a.mode === b.mode && (a.gate === null || b.gate === null ? a.gate === b.gate : a.gate.kind === b.gate.kind && a.gate.limit === b.gate.limit)
+
 /** The loop run file's `auto_run` key, or null when the file has none. An unreadable file has none. */
 const autoRunOf = async (host: Host, marker: LoopMarker): Promise<string | null> => {
   const text = await readText(host, marker.statePath)
@@ -315,6 +458,13 @@ function hostOf($: EngineInterface): Host {
   return {
     after: (ms: number, fn: () => void) => $.clock.after(ms, fn),
     compact: (instructions: string) => $.session.compact({ instructions }),
+    usage: async () => {
+      try {
+        return usageTokensOf(await $.session.usage())
+      } catch {
+        return null
+      }
+    },
     runCommand: (command: string, args: string) => $.command.run({ command, args }),
     listCommands: () => $.command.list(),
     read: (path: string) => $.fs.read(path),
@@ -350,12 +500,23 @@ export function register(on: On, options: PluginOptions) {
     autoTurn: null,
     liveAgents: new Set(),
     pendingAgents: new Set(),
+    chainTurn: null,
+    chainArmKey: null,
   }
+
+  /** The chain turn when it is unattended, or null. Only an unattended chain refuses questions and prompts. */
+  const unattendedChain = (): ChainTurn | null => (session.chainTurn !== null && session.chainTurn.mode === 'unattended' ? session.chainTurn : null)
 
   /** Sets or clears the auto-turn flag, and hands it to the build_plan permission step. */
   const setAutoTurn = (run: AutoTurn | null): void => {
     session.autoTurn = run
-    setUnattended(run !== null)
+    setUnattended(run !== null || unattendedChain() !== null)
+  }
+
+  /** Sets or clears the chain turn, and hands the unattended flag to the build_plan permission step. */
+  const setChainTurn = (run: ChainTurn | null): void => {
+    session.chainTurn = run
+    setUnattended(session.autoTurn !== null || unattendedChain() !== null)
   }
 
   /** Logs a failure of one hook or of the boundary. Never throws. */
@@ -373,12 +534,14 @@ export function register(on: On, options: PluginOptions) {
   const disarm = (): void => {
     cancelPlanWait()
     session.planContext = 'none'
+    session.chainArmKey = null
   }
 
   /** Arms the turn after a plan-mode marker. The arming expires when no turn starts in time. */
   const armPlanSession = (host: Host): void => {
     cancelPlanWait()
     session.planContext = 'plan-session'
+    session.chainArmKey = null
     const timer = host.after(PLAN_SESSION_WAIT_MS, () => {
       // Only the arming this timer was set for may expire here.
       if (session.planTimer === timer) disarm()
@@ -391,8 +554,13 @@ export function register(on: On, options: PluginOptions) {
    * Only a boundary's own arming is cleared: an older boundary must not wipe a newer plan-mode arming.
    */
   const release = (d: Descriptor): void => {
+    // A failed chain boundary that still holds the latch ends its run's unattended turn: nothing re-enters it.
+    const chain = unattendedChain()
+    if (d.chainRun !== undefined && session.lastKey === d.key && chain !== null && chain.runId === d.chainRun) setChainTurn(null)
     session.lastKey = releaseLatch(session.lastKey, d.key)
     if (session.planContext === 'loop' || session.planContext === AUTO_RUN_CONTEXT) disarm()
+    // A chain boundary clears only the 'plan-session' arming it set itself, never a plan-mode marker's.
+    else if (session.planContext === 'plan-session' && session.chainArmKey === d.key) disarm()
   }
 
   /**
@@ -470,24 +638,44 @@ export function register(on: On, options: PluginOptions) {
       if (!(await d.admit(host))) return release(d)
       if (!isCurrent(token, session.token)) return
     }
-    let skipped: string | undefined
-    try {
-      skipped = (await host.compact(d.steer())).skip
-    } catch {
-      // Compaction rejects while a turn still runs: treat it as a deferral.
-      return retry(host, d, token, deferrals, stepOf({ turnRunning: true, pendingQuestion: false, deferrals, max: MAX_DEFERRALS }))
+    // The gate runs after the admit check. A skip goes straight on to resolve, with no compaction.
+    const gated = d.gate === undefined ? null : await d.gate(host)
+    if (d.gate !== undefined && !isCurrent(token, session.token)) return
+    let skipped: string | undefined = gated ?? undefined
+    if (gated === null) {
+      try {
+        skipped = (await host.compact(d.steer())).skip
+      } catch {
+        // Compaction rejects while a turn still runs: treat it as a deferral.
+        return retry(host, d, token, deferrals, stepOf({ turnRunning: true, pendingQuestion: false, deferrals, max: MAX_DEFERRALS }))
+      }
     }
     // Nothing is awaited between the checks below and the re-entry.
     const entry = await d.resolve(host)
     if (!isCurrent(token, session.token)) return
     if (entry === null) return release(d)
+    // With no compaction to reject it, a turn or a question opened during the reads still defers the re-entry.
+    if (gated !== null) {
+      const again = stepOf({ turnRunning: session.turnRunning, pendingQuestion: session.pendingQuestion, deferrals, max: MAX_DEFERRALS })
+      if (again !== 'go') return retry(host, d, token, deferrals, again)
+    }
     host.uiLog(d.say.compacted(skipped))
     // The only sets of 'loop' and 'auto-run', and only while the session is idle. A run-phase re-entry
     // gets the auto-run context. Otherwise the re-entered turn is armed for a plan item.
     disarm()
     const idle = !session.turnRunning && !session.pendingQuestion
     if (entry.runPhase === true && idle) session.planContext = AUTO_RUN_CONTEXT
-    else if (entry.arm && session.armKey === d.key && idle) session.planContext = 'loop'
+    else if (entry.planSession === true && idle) {
+      // A chain's design turn: its plan dialogs are answered as a plan-mode turn's are.
+      session.planContext = 'plan-session'
+      session.chainArmKey = d.key
+      // The arming expires when no turn starts in time, as a plan-mode marker's does.
+      const key = d.key
+      const timer = host.after(PLAN_SESSION_WAIT_MS, () => {
+        if (session.planTimer === timer && session.chainArmKey === key) disarm()
+      })
+      session.planTimer = timer
+    } else if (entry.arm && session.armKey === d.key && idle) session.planContext = 'loop'
     // The handler prints its marker after the work it waits on. An agent still tracked at this
     // re-entry must not hold back the re-entered turn's resume line, so the boundary clears both sets.
     session.liveAgents.clear()
@@ -495,11 +683,15 @@ export function register(on: On, options: PluginOptions) {
     // The auto-turn flag is set just before the command: its own turn end clears it.
     const auto = entry.auto ?? null
     setAutoTurn(auto)
+    // A chain re-entry sets its chain turn the same way. Its mode decides whether the turn is unattended.
+    const chain = entry.chain ?? null
+    if (chain !== null) setChainTurn(chain)
     await host.runCommand(skillName, entry.args).then(
       () => host.uiLog(d.say.resolved()),
       (err: unknown) => {
         // A late rejection clears only the flag this re-entry set, never a newer one.
         if (auto !== null && session.autoTurn === auto) setAutoTurn(null)
+        if (chain !== null && session.chainTurn === chain) setChainTurn(null)
         release(d)
         host.uiLog(d.say.rejected(err instanceof Error ? err.message : String(err)))
       },
@@ -519,6 +711,19 @@ export function register(on: On, options: PluginOptions) {
     if (decision.action === 'none') return
     session.autoRun = { runId: marker.runId, statePath: marker.statePath }
     begin(host, autoDescriptor(marker), true)
+  }
+
+  /** A chain marker on the final line. An ended chain clears the memory and the flag; a live one starts a boundary. */
+  const onChainMarker = (host: Host, marker: ChainMarker): void => {
+    if (ENDED_CHAIN_STAGES.includes(marker.stage)) {
+      setChainTurn(null)
+      session.liveAgents.clear()
+      session.pendingAgents.clear()
+      return
+    }
+    const decision = decideChain({ marker, lastKey: session.lastKey, turnRunning: false, pendingQuestion: session.pendingQuestion })
+    if (decision.action === 'none') return
+    begin(host, chainDescriptor(marker), true)
   }
 
   /** A loop marker with nothing remaining. Only a run file that names an auto run starts a boundary. */
@@ -586,6 +791,12 @@ export function register(on: On, options: PluginOptions) {
       hostOf($).uiLog(`${AUTO_LOG_PREFIX} refused AskUserQuestion in an unattended turn of run ${session.autoTurn.runId}`)
       return { deny: QUESTION_DENIED }
     }
+    // An unattended chain turn has no one to answer either. An attended chain's question reaches the person.
+    const chain = unattendedChain()
+    if (chain !== null) {
+      hostOf($).uiLog(`${CHAIN_LOG_PREFIX} refused AskUserQuestion in an unattended turn of chain ${chain.runId}`)
+      return { deny: CHAIN_QUESTION_DENIED }
+    }
     session.pendingQuestion = true
     try {
       return await next(e)
@@ -612,24 +823,41 @@ export function register(on: On, options: PluginOptions) {
     // So does the auto-turn flag. A turn of the run that ends on another reason, or with no marker, logs the resume line.
     const autoTurn = session.autoTurn
     setAutoTurn(null)
+    // An unattended chain keeps its flag across an answer end in an interactive session: a background notification
+    // may wake its next turn. Any other end stops the chain, and an attended chain's turn ends here.
+    const chainTurn = session.chainTurn
+    if (chainTurn !== null && (unattendedChain() === null || e.reason !== 'answer' || !session.interactive)) setChainTurn(null)
     if (e.reason !== 'answer') {
       if (autoTurn !== null) hostOf($).uiLog(resumeLine(`the turn ended on ${e.reason}`, autoTurn))
+      if (chainTurn !== null) hostOf($).uiLog(chainResumeLine(`the turn ended on ${e.reason}`, chainTurn))
       return next(e)
     }
     // A session that is not interactive starts no boundary, so a turn of the run stops here.
     if (!session.interactive) {
       if (autoTurn !== null) hostOf($).uiLog(resumeLine('an auto run needs an interactive session', autoTurn))
+      if (chainTurn !== null) hostOf($).uiLog(chainResumeLine('a plan chain needs an interactive session', chainTurn))
       return next(e)
     }
-    // First the auto marker, which counts only on the final line.
+    // First the auto marker, which counts only on the final line. It ends any chain turn.
     const auto = parseAutoMarker(e.answer)
     if (auto !== null) {
+      setChainTurn(null)
       onAutoMarker(hostOf($), auto)
+      return next(e)
+    }
+    // Then the chain marker, also on the final line only, before the loop marker.
+    const chainMarker = parseChainMarker(e.answer)
+    if (chainMarker !== null) {
+      onChainMarker(hostOf($), chainMarker)
       return next(e)
     }
     const marker = parseLoopMarker(e.answer)
     // A background agent of the turn may still run. Its notification wakes the main loop, so say that instead.
     if (autoTurn !== null && marker === null) hostOf($).uiLog(noMarkerLine(autoTurn, session.liveAgents.size, session.pendingAgents.size))
+    // A chain turn with no chain marker stops the chain, unless a background agent's notification will wake it.
+    if (chainTurn !== null && marker === null && session.liveAgents.size + session.pendingAgents.size === 0) {
+      hostOf($).uiLog(chainResumeLine('the turn ended with no marker', chainTurn))
+    }
     // The loop end goes to its own check before decide(), which answers 'remaining-zero' for it. Not awaited.
     if (marker !== null && marker.remaining === 0) {
       const host = hostOf($)
@@ -655,7 +883,13 @@ export function register(on: On, options: PluginOptions) {
   on('classic.PermissionRequest', async ($, e, next) => {
     const host = hostOf($)
     if (!PLAN_TOOLS.includes(e.tool_name)) {
-      if (session.autoTurn === null) return next(e)
+      if (session.autoTurn === null) {
+        // An attended chain, and a session with no chain, leave the prompt to the person.
+        const chain = unattendedChain()
+        if (chain === null) return next(e)
+        host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of chain ${chain.runId}`)
+        return { decision: { behavior: 'deny', message: chainPermissionDenied(e.tool_name) } }
+      }
       host.uiLog(`${AUTO_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of run ${session.autoTurn.runId}`)
       return { decision: { behavior: 'deny', message: permissionDenied(e.tool_name) } }
     }
@@ -666,6 +900,11 @@ export function register(on: On, options: PluginOptions) {
       if (session.autoTurn !== null) {
         host.uiLog(`${AUTO_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of run ${session.autoTurn.runId}`)
         return { decision: { behavior: 'deny', message: planDialogDenied(e.tool_name) } }
+      }
+      const chain = unattendedChain()
+      if (chain !== null) {
+        host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of chain ${chain.runId}`)
+        return { decision: { behavior: 'deny', message: chainPlanDialogDenied(e.tool_name) } }
       }
       host.uiLog(LEFT_TO_USER, 'debug')
       return next(e)
@@ -699,6 +938,7 @@ export function register(on: On, options: PluginOptions) {
     session.token += 1
     disarm()
     session.armKey = null
+    setChainTurn(null)
     setAutoTurn(null)
     session.liveAgents.clear()
     session.pendingAgents.clear()
