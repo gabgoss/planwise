@@ -248,6 +248,122 @@ def test_migrate_in_a_worktree_is_idempotent(tmp_path):
     assert _migrate(wt_config) is None
 
 
+def test_migrate_in_a_worktree_rewrites_only_the_worktrees_config_key(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    _write_draft(wt_config.parent / "feedback-drafts", "a.md", "a")
+
+    _migrate(wt_config)
+
+    assert layout_migrate._feedback_key_value(wt_config) == "Feedback/Feedback-Drafts"
+    assert layout_migrate._feedback_key_value(main_config) == "feedback-drafts"
+
+
+def test_migrate_in_a_worktree_with_no_sources_still_rewrites_the_key(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    expected = (main_config.parent / FEEDBACK_REL).resolve()
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert report.state == "already present"
+    assert report.path.resolve() == expected
+    assert layout_migrate._feedback_key_value(wt_config) == "Feedback/Feedback-Drafts"
+    assert not expected.exists()
+
+
+def test_migrate_in_a_worktree_keeps_a_custom_folder_and_reports_the_main_checkouts_path(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="custom/drafts")
+    draft = _write_draft(wt_config.parent / "feedback-drafts", "a.md", "a")
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert report.state == "kept"
+    assert report.moved == 0
+    assert report.path.resolve() == (main_config.parent / "custom" / "drafts").resolve()
+    assert draft.is_file()
+    assert layout_migrate._feedback_key_value(wt_config) == "custom/drafts"
+
+
+def test_migrate_in_a_plain_checkout_keeps_a_custom_folder_under_its_own_root(tmp_path):
+    main_config, _ = _make_pair(tmp_path, feedback_dir="custom/drafts")
+
+    report = layout_migrate.migrate_feedback_drafts(main_config.parent, main_config)
+
+    assert report is not None
+    assert report.state == "kept"
+    assert report.path.resolve() == (main_config.parent / "custom" / "drafts").resolve()
+
+
+def test_migrate_in_a_plain_checkout_moves_into_its_own_folder(tmp_path):
+    main_config, _ = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    root = main_config.parent
+    _write_draft(root / "feedback-drafts", "a.md", "a")
+
+    report = layout_migrate.migrate_feedback_drafts(root, main_config)
+
+    assert report is not None
+    assert report.state == "moved"
+    assert report.path.resolve() == (root / FEEDBACK_REL).resolve()
+    assert (root / FEEDBACK_REL / "a.md").read_text(encoding="utf-8") == "a"
+    assert layout_migrate._feedback_key_value(main_config) == "Feedback/Feedback-Drafts"
+
+
+def test_migrate_in_a_worktree_creates_nothing_when_the_main_checkout_has_no_planwise_folder(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    draft = _write_draft(wt_config.parent / "feedback-drafts", "a.md", "a")
+    shutil.rmtree(main_config.parent)
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert report.state == "kept"
+    assert "nothing moved" in report.note
+    assert not main_config.parent.exists()
+    assert draft.read_text(encoding="utf-8") == "a"
+    assert layout_migrate._feedback_key_value(wt_config) == "feedback-drafts"
+
+
+def test_migrate_in_a_worktree_lists_the_main_checkouts_old_drafts_as_left(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    main_draft = _write_draft(main_config.parent / "feedback-drafts", "m.md", "m")
+    _write_draft(main_config.parent / "Feedback", "loose.md", "l")
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert report.state == "already present"
+    assert any("main checkout feedback-drafts/ holds 1 file" in item for item in report.left), report.left
+    assert any("main checkout Feedback/ holds 1 loose file" in item for item in report.left), report.left
+    assert main_draft.read_text(encoding="utf-8") == "m"
+
+
+def test_migrate_in_a_worktree_keeps_the_moved_state_beside_the_main_checkouts_leftovers(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    expected = (main_config.parent / FEEDBACK_REL).resolve()
+    _write_draft(main_config.parent / "feedback-drafts", "m.md", "m")
+    _write_draft(wt_config.parent / "feedback-drafts", "a.md", "a")
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert report.state == "moved"
+    assert report.moved == 1
+    assert (expected / "a.md").is_file()
+    assert any("main checkout feedback-drafts/" in item for item in report.left), report.left
+
+
+def test_migrate_in_a_plain_checkout_reports_no_main_checkout_leftovers(tmp_path):
+    main_config, _ = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    root = main_config.parent
+    _write_draft(root / "feedback-drafts", "a.md", "a")
+
+    report = layout_migrate.migrate_feedback_drafts(root, main_config)
+
+    assert report is not None
+    assert report.left == []
+
+
 def _feedback_dir_command(config_path: Path):
     """Run `feedback-dir --config <path>` and return its exit code and stdout."""
     buf = io.StringIO()

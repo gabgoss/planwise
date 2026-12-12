@@ -32,6 +32,7 @@ import shutil
 from pathlib import Path
 
 import config_loader
+import install_check
 
 # The old and the new names. The old names are the only place they still appear.
 LEGACY_PLAN_BUILD = "plan-build"
@@ -188,6 +189,19 @@ def _rewrite_feedback_key(config_path: Path) -> tuple[bool, str]:
     return False, ""
 
 
+def _main_checkout_leftovers(main_root: Path) -> list[str]:
+    """Old drafts that sit in the main checkout. A run from a worktree never moves them."""
+    out = []
+    count = _count_files(main_root / LEGACY_FEEDBACK_DRAFTS)
+    if count:
+        out.append(f"main checkout {LEGACY_FEEDBACK_DRAFTS}/ holds {count} file(s), so run the migration from the main checkout")
+    parent = main_root / FEEDBACK_PARENT
+    loose = sum(1 for p in parent.iterdir() if p.is_file()) if parent.is_dir() else 0
+    if loose:
+        out.append(f"main checkout {FEEDBACK_PARENT}/ holds {loose} loose file(s), so run the migration from the main checkout")
+    return out
+
+
 def migrate_feedback_drafts(planwise_dir: Path, config_path: Path) -> LayoutReport | None:
     """Move old drafts into `Feedback/Feedback-Drafts/` and point `feedback_dir` there.
 
@@ -195,8 +209,11 @@ def migrate_feedback_drafts(planwise_dir: Path, config_path: Path) -> LayoutRepo
     there is nothing to move, so a current install stays silent. A custom
     `project.feedback_dir` is kept, and the report says so. In a linked git worktree the
     destination is the main checkout's folder, as `config_loader.resolve_feedback_dir` returns it.
+    A worktree run moves only the worktree's own old drafts. It lists the main checkout's old
+    drafts as left in place. It moves nothing when the main checkout has no planwise folder.
     """
     root = Path(planwise_dir)
+    main_root = install_check.main_checkout_root(root)
     dst = config_loader.resolve_feedback_dir(root, NEW_FEEDBACK_DIR)
     value = _feedback_key_value(Path(config_path))
     normalized = None if value is None else value.replace("\\", "/").strip("/")
@@ -211,12 +228,21 @@ def migrate_feedback_drafts(planwise_dir: Path, config_path: Path) -> LayoutRepo
     parent = root / FEEDBACK_PARENT
     loose = sorted(p for p in parent.iterdir() if p.is_file()) if parent.is_dir() else []
     has_legacy = legacy.is_dir() and _count_files(legacy) > 0
+    leftovers = _main_checkout_leftovers(main_root) if main_root is not None else []
     if not has_legacy and not loose:
+        quiet = None
         if is_legacy and Path(config_path).is_file():
             _changed, note = _rewrite_feedback_key(Path(config_path))
             if note:
-                return LayoutReport("Feedback drafts", "already present", dst, note=note)
-        return None
+                quiet = LayoutReport("Feedback drafts", "already present", dst, note=note)
+        if leftovers:
+            quiet = quiet or LayoutReport("Feedback drafts", "already present", dst)
+            quiet.left.extend(leftovers)
+        return quiet
+
+    if main_root is not None and not main_root.is_dir():
+        return LayoutReport("Feedback drafts", "kept", dst,
+                            note=f"the main checkout has no planwise folder at {main_root}; nothing moved")
 
     dst.mkdir(parents=True, exist_ok=True)
     report = LayoutReport("Feedback drafts", "moved", dst)
@@ -230,6 +256,7 @@ def migrate_feedback_drafts(planwise_dir: Path, config_path: Path) -> LayoutRepo
             report.left.append(f"{FEEDBACK_PARENT}/{path.name} ({reason})")
     if report.left:
         report.state = "merged"
+    report.left.extend(leftovers)
     if is_legacy and Path(config_path).is_file():
         _changed, report.note = _rewrite_feedback_key(Path(config_path))
     return report
