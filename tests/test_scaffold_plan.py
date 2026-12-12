@@ -1191,3 +1191,30 @@ def test_render_reports_a_residual_failure_in_one_line(tmp_path, capsys, monkeyp
     out = capsys.readouterr().out.splitlines()
     assert out == [("REFUSED: the render failed on a lint-clean spec (ValueError: first second). "
                     "Fix: correct the spec; lint-spec did not catch this case.")]
+
+
+def _scaffold_render_names():
+    """Every public module-level name scaffold_render.py defines: its functions, classes and assignments."""
+    import ast
+
+    import scaffold_render
+
+    tree = ast.parse(Path(scaffold_render.__file__).read_text(encoding="utf-8"))
+    names = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.append(node.name)
+        elif isinstance(node, ast.Assign):
+            names.extend(t.id for t in node.targets if isinstance(t, ast.Name))
+    if not names:
+        raise RuntimeError("scaffold_render.py defines no module-level name; the re-export test would see nothing")
+    return sorted(n for n in names if not n.startswith("_"))
+
+
+@pytest.mark.parametrize("name", _scaffold_render_names())
+def test_split_keeps_every_render_name_on_scaffold_plan(name):
+    """The render engine moved to scaffold_render.py; every name it defines still resolves on scaffold_plan."""
+    import scaffold_render
+
+    assert hasattr(sp, name), f"scaffold_plan no longer re-exports {name} from scaffold_render"
+    assert getattr(sp, name) is getattr(scaffold_render, name)

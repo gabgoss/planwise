@@ -301,7 +301,7 @@ def test_card_counts_an_abbreviation_with_only_a_master_plan(project):
 
 
 def test_card_addon_failure_keeps_the_eight_lines(project, monkeypatch):
-    def broken():
+    def broken(config=None):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(plan_preflight, "fill_inventory", broken)
@@ -318,9 +318,9 @@ def test_card_addon_failure_keeps_the_eight_lines(project, monkeypatch):
 def test_card_stderr_from_a_field_never_reaches_the_card(project, monkeypatch):
     real = plan_preflight.fill_inventory
 
-    def noisy():
+    def noisy(config=None):
         print("Warning: noisy field", file=sys.stderr)
-        return real()
+        return real(config)
 
     monkeypatch.setattr(plan_preflight, "fill_inventory", noisy)
     lines, err = run_card_in_process(project, monkeypatch)

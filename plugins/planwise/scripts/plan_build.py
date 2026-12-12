@@ -20,7 +20,7 @@ Commands (run with `python -B`):
 
     Project root. The spec lint and the `Role` cells resolve a path against the project
     root that --config names. Without --config, or when it cannot be read, the root is the
-    working directory.
+    working directory. The render also receives the same config, or None in those two cases.
 
     keys --spec SPEC.json [--session SXX-YY] [--templates DIR] [--config FILE]
         Render in memory and print the keys of every document, in tree order:
@@ -767,6 +767,11 @@ def name_caps(args):
     return caps
 
 
+def render_config(args):
+    """The loaded `--config` dict, or None. `name_caps` already prints the one NOTE for a config that cannot be read."""
+    return sp.load_render_config(getattr(args, "config", None))
+
+
 def load_or_refuse(spec_path):
     """The spec at `spec_path`, or None after a refusal."""
     spec, err = sp.load_spec(spec_path)
@@ -783,11 +788,12 @@ def refuse_errors(errors, label, fix):
     print(f"REFUSED: {len(errors)} {label} error(s). Fix: {fix}")
 
 
-def render_core(spec_path, templates_dir, date=None, caps=None, spec=None, project_root=None):
+def render_core(spec_path, templates_dir, date=None, caps=None, spec=None, project_root=None, config=None):
     """Lint the core spec, cut its over-cap names, render it and cut its omissions. Print the refusal and return None on failure.
 
     `caps` is the `plan_names` caps dict, and the shipped defaults apply when it is None. Each cut prints a NOTE line.
     `spec` skips the file read. `project_root` is where the lint and the `Role` cells look for a path (default: the working directory).
+    `config` is the loaded project config dict, or None, and the render receives it.
     """
     spec = load_or_refuse(spec_path) if spec is None else spec
     if spec is None:
@@ -812,7 +818,7 @@ def render_core(spec_path, templates_dir, date=None, caps=None, spec=None, proje
         if errors:
             return refuse_errors(errors, "estimate", "give the task both output_k and working_k as numbers, "
                                  "and each tokens_k a finite figure that is not negative.")
-        files, _rec = sp.render_all(core, templates_dir, date, project_root)
+        files, _rec = sp.render_all(core, templates_dir, date, project_root, config)
         files = omit_files(files, plan, templates_dir)
         return core, files, doc_index(files, templates_dir)
     except DocIdError as exc:
@@ -1328,7 +1334,8 @@ def render_command(args, date=None):
     caps = name_caps(args)
     spec = load_or_refuse(args.spec)
     root = sp.config_root(getattr(args, "config", None))
-    built = render_core(args.spec, args.templates, date, caps, spec, root) if spec is not None else None
+    config = render_config(args)
+    built = render_core(args.spec, args.templates, date, caps, spec, root, config) if spec is not None else None
     session = getattr(args, "session", None)
     if built and session and session != PLAN_GROUP and session not in {session_of(d) for d in built[2]}:
         print(f"REFUSED: session {session} is not in the spec. Fix: pass a session such as S01-01.")
