@@ -117,7 +117,7 @@ The current layout keeps two working folders one level down:
 | `{planwise_root}/plan-build/` | `{planwise_root}/{plans_dir}/Plan-Build/` |
 | `{planwise_root}/feedback-drafts/` and the loose files in `{planwise_root}/Feedback/` | `{planwise_root}/Feedback/Feedback-Drafts/` |
 
-In a linked git worktree, the destination is the main checkout's `Feedback/Feedback-Drafts/`, the folder `feedback-dir` prints.
+In a linked git worktree, the destination is the main checkout's `Feedback/Feedback-Drafts/`, the folder `feedback-dir` prints. The report line may then name a path outside the worktree. The run lists the main checkout's own old drafts as left in place. It moves nothing when the main checkout has no planwise folder.
 
 The script then does these things, in order:
 
