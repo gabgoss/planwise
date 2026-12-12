@@ -16,13 +16,15 @@ Rules, each named after the reviewer check it mechanises (the checks live in
     has a ``## Verification Commands`` heading. The section holds at least one
     ``{...-cmd}`` placeholder row or at least one concrete command line in a
     fenced block under a ``**Before`` or ``**After`` label. A template slot such as ``{cmd_after_1}`` left in the section
-    is a slot nobody filled, never a command.
+    is a slot nobody filled, never a command. A ``{run:...}`` stock row of the
+    Per-File-Type table is neither.
 
 ``per-type-commands`` (Reviewer Checks 034, 035 and 036)
     Notebook output carries an execution command. Code output carries a lint
-    command, and a format command too when the section uses the placeholder
-    table. Database-write output carries a connectivity check in the Before
-    block, never only in the After block.
+    command, and a format command too when the section carries an author
+    placeholder. Database-write output carries a connectivity check in the
+    Before block, never only in the After block. With ``--config``, a command
+    that contains the config's ``build_commands.lint`` value is a lint command.
 
 ``verify-callout`` (Reviewer Check 015)
     A task whose output is runnable (code, a notebook or a migration) carries a
@@ -101,6 +103,19 @@ shape: ``{cmd_before_N}`` and ``{cmd_after_N}`` are slots, and a section whose
 only fenced lines are slots, comments or ``<!-- NEEDS-COMMAND -->`` markers
 holds no command.
 
+Author command evidence. A per-type rule credits only what the author wrote.
+That is a concrete line in a fence under a ``**Before`` or ``**After`` label,
+a Per-File-Type cell the author filled, or an author placeholder:
+``{lint-cmd}``, ``{format-cmd}``, ``{exec-cmd}``, ``{notebook-exec-cmd}`` or
+``{per_type_lint_cmd}``. An unlabelled fence, such as a WRONG/CORRECT
+exemplar, is never evidence. Nor is a stock row of ``{run:...}`` literals,
+which the runner fills at run time, so a notebook task names its execution
+command itself. A filled cell satisfies a rule only through the same command
+patterns as a fenced line, so filler or a test command in the ``.py`` row is
+no lint command. An unfilled ``{per_type_lint_cmd}`` satisfies the lint half
+by the placeholder contract: the build refuses a task file that still carries
+an unfilled FILL marker, so a built task never relies on it.
+
 Exemption. The comment ``<!-- VERIFICATION: not-applicable (reason) -->`` with
 a non-empty reason, outside a fenced block, exempts the file from every rule
 except the four cross-repo rules.
@@ -124,7 +139,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
-from markdown_parser import extract_headings
+import scaffold_render
+from config_loader import find_config_upward, load_config
+from markdown_parser import extract_headings, split_row_cells_code_aware
 
 EXIT_CLEAN = 0
 EXIT_FINDING = 1
@@ -158,8 +175,14 @@ _BLOCKQUOTE_RE = re.compile(r"^\s*>[ \t]?")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _FENCE_RE = re.compile(r"^\s*```")
 
-# Placeholder vocabulary of the template's Per-File-Type table.
-_CMD_PLACEHOLDER_RE = re.compile(r"\{[a-z][a-z-]*-cmd\}")
+# Author placeholders of a Per-File-Type table. The hyphen names are the
+# spelling of a hand-written table, and {per_type_lint_cmd} is the render's
+# author marker for the lint command. A {run:...} name is a run-time literal
+# the runner fills, never an author placeholder.
+_CMD_PLACEHOLDER_RE = re.compile(r"\{[a-z][a-z-]*-cmd\}|\{per_type_lint_cmd\}")
+_LINT_PLACEHOLDER_RE = re.compile(r"\{lint-cmd\}|\{per_type_lint_cmd\}")
+_EXEC_PLACEHOLDER_RE = re.compile(r"\{(?:notebook-)?exec-cmd\}")
+_FORMAT_PLACEHOLDER = "{format-cmd}"
 # A Before/After slot of the template that nobody filled in.
 _UNFILLED_SLOT_RE = re.compile(r"\{cmd_(?:before|after)_[A-Za-z0-9]+\}")
 _NEEDS_COMMAND_RE = re.compile(r"<!--\s*NEEDS-COMMAND\s*-->")
@@ -180,20 +203,24 @@ _SCHEMA_EXTENSIONS = frozenset({"sql", "ddl", "prisma", "graphql", "gql", "avsc"
 _MIGRATION_WORD_RE = re.compile(r"\bmigrations?/", re.IGNORECASE)
 
 # Concrete commands that satisfy a per-type rule in place of its placeholder.
-# A placeholder starts with "{", so it sits outside the leading word boundary.
+# They are matched against author command evidence only, never the section text.
 _LINT_COMMAND_RE = re.compile(
-    r"\{lint-cmd\}|\b(?:ruff\s+check|flake8|pylint|eslint|mypy|pyright|"
+    r"\b(?:ruff\s+check|flake8|pylint|eslint|mypy|pyright|"
     r"golangci-lint|cargo\s+clippy|shellcheck|rubocop|tsc|Invoke-ScriptAnalyzer)\b",
     re.IGNORECASE,
 )
+# The Per-File-Type subsection heading, a run-time literal its rows may carry,
+# and the dashes row under a table header.
+_PER_TYPE_HEADING_RE = re.compile(r"^#{3,6}\s+Per-File-Type Commands\b", re.IGNORECASE)
+_RUN_LITERAL_RE = re.compile(r"\{run:[^{}]*\}")
+_TABLE_RULE_CELL_RE = re.compile(r"^:?-+:?$")
 _FORMAT_COMMAND_RE = re.compile(
-    r"\{format-cmd\}|\b(?:ruff\s+format|black|isort|prettier|gofmt|cargo\s+fmt|"
+    r"\b(?:ruff\s+format|black|isort|prettier|gofmt|cargo\s+fmt|"
     r"dotnet\s+format|clang-format|rustfmt)\b",
     re.IGNORECASE,
 )
 _EXEC_COMMAND_RE = re.compile(
-    r"\{(?:notebook-)?exec-cmd\}|\b(?:nbconvert[^\n]*--execute|papermill|nbclient|"
-    r"nbmake|nbval)\b",
+    r"\b(?:nbconvert[^\n]*--execute|papermill|nbclient|nbmake|nbval)\b",
     re.IGNORECASE,
 )
 _CONNECTIVITY_COMMAND_RE = re.compile(
@@ -205,6 +232,10 @@ _SCHEMA_PIN_RE = re.compile(r"^\*\*Schema Pin\*\*")
 _VERIFY_CALLOUT_RE = re.compile(r"^\s*>\s*\[!verify\]", re.IGNORECASE)
 _BEFORE_LABEL_RE = re.compile(r"^\*\*Before\b", re.IGNORECASE)
 _AFTER_LABEL_RE = re.compile(r"^\*\*After\b", re.IGNORECASE)
+_VERIFY_TITLE_RE = re.compile(r"^\[!verify\][+-]?(.*)$", re.IGNORECASE)
+_BLOCK_WORD_RE = re.compile(r"\b(before|after)\b", re.IGNORECASE)
+# A trailing comment of a command line, or a whole-line comment.
+_LINE_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
 
 # Content rules: helper enumeration, field mapping, schema pin.
 _HELPER_VERB_RE = re.compile(
@@ -389,13 +420,19 @@ def _fenced_command_lines(section: Section) -> list:
     """Return (line number, text, block) for each line inside a fence in ``section``.
 
     ``block`` is ``Before`` or ``After`` when a ``**Before`` or ``**After``
-    label stands above the fence, and ``""`` otherwise. A label is claimed by
-    the next fence only, so an illustrative fence later in the section (a
+    label stands above the fence, and ``""`` otherwise. A label inside a
+    callout claims every fence up to the next label or the end of that
+    callout, so an After block written as several fences is one block. A
+    label outside a blockquote claims the next fence only. A ``[!verify]``
+    callout title that names exactly one of Before and After (``> [!verify]
+    After (owner: runner).``) is a label for the fences of that callout. An
+    illustrative fence in another callout or after the callout ends (a
     WRONG/CORRECT exemplar) carries no block and is not a command.
     """
     result = []
     in_fence = False
-    pending = ""
+    active = ""
+    quoted = False
     block = ""
     for offset, raw in enumerate(section.lines, start=1):
         number = section.heading_line + offset
@@ -404,16 +441,33 @@ def _fenced_command_lines(section: Section) -> list:
         if _FENCE_RE.match(line):
             in_fence = not in_fence
             if in_fence:
-                block, pending = pending, ""
+                block = active
+                if not quoted:
+                    active = ""
             continue
         if in_fence:
             result.append((number, stripped, block))
             continue
-        if _BEFORE_LABEL_RE.match(stripped):
-            pending = "Before"
+        in_quote = bool(_BLOCKQUOTE_RE.match(raw))
+        if quoted and (not in_quote or stripped.startswith("[!")):
+            active, quoted = "", False
+        title_label = _verify_title_label(stripped) if in_quote else ""
+        if title_label:
+            active, quoted = title_label, True
+        elif _BEFORE_LABEL_RE.match(stripped):
+            active, quoted = "Before", in_quote
         elif _AFTER_LABEL_RE.match(stripped):
-            pending = "After"
+            active, quoted = "After", in_quote
     return result
+
+
+def _verify_title_label(text: str) -> str:
+    """``Before`` or ``After`` when a ``[!verify]`` title names exactly one of them, else ``""``."""
+    match = _VERIFY_TITLE_RE.match(text)
+    if not match:
+        return ""
+    named = {word.lower() for word in _BLOCK_WORD_RE.findall(match.group(1))}
+    return named.pop().capitalize() if len(named) == 1 else ""
 
 
 def _is_concrete_command(text: str) -> bool:
@@ -806,8 +860,13 @@ def _content_findings(name: str, lines: list, sections: dict) -> list:
     return findings
 
 
-def lint_text(text: str, name: str) -> list:
-    """Return the findings for one task file's text."""
+def lint_text(text: str, name: str, lint_command=None) -> list:
+    """Return the findings for one task file's text.
+
+    ``lint_command`` is the project's configured lint command, or None. A
+    command line that starts with it, as whole words, satisfies the lint half
+    of Check 035.
+    """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = text.split("\n")
     sections = _sections(text, lines)
@@ -832,26 +891,24 @@ def lint_text(text: str, name: str) -> list:
                     "section")
         )
     else:
-        body = "\n".join(verification.lines)
-        fenced = _fenced_command_lines(verification)
-        commands = [t for _n, t, b in fenced if b and _is_concrete_command(t)]
-        placeholders = _CMD_PLACEHOLDER_RE.findall(body)
+        evidence = _command_evidence(verification, lint_command)
         # Only a fenced line is a command line. Prose that names a slot, as the
         # template's own instructions do, is not a slot left unfilled.
-        slots = [s for _n, t, _b in fenced for s in _UNFILLED_SLOT_RE.findall(t)]
+        slots = [s for _n, t, _b in _fenced_command_lines(verification)
+                 for s in _UNFILLED_SLOT_RE.findall(t)]
         if slots:
             findings.append(
                 Finding(name, verification.heading_line, SEVERITY_BLOCKER, RULE_SECTION,
                         "Reviewer Check 014: template slot left unfilled in Verification "
                         f"Commands ({', '.join(sorted(set(slots)))})")
             )
-        if not placeholders and not commands:
+        if not evidence.placeholders and not evidence.labelled:
             findings.append(
                 Finding(name, verification.heading_line, SEVERITY_BLOCKER, RULE_SECTION,
                         "Reviewer Check 014: Verification Commands holds no {...-cmd} "
                         "placeholder row and no concrete command")
             )
-        findings.extend(_per_type_findings(name, verification, kinds, body))
+        findings.extend(_per_type_findings(name, verification, kinds, evidence, lint_command))
 
     if kinds.runnable:
         found, before, after = _verify_callout_complete(lines)
@@ -867,10 +924,124 @@ def lint_text(text: str, name: str) -> list:
     return findings
 
 
-def _per_type_findings(name: str, section: Section, kinds: OutputKinds, body: str) -> list:
+@dataclass
+class CommandEvidence:
+    """What the author wrote as commands in one Verification Commands section.
+
+    ``labelled`` holds the concrete lines of fences under a ``**Before`` or
+    ``**After`` label, each with its ``#`` comment removed. ``commands`` adds
+    the author-filled cells of the Per-File-Type table. ``placeholders`` holds
+    the author placeholders of every table row in the section and of the
+    labelled fence lines. Prose, comments, an unlabelled fence and a
+    ``{run:...}`` stock row are never evidence.
+    """
+
+    labelled: list
+    commands: list
+    placeholders: list
+
+
+def _per_type_cells(section: Section) -> list:
+    """Return the command cells of the Per-File-Type table, as written.
+
+    The header row and the dashes row under it are not command cells. The
+    table ends at its first non-table line, so a later table under the same
+    heading is never read as command cells.
+    """
+    cells_found = []
+    in_table = False
+    header_seen = False
+    for _number, line in _unfenced_lines(section.lines):
+        text = _strip_blockquote(line).strip()
+        if text.startswith("#"):
+            in_table = bool(_PER_TYPE_HEADING_RE.match(text))
+            header_seen = False
+            continue
+        if not text.startswith("|"):
+            if header_seen:
+                in_table = False
+            continue
+        if not in_table:
+            continue
+        cells = split_row_cells_code_aware(text)
+        if not header_seen:
+            header_seen = True
+            continue
+        if all(_TABLE_RULE_CELL_RE.match(c.strip()) for c in cells if c.strip()):
+            continue
+        cells_found.extend(cells[1:])
+    return cells_found
+
+
+def _filled_table_cells(section: Section, lint_command=None) -> list:
+    """Return the author-filled command cells of the Per-File-Type table.
+
+    A cell counts once its ``{run:...}`` literals and comments are removed and
+    it passes ``_is_concrete_command``. A cell that keeps a brace, such as a
+    ``{path}`` variable, counts only when it names a lint, format or notebook
+    execution command, or holds the configured lint command.
+    """
+    cells_found = []
+    for cell in _per_type_cells(section):
+        command = _HTML_COMMENT_RE.sub("", _RUN_LITERAL_RE.sub("", cell.replace("`", " ")))
+        command = " ".join(command.split())
+        if not _is_concrete_command(command):
+            continue
+        if ("{" not in command and "}" not in command
+                or _EXEC_COMMAND_RE.search(command)
+                or _FORMAT_COMMAND_RE.search(command)
+                or _is_lint_command(command, lint_command)):
+            cells_found.append(command)
+    return cells_found
+
+
+def _table_row_placeholders(section: Section) -> list:
+    """Return the author placeholders of every table row in ``section``, outside fences.
+
+    A row keeps its FILL comment: the render writes the unfilled lint marker
+    there. Prose and fenced lines are never read here.
+    """
+    return [p for _n, line in _unfenced_lines(section.lines)
+            if _strip_blockquote(line).strip().startswith("|")
+            for p in _CMD_PLACEHOLDER_RE.findall(line)]
+
+
+def _command_evidence(section: Section, lint_command=None) -> CommandEvidence:
+    # A labelled line's '#' comment is no command: strip it before every test.
+    fenced = [(_LINE_COMMENT_RE.sub("", t).strip(), b)
+              for _n, t, b in _fenced_command_lines(section) if b]
+    labelled = [t for t, _b in fenced if _is_concrete_command(t)]
+    placeholders = _table_row_placeholders(section)
+    placeholders += [p for t, _b in fenced for p in _CMD_PLACEHOLDER_RE.findall(t)]
+    cells = _filled_table_cells(section, lint_command)
+    return CommandEvidence(labelled, labelled + cells, placeholders)
+
+
+def _is_lint_command(command: str, lint_command) -> bool:
+    """True for a known linter, or for the configured lint command as a whole-token prefix.
+
+    The configured command matches at the start of the command line or after
+    a shell separator (``&&``, ``||``, ``;``, ``|``), and must end at a space
+    or the line end, so ``make lint`` does not match ``make lint-docs``.
+    """
+    if _LINT_COMMAND_RE.search(command):
+        return True
+    configured = " ".join((lint_command or "").split())
+    if not configured:
+        return False
+    pattern = r"(?:^|(?:&&|\|\|?|;)\s*)" + re.escape(configured) + r"(?:\s|$)"
+    return bool(re.search(pattern, " ".join(command.split())))
+
+
+def _per_type_findings(name: str, section: Section, kinds: OutputKinds,
+                       evidence: CommandEvidence, lint_command=None) -> list:
     findings: list = []
     anchor = section.heading_line
-    if kinds.notebook and not _EXEC_COMMAND_RE.search(body):
+    body = "\n".join(section.lines)
+    placeholders = " ".join(evidence.placeholders)
+    has_exec = (bool(_EXEC_PLACEHOLDER_RE.search(placeholders))
+                or any(_EXEC_COMMAND_RE.search(c) for c in evidence.commands))
+    if kinds.notebook and not has_exec:
         findings.append(
             Finding(name, anchor, SEVERITY_ERROR, RULE_PER_TYPE,
                     "Reviewer Check 034: notebook output but no {exec-cmd} or notebook "
@@ -878,15 +1049,17 @@ def _per_type_findings(name: str, section: Section, kinds: OutputKinds, body: st
         )
     if kinds.code:
         missing = []
-        has_lint = bool(_LINT_COMMAND_RE.search(body))
+        has_lint = (bool(_LINT_PLACEHOLDER_RE.search(placeholders))
+                    or any(_is_lint_command(c, lint_command) for c in evidence.commands))
         if not has_lint:
             missing.append("lint ({lint-cmd})")
         # The format half is a row of the placeholder table. A section that
-        # uses the table's vocabulary owes {format-cmd} or a formatter. A
-        # section that omits the table and pins concrete commands inline owes
-        # a lint command, and that command carries the project's style rules.
-        uses_table = bool(_CMD_PLACEHOLDER_RE.search(body))
-        if uses_table and not _FORMAT_COMMAND_RE.search(body):
+        # carries an author placeholder owes {format-cmd} or a formatter. A
+        # section of concrete commands and {run:...} stock rows owes a lint
+        # command, and that command carries the project's style rules.
+        has_format = (_FORMAT_PLACEHOLDER in evidence.placeholders
+                      or any(_FORMAT_COMMAND_RE.search(c) for c in evidence.commands))
+        if evidence.placeholders and not has_format:
             missing.append("format ({format-cmd})")
         if missing:
             findings.append(
@@ -908,7 +1081,7 @@ def _per_type_findings(name: str, section: Section, kinds: OutputKinds, body: st
 def _connectivity_in_before(section: Section) -> bool:
     """True when a fenced line under a ``**Before`` label names a connectivity check."""
     for _n, text, block in _fenced_command_lines(section):
-        if block == "Before" and _CONNECTIVITY_COMMAND_RE.search(text):
+        if block == "Before" and _CONNECTIVITY_COMMAND_RE.search(_LINE_COMMENT_RE.sub("", text)):
             return True
     return False
 
@@ -950,7 +1123,7 @@ def collect_task_files(paths: list) -> tuple:
     return files, missing
 
 
-def lint_paths(paths: list) -> tuple:
+def lint_paths(paths: list, lint_command=None) -> tuple:
     """Return (findings, files checked, usage error or None)."""
     files, missing = collect_task_files(paths)
     if missing:
@@ -960,8 +1133,43 @@ def lint_paths(paths: list) -> tuple:
     findings: list = []
     for path in files:
         text = path.read_text(encoding="utf-8", errors="replace")
-        findings.extend(lint_text(text, path.as_posix()))
+        findings.extend(lint_text(text, path.as_posix(), lint_command))
     return findings, files, None
+
+
+def configured_lint_command(config_path) -> str | None:
+    """The ``build_commands.lint`` value of the config at ``config_path``, or None.
+
+    A config that cannot be read prints one NOTE and the run continues without
+    it, so only the fixed linter list satisfies the lint half.
+    """
+    try:
+        config = load_config(config_path=Path(config_path))
+    except Exception as exc:  # noqa: BLE001 - any unreadable config falls back the same way
+        print(f"NOTE: config {config_path} not read ({exc}); "
+              "only the fixed linter list satisfies the lint half", file=sys.stderr)
+        return None
+    return scaffold_render.lint_command(config)
+
+
+def discovered_lint_command(paths: list) -> str | None:
+    """The ``build_commands.lint`` of the project config found above the first path, or None.
+
+    The search walks upward from the first given task file or directory, as
+    ``find_config_upward`` does. No config found, or one that cannot be read,
+    gives None with no message, so only the fixed linter list satisfies the
+    lint half.
+    """
+    try:
+        start = Path(paths[0]).resolve()
+        if start.is_file():
+            start = start.parent
+        found = find_config_upward(start)
+        if found is None:
+            return None
+        return scaffold_render.lint_command(load_config(config_path=found))
+    except Exception:  # noqa: BLE001 - discovery is best effort and never fails the run
+        return None
 
 
 def main(argv=None) -> int:
@@ -969,8 +1177,15 @@ def main(argv=None) -> int:
         description="Check task-file section structure against the verification rules."
     )
     parser.add_argument("paths", nargs="+", help="task files or plan directories")
+    parser.add_argument(
+        "--config", default=None,
+        help=("planwise config.yaml; its build_commands.lint also satisfies the lint half. "
+              "Without it, the project config above the first path is used when found"),
+    )
     args = parser.parse_args(argv)
-    findings, files, error = lint_paths(args.paths)
+    lint_command = (configured_lint_command(args.config) if args.config
+                    else discovered_lint_command(args.paths))
+    findings, files, error = lint_paths(args.paths, lint_command)
     if error:
         print(f"usage error: {error}", file=sys.stderr)
         return EXIT_USAGE

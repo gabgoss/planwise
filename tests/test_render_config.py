@@ -123,3 +123,29 @@ def test_template_holds_an_empty_lint_command_after_default(tmp_path):
     assert commands["lint"] == ""
     names = list(commands)
     assert names.index("lint") == names.index("default") + 1
+
+
+PY_ROW_FILL = "| `.py` | `<!-- FILL: {per_type_lint_cmd} --> {run:py_path}` |"
+
+
+def py_row(config):
+    files, _ = sp.render_all(make_spec(), config=config)
+    text = next(t for k, t in files.items() if k.endswith("-ParseRows.md"))
+    return [ln for ln in text.split("\n") if ln.startswith("| `.py` |")]
+
+
+def test_lint_reader_none_config_renders_the_fill_marker():
+    assert py_row(None) == [PY_ROW_FILL]
+
+
+def test_lint_reader_absent_key_renders_the_fill_marker(tmp_path):
+    config = real_config(tmp_path)
+    del config["build_commands"]["lint"]
+    assert py_row(config) == [PY_ROW_FILL]
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_lint_reader_blank_value_renders_the_fill_marker(tmp_path, value):
+    config = real_config(tmp_path)
+    config["build_commands"]["lint"] = value
+    assert py_row(config) == [PY_ROW_FILL]

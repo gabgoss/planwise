@@ -76,8 +76,9 @@ TEMPLATE_FILES = {
 }
 KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
 FILL = "<!-- FILL: {%s} -->"
-# The run fills these names at dispatch, so a render keeps them literal.
-RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+")
+# The run fills these names at dispatch, so a render keeps them literal. A `writeback:` name is
+# written by the build write-back after the render (the Measured footer), so it stays literal too.
+RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+|run:\S+|writeback:\S+")
 FENCE_RE = re.compile(r"^(`{3,})(.*)$")
 TASK_FILE_RE = re.compile(r"-S\d{2}-\d{2}-\d{2}-[A-Za-z]+-[^/\\]+\.md$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1027,6 +1028,25 @@ def t_subtotal(lines, i, env):
     return ([sub_line(lines[i], env, {"R": D(reads), "T": D(env.task["estimate_k"])})], 1)
 
 
+def lint_command(config):
+    """The `build_commands.lint` value of a loaded config, or None when the config, the key or the value is missing or blank."""
+    commands = config.get("build_commands") if isinstance(config, dict) else None
+    value = commands.get("lint") if isinstance(commands, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _t_per_type_lint(lines, i, env):
+    """The `.py` row of Per-File-Type Commands, with the lint command from config `build_commands.lint`.
+
+    With no config, no key or a blank value, the handler declines, so the row renders as before:
+    the command is an author FILL marker. The path stays a run-time name either way.
+    """
+    value = lint_command(env.config)
+    if value is None:
+        return None
+    return ([sub_line(lines[i], env, {"per_type_lint_cmd": D(value)})], 1)
+
+
 TASK = [
     H(r"\*\*Token Budget:\*\*", h_field("token_budget", drop_if_absent=True)),
     H(r"\*\*Cross-Sprint Refs:\*\*", h_field("cross_sprint_refs", drop_if_absent=True)),
@@ -1034,6 +1054,7 @@ TASK = [
     H(r"\*\*Output:\*\*", t_output),
     H(r"\| 1 \| \{file path\}", t_context_rows),
     H(r"\*\*Context subtotal:\*\*", t_subtotal),
+    H(r"\| `\.py` \| `\{per_type_lint_cmd\}", _t_per_type_lint),
 ]
 
 
