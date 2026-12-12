@@ -33,7 +33,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 | 4 | Grep {family} over {scope} — {N} lines / {B} bytes returned | {K} | ~{X}K | {Role} | {why needed} — command-corpus row, priced from the dry-run below |
 | 5 | {this task file's name} | {K} | ~{X}K | {Role} | this task file — self row, measured by the write-back after the last edit |
 
-**Measured:** {YYYY-MM-DD} by {command} · {model} · {ratio} B/tok
+**Measured:** {writeback:measured_date} by {writeback:measured_command} · {writeback:measured_model} · {writeback:measured_ratio} B/tok
 
 <!-- The footer above names when, how and at what bytes-per-token ratio the rows were priced, so any row can be re-checked. The build write-back (`token_saver.py --scan --write-estimates`) writes it directly under the table and moves its date only when a row cell or the ratio changes. A hand measurement fills it from the `measure_files.py --model {Agent}` output, which prints the ratio. Keep exactly one footer, directly under the table. -->
 
@@ -268,7 +268,7 @@ Ambiguous copy-paste of helpers without enumeration = BLOCKER at `/planwise revi
 - `{## Heading 2}`
 
 **Sweep counts:** <!-- sweep tasks only: a task that finds and corrects every occurrence of a pattern -->
-found {N} · corrected {N} · left {N}, each left occurrence as `{location} — {reason}`
+found {run:sweep_found} · corrected {run:sweep_corrected} · left {run:sweep_left}, each left occurrence as `{run:sweep_location} — {run:sweep_reason}`
 
 ### References Moved That May Now Be False (Required when the task moves or splits text)
 
@@ -323,10 +323,10 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 
 | File Type | Verification Command (example) |
 |-----------|--------------------------------|
-| `.py` | `{lint-cmd} check {path}` |
-| `.ipynb` (notebooks) | `{notebook-exec-cmd} {path}` |
-| `.sql` | `psql -f {path}` (or `{driver-cli} -f {path}`) |
-| `.{ext}` | `{cmd}` |
+| `.py` | `{per_type_lint_cmd} {run:py_path}` |
+| `.ipynb` (notebooks) | `{run:notebook_exec_cmd} {run:ipynb_path}` |
+| `.sql` | `psql -f {run:sql_path}` (or `{run:sql_driver_cli} -f {run:sql_driver_path}`) |
+| `.{run:other_ext}` | `{run:other_cmd}` |
 
 > [!practice] Connectivity Precheck Placement
 > When the task requires network/DB connectivity, the connectivity precheck command MUST appear in the **Before** block (not inline in Execution Steps).

@@ -751,7 +751,8 @@ def _write_task(buf: _Buffers, report: dict, task_path: Path, plan_root: Path,
     A task file may cite itself in Required Context. Writing that row changes
     the file's own size, so the write repeats until a pass leaves the encoded
     byte count where it found it. The row, the subtotal and the header then
-    describe the bytes that `commit` writes. The report keeps one record per
+    describe the bytes that `commit` writes. A file with no subtotal line keeps
+    its row cells, so it repeats the same way and returns None. The report keeps one record per
     changed cell: the value as read, and the value after the last pass.
     """
     lines = buf.get(task_path)
@@ -769,7 +770,10 @@ def _write_task(buf: _Buffers, report: dict, task_path: Path, plan_root: Path,
             hit = merged.setdefault((change["line"], change["what"]), dict(change))
             hit["new"] = change["new"]
         del report["changes"][n_changes:]
-        if total is None:
+        # With no subtotal line, a pass keeps its row cells and returns no total. Those cells
+        # include the self row, so that pass repeats until the byte count settles, as a full pass does.
+        kept = total is None and not any(ln.startswith("**Context subtotal:**") for ln in lines)
+        if total is None and not kept:
             if n_pass:  # a later pass failed: the file goes back as authored
                 lines[:] = original
             else:

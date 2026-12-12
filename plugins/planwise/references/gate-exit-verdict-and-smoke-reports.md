@@ -79,14 +79,14 @@ paths: {planwise_root}/{plans_dir}/**
 - **Severity / Role / Type:** ERROR | Task Reviewer | NEW
 - **What:** Tasks producing/modifying `{notebook-file}` artifacts MUST include `{exec-cmd}` in Verification Commands.
 - **Detection:** Grep Expected Output for notebook artifacts; grep Verification Commands for `{exec-cmd}`. Notebook output + `{exec-cmd}` absent → ERROR.
-- **Script:** `scripts/lint_task_file_structure.py` rule `per-type-commands` reports `ERROR: [per-type-commands] Reviewer Check 034: …`. Fix: add an `{exec-cmd}` row per `templates/task-file.md`.
+- **Script:** `scripts/lint_task_file_structure.py` rule `per-type-commands` reports `ERROR: [per-type-commands] Reviewer Check 034: …`. Fix: name the notebook execution command in the Before or After block, or fill the `.ipynb` table cell with it. A `{run:...}` stock row does not count.
 
 ### Reviewer Check 035 — Verification Commands Lint/Format Present
 
 - **Severity / Role / Type:** ERROR | Task Reviewer | NEW
 - **What:** Tasks producing/modifying code files MUST include `{lint-cmd}` AND `{format-cmd}` in Verification Commands per-file-type table.
 - **Detection:** Code-producing output + missing `{lint-cmd}` OR `{format-cmd}` in Verification Commands → ERROR.
-- **Script:** `scripts/lint_task_file_structure.py` rule `per-type-commands` reports `ERROR: [per-type-commands] Reviewer Check 035: …`. A section with concrete commands and no placeholder table owes a lint command only. Fix: add rows per `templates/task-file.md`.
+- **Script:** `scripts/lint_task_file_structure.py` rule `per-type-commands` reports `ERROR: [per-type-commands] Reviewer Check 035: …`. A section with concrete commands and no placeholder table owes a lint command only. Fix: name the lint command in the Before or After block, or fill the `.py` table cell with it. A `{run:...}` stock row does not count. When the linter runs with `--config`, the configured `build_commands.lint` command also counts.
 
 ### Reviewer Check 036 — Verification Commands DB Pre-Check Position
 

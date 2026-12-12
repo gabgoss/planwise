@@ -18,6 +18,7 @@ SCRIPTS = REPO_ROOT / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import lint_task_file_structure as lint
+import scaffold_render as render
 
 SCRIPT = SCRIPTS / "lint_task_file_structure.py"
 TEMPLATE = REPO_ROOT / "plugins" / "planwise" / "templates" / "task-file.md"
@@ -59,7 +60,8 @@ def _filled(output_line: str, extra_table_rows: str = "") -> str:
         body = body.replace(slot, command)
     if extra_table_rows:
         body = body.replace(
-            "| `.{ext}` | `{cmd}` |", extra_table_rows + "\n| `.{ext}` | `{cmd}` |"
+            "| `.{run:other_ext}` | `{run:other_cmd}` |",
+            extra_table_rows + "\n| `.{run:other_ext}` | `{run:other_cmd}` |",
         )
     return body
 
@@ -132,7 +134,7 @@ def test_section_missing_heading_fires_check_013():
 def test_section_with_only_unfilled_slots_fires_check_014():
     body = _with_output(CODE_OUTPUT)
     # Strip the placeholder vocabulary so only the unfilled slots remain.
-    body = re.sub(r"\{[a-z][a-z-]*-cmd\}", "tool", body)
+    body = lint._CMD_PLACEHOLDER_RE.sub("tool", body)
     messages = [f.message for f in lint.lint_text(body, TASK_NAME) if f.rule == lint.RULE_SECTION]
     assert any("template slot left unfilled" in m for m in messages)
     assert any("no {...-cmd} placeholder row and no concrete command" in m for m in messages)
@@ -164,7 +166,7 @@ def test_per_type_inline_without_lint_fires_check_035():
 
 
 def test_per_type_notebook_without_exec_fires_check_034():
-    text = _filled(NOTEBOOK_OUTPUT).replace("{notebook-exec-cmd}", "tool")
+    text = _filled(NOTEBOOK_OUTPUT).replace("{run:notebook_exec_cmd}", "tool")
     assert (lint.RULE_PER_TYPE, "Reviewer Check 034") in _rules(text)
 
 
@@ -175,6 +177,381 @@ def test_per_type_connectivity_only_in_after_fires_check_036():
     findings = [f for f in lint.lint_text(text, TASK_NAME) if f.rule == lint.RULE_PER_TYPE]
     assert any("Reviewer Check 036" in f.message and "After block only" in f.message
                for f in findings)
+
+
+# --- per-type rows as the render writes them ------------------------------------
+
+LINT_CONFIG = {"build_commands": {"lint": "python -m ruff check"}}
+
+
+def _render_spec(outputs: list) -> dict:
+    """Invented sample vocabulary: one sprint, one session, one task."""
+    task = {
+        "number": 1, "name": "Widget", "title": "Step 1 of the widget", "agent": "Sonnet",
+        "estimate_k": 21, "depends_on": [], "outputs": outputs,
+        "required_context": [{"priority": 1, "path": "src/widget/core.py", "kib": 4.0,
+                              "tokens_k": 1.5, "purpose": "the module"}],
+    }
+    session = {"number": 1, "name": "Build", "objective": "Build the widget", "mode": "DELEGATED",
+               "prerequisite": "None (first session)", "tasks": [task]}
+    return {
+        "plan_name": "WidgetWorks", "abbrev": "AB", "created": "2030-01-15",
+        "ordering": "Sprint one only", "resolves": "none",
+        "dependencies": [{"dependency": "Widget schema", "required_for": "first session",
+                          "status": "Resolved"}],
+        "decisions": [{"id": "W1", "decision": "Keep the widget flat", "rationale": "One writer"}],
+        "sprints": [{"number": 1, "name": "Core", "purpose": "Build the core",
+                     "sessions": [session]}],
+    }
+
+
+def _rendered_task(outputs: list, config, fill: str = "> pytest -q tests/test_widget.py") -> str:
+    """The task file the render writes, with each Before/After slot line filled by the author.
+
+    The author replaces the whole slot line, its example comment included, so the
+    Per-File-Type rows are the only per-type vocabulary left in the section.
+    """
+    files, _rec = render.render_all(_render_spec(outputs), project_root=REPO_ROOT, config=config)
+    (text,) = [v for k, v in files.items() if k.endswith("-Sonnet-Widget.md")]
+    return re.sub(r"^> \{cmd_(?:before|after)_\d+\}.*$", lambda _m: fill,
+                  text, flags=re.MULTILINE)
+
+
+@pytest.mark.parametrize("config", [None, LINT_CONFIG], ids=["config-none", "config-lint"])
+def test_rendered_code_rows_credit_only_an_author_lint_command(config):
+    messages = _check_035_messages(_rendered_task(["src/widget/core.py"], config))
+    # The lint half: the .py row's unfilled author marker, or its configured command.
+    assert not [m for m in messages if "lint (" in m]
+    # The format half follows an author placeholder, never a {run:...} stock row.
+    assert bool([m for m in messages if "format (" in m]) is (config is None)
+
+
+def _check_035_messages(text: str, **kwargs) -> list:
+    return [f.message for f in lint.lint_text(text, TASK_NAME, **kwargs)
+            if f.rule == lint.RULE_PER_TYPE and "Reviewer Check 035" in f.message]
+
+
+# The template's working-directory exemplar quotes a ruff command. An author who
+# deletes that exemplar leaves the .py row as the section's only lint command.
+_EXEMPLAR_LINT_LINE = "> .venv/Scripts/python.exe -m ruff check src/app.py\n"
+
+
+def _rendered_without_exemplar(command: str) -> str:
+    text = _rendered_task(["src/widget/core.py"], {"build_commands": {"lint": command}})
+    assert _EXEMPLAR_LINT_LINE in text
+    return text.replace(_EXEMPLAR_LINT_LINE, "")
+
+
+@pytest.mark.parametrize("command", ["npm run lint", "make lint"])
+def test_rendered_code_row_with_the_configured_lint_satisfies_the_lint_half(command):
+    text = _rendered_without_exemplar(command)
+    assert f"| `.py` | `{command} {{run:py_path}}` |" in text
+    assert not [m for m in _check_035_messages(text, lint_command=command) if "lint (" in m]
+    # Without the configured command, a tool outside the fixed list is no lint.
+    assert [m for m in _check_035_messages(text) if "lint (" in m]
+
+
+@pytest.mark.parametrize("cell", ["", "n/a", "{FILL: the lint command}"])
+def test_rendered_code_row_without_a_command_still_fires_the_lint_half(cell):
+    text = _rendered_without_exemplar("npm run lint")
+    row = "| `.py` | `npm run lint {run:py_path}` |"
+    assert row in text
+    text = text.replace(row, f"| `.py` | {cell} |")
+    assert [m for m in _check_035_messages(text) if "lint (" in m]
+
+
+# --- author command evidence: the full rendered template, exemplar fence kept ------
+
+def _authored(outputs: list, config=None, py_cell=None, after=None, fill=None) -> str:
+    """A rendered task: the author sets the .py cell and puts one line in the After block."""
+    kwargs = {"fill": fill} if fill else {}
+    text = _rendered_task(outputs, config, **kwargs)
+    assert _EXEMPLAR_LINT_LINE in text
+    if py_cell is not None:
+        (row,) = [line for line in text.split("\n") if line.startswith("| `.py` |")]
+        text = text.replace(row, f"| `.py` | {py_cell} |")
+    if after is not None:
+        head, tail = text.split("> **After:**\n")
+        text = head + "> **After:**\n" + tail.replace(
+            "> pytest -q tests/test_widget.py\n", f"> {after}\n", 1)
+    return text
+
+
+def _lint_half(text: str, **kwargs) -> list:
+    return [m for m in _check_035_messages(text, **kwargs) if "lint (" in m]
+
+
+CODE = ["src/widget/core.py"]
+
+
+def test_exemplar_fence_is_not_a_lint_command():
+    text = _authored(CODE, py_cell="`python -B scripts/check.py {run:py_path}`")
+    assert _lint_half(text)
+
+
+def test_configured_lint_command_in_the_after_block_satisfies_the_lint_half():
+    text = _authored(CODE, py_cell="`python -B scripts/check.py {run:py_path}`",
+                     after="npm run lint src/x.py")
+    assert not _lint_half(text, lint_command="npm run lint")
+    assert _lint_half(text)
+
+
+@pytest.mark.parametrize("cell", ["TBD", "—", "`python -m pytest {run:py_path}`"])
+def test_filler_or_test_command_in_the_py_row_is_no_lint(cell):
+    assert _lint_half(_authored(CODE, py_cell=cell))
+
+
+def test_filled_rendered_task_with_stock_rows_owes_no_format_command():
+    text = _authored(CODE, config=LINT_CONFIG, after="python -m ruff check src/widget/core.py")
+    assert _check_035_messages(text) == []
+
+
+@pytest.mark.parametrize("cell", ["`python -m ruff check --no-cache {path}`",
+                                  ("`python -m ruff check --no-cache {path}` then the pytest "
+                                   "command above")])
+def test_filled_py_cell_with_a_path_variable_credits_the_lint_half(cell):
+    assert not _lint_half(_authored(CODE, py_cell=cell))
+
+
+@pytest.mark.parametrize("cell", ["`python -m pytest {path}`", "`{run:py_lint} {run:py_path}`",
+                                  "`<!-- FILL: ruff check the file -->`", "`{lint-tool} {path}`"])
+def test_braced_py_cell_without_a_lint_command_earns_no_lint_credit(cell):
+    assert _lint_half(_authored(CODE, py_cell=cell))
+
+
+def test_braced_cell_with_the_configured_lint_credits_the_lint_half():
+    text = _authored(CODE, py_cell="`make lint {path}`")
+    assert not _lint_half(text, lint_command="make lint")
+    assert _lint_half(text)
+
+
+def _add_fence(text: str, label: str, line: str) -> str:
+    """Add a second fence holding ``line`` after the first fence under ``label``."""
+    marker = f"> **{label}:**\n"
+    head, tail = text.split(marker, 1)
+    opening = tail.index("> ```")
+    closing = tail.index("> ```", opening + 5)
+    end = tail.index("\n", closing) + 1
+    return head + marker + tail[:end] + f"> ```\n> {line}\n> ```\n" + tail[end:]
+
+
+def test_after_label_claims_every_fence_in_its_callout():
+    base = _authored(CODE, py_cell="`python -B scripts/check.py {run:py_path}`")
+    assert not _lint_half(_add_fence(base, "After", "ruff check src/x.py"))
+    # The template's exemplar fence in a later callout still earns nothing.
+    assert _lint_half(base)
+
+
+def test_before_label_claims_fences_up_to_the_after_label():
+    db = _add_fence(_filled(SQL_OUTPUT), "Before", "{connectivity-check-cmd}")
+    assert [r for r in _rules(db) if "036" in r[1]] == []
+    leak = _add_fence(_filled(SQL_OUTPUT), "After", "pg_isready -h db")
+    findings = [f.message for f in lint.lint_text(leak, TASK_NAME) if "Check 036" in f.message]
+    assert len(findings) == 1 and "After block only" in findings[0]
+
+
+def _check_034(text: str) -> list:
+    return [f for f in lint.lint_text(text, TASK_NAME)
+            if f.rule == lint.RULE_PER_TYPE and "Reviewer Check 034" in f.message]
+
+
+def test_stock_notebook_row_needs_an_author_execution_command():
+    notebook = ["notebooks/report.ipynb"]
+    assert _check_034(_authored(notebook))
+    after = "jupyter nbconvert --to notebook --execute notebooks/report.ipynb"
+    assert _check_034(_authored(notebook, after=after)) == []
+    filled = _authored(notebook).replace(
+        "`{run:notebook_exec_cmd} {run:ipynb_path}`",
+        "`jupyter nbconvert --execute {run:ipynb_path}`")
+    assert _check_034(filled) == []
+
+
+def test_needs_command_slots_beside_stock_rows_fire_check_014():
+    text = _authored(CODE, config=LINT_CONFIG, fill="> <!-- NEEDS-COMMAND -->")
+    messages = [f.message for f in lint.lint_text(text, TASK_NAME) if f.rule == lint.RULE_SECTION]
+    assert any("no {...-cmd} placeholder row and no concrete command" in m for m in messages)
+
+
+OLD_TABLE = ("### Per-File-Type Commands\n\n| File Type | Command |\n|---|---|\n"
+             "| `.py` | `{lint-cmd} {path}` |\n| `.py` (format) | `{format-cmd} {path}` |\n"
+             "| `.ipynb` | `{notebook-exec-cmd} {path}` |\n\n## Success Criteria")
+
+
+def test_hand_written_old_vocabulary_table_keeps_its_placeholder_credit():
+    code = E11_INLINE.replace("python -m ruff check", "python -B").replace(
+        "## Success Criteria", OLD_TABLE)
+    assert _rules(code) == []
+    notebook = code.replace("`scripts/widget.py` (new)", "`notebooks/report.ipynb` (new)")
+    assert _rules(notebook.replace("- `scripts/widget.py`", "- `notebooks/report.ipynb`")) == []
+
+
+def test_cli_config_credits_the_configured_lint_command(tmp_path, capsys):
+    (tmp_path / ".git").mkdir()  # bounds the config discovery walk to this tree
+    path = _write(tmp_path, E11_INLINE.replace("python -m ruff check", "make lint"))
+    config = tmp_path / "config.yaml"
+    config.write_text('build_commands:\n  lint: "make lint"\n', encoding="utf-8")
+    assert lint.main([str(path)]) == lint.EXIT_FINDING
+    assert lint.main(["--config", str(config), str(path)]) == lint.EXIT_CLEAN
+    capsys.readouterr()
+    assert lint.main(["--config", str(tmp_path / "absent.yaml"), str(path)]) == lint.EXIT_FINDING
+    assert capsys.readouterr().err.count("NOTE") == 1
+
+
+# --- author placeholders: table cells and labelled lines only ---------------------
+
+_SLOT_RE = re.compile(r"\{cmd_(?:before|after)_\d+\}")
+
+
+def test_slot_comments_of_a_filled_render_earn_no_placeholder_credit():
+    """Each slot token is filled and its example comment kept, as an author may leave it."""
+    files, _rec = render.render_all(_render_spec(CODE), project_root=REPO_ROOT, config=None)
+    (text,) = [v for k, v in files.items() if k.endswith("-Sonnet-Widget.md")]
+    text = _SLOT_RE.sub("pytest -q tests/test_widget.py", text)
+    assert "{lint-cmd}" in text and _EXEMPLAR_LINT_LINE in text
+    text = text.replace(_EXEMPLAR_LINT_LINE, "")
+    (row,) = [line for line in text.split("\n") if line.startswith("| `.py` |")]
+    text = text.replace(row, "| `.py` | `pytest` |")
+    assert _lint_half(text)
+
+
+_NO_LINT = E11_INLINE.replace("python -m ruff check", "python -B")
+
+
+@pytest.mark.parametrize("line", [
+    "python -B /abs/scripts/widget.py   # e.g., {lint-cmd} on changed files",
+    "# {lint-cmd} {path}",
+])
+def test_placeholder_in_a_labelled_line_comment_earns_nothing(line):
+    text = _NO_LINT.replace("python -B /abs/scripts/widget.py", line)
+    assert line in text
+    assert _lint_half(text)
+
+
+def test_placeholder_in_prose_earns_nothing_and_in_a_table_cell_counts():
+    prose = _NO_LINT.replace("## Success Criteria",
+                             "Run {lint-cmd} {path} on each changed file.\n\n## Success Criteria")
+    assert _lint_half(prose)
+    table = _NO_LINT.replace("## Success Criteria", OLD_TABLE)
+    assert not _lint_half(table)
+
+
+# --- a callout title that names Before or After labels its fences ------------------
+
+def _with_callout(title: str, line: str) -> str:
+    block = f"> [!{title}\n> ```\n> {line}\n> ```\n\n## Success Criteria"
+    return _NO_LINT.replace("## Success Criteria", block)
+
+
+def test_verify_callout_titled_after_credits_its_fence():
+    assert _lint_half(_NO_LINT)
+    assert not _lint_half(_with_callout("verify] After (owner: runner).", "ruff check src/x.py"))
+    assert not _lint_half(_with_callout("verify] Before (owner: runner).", "ruff check src/x.py"))
+
+
+def test_constraint_callout_titled_after_earns_nothing():
+    assert _lint_half(_with_callout("constraint] After the edit, lint", "ruff check src/x.py"))
+
+
+# --- edge cases of command evidence -------------------------------------------------
+
+def _with_table(rows: list, heading: str = "### Per-File-Type Commands",
+                after: str = "") -> str:
+    """``_NO_LINT`` with a table under ``heading`` before Success Criteria."""
+    table = "| File Type | Command |\n|---|---|\n" + "\n".join(rows) + "\n"
+    block = f"{heading}\n\n{table}\n{after}## Success Criteria"
+    return _NO_LINT.replace("## Success Criteria", block)
+
+
+def _format_half(text: str, **kwargs) -> list:
+    return [m for m in _check_035_messages(text, **kwargs) if "format (" in m]
+
+
+@pytest.mark.parametrize("formatter", ["`black {path}`", "`python -m ruff format {path}`"])
+def test_braced_formatter_cell_keeps_format_credit(formatter):
+    rows = ["| `.py` | `ruff check {path}` |", f"| `.py` (format) | {formatter} |",
+            "| `.ipynb` | `{notebook-exec-cmd} {path}` |"]
+    assert _format_half(_with_table(rows)) == []
+    rows[1] = "| `.py` (format) | `pytest {path}` |"
+    assert _format_half(_with_table(rows))
+
+
+def _after_line(line: str) -> str:
+    return _NO_LINT.replace("python -B /abs/scripts/widget.py", line)
+
+
+def test_configured_lint_command_matches_as_a_whole_token_prefix():
+    assert _lint_half(_after_line("make lint-docs src/x.py"), lint_command="make lint")
+    assert _lint_half(_after_line("pytest tests/test_lint.py"), lint_command="lint")
+    assert not _lint_half(_after_line("make lint src/x.py"), lint_command="make lint")
+    assert not _lint_half(_after_line("make lint"), lint_command="make lint")
+    assert not _lint_half(_after_line("make build && make lint src/"), lint_command="make lint")
+
+
+def test_labelled_line_comment_is_no_command_evidence():
+    assert _lint_half(_after_line("pytest -q tests/  # then ruff check"))
+    assert not _lint_half(_after_line("ruff check src/x.py  # pre-edit: clean"))
+
+
+_NO_COMMAND = E11_INLINE.replace("Glob  pattern='**/widget.py'  path='/abs/scripts'",
+                                 "# none").replace(
+    "python -m ruff check /abs/scripts/widget.py", "# none")
+
+
+def _check_014(text: str) -> list:
+    return [f.message for f in lint.lint_text(text, TASK_NAME)
+            if f.rule == lint.RULE_SECTION and "Reviewer Check 014" in f.message]
+
+
+def test_placeholder_row_outside_the_per_file_type_heading_counts():
+    assert _check_014(_NO_COMMAND)
+    row = "| `.py` | `{lint-cmd} {path}` |\n"
+    table = "| File Type | Command |\n|---|---|\n" + row + "\n"
+    other = _NO_COMMAND.replace("## Success Criteria",
+                                "### Commands by File Type\n\n" + table + "## Success Criteria")
+    direct = _NO_COMMAND.replace("## Verification Commands\n\n",
+                                 "## Verification Commands\n\n" + table)
+    for text in (other, direct):
+        assert _check_014(text) == []
+        assert _lint_half(text) == []
+
+
+def test_member_table_after_the_per_file_type_table_earns_nothing():
+    member = "| Linter | ruff check |\n|---|---|\n| widget | flake8 scripts/widget.py |\n\n"
+    text = _with_table(["| `.py` | `python -B scripts/widget.py` |"], after=member)
+    assert _lint_half(text)
+    section = lint._section_starting(lint._sections(text, text.split("\n")),
+                                     "verification commands")
+    cells = " ".join(lint._per_type_cells(section))
+    assert "ruff check" not in cells and "flake8" not in cells
+
+
+# --- the CLI finds the project config when --config is absent ----------------------
+
+_MARKED_CONFIG = 'project:\n  name: widget\nbuild_commands:\n  lint: "make lint"\n'
+
+
+def _discovery_tree(tmp_path: Path, config: bool) -> Path:
+    (tmp_path / ".git").mkdir()  # the checkout root bounds the walk
+    if config:
+        (tmp_path / "planwise").mkdir()
+        (tmp_path / "planwise" / "config.yaml").write_text(_MARKED_CONFIG, encoding="utf-8")
+    plans = tmp_path / "planwise" / "Plans"
+    plans.mkdir(parents=True)
+    return _write(plans, E11_INLINE.replace("python -m ruff check", "make lint"))
+
+
+def test_cli_without_config_discovers_the_project_lint_command(tmp_path, capsys):
+    path = _discovery_tree(tmp_path, config=True)
+    assert lint.main([str(path)]) == lint.EXIT_CLEAN
+    assert lint.main([str(path.parent)]) == lint.EXIT_CLEAN
+    assert "NOTE" not in capsys.readouterr().err
+
+
+def test_cli_without_any_config_stays_fixed_list_only(tmp_path, capsys):
+    path = _discovery_tree(tmp_path, config=False)
+    assert lint.main([str(path)]) == lint.EXIT_FINDING
+    err = capsys.readouterr().err
+    assert "NOTE" not in err and "error" not in err.lower()
 
 
 # --- verify-callout (Reviewer Check 015) ---------------------------------------

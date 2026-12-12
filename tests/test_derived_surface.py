@@ -1312,6 +1312,26 @@ def test_a_failed_task_keeps_its_bytes_and_blocks_no_other_file(tmp_path):
     assert tree.snapshot() == before
 
 
+@pytest.mark.parametrize("pad", range(0, 330, 5))
+def test_a_task_with_no_subtotal_settles_its_own_row_at_every_size(tmp_path, pad):
+    """A task file with no subtotal line keeps its measured row cells, and its self row is one
+    of them. Writing the cells resizes the file, so the self row must describe the bytes written,
+    or a second run rewrites it at the sizes where the change crosses a rounding step."""
+    tree = Tree(tmp_path)
+    text = tree.text(OTHER_TASK).replace("**Context subtotal:**", "**Subtotal:**")
+    tree.set(OTHER_TASK, text.replace("## Objective", f"{'p' * pad}\n\n## Objective", 1))
+    first = tree.write_back(OTHER_TASK)
+    assert [(Path(u["file"]).name, u["what"]) for u in first["unreadable"]] == [
+        (Path(OTHER_TASK).name, "Context subtotal")]
+    written = tree.text(OTHER_TASK)
+    self_row = next(ln for ln in written.split("\n") if ln.startswith("|") and Path(OTHER_TASK).name in ln)
+    assert tsw._fmt_kib(len(written.encode("utf-8"))) in self_row
+    before = tree.snapshot()
+    second = tree.write_back(OTHER_TASK)
+    assert (second["written"], second["changes"]) == ([], [])
+    assert tree.snapshot() == before
+
+
 # ---- the project root of the two production callers
 
 @pytest.fixture
