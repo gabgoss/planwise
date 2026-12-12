@@ -73,7 +73,9 @@ from lint_gate_grep_tool import measured_value as grep_tool_measured_value
 from lint_gate_grep_tool import parse_grep_call, run_grep_call, translate_posix_classes
 from lint_gate_tool_calls import (
     GLOB_FOLDER_LED_MESSAGE,
+    GLOB_TOOL_CALL_RE,
     GREP_ALTERNATION_MESSAGE,
+    GREP_TOOL_CALL_RE,
     glob_folder_led_call,
     grep_alternation_call,
     iter_tool_calls,
@@ -381,7 +383,22 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
             if not stripped:
                 continue
             if section == _SECTION_EXIT_CRITERIA:
-                found.extend(_exit_criterion_commands(line, rel, path, number))
+                if stripped.startswith("#"):
+                    # A standalone comment line annotates the gate above it,
+                    # as it does in an After block. Only a line that records a
+                    # pre-edit value or states an expectation does: a prose
+                    # comment would turn a command with no stated expectation
+                    # into a gate.
+                    if (
+                        previous is not None
+                        and not previous.annotation
+                        and (_PRE_EDIT_RE.search(stripped) or _parse_expectation(stripped) is not None)
+                    ):
+                        previous.annotation = stripped
+                    continue
+                commands = _exit_criterion_commands(line, rel, path, number)
+                found.extend(commands)
+                previous = commands[-1] if commands else None
                 continue
             if fence_block is None:
                 continue
@@ -402,7 +419,7 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
             continue
 
         heading_match = _HEADING_RE.match(stripped)
-        if heading_match:
+        if heading_match and not _is_annotation_comment(stripped):
             heading_section = _section_for_heading(stripped)
             if heading_section is not None:
                 # A heading that itself opens a recognized section always
@@ -450,7 +467,15 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
             continue
 
         if section == _SECTION_EXIT_CRITERIA:
-            found.extend(_exit_criterion_commands(line, rel, path, number))
+            if _is_annotation_comment(stripped):
+                # An annotation line outside a fence belongs to the command on
+                # the line above it, and it does not end the section.
+                if previous is not None and not previous.annotation:
+                    previous.annotation = stripped
+                continue
+            commands = _exit_criterion_commands(line, rel, path, number)
+            found.extend(commands)
+            previous = commands[-1] if commands else None
 
     return found
 
@@ -822,6 +847,21 @@ _PRE_EDIT_DEFERRAL_RE = re.compile(
     r"|(?:at|during)\s+(?:execution|run[\s-]?time)"
     r"|tbd\b|todo\b|to\s+be\s+(?:measured|determined))",
     re.IGNORECASE,
+)
+# An absence gate whose pre-edit reading is already empty has never shown that
+# it can see a match. A ``control: {value}`` token beside ``pre-edit:`` records
+# the second run, in which the gate found a match that was present. The
+# parenthesised note is optional, as it is on ``pre-edit``.
+_CONTROL_RE = re.compile(r"\bcontrol(?:\s*\([^)]*\))?:\s*(\d+)")
+# A worded expectation of an empty result: ``expect empty``, ``MUST print
+# nothing``, ``expect No files found``.
+_EMPTY_EXPECT_RE = re.compile(
+    r"(?i)\b(?:expect|MUST)\b[^\n]{0,20}?"
+    r"(?:\b(?:empty|nothing|no output|zero lines|zero matches)\b|No (?:files|matches) found)"
+)
+# The text after the ``pre-edit:`` token, when it records an empty reading.
+_EMPTY_READING_RE = re.compile(
+    r"(?i)^\(?\s*(?:0\b|empty|nothing|none\b|no output|no files found|no matches found)"
 )
 _INVARIANT_TOKEN = "invariant:"
 _BASELINE_RE = re.compile(r"baseline:\s*(\d+)", re.IGNORECASE)
@@ -1234,58 +1274,292 @@ def _check1_vacuous_after_gate(context: LintContext) -> list:
     return findings
 
 
+_CHECK2_SUBJECTS = {
+    BLOCK_AFTER: "After-block gate",
+    BLOCK_EXIT_CRITERION: "exit-criterion gate",
+}
+_SUCCESS_CRITERIA_SUBJECT = "Success Criteria row"
+# A Success Criteria heading is the exact name, with an optional section number
+# before it and an optional ``<!-- ... -->`` marker after it. A report heading
+# such as "Success Criteria Status" holds readings, not gates, and does not match.
+_SUCCESS_CRITERIA_HEADING_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?success criteria:?(?:\s*\([^)]*\))?$", re.IGNORECASE
+)
+_TRAILING_COMMENT_MARKER_RE = re.compile(r"\s*<!--.*?-->\s*$")
+_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
+_ANNOTATION_COMMENT_RE = re.compile(r"^#(?!#)\s*(?:pre-edit|expect|invariant:|baseline:)", re.IGNORECASE)
+# A native tool call runs from its tool name through its ``key=value`` arguments.
+_NATIVE_CALL_ARGS_RE = re.compile(
+    r"\b(?:Grep|Glob)\b(?:\s+-?\w+\s*=\s*(?:'[^']*'|\"[^\"]*\"|[^\s'\"`]+))+"
+)
+_KIND_SUCCESS = "success"
+_KIND_EXIT = "exit"
+# A code span of command shape counts as a command when its first word is a
+# known executable, or when its arguments carry a flag. A span of plain words,
+# such as ``all tests pass`` or ``see notes.md``, is prose, and so is a
+# comparison of a variable such as ``unaccounted == 0``.
+_KNOWN_EXECUTABLES = frozenset(
+    {
+        "python", "python3", "pytest", "ruff", "pip", "uv", "uvx", "git", "gh",
+        "grep", "egrep", "rg", "wc", "ls", "cat", "head", "tail", "sed", "awk",
+        "find", "test", "diff", "sort", "uniq", "jq", "claude", "node", "npm",
+        "npx", "tsc", "bash", "sh", "make", "cargo", "go", "echo", "cd", "cp",
+        "mv", "rm", "mkdir", "touch", "curl",
+    }
+)
+_COMMAND_FLAG_RE = re.compile(r"(?:^|\s)-\S")
+
+
+def _states_expectation(note: str) -> bool:
+    """True when a note states a numeric expectation or a worded empty one."""
+    return _parse_expectation(note) is not None or bool(_EMPTY_EXPECT_RE.search(note))
+
+
+def _is_absence_gate(note: str) -> bool:
+    """True when a note expects an empty result: a zero with no comparator or
+    ``==``, or a worded expectation such as ``expect empty``."""
+    expectation = _parse_expectation(note)
+    if expectation is not None and expectation.value == 0 and expectation.comparator in (None, "=="):
+        return True
+    return bool(_EMPTY_EXPECT_RE.search(note))
+
+
+def _absence_control_message(subject: str, note: str, reading_start: int):
+    """The Check 2 message for an absence gate whose measured ``pre-edit:``
+    reading is already empty, or None. Such a gate has never shown that it can
+    see a match, so it needs a ``control:`` run in which a match was present.
+    A control of 0 saw nothing and proves nothing."""
+    if not _is_absence_gate(note) or not _EMPTY_READING_RE.match(note[reading_start:].lstrip()):
+        return None
+    control = _CONTROL_RE.search(note)
+    if control is None:
+        return (
+            f"This {subject}'s pre-edit reading already equals its expected empty "
+            "result and records no control run; run it once with a match present "
+            "that the gate finds, and write 'control: {value}' beside 'pre-edit:'"
+        )
+    if int(control.group(1)) == 0:
+        return (
+            f"This {subject}'s control run recorded 0, so the control saw nothing; "
+            "run it again with a match present that the gate finds"
+        )
+    return None
+
+
+def _check2_finding(*, subject: str, note: str, where: str, file: str, line: int, command: str):
+    """The Check 2 finding for one gate or row, or None when its note holds a
+    measured ``pre-edit:`` value. ``subject`` names the kind of gate in the
+    message, and ``where`` says where the annotation may sit."""
+    match = _PRE_EDIT_RE.search(note)
+    if match and _PRE_EDIT_DEFERRAL_RE.match(note, match.end()):
+        message = (
+            f"This {subject} defers its pre-edit "
+            "measurement ('measure at execution', 'TBD' and "
+            "similar are not values). Run the command against "
+            "the pre-edit tree and write the measured value "
+            "after 'pre-edit:', with the output shape it "
+            "counts"
+        )
+    elif match:
+        message = _absence_control_message(subject, note, match.end())
+        if message is None:
+            return None
+    else:
+        message = (
+            f"This {subject} carries no inline pre-edit "
+            "annotation beside its expectation (write it as "
+            f"'pre-edit: {{value}}' {where}), so whether it could "
+            "ever have failed is unknowable from the artifact"
+        )
+    return make_finding(
+        check=2,
+        severity=SEVERITY_WARNING,
+        file=file,
+        line=line,
+        command=command,
+        message=message,
+    )
+
+
+def _is_annotation_comment(stripped: str) -> bool:
+    """True for a single-``#`` line that opens with ``pre-edit``, ``expect``,
+    ``invariant:`` or ``baseline:``. Such a line looks like a level-1 heading,
+    and it is the annotation of the gate above it. Any other ``#`` line stays a
+    heading, so a title that merely mentions an expectation still ends a section."""
+    return bool(_ANNOTATION_COMMENT_RE.match(stripped))
+
+
+def _criteria_kind(stripped_heading: str):
+    """``_KIND_SUCCESS`` or ``_KIND_EXIT`` for a heading that opens one of the
+    two criteria sections, else None."""
+    text = _TRAILING_COMMENT_MARKER_RE.sub("", stripped_heading.lstrip("#").strip())
+    if _SUCCESS_CRITERIA_HEADING_RE.match(text):
+        return _KIND_SUCCESS
+    if _section_for_heading(stripped_heading) == _SECTION_EXIT_CRITERIA:
+        return _KIND_EXIT
+    return None
+
+
+def _looks_like_command(span: str) -> bool:
+    """True when a code span of command shape is a command and not prose or a
+    comparison of a variable."""
+    if not _COMMAND_SHAPED_RE.match(span):
+        return False
+    first, _, rest = span.partition(" ")
+    return first in _KNOWN_EXECUTABLES or bool(_COMMAND_FLAG_RE.search(rest))
+
+
+def _native_call_text(stripped: str):
+    """The text of the first native ``Grep`` or ``Glob`` call on a line, or
+    None. A call inside a code span is the whole span. Any other call runs
+    through its last ``key=value`` argument, so an argument after ``pattern=``
+    is part of it and the prose after the call is not."""
+    call = GREP_TOOL_CALL_RE.search(stripped) or GLOB_TOOL_CALL_RE.search(stripped)
+    if call is None:
+        return None
+    for span in _INLINE_CODE_RE.finditer(stripped):
+        if span.start() < call.start() < span.end():
+            return span.group(1).strip()
+    arguments = _NATIVE_CALL_ARGS_RE.match(stripped, call.start())
+    return (arguments or call).group(0).strip()
+
+
+def _criteria_rows(path: Path):
+    """Yield ``(subject, line_number, call_text, note)`` for each row of one
+    markdown file that states a command or a native tool call under a criteria
+    heading.
+
+    A Success Criteria row is read outside a fence, as a native ``Grep`` or
+    ``Glob`` call or as a code span that is a command. An Exit Criteria
+    section already yields its shell commands as extracted commands, so only a
+    native call is read there, inside a fence or out of one. A section opens at
+    its heading and closes at the next heading of the same level or higher, so
+    a deeper heading keeps it open and a sibling heading such as an Execution
+    Steps section closes it. A line holding WRONG is skipped, and so is a call
+    that holds a template slot. The note is the row plus the next line when
+    that line is a ``#`` comment, so a pre-edit value may sit on the line below.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except (OSError, UnicodeDecodeError):
+        return
+    kind = None
+    section_level = 0
+    fence = None
+    consumed = -1
+    for index, raw in enumerate(lines):
+        if index == consumed:
+            continue
+        stripped = _strip_blockquote(raw).strip()
+        fence_match = _FENCE_RE.match(stripped)
+        if fence is not None:
+            marker = fence_match.group(1) if fence_match else ""
+            if marker[:1] == fence[0] and len(marker) >= fence[1] and stripped == marker:
+                fence = None
+                continue
+        elif fence_match:
+            fence = (fence_match.group(1)[0], len(fence_match.group(1)))
+            continue
+        if fence is None:
+            heading = _HEADING_RE.match(stripped)
+            if heading and not _is_annotation_comment(stripped):
+                opened = _criteria_kind(stripped)
+                level = len(heading.group(1))
+                if opened is not None:
+                    kind, section_level = opened, level
+                elif kind is not None and level <= section_level:
+                    kind = None
+                continue
+            if is_section_boundary(stripped):
+                kind = None
+                continue
+        if kind is None or "WRONG" in stripped:
+            continue
+        if fence is not None and kind != _KIND_EXIT:
+            continue
+        call_text = _native_call_text(stripped)
+        if call_text is None and kind == _KIND_SUCCESS:
+            call_text = next(
+                (
+                    span.strip()
+                    for span in _INLINE_CODE_RE.findall(stripped)
+                    if _looks_like_command(span.strip())
+                ),
+                None,
+            )
+        if call_text is None or _PLACEHOLDER_RE.search(call_text):
+            continue
+        note = stripped
+        if index + 1 < len(lines):
+            below = _strip_blockquote(lines[index + 1]).strip()
+            if _is_annotation_comment(below):
+                note = f"{stripped} {below}"
+                consumed = index + 1
+        subject = _SUCCESS_CRITERIA_SUBJECT if kind == _KIND_SUCCESS else _CHECK2_SUBJECTS[BLOCK_EXIT_CRITERION]
+        yield subject, index + 1, call_text, note
+
+
 def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
-    """Check 2 -- an After-block gate with no inline pre-edit annotation
-    beside its expectation, or whose annotation defers the measurement
-    ("measure at execution", "TBD"). The annotation is read from the
-    command's trailing comment and the comment line below it together, as
-    every other annotation check reads it. The gate may be fine; nothing in
-    the artifact establishes that, which is indistinguishable from an author
-    who never measured at all.
+    """Check 2 -- a gate with no inline pre-edit annotation beside its
+    expectation, or whose annotation defers the measurement ("measure at
+    execution", "TBD"). It reads three kinds of gate: each After-block gate,
+    each exit-criterion gate, and each Success Criteria row that states an
+    expectation beside a command or a native ``Grep`` or ``Glob`` call. It
+    skips an Execution Steps row, because a step may state a value that the
+    run itself observes. A gate's annotation is read from the command's
+    trailing comment and the comment line below it together, as every other
+    annotation check reads it. An exit-criterion gate or a Success Criteria
+    row is read only when it states an expectation, since a comment such as
+    "prints the count" gives nothing to check a measurement against. A
+    Success Criteria row is read from its own line and the ``#`` line below
+    it. The gate may be fine; nothing in the artifact establishes that, which
+    is indistinguishable from an author who never measured at all.
+
+    A second finding covers an absence gate, whatever its command kind: a Grep
+    or Glob call, a single command or a pipeline. When the gate expects an
+    empty result and its measured ``pre-edit:`` reading is already empty, the
+    gate has never shown that it can see a match. It then needs a
+    ``control: {value}`` token beside ``pre-edit:``, the value of one more run
+    in which a match was present. A missing control and a control of 0 each
+    draw a WARNING. A gate whose pre-edit reading is not empty needs no
+    control, because that reading already came from a run with a match.
     """
     findings = []
     for command in context.commands:
-        if command.block != BLOCK_AFTER or command.is_placeholder or not command.is_gate:
+        if (
+            command.block not in _CHECK2_SUBJECTS
+            or command.is_placeholder
+            or not command.is_gate
+        ):
             continue
         note = _note_for(command)
-        match = _PRE_EDIT_RE.search(note)
-        if match and _PRE_EDIT_DEFERRAL_RE.match(note, match.end()):
-            findings.append(
-                make_finding(
-                    check=2,
-                    severity=SEVERITY_WARNING,
-                    file=command.file,
-                    line=command.line,
-                    command=command.command,
-                    message=(
-                        "This After-block gate defers its pre-edit "
-                        "measurement ('measure at execution', 'TBD' and "
-                        "similar are not values). Run the command against "
-                        "the pre-edit tree and write the measured value "
-                        "after 'pre-edit:', with the output shape it "
-                        "counts"
-                    ),
-                )
-            )
+        if command.block == BLOCK_EXIT_CRITERION and not _states_expectation(note):
             continue
-        if match:
-            continue
-        findings.append(
-            make_finding(
-                check=2,
-                severity=SEVERITY_WARNING,
-                file=command.file,
-                line=command.line,
-                command=command.command,
-                message=(
-                    "This After-block gate carries no inline pre-edit "
-                    "annotation beside its expectation (write it as "
-                    "'pre-edit: {value}' in the command's trailing comment "
-                    "or on the comment line below it), so whether it could "
-                    "ever have failed is unknowable from the artifact"
-                ),
-            )
+        finding = _check2_finding(
+            subject=_CHECK2_SUBJECTS[command.block],
+            note=note,
+            where="in the command's trailing comment or on the comment line below it",
+            file=command.file,
+            line=command.line,
+            command=command.command,
         )
+        if finding is not None:
+            findings.append(finding)
+    for path in context.markdown_files():
+        rel = _relative_name(path, context.plan_root)
+        for subject, number, call_text, note in _criteria_rows(path):
+            if not _states_expectation(note):
+                continue
+            finding = _check2_finding(
+                subject=subject,
+                note=note,
+                where="on the same line or on the comment line below it",
+                file=rel,
+                line=number,
+                command=call_text,
+            )
+            if finding is not None:
+                findings.append(finding)
     return findings
 
 

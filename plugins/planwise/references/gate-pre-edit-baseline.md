@@ -1,6 +1,6 @@
 ---
 description: Every Before/After gate records its measured pre-edit value inline beside its post-edit expectation, written from a run against the live pre-edit tree (§10.1); a gate whose pre-edit value already satisfies its expectation is vacuous by construction and is rewritten, never shipped with a caveat (§10.2); a gate target is classified session-owned or shared, and a shared target asserts a delta from a Before derived in the same invocation, a roster count is a shared target, and a planning-time ceiling on a write-set file that a peer commit moved is re-measured at each CONFIRM, traced per commit and put to the user, and a gate that counts rows by a stored task id measures the live table and adds a second key (§10.1.2); a Before reading finishes in the foreground before the first edit and a snapshot file lands on its own side of the snapshot (§10.1.3); a preservation gate is marked `invariant:` on the annotation line (§10.3); why the annotation and not only the discipline, and the WARNING/ERROR split (§10.4); Reviewer Check 082.
-consult-when: Writing or reviewing an After-block gate — every gate records its measured pre-edit value (§10.1), a gate target is classified session-owned or shared and a shared target asserts a delta from a Before derived in the same run, a roster count is a shared target, and a planning-time ceiling on a write-set file a peer commit moved is re-measured at each CONFIRM, traced per commit and put to the user, a gate that counts rows by a stored task id measures the live table and adds a second key (§10.1.2), a Before reading finishes in the foreground before the first edit and a snapshot file lands on its own side of the snapshot (§10.1.3), a value that already satisfies the expectation is vacuous and is rewritten (§10.2), a preservation gate is marked `invariant:` (§10.3), Check 082
+consult-when: Writing or reviewing an After-block gate, an exit-criterion gate or a Success Criteria row that states an expectation — every gate records its measured pre-edit value (§10.1), an absence gate whose pre-edit reading is already empty records a `control:` run in which a match was present (§10.1), a gate target is classified session-owned or shared and a shared target asserts a delta from a Before derived in the same run, a roster count is a shared target, and a planning-time ceiling on a write-set file a peer commit moved is re-measured at each CONFIRM, traced per commit and put to the user, a gate that counts rows by a stored task id measures the live table and adds a second key (§10.1.2), a Before reading finishes in the foreground before the first edit and a snapshot file lands on its own side of the snapshot (§10.1.3), a value that already satisfies the expectation is vacuous and is rewritten (§10.2), a preservation gate is marked `invariant:` (§10.3), Check 082
 paths: {planwise_root}/{plans_dir}/**
 ---
 
@@ -51,9 +51,23 @@ The annotation's grammar is the command's trailing comment or the comment line d
 # pre-edit: {measured value} → expect {post-edit expectation}
 ```
 
-The literal token `pre-edit:` is the load-bearing part — a reviewer or a mechanical checker keys on it — so keep it verbatim and keep the measured value immediately after it. The arrow and the surrounding wording are readability, not syntax. `scripts/lint_verification_gates.py` Check 2 (`_check2_missing_pre_edit_baseline`) flags an After-block gate with no `pre-edit:` annotation beside its expectation, and one whose value is a deferral.
+The literal token `pre-edit:` is the load-bearing part — a reviewer or a mechanical checker keys on it — so keep it verbatim and keep the measured value immediately after it. The arrow and the surrounding wording are readability, not syntax. `scripts/lint_verification_gates.py` Check 2 (`_check2_missing_pre_edit_baseline`) flags a gate with no `pre-edit:` annotation beside its expectation, and one whose value is a deferral. It reads three kinds of gate:
+
+- each After-block gate
+- each exit-criterion gate
+- each Success Criteria row that states an expectation beside a command or a native `Grep` or `Glob` call
+
+It skips an Execution Steps row, because a step may state a value that the run itself observes. It reads a Success Criteria row as one gate, so one `pre-edit:` value on the row or on the `#` line below it covers the row.
 
 Record the command's observed output shape in the parenthesised note the grammar already accepts, as in `# pre-edit (matching lines): 0 → expect >=1`. A bare number leaves open whether the command counts lines, occurrences or files. The shape comes from reading one real run of the command, never from memory of how the tool usually prints.
+
+An absence gate whose pre-edit reading already equals its expected empty result has never shown that it can see a match. This holds for a `Grep` or `Glob` call, a single command and a pipeline alike. A wrong path, a wrong pattern or a wrong engine prints the same empty result as a clean tree. Record one more run, in which the gate finds a match that was present, as a `control:` token beside `pre-edit:`, with the same optional parenthesised note:
+
+```
+# pre-edit: 0 → expect 0; control (scratch copy, one call site): 1
+```
+
+Check 2 warns when such a gate records no `control:` value, and when the value is 0, because a control that saw nothing proves nothing. Check 1 flags an `expect 0` gate whose pre-edit reading is already 0 as vacuous (§10.2) unless the gate is marked `invariant:` (§10.3). The control run is what shows that an invariant absence gate can fail. A gate whose pre-edit reading is not empty needs no control, because that reading already came from a run with a match in place.
 
 A deferral is not a value. "Measure at execution", "TBD" and "at run time" record nothing, and each one hides a gate that may already be satisfied or may be unable to fail. One 41-task plan carried about ten gates deferred this way, and a stated baseline of 1 measured 0. Measure at scaffold time, while the pre-edit tree still exists.
 

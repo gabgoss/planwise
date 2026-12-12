@@ -441,6 +441,8 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 > annotation line — an unmarked gate whose pre-edit value already satisfies `expect` is not
 > exempt, whatever the surrounding prose claims. See `references/gate-pre-edit-baseline.md`
 > §10 for the full doctrine; this block states the requirement, the reference carries the rule.
+> The same annotation sits beside an exit-criterion gate, and beside a Success Criteria row that
+> states an expectation over a command or a native `Grep` or `Glob` call (lint Check 2).
 > A per-task gate measures the files its task touches. Measure a whole-suite or whole-repo
 > baseline once per plan and reuse it with its tree identity recorded. See
 > `references/gate-pre-edit-baseline.md` §10.1.1.

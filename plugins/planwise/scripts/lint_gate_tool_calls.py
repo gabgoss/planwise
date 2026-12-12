@@ -19,6 +19,10 @@ import re
 # to the matching quote, so a quote of the other kind may sit inside it.
 GREP_TOOL_CALL_RE = re.compile(r"\bGrep\b[^\n]*?\bpattern\s*=\s*(['\"])(.*?)\1")
 
+# A native ``Glob`` tool call written as ``Glob  pattern='...'``, in the same
+# shape as the ``Grep`` form above.
+GLOB_TOOL_CALL_RE = re.compile(r"\bGlob\b[^\n]*?\bpattern\s*=\s*(['\"])(.*?)\1")
+
 # A backslash-pipe with a word character directly on each side, such as
 # ``a\|b``. That is the shape of an alternation. A backslash-pipe beside
 # whitespace, at the pattern start, or after ``^`` anchors a literal pipe in a
