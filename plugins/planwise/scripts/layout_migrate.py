@@ -7,6 +7,9 @@ folder. The current layout keeps them one level down:
     {planwise_root}/feedback-drafts/ and the loose
     files in {planwise_root}/Feedback/                  -> {planwise_root}/Feedback/Feedback-Drafts/
 
+In a linked git worktree the drafts move into the main checkout's `Feedback/Feedback-Drafts/`,
+the folder `feedback-dir` prints. The sources stay the worktree's own folders.
+
 Both `/planwise init` and `/planwise upgrade` call this module, so the two entry
 points cannot drift. Every function here follows four rules:
 
@@ -190,17 +193,18 @@ def migrate_feedback_drafts(planwise_dir: Path, config_path: Path) -> LayoutRepo
 
     Sources are `feedback-drafts/` and the loose files in `Feedback/`. Returns None when
     there is nothing to move, so a current install stays silent. A custom
-    `project.feedback_dir` is kept, and the report says so.
+    `project.feedback_dir` is kept, and the report says so. In a linked git worktree the
+    destination is the main checkout's folder, as `config_loader.resolve_feedback_dir` returns it.
     """
     root = Path(planwise_dir)
-    dst = root / FEEDBACK_PARENT / FEEDBACK_DRAFTS_DIRNAME
+    dst = config_loader.resolve_feedback_dir(root, NEW_FEEDBACK_DIR)
     value = _feedback_key_value(Path(config_path))
     normalized = None if value is None else value.replace("\\", "/").strip("/")
     # Folder names compare without case, as the Windows and macOS file systems do.
     is_legacy = normalized is not None and normalized.lower() in _LEGACY_FEEDBACK_VALUES
 
     if normalized is not None and not is_legacy and normalized.lower() != NEW_FEEDBACK_DIR.lower():
-        return LayoutReport("Feedback drafts", "kept", root / normalized,
+        return LayoutReport("Feedback drafts", "kept", config_loader.resolve_feedback_dir(root, normalized),
                             note=f"custom project.feedback_dir kept ({normalized}); nothing moved")
 
     legacy = root / LEGACY_FEEDBACK_DRAFTS

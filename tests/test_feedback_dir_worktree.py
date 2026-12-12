@@ -32,6 +32,7 @@ import config_loader
 import doctor_probes as dp
 import feedback_drafts
 import init_project
+import layout_migrate
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -188,6 +189,63 @@ def test_create_directories_in_a_plain_checkout_reports_a_relative_path(tmp_path
     created = init_project.create_directories(_init_cfg(main_config))
     assert (main_config.parent / FEEDBACK_REL).is_dir()
     assert Path("planwise") / FEEDBACK_REL in [Path(c) for c in created]
+
+
+def _write_draft(folder: Path, name: str, text: str) -> Path:
+    """Write one draft file, making its folder first."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _migrate(wt_config: Path):
+    """Run the drafts migration the way init and upgrade call it, from the worktree."""
+    return layout_migrate.migrate_feedback_drafts(wt_config.parent, wt_config)
+
+
+def test_migrate_in_a_worktree_moves_old_drafts_into_the_main_checkouts_folder(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    expected = (main_config.parent / FEEDBACK_REL).resolve()
+    wt_planwise = wt_config.parent
+    _write_draft(wt_planwise / "feedback-drafts", "a.md", "a")
+    _write_draft(wt_planwise / "Feedback", "b.md", "b")
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert report.state == "moved"
+    assert report.moved == 2
+    assert report.path.resolve() == expected
+    assert (expected / "a.md").read_text(encoding="utf-8") == "a"
+    assert (expected / "b.md").read_text(encoding="utf-8") == "b"
+    assert not (wt_planwise / FEEDBACK_REL).exists()
+
+
+def test_migrate_in_a_worktree_keeps_a_draft_that_clashes_with_the_main_checkouts(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    expected = (main_config.parent / FEEDBACK_REL).resolve()
+    wt_planwise = wt_config.parent
+    _write_draft(expected, "clash.md", "main")
+    clash = _write_draft(wt_planwise / "feedback-drafts", "clash.md", "worktree")
+
+    report = _migrate(wt_config)
+
+    assert report is not None
+    assert (expected / "clash.md").read_text(encoding="utf-8") == "main"
+    assert clash.read_text(encoding="utf-8") == "worktree"
+    assert any("clash.md" in item for item in report.left), report.left
+    assert not (wt_planwise / FEEDBACK_REL).exists()
+
+
+def test_migrate_in_a_worktree_is_idempotent(tmp_path):
+    main_config, wt_config = _make_pair(tmp_path, feedback_dir="feedback-drafts")
+    expected = (main_config.parent / FEEDBACK_REL).resolve()
+    _write_draft(wt_config.parent / "feedback-drafts", "a.md", "a")
+
+    assert _migrate(wt_config) is not None
+    assert (expected / "a.md").is_file()
+    assert _migrate(wt_config) is None
 
 
 def _feedback_dir_command(config_path: Path):
