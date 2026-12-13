@@ -28,6 +28,7 @@ own section.
 
 import copy
 import os
+import posixpath
 import re
 import sys
 from decimal import Decimal
@@ -37,8 +38,9 @@ from types import SimpleNamespace
 sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
 from lint_plan_strategy import plan_file_cell
-from markdown_parser import split_row_cells
+from markdown_parser import retried_cells, split_row_cells
 from read_limits import estimate_tokens
 from token_saver_derived import (
     _QUALIFIER_RE,
@@ -773,6 +775,169 @@ def o_surface_total(lines, i, env):
     return ([surface_total(env.surface)], 1)
 
 
+# The plan folder is known only at run time, so each derived path keeps the run-time plan root.
+_PLAN_ROOT = "{run:plan_root}"
+
+
+def _suite_command(config):
+    """The `build_commands.test` value of a loaded config, or None when the config, the key or the value
+    is missing or blank, or holds the old placeholder that the upgrade retires. `build_commands.default`
+    is the build command, so the test command never falls back to it."""
+    commands = config.get("build_commands") if isinstance(config, dict) else None
+    value = commands.get("test") if isinstance(commands, dict) else None
+    value = value.strip() if isinstance(value, str) else ""
+    return value if value and value != OLD_BUILD_DEFAULT_PLACEHOLDER else None
+
+
+def _renderable(command):
+    """A configured command the render can place, or None. A command that holds `{` or `}` would read
+    as a surviving placeholder in the rendered file, so its line keeps the FILL marker, as for no value."""
+    return None if command is None or "{" in command or "}" in command else command
+
+
+def _context_path(session_folder, path):
+    """One Required Context path with `/` separators and no trailing qualifier. A `./` or `../` path
+    is relative to the reading task's own session folder, so it resolves against that folder."""
+    text = plain_path(_clean_file_cell(path)).replace("\\", "/")
+    while m := _QUALIFIER_RE.search(text):
+        text = text[:m.start()].rstrip("/")
+    if text.startswith(("./", "../")):
+        text = posixpath.normpath(f"{session_folder}/{text}")
+    return text
+
+
+def _plan_relative(spec, path):
+    """`path` from this plan's folder, or None when it leads into another plan or outside the sprints.
+
+    A path is this plan's when it starts at one of the spec's sprint folders (a plan-relative path, or a
+    `./` or `../` path that `_context_path` already resolved), starts at the run-time plan root, or names
+    this plan's own folder or its `Exec-` root right before the sprint folder. Another plan may hold
+    sprint and session folders of the same names, so any other prefix is that plan's, never this one's.
+    """
+    sprints = {sprint_dir(s) for s in spec["sprints"]}
+    parts = [p for p in path.split("/") if p]
+    if parts and parts[0] == _PLAN_ROOT:
+        parts = parts[1:]
+    if parts and parts[0] in sprints:
+        return "/".join(parts)
+    anchors = {spec["plan_name"], f"Exec-{spec['abbrev']}"}
+    for k in range(1, len(parts)):
+        if parts[k] in sprints and parts[k - 1] in anchors:
+            return "/".join(parts[k:])
+    return None
+
+
+def _context_paths(spec, sprint, session):
+    """Every Required Context path of the session's tasks that leads into this plan, from the plan folder."""
+    folder = session_dir(sprint, session)
+    paths = (_plan_relative(spec, _context_path(folder, r["path"]))
+             for t in session["tasks"] for r in t.get("required_context", ())
+             if isinstance(r.get("path"), str))
+    return [p for p in paths if p is not None]
+
+
+def _output_name(path):
+    """A session `Outputs/` path as a name inside that folder, trailing qualifiers aside; empty for the folder itself."""
+    text = plain_path(_clean_file_cell(path)).replace("\\", "/")
+    while m := _QUALIFIER_RE.search(text):
+        text = text[:m.start()].rstrip("/")
+    text = text.removeprefix("./")
+    name = text[len("Outputs/"):].strip("/") if text.startswith("Outputs/") else ""
+    # Only a direct child of the folder is a listed Output, as `outputs_coverage.py` lists them.
+    return "" if "/" in name else name
+
+
+def _segment_in(path, target):
+    """Whether `target` sits in `path` as whole path segments, never as part of a longer name."""
+    return f"/{target.strip('/')}/" in f"/{path.strip('/')}/"
+
+
+def _names_folder(path, folder):
+    return _segment_in(path, folder)
+
+
+def _session_doc_values(spec, sprint, session, day, config):
+    """The derived names of the Orchestration: census dates, the Sprint Plan path, the session's
+    Outputs folder and task files, the later task files that read that folder, the Outputs no later
+    session reads, and the earlier Outputs folders this session reads. A config-derived name is
+    absent when the config has no value for it, so the line keeps its FILL marker."""
+    order = [(sp, se) for sp in spec["sprints"] for se in sp["sessions"]]
+    here = next(k for k, (sp, se) in enumerate(order) if se is session)
+    sd = session_dir(sprint, session)
+    outputs = f"{sd}/Outputs"
+
+    def task_paths(sp, se, tasks):
+        return [f"{_PLAN_ROOT}/{session_dir(sp, se)}/{task_filename(spec, sp, se, t)}" for t in tasks]
+
+    later = [(sp, se, [t for t in se["tasks"]
+                       if any(_names_folder(p, outputs) for p in _context_paths(spec, sp, {**se, "tasks": [t]}))])
+             for sp, se in order[here + 1:]]
+    readers = [p for sp, se, tasks in later for p in task_paths(sp, se, tasks)]
+    later_paths = [p for sp, se in order[here + 1:] for p in _context_paths(spec, sp, se)]
+    own = [_output_name(o) for t in session["tasks"] for o in t["outputs"] if is_outputs_path(o)]
+    # A later path that cites the folder itself reads every file in it, so none of them is terminal.
+    folder_read = any(_segment_in(p, outputs) and f"/{p.strip('/')}".endswith(f"/{outputs}") for p in later_paths)
+    unread = [o for o in own if o and not folder_read
+              and not any(_segment_in(p, f"{outputs}/{o}") for p in later_paths)]
+    mine = _context_paths(spec, sprint, session)
+    upstream = [f"{_PLAN_ROOT}/{session_dir(sp, se)}/Outputs" for sp, se in order[:here]
+                if any(_names_folder(p, f"{session_dir(sp, se)}/Outputs") for p in mine)]
+    outputs_dir = f"{_PLAN_ROOT}/{outputs}"
+    # An empty set stays empty: the coverage handler skips that run in prose, never a `none` slot.
+    readers_text = " ".join(dict.fromkeys(readers))
+    vals = {
+        "census_ref_date": D(day), "census_split_date": D(day), "census_crlf_date": D(day),
+        "census_scaffold_date": D(day), "census_sprint_plan": D(f"{_PLAN_ROOT}/{sprint_plan_path(spec, sprint)}"),
+        "session_outputs_dir": D(outputs_dir), "session_outputs_dir_count": D(outputs_dir),
+        "downstream_task_files": D(readers_text), "downstream_task_files_count": D(readers_text),
+        "terminal_outputs": D(" ".join(dict.fromkeys(unread))),
+        "upstream_outputs_dir": D(" ".join(dict.fromkeys(upstream))),
+        "session_task_files": D(" ".join(task_paths(sprint, session, session["tasks"]))),
+    }
+    for name, value in (("layer_lint_cmd", _renderable(lint_command(config))),
+                        ("layer_test_cmd", _renderable(_suite_command(config)))):
+        if value is not None:
+            vals[name] = D(value)
+    return vals
+
+
+_COVERAGE_CMD_RE = re.compile(r"`python -B [^`]*--side (producer|receiver)[^`]*`")
+_COVERAGE_COUNT_RE = re.compile(r"`count` with `[^`]*` exits 1 when a count claim differs from the file count")
+
+
+def _o_coverage(lines, i, env):
+    """The outputs_coverage item. `named` takes one `--outputs` folder, so each upstream Outputs folder
+    gets its own receiver run. A run with nothing to check is skipped in prose, and an empty `--terminal`
+    is dropped, because an empty or `none` name slot exits 2."""
+    line = lines[i]
+    cmd = {m.group(1): m.group(0) for m in _COVERAGE_CMD_RE.finditer(line)}
+    if "producer" not in cmd or "receiver" not in cmd:
+        return None  # a custom template splits the two runs, so the default substitution renders the line
+    sub_line(line, env)  # records every name on the line, as the default path does
+
+    def names(key):
+        hit = env.vals.get(key)
+        return hit[1].split() if hit else []
+
+    readers, terminal, upstream = names("downstream_task_files"), names("terminal_outputs"), names("upstream_outputs_dir")
+    runs, skips = [], []
+    if readers:
+        producer = cmd["producer"] if terminal else cmd["producer"].replace(" --terminal {terminal_outputs}", "")
+        runs.append(sub_line(producer, env))
+    else:
+        skips.append("Skip the producer run and record it as not applicable in Recovery, "
+                     "because no later task file reads this session's Outputs.")
+    runs += [sub_line(cmd["receiver"], env, {"upstream_outputs_dir": D(folder)}) for folder in upstream]
+    if not upstream:
+        skips.append("Skip the receiver run, because this session reads no earlier Outputs folder.")
+    lead = line[:line.index(cmd["producer"])].removesuffix("Run ")
+    rest = sub_line(line[line.index(cmd["receiver"]) + len(cmd["receiver"]):], env)
+    if not readers:
+        rest = _COVERAGE_COUNT_RE.sub("Skip `count` as well, because it reads the same task files", rest)
+    tail = f"Run {' and '.join(runs)}{rest}" if runs else f"When a run applies{rest}"
+    return ([lead + " ".join(skips + [tail])], 1)
+
+
 ORCH = [
     H(r"\| `\{path\}` \| \{Role\}", o_surface),
     H(r"\*\*Session surface:\*\*", o_surface_total),
@@ -782,6 +947,7 @@ ORCH = [
     H(r"\*\*Declared layers:\*\*", o_layers),
     H(r"\| L1 \| \{1, 2\}", o_intersection),
     H(r"\| 1 \| \[\{Abbrev\}-S", o_task_files),
+    H(r"- \[ \] Run `python -B \"\{plugin_root\}/scripts/outputs_coverage\.py\" named --side producer", _o_coverage),
 ]
 
 
@@ -1038,10 +1204,10 @@ def lint_command(config):
 def _t_per_type_lint(lines, i, env):
     """The `.py` row of Per-File-Type Commands, with the lint command from config `build_commands.lint`.
 
-    With no config, no key or a blank value, the handler declines, so the row renders as before:
-    the command is an author FILL marker. The path stays a run-time name either way.
+    With no config, no key, a blank value or a value that holds a brace, the handler declines, so the
+    row renders as before: the command is an author FILL marker. The path stays a run-time name either way.
     """
-    value = lint_command(env.config)
+    value = _renderable(lint_command(env.config))
     if value is None:
         return None
     return ([sub_line(lines[i], env, {"per_type_lint_cmd": D(value)})], 1)
@@ -1078,6 +1244,201 @@ def task_id(spec, sprint, session, task):
 
 def task_filename(spec, sprint, session, task):
     return f"{task_id(spec, sprint, session, task)}-{task['agent']}-{task['name']}.md"
+
+
+_SPRINT_PLAN_NAME_RE = re.compile(r"-S(\d{2})-Sprint-Plan\.md$")
+_TOTAL_RE = re.compile(r"(\*\*Total: )(\{writeback:deliverables_total\}|\d+)( deliverables\*\*)")
+_TOTAL_REF_RE = re.compile(r"(rather than repeating )(\{writeback:deliverables_total_ref\}|\d+)(\.)")
+_WB_DELIVERABLES = "## Deliverables"
+_WB_KEYS = "## Contract Keys"
+
+
+def _section_span(lines, heading):
+    """(heading line, end) of the H2 section `heading`, or None when the text has no such section.
+
+    A heading line inside a fenced block neither opens nor ends a section (see `_fenced`).
+    """
+    fenced, start = _fenced(lines), None
+    for i, line in enumerate(lines):
+        if i in fenced:
+            continue
+        if start is None and line.split("<!--")[0].strip() == heading:
+            start = i
+        elif start is not None and re.match(r"#{1,2} ", line):
+            return start, i
+    return None if start is None else (start, len(lines))
+
+
+def _fenced(lines):
+    """Indexes of the lines inside a fence that closes, the fence lines included.
+
+    An opener with no closer before the end of the text is not a fence, so a stray fence
+    hides nothing. Inside a fence that closes, a `## ` line is text.
+    """
+    inside, depth, start = set(), (), 0
+    for i, line in enumerate(lines):
+        new = fence_step(line, depth)
+        if not depth and new:
+            start = i
+        elif depth and not new:
+            inside.update(range(start, i + 1))
+        depth = new
+    return inside
+
+
+def _data_rows(lines, span):
+    """(first, end) of the data rows of the first table outside a fence in `span`: the rows after the header and separator."""
+    start, end = span
+    fenced = _fenced(lines)
+    head = next((i for i in range(start + 1, end) if i not in fenced and lines[i].startswith("|")), None)
+    if head is None:
+        return None
+    stop = first = min(head + 2, end)
+    while stop < end and lines[stop].startswith("|"):
+        stop += 1
+    return first, stop
+
+
+_WB_NAME_RE = re.compile(r"\{writeback:[^}]+\}")
+_MASTER_FILE_RE = re.compile(r"-Master-Plan(?:-Part-[^/]*)?\.md$")
+_KEY_COLUMNS = (5, (3, 4))  # the template's width and its Defining Task and Consuming Tasks columns
+
+
+def _writeback_total(lines, doc, notes, findings):
+    span = _section_span(lines, _WB_DELIVERABLES)
+    if span is None:  # no heading is skipped; a heading the author changed is a finding
+        fenced = _fenced(lines)
+        findings.extend(f"NOTE: doc={doc} key=section: {line.strip()}: the heading is not the template's "
+                        f"`{_WB_DELIVERABLES}`, so the write-back writes no count. Fix: rename the heading to "
+                        f"`{_WB_DELIVERABLES}`."
+                        for i, line in enumerate(lines) if i not in fenced and line.startswith(_WB_DELIVERABLES))
+        return lines
+    rows = _data_rows(lines, span)
+    count = 0 if rows is None else rows[1] - rows[0]
+    held, body, totals = [], [], 0
+
+    def put(m):
+        if m.group(2).isdigit() and int(m.group(2)) != count:
+            held.append(m.group(2))
+        return f"{m.group(1)}{count}{m.group(3)}"
+
+    for line in lines[span[0]:span[1]]:
+        totals += bool(_TOTAL_RE.search(line))
+        body.append(_TOTAL_REF_RE.sub(put, _TOTAL_RE.sub(put, line)))
+    if held:
+        notes.append(f"NOTE: doc={doc} key=section: {_WB_DELIVERABLES}: the body states {held[0]}, and the build "
+                     f"writes {count} from the Deliverables rows. Fix: delete the body, or correct its Total to the row count.")
+    if not totals:
+        findings.append(f"NOTE: doc={doc} key=section: {_WB_DELIVERABLES}: the section holds no Total line, so the "
+                        "write-back writes no count. Fix: restore the template's Total line under the table.")
+    return lines[:span[0]] + body + lines[span[1]:]
+
+
+def _key_columns(header):
+    """(width, (Defining Task column, Consuming Tasks column)) of a Contract Keys header row."""
+    cells = split_row_cells(header)
+    named = {cell: k for k, cell in enumerate(cells)}
+    return len(cells), (named.get("Defining Task", 3), named.get("Consuming Tasks", 4))
+
+
+def _names_sprint(row, abbrev, number, columns=_KEY_COLUMNS):
+    """True when a task id in the Defining Task or Consuming Tasks cell of `row` carries sprint `number`."""
+    width, at = columns
+    cells = retried_cells(row, split_row_cells(row), width)  # a `|` inside a code span shifts the plain cells
+    ids = re.compile(rf"(?<![\w-]){re.escape(abbrev)}-S(\d{{2}})-\d{{2}}-\d{{2}}(?!\d)")
+    return any(int(m.group(1)) == number for k in at if k < len(cells) for m in ids.finditer(cells[k]))
+
+
+def _key_names(rows):
+    return ", ".join((split_row_cells(row) or [row])[0] for row in rows)
+
+
+def _writeback_keys(lines, doc, number, abbrev, master, notes, findings):
+    master_rows, columns = master
+    plain = [row for row in master_rows if _names_sprint(row, abbrev, number, columns)]
+    span = _section_span(lines, _WB_KEYS)
+    rows = _data_rows(lines, span) if span else None
+    if rows is None:
+        if plain:  # the register names this sprint, and no table can take its rows
+            what = "section" if span is None else "table"
+            findings.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the Sprint Plan has no Contract Keys {what}, "
+                            f"and the Master Plan holds rows {_key_names(plain)} for this sprint. Fix: add the "
+                            "template's Contract Keys section (and Contract Keys in the sprint's optional_sections), "
+                            "or drop the rows from the Master Plan.")
+        return lines
+    crlf = lines[rows[0] - 1].endswith("\r")  # the separator row carries the Sprint Plan's own line ending
+    authored = [row.rstrip("\r") for row in lines[rows[0]:rows[1]] if "{writeback:" not in row]
+    removed = [row for row in authored if row not in plain]
+    sink = findings if removed else notes  # dropping rows a table held is a finding; an empty table stays a NOTE
+    if not plain:
+        sink.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the Master Plan holds no Contract Keys row for this "
+                    "sprint, so the table has no rows. Fix: add the rows to the Master Plan, or drop Contract Keys "
+                    "from the sprint's optional_sections.")
+    elif authored and authored != plain:
+        added = [row for row in plain if row not in authored]
+        held = f"rows {_key_names(removed)}" if removed else "the same rows in another order"
+        wrote = f"rows {_key_names(added)}" if added else "them in master order"
+        sink.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the body states {held}, and the build writes {wrote} "
+                    "from the Master Plan Contract Keys rows. Fix: delete the body, or correct the Master Plan row.")
+    return lines[:rows[0]] + [row + ("\r" if crlf else "") for row in plain] + lines[rows[1]:]
+
+
+def _master_register(text):
+    """(data rows without CR, key columns) of the first `## Contract Keys` table in `text`."""
+    lines = text.split("\n")
+    span = _section_span(lines, _WB_KEYS)
+    rows = _data_rows(lines, span) if span else None
+    if rows is None:
+        return [], _KEY_COLUMNS
+    columns = _key_columns(lines[rows[0] - 2]) if rows[0] - 2 > span[0] else _KEY_COLUMNS
+    return [row.rstrip("\r") for row in lines[rows[0]:rows[1]]], columns
+
+
+def build_owned_lines(text):
+    """The lines of a built document the build derives, without CR: Orchestration coverage
+    commands, Sprint Plan Total lines and Contract Keys data rows."""
+    lines = [line.rstrip("\r") for line in text.split("\n")]
+    owned = [line for line in lines if _COVERAGE_CMD_RE.search(line) or _TOTAL_RE.search(line)
+             or _TOTAL_REF_RE.search(line)]
+    span = _section_span(lines, _WB_KEYS)
+    rows = _data_rows(lines, span) if span else None
+    return owned + ([] if rows is None else lines[rows[0]:rows[1]])
+
+
+def sprint_writeback(files, abbrev, master=None):
+    """Write the build-owned values of every Sprint Plan in `files`.
+
+    Return (new files, NOTE lines, finding NOTE lines). A finding is a `{writeback:` name that
+    survives, a Deliverables section with no Total line, or Contract Keys rows a table held that
+    the write-back removed. Pure: reads only the given text. The Deliverables Total line and its "rather than repeating"
+    line take the count of the data rows of the first table under `## Deliverables`. The data rows
+    of `## Contract Keys` become the Master Plan rows whose Defining Task or Consuming Tasks cell
+    names a task of the sprint, verbatim and in master order, each in the Sprint Plan's own line
+    ending. `master` is the Master Plan text to read instead of the copy in `files`. A second
+    pass over the result changes nothing.
+    """
+    if master is None:  # the Master Plan first, then its Part files
+        names = sorted((r for r in files if _MASTER_FILE_RE.search(r.replace("\\", "/"))), key=lambda r: ("-Part-" in r, r))
+        texts = [files[r] for r in names]
+    else:
+        texts = [master]
+    registers = [_master_register(text) for text in texts]
+    register = ([row for rows, _columns in registers for row in rows],
+                next((columns for rows, columns in registers if rows), _KEY_COLUMNS))
+    out, notes, findings = dict(files), [], []
+    for rel, text in files.items():
+        m = _SPRINT_PLAN_NAME_RE.search(rel.replace("\\", "/"))
+        if not m:
+            continue
+        doc, number = f"S{m.group(1)}", int(m.group(1))
+        new = _writeback_total(text.split("\n"), doc, notes, findings)
+        new = "\n".join(_writeback_keys(new, doc, number, abbrev, register, notes, findings))
+        findings.extend(f"NOTE: doc={doc} key={name[1:-1]}: no template line takes this name, so it stays literal. "
+                        "Fix: restore the template line that holds it, then run the write-back again."
+                        for name in dict.fromkeys(_WB_NAME_RE.findall(new)))
+        if new != text:
+            out[rel] = new
+    return out, notes, findings
 
 
 def sprint_plan_path(spec, sprint):
@@ -1204,6 +1565,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, date=None, project_root=No
                 oenv.vals.update(common)
                 oenv.vals.update({"DIRECT | DELEGATED": M(se["mode"]), "previous session*": M(se["prerequisite"]),
                                   "2-3 sentences describing what this session*": M(se["objective"])})
+                oenv.vals.update(_session_doc_values(spec, sp, se, day, config))
                 return render_doc(bodies["orchestration"], oenv, ORCH, opt)
 
             # The surface reads the task texts, so the Orchestration renders last and is put first.

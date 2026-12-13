@@ -678,7 +678,8 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `project.name` | Your project name (used in headers) | Set during init |
 | `abbreviations` | Category prefixes for plans (APP, BUG, etc.) | 4 defaults |
 | `scoring` | How backlog items are scored and ranked | Sensible defaults |
-| `build_commands.default` | Command to verify builds after changes | `echo '...'` |
+| `build_commands.default` | Command to verify builds after changes. An empty value means not configured | `""` |
+| `build_commands.test` | Test command a layer gate runs. An empty value means not configured, and the scaffolded gate keeps its marker for the author | `""` |
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |
 | `context.plan_auto_run` | Whether one `/planwise plan` continues into review and the [auto run](#auto-run) (see [Plan chain](#plan-chain)). `true` turns the chain on. No command-line flag does | `false` |

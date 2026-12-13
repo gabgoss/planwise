@@ -40,7 +40,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 | Line | Content |
 |------|---------|
-| Next Dispatch | `task {n} ({Agent}), layer L{k}` — the exact next dispatch, or `none` |
+| Next Dispatch | `task {run:next_task} ({run:next_agent}), layer L{run:next_layer}` — the exact next dispatch, or `none` |
 | Resume State | `complete` only when every box of the Resume-State Completeness checklist holds (`references/session-execution-protocol.md` § Session-Length Checkpoint); otherwise `incomplete` |
 | Written At | timestamp of the last write, or `-` |
 
@@ -168,13 +168,15 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 | Gate | Status | Date Asked | Answer |
 |------|--------|------------|--------|
-| {gate id} | OPEN | {YYYY-MM-DD} | {the user's answer, verbatim, or "pending". For a gate with several questions: "see the question rows below"} |
+| {run:gate_row_id} | OPEN | {run:gate_opened_date} | {run:gate_answer_summary} |
 
 One row per question the gate asks. Write each row to this file as soon as the user answers that question, before asking the next one. When one prompt asks several questions, write every row before acting on any answer.
 
 | Gate | Question | Answer | Answered By | Date | Rationale |
 |------|----------|--------|-------------|------|-----------|
-| {gate id} | {the question, as asked} | {the user's answer, verbatim, or `DEFERRED` or `no answer`} | {the person who answered, never the agent, or `n/a` for a `no answer` row} | {YYYY-MM-DD} | {the reason the user gave, or "none given"} |
+| {run:gate_question_id} | {run:gate_question} | {the user's answer, verbatim, or `DEFERRED` or `no answer`} | {run:gate_answerer} | {run:gate_answered_date} | {run:gate_reason} |
+
+The gate row's Answer reads `pending` until the user answers, or "see the question rows below" when the gate asks several questions. Answered By names the person who answered, never the agent, and reads `n/a` for a `no answer` row. Rationale reads "none given" when the user gave no reason.
 
 *Status is `OPEN` from the time the gate is asked until every question row holds a substantive answer from the user, so `OPEN` is also the status of a gate in progress. It then becomes `RATIFIED` or `REJECTED`. `DEFERRED` and `no answer` are not answers. A gate with a question that reads either one stays `OPEN` and never reads `RATIFIED`.*
 

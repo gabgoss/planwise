@@ -184,7 +184,7 @@ Read `context.plan_authoring` once, before any file is generated, through `scrip
 
 Fallback: the Bash form of plan_build.py when mcp__planwise__build_plan is not listed or refuses the call. A name in the deferred-tools list counts as present. Run the `python -B "{plugin_root}/scripts/plan_build.py"` commands of items 3-5 exactly as written there.
 
-**Fallback: the per-template steps.** When `plan_build.py` or `scaffold_plan.py` is absent, when `keys`, `lint` or `build` still exits 2 after the repairs in items 3-6, or when a `SURVIVING:` line stays because the spec cannot supply its value, generate the files with the table below and Step 8's task-file steps. An exit 2 wrote nothing, and a `SURVIVING:` build left a tree, so write each fallback file over any copy an earlier build left.
+**Fallback: the per-template steps.** When `plan_build.py` or `scaffold_plan.py` is absent, when `keys`, `lint` or `build` still exits 2 after the repairs in items 3-6, or when a `SURVIVING:` line stays because the spec cannot supply its value, generate the files with the table below and Step 8's task-file steps. An exit 2 wrote nothing, and a `SURVIVING:` build left a tree, so write each fallback file over any copy an earlier build left. After the files are written, run `python -B "{plugin_root}/scripts/scaffold_plan.py" writeback --dir {plans_dir}/{PlanName}` to write each Sprint Plan's Deliverables total and Contract Keys rows.
 
 Use templates from `{plugin_root}/templates/`:
 

@@ -164,12 +164,12 @@ def test_orchestration_template_names_task_files_per_side():
     assert producer, "no --side producer invocation on the checklist line"
     assert receiver, "no --side receiver invocation on the checklist line"
     # (a) producer: this session's Outputs against the downstream consumer task files
-    assert all("--tasks {downstream consumer task files}" in s for s in producer)
+    assert all("--tasks {downstream_task_files}" in s for s in producer)
     # (b) receiver: the upstream Outputs against this session's task files
-    assert all("--tasks {this session's task files}" in s for s in receiver)
+    assert all("--tasks {session_task_files}" in s for s in receiver)
     # (c) no producer form takes this session's own task files or the bare placeholder
     for s in producer:
-        assert "{this session's task files}" not in s
+        assert "{session_task_files}" not in s
         assert "{task files}" not in s
     # (d) the no-consumer-yet skip rule is present
     assert "no consumer task file exists yet" in line.lower()
@@ -230,8 +230,8 @@ def test_orchestration_template_states_exit_semantics_and_terminal_slot():
     assert producer and receiver
     for s in producer:
         # the terminal slot follows the tasks slot, so the per-side tasks wording is untouched
-        assert s.index("--terminal {Outputs no later session consumes}") > s.index(
-            "--tasks {downstream consumer task files}"
+        assert s.index("--terminal {terminal_outputs}") > s.index(
+            "--tasks {downstream_task_files}"
         )
     for s in receiver:
         assert "--terminal" not in s

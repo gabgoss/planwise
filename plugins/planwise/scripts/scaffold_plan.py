@@ -200,6 +200,7 @@ from scaffold_render import (
     Rec,
     brace_spans,
     brace_sub,
+    build_owned_lines,
     comment_open_after,
     consume,
     context_row,
@@ -267,6 +268,7 @@ from scaffold_render import (
     sprint_plan_path,
     sprint_total,
     sprint_write_set,
+    sprint_writeback,
     strip_comments,
     strip_plain_comments,
     sub_line,
@@ -320,6 +322,7 @@ __all__ = [
     "_fmt_kib",
     "brace_spans",
     "brace_sub",
+    "build_owned_lines",
     "comment_open_after",
     "consume",
     "content_class_for",
@@ -390,6 +393,7 @@ __all__ = [
     "sprint_plan_path",
     "sprint_total",
     "sprint_write_set",
+    "sprint_writeback",
     "strip_comments",
     "strip_plain_comments",
     "sub_line",
@@ -1056,6 +1060,40 @@ def cmd_scope_line(args):
     return 1 if misses else 0
 
 
+def cmd_writeback(args):
+    """Apply `sprint_writeback` to a plan folder on disk, the path a hand-filled scaffold takes."""
+    root = Path(args.dir)
+    found = [p for p in root.rglob("*.md") if "Outputs" not in p.relative_to(root).parts] if root.is_dir() else []
+    found = _outside_nested_plans(found)
+    masters = [p for p in found if p.parent == root and PLAN_MASTER_RE.match(p.name)]
+    if len(masters) != 1:
+        print(f"REFUSED: {args.dir} holds {len(masters)} Master Plan files at its top level. "
+              "Fix: pass the plan folder that holds exactly one.")
+        return 2
+    halves = {p.parent for p in found if PLAN_MASTER_RE.match(p.name)}  # the root and its own Exec- or Meta- half
+    changed, notes, findings, sprints = {}, [], [], 0
+    for half in sorted(halves):  # each Sprint Plan reads the register of the plan half that holds it
+        own = sorted(p for p in found if p.name.endswith("-Sprint-Plan.md")
+                     and next((f for f in (p.parent, *p.parents) if f in halves), None) == half)
+        master = min(p for p in found if p.parent == half and PLAN_MASTER_RE.match(p.name))
+        register = sorted((p for p in found if p.parent == half and "-Master-Plan" in p.name),
+                          key=lambda p, m=master: (p != m, p.name))
+        files = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") for p in [*register, *own]}
+        new, half_notes, half_findings = sprint_writeback(files, re.sub(r"^Meta-|(?:-META)?-Master-Plan\.md$", "", master.name))
+        changed.update({rel: text for rel, text in new.items() if text != files[rel]})
+        notes, findings, sprints = notes + half_notes, findings + half_findings, sprints + len(own)
+    for line in notes + findings:
+        print(line)
+    if findings:  # write nothing, so the repair still has the rows the tables held
+        print(f"writeback changed=0 sprint_plans={sprints} findings={len(findings)}: no file written. "
+              "Fix: repair each finding, then run this command again.")
+        return 1
+    for rel, text in changed.items():
+        (root / rel).write_text(text, encoding="utf-8", newline="")
+    print(f"writeback changed={len(changed)} sprint_plans={sprints} findings=0")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Render, lint and check plan skeletons from the plan templates.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1076,7 +1114,11 @@ def main(argv=None):
     c.add_argument("--templates", default=str(DEFAULT_TEMPLATES))
     k = sub.add_parser("check-scope-line", help="report DELEGATED Orchestrations without exactly one Execute ONLY clause")
     k.add_argument("paths", nargs="+", metavar="PATH")
+    w = sub.add_parser("writeback", help="write the Sprint Plan Deliverables totals and Contract Keys rows of a filled plan")
+    w.add_argument("--dir", required=True, help="the plan folder that holds the Master Plan")
     args = ap.parse_args(argv)
+    if args.cmd == "writeback":
+        return cmd_writeback(args)
     if args.cmd == "render":
         if args.date and not DATE_RE.match(args.date):
             print(f"REFUSED: --date {args.date} is not YYYY-MM-DD. Fix: pass a date such as 2026-01-31.")

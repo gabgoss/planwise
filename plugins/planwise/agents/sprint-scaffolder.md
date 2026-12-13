@@ -75,7 +75,7 @@ Copy these headings byte for byte, in this order, with their markers. Each list 
 ## Plan-Specific Sections <!-- OPTIONAL -->
 ```
 
-Formatting lines: `**Sprint ID:** {ABBREV}-S{XX}`, `**Status:** PLANNED`, `**Estimated Tokens:** ~{XX}K total across all sessions` (equal to the sum of the Sessions table), and `**Total: {N} deliverables**` under the Deliverables table, counted from its rows. The Deliverables table header is `| # | Deliverable | Class | Producer | Description |`, and each row's `Producer` cell names one task id, one Post-Session Checklist step, or `n/a` for a `verified-absent` row. Repeat the `### Session {NN}:` H3 once per session. The OPTIONAL `## Positive-Control Ledger` sits after `## Consumes`.
+Formatting lines: `**Sprint ID:** {ABBREV}-S{XX}`, `**Status:** PLANNED`, `**Estimated Tokens:** ~{XX}K total across all sessions` (equal to the sum of the Sessions table). Leave the `{writeback:deliverables_total}` and `{writeback:deliverables_total_ref}` lines under the Deliverables table as rendered, because the write-back step counts its rows. The Deliverables table header is `| # | Deliverable | Class | Producer | Description |`, and each row's `Producer` cell names one task id, one Post-Session Checklist step, or `n/a` for a `verified-absent` row. Repeat the `### Session {NN}:` H3 once per session. The OPTIONAL `## Positive-Control Ledger` sits after `## Consumes`.
 
 ### Orchestration — `templates/orchestration.md` (490 lines)
 
@@ -130,7 +130,7 @@ Columns and slots the headings above do not show. The `### Computed Write-Target
 - [ ] **Git commit and push** — stage specific files (`git add` by name, never `git add .`), commit, push
 ```
 
-### Recovery — `templates/recovery.md` (212 lines)
+### Recovery — `templates/recovery.md` (214 lines)
 
 ```
 ## Step Completion Status
@@ -231,7 +231,7 @@ The scaffolding rules each file obeys:
   - `threshold-alignment`: each session's Sessions-row figure and Orchestration total are within 10 percent of the EI Threshold or Budget figure that names it.
 - **Guardrails.** Fill one `## Guardrails` row per safety promise in the Master Plan Decisions, the Risk Mitigation rows and the Execution Input. Name the implementing step and the failing gate from this sprint's own task files. Write the `None` line when the sprint has no promise. Never delete the heading.
 - **Unanticipated sections.** A reference value that a port or recomputation must reproduce goes under `## Positive-Control Ledger` in the Sprint Plan. A scaffold-time finding for the orchestrator goes under `## Scaffold Findings` in the Orchestration. Add each in its template position when the render omitted it. A section no template heading covers goes under `## Plan-Specific Sections` as an `###` H3. Never add any other new `##` H2.
-- **Contract keys.** Copy the `contract_keys` rows into the Sprint Plan's `## Contract Keys`, in its template position. Write each row's `Literal` into the consuming task's gate verbatim, never a `{census:}` placeholder. A task that is the first writer of a shared file names every literal routed to it on the Step-1 gate's own line, the line that begins `1.`. Add the section in its template position when the render omitted it and a row involves this sprint. Delete the section when no row involves this sprint. A name a gate needs that no row carries is an `ISSUES` line, never a new `### Contract Keys` H3.
+- **Contract keys.** Leave the data row of the Sprint Plan's `## Contract Keys` as rendered, because the write-back step copies the Master Plan rows into it. Write each row's `Literal` into the consuming task's gate verbatim, never a `{census:}` placeholder. A task that is the first writer of a shared file names every literal routed to it on the Step-1 gate's own line, the line that begins `1.`. Add the section in its template position when the render omitted it and a row involves this sprint. Delete the section when no row involves this sprint. A name a gate needs that no row carries is an `ISSUES` line, never a new `### Contract Keys` H3.
 - **Output folders.** Every session folder keeps `Outputs/.gitkeep`. Never delete it.
 - **Verification Commands.** Populate every task file's Verification Commands with runnable commands. Each command names its owner, runner or orchestrator, and carries its `# pre-edit:` annotation. A diff-derived command is scoped to the recorded base and to the task's own paths. Write `<!-- NEEDS-COMMAND -->` for a command type that does not apply. Never leave a `{cmd_after_N}` placeholder.
 - **Lessons.** Cite each Step 1 lesson hit in the Required Context or the Verification Commands of the task that touches its artifact class.

@@ -119,9 +119,9 @@ sprint's write-set can be checked against it, independent of landing order.
 > [!constraint] An artifact a Deliverable or Signoff anchor names has exactly one producer
 > A `Producer` cell names the task whose `**Output:**` line lists the artifact, or the one Orchestration Post-Session Checklist step that assembles a rollup at signoff. That step states the record format and the merge rule. An artifact a Signoff anchor reads that no task lists in its `**Output:**` gets its own Deliverables row. See `references/artifact-producer-resolution.md` §1.
 
-**Total: {N} deliverables** — count the rows above.
+**Total: {writeback:deliverables_total} deliverables** — count the rows above.
 
-Every other artifact cites "every row of this table" rather than repeating {N}. That
+Every other artifact cites "every row of this table" rather than repeating {writeback:deliverables_total_ref}. That
 includes the Orchestration, the Execution Input, the exit criteria, the Signoff, and any
 sweep task that reconciles a ledger.
 
@@ -243,11 +243,11 @@ When this sprint reproduces no reference value, delete the section entirely rath
 
 ## Contract Keys <!-- OPTIONAL -->
 
-Copy each Master Plan `## Contract Keys` row whose Defining Task or Consuming Tasks cell names a task of this sprint.
+The build's write-back copies each Master Plan `## Contract Keys` row whose Defining Task or Consuming Tasks cell names a task of this sprint.
 
 | Key | Kind | Literal | Defining Task | Consuming Tasks |
 |-----|------|---------|---------------|-----------------|
-| `{KeyName}` | {function, column or table prefix} | `{exact name}` | {Abbrev}-S{XX_other}-{YY}-{ZZ} | {Abbrev}-S{XX}-{YY}-{ZZ} |
+| `{writeback:contract_key_name}` | {writeback:contract_key_kind} | `{writeback:contract_key_literal}` | {Abbrev}-S{writeback:contract_defining_sprint}-{writeback:contract_defining_session}-{writeback:contract_defining_task} | {Abbrev}-S{XX}-{writeback:contract_consuming_session}-{writeback:contract_consuming_task} |
 
 A gate writes the `Literal` cell verbatim, never a census placeholder.
 

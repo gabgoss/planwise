@@ -26,6 +26,14 @@ except ImportError as exc:
     ) from exc
 
 try:
+    from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
+except ImportError as exc:
+    raise ImportError(
+        "constants is required for artifact_upgrade's placeholder-retire step; "
+        "the scripts/ directory appears to be partially installed"
+    ) from exc
+
+try:
     from config_gen import (
         InitConfig,
         _apply_feedback_keys,
@@ -805,6 +813,64 @@ def _apply_project_dirs(cfg: "InitConfig", config_path: Path) -> None:
         print(notice)
 
 
+_BUILD_COMMANDS_LINE = re.compile(r"^build_commands:[ \t]*(#[^\r\n]*)?$")
+_BUILD_DEFAULT_LINE = re.compile(
+    r"^(?P<lead>[ \t]+default:[ \t]*)"
+    r"(?P<value>\"[^\"\r\n]*\"|'(?:[^'\r\n]|'')*'|[^#\r\n]*?)"
+    r"(?P<tail>[ \t]+#[^\r\n]*)?[ \t]*$"
+)
+
+
+def _retire_build_default_placeholder(config_path: Path) -> bool:
+    """Rewrite an old placeholder `build_commands.default` to "", in place.
+
+    An empty value means "not configured" for every reader, while the old echo
+    placeholder ran as if it were the project's test command. Same shape as
+    _repoint_plugin_root(): a line-level edit inside the `build_commands:`
+    block, so every comment and every other line survives, written through the
+    parse-checked writer. Only a value that parses to exactly the old
+    placeholder is rewritten. A configured value, an empty value and an absent
+    key are left byte-identical. Returns True when it wrote the file.
+    """
+    if not HAS_YAML or not config_path.is_file():
+        return False
+    text = config_path.read_text(encoding="utf-8")
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return False
+    commands = data.get("build_commands") if isinstance(data, dict) else None
+    if not isinstance(commands, dict) or commands.get("default") != OLD_BUILD_DEFAULT_PLACEHOLDER:
+        return False
+    lines = text.split("\n")
+    start = next((i for i, line in enumerate(lines) if _BUILD_COMMANDS_LINE.match(line)), None)
+    if start is None:
+        return False
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        if line and not line[0].isspace() and not line.startswith("#"):
+            break
+        match = _BUILD_DEFAULT_LINE.match(line)
+        if match is None:
+            continue
+        try:
+            value = yaml.safe_load(match.group("value"))
+        except yaml.YAMLError:
+            continue
+        if value != OLD_BUILD_DEFAULT_PLACEHOLDER:
+            continue
+        lines[i] = match.group("lead") + '""' + (match.group("tail") or "")
+        write_config_checked(config_path, "\n".join(lines))
+        return True
+    return False
+
+
+def _apply_build_default_retire(config_path: Path) -> None:
+    """Run the placeholder repair and print its one line when it wrote. Both upgrade branches call it."""
+    if _retire_build_default_placeholder(config_path):
+        print('build_commands.default: replaced the old placeholder command with "" (not configured).')
+
+
 def _apply_layout_migration(cfg: "InitConfig", config_path: Path) -> None:
     """Create or move the Plan-Build folder and the drafts folder into the current layout.
 
@@ -1070,6 +1136,8 @@ def _run_upgrade(
         # The refresh happens on an ACTUAL upgrade below (2d) and once at
         # /planwise init — both real recalibration points.
         _apply_project_dirs(cfg, config_path)
+        # The placeholder repair runs on this branch too, as its sibling repairs do.
+        _apply_build_default_retire(config_path)
         _apply_layout_migration(cfg, config_path)
         _apply_feedback_dir(cfg, config_path)
         # Honor --feedback-drafts / --feedback-enabled here too, and backfill a missing
@@ -1195,6 +1263,7 @@ def _run_upgrade(
         # the only place in the --upgrade path that closes both gaps. The
         # path keys (planwise_root, plans_dir, backlog_dir) ride the same call.
         _apply_project_dirs(cfg, config_path)
+        _apply_build_default_retire(config_path)
         _apply_layout_migration(cfg, config_path)
         _apply_feedback_dir(cfg, config_path)
         # Runs after migrate_config, so a config with no feedback block already carries the

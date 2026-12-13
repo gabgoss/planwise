@@ -83,6 +83,66 @@ def sessions_line(core, pairs):
     return f"SESSIONS: sprint={','.join(str(sprints[n]) for n in sorted(sprints))} plan={total}"
 
 
+def writeback_master(plan_files, out, built):
+    """The built Master Plan text under `out` for a tree that holds no Master Plan, else None.
+
+    A tree that holds the Master Plan reads its own copy, rendered from the current bodies.
+    `plan_documents` always adds the Master Plan, so this command reads `out` only when a
+    meta tree or a later caller passes plan files without it.
+    """
+    if any(pb.doc_id(rel) == "MASTER" for rel in plan_files):
+        return None
+    rel = next((rel for rel in built if pb.doc_id(rel) == "MASTER"), None)
+    return (out / rel).read_text(encoding="utf-8") if rel and (out / rel).is_file() else None
+
+
+_SLOT_RE = re.compile(r"\{([^{}\s][^{}]*)\}")
+_OWNED_HINTS = ("--side", "**Total:", "rather than repeating")
+
+
+def _old_form(line):
+    """True for a line that holds a FILL marker, or a slot name the render does not keep for run time."""
+    return "<!-- FILL" in line or any(not sp.RUNTIME_NAME_RE.fullmatch(m.group(1)) for m in _SLOT_RE.finditer(line))
+
+
+def _command_spans(line):
+    """The backticked spans of a coverage line: a ticked checkbox or reworded prose is no drift."""
+    return tuple(re.findall(r"`[^`]*`", line))
+
+
+def drift_lines(fresh, out):
+    """(NOTE lines that set exit 1, migration NOTE lines) for existing files under `out`.
+
+    The build-owned lines of each file are compared as ordered lists, an Orchestration line by
+    its command spans only. A line the fresh render adds, changes or drops, or a new order, gets
+    an exit-1 NOTE. A file whose built line
+    still holds a FILL marker or a slot name predates the derived form, so it gets one
+    migration NOTE instead and leaves the exit code alone.
+    """
+    notes, migrate = [], []
+    for rel, text in fresh.items():
+        kind = sp.file_kind(rel)
+        if kind not in ("sprint", "orchestration") or not (out / rel).is_file():
+            continue
+        disk = (out / rel).read_bytes().decode("utf-8")
+        key = _command_spans if kind == "orchestration" else str
+        held, now = sp.build_owned_lines(disk), sp.build_owned_lines(text)
+        held_keys, now_keys = [key(line) for line in held], [key(line) for line in now]
+        if held_keys == now_keys:  # the same lines in the same order
+            continue
+        changed = [f"changes this line: {line}" for line, k in zip(now, now_keys) if k not in held_keys]
+        changed += [f"drops this line: {line}" for line, k in zip(held, held_keys) if k not in now_keys]
+        changed = changed or ["reorders these lines: " + " / ".join(now)]
+        if any(hint in line and _old_form(line) for line in disk.split("\n") for hint in _OWNED_HINTS):
+            migrate.append(f"NOTE: {rel}: a build-owned line predates the derived form, so this command does not "
+                           f"compare it. Fix: rebuild the plan, or run scaffold_plan.py writeback --dir {out} once.")
+            continue
+        fix = (f"run scaffold_plan.py writeback --dir {out}" if kind == "sprint"
+               else "edit the coverage line in this file to the text shown")
+        notes.extend(f"NOTE: {rel}: the fresh render {what} Fix: {fix}." for what in changed)
+    return notes, migrate
+
+
 def block_lines(plan_files, core, pairs, out, templates):
     """The `BLOCK:` lines to copy: each named session's `## Session Details` block.
 
@@ -212,6 +272,20 @@ def cmd_add_sessions(args):
     skeleton_new = session_files(skeleton, sessions)
     files, left = pb.apply_bodies(skeleton_new, docs, args.templates)
     plan_files, _left = pb.apply_bodies(plan_documents(skeleton, pairs), docs, args.templates)
+    plan_files, writeback_notes, writeback_findings = sp.sprint_writeback(plan_files, abbrev,
+                                                                          writeback_master(plan_files, out, old))
+    others, _others_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # the other sprints' plans
+                                            if sp.file_kind(rel) == "sprint" and rel not in plan_files},
+                                           docs, args.templates)
+    plan_master = next((text for rel, text in plan_files.items() if pb.doc_id(rel) == "MASTER"), None)
+    others = sp.sprint_writeback(others, abbrev, plan_master or writeback_master({}, out, old))[0]
+    orchestrations, _orch_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # with their bodies, as built
+                                                  if sp.file_kind(rel) == "orchestration" and rel not in files},
+                                                 docs, args.templates)
+    fresh = {**orchestrations, **others, **plan_files}
+    if pb.is_meta(spec):  # compare under the names the build wrote
+        fresh = pb.meta_tree(fresh, abbrev)
+    drift, migrate = drift_lines(fresh, out)
     if pb.is_meta(spec):
         plan_level = f"{pb.OUTPUTS_DIR}/.gitkeep"  # `meta_tree` adds it, and the built plan already holds it
         skeleton_new, files, plan_files = ({rel: text for rel, text in pb.meta_tree(tree, abbrev).items()
@@ -288,6 +362,8 @@ def cmd_add_sessions(args):
     for rel in plan_files:
         if pb.doc_id(rel) != "MASTER" and not (out / rel).is_file():
             print(f"NOTE: {rel} does not exist under {args.out}. This command writes no Sprint Plan, so add it by hand.")
+    for line in writeback_notes + writeback_findings + drift + migrate:
+        print(line)
     printed = [*add_row_lines(plan_files, row_patterns(core, pairs)),
                *block_lines(plan_files, core, pairs, out, args.templates)]
     for line in printed:
@@ -297,6 +373,6 @@ def cmd_add_sessions(args):
         print(f"NOTE: {unfilled} printed line(s) still hold a FILL marker. Write its body in the plan bodies file.")
     print(sessions_line(core, pairs))
     findings = any(status == "finding" for _name, status, _figures, _details in report)
-    code = 1 if left or leaked or unfilled or findings else 0
+    code = 1 if left or leaked or unfilled or findings or writeback_findings or drift else 0
     print(f"fill_remaining={left}\nexit={code}")
     return code
