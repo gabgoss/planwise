@@ -62,7 +62,7 @@ except ImportError:  # the script runs without PyYAML, as config_loader does
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from backlog_loop import LoopExit, allocate_run_path, emit, now_iso, state_text
-from config_loader import get_plan_chain_config, load_config
+from config_loader import get_plan_chain_config, get_plan_names_config, load_config
 from parse_plans import normalize_status
 from resolve_next_session import first_open_session
 
@@ -124,9 +124,17 @@ REQUIRED_KEYS = {
     "stop": (dict, type(None)),
     "history": (list,),
 }
+# Keys that --init writes and a state file from an older --init lacks. A present key must hold these types.
+OPTIONAL_KEYS = {
+    "plan_name": (str, type(None)),
+    "abbrev": (str, type(None)),
+}
 
 _STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
 _MASTER_SUFFIX = "-Master-Plan.md"
+_DESIGN_SUFFIX = "-Design-Document.md"
+# A quoted header line of a Design Document that names its chain, as `Chain: <chain id>` at the line end.
+_CHAIN_LINE_RE = re.compile(r"(?m)^>[^\r\n]*\bChain: (\S+)[ \t]*\r?$")
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +182,9 @@ def load_state(path: Path) -> dict:
     missing = [key for key, kinds in REQUIRED_KEYS.items() if key not in data or not isinstance(data[key], kinds)]
     if missing:
         raise LoopExit(EXIT_STATE_FILE, f"state file lacks required keys {', '.join(missing)}: {state_text(path)}")
+    for key, kinds in OPTIONAL_KEYS.items():
+        if key in data and not isinstance(data[key], kinds):
+            raise LoopExit(EXIT_STATE_FILE, f"state file key {key} must be a string or null: {state_text(path)}")
     if data["stage"] not in STAGES:
         raise LoopExit(EXIT_STATE_FILE, f"state file has an unknown stage {data['stage']!r}: {state_text(path)}")
     for key, allowed in (("mode", MODES), ("input", INPUTS)):
@@ -263,9 +274,33 @@ def rel_text(config: dict, path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+def name_refusal(args, config: dict) -> str | None:
+    """The REFUSED line `plan_build.py register` would print for this plan name and abbreviation, or None.
+
+    The rules live in plan_register.py. It is imported here, so only an --init with a name loads the build modules.
+    The caps and the project root come from the config this call already loaded, the file `register` reads
+    through its --config, so the two apply the same caps with or without --config here. The collision check
+    refuses a plan folder that holds files and a build manifest that exists, so any registration found later
+    at the recorded name was made after this chain claimed it.
+    """
+    import plan_register
+
+    plans_dir = Path(config["_plans_dir"])
+    caps = get_plan_names_config(config)
+    root = plan_register.sp.config_project_root(config)
+    manifest = plans_dir / BODIES_DIRNAME / args.plan_name / f"{args.abbrev}-build-manifest.json"
+    return (plan_register.name_refusal(args, plans_dir, caps, root)
+            or plan_register.collision_refusal(plans_dir / args.plan_name, manifest))
+
+
 def cmd_init(args, config: dict) -> int:
     if args.input is None or args.mode is None:
         raise LoopExit(EXIT_USAGE, f"--init needs --input ({', '.join(INPUTS)}) and --mode ({', '.join(MODES)})")
+    if (args.plan_name is None) != (args.abbrev is None):
+        raise LoopExit(EXIT_USAGE, "--init needs --plan-name and --abbrev together, or neither")
+    refused = name_refusal(args, config) if args.plan_name is not None else None
+    if refused:
+        raise LoopExit(EXIT_USAGE, refused)
     keys = get_plan_chain_config(config)
     chains_dir = chains_dir_of(config)
     chains_dir.mkdir(parents=True, exist_ok=True)
@@ -279,6 +314,8 @@ def cmd_init(args, config: dict) -> int:
         "mode": args.mode,
         "chain": {"run": keys["plan_auto_run"], "review": not keys["skip_review"]},
         "input": args.input,
+        "plan_name": args.plan_name,
+        "abbrev": args.abbrev,
         "plan": None,
         "design": None,
         "gate": gate_record(GATE_TOKENS, config),
@@ -385,6 +422,13 @@ def boundary_design(args, config: dict, state: dict, path: Path) -> int:
     for label, file in (("Master Plan", master), ("Design Document", design)):
         if not file.is_file():
             raise LoopExit(EXIT_USAGE, f"{label} not found: {file.as_posix()}")
+    name, abbrev = state.get("plan_name"), state.get("abbrev")
+    if name and abbrev and (master.parent.name, master.name) != (name, f"{abbrev}{_MASTER_SUFFIX}"):
+        raise LoopExit(EXIT_USAGE, f"--plan {rel_text(config, master)} is not the recorded plan "
+                                   f"{name}/{abbrev}{_MASTER_SUFFIX}")
+    if name and abbrev and (design.parent, design.name) != (master.parent, f"{abbrev}{_DESIGN_SUFFIX}"):
+        raise LoopExit(EXIT_USAGE, f"--design {rel_text(config, design)} is not the recorded plan's Design Document "
+                                   f"{name}/{abbrev}{_DESIGN_SUFFIX}")
     state["plan"], state["design"] = rel_text(config, master), rel_text(config, design)
     return advance(state, path, config, "author", GATE_TOKENS, "boundary:design", f"registered {state['plan']}")
 
@@ -488,15 +532,48 @@ def cmd_resume(args, config: dict | None) -> int:
                    f"resumed at stage {stopped_from} after {reason}")
 
 
+def registration(config: dict | None, state: dict) -> tuple[bool | None, str]:
+    """Whether `plan_build.py register` already ran for the plan name and abbreviation --init recorded.
+
+    The registration writes the Design Document, the stub Master Plan and the build manifest, so done needs all
+    three. --init refused a plan folder or manifest that already existed, so the files were written after this
+    chain claimed the name. A Design Document whose chain line names another chain still belongs to that chain,
+    and reads foreign. Done prints the project-relative paths that `--boundary --stage design` takes as --plan
+    and --design.
+    """
+    name, abbrev = state.get("plan_name"), state.get("abbrev")
+    if not name or not abbrev:
+        return None, "registration: unknown, the chain records no plan name"
+    if config is None:
+        return None, "registration: unknown, the config did not load"
+    plans_dir = Path(config["_plans_dir"])
+    master = plans_dir / name / f"{abbrev}{_MASTER_SUFFIX}"
+    design = plans_dir / name / f"{abbrev}{_DESIGN_SUFFIX}"
+    manifest = plans_dir / BODIES_DIRNAME / name / f"{abbrev}-build-manifest.json"
+    found = [path for path in (master, design, manifest) if path.is_file()]
+    if not found:
+        return False, "registration: not run"
+    absent = [rel_text(config, path) for path in (master, design, manifest) if path not in found]
+    if absent:
+        return False, f"registration: incomplete, missing {', '.join(absent)}"
+    chains = _CHAIN_LINE_RE.findall(design.read_text(encoding="utf-8-sig", errors="replace"))
+    other = [chain for chain in chains if chain != state["run_id"]]
+    if other:
+        return False, f"registration: foreign, {rel_text(config, design)} names chain {other[0]}"
+    return True, f"registration: done, plan {rel_text(config, master)}, design {rel_text(config, design)}"
+
+
 def cmd_status(args, config: dict) -> int:
     if args.run:
         path = resolve_state_path(config, args.run)
         state = load_state(path)
+        registered, registered_line = registration(config, state)
         lines = [f"chain {state['run_id']}: stage {state['stage']}, mode {state['mode']}, plan {state['plan']}",
+                 f"plan name: {state.get('plan_name')}, abbreviation {state.get('abbrev')}", registered_line,
                  f"state file: {state_text(path)}"]
         if state.get("stop"):
             lines.append(f"stop: {state['stop'].get('reason')}: {state['stop'].get('detail')}")
-        emit(lines, {**base_payload(state, path), "record": state})
+        emit(lines, {**base_payload(state, path), "registered": registered, "record": state})
         return EXIT_OK
     chains_dir = chains_dir_of(config)
     overviews, lines = [], []
@@ -539,6 +616,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run", default=None, help="Chain id (file stem) or path to the state file.")
     parser.add_argument("--input", choices=list(INPUTS), default=None, help="With --init: the input class.")
     parser.add_argument("--mode", choices=list(MODES), default=None, help="With --init: attended or unattended.")
+    parser.add_argument("--plan-name", default=None, dest="plan_name",
+                        help="With --init: the plan name, as plan_build.py register takes it.")
+    parser.add_argument("--abbrev", default=None, help="With --init: the plan abbreviation, as plan_build.py register takes it.")
     parser.add_argument("--stage", choices=list(BOUNDARY_STAGES), default=None,
                         help="With --boundary: the stage that ends; it must be the chain's stage.")
     parser.add_argument("--plan", default=None, help="With --boundary --stage design: the Master Plan file.")

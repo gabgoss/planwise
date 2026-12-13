@@ -10,7 +10,7 @@ This handler spans **three files**, split by step range because the combined tex
 | 2 | [`plan-Part-2-GatherAndGenerate.md`](plan-Part-2-GatherAndGenerate.md) | Steps 1, 2, 3, 4-7, 8, 8b, 8c | Gather and validate the plan details, create the folder structure, generate the plan files and task files, and validate the token estimates |
 | 3 | [`plan-Part-3-VerifyConfirmAndReview.md`](plan-Part-3-VerifyConfirmAndReview.md) | Steps 8d, 8e, 9, 9a, 9b, 10, Validation Checklist, Deferred Authoring | Update the plans index, populate the Verification Commands, confirm the output, harmonize the pass, gate the plan review, and check completeness |
 
-Reading order by mode: Standard mode reads this file, then Part 2, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, and Part 2 when it follows a Step 3, 4-7, 8 or 8c link. A plan chain, with `context.plan_auto_run` true or the argument `--auto-resume`, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3, 4-7, 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
+Reading order by mode: Standard mode reads this file, then Part 2, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, and Part 2 when it follows a Step 3, 4-7, 8 or 8c link. A chain turn, as heading "Step 0: Detect Mode" defines it, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3, 4-7, 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
 
 ## Table of Contents
 
@@ -142,7 +142,8 @@ Before gathering information, check the user's prompt for **Discovery Mode** and
 
 **Plan chain.** Read `context.plan_auto_run` from `config.yaml`, and read an absent key as false.
 - With the argument `--auto-resume <chain id>`, read [`plan-chaining.md`](plan-chaining.md) and run the section that the chain's stage names. Check this first, and start no new chain.
-- In a plan chain (`context.plan_auto_run` true), finish the Discovery and Scaffolding detection of this step first, the `--scaffold` flag included. Only when the result is Standard, read [`plan-chaining.md`](plan-chaining.md) and follow its Start Turn instead of the rest of this step. A Discovery or Scaffolding result runs as written.
+- In a plan chain (`context.plan_auto_run` true), finish the Discovery and Scaffolding detection of this step first, the `--scaffold` flag included. Only when the result is Standard and the input class is not a plan name, read [`plan-chaining.md`](plan-chaining.md) and follow its Start Turn instead of the rest of this step. A Discovery or Scaffolding result, and a plan name, run as written.
+- A **chain turn** is a Start Turn that the bullet above routed into [`plan-chaining.md`](plan-chaining.md), a turn that `--auto-resume <chain id>` re-entered, or a turn that a task or workflow notification woke inside one of those. A chain line of Parts 2 and 3 applies only in a chain turn. Every other turn keeps the non-chain steps, even with `context.plan_auto_run` true.
 - With `context.plan_auto_run` false and no `--auto-resume`, continue with this step as written.
 
 #### Plan-Mode Design Pass (`--plan-mode`)

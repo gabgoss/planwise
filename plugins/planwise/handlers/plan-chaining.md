@@ -26,7 +26,7 @@ Read [`references/plan-chain.md`](../references/plan-chain.md) with this file. I
 3. **No question waits for an answer.** A convenience question takes its default from the Inference Defaults table of `references/auto-mode-policy.md`. A critical question stops the chain, as heading "Stops" below says.
 4. **One command.** Call the script as `python -B {plugin_root}/scripts/plan_chain.py [--config PATH] <one action> [flags]`, with the actions and flags of `references/plan-chain.md` heading "Script Interface". Exit 2 means a bad state file: print the error line and the state path, and end the turn.
 
-On re-entry with `--auto-resume <chain id>`, run `plan_chain.py --status --run <chain id>` first. Its `stage` line names the section to run: `design` runs "Design Turn", `author` runs "Author Turn", `review` runs `/planwise review --chain <chain id>`, or with the state file path in place of the id, `fix` runs "Fix Turn" and `close` runs "Close Without a Chain". At stage `stopped`, run `plan_chain.py --resume --run <chain id>`: it moves the chain back to the stage it stopped from and prints that stage's marker. End the turn on the marker, and the next turn runs that stage. A chain at stage `done` takes no turn: print the status lines and end the turn.
+On re-entry with `--auto-resume <chain id>`, run `plan_chain.py --status --run <chain id>` first. Its `stage` line names the section to run: `design` runs "Design Turn", `author` runs "Author Turn", `review` runs `/planwise review --chain <state file path>`, the form the hooks module passes, or with the chain id in place of the path when the path holds whitespace or a quote, `fix` runs "Fix Turn" and `close` runs "Close Without a Chain". At stage `stopped`, run `plan_chain.py --resume --run <chain id>`: it moves the chain back to the stage it stopped from and prints that stage's marker. End the turn on the marker, and the next turn runs that stage. A chain at stage `done` takes no turn: print the status lines and end the turn.
 
 ---
 
@@ -34,11 +34,11 @@ On re-entry with `--auto-resume <chain id>`, run `plan_chain.py --status --run <
 
 Step 0 of `handlers/plan.md` sends a chain start here. Ask nothing in this turn.
 
-1. **Classify the input** by the rule of `handlers/plan.md` Step 0. An argument that names an existing file is `design-file`. Inline text with a markdown heading line, or over 200 words, is `design-text`. A plan name, a single token with no spaces, is `prompt`, and so is any other text.
+1. **Classify the input** by the rule of `handlers/plan.md` Step 0. An argument that names an existing file is `design-file`. Inline text with a markdown heading line, or over 200 words, is `design-text`. Any other text is `prompt`. A plan name, a single token with no spaces, never reaches this turn: Step 0 sends it straight to Step 1.
 2. **Pick the mode.** The mode is `unattended` when the session started with no person present, such as under `claude --bg`. Otherwise it is `attended`.
 3. **Enter the worktree first when unattended.** When the mode is `unattended` and the working directory is not already a git worktree, call `EnterWorktree` before `--init`. In a worktree, `git rev-parse --git-dir` and `git rev-parse --git-common-dir` print different paths. The state file and the plan then share the worktree's `{plans_dir}` and commit together.
 4. **Derive the plan name and the abbreviation** from the input, by the "Plan name (plan.md Step 0, plan chain)" row of references/auto-mode-policy.md. Check the abbreviation against the plans index, as Step 2 of Part 2 does. Print both on one line.
-5. **Run `plan_chain.py --init --input <class> --mode <mode>`.** Print its lines.
+5. **Run `plan_chain.py --init --input <class> --mode <mode> --plan-name <name> --abbrev <ABBREV>`.** The state file then records the two values of step 4, and no later turn derives them again. Print its lines.
 6. **End the turn.** Its last line is the marker with stage `design`.
 
 On exit 1, print the error line and end the turn. That refusal writes no state.
@@ -47,7 +47,12 @@ On exit 1, print the error line and end the turn. That refusal writes no state.
 
 ## Design Turn
 
-The design turn writes the design source, registers the plan, and ends on the design boundary. Take exactly one branch.
+The design turn writes the design source, registers the plan, and ends on the design boundary. Run `plan_chain.py --status --run <chain id>` first, and act on its `registration:` line:
+
+- `registration: done`: an earlier design turn already ran `register`. Skip the branches and item 1 below, and run item 2 with the `plan` and `design` paths the line prints.
+- `registration: not run`: take exactly one branch.
+- `registration: unknown`: the state file records no plan name or abbreviation. Derive both as Start Turn step 4 does, by the "Plan name (plan.md Step 0, plan chain)" and "Abbreviation" rows of references/auto-mode-policy.md, and use them in item 1. Then take exactly one branch.
+- `registration: incomplete` or `registration: foreign`: the plan folder holds part of a registration, or one whose chain line names another chain, so `register` would refuse. Stop the chain with reason `other` and the line as its detail, as heading "Stops" says.
 
 **Branch 1: a bare prompt, with plan mode offered.** The session offers plan mode when its tool list holds `EnterPlanMode`. A tool name in the deferred-tools list counts as present.
 
@@ -62,7 +67,7 @@ The design turn writes the design source, registers the plan, and ends on the de
 
 Then, in every branch:
 
-1. Run `plan_build.py register` with the plan name, the abbreviation and the design source, in the form `python -B "{plugin_root}/scripts/plan_build.py" register --help` prints. It creates the plan folder and the bodies folder, writes `{Abbrev}-Design-Document.md` with its `> Source:` line, a stub Master Plan with `**Status:** PLANNING`, the build manifest, and the plans-index row. This is the third timing of the [Design Document Step](plan.md#design-document-step): the step writes no copy of its own in a chain.
+1. Run `plan_build.py register` with the plan name and the abbreviation the state file records, or the two derived above, and the design source, in the form `python -B "{plugin_root}/scripts/plan_build.py" register --help` prints. It creates the plan folder and the bodies folder, writes `{Abbrev}-Design-Document.md` with its `> Source:` line, a stub Master Plan with `**Status:** PLANNING`, the build manifest, and the plans-index row. This is the third timing of the [Design Document Step](plan.md#design-document-step): the step writes no copy of its own in a chain.
 2. Run `plan_chain.py --boundary --run <chain id> --stage design --plan <Master Plan> --design <Design Document>`.
 3. End the turn on its marker, with stage `author`.
 
@@ -89,7 +94,7 @@ The final boundary closes the last author turn.
 2. **Commit in a worktree.** When the chain runs in a git worktree, commit the plan folder, `{bodies_dir}` and the chain state file `{plans_dir}/Plan-Chains/<chain id>.json` by path, with one `git commit -m <message> -- <paths>`, and push the branch. The auto run starts from that commit.
 3. **Run the last-sprint boundary:** `plan_chain.py --boundary --run <chain id> --stage author --sprint <n> --last-sprint --lint-exit <code>`. Add `--prompts-denied` only when the session's tool list holds no `EnterPlanMode`.
 4. **Take the branch the script printed.** The turn ends on the script's last line in every branch:
-   - **Stage `review`.** The next turn runs `/planwise review --chain <chain id>`. The review turn takes its approach by the "Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain)" row of references/auto-mode-policy.md.
+   - **Stage `review`.** The next turn runs `/planwise review --chain <state file path>`. The hooks module passes the state file path, or the chain id when the path holds whitespace or a quote. The review turn takes its approach by the "Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain)" row of references/auto-mode-policy.md.
    - **Stage `close`.** The next turn runs heading "Close Without a Chain".
    - **The hand-off.** The script printed the auto-run marker as its last line. Print the script's lines and end the turn.
    - **Exit 1 with stage `stopped`.** A last-sprint check failed, and the script recorded `build-failed`. End the turn on the marker the stop printed.

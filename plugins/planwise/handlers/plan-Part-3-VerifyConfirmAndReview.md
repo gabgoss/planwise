@@ -250,7 +250,7 @@ Record the outcome — the classes found and what was harmonized, or `clean` —
 
 After outputting the Step 9 confirmation and running Step 9b, offer plan review options.
 
-In a plan chain (`context.plan_auto_run` true), the chain takes its review branch at the Final Boundary of [`plan-chaining.md`](plan-chaining.md), and runs this step only at stage `close`.
+In a chain turn, as [`plan.md`](plan.md) heading "Step 0: Detect Mode" defines it, the chain takes its review branch at the Final Boundary of [`plan-chaining.md`](plan-chaining.md), and runs this step only at stage `close`. Every other turn runs this step as written, the Mega-Scaffold review gate included, even with `context.plan_auto_run` true.
 
 **`skip_review` branch.** With `context.skip_review` true, ask neither question below. Print `Plan ready. Run: /planwise run @{first Orchestration path}` and end the step. The key also skips the mandatory review of a plan with 2 or more sprints, so it overrides the Mega-Scaffold Gate below. With the key false or absent, the gate and the questions run as written.
 

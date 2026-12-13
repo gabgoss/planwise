@@ -381,3 +381,101 @@ def test_card_writes_nothing_into_the_project(project):
     assert tree_sha256(project) != before
 
 
+# The plan chain key. The skill's shell line passes only the subcommand, so the block
+# cannot see the prompt: with `context.plan_auto_run` true it prints a chain check that
+# branches on the `ARGUMENTS:` line, in the words of the plan handler's Step 0.
+BARE_PROMPT = ("Add a word-count helper to the pkg package. Write a function count_words(text) in a new "
+               "module pkg/text.py that returns the number of whitespace-separated words.")
+
+
+def set_auto_run(project, value):
+    """Write `plan_auto_run: <value>` into the fixture's context block, as config_gen writes the key."""
+    config = project / "planwise" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("context:\n", f"context:\n  plan_auto_run: {value}\n", 1), encoding="utf-8")
+    assert config_loader.get_plan_chain_config(config_loader.load_config(config_path=config))["plan_auto_run"] is (value == "true")
+
+
+def chain_lines(lines):
+    """The lines from `NEXT: chain check` up to the next `NEXT:` line."""
+    start = lines.index("NEXT: chain check")
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("NEXT:"))
+    return lines[start:end]
+
+
+def branch(lines, head):
+    hits = [ln for ln in chain_lines(lines) if ln.startswith(f"  - {head}")]
+    assert len(hits) == 1, (head, lines)
+    return hits[0]
+
+
+def test_chain_key_true_prints_the_key_and_a_chain_check_before_the_part_two_commands(project):
+    set_auto_run(project, "true")
+    lines = block(run_router(project).stdout)
+    assert field(lines, "context.plan_auto_run") == "true"
+    assert lines.index("NEXT: chain check") < lines.index("NEXT: inline")
+    assert "context.plan_auto_run" in chain_lines(lines)[1]
+    assert "Check the `ARGUMENTS:` line" in chain_lines(lines)[2]
+
+
+def test_chain_key_true_bare_prompt_routes_to_the_start_turn(project):
+    set_auto_run(project, "true")
+    text = branch(block(run_router(project).stdout), "any other argument")
+    assert "Discovery and Scaffolding detection" in text
+    assert "handlers/plan-chaining.md" in text and "Start Turn" in text
+    assert "instead of the NEXT block below" in text
+
+
+def test_chain_key_true_plan_name_keeps_the_part_two_next(project):
+    set_auto_run(project, "true")
+    lines = block(run_router(project).stdout)
+    text = branch(lines, "a single token")
+    assert "follow the NEXT block below" in text and "plan-chaining" not in text
+    assert len(numbered_steps(lines[lines.index("NEXT: inline"):])) == 4
+
+
+def test_chain_key_true_scaffold_flag_keeps_todays_route(project):
+    set_auto_run(project, "true")
+    text = branch(block(run_router(project).stdout), "any other argument")
+    assert "the `--scaffold` flag included" in text
+    assert "A Discovery or Scaffolding result: follow the plan handler as written" in text
+
+
+def test_chain_key_true_auto_resume_routes_to_the_re_entry(project):
+    set_auto_run(project, "true")
+    text = branch(block(run_router(project).stdout), "`--auto-resume <chain id>`")
+    assert "handlers/plan-chaining.md" in text and "the section that the chain's stage names" in text
+    assert "Start no new chain" in text and "skip the NEXT block below" in text
+
+
+def test_chain_key_false_and_absent_keep_the_block_byte_for_byte(project):
+    absent = run_router(project).stdout
+    assert "plan_auto_run" not in (project / "planwise" / "config.yaml").read_text(encoding="utf-8")
+    assert "NEXT: chain check" not in absent and "context.plan_auto_run" not in absent
+    set_auto_run(project, "false")
+    assert run_router(project).stdout == absent
+
+
+def test_chain_key_quoted_word_reads_false(project):
+    absent = run_router(project).stdout
+    set_auto_run(project, '"true"')
+    assert run_router(project).stdout == absent
+
+
+def test_chain_block_does_not_depend_on_extra_words(project):
+    set_auto_run(project, "true")
+    one = subprocess.run([sys.executable, "-B", str(SCRIPT), "plan"], capture_output=True, text=True,
+                         encoding="utf-8", cwd=str(project), timeout=120, check=False).stdout
+    many = subprocess.run([sys.executable, "-B", str(SCRIPT), "plan", BARE_PROMPT], capture_output=True, text=True,
+                          encoding="utf-8", cwd=str(project), timeout=120, check=False).stdout
+    assert one == many and "NEXT: chain check" in one
+
+
+def test_chain_key_true_with_no_next_prints_the_key_only(project, monkeypatch):
+    set_auto_run(project, "true")
+    monkeypatch.setattr(plan_preflight, "fill_inventory", lambda config=None: (_ for _ in ()).throw(RuntimeError("boom")))
+    lines, err = run_card_in_process(project, monkeypatch)
+    assert err == "" and field(lines, "context.plan_auto_run") == "true"
+    assert not any(ln.startswith("NEXT:") for ln in lines)
+
+

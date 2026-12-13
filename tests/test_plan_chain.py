@@ -112,13 +112,38 @@ class _ChainBase(unittest.TestCase):
     def register(self) -> None:
         design = self.tmp / "design.md"
         design.write_text("# Demo design\n\nBuild the demo.\n", encoding="utf-8")
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
-        done = subprocess.run(
-            [sys.executable, "-B", str(SCRIPTS / "plan_build.py"), "register", "--plan-name", "Demo",
-             "--abbrev", "DEM", "--design", str(design), "--chain", "20990101-000000",
-             "--config", str(self.config_path), "--skip-index"],
-            capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+        done = self.register_plan("Demo", "DEM", design, "20990101-000000")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def register_plan(self, name: str, abbrev: str, source: Path, chain: str, plan_mode: bool = False,
+                      config: Path | None = None) -> subprocess.CompletedProcess:
+        """Run the real `plan_build.py register` child, and return its result."""
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "plan_build.py"), "register", "--plan-name", name,
+             "--abbrev", abbrev, "--design", str(source), "--chain", chain,
+             "--config", str(config or self.config_path), "--skip-index",
+             *(["--plan-mode-file"] if plan_mode else [])],
+            capture_output=True, text=True, encoding="utf-8", env=env, check=False)
+
+    def register_design_file(self, name: str, abbrev: str) -> tuple[Path, Path]:
+        """Register a plan from a design file as is, as a `design-file` chain does; return its Master Plan and Design Document."""
+        source = self.tmp / f"{name}-design.md"
+        source.write_text(f"# {name} design\n\nBuild the {name}.\n", encoding="utf-8")
+        done = self.register_plan(name, abbrev, source, "20990101-000000")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return (self.plans_dir / name / f"{abbrev}-Master-Plan.md",
+                self.plans_dir / name / f"{abbrev}-Design-Document.md")
+
+    def register_for_chain(self, name: str, abbrev: str, run: str) -> tuple[Path, Path]:
+        """Register a plan from a plan-mode file whose chain line names `run`; return its Master Plan and Design Document."""
+        source = self.tmp / f"{name}-plan-mode.md"
+        source.write_text(f"> /planwise plan continues when this session leaves plan mode. Chain: {run}\n\n"
+                          f"# {name} design\n", encoding="utf-8")
+        done = self.register_plan(name, abbrev, source, run, plan_mode=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return (self.plans_dir / name / f"{abbrev}-Master-Plan.md",
+                self.plans_dir / name / f"{abbrev}-Design-Document.md")
 
     def write_master(self, status: str, rows: tuple[str, str]) -> None:
         body = f"# Demo - Master Plan\n\n**Status:** {status}\n\n" + TABLE_HEAD + "".join(
@@ -627,6 +652,202 @@ class TestStatus(_ChainBase):
         code, lines, payload = self.call("--status")
         self.assertEqual((code, payload["chains"]), (0, []))
         self.assertEqual(lines, ["No plan chains."])
+
+
+class TestRecordedPlanName(_ChainBase):
+    """--init records the plan name and abbreviation, and --status says whether `register` already ran."""
+
+    def init_named(self, name: str, abbrev: str) -> str:
+        code, _, payload = self.call("--init", "--input", "prompt", "--mode", "unattended",
+                                     "--plan-name", name, "--abbrev", abbrev)
+        self.assertEqual(code, 0, payload)
+        return payload["run"]
+
+    def test_init_records_the_plan_name_and_abbreviation(self):
+        run = self.init_named("Orchard", "ORC")
+        state = self.state(run)
+        self.assertEqual((state["plan_name"], state["abbrev"]), ("Orchard", "ORC"))
+        self.assertIsNone(state["plan"], "the design boundary still sets the Master Plan path")
+
+    def test_status_reports_a_registration_that_already_ran(self):
+        run = self.init_named("Orchard", "ORC")
+        self.register_for_chain("Orchard", "ORC", run)
+        code, lines, payload = self.call("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIs(payload["registered"], True)
+        self.assertIn("registration: done, plan planwise/Plans/Orchard/ORC-Master-Plan.md, "
+                      "design planwise/Plans/Orchard/ORC-Design-Document.md", lines)
+
+    def test_status_reports_a_registration_not_yet_run(self):
+        run = self.init_named("Orchard", "ORC")
+        code, lines, payload = self.call("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIs(payload["registered"], False)
+        self.assertIn("registration: not run", lines)
+
+    def test_a_chain_without_the_two_inputs_records_null_and_reads_unknown(self):
+        run = self.init()
+        state = self.state(run)
+        self.assertEqual((state["plan_name"], state["abbrev"]), (None, None))
+        code, lines, payload = self.call("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assertIsNone(payload["registered"])
+        self.assertIn("registration: unknown, the chain records no plan name", lines)
+
+    def test_a_registered_chain_passes_the_design_boundary_without_a_second_register(self):
+        run = self.init_named("Orchard", "ORC")
+        master, design = self.register_design_file("Orchard", "ORC")
+        code, _, payload = self.boundary(run, "design", "--plan", str(master), "--design", str(design))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.state(run)["stage"], "author")
+
+    def test_a_state_file_with_a_non_string_plan_name_is_the_state_file_exit(self):
+        run = self.init_named("Orchard", "ORC")
+        path = self.chains_dir / f"{run}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["plan_name"] = 7
+        path.write_text(json.dumps(data), encoding="utf-8")
+        code, _, payload = self.call("--status", "--run", run)
+        self.assertEqual(code, 2, payload)
+        self.assertTrue(payload["error"].startswith("state file key plan_name must be a string or null: "), payload)
+
+
+class TestThirdReviewFixes(_ChainBase):
+    """The registration reading, the recorded names and the design boundary, one case per defect."""
+
+    init_named = TestRecordedPlanName.init_named
+
+    def init_fails(self, *extra: str) -> tuple[list[str], dict]:
+        code, lines, payload = self.call("--init", "--input", "prompt", "--mode", "unattended", *extra)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(list(self.chains_dir.glob("*.json")) if self.chains_dir.is_dir() else [], [])
+        return lines, payload
+
+    def status(self, run: str) -> tuple[list[str], dict]:
+        code, lines, payload = self.call("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+        return lines, payload
+
+    def test_init_refuses_one_name_flag_without_the_other(self):
+        for extra in (("--plan-name", "Demo"), ("--abbrev", "DEM")):
+            with self.subTest(extra=extra):
+                lines, _ = self.init_fails(*extra)
+                self.assertIn("--plan-name and --abbrev", lines[0])
+
+    def test_init_refuses_a_name_or_abbreviation_that_register_refuses(self):
+        for name, abbrev in (("../Other", "DEM"), (str(self.tmp / "Abs"), "DEM"), ("Demo", "dem"), ("Plan-Runs", "DEM")):
+            with self.subTest(name=name, abbrev=abbrev):
+                lines, _ = self.init_fails("--plan-name", name, "--abbrev", abbrev)
+                self.assertTrue(lines[0].startswith("REFUSED: "), lines)
+
+    def test_registration_needs_the_design_document_and_the_manifest(self):
+        run = self.init_named("Orchard", "ORC")
+        self.register_design_file("Orchard", "ORC")
+        manifest = self.plans_dir / "Plan-Build" / "Orchard" / "ORC-build-manifest.json"
+        for missing in (self.plans_dir / "Orchard" / "ORC-Design-Document.md", manifest):
+            with self.subTest(missing=missing.name):
+                kept = missing.read_bytes()
+                missing.unlink()
+                self.addCleanup(missing.write_bytes, kept)
+                lines, payload = self.status(run)
+                self.assertIs(payload["registered"], False)
+                self.assertTrue(any(line.startswith("registration: incomplete, ") and missing.name in line
+                                    for line in lines), lines)
+                missing.write_bytes(kept)
+
+    def test_registration_of_another_chain_is_foreign(self):
+        run = self.init_named("Orchard", "ORC")
+        self.register_for_chain("Orchard", "ORC", "20990101-000000")
+        lines, payload = self.status(run)
+        self.assertIs(payload["registered"], False)
+        self.assertTrue(any(l.startswith("registration: foreign, ") and "20990101-000000" in l for l in lines), lines)
+
+    def test_the_status_paths_feed_the_design_boundary(self):
+        run = self.init_named("Orchard", "ORC")
+        self.register_for_chain("Orchard", "ORC", run)
+        lines, _ = self.status(run)
+        done = next(line for line in lines if line.startswith("registration: done, "))
+        found = re.match(r"registration: done, plan (\S+), design (\S+)$", done)
+        self.assertIsNotNone(found, done)
+        code, _, payload = self.boundary(run, "design", "--plan", found[1], "--design", found[2])
+        self.assertEqual(code, 0, payload)
+
+    def test_the_design_boundary_refuses_a_plan_other_than_the_recorded_one(self):
+        other = self.plans_dir / "Other"
+        other.mkdir()
+        (other / "OTH-Master-Plan.md").write_text("# Other - Master Plan\n\n**Status:** PLANNING\n", encoding="utf-8")
+        run = self.init_named("Orchard", "ORC")
+        code, _, payload = self.boundary(run, "design", "--plan", str(other / "OTH-Master-Plan.md"),
+                                         "--design", str(self.design_path))
+        self.assertEqual(code, 1, payload)
+        self.assertIn("Orchard/ORC-Master-Plan.md", payload["error"])
+        self.assertEqual(self.state(run)["stage"], "design")
+
+
+class TestRegistrationOwnershipAndNameCaps(_ChainBase):
+    """--init refuses a plan folder or manifest that already exists, so a later registration at the recorded
+    name is this chain's. --init takes the project's name caps, and the design boundary checks --design."""
+
+    init_named = TestRecordedPlanName.init_named
+    status = TestThirdReviewFixes.status
+    init_fails = TestThirdReviewFixes.init_fails
+
+    def test_init_refuses_a_plan_folder_that_holds_files(self):
+        lines, _ = self.init_fails("--plan-name", "Demo", "--abbrev", "DEM")
+        self.assertTrue(lines[0].startswith("REFUSED: ") and "holds files" in lines[0], lines)
+
+    def test_init_refuses_an_existing_manifest(self):
+        self.register_design_file("Orchard", "ORC")
+        shutil.rmtree(self.plans_dir / "Orchard")
+        lines, _ = self.init_fails("--plan-name", "Orchard", "--abbrev", "ORC")
+        self.assertTrue(lines[0].startswith("REFUSED: ") and "ORC-build-manifest.json already exists" in lines[0],
+                        lines)
+
+    def test_a_design_file_chain_stopped_after_register_reads_done_on_reentry(self):
+        run = self.init_named("Orchard", "ORC")
+        self.register_design_file("Orchard", "ORC")
+        code, _, payload = self.call("--stop", "--run", run, "--reason", "other", "--detail", "the turn ended")
+        self.assertEqual(code, 0, payload)
+        code, _, payload = self.call("--resume", "--run", run)
+        self.assertEqual(code, 0, payload)
+        lines, payload = self.status(run)
+        self.assertIs(payload["registered"], True)
+        self.assertIn("registration: done, plan planwise/Plans/Orchard/ORC-Master-Plan.md, "
+                      "design planwise/Plans/Orchard/ORC-Design-Document.md", lines)
+
+    def test_init_without_config_applies_the_project_name_caps_that_register_applies(self):
+        self.config_path.write_text(self.config_path.read_text(encoding="utf-8") + "plan_names:\n  path_max: 40\n",
+                                    encoding="utf-8")
+        source = self.tmp / "orchard-design.md"
+        source.write_text("# Orchard design\n", encoding="utf-8")
+        refused = self.register_plan("Orchard", "ORC", source, "20990101-000000")
+        self.assertIn("path_max cap of 40", refused.stdout)
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "plan_chain.py"), "--init", "--input", "prompt", "--mode",
+             "unattended", "--plan-name", "Orchard", "--abbrev", "ORC"],
+            capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.root, check=False)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("path_max cap of 40", done.stdout)
+        self.assertEqual(list(self.chains_dir.glob("*.json")) if self.chains_dir.is_dir() else [], [])
+
+    def test_the_design_boundary_refuses_a_design_other_than_the_recorded_one(self):
+        run = self.init_named("Orchard", "ORC")
+        master, design_path = self.register_design_file("Orchard", "ORC")
+        other = self.plans_dir / "Other"
+        other.mkdir()
+        wrong_folder = other / "ORC-Design-Document.md"
+        wrong_folder.write_bytes(design_path.read_bytes())
+        wrong_name = master.parent / "OTH-Design-Document.md"
+        wrong_name.write_bytes(design_path.read_bytes())
+        for design in (wrong_folder, wrong_name):
+            with self.subTest(design=design.as_posix()):
+                code, _, payload = self.boundary(run, "design", "--plan", str(master), "--design", str(design))
+                self.assertEqual(code, 1, payload)
+                self.assertIn("Orchard/ORC-Design-Document.md", payload["error"])
+                self.assertEqual(self.state(run)["stage"], "design")
+                self.assertIsNone(self.state(run)["design"])
 
 
 # A wrapper that runs the script with the yaml module made unimportable.
