@@ -487,7 +487,7 @@ def _parse_yaml_simple(text: str) -> dict:
     scalar (`>` or `|`). A section entry may itself be a mapping of `key: value` lines one
     level deeper. It does not read flow collections, anchors, multi-line plain or quoted
     scalars, or a mapping nested more than one level below a section entry. Those shapes keep
-    the older, lossy reading.
+    the older, lossy reading. A key-value entry inside a list requires PyYAML.
     """
     result: dict = {}
     current_section = None
@@ -530,6 +530,13 @@ def _parse_yaml_simple(text: str) -> dict:
         # flatten nested keys to the top level (dropping the whole section).
         nested_match = _NESTED_RE.match(line)
         if nested_match and current_section is not None:
+            if isinstance(result[current_section], list):
+                print(
+                    f"Cannot read a mapping inside the '{current_section}' list on line {index}. "
+                    "Install PyYAML with python -m pip install PyYAML and try again.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             key = _unquote_key(nested_match.group(1))
             result[current_section][key], index = _scalar_value(nested_match.group(2), lines, index, indent)
             continue

@@ -115,6 +115,18 @@ def test_a_block_scalar_in_a_section_that_precedes_a_list_does_not_swallow_it(tm
     assert parsed == {"notes": {"text": "kept\nas written\n"}, "plan_statuses": ["A", "B"]}
 
 
+def test_mapping_in_list_without_pyyaml_explains_installation(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(config_loader, "HAS_YAML", False)
+    path = tmp_path / "planwise" / "config.yaml"
+    base._write(path, "buckets:\n  - id: A\n    name: First\n")
+    with pytest.raises(SystemExit) as error:
+        config_loader.load_config(Path(bm.__file__), config_path=path)
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert "buckets" in message
+    assert "python -m pip install PyYAML" in message
+
+
 def test_a_key_only_line_followed_by_a_list_keeps_its_earlier_reading():
     # A key-only line whose children are a list (not a mapping) is not a nested entry. The reader
     # leaves that shape as it always did, so no existing config changes meaning.
