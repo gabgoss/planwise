@@ -242,7 +242,15 @@ def test_chain_deviations_finding_on_a_class_b_case(tmp_path):
     name = "QZX-bodies-S01-01.md"
     bodies[name] = bodies[name].replace("<!-- doc: S01-01-ORCH -->\n",
                                         f"<!-- doc: S01-01-ORCH -->\n\n<!-- section: {heading} -->\n\nProse only.\n", 1)
-    code, report = Plan(root / "plan", spec, bodies).run("--skip-index")
+    # The checklist holds no marker, so a new plan refuses the body. A plan built before that check holds a
+    # names-only record, and a doc whose record holds names only keeps the body with a NOTE line.
+    plan = Plan(root / "plan", spec)
+    assert plan.run("--skip-index")[0] == 0
+    data = json.loads(plan.manifest.read_text(encoding="utf-8"))
+    data["markers"] = {doc: sorted(names) for doc, names in data["markers"].items()}
+    plan.manifest.write_text(json.dumps(data), encoding="utf-8")
+    (plan.bodies / name).write_bytes(bodies[name].encode("utf-8"))
+    code, report = plan.run("--skip-index")
     table, _order = gates(report)
     assert table["deviations"][0] == "finding", report
     assert "B=" in table["deviations"][2] and "B=0" not in table["deviations"][2]

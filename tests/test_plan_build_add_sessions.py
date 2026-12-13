@@ -33,6 +33,7 @@ SPRINT = "Sprint-01-LedgerCore/QZX-S01-Sprint-Plan.md"
 NEW_FOLDER = "Sprint-01-LedgerCore/Session-02-WritePath"
 NEW_BODIES = "QZX-bodies-S01-02.md"
 HAND_EDIT = b"\nA line the author added by hand.\n"
+RENDERED_PLAN_DOCS = ("MASTER", "S01")  # the Master Plan and the Sprint Plan of the added session
 
 
 def one_session_spec():
@@ -197,11 +198,28 @@ def test_a_lint_error_in_the_plan_bodies_refuses(grown):
 
 def test_a_printed_row_with_no_body_is_reported(grown):
     path = grown.build.bodies / "QZX-bodies-plan.md"
-    text = path.read_text(encoding="utf-8").replace("<!-- fill: Requirement 1", "<!-- fill: Requirement 1 [1]")
+    text = path.read_text(encoding="utf-8").replace("<!-- fill: Requirement 1 -->", f"<!-- section: {FIRST_DETAIL} -->")
     path.write_bytes(text.encode("utf-8"))  # only the first block keeps its body, so the new block holds the marker
     code, out = grown.run("S01-02")
     assert code == 1, out
     assert "NOTE: 1 printed line(s) still hold a FILL marker." in out, out
+
+
+FIRST_DETAIL = "### Session 01: ReadPath (QZX-S01-01)"
+
+
+def test_an_indexed_plan_fill_whose_count_grows_with_the_added_session_refuses(grown):
+    path = grown.build.bodies / "QZX-bodies-plan.md"
+    text = path.read_text(encoding="utf-8").replace("<!-- fill: Requirement 1", "<!-- fill: Requirement 1 [1]")
+    path.write_bytes(text.encode("utf-8"))
+    before = grown.tree()
+    code, out = grown.run("S01-02")
+    assert code == 2, out
+    shift = ("LINT: doc=S01 key=fill: Requirement 1 [1]: the marker count changed from 1 at the last build to 2, so "
+             "occurrence 1 may name another place. Fix: rewrite the fill as a section body, or as a bare fill when "
+             "every occurrence takes the same text.")
+    assert [ln for ln in out.splitlines() if ln.startswith("LINT: ")] == [shift], out
+    assert grown.tree() == before
 
 
 def test_a_cited_warn_file_keeps_the_scan_finding(grown, tmp_path):
@@ -220,6 +238,34 @@ def test_a_manifest_with_no_marker_record_gains_none(grown):
     grown.build.manifest.write_text(json.dumps(data), encoding="utf-8")
     _code, out = grown.run("S01-02")
     assert "markers" not in json.loads(grown.build.manifest.read_text(encoding="utf-8")), out
+
+
+def test_add_sessions_keeps_the_recorded_counts_and_writes_counts_for_the_added_documents(grown, tmp_path):
+    before = json.loads(grown.build.manifest.read_text(encoding="utf-8"))["markers"]
+    assert before and all(isinstance(names, dict) for names in before.values())  # the build wrote counts
+    code, out = grown.run("S01-02")
+    assert code in (0, 1), out
+    after = json.loads(grown.build.manifest.read_text(encoding="utf-8"))["markers"]
+    untouched = [doc for doc in before if doc not in RENDERED_PLAN_DOCS]  # add-sessions re-renders the plan docs
+    assert {doc: after[doc] for doc in untouched} == {doc: before[doc] for doc in untouched}, out
+    added = set(after) - set(before)
+    assert added and {pb.session_of(doc) for doc in added} == {"S01-02"}, out
+    index = index_of(tmp_path, make_spec())
+    for doc in added:
+        names = [m[0] for m in index[doc]["markers"]]
+        assert after[doc] == {name: names.count(name) for name in sorted(set(names))}, doc
+
+
+def test_add_sessions_writes_the_current_counts_of_the_plan_docs_it_re_renders(grown, tmp_path):
+    before = json.loads(grown.build.manifest.read_text(encoding="utf-8"))["markers"]
+    index = index_of(tmp_path, make_spec())
+    current = {doc: {name: [m[0] for m in index[doc]["markers"]].count(name)
+                     for name in sorted({m[0] for m in index[doc]["markers"]})} for doc in RENDERED_PLAN_DOCS}
+    assert before["S01"] != current["S01"]  # the added session grows the Sprint Plan's markers
+    code, out = grown.run("S01-02")
+    assert code in (0, 1), out
+    after = json.loads(grown.build.manifest.read_text(encoding="utf-8"))["markers"]
+    assert {doc: after[doc] for doc in RENDERED_PLAN_DOCS} == current, out
 
 
 def test_the_gate_lines_that_name_no_new_file_are_counted_unless_the_gate_could_not_run():

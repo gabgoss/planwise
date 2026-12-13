@@ -344,7 +344,7 @@ def rewrite_bodies(build, bodies):
 def test_markers_the_first_build_records_every_marker_name_of_every_doc(tmp_path, capsys, index):
     build = Build(tmp_path, capsys, bodies_set(index))
     assert build.run()[0] == 0
-    assert pb.read_markers(build.manifest) == {doc: sorted({m[0] for m in info["markers"]}) for doc, info in index.items()}
+    assert pb.read_marker_counts(build.manifest) == {doc: {name: [m[0] for m in info["markers"]].count(name) for name in sorted({m[0] for m in info["markers"]})} for doc, info in index.items()}
 
 
 def test_markers_a_marker_the_template_gains_prints_added(tmp_path, capsys, index):
