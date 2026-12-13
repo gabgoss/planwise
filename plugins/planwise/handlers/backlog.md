@@ -219,7 +219,7 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
    > - [ ] For every acceptance criterion, run the cheapest proof it is still unsatisfied before writing a fix; mark any already-satisfied criterion "already satisfied — verified"
    > - [ ] For every pre-drafted note/callout that asserts "test/section/function X does Y", verify against the live file and re-word to name the artifact that actually carries the behavior
 
-5. **Staleness check:** If the item has measurable acceptance criteria (counts, percentages, coverage targets), run `{build_command}` (from config.yaml `build_commands.default`) *before* routing. If criteria are already met or nearly met, present a "Close as COMPLETE" option instead of routing through a fix workflow. In loop mode, when every criterion is already met, close the item without asking per Part 2 § Unattended close; when any criterion is unmet, continue to step 6.
+5. **Staleness check:** If the item has measurable acceptance criteria (counts, percentages, coverage targets), run `{build_command}` (from config.yaml `build_commands.default`) *before* routing. When that value is empty, skip the run and say so. If criteria are already met or nearly met, present a "Close as COMPLETE" option instead of routing through a fix workflow. In loop mode, when every criterion is already met, close the item without asking per Part 2 § Unattended close; when any criterion is unmet, continue to step 6.
    - If the BLI's motivating driver is a runtime symptom (keywords: collision, race, hang, missing endpoint, intermittent), run a `grep -rn` for the symptom in `src/` and cross-check against recent session summaries in `Plans/**/Sessions/**/Outputs/`. If the driver is no longer active (no recent matches, fix landed), mark the BLI as STALE per `verify-backlog-citation-freshness.md §3h` and skip routing. Include §3h.untested-axes and §3h.cluster signal checks per the same reference.
    - **Conditional check (Progress and Notes):** Read the item's Progress and Notes for a conditional the author left for a later pass. Look for "only if", "otherwise close", "matter only if", and "decide … before starting".
      - Write the cheapest read-only check that decides each conditional, such as a `Grep`, a `Glob`, or a `git log` line. Run it.
@@ -356,7 +356,7 @@ Task {
     Summary: {item-summary}
     Description: {item-description}
     Affected files: {file-list}
-    Build command: {build-command-from-config}
+    Build command: {build-command-from-config, left empty when build_commands.default is empty}
     Scoped rules (content to honour): {per the scoped_rules block's inject_form: "content" = the content of each file in rules_to_inject; "paths" = each file's absolute path with "Read each one before your first edit"; or "none"}
     Cross-cutting audit candidates (in-scope by default): {list extracted from BLI cross-cutting sections, or "none identified" if absent}
 }

@@ -125,6 +125,13 @@ def test_template_holds_an_empty_lint_command_after_default(tmp_path):
     assert names.index("lint") == names.index("default") + 1
 
 
+def test_template_holds_an_empty_test_command_after_lint(tmp_path):
+    commands = real_config(tmp_path)["build_commands"]
+    assert commands["test"] == ""
+    names = list(commands)
+    assert names.index("test") == names.index("lint") + 1
+
+
 PY_ROW_FILL = "| `.py` | `<!-- FILL: {per_type_lint_cmd} --> {run:py_path}` |"
 
 
@@ -149,3 +156,47 @@ def test_lint_reader_blank_value_renders_the_fill_marker(tmp_path, value):
     config = real_config(tmp_path)
     config["build_commands"]["lint"] = value
     assert py_row(config) == [PY_ROW_FILL]
+
+
+@pytest.mark.parametrize("value", ["python -m ruff check ${RUFF_ARGS}", "xargs -I{} python -m ruff check {}"])
+def test_lint_reader_braced_value_renders_the_fill_marker(tmp_path, value):
+    config = real_config(tmp_path)
+    config["build_commands"]["lint"] = value
+    assert py_row(config) == [PY_ROW_FILL]
+
+
+LAYER_LINT_ITEM = "If a later task also edits a file this dispatch edited"
+LAYER_LINT_FILL = "run `<!-- FILL: {layer_lint_cmd} -->` on that file"
+
+
+def layer_lint_lines(config):
+    files, _ = sp.render_all(make_spec(), config=config)
+    return [ln for k, t in files.items() if k.endswith("-Orchestration.md")
+            for ln in t.split("\n") if LAYER_LINT_ITEM in ln]
+
+
+def test_layer_lint_none_config_renders_the_fill_marker():
+    lines = layer_lint_lines(None)
+    assert lines and all(LAYER_LINT_FILL in ln for ln in lines)
+
+
+def test_layer_lint_absent_key_renders_the_fill_marker(tmp_path):
+    config = real_config(tmp_path)
+    del config["build_commands"]["lint"]
+    lines = layer_lint_lines(config)
+    assert lines and all(LAYER_LINT_FILL in ln for ln in lines)
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_layer_lint_blank_value_renders_the_fill_marker(tmp_path, value):
+    config = real_config(tmp_path)
+    config["build_commands"]["lint"] = value
+    lines = layer_lint_lines(config)
+    assert lines and all(LAYER_LINT_FILL in ln for ln in lines)
+
+
+def test_layer_lint_set_value_renders_the_command(tmp_path):
+    config = real_config(tmp_path)
+    config["build_commands"]["lint"] = "python -m ruff check"
+    lines = layer_lint_lines(config)
+    assert lines and all("run `python -m ruff check` on that file" in ln for ln in lines)

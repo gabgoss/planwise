@@ -1630,6 +1630,7 @@ def cmd_build(args):
         refuse_errors(lines, "bodies lint", "correct the bodies files, then re-run this command.")
         return 2
     files, left = apply_bodies(skeleton, docs, args.templates)
+    files, writeback_notes, writeback_findings = sp.sprint_writeback(files, core["abbrev"])
     if left:
         files = partial_status(files)
     if is_meta(spec):
@@ -1666,7 +1667,7 @@ def cmd_build(args):
         print(f"SURVIVING: {rel}: {', '.join(names)}")
     for rel in stale:
         print(f"STALE: {rel}")
-    for line in ignored_report(docs, index) + added_report(rows, path):
+    for line in ignored_report(docs, index) + added_report(rows, path) + writeback_notes + writeback_findings:
         print(line)
     gates = run_chain(args, files, core["abbrev"])
     print_gates(gates, len(files))
@@ -1678,7 +1679,7 @@ def cmd_build(args):
         print(f"REFUSED: the manifest rewrite failed ({type(exc).__name__}: {exc}). Fix: free the --out folder, then re-run.")
         print(f"fill_remaining={left}\nexit=3")
         return 3
-    code = 1 if left or leaked or any(status == "finding" for _n, status, _f, _d in gates) else 0
+    code = 1 if left or leaked or writeback_findings or any(status == "finding" for _n, status, _f, _d in gates) else 0
     print(f"fill_remaining={left}\nexit={code}")
     return code
 

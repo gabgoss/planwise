@@ -1,10 +1,11 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-10",
+  "generated_on": "2026-12-12",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, sha256 hex (doctor_sweeps.history_digest)",
   "purpose": "Every body each formerly-mirrored agent has ever shipped with. doctor's orphaned-agent-mirror sweep marks an installed mirror matching any listed digest REMOVABLE (historical-exact). Regenerate with tools/gen_agent_history.py after editing a listed agent; tests/test_agent_history.py enforces it.",
   "agents": {
     "fix-agent.md": [
+      "21d5f45c50faedc1681c01e0bd561e85d6f26ecc17a75bc817de14afa53f1b46",
       "310426d359bd264c5c08d0b33ae9dd84b59a2bd68841df280b71d263cbbb61b6",
       "76cc085f17b819b671cf037a0339db663aeeea5c2ce0fe8129b50f103370086f",
       "a0bc793aa6625bd21d8d349d5e72e1c9e03df5857971b2fbb66af9c1bac31b73",

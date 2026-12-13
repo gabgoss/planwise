@@ -186,8 +186,12 @@ def test_card_inventory_counts_equal_the_renderer_distinct_names(project):
         if kind:
             expected.setdefault(kind, set()).update(FILL_RE.findall(text))
     assert set(expected) == set(scaffold_plan.TEMPLATE_FILES)
+    # Recovery renders no FILL marker for the inventory spec, which has no optional sections.
+    assert expected["recovery"] == set()
     for kind, names in expected.items():
-        assert names, kind
+        if kind != "recovery":
+            assert names, kind  # every other kind renders a FILL marker, so its count is not vacuous
+    for kind, names in expected.items():
         fills = {n for n, c in rec.classes(kind).items() if c == "fill"}
         assert fills <= names, kind  # every name the recorder classes as fill reaches the text as a marker
     lines = block(run_router(project).stdout)

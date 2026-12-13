@@ -35,7 +35,7 @@ maxTurns: 30
 
 ## 3. VERIFY
 
-1. Run the build command from project config
+1. Run the build command from project config. When the build command is empty, skip steps 1-3 and report "no build command configured"
 2. Check for errors in build output
 3. If build fails, diagnose and retry (max 3 attempts)
 4. If tests are available, run them

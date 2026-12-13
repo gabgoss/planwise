@@ -24,3 +24,8 @@ VALID_STATUSES = OPEN_STATUSES | CLOSED_STATUSES
 # scanner that walks the plans folder skips it by this name. `config_loader` keeps its own
 # literal because that module has no sibling imports, and a test holds the two equal.
 PLAN_BUILD_DIRNAME = "Plan-Build"
+
+# The no-op test command that older config templates shipped as `build_commands.default`. The
+# upgrade rewrites it to "", and the scaffold render reads it as not configured. It is the only
+# copy of the value in the shipped tree.
+OLD_BUILD_DEFAULT_PLACEHOLDER = "echo 'Configure build_commands in config.yaml'"

@@ -317,9 +317,12 @@ plan_statuses:
   - CLOSED
 
 build_commands:
-  default: "echo 'Configure build_commands in config.yaml'"
+  # The build command run after changes. Empty means not configured, and the build step is skipped.
+  default: ""
   # The lint command a gate runs on changed files. Empty leaves the marker for the author.
   lint: ""
+  # The test command a layer gate runs. Empty leaves the marker for the author.
+  test: ""
   # Optional checks the backlog loop runs after a fix, from the project root.
   # Any non-zero exit skips the item; an empty list means none.
   verify: []
