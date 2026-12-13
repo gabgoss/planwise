@@ -217,6 +217,7 @@ const BODIES_GRAMMAR = [
   '  <!-- section: ## Heading --> the body of a whole section; H3 headings work too',
   'A body runs to the next directive. Name a marker as keys prints it, without its braces, and copy a heading exactly as keys prints it.',
   'Write a body only for a key that keys lists. Write no ## line outside a fence. A section body replaces every marker under its heading, so a fill inside that span is a lint error.',
+  'Never write a section body over a heading with no marker in keys, except Verification Commands and Plan-Specific Sections.',
   'Where keys lists {O} or {W}, the body is a plain number. A body for a marker a spec key fills is a lint error.',
   'A section that no template heading covers goes in the body of ## Plan-Specific Sections as an ### H3, only when keys lists that heading for the document.',
 ].join('\n')

@@ -81,6 +81,27 @@ FILL = "<!-- FILL: {%s} -->"
 # The run fills these names at dispatch, so a render keeps them literal. A `writeback:` name is
 # written by the build write-back after the render (the Measured footer), so it stays literal too.
 RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+|run:\S+|writeback:\S+")
+DERIVED_FILL_NAMES = {
+    # Per template kind, the old marker names a derived, run-time or write-back name replaced, plus the
+    # config-derived names a config can fill. An older bodies file may still fill one. A name that still
+    # has a marker in the doc binds as before. Otherwise lint and build ignore the fill with one NOTE line.
+    "task": frozenset({
+        "YYYY-MM-DD", "command", "model", "ratio", "N", "location", "reason", "lint-cmd", "path",
+        "notebook-exec-cmd", "driver-cli", "ext", "cmd", "per_type_lint_cmd"}),
+    "orchestration": frozenset({
+        "YYYY-MM-DD", "date", "task file", "Sprint Plan", "plan folder", "scaffold date", "surface matrix",
+        "consolidated output", "plan root", "output files", "lint-cmd", "the layer's output files", "output file",
+        "file of one id per line", "test-cmd", "field regex", "agent-*.jsonl transcript",
+        "this session's Outputs folder", "downstream consumer task files", "Outputs no later session consumes",
+        "upstream session's Outputs folder", "this session's task files", "layer_lint_cmd", "layer_test_cmd"}),
+    "recovery": frozenset({
+        "n", "Agent", "k", "gate id", "YYYY-MM-DD",
+        ("the user's answer, verbatim, or \"pending\". For a gate with several questions: "
+         "\"see the question rows below\""),
+        "the question, as asked", "the person who answered, never the agent, or `n/a` for a `no answer` row",
+        "the reason the user gave, or \"none given\""}),
+    "sprint": frozenset({
+        "N", "KeyName", "function, column or table prefix", "exact name", "XX_other", "YY", "ZZ"})}
 FENCE_RE = re.compile(r"^(`{3,})(.*)$")
 TASK_FILE_RE = re.compile(r"-S\d{2}-\d{2}-\d{2}-[A-Za-z]+-[^/\\]+\.md$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

@@ -685,9 +685,12 @@ def test_lint_two_sections_with_separate_spans_are_accepted(tmp_path, capsys, in
 
 
 def _overlaps(fills, sections, nested=()):
-    """The lint errors of one document that holds marker `a` once under `## One` and once under `## Two`."""
+    """The lint errors of one document that holds marker `a` once under `## One` and once under `## Two`.
+
+    Marker `b` sits under `### Sub`, so a body over that heading is asked for.
+    """
     info = {"headings": ["## One", "### Sub", "## Two"], "nested": list(nested),
-            "markers": [("a", "## One", None), ("a", "## Two", None)]}
+            "markers": [("a", "## One", None), ("b", "## One", "### Sub"), ("a", "## Two", None)]}
     return pb.key_errors("D", {"fills": fills, "sections": sections}, info)
 
 

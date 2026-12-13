@@ -187,10 +187,28 @@ Lint errors: an unknown doc; a fill name that occurs nowhere in the doc, or an i
 past its count; a section heading absent from the doc; an H2 line outside a fence;
 a key outside a document block; a key given twice in one doc; a doc id given twice;
 a fence still open at the end of a file; a body inside the span of a section body;
-a body for a footer section that restates the file footer.
+a body for a footer section that restates the file footer; a section body with text
+over a heading whose span holds no marker, because it would replace template text
+nobody asked for. A marker under a child H3 counts for its H2. `UNASKED_EXEMPT`
+names the exempt sections, whose H3 children are exempt too. A body the plan held
+before this check is grandfathered: `lint` and `build` print one `NOTE:` line for it
+instead, exit as before, and the build keeps the body. The manifest decides which
+bodies count. With no manifest, none does. A readable manifest with no marker record
+was built before the check, so every unasked body counts. With a record, each unasked
+body of a document whose entry holds names only counts. For an entry that holds counts,
+only the headings the manifest's `grandfathered` table lists for the document count. A
+document the record lacks keeps none, and any body that does not count is the error.
 A fill for a run-time placeholder (`plugin_root`, `census:<name>`) with no marker is
 not an error. The build ignores it and keeps the literal, and `lint` and `build` print
-one `NOTE:` line for each one that holds text.
+one `NOTE:` line for each one that holds text. A bare or indexed fill of an old name the
+scaffolder now fills (`scaffold_plan.DERIVED_FILL_NAMES`, by the doc's template kind) with
+no marker in the doc is handled the same way: the build keeps the rendered text. A name
+an omission cut from the doc stays a lint error, because its marker is gone. An
+indexed fill `[k]` whose name's count changed since a record that holds counts is a lint
+error, because occurrence k may now name another place. A count that grew passes when
+the bodies index every occurrence 1 to the new count, because a fill numbered past the
+old count was written for the new layout. A shrink, or a partial set, stays the error.
+A record of names only skips that check until the next build writes counts.
 
 Two rendered files with one doc id refuse every command. A task named `Recovery`
 or `Orchestration` does this, because `scaffold_plan.file_kind` reads the file suffix.
@@ -238,18 +256,27 @@ stale hash is no hand edit. A step that rewrites built files calls
 `write_manifest(out, spec)` afterwards, so the final manifest matches the final tree.
 
 Marker record: the manifest's `markers` key maps each doc id to the marker names that
-document had at the last build. A first build records every rendered name, and so does a
+document had at the last build, each with its occurrence count in that render. A build
+before the counts wrote a sorted list of names instead. Every reader accepts both shapes
+per doc, and a names reader gets the names from either. A first build records every rendered name, and so does a
 document that is new to the manifest. A rebuild keeps each name a document knew, and adds
 a new name once every occurrence of it has a body. `lint` and `build` read the record from
 the manifest beside the spec. A missing occurrence whose name the document's record lacks
 prints as ADDED. Two changes cause that: a template that gained the marker in a newer
 plugin version, and a spec change that restores a section. A document with no record
-prints MISSING only, so a session added to the spec never reads as ADDED. The record holds
-names, not counts, so a second occurrence of a known name prints MISSING only. A manifest
+prints MISSING only, so a session added to the spec never reads as ADDED. ADDED reads the
+names alone, so a second occurrence of a known name prints MISSING only. A manifest
 written before the record existed has no `markers` key. `lint` then prints one `NOTE:`
 line while a marker has no body, and the next build writes the record. `lint` never
 refuses over the manifest, and a missing or unreadable one prints neither line. A write
 that stops part-way keeps the record of the last finished build.
+
+The manifest's `grandfathered` key maps a doc id to the unasked section headings (see
+Lint errors) its bodies held when a build wrote it. A build over a manifest with no
+record, or over a document whose stored entry held names only, lists every unasked body.
+A later build keeps each listed heading it still finds. A build with no manifest lists none.
+The same write that stores the record stores it, and a document with none gets no
+entry. `add-sessions` carries it with the record.
 
 Build spec format. The spec is the JSON that `scaffold_plan.py` documents under its
 "Spec format" section, with its required keys and its lint rules. The build adds
@@ -587,7 +614,7 @@ class DocIdError(ValueError):
 
 
 def doc_index(files, templates_dir=sp.DEFAULT_TEMPLATES):
-    """{doc id: {"headings": [...], "markers": [(name, H2, H3), ...], "nested": [(H3, H2), ...], "footers": [...]}}.
+    """{doc id: {"headings": [...], "markers": [(name, H2, H3), ...], "nested": [...], "footers": [...], "kind": ...}}.
 
     `footers` names the headings whose section stops at the file footer. The order is tree order.
     Raise DocIdError when two files share a doc id.
@@ -601,8 +628,9 @@ def doc_index(files, templates_dir=sp.DEFAULT_TEMPLATES):
         if doc in owners:
             raise DocIdError(f"doc id {doc} belongs to two files: {owners[doc]} and {rel}")
         owners[doc] = rel
-        headings, markers, nested, footers = scan_doc(text, sets[sp.file_kind(rel)][0])
-        index[doc] = {"headings": headings, "markers": markers, "nested": nested, "footers": footers}
+        kind = sp.file_kind(rel)
+        headings, markers, nested, footers = scan_doc(text, sets[kind][0])
+        index[doc] = {"headings": headings, "markers": markers, "nested": nested, "footers": footers, "kind": kind}
     return index
 
 
@@ -695,6 +723,15 @@ def omit_files(files, plan, templates_dir):
             text = omit_section(text, name, sets[sp.file_kind(rel)][0])
         out[rel] = text
     return out
+
+
+def mark_cut(index, rendered, plan, templates_dir):
+    """Give each document the marker names its omissions cut (`cut`), so a fill of one stays a lint error."""
+    whole = doc_index({rel: text for rel, text in rendered.items() if plan.get(doc_id(rel))}, templates_dir)
+    for doc, info in whole.items():
+        if doc in index:
+            index[doc]["cut"] = {m[0] for m in info["markers"]} - {m[0] for m in index[doc]["markers"]}
+    return index
 
 
 # ---------------------------------------------------------------- meta plans
@@ -818,9 +855,9 @@ def render_core(spec_path, templates_dir, date=None, caps=None, spec=None, proje
         if errors:
             return refuse_errors(errors, "estimate", "give the task both output_k and working_k as numbers, "
                                  "and each tokens_k a finite figure that is not negative.")
-        files, _rec = sp.render_all(core, templates_dir, date, project_root, config)
-        files = omit_files(files, plan, templates_dir)
-        return core, files, doc_index(files, templates_dir)
+        rendered, _rec = sp.render_all(core, templates_dir, date, project_root, config)
+        files = omit_files(rendered, plan, templates_dir)
+        return core, files, mark_cut(doc_index(files, templates_dir), rendered, plan, templates_dir)
     except DocIdError as exc:
         print(f"REFUSED: {exc}. Fix: rename the task, so its file name ends in no session or plan document suffix.")
         return None
@@ -926,8 +963,76 @@ def load_bodies(bodies_dir, abbrev):
     return docs, errors
 
 
-def key_errors(doc, body, info):
-    """The lint errors of one parsed document against its rendered index entry."""
+def retired_names(info):
+    """The old names the scaffolder now fills in this document's kind, less the names an omission cut."""
+    return sp.DERIVED_FILL_NAMES.get(info.get("kind"), frozenset()) - info.get("cut", set())
+
+
+def shift_error(doc, label, k, old, new, indexed=frozenset()):
+    """The error for an indexed fill whose name's count moved since a record that holds counts, or None.
+
+    `indexed` holds the occurrence numbers the bodies fill with text. A count that grew passes when they
+    cover every occurrence, because a fill numbered past the old count was written for the new layout.
+    """
+    if k is None or old is None or old == new or (new > old and set(range(1, new + 1)) <= set(indexed)):
+        return None
+    return (f"doc={doc} key={label}: the marker count changed from {old} at the last build to {new}, so occurrence "
+            f"{k} may name another place. Fix: rewrite the fill as a section body, or as a bare fill when every "
+            "occurrence takes the same text.")
+
+
+# Sections a body may replace with no marker: the author writes the task file's Before and After commands, and
+# the catch-all section exists to take author text. The H3 children of each are exempt too.
+UNASKED_EXEMPT = frozenset({"## Verification Commands", "## Plan-Specific Sections"})
+
+
+def unasked_sections(body, info):
+    """The headings of section bodies with text whose span holds no marker, less the exempt sections.
+
+    A marker counts for its H2 and its H3. A heading absent from the doc has its own error, so it is skipped.
+    """
+    asked = {heading for _name, h2, h3 in info["markers"] for heading in (h2, h3) if heading}
+    exempt = UNASKED_EXEMPT | {child for child, parent in info["nested"] if parent in UNASKED_EXEMPT}
+    return [heading for heading, text in body["sections"].items()
+            if text and heading in info["headings"] and heading not in asked | exempt]
+
+
+def grandfathered(doc, body, info, known, granted=None, unrecorded=False):
+    """The unasked section headings of `doc` that the plan held before the check, so the build keeps them.
+
+    A readable manifest with no record (`unrecorded`) and a record entry of names only were both written
+    before the check, so every unasked heading counts. An entry of counts keeps only the headings `granted`,
+    the manifest's grandfathered table, lists for the document. No manifest, or a doc the record lacks, keeps none.
+    """
+    entry = None if known is None else known.get(doc)
+    if body is None or (entry is None and not unrecorded):
+        return []
+    unasked = unasked_sections(body, info)
+    if entry is None or isinstance(entry, list):
+        return unasked
+    return [h for h in unasked if h in (granted or {}).get(doc, ())]
+
+
+def grandfather_record(known, granted, index, docs, unrecorded=False):
+    """{doc id: [heading, ...]} a build records: the grandfathered headings each document's bodies hold now."""
+    table = {doc: grandfathered(doc, docs.get(doc), info, known, granted, unrecorded) for doc, info in index.items()}
+    return {doc: headings for doc, headings in table.items() if headings}
+
+
+def unasked_report(docs, index, known, session=None, granted=None, unrecorded=False):
+    """One `NOTE:` line per grandfathered unasked section body, so the build keeps it."""
+    return [f"NOTE: doc={doc} key=section: {heading}: no marker asks for this section, and the plan was built "
+            "before this check, so the build keeps the body. Fix: delete the body from the bodies file."
+            for doc, body in docs.items() if doc in index and session in (None, session_of(doc))
+            for heading in grandfathered(doc, body, index[doc], known, granted, unrecorded)]
+
+
+def key_errors(doc, body, info, recorded=None, kept=()):
+    """The lint errors of one parsed document against its rendered index entry.
+
+    `recorded` is the document's {name: count} at the last build, or None when the record holds names only.
+    `kept` names the grandfathered unasked section headings, each a `NOTE:` line, not an error.
+    """
     counts = {}
     for name, _h2, _h3 in info["markers"]:
         counts[name] = counts.get(name, 0) + 1
@@ -935,13 +1040,19 @@ def key_errors(doc, body, info):
     for name, k in body["fills"]:
         label = _key_label(name, k)
         if name not in counts:
-            # An older render marked the run-time placeholders, so an older bodies file may still fill one.
-            if not sp.RUNTIME_NAME_RE.fullmatch(name):
+            # An older render marked the run-time and the now-derived names, so an older bodies file may fill one.
+            if not sp.RUNTIME_NAME_RE.fullmatch(name) and name not in retired_names(info):
                 errors.append(f"doc={doc} key={label}: the marker occurs nowhere in this doc")
         elif k is not None and not 1 <= k <= counts[name]:
             errors.append(f"doc={doc} key={label}: the marker occurs {counts[name]} time(s) in this doc")
+        elif shifted := shift_error(doc, label, k, (recorded or {}).get(name), counts[name],
+                                    {i for (n, i), text in body["fills"].items() if n == name and text}):
+            errors.append(shifted)
     errors.extend(f"doc={doc} key=section: {heading}: the heading is absent from this doc"
                   for heading in body["sections"] if heading not in info["headings"])
+    errors.extend(f"doc={doc} key=section: {heading}: no marker in this doc asks for this section, so the body "
+                  "would replace template text. Fix: delete the body from the bodies file."
+                  for heading in unasked_sections(body, info) if heading not in kept)
     return errors + overlap_errors(doc, body, info) + footer_errors(doc, body, info)
 
 
@@ -1030,12 +1141,15 @@ def load_all_bodies(spec_path, bodies_dir, core, index, spec=None):
 ADDED_REASON = "(new since the last build: the template or the spec added it)"
 
 
-def lint_bodies(index, docs, load_errors=(), session=None, known=None):
+def lint_bodies(index, docs, load_errors=(), session=None, known=None, granted=None, unrecorded=False):
     """Return (error lines, summary rows {group, keys_missing, errors, missing, added}) in report order.
 
     `missing` holds one line per marker occurrence with no body, and `keys_missing` is its length.
-    `known` is the last build's marker record. `added` holds one line per missing occurrence whose
-    name the document's record lacks. A document with no record adds no line.
+    `known` is the last build's marker record, names or {name: count} per document. `added` holds one line
+    per missing occurrence whose name the document's record lacks. A document with no record adds no line.
+    A document whose record holds counts also gets the shift check of `key_errors`. `granted` is the
+    manifest's grandfathered table and `unrecorded` says a readable manifest holds no record, both read
+    by `grandfathered`.
     """
     groups, added = {PLAN_GROUP: []}, {}
     for doc in index:
@@ -1043,7 +1157,10 @@ def lint_bodies(index, docs, load_errors=(), session=None, known=None):
     errors = list(load_errors)
     for doc, body in docs.items():
         if doc in index:
-            errors.extend((session_of(doc), msg) for msg in key_errors(doc, body, index[doc]))
+            recorded = None if known is None else known.get(doc)  # a names-only record skips the shift check
+            recorded = recorded if isinstance(recorded, dict) else None
+            kept = grandfathered(doc, body, index[doc], known, granted, unrecorded)
+            errors.extend((session_of(doc), msg) for msg in key_errors(doc, body, index[doc], recorded, kept))
         else:
             errors.append((session_of(doc), f"doc={doc} key=doc: the doc is not in the rendered tree"))
     for doc, info in index.items():
@@ -1063,16 +1180,22 @@ def lint_bodies(index, docs, load_errors=(), session=None, known=None):
 
 
 def ignored_report(docs, index, session=None):
-    """One `NOTE:` line per run-time fill with text and no marker, so no run drops an author's text in silence."""
+    """One `NOTE:` line per run-time or derived fill with text and no marker, so no run drops text in silence."""
     lines = []
     for doc, body in docs.items():
         if doc not in index or session not in (None, session_of(doc)):
             continue
-        names = {name for name, _h2, _h3 in index[doc]["markers"]}
-        lines.extend(f"NOTE: doc={doc} key={_key_label(name, k)}: the run fills this name, so the build ignores "
-                     "this body and keeps the literal. Fix: delete the body from the bodies file."
-                     for (name, k), text in body["fills"].items()
-                     if text and name not in names and sp.RUNTIME_NAME_RE.fullmatch(name))
+        names, retired = {name for name, _h2, _h3 in index[doc]["markers"]}, retired_names(index[doc])
+        for (name, k), text in body["fills"].items():
+            if not text or name in names:
+                continue
+            if sp.RUNTIME_NAME_RE.fullmatch(name):
+                lines.append(f"NOTE: doc={doc} key={_key_label(name, k)}: the run fills this name, so the build "
+                             "ignores this body and keeps the literal. Fix: delete the body from the bodies file.")
+            elif name in retired:
+                lines.append(f"NOTE: doc={doc} key={_key_label(name, k)}: the scaffolder now fills this name, so "
+                             "the build ignores this body and keeps the rendered text. Fix: delete the body from "
+                             "the bodies file.")
     return lines
 
 
@@ -1197,37 +1320,59 @@ def read_stale(path):
     return dict(json.loads(Path(path).read_text(encoding="utf-8")).get("stale", {}))
 
 
+def marker_table(path):
+    """The record as stored: {doc id: [name, ...] or {name: count}}, or None when the manifest holds no record."""
+    table = json.loads(Path(path).read_text(encoding="utf-8")).get("markers")
+    return None if table is None else dict(table)
+
+
 def read_markers(path):
     """{doc id: [marker name, ...]} that the last build recorded, or None when the manifest holds no record."""
-    table = json.loads(Path(path).read_text(encoding="utf-8")).get("markers")
-    return None if table is None else {doc: list(names) for doc, names in dict(table).items()}
+    table = marker_table(path)
+    return None if table is None else {doc: list(names) for doc, names in table.items()}
+
+
+def read_marker_counts(path):
+    """{doc id: {marker name: count}} the last build recorded, None for a names-only doc, or None with no record."""
+    table = marker_table(path)
+    return None if table is None else {doc: dict(v) if isinstance(v, dict) else None for doc, v in table.items()}
 
 
 def marker_record(path):
-    """(the last build's marker record or None, whether a readable manifest holds no record).
+    """(the last build's marker record as stored, or None; whether a readable manifest holds no record).
 
     A missing or unreadable manifest gives (None, False), so a command that only reports never refuses over it.
     """
     try:
-        known = read_markers(path)
+        known = marker_table(path)
     except MANIFEST_ERRORS:
         return None, False
     return known, known is None
 
 
+def granted_table(path):
+    """{doc id: [heading, ...]} of the manifest's grandfathered table, or {} when it holds none or cannot be read."""
+    try:
+        return dict(json.loads(Path(path).read_text(encoding="utf-8")).get("grandfathered", {}))
+    except MANIFEST_ERRORS:
+        return {}
+
+
 def known_markers(old, index, docs):
-    """{doc id: [marker name, ...]} a build records: the names each document had when its bodies were last built.
+    """{doc id: {marker name: count}} a build records: each name a document had when its bodies were last built.
 
     A document absent from `old`, the last build's record, records every rendered name. A document
     in `old` keeps each rendered name it knew, and gains a new name once no occurrence of it lacks a body.
+    Each count is the name's occurrences in the current render.
     """
     table = {}
     for doc, info in index.items():
-        names = {m[0] for m in info["markers"]}
+        rendered = [m[0] for m in info["markers"]]
+        names = set(rendered)
         if old is not None and doc in old:
             unwritten = {name for name, _k, _h2, _h3 in missing_keys(docs.get(doc), info)}
             names -= unwritten - set(old[doc])
-        table[doc] = sorted(names)
+        table[doc] = {name: rendered.count(name) for name in sorted(names)}
     return table
 
 
@@ -1235,26 +1380,33 @@ def file_hash(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def store_manifest(path, hashes, stale, markers=None):
-    """Write the manifest tables, each sorted by key. `markers` of None writes no marker record."""
+def store_manifest(path, hashes, stale, markers=None, granted=None):
+    """Write the manifest tables, each sorted by key. `markers` of None writes no marker record.
+
+    `granted` is the grandfathered table, written beside the record when it holds a document.
+    """
     data = {"files": dict(sorted(hashes.items())), "stale": dict(sorted(stale.items()))}
     if markers is not None:
-        data["markers"] = {doc: sorted(names) for doc, names in sorted(markers.items())}
+        data["markers"] = {doc: dict(sorted(names.items())) if isinstance(names, dict) else sorted(names)
+                           for doc, names in sorted(markers.items())}
+        if granted:
+            data["grandfathered"] = {doc: sorted(headings) for doc, headings in sorted(granted.items())}
     path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
 
 
-def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None):
+def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None, granted=None):
     """Hash the built files under `out` into the manifest beside `spec`. Return its path.
 
-    `rels` names the files, `stale` holds the dropped paths with their hashes, and `markers`
-    holds the marker record. Each defaults to what the manifest already lists. A step that
-    rewrites built files calls this with `out` and `spec` alone.
+    `rels` names the files, `stale` holds the dropped paths with their hashes, `markers`
+    holds the marker record and `granted` the grandfathered table. Each defaults to what the
+    manifest already lists. A step that rewrites built files calls this with `out` and `spec` alone.
     """
     path = manifest_path(spec) if path is None else path
     names = read_manifest(path) if rels is None else rels
     kept = read_stale(path) if stale is None else stale
     known = marker_record(path)[0] if markers is None else markers
-    store_manifest(path, {rel: file_hash(Path(out) / rel) for rel in names}, kept, known)
+    granted = granted_table(path) if granted is None else granted
+    store_manifest(path, {rel: file_hash(Path(out) / rel) for rel in names}, kept, known, granted)
     return path
 
 
@@ -1272,7 +1424,7 @@ def record_landed(out, spec, landed, stale, path=None):
         earlier = {}
     hashes = {rel: digest for rel, digest in earlier.items() if rel not in stale}
     hashes.update({rel: file_hash(Path(out) / rel) for rel in landed})
-    store_manifest(path, hashes, stale, marker_record(path)[0])
+    store_manifest(path, hashes, stale, marker_record(path)[0], granted_table(path))
 
 
 def changed_files(out, manifest, rels, stale=None):
@@ -1380,7 +1532,8 @@ def cmd_lint(args):
     docs, load_errors, _figures = load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
     manifest = manifest_path(args.spec, spec)
     known, unrecorded = marker_record(manifest)
-    lines, rows = lint_bodies(index, docs, load_errors, args.session, known)
+    granted = granted_table(manifest)
+    lines, rows = lint_bodies(index, docs, load_errors, args.session, known, granted, unrecorded)
     for line in lines:
         print(f"LINT: {line}")
     for row in rows:
@@ -1389,7 +1542,9 @@ def cmd_lint(args):
         if len(row["missing"]) > DETAIL_LIMIT:
             print(f"MISSING: +{len(row['missing']) - DETAIL_LIMIT} more")
     # Both reports go before the summary lines, which stay last.
-    for line in ignored_report(docs, index, args.session) + added_report(rows, manifest, unrecorded):
+    notes = ignored_report(docs, index, args.session) + unasked_report(docs, index, known, args.session, granted,
+                                                                       unrecorded)
+    for line in notes + added_report(rows, manifest, unrecorded):
         print(line)
     for row in rows:
         if row["group"] == PLAN_GROUP:
@@ -1624,8 +1779,8 @@ def cmd_build(args):
     caps, spec, core, skeleton, index = ready
     docs, load_errors, figures = load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
     path = manifest_path(args.spec, spec)
-    known = marker_record(path)[0]
-    lines, rows = lint_bodies(index, docs, load_errors, known=known)
+    (known, unrecorded), granted = marker_record(path), granted_table(path)
+    lines, rows = lint_bodies(index, docs, load_errors, known=known, granted=granted, unrecorded=unrecorded)
     if lines:
         refuse_errors(lines, "bodies lint", "correct the bodies files, then re-run this command.")
         return 2
@@ -1658,7 +1813,8 @@ def cmd_build(args):
     landed = []
     try:
         write_built(files, args.out, landed)
-        write_manifest(args.out, args.spec, files, stale, path, known_markers(known, index, docs))
+        write_manifest(args.out, args.spec, files, stale, path, known_markers(known, index, docs),
+                       grandfather_record(known, granted, index, docs, unrecorded))
     except OSError as exc:
         return write_failure(args, exc, landed, len(files), stale, left, path)
     print(f"built {len(files)} files to {args.out}; fill_remaining={left}; surviving_placeholders="
@@ -1667,7 +1823,8 @@ def cmd_build(args):
         print(f"SURVIVING: {rel}: {', '.join(names)}")
     for rel in stale:
         print(f"STALE: {rel}")
-    for line in ignored_report(docs, index) + added_report(rows, path) + writeback_notes + writeback_findings:
+    notes = ignored_report(docs, index) + unasked_report(docs, index, known, granted=granted, unrecorded=unrecorded)
+    for line in notes + added_report(rows, path) + writeback_notes + writeback_findings:
         print(line)
     gates = run_chain(args, files, core["abbrev"])
     print_gates(gates, len(files))

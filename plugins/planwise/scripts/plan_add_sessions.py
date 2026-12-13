@@ -214,13 +214,14 @@ def put_back(held, out):
 
 def read_built_manifest(path):
     """(file hashes, stale hashes, marker record) of the manifest a build wrote."""
-    return pb.read_manifest(path), pb.read_stale(path), pb.read_markers(path)
+    return pb.read_manifest(path), pb.read_stale(path), pb.marker_table(path)  # each doc's entry as stored
 
 
-def record_added(path, out, added, old, stale, markers):
+def record_added(path, out, added, old, stale, markers, granted=None):
     """Add the new files to the manifest. Every earlier hash stays as the last build wrote it."""
     hashes = {**old, **{rel: pb.file_hash(Path(out) / rel) for rel in added}}
-    pb.store_manifest(path, hashes, {rel: digest for rel, digest in stale.items() if rel not in added}, markers)
+    pb.store_manifest(path, hashes, {rel: digest for rel, digest in stale.items() if rel not in added}, markers,
+                      granted)
 
 
 def cmd_add_sessions(args):
@@ -262,9 +263,10 @@ def cmd_add_sessions(args):
         print(f"REFUSED: {args.out} holds no file that {path.name} lists. Fix: pass the folder that build wrote.")
         return 2
 
+    granted = pb.granted_table(path)  # the manifest read above, so a missing record means a build before it
     docs, load_errors, figures = pb.load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
     lint = [line for group in (pb.PLAN_GROUP, *sessions)  # the plan bodies fill the printed rows
-            for line in pb.lint_bodies(index, docs, load_errors, group, known)[0]]
+            for line in pb.lint_bodies(index, docs, load_errors, group, known, granted, known is None)[0]]
     if lint:
         pb.refuse_errors(lint, "bodies lint", "correct the bodies files, then re-run this command.")
         return 2
@@ -272,6 +274,7 @@ def cmd_add_sessions(args):
     skeleton_new = session_files(skeleton, sessions)
     files, left = pb.apply_bodies(skeleton_new, docs, args.templates)
     plan_files, _left = pb.apply_bodies(plan_documents(skeleton, pairs), docs, args.templates)
+    plan_docs = {pb.doc_id(rel) for rel in plan_files}  # the plan documents this run re-renders
     plan_files, writeback_notes, writeback_findings = sp.sprint_writeback(plan_files, abbrev,
                                                                           writeback_master(plan_files, out, old))
     others, _others_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # the other sprints' plans
@@ -317,14 +320,18 @@ def cmd_add_sessions(args):
 
     leaked ={rel: names for rel, text in skeleton_new.items()
               if rel.endswith(".md") and (names := sp.unmasked_braces(text))}
-    new_index = {doc: info for doc, info in index.items() if pb.session_of(doc) in sessions}
+    # The new documents and the plan documents this run re-renders take their current counts. Every other
+    # document keeps its entry as the last build wrote it.
+    new_index = {doc: info for doc, info in index.items() if pb.session_of(doc) in sessions or doc in plan_docs}
     # A manifest with no marker record keeps none: a record of the new documents alone would hide that.
     markers = None if known is None else {**known, **pb.known_markers(known, new_index, docs)}
+    granted = {**{doc: v for doc, v in granted.items() if doc not in new_index},
+               **pb.grandfather_record(known, granted, new_index, docs)}
     held = hold_bytes(out)
     landed = []
     try:
         pb.write_built(files, out, landed)
-        record_added(path, out, landed, old, stale, markers)
+        record_added(path, out, landed, old, stale, markers, granted)
     except OSError as exc:
         reason = " ".join(f"{type(exc).__name__}: {exc}".split())
         for rel in landed:
@@ -350,7 +357,7 @@ def cmd_add_sessions(args):
     for line in pb.delta_lines(args.out, files, figures):
         print(line)
     try:
-        record_added(path, out, landed, old, stale, markers)  # the estimates gate rewrote the new task files
+        record_added(path, out, landed, old, stale, markers, granted)  # the estimates gate rewrote the new task files
     except OSError as exc:
         for rel in landed:
             print(f"LANDED: {rel}")
