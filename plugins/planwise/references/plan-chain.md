@@ -48,11 +48,11 @@ Call the script as `python -B {plugin_root}/scripts/plan_chain.py [--config PATH
 
 | Action | Flags | Job | Exit codes |
 |---|---|---|---|
-| `--init` | `--input <prompt\|design-file\|design-text>`, `--mode <attended\|unattended>` | Create the chain, record the input class, the mode, the two chain keys and the first gate, and print the marker with stage `design` | 0; 1 on a missing flag or a failed write |
+| `--init` | `--input <prompt\|design-file\|design-text>`, `--mode <attended\|unattended>`, and `--plan-name <name>` with `--abbrev <ABBREV>`, the two values `plan_build.py register` takes | Create the chain, record the input class, the mode, the plan name, the abbreviation, the two chain keys and the first gate, and print the marker with stage `design` | 0; 1 on a missing `--input` or `--mode`, on `--plan-name` without `--abbrev` or the reverse, on a name or abbreviation that `register` refuses (the same `REFUSED:` line, with the `plan_names` caps of the loaded config), on a plan folder that holds files or a build manifest that exists, or on a failed write. Both name flags absent records null for both |
 | `--boundary` | `--run`, `--stage`, and the stage's own flags below | Record the end of the chain's current stage, write the next gate and print the next marker. `--stage` must equal the chain's stage | 0; 1 on a usage error or a stop; 2 |
 | `--stop` | `--run`, `--reason <literal>`, `--detail <one line>` | Record a stop and the stage it stopped from, set stage `stopped` and print the marker | 0; 1 on a chain that has already ended; 2 |
 | `--resume` | `--run` | Move a stopped chain back to the stage in `stop.from`, write that stage's gate, clear `stop` and print the marker | 0; 1 on a chain that is not at stage `stopped`, a `done` chain included; 2 |
-| `--status` | `--run`, or none to list every chain | Print one chain, or every chain, in plain lines. Never prints a marker and writes nothing | 0; 2 |
+| `--status` | `--run`, or none to list every chain | Print one chain, or every chain, in plain lines. With `--run` it also prints one `registration:` line. `done` needs the Master Plan, the Design Document and the build manifest of the recorded plan name and abbreviation, and no Design Document chain line that names another chain. `--init` refused an existing folder or manifest, so these files were written after the chain claimed the name. It prints the project-relative `plan` and `design` paths, ready for `--boundary --stage design`. `not run` means none of the three exists, `incomplete` names what is missing, `foreign` names the other chain, and `unknown` means the state records no name. Never prints a marker and writes nothing | 0; 2 |
 
 `--run` takes the chain id or a path to the state file. The path form needs no readable config for `--stop` and for `--boundary --stage review --verdict needs-user`, so the chain stops even when `config.yaml` is missing or malformed. The state file path is the `state=` value of the marker. Any other call whose config cannot load prints one error line and exits 1. A relative `--plan` or `--design` path is read from the project root, never from the working directory.
 
@@ -60,7 +60,7 @@ The stage flags of `--boundary`:
 
 | `--stage` | Flags | Next stage |
 |---|---|---|
-| `design` | `--plan <Master Plan>`, `--design <Design Document>`, both required and both existing files | `author` |
+| `design` | `--plan <Master Plan>`, `--design <Design Document>`, both required and both existing files. With a recorded name, both must be that plan's files: `<abbrev>-Master-Plan.md` and `<abbrev>-Design-Document.md` in the plan folder | `author` |
 | `author` | `--sprint <n>` (at least 1). `--last-sprint` with `--lint-exit <code>` on the plan's last sprint | `author`; after the last sprint `close`, `review` or the hand-off |
 | `review` | `--verdict <clean\|findings\|needs-user>`, and `--detail` for `needs-user` | `fix` on `findings`; the hand-off on `clean`; a stop on `needs-user` |
 | `fix` | none | the hand-off |
@@ -85,6 +85,7 @@ Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema
 | `mode` | `attended` or `unattended` |
 | `chain` | `run` (the value of `context.plan_auto_run`) and `review` (the opposite of `context.skip_review`), both booleans |
 | `input` | `prompt`, `design-file` or `design-text` |
+| `plan_name`, `abbrev` | the plan name and the abbreviation `--init` recorded, or null when `--init` had none. A state file without the two keys still loads |
 | `plan`, `design` | project-relative paths of the Master Plan and the Design Document, null until the design boundary |
 | `gate` | `kind` (`tokens` or `always`) and `limit` (the token limit, or null for `always`), or null once the chain ends |
 | `sprints` by sprint number | `at`, `last`, `lint_exit`, written only once the sprint's boundary succeeds |
@@ -159,7 +160,7 @@ A sprint record is written only after its boundary's checks pass and any hand-of
 
 `--resume` moves a `stopped` chain back to the stage recorded in `stop.from`, with that stage's gate: `tokens` for `design` and `author`, `always` for `review`, `fix` and `close`. It refuses every other stage, `done` included.
 
-The re-entry command of a turn is `/planwise plan --auto-resume <chain id>`. At stage `review` it is `/planwise review --chain <chain id>`. The script prints it in the JSON line as `resume`. `/planwise review --chain <chain id>` also accepts the state file path in place of the id, and the review turn passes either form to `--run`. With a bare id and no readable config, the review turn prints the script's error line and ends.
+The re-entry command of a turn is `/planwise plan --auto-resume <chain id>`. At stage `review` the script's form is `/planwise review --chain <chain id>`, and the script prints it in the JSON line as `resume`. The hooks module passes the state file path instead, as `/planwise review --chain <state file path>`, with the chain id as the fallback for a path that holds whitespace or a quote. The review turn passes either form to `--run`. With a bare id and no readable config, the review turn prints the script's error line and ends.
 
 ---
 

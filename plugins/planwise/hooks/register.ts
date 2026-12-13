@@ -23,7 +23,7 @@ import { hostOf as updateCheckHostOf, onSessionStart as updateCheckStart } from 
 import { failureText, isCurrent, keyOf, releaseLatch, stepOf } from './loop/boundary.ts'
 import type { BoundaryStep } from './loop/boundary.ts'
 import { decide } from './loop/decide.ts'
-import { DEFER_MS, MAX_DEFERRALS } from './loop/names.ts'
+import { DEFER_MS, MAX_DEFERRALS, PLUGIN_NAME } from './loop/names.ts'
 import type { LoopMarker } from './loop/parse-marker.ts'
 import { parseLoopMarker } from './loop/parse-marker.ts'
 import { reentryArgs, skillNameOf } from './loop/reentry.ts'
@@ -93,16 +93,55 @@ type Session = {
   pendingAgents: Set<string>
   /**
    * The plan chain whose re-entered turn runs now, or null. Set just before the chain's re-entry command.
-   * An attended chain's turn end clears it. An unattended chain keeps it across turn ends, so a turn that a
-   * background notification wakes stays unattended. An ended chain marker, an auto marker and session end clear it.
+   * An attended chain's turn end clears it. An unattended chain keeps it across every answer end of an
+   * interactive session while the chain is live, so a turn that a background notice wakes stays unattended.
+   * A prompt the person types (origin `composer`) takes the chain over and clears it. So do a loop marker,
+   * an ended chain marker, an auto marker, any other end reason, a session that is not interactive, and session end.
    */
   chainTurn: ChainTurn | null
+  /**
+   * The engine's own list of running background work, read from the last main-loop `classic.Stop`, or null
+   * when no such event came since the last main-loop turn end. The engine fires it just before `turn.complete`.
+   */
+  lastStop: { tasks: number; crons: number } | null
+  /** True when a prompt other than a typed one arrived after the last main-loop `classic.Stop`, or a re-entry is still queued. */
+  noticeSinceStop: boolean
+  /**
+   * True from the module's own re-entry prompt until a main-loop turn that is not a notice wake starts. The engine
+   * may raise that prompt before the stop of the turn that runs meanwhile, and the stop must not discard it.
+   */
+  reentryQueued: boolean
+  /**
+   * The chain whose no-marker resume line waits on background work, or null. A later main-loop turn end
+   * decides it again. A marker, a takeover and session end drop it.
+   */
+  heldResume: ChainTurn | null
+  /** The chain whose resume line already printed, or null. A re-entry, a marker, a takeover and session end clear it. */
+  printedResume: ChainTurn | null
+  /** The settle wait before a held resume line prints. A completion notice cancels it. */
+  settleTimer: Timer | null
+  /** True once a prompt of an unknown origin was logged for the current chain turn. */
+  unknownOriginLogged: boolean
   /** Key of the chain boundary that set the 'plan-session' arming, or null. Only that boundary's release clears it. */
   chainArmKey: string | null
 }
 
 /** The auto run one turn belongs to. The state path is null when this session holds no state file for it. */
 type AutoTurn = { runId: string; statePath: string | null }
+
+/** One field of an event whose shape the module does not declare, or undefined. */
+const fieldOf = (value: unknown, key: string): unknown => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined)
+
+/** The length of an event's list field. A missing or malformed field counts as empty. */
+const countOf = (value: unknown): number => (Array.isArray(value) ? value.length : 0)
+
+/**
+ * How long a no-marker chain turn end with an empty background list waits for a queued completion notice
+ * before it prints the resume line. The engine drops an ended task from its list before it delivers the
+ * task's notice. In one measured run on CLI 2.1.346 every such notice arrived 22 to 51 ms after `classic.Stop`
+ * (8 cases). The wait is about fifteen times that maximum.
+ */
+export const CHAIN_SETTLE_MS = 750
 
 /** The plan chain one turn belongs to, with the mode its state file gave. A null mode counts as attended. */
 type ChainTurn = { runId: string; statePath: string; mode: ChainMode | null }
@@ -501,6 +540,13 @@ export function register(on: On, options: PluginOptions) {
     liveAgents: new Set(),
     pendingAgents: new Set(),
     chainTurn: null,
+    lastStop: null,
+    noticeSinceStop: false,
+    reentryQueued: false,
+    heldResume: null,
+    printedResume: null,
+    settleTimer: null,
+    unknownOriginLogged: false,
     chainArmKey: null,
   }
 
@@ -516,7 +562,60 @@ export function register(on: On, options: PluginOptions) {
   /** Sets or clears the chain turn, and hands the unattended flag to the build_plan permission step. */
   const setChainTurn = (run: ChainTurn | null): void => {
     session.chainTurn = run
+    session.unknownOriginLogged = false
     setUnattended(session.autoTurn !== null || unattendedChain() !== null)
+  }
+
+  /** Cancels the settle wait of a held resume line. The held line itself stays. */
+  const cancelSettle = (): void => {
+    session.settleTimer?.cancel()
+    session.settleTimer = null
+  }
+
+  /** Drops the held resume line and its wait, and the record of a printed one: the chain run moved on. */
+  const dropHeld = (): void => {
+    cancelSettle()
+    session.heldResume = null
+    session.printedResume = null
+  }
+
+  /** Prints the no-marker resume line of one chain, drops it, and records the print, so the run prints it once. */
+  const printResume = (host: Host, run: ChainTurn): void => {
+    dropHeld()
+    session.printedResume = run
+    host.uiLog(chainResumeLine('the turn ended with no marker', run))
+  }
+
+  /**
+   * True for this module's own re-entry prompt: origin kind `plugin` with this plugin's name, and, when the prompt
+   * names its command, the re-entry skill. Another plugin's prompt, or another command of this one, is not.
+   */
+  const isOwnReentry = (origin: unknown, command: unknown): boolean =>
+    fieldOf(origin, 'kind') === 'plugin' &&
+    fieldOf(origin, 'name') === PLUGIN_NAME &&
+    (command === undefined || (session.skillName !== null && fieldOf(command, 'name') === session.skillName))
+
+  /**
+   * Decides the no-marker resume line of a chain at a main-loop turn end, from the engine's background list.
+   * Work in flight, or a notice already queued, holds the line: a later turn end decides. An empty list
+   * prints it after the settle wait, unless a notice arrives first. With no `classic.Stop` for this turn end
+   * the module cannot read the list, so it prints the line at once, as the module did before it read the list.
+   * Only an agent whose turn it saw start and not end still holds the line then, and a debug line says so.
+   */
+  const decideResume = (host: Host, run: ChainTurn, stop: { tasks: number; crons: number } | null, noticed: boolean): void => {
+    cancelSettle()
+    session.heldResume = run
+    if (stop === null) {
+      if (session.liveAgents.size + session.pendingAgents.size === 0) return printResume(host, run)
+      host.uiLog(`${CHAIN_LOG_PREFIX} no stop event at this turn end and an agent still runs; a later turn end decides the resume line`, 'debug')
+      return
+    }
+    // A cron alone does not hold the line: its next fire starts a turn, and that turn's prompt or start cancels the wait.
+    if (stop.tasks > 0 || noticed) return
+    const timer = host.after(CHAIN_SETTLE_MS, () => {
+      if (session.settleTimer === timer && session.heldResume === run) printResume(host, run)
+    })
+    session.settleTimer = timer
   }
 
   /** Logs a failure of one hook or of the boundary. Never throws. */
@@ -685,7 +784,10 @@ export function register(on: On, options: PluginOptions) {
     setAutoTurn(auto)
     // A chain re-entry sets its chain turn the same way. Its mode decides whether the turn is unattended.
     const chain = entry.chain ?? null
-    if (chain !== null) setChainTurn(chain)
+    if (chain !== null) {
+      dropHeld()
+      setChainTurn(chain)
+    }
     await host.runCommand(skillName, entry.args).then(
       () => host.uiLog(d.say.resolved()),
       (err: unknown) => {
@@ -773,12 +875,73 @@ export function register(on: On, options: PluginOptions) {
     }
     // A main-loop turn start is the wake of every finished agent's notification.
     session.pendingAgents.clear()
+    session.lastStop = null
     session.turnRunning = true
+    // A started turn ends with its own turn end, which decides a held resume line again: the settle wait stops here.
+    cancelSettle()
+    // A queued re-entry has run once a turn starts that is not a notice wake. A wake's text opens with its notice tag.
+    const text = fieldOf(e, 'text')
+    if (typeof text !== 'string' || !text.startsWith('<task-notification>')) session.reentryQueued = false
     // The opted-in turn may outlast the wait. Its own turn.complete clears the arming.
     cancelPlanWait()
     return next(e)
   }).catch(($, e, next) => {
     failed(hostOf($), 'turn.start hook', failureText(next.error))
+    return next(e)
+  })
+
+  // Unmatched, and the only registration of this event in the module. The main loop's `classic.Stop` carries
+  // the engine's list of running background work (shell, monitor, subagent and workflow tasks) and its crons.
+  // A subagent's stop names its `agent_id` and is not a main-loop turn end.
+  on('classic.Stop', ($, e, next) => {
+    if (fieldOf(e, 'agent_id') === undefined || fieldOf(e, 'agent_id') === null) {
+      session.lastStop = { tasks: countOf(fieldOf(e, 'background_tasks')), crons: countOf(fieldOf(e, 'session_crons')) }
+      // A re-entry prompt raised before this stop has not run yet, so it still counts.
+      session.noticeSinceStop = session.reentryQueued
+    }
+    return next(e)
+  }).catch(($, e, next) => {
+    failed(hostOf($), 'classic.Stop hook', failureText(next.error))
+    return next(e)
+  })
+
+  // Unmatched, and the only registration of this event in the module. The prompt's origin says who raised it.
+  // A prompt the person types (`composer`) takes an unattended chain over and clears its flag. In an attended
+  // chain it prints a held resume line now, since the person is present, and drops it. Every other prompt keeps
+  // the flag and starts a turn whose end decides a held resume line again, so it cancels the settle wait and counts
+  // as a wake. A completion notice (`task-notification`) and the module's own re-entry need nothing more. Any other
+  // origin, another plugin's prompt among them, is logged once.
+  on('prompt.submit', ($, e, next) => {
+    const origin = fieldOf(e, 'origin')
+    const kind = fieldOf(origin, 'kind')
+    const chain = unattendedChain()
+    if (kind === 'composer') {
+      const held = session.heldResume
+      if (chain !== null) {
+        setChainTurn(null)
+        dropHeld()
+        hostOf($).uiLog(chainResumeLine('a typed prompt took over the unattended chain, so this turn is attended', chain))
+      } else if (held !== null) {
+        dropHeld()
+        hostOf($).uiLog(chainResumeLine('a typed prompt arrived while the chain waited on background work', held))
+      }
+      return next(e)
+    }
+    session.noticeSinceStop = true
+    cancelSettle()
+    if (kind === 'task-notification') return next(e)
+    if (isOwnReentry(origin, fieldOf(e, 'command'))) {
+      session.reentryQueued = true
+      return next(e)
+    }
+    if (chain !== null && !session.unknownOriginLogged) {
+      session.unknownOriginLogged = true
+      const label = kind === 'plugin' ? `plugin ${String(fieldOf(origin, 'name'))}` : String(kind)
+      hostOf($).uiLog(`${CHAIN_LOG_PREFIX} a prompt of unknown origin ${label} kept the unattended chain flag of chain ${chain.runId}`)
+    }
+    return next(e)
+  }).catch(($, e, next) => {
+    failed(hostOf($), 'prompt.submit hook', failureText(next.error))
     return next(e)
   })
 
@@ -823,40 +986,56 @@ export function register(on: On, options: PluginOptions) {
     // So does the auto-turn flag. A turn of the run that ends on another reason, or with no marker, logs the resume line.
     const autoTurn = session.autoTurn
     setAutoTurn(null)
-    // An unattended chain keeps its flag across an answer end in an interactive session: a background notification
-    // may wake its next turn. Any other end stops the chain, and an attended chain's turn ends here.
+    // An unattended chain keeps its flag across an answer end in an interactive session while the chain is live:
+    // a background notice may wake its next turn. Any other end stops the chain, and an attended chain's turn ends here.
+    // The engine's background list of this turn end is read and consumed first.
     const chainTurn = session.chainTurn
+    const stop = session.lastStop
+    const noticed = session.noticeSinceStop
+    session.lastStop = null
+    session.noticeSinceStop = false
     if (chainTurn !== null && (unattendedChain() === null || e.reason !== 'answer' || !session.interactive)) setChainTurn(null)
+    // A turn that ends on another reason, or in a session that is not interactive, logs the resume line of its chain
+    // turn below, or else of a line still held from an earlier turn end, and drops the held line.
+    const stopped = chainTurn ?? session.heldResume
+    if (e.reason !== 'answer' || !session.interactive) dropHeld()
     if (e.reason !== 'answer') {
       if (autoTurn !== null) hostOf($).uiLog(resumeLine(`the turn ended on ${e.reason}`, autoTurn))
-      if (chainTurn !== null) hostOf($).uiLog(chainResumeLine(`the turn ended on ${e.reason}`, chainTurn))
+      if (stopped !== null) hostOf($).uiLog(chainResumeLine(`the turn ended on ${e.reason}`, stopped))
       return next(e)
     }
     // A session that is not interactive starts no boundary, so a turn of the run stops here.
     if (!session.interactive) {
       if (autoTurn !== null) hostOf($).uiLog(resumeLine('an auto run needs an interactive session', autoTurn))
-      if (chainTurn !== null) hostOf($).uiLog(chainResumeLine('a plan chain needs an interactive session', chainTurn))
+      if (stopped !== null) hostOf($).uiLog(chainResumeLine('a plan chain needs an interactive session', stopped))
       return next(e)
     }
     // First the auto marker, which counts only on the final line. It ends any chain turn.
     const auto = parseAutoMarker(e.answer)
     if (auto !== null) {
       setChainTurn(null)
+      dropHeld()
       onAutoMarker(hostOf($), auto)
       return next(e)
     }
     // Then the chain marker, also on the final line only, before the loop marker.
     const chainMarker = parseChainMarker(e.answer)
     if (chainMarker !== null) {
+      dropHeld()
       onChainMarker(hostOf($), chainMarker)
       return next(e)
     }
     const marker = parseLoopMarker(e.answer)
     // A background agent of the turn may still run. Its notification wakes the main loop, so say that instead.
     if (autoTurn !== null && marker === null) hostOf($).uiLog(noMarkerLine(autoTurn, session.liveAgents.size, session.pendingAgents.size))
-    // A chain turn with no chain marker stops the chain, unless a background agent's notification will wake it.
-    if (chainTurn !== null && marker === null && session.liveAgents.size + session.pendingAgents.size === 0) {
-      hostOf($).uiLog(chainResumeLine('the turn ended with no marker', chainTurn))
+    // A turn end with no marker decides the resume line of this chain turn, or of a chain whose line is still
+    // held from an earlier turn end, attended or unattended alike. The unattended flag stays. A line printed for
+    // this chain run is not decided again. A loop marker stops the chain: it clears the flag and drops any held line.
+    const resumeRun = chainTurn ?? session.heldResume
+    if (resumeRun !== null && marker === null && resumeRun !== session.printedResume) decideResume(hostOf($), resumeRun, stop, noticed)
+    if (marker !== null) {
+      if (chainTurn !== null) setChainTurn(null)
+      dropHeld()
     }
     // The loop end goes to its own check before decide(), which answers 'remaining-zero' for it. Not awaited.
     if (marker !== null && marker.remaining === 0) {
@@ -939,6 +1118,8 @@ export function register(on: On, options: PluginOptions) {
     disarm()
     session.armKey = null
     setChainTurn(null)
+    dropHeld()
+    session.reentryQueued = false
     setAutoTurn(null)
     session.liveAgents.clear()
     session.pendingAgents.clear()

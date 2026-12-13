@@ -256,6 +256,20 @@ def test_accepts_a_plan_mode_file_that_starts_with_a_bom(tmp_path, capsys):
     assert code == 0, out
 
 
+@pytest.mark.parametrize("plan_mode", [False, True])
+def test_design_document_drops_a_leading_bom_of_the_source(tmp_path, capsys, plan_mode):
+    text = (first_line().encode() + b"\r\n\r\n" if plan_mode else b"") + b"# Orchard design\r\n\r\nOne writer.\r\n"
+    tree = Tree(tmp_path, capsys, source=b"\xef\xbb\xbf" + text)
+    code, out = tree.run("--skip-index", *(["--plan-mode-file"] if plan_mode else []))
+    assert code == 0, out
+    data = (tree.folder / COPY_NAME).read_bytes()
+    assert b"\xef\xbb\xbf" not in data
+    header, blank, body = data.split(b"\r\n", 2)
+    assert header.startswith(b"> Source: ") and header.endswith(f", copied {DATE}".encode())
+    assert blank == b""
+    assert body == text
+
+
 @pytest.mark.parametrize("source, eol", [(b"# D\r\n\r\nBody.\r\n", b"\r\n"), (b"# D\nBody.\r\n", b"\n"),
                                          (b"# D, no line ending", b"\n")])
 def test_header_lines_take_the_source_line_ending(tmp_path, capsys, source, eol):

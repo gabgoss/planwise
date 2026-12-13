@@ -81,8 +81,12 @@ context:
   plan_authoring: workflow
   # Unattended plan chain. plan_auto_run: true makes /planwise plan carry a
   # design through the plan, the build, the review and the hand-off to the run
-  # with no prompt between the steps. false (the default) keeps the plan
-  # handler as it is. Read by the plan handler and by plan_chain.py.
+  # with no prompt between the steps. false (the default) starts no chain: a
+  # bare prompt of more than one word, in an interactive session, opens plan
+  # mode first, and the person answers its dialog. A one-word plan name goes
+  # straight to the questions. With the key true, a one-word plan name starts no
+  # chain and goes to Step 1, the plan questions. Read by the plan handler and by
+  # plan_chain.py.
   # Accepted values: a YAML boolean (a bare on, off, yes or no counts as one).
   # A quoted word, a number or null reads as false, and /planwise doctor
   # reports the key.

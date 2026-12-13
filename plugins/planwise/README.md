@@ -147,7 +147,7 @@ This takes a Discovery plan you've already written and automatically builds out 
 
 #### Plan chain
 
-Set `context.plan_auto_run` to `true` and one `/planwise plan <prompt>` carries the whole chain. A bare prompt enters plan mode first, and the design is registered at once. Claude then authors the plan sprint by sprint, compacts the session at the token limit (`context.token_saver_session_checkpoint.window`), reviews the plan or skips the review, and starts the [auto run](#auto-run). The chain runs in a terminal or under `claude --bg`. A stop needs you: `plan --auto-resume <chain id>` re-enters it. With the key `false`, the default, `plan` works as described above.
+Set `context.plan_auto_run` to `true` and one `/planwise plan <prompt>` carries the whole chain. A bare prompt enters plan mode first, and the design is registered at once. Claude then authors the plan sprint by sprint, compacts the session at the token limit (`context.token_saver_session_checkpoint.window`), reviews the plan or skips the review, and starts the [auto run](#auto-run). The chain runs in a terminal or under `claude --bg`. A stop needs you: `plan --auto-resume <chain id>` re-enters it. With the key `false`, the default, no chain starts. A bare prompt of more than one word, in an interactive session, still opens plan mode first, and you answer its dialog. A one-word plan name goes straight to the questions. With the key true, a one-word plan name starts no chain and goes to Step 1, the plan questions. After that, `plan` runs as described above.
 
 #### How `plan` works
 
@@ -179,7 +179,7 @@ You'll get a report with an **APPROVED** or **NEEDS_FIXES** verdict, written alo
 
 > **Why review?** Catching problems in a plan is much cheaper than catching them mid-execution. Think of it like proofreading before you hit send.
 
-A [plan chain](#plan-chain) starts this review itself (`review --chain <chain id>`) and applies one fix pass. `context.skip_review: true` skips the review, including for a plan of 2 or more sprints.
+A [plan chain](#plan-chain) starts this review itself (`review --chain <state file path>`, or the chain id when the path holds whitespace or a quote) and applies one fix pass. `context.skip_review: true` skips the review, including for a plan of 2 or more sprints.
 
 #### How `review` works
 

@@ -44,6 +44,9 @@ KEY_CONDITIONS = (
     "`context.plan_auto_run` true",
     "`--auto-resume",
     "In a plan chain",
+    # A citation of the chain-turn definition in plan.md Step 0 is the condition of a Part line.
+    "In a chain turn, as [`plan.md`](plan.md) heading \"Step 0: Detect Mode\" defines it",
+    "A chain turn, as heading \"Step 0: Detect Mode\" defines it",
 )
 
 # One real hook line of plan.md, and the condition text the known-bad arm removes.
@@ -153,7 +156,9 @@ class HookConditionTests(unittest.TestCase):
     def test_reading_order_line_routes_the_chain_on_its_condition(self):
         line = next(line for line in _lines(PLAN) if "Reading order by mode" in line)
         self.assertIn(f"`{CHAIN_FILE_NAME}`", line)
-        self.assertIn("`context.plan_auto_run` true or the argument `--auto-resume`", line)
+        self.assertIn("A chain turn, as heading \"Step 0: Detect Mode\" defines it, reads this file", line)
+        self.assertNotIn(RESTATED_ARM, line)
+        self.assertNotIn("`context.plan_auto_run` true", line)
 
 
 class ChainProcedureTests(unittest.TestCase):
@@ -398,9 +403,9 @@ OLD_CHAIN_BULLET = ("- In a plan chain (`context.plan_auto_run` true), read [`pl
 PLAN_NAME_RULE = "A single token with no spaces is a plan name, and goes straight to Step 1 as before."
 NO_INPUT_RULE = "An `--auto-resume <chain id>` argument is no input and is never classified."
 DEFAULT_ROW_RULE = "a bare prompt by Step 0's input class (a multi-word prompt, never a single-token plan name)"
-START_TURN_RULE = "A plan name, a single token with no spaces, is `prompt`"
+START_TURN_RULE = "A plan name, a single token with no spaces, never reaches this turn"
 FINDINGS_SKIP = "item 1 is skipped when the verdict is `findings`"
-REENTRY_REVIEW = "`review` runs `/planwise review --chain <chain id>`"
+REENTRY_REVIEW = "`review` runs `/planwise review --chain <state file path>`"
 REENTRY_STOPPED = "At stage `stopped`, run `plan_chain.py --resume --run <chain id>`"
 
 
@@ -464,6 +469,56 @@ class ReviewFixRoundTests(unittest.TestCase):
         self.assertEqual(_missing(line.replace(REENTRY_REVIEW, ""), (REENTRY_REVIEW,)), [REENTRY_REVIEW])
 
 
+# A chain line of a Part applies only in a chain turn, never on the config key alone.
+# The Parts cite the one definition in plan.md Step 0 by its heading, and never restate it.
+CHAIN_TURN = "In a chain turn, as [`plan.md`](plan.md) heading \"Step 0: Detect Mode\" defines it,"
+KEY_ONLY = "In a plan chain (`context.plan_auto_run` true)"
+CHAIN_TURN_DEFINITION = ("- A **chain turn** is a Start Turn that the bullet above routed into [`plan-chaining.md`](plan-chaining.md), "
+                         "a turn that `--auto-resume <chain id>` re-entered, or a turn that a task or workflow notification "
+                         "woke inside one of those.")
+# An arm of the definition. A Part or the reading-order line that carries it restates the definition.
+RESTATED_ARM = "a turn that `--auto-resume <chain id>` re-entered"
+PLAN_NAME_NOT_CHAINED = "Only when the result is Standard and the input class is not a plan name"
+STEP_10_PREFIX = CHAIN_TURN
+STEP_10_NON_CHAIN = ("Every other turn runs this step as written, the Mega-Scaffold review gate included, "
+                     "even with `context.plan_auto_run` true.")
+
+
+def _part_lines_keyed_on_config_alone(lines: list) -> list:
+    return [line for line in _hook_lines(lines) if CHAIN_TURN not in line or KEY_ONLY in line]
+
+
+class ChainTurnConditionTests(unittest.TestCase):
+    """A chain line of plan.md's Parts runs only in a chain turn, and a non-chain flow keeps its own steps."""
+
+    def test_every_part_chain_line_names_the_chain_turn(self):
+        for path, least in ((PART_2, 3), (PART_3, 1)):
+            with self.subTest(file=path.name):
+                lines = _lines(path)
+                self.assertGreaterEqual(len(_hook_lines(lines)), least)
+                self.assertEqual(_part_lines_keyed_on_config_alone(lines), [])
+
+    def test_a_part_line_keyed_on_the_config_alone_fails_the_check(self):
+        real = next(line for line in _lines(PART_3) if CHAIN_FILE_NAME in line)
+        bad = real.replace(CHAIN_TURN, KEY_ONLY)
+        self.assertNotEqual(bad, real, "the known-bad arm changed nothing")
+        self.assertEqual(_part_lines_keyed_on_config_alone([bad]), [bad])
+
+    def test_step_10_runs_as_written_outside_a_chain_turn(self):
+        line = next(line for line in _lines(PART_3) if line.startswith(STEP_10_PREFIX))
+        self.assertEqual(_missing(line, (STEP_10_NON_CHAIN,)), [])
+
+    def test_the_parts_cite_the_definition_and_never_restate_it(self):
+        for path in (PART_2, PART_3):
+            with self.subTest(file=path.name):
+                self.assertEqual([line for line in _lines(path) if RESTATED_ARM in line], [])
+
+    def test_step_0_defines_the_chain_turn_and_keeps_a_plan_name_out(self):
+        lines = _lines(PLAN)
+        self.assertEqual(sum(line.startswith(CHAIN_TURN_DEFINITION) for line in lines), 1)
+        self.assertEqual(_missing(next(l for l in lines if l.startswith(CHAIN_BULLET)), (PLAN_NAME_NOT_CHAINED,)), [])
+
+
 # The two forms the review entry accepts after `--chain`, and the rule of its two config-failure sites.
 REVIEW_FORMS = "The `--chain` value is the chain id or the state file path"
 REVIEW_PATH_RULE = "Give `--run` the `--chain` value when it is the state file path, because no config loads."
@@ -487,9 +542,11 @@ class ReviewChainFormTests(unittest.TestCase):
 
     def test_the_re_entry_command_names_both_forms(self):
         reference = _section(_read(CHAIN_REFERENCE), "Stage Machine")
-        self.assertIn("`/planwise review --chain <chain id>` also accepts the state file path", reference)
+        self.assertIn("The hooks module passes the state file path instead, as `/planwise review --chain <state file path>`, "
+                      "with the chain id as the fallback for a path that holds whitespace or a quote.", reference)
         line = next(l for l in _lines(CHAIN) if l.startswith("On re-entry with `--auto-resume <chain id>`"))
-        self.assertIn(REENTRY_REVIEW + ", or with the state file path in place of the id", line)
+        self.assertIn(REENTRY_REVIEW + ", the form the hooks module passes, or with the chain id in place of the path "
+                      "when the path holds whitespace or a quote", line)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,9 @@ holds, marked ` (default)` when the file does not set it, or
 ` (missing on disk)` for a stale `plugin_root`. The card then adds the
 plan-authoring mode, the effective Token Saver value, the index-shape verdict,
 the abbreviations in use, the per-kind FILL inventory and a NEXT block, all
-from `plan_preflight`, which is imported only for that subcommand. It imports
+from `plan_preflight`, which is imported only for that subcommand. With
+`context.plan_auto_run` true it adds that key and a `NEXT: chain check` block
+before the card's NEXT block (see `plan_chain_lines`). It imports
 neither `list_plans` nor `upgrade_preflight`. When no config is found, or the config
 cannot be read or parsed, or anything else fails, the block holds one
 `PLANWISE_PLAN_FALLBACK: <type>: <message>` line and the end marker. Extra
@@ -234,6 +236,45 @@ def plan_gate(root: Path) -> tuple[list[str], Path | None, dict | None, str | No
     return lines, path, config, plans_path
 
 
+CHAIN_NEXT = "NEXT: chain check"
+CHAIN_LINES = (
+    CHAIN_NEXT,
+    ("- context.plan_auto_run above is true: run the plan handler's Step 0 plan chain check before the NEXT block "
+     "below. Take the key from this block, not from config.yaml."),
+    "- Check the `ARGUMENTS:` line, then take exactly one branch:",
+    ("  - `--auto-resume <chain id>`: read handlers/plan-chaining.md and run the section that the chain's stage "
+     "names. Start no new chain, and skip the NEXT block below."),
+    "  - a single token with no spaces after `plan` (a plan name): run no chain, and follow the NEXT block below.",
+    ("  - any other argument: finish Step 0's Discovery and Scaffolding detection first, the `--scaffold` flag "
+     "included. A Standard result: read handlers/plan-chaining.md and follow its Start Turn instead of the NEXT "
+     "block below. A Discovery or Scaffolding result: follow the plan handler as written."),
+)
+
+
+def plan_chain_lines(lines: list[str], config: dict) -> list[str]:
+    """Add the plan chain key and its check to the card when `context.plan_auto_run` is true.
+
+    The key reads as the plan handler's Step 0 reads it: an absent key, or any
+    value that is not a YAML boolean, is false, and the card is then returned
+    unchanged. When true, a `context.plan_auto_run: true` line follows the
+    `context.plan_authoring` line, and the chain check goes before the first
+    `NEXT:` line. The skill's shell line passes only the subcommand, so the
+    check branches on the `ARGUMENTS:` line the model reads. A card with no
+    NEXT block gets the key line only, and the handler's Step 0 runs as written.
+    """
+    import config_loader
+
+    if not config_loader.get_plan_chain_config(config)["plan_auto_run"]:
+        return lines
+    out = list(lines)
+    at = next((i + 1 for i, ln in enumerate(out) if ln.startswith("context.plan_authoring: ")), len(out))
+    out.insert(at, "context.plan_auto_run: true")
+    nxt = next((i for i, ln in enumerate(out) if ln.startswith("NEXT:")), None)
+    if nxt is not None:
+        out[nxt:nxt] = CHAIN_LINES
+    return out
+
+
 def feedback_next_lines(count: int, ids: list[str], state: str, repo: str, scripts_dir: Path, config_path: Path) -> list[str]:
     """The NEXT block. Every "done" claim names a value the card computed in this run.
 
@@ -349,6 +390,10 @@ def run(argv: list[str]) -> int | None:
                 lines = [*lines, *plan_preflight.card_lines(path, config, plans_path)]
             except Exception as exc:  # noqa: BLE001 - the eight gate lines survive a card failure
                 lines = [*lines, f"plan_card: (unavailable: {type(exc).__name__})"]
+            try:
+                lines = plan_chain_lines(lines, config)
+            except Exception as exc:  # noqa: BLE001 - the card survives; Step 0 then reads the key itself
+                lines = [*lines, f"context.plan_auto_run: (unavailable: {type(exc).__name__})"]
         _write_utf8([PLAN_BEGIN, *lines, PLAN_END])
         return 0
     if tokens and tokens[0] == "feedback":

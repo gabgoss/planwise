@@ -108,14 +108,22 @@ def name_refusal(args, plans_dir, caps, root):
     return None
 
 
-def refusal(args, folder, manifest, source):
-    """The one REFUSED line of a run that may not write, or None."""
+def collision_refusal(folder, manifest):
+    """The REFUSED line for a plan folder that holds files or a build manifest that exists, or None."""
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
         return (f"REFUSED: {folder} holds files. "
                 "Fix: pass a new plan name, or move the files out of the folder.")
     if manifest.exists():
         return (f"REFUSED: {manifest} already exists, so the plan is registered. "
                 "Fix: run `build` into the plan folder, or pass a new plan name.")
+    return None
+
+
+def refusal(args, folder, manifest, source):
+    """The one REFUSED line of a run that may not write, or None."""
+    collision = collision_refusal(folder, manifest)
+    if collision:
+        return collision
     try:
         data = source.read_bytes()
     except OSError:
@@ -158,6 +166,8 @@ def cmd_register(args):
     stub = folder / stub_name(args.abbrev)
     try:
         data = source.read_bytes()
+        # A UTF-8 byte order mark is an encoding mark, not text: after the header it would sit mid-file.
+        data = data.removeprefix(b"\xef\xbb\xbf")
         folder.mkdir(parents=True, exist_ok=True)
         bodies.mkdir(parents=True, exist_ok=True)
         eol = line_ending(data)

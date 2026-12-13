@@ -44,7 +44,7 @@ const blockedSeen = (): BlockedSeen => {
 
 // The module under test. REGISTER_URL points the same tests at another copy of register.ts.
 const target = process.env.REGISTER_URL ?? new URL('../../plugins/planwise/hooks/register.ts', import.meta.url).href
-const { register } = await import(target)
+const { register, CHAIN_SETTLE_MS } = await import(target)
 // Loaded after the loader hook is in place, as register.ts is.
 const { HOLD_MS } = await import(new URL('../../plugins/planwise/hooks/update-check.ts', import.meta.url).href)
 
@@ -93,6 +93,8 @@ const harness = (
   } = {},
 ) => {
   const hooks = new Map<string, { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown }>()
+  // A hook matched on one tool, by event and tool name. A run whose event names that tool reaches it.
+  const byTool = new Map<string, { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown }>()
   const registrations: { name: string; matcher: unknown }[] = []
   // `on(name, hook)` or `on(name, matcher, hook)`. The loop module registers last, so its hook wins the map.
   const on = (name: string, a: unknown, b?: unknown) => {
@@ -101,6 +103,8 @@ const harness = (
     registrations.push({ name, matcher: matched ? a : undefined })
     const rec: { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown } = { run }
     hooks.set(name, rec)
+    const tool = matched ? (a as { tool?: unknown }).tool : undefined
+    if (typeof tool === 'string') byTool.set(`${name} ${tool}`, rec)
     return { catch: (c: (...a: unknown[]) => unknown) => void (rec.catcher = c) }
   }
   const logs: string[] = []
@@ -136,7 +140,8 @@ const harness = (
     env: { get: async () => '1' },
   }
   register(on, {})
-  const run = (name: string, e: Record<string, unknown>, next: (e: unknown) => unknown = (x) => x) => hooks.get(name)!.run($, e, next)
+  const run = (name: string, e: Record<string, unknown>, next: (e: unknown) => unknown = (x) => x) =>
+    (byTool.get(`${name} ${String(e.tool)}`) ?? hooks.get(name)!).run($, e, next)
   const caught = (name: string, error: unknown, called: boolean, replay: unknown = 'replayed') => {
     const next = Object.assign(() => replay, { error, called })
     return hooks.get(name)!.catcher!($, {}, next)
@@ -1551,6 +1556,338 @@ test('chain 18: a chain turn that ends with no marker logs the chain resume line
   w.run('turn.start', { agentId: 'w1' })
   w.complete('The workflow runs in the background.')
   assert.ok(!w.logs.includes(line))
+})
+
+test('chain 20: an unattended chain turn that ends on a loop marker clears the flag', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.complete('Item done.\n' + MARKER)
+  h.run('turn.start', {})
+  assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 })
+  assert.equal((await h.ask('Bash')).answer, 'NEXT')
+})
+
+/** Asserts that the unattended chain flag holds: the question and the permission prompt are both refused. */
+const assertChainDenies = async (h: Harness, label: string) => {
+  const question = await askQuestion(h)
+  assert.equal(question.nexts, 0, label)
+  assert.ok(String((question.answer as { deny?: unknown }).deny).includes('unattended plan chain'), label)
+  assert.equal(((await h.ask('Bash')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny', label)
+}
+
+// The shapes below are copied from one logged engine run (CLI 2.1.346, `claude --bg`). At every main-loop turn end
+// the engine fires `classic.Stop` with `agent_id` in its keys but no value (undefined), a `background_tasks` list of the
+// running shell, monitor, subagent and workflow tasks, and `session_crons`, about 10 to 20 ms before `turn.complete`. An ended task leaves
+// the list before its notice arrives. A completion notice is a `prompt.submit` with origin kind `task-notification`.
+// A module re-entry through `$.command.run` raises one with origin kind `plugin` and a `command` key. A typed
+// prompt, and the launch prompt of `claude --bg`, read `composer`. Only the fields the module reads are kept.
+const SHELL_TASK = { id: 'bfv4opiyu', type: 'shell', status: 'running', description: 'sleep 8', command: 'sleep 8' }
+const MONITOR_TASK = { id: 'b17kuq96v', type: 'monitor', status: 'running', description: 'ticks.py output', command: 'python -B ticks.py' }
+// The logged description is shortened here. The entry is from the list a subagent's stop carried in the same run.
+const WORKFLOW_TASK = { id: 'wq50b6dn2', type: 'workflow', status: 'running', description: 'Lab probe: starts one tiny agent that uses no tools.', name: 'tiny' }
+// The logged main-loop stop leaves `agent_id` out of its fields, so the fixture leaves it out too.
+const stopEvent = (tasks: unknown[], crons: unknown[] = []) => ({
+  session_id: '9158a60a-b8ab-481d-b55c-ea1054e9e57e', permission_mode: 'default',
+  hook_event_name: 'Stop', stop_hook_active: false, background_tasks: tasks, session_crons: crons,
+})
+const OUT = 'C:\\Users\\gabgo\\AppData\\Local\\Temp\\claude\\p\\s\\tasks\\'
+const notice = (taskId: string, toolUseId: string) => ({
+  text: `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>${OUT}${taskId}.output</output-file>`,
+  wait: false, origin: { kind: 'task-notification' },
+})
+const WORKFLOW_NOTICE = notice('wq50b6dn2', 'toolu_015qpWdp7LhgvRxPV9jWN3iD')
+const SHELL_NOTICE = notice('bfv4opiyu', 'toolu_01Mv5aFhATYgBorsYxa98SKB')
+const typed = (text: string) => ({ text, wait: false, origin: { kind: 'composer' } })
+// The logged re-entry named the lab plugin and its command. The planwise names are put in its place.
+const reentryPrompt = { text: '/planwise:planwise plan --auto-resume C1', wait: false, origin: { kind: 'plugin', name: 'planwise' }, command: { name: 'planwise:planwise', args: 'plan --auto-resume C1' } }
+/** One main-loop turn end as the engine fires it: `classic.Stop` with the running list, then `turn.complete`. */
+const endTurn = (h: Harness, answer: string, tasks: unknown[]) => {
+  h.run('classic.Stop', stopEvent(tasks))
+  h.complete(answer)
+}
+const submit = (h: Harness, e: Record<string, unknown>) => h.run('prompt.submit', e)
+/** Fires the settle wait of a held resume line. A module with no such wait has no timer of that length. */
+const settle = (h: Harness) => h.fire(CHAIN_SETTLE_MS ?? -1)
+const NO_MARKER_LINE = `plan chain: the turn ended with no marker; ${CHAIN_RESUME}`
+const resumeLines = (h: Harness) => h.logs.filter((l) => l === NO_MARKER_LINE).length
+const assertCleared = async (h: Harness, label: string) => assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 }, label)
+
+test('chain 21: a Workflow launch keeps the flag across the turn end, and its wake turn is still unattended', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  submit(h, reentryPrompt)
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting for the workflow\'s completion notice.', [WORKFLOW_TASK])
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the running workflow holds the resume line')
+  await assertChainDenies(h, 'between the turn end and the wake')
+  submit(h, WORKFLOW_NOTICE)
+  h.run('turn.start', {})
+  await assertChainDenies(h, 'woken turn')
+  endTurn(h, 'Summary, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+  await assertChainDenies(h, 'the flag stays after the resume line')
+})
+
+test('chain 22: the person\'s typed prompt mid-chain takes the chain over and drops its held resume line', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting on the job.', [SHELL_TASK])
+  submit(h, typed('status?'))
+  await assertCleared(h, 'after the typed prompt')
+  assert.equal(h.logs.filter((l) => l === `plan chain: a typed prompt took over the unattended chain, so this turn is attended; ${CHAIN_RESUME}`).length, 1)
+  h.run('turn.start', {})
+  endTurn(h, 'Status given.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the takeover line already named the resume command')
+})
+
+test('chain 23: a plugin re-entry and a notice keep the flag, and an unknown origin keeps it and is logged once', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  submit(h, reentryPrompt)
+  submit(h, SHELL_NOTICE)
+  await assertChainDenies(h, 'plugin and task-notification')
+  // Assumption: the kind `peer` comes from an older build's record, and the run on 2.1.346 logged none. A missing
+  // origin is in no log.
+  submit(h, { text: 'hand-back', wait: false, origin: { kind: 'peer' } })
+  submit(h, { text: 'no origin', wait: false })
+  await assertChainDenies(h, 'unknown origins')
+  assert.equal(h.logs.filter((l) => l.startsWith('plan chain: a prompt of unknown origin')).length, 1)
+})
+
+test('chain 24: a notice pending when the re-entry is raised wakes first, and neither prompt clears the flag', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  assert.equal(h.calls.runCommand, 1, 'the re-entry is queued')
+  // Measured order with a notice pending: the notice's wake turn runs first, and the re-entry's prompt arrives
+  // just before that turn ends. The re-entered turn comes next.
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', {})
+  await assertChainDenies(h, 'the notice wake')
+  h.run('classic.Stop', stopEvent([]))
+  submit(h, reentryPrompt)
+  h.complete('The job reported.')
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the queued re-entry holds the resume line')
+  h.run('turn.start', {})
+  await assertChainDenies(h, 'the re-entered turn')
+})
+
+test('chain 25: a no-marker end with an empty list prints the resume line only after the settle wait', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Summary, and no marker.', [])
+  assert.equal(resumeLines(h), 0, 'nothing prints before the settle wait')
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+  await settle(h)
+  assert.equal(resumeLines(h), 1, 'printed once')
+  await assertChainDenies(h, 'the flag stays')
+})
+
+test('chain 26: a running task holds the resume line, and a later empty turn end prints it', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting on the job and the monitor.', [SHELL_TASK, MONITOR_TASK])
+  await settle(h)
+  assert.equal(resumeLines(h), 0)
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', {})
+  endTurn(h, 'The job reported.', [MONITOR_TASK])
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the monitor still runs')
+  submit(h, notice('b17kuq96v', 'toolu_018P1G1Vu6MdCxMxmpmEuLj4'))
+  h.run('turn.start', {})
+  endTurn(h, 'The monitor ended.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 27: a notice inside the settle wait, or between the stop and the turn end, cancels the resume line', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting.', [])
+  submit(h, WORKFLOW_NOTICE)
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'a notice inside the wait')
+  h.run('turn.start', {})
+  h.run('classic.Stop', stopEvent([]))
+  submit(h, SHELL_NOTICE)
+  h.complete('The workflow reported.')
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'a notice before the turn end')
+  h.run('turn.start', {})
+  endTurn(h, 'The job reported, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 28: an attended chain holds its resume line across later turn ends until the list is empty', async () => {
+  const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting for the workflow.', [WORKFLOW_TASK])
+  await settle(h)
+  assert.equal(resumeLines(h), 0)
+  await assertCleared(h, 'the attended chain asks the person')
+  submit(h, WORKFLOW_NOTICE)
+  h.run('turn.start', {})
+  endTurn(h, 'The workflow reported, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 29: a loop marker clears the flag and drops a held resume line', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting on the job.', [SHELL_TASK])
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', {})
+  endTurn(h, 'Item done.\n' + MARKER, [])
+  await settle(h)
+  await assertCleared(h, 'loop marker')
+  assert.equal(resumeLines(h), 0)
+})
+
+test('chain 30: with no stop event at a turn end the resume line prints at once and the flag stays', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.complete('Summary, and no marker.')
+  assert.equal(resumeLines(h), 1)
+  await assertChainDenies(h, 'the flag stays')
+})
+
+test('chain 31: a re-entry prompt raised before the stop of a notice wake still holds the resume line until its turn ends', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', { text: SHELL_NOTICE.text })
+  // The queued re-entry's prompt arrives before this turn's stop. The stop must not discard it.
+  submit(h, reentryPrompt)
+  endTurn(h, 'The job reported.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the queued re-entry holds the line')
+  // The re-entered turn starts with no further prompt.
+  h.run('turn.start', {})
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'nothing prints while the re-entered turn runs')
+  endTurn(h, 'Summary, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 32: a main-loop turn start inside the settle wait cancels it and keeps the line for that turn end', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting.', [])
+  h.run('turn.start', {})
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the started turn cancels the wait')
+  endTurn(h, 'Done, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 33: a printed resume line is not printed again at a later no-marker end of the same chain run', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Summary, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', { text: SHELL_NOTICE.text })
+  endTurn(h, 'A late notice, and no marker.', [])
+  await settle(h)
+  h.run('turn.start', {})
+  h.complete('A wake with no stop event, and no marker.')
+  await settle(h)
+  assert.equal(resumeLines(h), 1, 'printed once per chain run')
+  await assertChainDenies(h, 'the flag stays')
+})
+
+test('chain 34: a stop that arrives after the turn end prints nothing more', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.complete('Summary, and no marker.')
+  assert.equal(resumeLines(h), 1, 'no stop event: the line prints at once')
+  h.run('classic.Stop', stopEvent([]))
+  await settle(h)
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', { text: SHELL_NOTICE.text })
+  endTurn(h, 'A late wake, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 35: a prompt of unknown origin inside the settle wait cancels it and keeps the flag', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting.', [])
+  submit(h, { text: 'hand-back', wait: false, origin: { kind: 'peer' } })
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the unknown prompt is a wake')
+  await assertChainDenies(h, 'unknown origin keeps the flag')
+  h.run('turn.start', {})
+  endTurn(h, 'Handled, and no marker.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+})
+
+test('chain 36: a stop that carries an agent id is not read as the main loop\'s stop', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  h.run('classic.Stop', { ...stopEvent([SHELL_TASK]), agent_id: 'a6d4f0c1e2b3a4958' })
+  h.complete('Summary, and no marker.')
+  assert.equal(resumeLines(h), 1, 'no main-loop stop: the line prints at once')
+})
+
+test('chain 37: a plugin prompt that is not this plugin\'s re-entry counts as an unknown origin', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  submit(h, { text: '/other:cmd go', wait: false, origin: { kind: 'plugin', name: 'other' }, command: { name: 'other:cmd', args: 'go' } })
+  assert.equal(h.logs.filter((l) => l.startsWith('plan chain: a prompt of unknown origin plugin other')).length, 1)
+  await assertChainDenies(h, 'a foreign plugin keeps the flag')
+  const { h: g } = await intoChain('author', 2, { usage: usageOf(10) })
+  submit(g, { text: '/planwise:other go', wait: false, origin: { kind: 'plugin', name: 'planwise' }, command: { name: 'planwise:other', args: 'go' } })
+  assert.equal(g.logs.filter((l) => l.startsWith('plan chain: a prompt of unknown origin plugin planwise')).length, 1, 'another command of this plugin')
+  // The foreign prompt queued before a stop does not hold the line as a re-entry does.
+  g.run('turn.start', {})
+  submit(g, { text: '/other:cmd go', wait: false, origin: { kind: 'plugin', name: 'other' }, command: { name: 'other:cmd', args: 'go' } })
+  endTurn(g, 'Summary, and no marker.', [])
+  await settle(g)
+  assert.equal(resumeLines(g), 1)
+})
+
+test('chain 38: a typed prompt prints the held resume line of an attended chain once, with its reason', async () => {
+  const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting for the workflow.', [WORKFLOW_TASK])
+  submit(h, typed('status?'))
+  assert.equal(h.logs.filter((l) => l === `plan chain: a typed prompt arrived while the chain waited on background work; ${CHAIN_RESUME}`).length, 1)
+  h.run('turn.start', { text: 'status?' })
+  endTurn(h, 'The workflow still runs.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 0, 'the person\'s own turn does not print the chain\'s line')
+})
+
+test('chain 39: a non-answer end prints a held resume line with the end reason', async () => {
+  const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Waiting on the job.', [SHELL_TASK])
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', { text: SHELL_NOTICE.text })
+  h.run('classic.Stop', stopEvent([]))
+  h.run('turn.complete', { reason: 'error', answer: '' })
+  assert.equal(h.logs.filter((l) => l === `plan chain: the turn ended on error; ${CHAIN_RESUME}`).length, 1)
+  await settle(h)
+  assert.equal(resumeLines(h), 0)
+})
+
+test('chain 40: a cron alone does not hold the resume line past the settle wait', async () => {
+  const { h } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  // No logged stop held a cron entry. The module reads only the list's length.
+  h.run('classic.Stop', stopEvent([], [{ id: 'cron1' }]))
+  h.complete('Summary, and no marker.')
+  assert.equal(resumeLines(h), 0, 'nothing prints before the settle wait')
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
 })
 
 test('chain 19: the design arming expires when no turn starts in time', async () => {
