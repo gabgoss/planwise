@@ -41,6 +41,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -247,13 +248,40 @@ def load_run(path: Path) -> dict:
     return data
 
 
+# os.replace tries; Windows refuses while another process holds the run file open.
+SAVE_REPLACE_ATTEMPTS = 6
+SAVE_REPLACE_PAUSE = 0.1  # seconds between two tries
+
+
 def save_run(path: Path, data: dict) -> None:
-    """Write atomically: `<path>.tmp` first, then `os.replace`."""
+    """Write atomically: `<path>.tmp` first, then `os.replace`.
+
+    A `PermissionError` from `os.replace` (Windows reports WinError 5 while
+    another process holds the run file open, for example right after a read)
+    is retried `SAVE_REPLACE_ATTEMPTS` times. When the file stays locked, the
+    temp file is removed and the command exits 2 with a message that says to
+    run the command again, not a raw traceback.
+    """
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(data, handle, indent=2, ensure_ascii=False)
         handle.write("\n")
-    os.replace(tmp, path)
+    for attempt in range(SAVE_REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            if attempt == SAVE_REPLACE_ATTEMPTS - 1:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise LoopExit(
+                    EXIT_RUN_FILE,
+                    f"could not save run file {state_text(path)}: {exc}. "
+                    "The file may be held open by another process; run the command again.",
+                ) from exc
+            time.sleep(SAVE_REPLACE_PAUSE)
 
 
 def add_history(run: dict, event: str, item_id: str | None, detail: str) -> None:

@@ -133,6 +133,56 @@ class TestReviewFixes(_LoopFixtureBase):
 
         self.assertEqual(list(self.runs_dir.glob("*.json")), [])
 
+    def test_mark_retries_a_locked_run_file_replace(self):
+        payload = self.init("--mode", "all")
+        run_id = payload["run"]
+        path = self.run_path(payload)
+        real_replace = backlog_loop.os.replace
+        calls = []
+
+        def locked_once(src, dst):
+            calls.append(dst)
+            if len(calls) == 1:
+                raise PermissionError(13, "Access is denied", str(dst))
+            real_replace(src, dst)
+
+        self.loop("--next", "--run", run_id)
+        with patch.object(backlog_loop.os, "replace", side_effect=locked_once):
+            code, _text, marked = self.loop(
+                "--mark", "--run", run_id, "--id", "001", "--outcome", "COMPLETE"
+            )
+
+        self.assertEqual(code, 0, marked)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.read_run(payload)["items"]["001"]["outcome"], "COMPLETE")
+        self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
+    def test_mark_reports_a_clear_error_when_the_run_file_stays_locked(self):
+        payload = self.init("--mode", "all")
+        run_id = payload["run"]
+        path = self.run_path(payload)
+        attempts = []
+
+        def always_locked(src, dst):
+            attempts.append(dst)
+            raise PermissionError(13, "Access is denied", str(dst))
+
+        self.loop("--next", "--run", run_id)
+        before = path.read_bytes()
+        with patch.object(backlog_loop.os, "replace", side_effect=always_locked):
+            code, text, refused = self.loop(
+                "--mark", "--run", run_id, "--id", "001", "--outcome", "COMPLETE"
+            )
+
+        self.assertEqual(code, 2)
+        self.assertEqual(len(attempts), backlog_loop.SAVE_REPLACE_ATTEMPTS)
+        self.assertIn("could not save run file", refused["error"])
+        self.assertIn("run the command again", refused["error"])
+        self.assertIn("Access is denied", refused["error"])
+        self.assertIn("could not save run file", text)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(path.parent.glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
