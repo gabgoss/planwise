@@ -10,7 +10,9 @@ Three checks follow. The first reads each entry script's syntax tree for the
 flag and its position. The second runs each entry script from a scratch copy of
 the plugin, with bytecode writing on in the environment, and requires the copy
 to stay clean. The third walks the shipped subtree on disk, not through git,
-because `.gitignore` hides a cache directory from git but not from the copy.
+because `.gitignore` hides a cache directory from git but not from a copy of
+the folder. A local-folder install copies the working tree, and a git install
+copies committed files only.
 """
 import ast
 import os
