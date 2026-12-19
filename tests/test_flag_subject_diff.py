@@ -391,3 +391,92 @@ def test_reference_lead_inlined_in_a_gate_counts_as_reworded(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "unrouted task flags: 0" in out
     assert "task flags routed by reference, subject reworded (confirm by hand): 1" in out
+
+
+# -- rows the script did not read, and a Destination column -----------------------
+
+SUBJECT = "The split part is OVER the page cap"
+
+
+def _carried_table(header, rows):
+    """One carried-forward table; each row is (consuming cell, subject)."""
+    lines = [f"| Flag | Observation | {header} |", "|---|---|---|"]
+    lines += [f"| {i} | {subject} | {cell} |" for i, (cell, subject) in enumerate(rows, start=1)]
+    return "\n".join(lines) + "\n"
+
+
+def _carried_plan(*tables):
+    return "# Plan\n\n## Carried-Forward Coordination Flags\n\n" + "\n".join(tables) + "\n## Next Section\n"
+
+
+def _hop_run(tmp_path, plan, orch=ORCH_TASK_ROWS, tasks=None):
+    args = _task_run(tmp_path, orch, tasks or {})
+    (tmp_path / "plan.md").write_text(plan, encoding="utf-8")
+    return args
+
+
+def test_destination_column_selects_carried_rows(tmp_path, capsys):
+    table = _carried_table("Destination", [("ABC-S01-02", SUBJECT), ("ABC-S01-03", "Another session's row")])
+    assert fsd.main(_hop_run(tmp_path, _carried_plan(table))) == 0
+    out = capsys.readouterr().out
+    assert "carried rows for session ABC-S01-02: 1 of 2 in tables with a consuming-session column" in out
+    assert "carried tables skipped (no consuming-session column): 0" in out
+    assert "warning:" not in out
+    table = _carried_table("Destination", [("ABC-S01-02", "A subject the orchestration lacks")])
+    assert fsd.main(_hop_run(tmp_path, _carried_plan(table))) == 1
+    assert "unmatched carried rows: 1" in capsys.readouterr().out
+
+
+def test_destination_column_names_the_task(tmp_path, capsys):
+    orch = ORCH_TASK_ROWS.replace("Consuming Task", "Destination")
+    assert fsd.main(_hop_run(tmp_path, NO_CARRIED_PLAN, orch, {TASK_NAME_01: TASK_WITHOUT_FLAGS})) == 1
+    out = capsys.readouterr().out
+    assert "unrouted task flags: 1" in out
+    assert "warning:" not in out
+    assert fsd.main(_hop_run(tmp_path, NO_CARRIED_PLAN, orch, {TASK_NAME_01: TASK_WITH_FLAG})) == 0
+    assert "unrouted task flags: 0" in capsys.readouterr().out
+
+
+def test_consuming_header_wins_over_destination():
+    assert fsd.consumer_index(["Flag", "Destination", "Consuming Task"]) == 2
+    assert fsd.consumer_index(["Flag", "Destination"]) == 1
+    assert fsd.consumer_index(["Flag", "Routed to"]) is None
+
+
+def test_unread_pre_known_rows_warn_before_the_hand_routing_list(tmp_path, capsys):
+    orch = ORCH_TASK_ROWS.replace("Consuming Task", "Routed to")
+    assert fsd.main(_hop_run(tmp_path, NO_CARRIED_PLAN, orch, {TASK_NAME_01: TASK_WITHOUT_FLAGS})) == 0
+    lines = capsys.readouterr().out.splitlines()
+    warning = "warning: 1 rows sit in Pre-Known tables with no consuming-task column; route them by hand"
+    assert lines[lines.index(warning) + 1] == "rows naming no task (route by hand): 0"
+
+
+def test_count_line_names_the_rows_it_could_not_select(tmp_path, capsys):
+    table = _carried_table(
+        "Consuming session",
+        [("ABC-S01-02", SUBJECT), ("Session 02 of sprint 1", SUBJECT), ("S1-2", SUBJECT)],
+    )
+    assert fsd.main(_hop_run(tmp_path, _carried_plan(table))) == 0
+    out = capsys.readouterr().out
+    assert "carried rows for session ABC-S01-02: 1 of 3 in tables with a consuming-session column" in out
+
+
+def test_unread_carried_table_beside_a_selected_row_warns(tmp_path, capsys):
+    warning = "warning: 2 more rows sit in carried tables with no consuming-session column; route them by hand"
+    read = _carried_table("Consuming session", [("ABC-S01-02", SUBJECT)])
+    unread = _carried_table("Routed to", [("Task 01", SUBJECT), ("Task 02", SUBJECT)])
+    assert fsd.main(_hop_run(tmp_path, _carried_plan(read, unread))) == 0
+    assert warning in capsys.readouterr().out
+    read = _carried_table("Consuming session", [("ABC-S01-02", "A subject the orchestration lacks")])
+    assert fsd.main(_hop_run(tmp_path, _carried_plan(read, unread))) == 1
+    assert warning in capsys.readouterr().out
+
+
+def test_readable_tables_print_no_new_warning(tmp_path, capsys):
+    first = _carried_table("Consuming session", [("ABC-S01-02", SUBJECT), ("S01-02", SUBJECT)])
+    second = _carried_table("Consuming session", [("ABC-S01-02", SUBJECT)])
+    args = _hop_run(tmp_path, _carried_plan(first, second), tasks={TASK_NAME_01: TASK_WITH_FLAG})
+    assert fsd.main(args) == 0
+    out = capsys.readouterr().out
+    assert "3 of 3 in tables with a consuming-session column" in out
+    assert "warning:" not in out

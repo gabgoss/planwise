@@ -18,6 +18,10 @@ before the first heading is the ``(preamble)`` section.
 The references directory comes from ``PAIR_CONTRACT_REFS_DIR`` when it is set,
 else ``plugins/planwise/references`` resolved from this file. The stale check
 for an exempted file that is missing runs only when the variable is unset.
+
+Two planted arms (a failing form and a passing form) feed ``measure`` a literal
+text. Each holds two labels, and each label fits one pattern only. The arms do
+not cover a ``#####`` heading or the lead-in sentence.
 """
 
 import os
@@ -136,3 +140,59 @@ def test_no_stale_exemptions():
             failures.append(f"STALE EXEMPTION {name} § {heading}: measures {measured}, remove the entry")
     if failures:
         pytest.fail("\n".join(failures), pytrace=False)
+
+
+# Planted arms: a literal text, with no callout mark and no outer fence around it.
+# Each holds two labels, and each label fits one pattern only: the first
+# (`> **WRONG** (x):`) fits the line-start pattern, the second (`> text WRONG: y`)
+# fits the dash-or-colon pattern.
+FAILING_ARM = """\
+## Shell Commands an Artifact Emits
+...
+> [!constraint] A Substitution-class instruction in a task template
+> **WRONG** (x):
+> [!constraint] A Template-class exemplar carrying a shell verb
+> text WRONG: y
+"""
+PASSING_ARM = """\
+## Shell Commands an Artifact Emits
+...
+### A Substitution-Class Instruction
+The runner is told to search files now, and a dedicated tool covers the act.
+> [!constraint] ...
+> **WRONG** (x):
+### A Template-Class Exemplar
+The string is emitted into an artifact, and every artifact built from it copies the shape.
+> [!constraint] ...
+> text WRONG: y
+"""
+ARMS = {
+    "failing": (
+        FAILING_ARM,
+        [(PREAMBLE, 0), ("## Shell Commands an Artifact Emits", 2)],
+    ),
+    "passing": (
+        PASSING_ARM,
+        [
+            (PREAMBLE, 0),
+            ("## Shell Commands an Artifact Emits", 0),
+            ("### A Substitution-Class Instruction", 1),
+            ("### A Template-Class Exemplar", 1),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("arm", sorted(ARMS))
+def test_measure_counts_planted_labels(arm):
+    text, expected = ARMS[arm]
+    assert measure(text) == expected
+
+
+@pytest.mark.parametrize("index", range(len(_LABEL_RES)))
+@pytest.mark.parametrize("arm", sorted(ARMS))
+def test_each_arm_needs_every_label_pattern(arm, index, monkeypatch):
+    text, expected = ARMS[arm]
+    kept = tuple(rx for n, rx in enumerate(_LABEL_RES) if n != index)
+    monkeypatch.setitem(measure.__globals__, "_LABEL_RES", kept)
+    assert measure(text) != expected

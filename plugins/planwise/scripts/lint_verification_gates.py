@@ -3032,6 +3032,10 @@ from lint_gate_checks_layers import CHECKS as _LAYER_CHECKS
 
 CHECK_REGISTRY.extend(_LAYER_CHECKS)
 
+from lint_gate_checks_ownset import CHECKS as _OWNSET_CHECKS
+
+CHECK_REGISTRY.extend(_OWNSET_CHECKS)
+
 
 # ---------------------------------------------------------------------------
 # CLI

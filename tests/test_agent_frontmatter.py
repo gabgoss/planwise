@@ -15,8 +15,12 @@ Input. The real agents folder and `references/agent-authoring.md`. The table
 and the value sets are parsed from the reference at run time, never copied
 into this file.
 
+The tool names are compared without their specifiers and in every list form:
+a comma list, a YAML block list, a flow list and a quoted value.
+
 Cannot see. The meaning of a pinned level (the table's Basis column), the
-agent body, and any key the reference does not list.
+agent body, and any key the reference does not list. It reads no plan and no
+agent outside the plugin.
 
 Reference sections pinned. `agent-authoring.md §2` (Required Fields,
 Shipped Effort Levels, Validation Notes) and `agent-authoring.md §2b` (Common
@@ -196,14 +200,23 @@ def check_values(agents: dict, value_sets: dict) -> list:
     return findings
 
 
-def tool_set(value: str) -> set:
-    """Return the tool names of a `tools` or `disallowedTools` value.
+SPECIFIER_RE = re.compile(r"\([^()\n]*\)")
+YAML_COMMENT_RE = re.compile(r"(^|\s)#.*$", re.MULTILINE)
+TOOL_NAME_RE = re.compile(r"[\w*][^\s,()\[\]\"']*")
 
-    The flat frontmatter map appends every line after the key to its value,
-    including full-line YAML comments, so those are dropped before the split.
+
+def tool_set(value: str) -> set:
+    """Return the tool names of a `tools` or `disallowedTools` value, without specifiers.
+
+    It reads a comma list, a YAML block list, a flow list and a quoted value.
+    The flat frontmatter map keeps YAML comments, so those are dropped. A
+    specifier goes first, innermost parentheses first, because it can hold a
+    comma, a space or a `#`.
     """
-    lines = [line for line in value.split("\n") if not line.lstrip().startswith("#")]
-    return {name.strip() for name in ",".join(lines).split(",") if name.strip()}
+    previous = None
+    while previous != value:
+        previous, value = value, SPECIFIER_RE.sub("", value)
+    return set(TOOL_NAME_RE.findall(YAML_COMMENT_RE.sub("", value)))
 
 
 def check_tool_lists(agents: dict) -> list:
@@ -328,6 +341,69 @@ class MutationControlTests(unittest.TestCase):
         # a second description key replaces the first in the flat map
         findings = self._all()
         self.assertTrue(any(f.startswith("fix-agent:") and "description" in f for f in findings), findings)
+
+
+class ToolListFormTests(unittest.TestCase):
+    """The tool-list check reads every list form, through `load_agents`, the real reader."""
+
+    def _findings(self, tools: str, denied: str) -> list:
+        with tempfile.TemporaryDirectory() as tmp:
+            text = f"---\nname: sample\ndescription: a sample\n{tools}\n{denied}\n---\nBody\n"
+            (Path(tmp) / "sample.md").write_text(text, encoding="utf-8")
+            return check_tool_lists(load_agents(Path(tmp)))
+
+    def test_a_tool_in_both_lists_is_one_finding_in_every_form(self):
+        cases = [
+            ("two comma lists", "tools: Read, Edit", "disallowedTools: Write, Edit", "Edit"),
+            ("two block lists", "tools:\n  - Read\n  - Edit", "disallowedTools:\n  - Edit", "Edit"),
+            ("comma list, then block list", "tools: Read, Edit", "disallowedTools:\n  - Write\n  - Edit", "Edit"),
+            ("block list, then comma list", "tools:\n  - Read\n  - Edit", "disallowedTools: Write, Edit", "Edit"),
+            ("block list without indent", "tools:\n- Read\n- Edit", "disallowedTools:\n- Edit", "Edit"),
+            ("flow list, name first", "tools: [Edit, Read]", "disallowedTools: Edit", "Edit"),
+            ("flow list, name last", "tools: [Read, Edit]", "disallowedTools: Edit", "Edit"),
+            ("flow list over two lines", "tools: [Read,\n  Edit]", "disallowedTools: Edit", "Edit"),
+            ("double-quoted value, name first", 'tools: "Edit, Read"', "disallowedTools: Edit", "Edit"),
+            ("double-quoted value, name last", 'tools: "Read, Edit"', "disallowedTools: Edit", "Edit"),
+            ("single-quoted value, name last", "tools: 'Read, Edit'", "disallowedTools: Edit", "Edit"),
+            ("quoted names in a flow list", 'tools: ["Read", "Edit"]', "disallowedTools: Edit", "Edit"),
+            ("specifier granted, name denied", "tools: Read, Bash(git *)", "disallowedTools: Bash", "Bash"),
+            ("name granted, specifier denied", "tools: Read, Bash", "disallowedTools: Bash(git push *)", "Bash"),
+            ("two different specifiers", "tools: Bash(git *), Bash(npm *)", "disallowedTools: Bash(git push *)", "Bash"),
+            ("comma in a specifier", "tools: Agent(one, two), Read", "disallowedTools: Agent", "Agent"),
+            ("name before an end-of-line comment", "tools: Read, Edit # keep", "disallowedTools: Edit", "Edit"),
+            (
+                "name between two comment lines that share one pair of parentheses",
+                "tools:\n  # ask (first\n  - Edit\n  # later)",
+                "disallowedTools: Edit",
+                "Edit",
+            ),
+        ]
+        for label, tools, denied, tool in cases:
+            with self.subTest(label):
+                self.assertEqual(
+                    self._findings(tools, denied),
+                    [f"sample: {tool} is in both tools and disallowedTools"],
+                )
+
+    def test_two_disjoint_lists_give_no_finding(self):
+        cases = [
+            ("specifier granted, other names denied", "tools: Read, Bash(git *)", "disallowedTools: Write, Edit"),
+            (
+                "comment lines name a denied tool, with a parenthesis that closes on the next comment line",
+                "tools:\n  - Read\n  # Write (maybe\n  # Write) never",
+                "disallowedTools: Write",
+            ),
+            ("comment line in a block list", "tools:\n  - Read\n  # - Write\n  - Grep", "disallowedTools: Write"),
+            ("end-of-line comment names a denied tool", "tools: Read # never Write", "disallowedTools: Write"),
+            ("same words in two specifiers", "tools: Agent(one, two)", "disallowedTools: Skill(one, two)"),
+            ("nested parentheses in a specifier", "tools: Bash(echo $(date) Write)", "disallowedTools: Write"),
+            ("block lists that share only the dash", "tools:\n  - Read", "disallowedTools:\n  - Write"),
+            ("folded values that share only the marker", "tools: >-\n  Read", "disallowedTools: >-\n  Write"),
+            ("a name that starts with another name", "tools: TaskGet", "disallowedTools: Task"),
+        ]
+        for label, tools, denied in cases:
+            with self.subTest(label):
+                self.assertEqual(self._findings(tools, denied), [])
 
 
 class ParseControlTests(unittest.TestCase):

@@ -334,7 +334,7 @@ def run_pytest(targets, workers, record_deps, label):
     CACHE.mkdir(parents=True, exist_ok=True)
     log = CACHE / f"last-{label}.log"
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-rfE", "-c", str(REPO / "pytest.ini")]
+    cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-rfEs", "-c", str(REPO / "pytest.ini")]
     if workers >= 2 and _have_xdist():
         cmd += ["-n", str(workers), "--dist", "loadfile"]
     parts_dir = CACHE / "deps-parts"

@@ -200,7 +200,9 @@ def test_skill_list_rule_displays_the_block_after_any_notice_line():
     rule = re.search(r"^1\. \*\*Block present, no fallback line\.\*\*[^\n]*", text, re.MULTILINE)
     assert rule is not None
     assert "verbatim as the whole answer, after any `planwise:` notice line" in rule.group(0)
-    assert len(SKILL.read_bytes()) <= 11480
+    # The cap guards the body: the harness does not show the frontmatter to the model.
+    body = re.sub(rb"\A---\r?\n.*?\n---\r?\n", b"", SKILL.read_bytes(), count=1, flags=re.DOTALL)
+    assert len(body) <= 10941
 
 
 def test_skill_passes_the_injected_notice_through_before_routing_table():

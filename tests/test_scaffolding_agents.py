@@ -49,6 +49,7 @@ PINNED = {
 
 TEMPLATE_FILES = ("orchestration.md", "sprint-plan.md", "recovery.md", "task-file.md")
 
+# frozen-contract: no skip guard may enter this file. tests/test_outer_repo_reads.py checks it.
 # These tables pin the scaffolding pipeline's handoff contract. A change to an
 # agent's status block or inputs updates them in the same commit.
 STATUS_FIELDS = {

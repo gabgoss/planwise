@@ -22,19 +22,17 @@ stripping, fails the module. Elsewhere it skips with the reason.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import NoReturn
 
 import pytest
+from node_runtime import usable_node
 
 HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parent / "plugins" / "planwise"
 FEEDBACK_PY = PLUGIN / "scripts" / "feedback_drafts.py"
 OVERRIDE_ENV = "FEEDBACK_RENDER_TS"
-NODE = shutil.which("node")
 
 DRAFT_NAME = "2026-10-14-draft-bug-fix-quoted.md"
 
@@ -65,22 +63,10 @@ def _render_path() -> Path:
     return PLUGIN / "hooks" / "feedback" / "render.ts"
 
 
-def _unusable(reason: str) -> NoReturn:
-    if os.environ.get("CI"):
-        pytest.fail(reason)
-    pytest.skip(reason)
-
-
 @pytest.fixture(scope="module")
 def node_exe() -> str:
     """The node executable, after a probe shows it can run TypeScript."""
-    if NODE is None:
-        _unusable("node is not on PATH")
-    probe = subprocess.run([NODE, "-p", "process.features.typescript"], capture_output=True, text=True, encoding="utf-8", check=False)
-    kind = probe.stdout.strip()
-    if probe.returncode != 0 or kind not in ("strip", "transform"):
-        _unusable(f"node cannot run TypeScript (process.features.typescript = {kind or probe.stderr.strip()!r})")
-    return NODE
+    return usable_node()
 
 
 def _run_reader(*args: str) -> subprocess.CompletedProcess:
