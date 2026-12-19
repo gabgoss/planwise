@@ -150,6 +150,8 @@ A commit does not remove work from a `$BASE..worktree` diff. It moves that work 
 > 3. **Expect the other session's edits to reach your own files.** Path-scoped gates stay correct. The commit then needs hunk-level staging (`git apply --cached` with a patch of only this session's lines), taken from a saved snapshot of the foreign diff.
 > 4. **When a pinned count moves (6, then 14, then 22), ask what the diff range contains before asking what changed in your code.**
 
+`scripts/lint_verification_gates.py` registers Check 79 (`scripts/lint_gate_checks_ownset.py`) for point 1. It warns when an asserted `git diff`, `git status` or linter gate reads a folder that the task's Output line does not name. The same command with no expected output beside it is a printed reading, and the check is silent on it. A hit is a candidate.
+
 **Session-start base.** A sprint-wide base serves as a record. A session's own delta gates need a base pinned at that session's start. At each session's preflight, list the commits that landed after the sprint base inside the gates' pathspecs:
 
 ```bash

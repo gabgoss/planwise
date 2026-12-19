@@ -16,9 +16,11 @@ Usage::
 
 Method:
 
+* In both hops the consuming column is the first header cell containing
+  "consum", else the first one containing "destination".
 * Carried rows are the table rows inside the sprint plan's Carried-Forward
-  section whose consuming-session column (a header cell containing
-  "consum") names ``--session`` as a whole token, case-insensitively. A full
+  section whose consuming-session column names ``--session`` as a whole
+  token, case-insensitively. A full
   session id ``{Abbrev}-S{XX}-{YY}`` also selects a cell that writes the short
   form ``S{XX}-{YY}``, because a table commonly writes the short form.
 * A row's subject is the cell under a header named "Subject", "Observation"
@@ -65,7 +67,16 @@ with no carried rows is common. When no row names the session and only tables
 with no consuming-session column hold rows, the script prints a ``warning:``
 line with their row count. When the section holds no body row, it prints
 ``no carried rows name session {id}; nothing to match``. It never prints the
-all-matched line over zero selected rows. A consuming cell that lists
+all-matched line over zero selected rows.
+
+The count line reads ``carried rows for session {id}: {n} of {m} in tables with
+a consuming-session column``, so a row that no cell names shows in the total.
+When rows are selected and other carried tables have no consuming-session
+column, it prints ``warning: {n} more rows sit in carried tables with no
+consuming-session column; route them by hand``. In the second hop, before
+``rows naming no task``, a Pre-Known table with no consuming-task column prints
+``warning: {n} rows sit in Pre-Known tables with no consuming-task column; route
+them by hand``. No warning changes the exit code. A consuming cell that lists
 several tasks as one number run (``Tasks 01, 03``) names only the first, so
 write one ``Task NN`` per task or a full task id.
 """
@@ -85,6 +96,7 @@ from markdown_parser import split_row_cells
 CARRIED_HEADING = "carried-forward coordination flags"
 DESTINATION_HEADING = "pre-known cross-task coordination flags"
 SUBJECT_HEADERS = ("subject", "observation", "topic")
+CONSUMER_HEADERS = ("consum", "destination")
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
 _SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?\Z")
@@ -186,6 +198,16 @@ def _source_cell(cells: list[str], index: int | None) -> str | None:
     return normalise(cells[index]) or None
 
 
+def consumer_index(header: list[str]) -> int | None:
+    """Index of the consuming column: a "consum" header, else a "destination" header, else ``None``."""
+    cells = [normalise(c) for c in header]
+    for word in CONSUMER_HEADERS:
+        for i, cell in enumerate(cells):
+            if word in cell:
+                return i
+    return None
+
+
 def carried_rows(lines: list[str], session: str) -> tuple[list[tuple[str, str, str | None]], int]:
     """Return ``([(id, subject, source)], skipped table count)`` for one session.
 
@@ -195,7 +217,7 @@ def carried_rows(lines: list[str], session: str) -> tuple[list[tuple[str, str, s
     rows: list[tuple[str, str, str | None]] = []
     skipped = 0
     for header, body in tables(lines):
-        consumer = next((i for i, c in enumerate(header) if "consum" in normalise(c)), None)
+        consumer = consumer_index(header)
         if consumer is None:
             skipped += 1
             continue
@@ -213,14 +235,14 @@ def carried_table_rows(lines: list[str]) -> int:
     """Count the body rows of every table that has a consuming-session column."""
     total = 0
     for header, body in tables(lines):
-        if any("consum" in normalise(c) for c in header):
+        if consumer_index(header) is not None:
             total += len(body)
     return total
 
 
 def skipped_table_rows(lines: list[str]) -> int:
     """Count the body rows of every table that has no consuming-session column."""
-    return sum(len(body) for header, body in tables(lines) if not any("consum" in normalise(c) for c in header))
+    return sum(len(body) for header, body in tables(lines) if consumer_index(header) is None)
 
 
 def destination_rows(lines: list[str]) -> list[tuple[str, str | None, str]]:
@@ -284,7 +306,7 @@ def task_rows(orch_lines: list[str]) -> list[tuple[str, str, str, str | None]]:
     """Every Pre-Known row with a consuming cell, as ``(id, subject, consumer, source)``."""
     rows: list[tuple[str, str, str, str | None]] = []
     for header, body in tables(orch_lines):
-        consumer = next((i for i, c in enumerate(header) if "consum" in normalise(c)), None)
+        consumer = consumer_index(header)
         if consumer is None:
             continue
         subj = subject_index(header)
@@ -358,13 +380,21 @@ def main(argv: list[str] | None = None) -> int:
 
     carried, skipped = carried_rows(plan_lines, args.session)
     destination = destination_rows(orch_lines)
-    print(f"carried rows for session {args.session}: {len(carried)}")
+    table_rows = carried_table_rows(plan_lines)
+    skipped_rows = skipped_table_rows(plan_lines)
+    print(
+        f"carried rows for session {args.session}: {len(carried)} of {table_rows} "
+        "in tables with a consuming-session column"
+    )
     print(f"destination rows: {len(destination)}")
     print(f"carried tables skipped (no consuming-session column): {skipped}")
     status = 0
     reworded, missing = classify_carried(carried, destination)
-    table_rows = carried_table_rows(plan_lines)
-    skipped_rows = skipped_table_rows(plan_lines)
+    if carried and skipped_rows:
+        print(
+            f"warning: {skipped_rows} more rows sit in carried tables with no "
+            "consuming-session column; route them by hand"
+        )
     if not carried and table_rows:
         print(
             f"warning: 0 of {table_rows} carried rows name session {args.session}; "
@@ -399,6 +429,12 @@ def main(argv: list[str] | None = None) -> int:
         for fid, subj, consumer, _ in rows
         if not any(names_task(consumer, tid, n) for tid, n, _ in tasks)
     ]
+    unread = skipped_table_rows(orch_lines)
+    if unread:
+        print(
+            f"warning: {unread} rows sit in Pre-Known tables with no consuming-task "
+            "column; route them by hand"
+        )
     print(f"rows naming no task (route by hand): {len(nameless)}")
     for fid, subj in nameless:
         print(f"  {fid}: {subj}")

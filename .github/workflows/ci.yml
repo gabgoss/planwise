@@ -121,6 +121,10 @@ jobs:
       # Keep it: conftest.py resolves it, and this job proves that it does.
       - name: Full suite
         run: python -B tools/suite.py --full --no-cache
+      # CI checks this repo out alone, so a guarded outer read skips here.
+      # The step fails on a skip that no reviewed entry names.
+      - name: Every skip is reviewed
+        run: python -B tests/test_outer_repo_reads.py --skip-report .pytest_cache/planwise-suite/last-full.log
       # suite.py prints only a summary. The full pytest output stays in its log.
       - name: Upload the suite log
         if: failure()

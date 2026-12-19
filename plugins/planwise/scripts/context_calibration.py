@@ -422,6 +422,7 @@ STRUCTURAL_FLOOR_BYTES_PER_TOKEN = 2.6
 _ALWAYS_LOAD_RE = re.compile(
     r"\*\*[^*]*references \(always load\):\*\*(.*?)(?:\n\*\*|\n---)", re.DOTALL
 )
+_FRONTMATTER_RE = re.compile(rb"\A---\r?\n.*?\n---\r?\n", re.DOTALL)
 _REF_TOKEN_RE = re.compile(r"`?references/([A-Za-z0-9._-]+\.md)`?")
 # A split handler's Part: `<name>-Part-<N>-<topic>.md`. The topic after N is
 # required, so `<name>-Part-2.md` stays a handler of its own.
@@ -455,6 +456,21 @@ def _read_handler(path) -> tuple:
     except UnicodeDecodeError:
         text = ""
     return data.count(b"\n"), len(data), text
+
+
+def _skill_body_extent(path) -> tuple:
+    """Return `(lines, bytes)` of a skill file without its frontmatter.
+
+    The harness injects the body alone: no frontmatter key appears in the skill
+    text of a transcript. A file with no frontmatter block counts whole.
+    """
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return 0, 0
+    body = _FRONTMATTER_RE.sub(b"", data, count=1)
+    return body.count(b"\n"), len(body)
 
 
 def always_load_references(handler_text: str) -> list:
@@ -520,7 +536,7 @@ def derive_structural_floor(plugin_root) -> dict:
     references_dir = os.path.join(root, "references")
     skill_path = os.path.join(root, "skills", "planwise", "SKILL.md")
 
-    skill_lines, skill_bytes = _file_extent(skill_path)
+    skill_lines, skill_bytes = _skill_body_extent(skill_path)
     empty["skill"] = {"lines": skill_lines, "bytes": skill_bytes}
 
     try:
