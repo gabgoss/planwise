@@ -20,24 +20,49 @@ brace-wrapped sprint number and an identifier prefix followed by a brace
 placeholder all hold a brace where every family needs a numeral or a capital.
 
 Input. One or more files or directories (a directory is walked), an optional
-``--plans-index <path>`` and any number of ``--exempt <path>`` zones. With the
-plans index, each plan-abbrev hit is looked up through
+``--plans-index <path>`` and any number of ``--exempt`` zones. With the plans
+index, each plan-abbrev hit is looked up through
 ``parse_plans.parse_index_table``: an abbreviation the index lists is a
 ``leak``, any other is a ``sample``. Every other hit, and every hit when no
-index is given, prints as a ``candidate``. Hits inside an exempt zone are not
-listed. Each zone instead prints its hit-line count per family, so an emptied
-or mistyped zone shows 0.
+index is given, prints as a ``candidate``.
+
+Exempt zones. ``--exempt <zone>`` exempts a file or directory from every
+family. ``--exempt <zone>=<family>`` exempts it from that one family, and the
+hits of the other families inside it are listed. ``--exempt
+<zone>=<family>:<n>`` also expects n hit lines of that family in the zone. A
+hit belongs to the first zone that holds its file and covers its family. Hits
+inside a zone are not listed. Each zone instead prints its hit-line count per
+family, so an emptied or mistyped zone shows zero, and a wrong expected count
+prints ``zone <path>: expected <n>, found <m>``.
+
+Diff mode. ``--diff <base>`` reads only the lines that a change added since
+the merge base of ``<base>`` and HEAD: committed, staged and unstaged lines,
+and each untracked file in full. It finds the git repository from the paths,
+not from the working directory, and refuses paths of two repositories. A path
+is good when it is on disk or in the diff, so a deleted or renamed file
+counts. The file text is scanned, never the patch text, and a match is
+reported when any line it spans is an added line. ``--extra <regex>`` adds a
+pattern of the caller's own, reported under the family name ``extra``.
+``--family <name>`` limits the four built-in families. Both repeat and also
+work without ``--diff``. ``--expect-files <n>`` needs ``--diff`` and fails on
+another count of changed files, a deleted, exempt, binary or non-file path
+(a gitlink or a folder) included. An ``--exempt`` zone may name the ``extra``
+family too, and an ``--extra`` pattern that matches whitespace alone is refused.
 
 Exit contract. 0 when no ``leak`` and no ``candidate`` remains outside the
 exempt zones. 1 otherwise, with each hit printed as file, line, family, class
-and token. 2 on a usage error, an unreadable path, or a plans index that is
-unreadable or holds no rows.
+and token, and also for a wrong ``--expect-files`` count. 2 on a usage error,
+an unreadable path, a plans index that is unreadable or holds no rows, or a bad
+base, path, pattern, family or zone. 3 when an expected zone count is wrong,
+which wins over exit 1.
 
 What it cannot see. It cannot tell an inline-defined label (a compact name
 defined in the parenthetical it appears in) from a citation, so that judgment
 is left to a reader. It cannot resolve a structure name or an identifier
 against a repository, so families other than plan-abbrev stay unclassified.
-It reads files on disk, not a diff, so it reports pre-existing hits too. It
+Without ``--diff`` it reads files on disk, not a diff, so it reports
+pre-existing hits too. It sees no test-run tag unless an ``--extra`` pattern
+names it, and an expected zone count does not say which hit changed. It
 skips files that hold a NUL byte, and counts them in the summary.
 
 Rule enforced: ``references/artifact-self-containment.md`` §4 (the identifier
@@ -51,8 +76,11 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import os
 import re
+import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 from parse_plans import parse_index_table
 
@@ -63,8 +91,41 @@ FAMILIES = (
     ("review-finding", re.compile(r"Finding[\s#-]*F?[0-9]|\b(closeout|pre-commit)\s+review\b")),
 )
 FAMILY_NAMES = tuple(name for name, _ in FAMILIES)
+EXTRA_FAMILY = "extra"
+WHITESPACE_SAMPLE = " \t\r\n" * 8
 CLASSES = ("leak", "sample", "candidate")
 SKIP_DIRS = frozenset({".git", "__pycache__", "node_modules", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
+# Variables that point git at a repository. A caller inside a git hook sets them, and the child must not read them.
+GIT_REPO_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+)
+HUNK_HEADER = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", re.MULTILINE)
+
+
+class UsageError(Exception):
+    """A bad option, path, pattern, base or zone. The run exits 2."""
+
+
+class Zone(NamedTuple):
+    label: str
+    root: Path
+    family: str | None
+    expected: int | None
+
+
+class DiffPlan(NamedTuple):
+    root: Path
+    merge_base: str
+    changed: list[str]
+    reads: list[tuple[Path, set[int] | None]]
+    added_lines: int
 
 
 def iter_files(targets: list[Path]):
@@ -78,14 +139,27 @@ def iter_files(targets: list[Path]):
                 yield path
 
 
-def scan_text(text: str) -> list[tuple[int, str, str]]:
-    """Return sorted, de-duplicated ``(line, family, token)`` hits for one file's text."""
-    seen: set[tuple[int, str, str]] = set()
-    for family, pattern in FAMILIES:
+def scan_text(text: str, families=FAMILIES, extras=()) -> list[tuple[int, str, str, int]]:
+    """Return sorted, de-duplicated ``(line, family, token, last_line)`` hits for one file's text.
+
+    The span of a match is measured without its leading and trailing whitespace, so a pattern that
+    takes the line break before its name never moves the hit to the line above.
+    """
+    seen: set[tuple[int, str, str, int]] = set()
+    patterns = [*families, *((EXTRA_FAMILY, pattern) for pattern in extras)]
+    for family, pattern in patterns:
         for match in pattern.finditer(text):
-            line = text.count("\n", 0, match.start()) + 1
+            start, end = match.start(), match.end()
+            while start < end and text[start].isspace():
+                start += 1
+            while end > start and text[end - 1].isspace():
+                end -= 1
+            if start == end:
+                continue
+            line = text.count("\n", 0, start) + 1
+            last = text.count("\n", 0, end - 1) + 1
             token = " ".join(match.group(0).split())
-            seen.add((line, family, token))
+            seen.add((line, family, token, last))
     return sorted(seen)
 
 
@@ -108,12 +182,162 @@ def classify(family: str, token: str, abbrevs: set[str] | None) -> str:
     return "leak" if token.partition("-")[0] in abbrevs else "sample"
 
 
-def zone_of(path: Path, zones: list[tuple[str, Path]]) -> str | None:
-    """Return the argument of the first exempt zone that holds ``path``, or None."""
-    for label, root in zones:
-        if path == root or root in path.parents:
-            return label
+def parse_zone(raw: str) -> Zone:
+    """Parse one ``--exempt`` argument. A typing error raises UsageError and never becomes a plain zone."""
+    if Path(raw).exists() or "=" not in raw:
+        return Zone(raw, Path(raw).resolve(), None, None)
+    typed, _, spec = raw.rpartition("=")
+    family, colon, count = spec.partition(":")
+    if family not in (*FAMILY_NAMES, EXTRA_FAMILY):
+        raise UsageError(f"unknown family in exempt zone: {raw}")
+    expected = None
+    if colon:
+        if not (count.isascii() and count.isdigit()):
+            raise UsageError(f"expected count is not a number in exempt zone: {raw}")
+        expected = int(count)
+    return Zone(typed, Path(typed).resolve(), family, expected)
+
+
+def zone_of(path: Path, family: str, zones: list[Zone]) -> int | None:
+    """Return the position of the first exempt zone that holds ``path`` and covers ``family``, or None."""
+    for position, zone in enumerate(zones):
+        if zone.family not in (None, family):
+            continue
+        if path == zone.root or zone.root in path.parents:
+            return position
     return None
+
+
+def git_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key not in GIT_REPO_VARS}
+
+
+def run_git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    command = ["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args]
+    try:
+        return subprocess.run(command, cwd=root, capture_output=True, env=git_env(), check=False)
+    except OSError as exc:
+        raise UsageError(f"cannot run git: {exc}") from exc
+
+
+def nearest_folder(path: Path) -> Path:
+    """Return the nearest existing folder of ``path``, so a deleted file still finds its repository."""
+    current = path.resolve()
+    while not current.is_dir() and current.parent != current:
+        current = current.parent
+    return current
+
+
+def repo_root(folder: Path) -> Path | None:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
+            capture_output=True, env=git_env(), check=False,
+        )
+    except OSError as exc:
+        raise UsageError(f"cannot run git: {exc}") from exc
+    if done.returncode != 0:
+        return None
+    return Path(done.stdout.decode("utf-8", errors="replace").strip()).resolve()
+
+
+def split_z(data: bytes) -> list[str]:
+    return [item for item in data.decode("utf-8", errors="replace").split("\0") if item]
+
+
+def parse_name_status(tokens: list[str]) -> list[tuple[str, str, str]]:
+    """Return ``(status letter, old path, new path)`` for each record of ``--name-status -z``."""
+    records = []
+    position = 0
+    while position < len(tokens):
+        status = tokens[position]
+        if status[0] in "RC":
+            records.append((status[0], tokens[position + 1], tokens[position + 2]))
+            position += 3
+        else:
+            records.append((status[0], tokens[position + 1], tokens[position + 1]))
+            position += 2
+    return records
+
+
+def added_line_numbers(root: Path, merge_base: str, old: str, new: str) -> set[int]:
+    """Return the line numbers that a change added to one file, read from the ``-U0`` hunk headers."""
+    names = [old] if old == new else [old, new]
+    done = run_git(
+        root, "diff", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", merge_base, "--", *names
+    )
+    if done.returncode != 0:
+        raise UsageError(f"git diff failed for {new}: {done.stderr.decode('utf-8', errors='replace').strip()}")
+    added: set[int] = set()
+    for match in HUNK_HEADER.finditer(done.stdout.decode("utf-8", errors="replace")):
+        start = int(match.group(1))
+        count = 1 if match.group(2) is None else int(match.group(2))
+        added.update(range(start, start + count))
+    return added
+
+
+def plan_diff(base: str, targets: list[Path]) -> DiffPlan:
+    """Resolve the repository, the merge base, the changed files and the added lines of each."""
+    found = [repo_root(nearest_folder(target)) for target in targets]
+    roots = {entry for entry in found if entry is not None}
+    if len(roots) != len(set(found)) or not roots:
+        raise UsageError("a path is not inside a git repository")
+    if len(roots) != 1:
+        raise UsageError("the paths belong to more than one git repository")
+    root = next(iter(roots))
+    if base.startswith("-"):
+        raise UsageError(f"bad base: {base}")
+    done = run_git(root, "merge-base", base, "HEAD")
+    if done.returncode != 0:
+        raise UsageError(f"bad base: {base}")
+    merge_base = done.stdout.decode("utf-8", errors="replace").strip()
+    specs = []
+    for target in targets:
+        try:
+            specs.append(target.resolve().relative_to(root).as_posix())
+        except ValueError as exc:
+            raise UsageError(f"path is outside its repository: {target}") from exc
+    pathspec = [] if "." in specs else ["--", *specs]
+    listing = run_git(
+        root, "diff", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--name-status", "-z", merge_base, *pathspec
+    )
+    if listing.returncode != 0:
+        raise UsageError(f"git diff failed: {listing.stderr.decode('utf-8', errors='replace').strip()}")
+    records = parse_name_status(split_z(listing.stdout))
+    untracked = run_git(root, "ls-files", "--others", "--exclude-standard", "-z", *pathspec)
+    if untracked.returncode != 0:
+        raise UsageError(f"git ls-files failed: {untracked.stderr.decode('utf-8', errors='replace').strip()}")
+    records += [("U", name, name) for name in split_z(untracked.stdout)]
+    known = {name for _, old, new in records for name in (old, new)}
+    for target, spec in zip(targets, specs):
+        inside = spec == "." or any(name == spec or name.startswith(spec + "/") for name in known)
+        if not target.exists() and not inside:
+            raise UsageError(f"unreadable path, on no disk and in no diff: {target}")
+    reads: list[tuple[Path, set[int] | None]] = []
+    added_total = 0
+    for status, old, new in records:
+        # A gitlink, a folder or a path that is gone has no text to read. It still counts as changed.
+        if status == "D" or SKIP_DIRS.intersection(Path(new).parts[:-1]) or not (root / new).is_file():
+            continue
+        added = None if status in ("A", "U") else added_line_numbers(root, merge_base, old, new)
+        reads.append((root / new, added))
+        added_total += len(added) if added is not None else line_count(root / new)
+    return DiffPlan(root, merge_base, [new for _, _, new in records], reads, added_total)
+
+
+def line_count(path: Path) -> int:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return 0
+    return 0 if b"\0" in data else len(data.decode("utf-8", errors="replace").splitlines())
+
+
+def shown(path: Path) -> str:
+    try:
+        return path.relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -122,30 +346,78 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("paths", nargs="+", help="files or directories to scan")
     parser.add_argument("--plans-index", help="plans index file; classifies plan-abbrev hits as leak or sample")
-    parser.add_argument("--exempt", action="append", default=[], help="exempt zone (file or directory); repeatable")
+    parser.add_argument(
+        "--exempt",
+        action="append",
+        default=[],
+        help="exempt zone (file or directory); repeatable. <zone>=<family> limits it to one family, "
+        "<zone>=<family>:<n> also expects n hit lines (exit 3 on another count)",
+    )
+    parser.add_argument("--diff", metavar="BASE", help="read only the lines added since the merge base of BASE and HEAD")
+    parser.add_argument("--extra", action="append", default=[], help="extra pattern, reported as the extra family; repeatable")
+    parser.add_argument("--family", action="append", default=[], help="limit the built-in families to this one; repeatable")
+    parser.add_argument("--expect-files", type=int, metavar="N", help="with --diff, fail unless N files changed")
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    targets = [Path(raw) for raw in args.paths]
-    missing = [raw for raw, target in zip(args.paths, targets) if not target.exists()]
-    if missing:
-        print(f"error: unreadable path: {', '.join(missing)}", file=sys.stderr)
-        return 2
+def prepare(args: argparse.Namespace):
+    """Validate the options and return ``(zones, families, extras, abbrevs)``. Raise UsageError on a bad one."""
+    zones = [parse_zone(raw) for raw in args.exempt]
+    if args.diff is None and args.expect_files is not None:
+        raise UsageError("--expect-files needs --diff")
+    if args.diff is not None and any(zone.expected is not None for zone in zones):
+        raise UsageError("an expected zone count describes the whole tree and cannot be used with --diff")
+    for name in args.family:
+        if name not in FAMILY_NAMES:
+            raise UsageError(f"unknown family: {name}")
+    families = tuple(entry for entry in FAMILIES if not args.family or entry[0] in args.family)
+    extras = []
+    for raw in args.extra:
+        try:
+            pattern = re.compile(raw, re.MULTILINE)
+        except re.error as exc:
+            raise UsageError(f"bad --extra pattern {raw!r}: {exc}") from exc
+        if pattern.search(""):
+            raise UsageError(f"--extra pattern matches the empty string: {raw!r}")
+        # A match is trimmed of whitespace and dropped when nothing is left, so such a pattern would report nothing.
+        if pattern.search(WHITESPACE_SAMPLE):
+            raise UsageError(f"--extra pattern matches whitespace alone, which is never reported: {raw!r}")
+        extras.append(pattern)
     abbrevs = None
     if args.plans_index:
         try:
             abbrevs = load_plans_index(Path(args.plans_index))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
-            print(f"error: unreadable plans index: {exc}", file=sys.stderr)
-            return 2
-    zones = [(raw, Path(raw).resolve()) for raw in args.exempt]
-    zone_counts = {label: dict.fromkeys(FAMILY_NAMES, 0) for label, _ in zones}
+            raise UsageError(f"unreadable plans index: {exc}") from exc
+    return zones, families, tuple(extras), abbrevs
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    targets = [Path(raw) for raw in args.paths]
+    try:
+        zones, families, extras, abbrevs = prepare(args)
+        if args.diff is None:
+            missing = [raw for raw, target in zip(args.paths, targets) if not target.exists()]
+            if missing:
+                raise UsageError(f"unreadable path: {', '.join(missing)}")
+            plan = None
+            work = [(path, None) for path in iter_files(targets)]
+        else:
+            plan = plan_diff(args.diff, targets)
+            work = plan.reads
+    except UsageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    names = tuple(name for name, _ in families) + ((EXTRA_FAMILY,) if extras else ())
+    zone_seen = [{name: set() for name in ((zone.family,) if zone.family else names)} for zone in zones]
+    outside_seen: dict[str, set[tuple[Path, int]]] = {name: set() for name in names}
     class_counts = dict.fromkeys(CLASSES, 0)
-    line_counts = dict.fromkeys(FAMILY_NAMES, 0)
     scanned = skipped = 0
-    for path in iter_files(targets):
+    if plan is not None:
+        short = plan.merge_base[:12]
+        print(f"diff {args.diff} (merge base {short}): {len(plan.changed)} files changed, {plan.added_lines} added lines read")
+    for path, added in work:
         try:
             data = path.read_bytes()
         except OSError as exc:
@@ -155,28 +427,39 @@ def main(argv: list[str] | None = None) -> int:
             skipped += 1
             continue
         scanned += 1
-        hits = scan_text(data.decode("utf-8", errors="replace"))
-        per_family = {name: len({line for line, family, _ in hits if family == name}) for name in FAMILY_NAMES}
-        zone = zone_of(path.resolve(), zones)
-        if zone is not None:
-            for name, count in per_family.items():
-                zone_counts[zone][name] += count
-            continue
-        for name, count in per_family.items():
-            line_counts[name] += count
-        for line, family, token in hits:
+        hits = scan_text(data.decode("utf-8", errors="replace"), families, extras)
+        if added is not None:
+            hits = [hit for hit in hits if any(number in added for number in range(hit[0], hit[3] + 1))]
+        resolved = path.resolve()
+        for line, family, token, _ in hits:
+            position = zone_of(resolved, family, zones)
+            if position is not None:
+                zone_seen[position][family].add((resolved, line))
+                continue
+            outside_seen[family].add((resolved, line))
             verdict = classify(family, token, abbrevs)
             class_counts[verdict] += 1
-            print(f"{path.as_posix()}:{line}: [{family}] {verdict}: {token}")
-    for label, _ in zones:
-        counts = zone_counts[label]
-        detail = " ".join(f"{name}={counts[name]}" for name in FAMILY_NAMES)
+            print(f"{shown(path)}:{line}: [{family}] {verdict}: {token}")
+    wrong_zone = False
+    for position, zone in enumerate(zones):
+        label = zone.label
+        counts = {name: len(seen) for name, seen in zone_seen[position].items()}
+        detail = " ".join(f"{name}={counts[name]}" for name in counts)
         print(f"zone {label}: {detail} total={sum(counts.values())}")
-    lines_detail = " ".join(f"{name}={line_counts[name]}" for name in FAMILY_NAMES)
+        if zone.expected is not None and counts[zone.family] != zone.expected:
+            print(f"zone {label}: expected {zone.expected}, found {counts[zone.family]}")
+            wrong_zone = True
+    lines_detail = " ".join(f"{name}={len(outside_seen[name])}" for name in names)
     print(f"lines outside zones: {lines_detail}")
+    wrong_files = False
+    if plan is not None and args.expect_files is not None and args.expect_files != len(plan.changed):
+        print(f"files: expected {args.expect_files}, found {len(plan.changed)}")
+        wrong_files = True
     classes_detail = " ".join(f"{name}={class_counts[name]}" for name in CLASSES)
     print(f"summary: {scanned} files scanned, {skipped} binary skipped; {classes_detail}")
-    return 1 if class_counts["leak"] or class_counts["candidate"] else 0
+    if wrong_zone:
+        return 3
+    return 1 if class_counts["leak"] or class_counts["candidate"] or wrong_files else 0
 
 
 if __name__ == "__main__":

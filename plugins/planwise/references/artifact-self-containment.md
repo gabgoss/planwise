@@ -139,7 +139,7 @@ The asymmetry is deliberate. Content-bearing artifacts must read as standalone r
 
 Every BB that produces content-bearing artifacts MUST include a self-containment grep in its Acceptance Criteria. The grep covers ALL external-bookkeeping ID families — `LL-`, `BB-`, `BLI-`, `PLG-`, `D-` — across ALL content-bearing artifact paths the BB touched.
 
-The plugin script `scripts/check_identifier_leaks.py` runs this predicate over the paths or tree you pass. It exits 0 when clean, 1 on a candidate hit and 2 on an unreadable path.
+The plugin script `scripts/check_identifier_leaks.py` runs this predicate over the paths or tree you pass. It exits 0 when clean, 1 on a candidate hit, 2 on a usage error or an unreadable path, and 3 when an expected zone count is wrong. Gate a pull request with `--diff <base>`, which reads only the lines added since the merge base of the base and HEAD. `--extra <regex>` adds a pattern of your own, `--family <name>` limits the built-in families, `--expect-files <n>` fails unless n files changed, and `--exempt <zone>=<family>[:<n>]` limits an exempt zone to one family and expects n hit lines in it.
 
 > [!constraint] Which Copy Is Canonical — This File's Own Double-Ship
 > This file itself ships twice on disk: an in-place reference copy (what you are reading)
