@@ -79,28 +79,21 @@ jobs:
         # Candidates, not verdicts: a hit fails the job so a human classifies it.
         # The exempt zones carry the plugin's own sample vocabulary on purpose.
         run: |
-          base="origin/${{ github.base_ref }}"
-          git diff --no-ext-diff "$base"...HEAD -- plugins/planwise/ \
-            ':(exclude)plugins/planwise/references/artifact-self-containment.md' > all.diff
-          git diff --no-ext-diff "$base"...HEAD -- plugins/planwise/ \
-            ':(exclude)plugins/planwise/references/artifact-self-containment.md' \
-            ':(exclude)plugins/planwise/templates' \
-            ':(exclude)plugins/planwise/examples' \
-            ':(exclude)plugins/planwise/handlers/plan.md' > scoped.diff
-          added() { grep '^+' "$1" | grep -v '^+++' || true; }
-          echo "scanning $(added all.diff | wc -l) added lines in $(git diff --name-only "$base"...HEAD -- plugins/planwise/ | wc -l) shipped files"
-          ids=$(added all.diff | grep -E '(LL-[0-9]|BB-[0-9]|BLI-[0-9]|PLG-[0-9]|\bD-[0-9]|\b(LL|BB|BLI|PLG)([A-Z][a-z]|[0-9]))' || true)
-          plans=$(added scoped.diff | grep -E 'Sprint-[0-9]|Session-[0-9]' || true)
           status=0
-          if [ -n "$ids" ]; then
-            echo "::error::bookkeeping identifiers added to shipped files (inline the content or repoint to a plugin file):"
-            echo "$ids"; status=1
+          python -B plugins/planwise/scripts/check_identifier_leaks.py \
+            --diff "origin/${{ github.base_ref }}" \
+            --family external-id --family structure-name \
+            --exempt plugins/planwise/references/artifact-self-containment.md \
+            --exempt plugins/planwise/templates=structure-name \
+            --exempt plugins/planwise/examples=structure-name \
+            --exempt plugins/planwise/handlers/plan.md=structure-name \
+            plugins/planwise || status=$?
+          if [ "$status" -eq 1 ]; then
+            echo "::error::an added line holds an external identifier or a sprint or session name (inline the content or repoint to a plugin file)"
+          elif [ "$status" -ne 0 ]; then
+            echo "::error::the identifier check did not run to a verdict (exit $status). Read its error line above"
           fi
-          if [ -n "$plans" ]; then
-            echo "::error::sprint or session names added to shipped files outside the sample-vocabulary zones:"
-            echo "$plans"; status=1
-          fi
-          exit $status
+          exit "$status"
 
   tests:
     name: Tests (${{ matrix.os }})
