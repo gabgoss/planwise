@@ -760,14 +760,18 @@ class TestSkipReport(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as scratch:
             _plant(scratch, planted)
+            # The scratch folder is the child's rootdir, with an ini of its own. Under this
+            # repo's ini the child walked the system temp folder above the targets, and on CI
+            # (2026-12-22) a folder another test deleted mid-walk failed the collection.
+            Path(scratch, "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
             targets = [str(Path(scratch) / rel) for rel in planted]
-            saved = suite.CACHE
-            suite.CACHE = Path(scratch) / "cache"
+            saved = suite.CACHE, suite.REPO
+            suite.CACHE, suite.REPO = Path(scratch) / "cache", Path(scratch)
             try:
                 result = suite.run_pytest(targets, workers=1, record_deps=False, label="probe")
                 text = Path(result["log"]).read_text(encoding="utf-8", errors="replace")
             finally:
-                suite.CACHE = saved
+                suite.CACHE, suite.REPO = saved
         self.assertEqual(0, result["returncode"], text)
         self.assertEqual(
             {

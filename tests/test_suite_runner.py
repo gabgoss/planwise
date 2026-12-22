@@ -1,11 +1,12 @@
 """tools/suite.py: the cached, machine-locked suite runner.
 
-Every test here works on tmp trees and fakes the pytest call. None of them
-runs the real suite, so this file costs about a second inside the suite it
-guards.
+Every test here works on tmp trees. Most fake the pytest call. The long-target
+tests run a real pytest over tiny planted files in tmp, never the real suite,
+so this file costs a few seconds inside the suite it guards.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -204,6 +205,219 @@ def test_workers_are_requested_only_when_xdist_is_installed(tmp_path, monkeypatc
     monkeypatch.setattr(suite.subprocess, "run", fake_subprocess_run)
     suite.run_pytest(["tests"], workers=4, record_deps=False, label="full")
     assert ("-n" in seen["cmd"]) is expect_n
+
+
+# ------------------------------------------------------ long target lists
+
+# Windows refuses a command line over 32,767 characters with WinError 206. Measured
+# 2026-12-21: a default-mode run that selected 249 test files failed to start. The
+# runner therefore writes the targets to a file and passes pytest one @<file> argument.
+
+
+def test_targets_reach_pytest_through_an_argument_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    targets = [str(tmp_path / "dir with space" / f"test_{i}.py") for i in range(3)]
+    seen = {}
+
+    def fake_subprocess_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(suite.subprocess, "run", fake_subprocess_run)
+    suite.run_pytest(targets, workers=1, record_deps=False, label="changed")
+    assert not set(targets) & set(seen["cmd"])
+    argfiles = [arg for arg in seen["cmd"] if arg.startswith("@")]
+    assert len(argfiles) == 1
+    data = Path(argfiles[0][1:]).read_bytes()
+    assert b"\r" not in data
+    assert data.decode(*suite._argfile_encoding()).split("\n") == [*targets, ""]
+
+
+def _capture_cmd(monkeypatch):
+    seen = {}
+
+    def fake_subprocess_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(suite.subprocess, "run", fake_subprocess_run)
+    return seen
+
+
+def test_argparse_reads_back_the_argument_file_the_runner_writes(tmp_path, monkeypatch):
+    # Before Python 3.12 argparse reads an @file in the locale encoding, and from 3.12 in
+    # the filesystem encoding. The runner writes in whichever this Python reads.
+    import argparse
+
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    targets = [str(tmp_path / "José" / "test_é.py"), str(tmp_path / "test_plain.py")]
+    seen = _capture_cmd(monkeypatch)
+    suite.run_pytest(targets, workers=1, record_deps=False, label="changed")
+    parser = argparse.ArgumentParser(fromfile_prefix_chars="@")
+    parser.add_argument("paths", nargs="*")
+    assert parser.parse_args([a for a in seen["cmd"] if a.startswith("@")]).paths == targets
+
+
+def test_the_argument_file_follows_the_chosen_encoding(tmp_path, monkeypatch):
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(suite, "_argfile_encoding", lambda: ("cp1252", "strict"))
+    target = str(tmp_path / "José" / "test_a.py")
+    assert not target.isascii()
+    seen = _capture_cmd(monkeypatch)
+    suite.run_pytest([target], workers=1, record_deps=False, label="changed")
+    argfile = next(a for a in seen["cmd"] if a.startswith("@"))
+    assert Path(argfile[1:]).read_bytes() == (target + "\n").encode("cp1252")
+
+
+def test_only_a_target_the_encoding_cannot_spell_goes_on_the_command_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(suite, "_argfile_encoding", lambda: ("ascii", "strict"))
+    plain, accented = str(tmp_path / "test_a.py"), str(tmp_path / "José" / "test_b.py")
+    seen = _capture_cmd(monkeypatch)
+    suite.run_pytest([plain, accented], workers=1, record_deps=False, label="changed")
+    assert seen["cmd"][-1] == accented
+    assert plain not in seen["cmd"]
+    argfile = next(a for a in seen["cmd"] if a.startswith("@"))
+    assert Path(argfile[1:]).read_bytes() == (plain + "\n").encode("ascii")
+
+
+def test_a_lossy_error_handler_never_writes_a_wrong_path(monkeypatch):
+    # With PYTHONLEGACYWINDOWSFSENCODING=1 the filesystem encoding is ('mbcs', 'replace'),
+    # which turns an unspellable character into '?' with no error.
+    monkeypatch.setattr(suite, "_argfile_encoding", lambda: ("ascii", "replace"))
+    assert suite.split_targets(["/x/Łukasz/test_a.py", "/x/test_b.py"]) == (["/x/test_b.py"], ["/x/Łukasz/test_a.py"])
+
+
+def test_a_target_under_the_repo_is_written_relative_to_it(tmp_path, monkeypatch):
+    # pytest runs with cwd=REPO, so a relative line names the same file, is shorter, and
+    # carries none of the characters of the folders above the repo.
+    repo = tmp_path / "Øystein" / "repo"
+    monkeypatch.setattr(suite, "REPO", repo)
+    monkeypatch.setattr(suite, "_argfile_encoding", lambda: ("ascii", "strict"))
+    inside, outside = str(repo / "tests" / "test_a.py"), str(tmp_path / "test_b.py")
+    assert suite.split_targets([inside, outside]) == ([str(Path("tests") / "test_a.py"), outside], [])
+
+
+@pytest.mark.parametrize("folder", ["@odd", "-odd"])
+def test_a_target_that_starts_with_at_or_dash_gets_a_dot_prefix(tmp_path, monkeypatch, folder):
+    # argparse reads a leading '@' as another argument file, in the file and on the command
+    # line alike, and a leading '-' as an option.
+    monkeypatch.setattr(suite, "REPO", tmp_path)
+    expected = "." + os.sep + str(Path(folder) / "test_a.py")
+    assert suite.split_targets([str(tmp_path / folder / "test_a.py")]) == ([expected], [])
+
+
+@pytest.mark.parametrize("brk", ["\u2028", "\x85", "\x0c"])
+def test_a_target_that_splitlines_would_split_stays_on_the_command_line(tmp_path, monkeypatch, brk):
+    # argparse splits the file with str.splitlines(), which breaks on more than \n.
+    monkeypatch.setattr(suite, "_argfile_encoding", lambda: ("utf-8", "strict"))
+    odd = str(tmp_path / f"test_a{brk}b.py")
+    assert suite.split_targets([odd]) == ([], [odd])
+
+
+@pytest.mark.parametrize("inherited", [None, "0", "1"])
+def test_the_child_and_its_workers_take_this_interpreters_utf8_mode(tmp_path, monkeypatch, inherited):
+    # UTF-8 mode changes the encoding argparse reads the file with, before and after 3.12.
+    # xdist workers re-read the file and start with no -X flag, so the mode travels in the env.
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    if inherited is None:
+        monkeypatch.delenv("PYTHONUTF8", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONUTF8", inherited)
+    seen = {}
+
+    def fake_subprocess_run(cmd, **kwargs):
+        seen["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(suite.subprocess, "run", fake_subprocess_run)
+    suite.run_pytest([str(tmp_path / "test_a.py")], workers=1, record_deps=False, label="changed")
+    assert seen["env"]["PYTHONUTF8"] == str(sys.flags.utf8_mode)
+
+
+def test_a_target_under_a_folder_named_with_an_at_sign_runs(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "@odd").mkdir(parents=True)
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    target = repo / "@odd" / "test_a.py"
+    target.write_text("def test_a():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(suite, "REPO", repo)
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    result = suite.run_pytest([str(target)], workers=1, record_deps=False, label="changed")
+    assert result["returncode"] == 0, Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert result["summary"].startswith("1 passed"), result["summary"]
+
+
+def test_a_non_ascii_target_runs(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "tests" / "José").mkdir(parents=True)
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    target = repo / "tests" / "José" / "test_é.py"
+    target.write_text("def test_a():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(suite, "REPO", repo)
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    result = suite.run_pytest([str(target)], workers=1, record_deps=False, label="changed")
+    assert result["returncode"] == 0, Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert result["summary"].startswith("1 passed"), result["summary"]
+
+
+@pytest.mark.parametrize(("version", "reads"), [("8.1.2", False), ("8.2.0", True), ("9.0.2", True), ("10.0.0rc1", True)])
+def test_the_argument_file_needs_pytest_8_2(monkeypatch, version, reads):
+    # pytest reads @<file> from 8.2 on. An older one would look for a file named @<path>.
+    monkeypatch.setattr(pytest, "__version__", version)
+    assert suite._pytest_reads_argfiles() is reads
+
+
+def test_an_older_pytest_takes_the_targets_on_the_command_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(suite, "_pytest_reads_argfiles", lambda: False)
+    targets = [str(tmp_path / "test_a.py"), str(tmp_path / "test_b.py")]
+    seen = _capture_cmd(monkeypatch)
+    suite.run_pytest(targets, workers=1, record_deps=False, label="changed")
+    assert seen["cmd"][-2:] == targets
+    assert not [a for a in seen["cmd"] if a.startswith("@")]
+    assert "32,767" not in capsys.readouterr().out
+
+
+def test_an_older_pytest_with_a_long_target_list_says_what_to_install(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(suite, "_pytest_reads_argfiles", lambda: False)
+    monkeypatch.setattr(suite, "ARGV_NOTICE_CHARS", 10)
+    _capture_cmd(monkeypatch)
+    suite.run_pytest([str(tmp_path / "test_a.py")], workers=1, record_deps=False, label="changed")
+    out = capsys.readouterr().out
+    assert "32,767" in out and "pip install -U pytest" in out
+
+
+def _plant_long_named_tests(root, count, name_len=40):
+    # Many short names, not a few long ones: each path stays far below MAX_PATH (260),
+    # so the test runs on a machine without Windows long paths, and the total still
+    # passes the command-line limit.
+    root.mkdir()
+    paths = []
+    for i in range(count):
+        path = root / (f"test_{i:03d}_" + "n" * name_len + ".py")
+        path.write_text("def test_a():\n    pass\n", encoding="utf-8")
+        paths.append(str(path))
+    return paths
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_target_list_past_the_windows_limit_runs(tmp_path, monkeypatch, workers):
+    # The planted tests sit under a tmp repo with its own pytest.ini, as real targets sit
+    # under this repo. Measured 2026-12-22: under xdist, files outside the ini's rootdir ran
+    # 1 of 5, with or without an argument file.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.setattr(suite, "REPO", repo)
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    targets = _plant_long_named_tests(repo / "tests", 400)
+    assert sum(len(t) + 1 for t in targets) > 32767
+    assert max(len(t) for t in targets) < 200
+    result = suite.run_pytest(targets, workers=workers, record_deps=False, label="changed")
+    assert result["returncode"] == 0, Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert result["summary"].startswith("400 passed"), result["summary"]
 
 
 def test_a_harness_change_escalates_to_the_full_suite(monkeypatch):
