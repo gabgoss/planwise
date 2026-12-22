@@ -81,6 +81,9 @@ DEFAULT_WAIT = 300
 DEPS_MAX_AGE_S = 12 * 3600
 EXIT_BUSY = 75
 KEEP_RESULTS = 200
+# Targets on the command line past this many characters get a notice: Windows refuses a
+# command line longer than 32,767 characters with WinError 206.
+ARGV_NOTICE_CHARS = 30000
 
 _SUMMARY = re.compile(r"\b(passed|failed|error|errors|skipped|deselected|no tests ran)\b.* in [\d.]+s")
 _FAILED = re.compile(r"^(FAILED|ERROR) (\S+)")
@@ -330,10 +333,69 @@ def _have_xdist():
     return importlib.util.find_spec("xdist") is not None
 
 
+def _pytest_reads_argfiles():
+    """True when this interpreter's pytest, which runs the child, reads @<file> (8.2 on).
+
+    An older pytest takes the targets on the command line, as before. The floor lives here,
+    not in pytest.ini, because every other run rooted at that ini passes no argument file.
+    """
+    try:
+        import pytest
+    except ImportError:
+        return False
+    found = re.match(r"(\d+)\.(\d+)", pytest.__version__)
+    return bool(found) and (int(found[1]), int(found[2])) >= (8, 2)
+
+
+def _argfile_encoding():
+    """The encoding and error handler argparse reads an @file with, in this Python.
+
+    From 3.12 on it uses the filesystem encoding; before 3.12, the locale encoding. The
+    pytest child and its xdist workers are this same interpreter with this environment, and
+    run_pytest sets PYTHONUTF8 to this interpreter's UTF-8 mode, the one setting that changes
+    both encodings, so each of them reads what this writes.
+    """
+    if sys.version_info >= (3, 12):
+        return sys.getfilesystemencoding(), sys.getfilesystemencodeerrors()
+    import locale
+    return locale.getpreferredencoding(False), "strict"
+
+
+def split_targets(targets):
+    """(file lines, command-line targets) for pytest, which runs with cwd=REPO.
+
+    A target under REPO is written relative to it: shorter, and free of the characters of
+    the folders above the repo. argparse reads a leading '@' as another argument file, in
+    the file and on the command line alike, and a leading '-' as an option, so such a
+    target gets a './' prefix. A target goes to the file only when it is one line to
+    str.splitlines(), which argparse splits the file with, and when it survives an encode
+    and decode round trip in the @file encoding, so a lossy error handler such as 'replace'
+    never writes a wrong path. Any other target stays on the command line on its own.
+    """
+    encoding, errors = _argfile_encoding()
+    lines, direct = [], []
+    for target in targets:
+        try:
+            target = str(Path(target).relative_to(REPO))
+        except ValueError:
+            pass
+        if target.startswith(("@", "-")):
+            target = os.curdir + os.sep + target
+        try:
+            exact = target.encode(encoding, errors).decode(encoding, errors) == target
+        except (UnicodeError, LookupError):
+            exact = False
+        (lines if exact and target.splitlines() == [target] else direct).append(target)
+    return lines, direct
+
+
 def run_pytest(targets, workers, record_deps, label):
     CACHE.mkdir(parents=True, exist_ok=True)
     log = CACHE / f"last-{label}.log"
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    # The child and its xdist workers take this interpreter's UTF-8 mode, so each reads the
+    # @file in the encoding _argfile_encoding names. The workers re-read the file and start
+    # with no -X flag, so the mode travels in the environment, which they inherit.
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8=str(sys.flags.utf8_mode))
     cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-rfEs", "-c", str(REPO / "pytest.ini")]
     if workers >= 2 and _have_xdist():
         cmd += ["-n", str(workers), "--dist", "loadfile"]
@@ -345,7 +407,24 @@ def run_pytest(targets, workers, record_deps, label):
         env["SUITE_DEPS_DIR"] = str(parts_dir)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(TOOLS), env.get("PYTHONPATH")]))
         cmd += ["-p", "suite_deps"]
-    cmd += targets
+    # The targets go in a file that pytest reads as one @<file> argument, one per line.
+    # Measured 2026-12-21: 249 targets on the command line passed Windows's 32,767-character
+    # limit, and the run failed to start with WinError 206. Bytes, LF only, so no path ends
+    # in \r, in the encoding the child's argparse reads the file with.
+    if _pytest_reads_argfiles():
+        lines, direct = split_targets(targets)
+    else:
+        lines, direct = [], list(targets)
+        if sum(len(t) + 1 for t in direct) > ARGV_NOTICE_CHARS:
+            print(f"the command line holds {len(direct)} test targets, and Windows refuses one longer "
+                  f"than 32,767 characters. pytest reads them from a file from 8.2 on: {sys.executable} "
+                  "-m pip install -U pytest", flush=True)
+    if lines:
+        encoding, errors = _argfile_encoding()
+        argfile = CACHE / f"last-{label}.args"
+        argfile.write_bytes("".join(f"{line}\n" for line in lines).encode(encoding, errors))
+        cmd.append(f"@{argfile}")
+    cmd += direct
     start = time.monotonic()
     with open(log, "wb") as out:
         code = subprocess.run(cmd, cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, check=False).returncode
