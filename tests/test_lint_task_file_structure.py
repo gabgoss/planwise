@@ -49,7 +49,7 @@ def _template_body() -> str:
 
 def _with_output(output_line: str) -> str:
     """The template body with its ``**Output:**`` line replaced."""
-    return re.sub(r"^\*\*Output:\*\*.*$", lambda _m: output_line, _template_body(),
+    return re.sub(r"^\*\*Output:\*\*[^\n]*?(?=\r?$)", lambda _m: output_line, _template_body(),
                   count=1, flags=re.MULTILINE)
 
 
@@ -213,7 +213,7 @@ def _rendered_task(outputs: list, config, fill: str = "> pytest -q tests/test_wi
     """
     files, _rec = render.render_all(_render_spec(outputs), project_root=REPO_ROOT, config=config)
     (text,) = [v for k, v in files.items() if k.endswith("-Sonnet-Widget.md")]
-    return re.sub(r"^> \{cmd_(?:before|after)_\d+\}.*$", lambda _m: fill,
+    return re.sub(r"^> \{cmd_(?:before|after)_\d+\}[^\n]*?(?=\r?$)", lambda _m: fill,
                   text, flags=re.MULTILINE)
 
 

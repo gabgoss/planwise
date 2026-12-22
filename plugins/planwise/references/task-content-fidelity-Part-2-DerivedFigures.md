@@ -1,11 +1,11 @@
 ---
-description: Part 2 of 2 of the Required Context fidelity reference — derived figures in a task brief (§9.A.20 to §9.A.22). A corrected figure re-derives every rule that cites it, a split count is checked per row against its membership rule, and every count names its denominator. Part 1, task-content-fidelity.md, carries §9.A.1 to §9.A.19
-consult-when: A brief's derived figures: corrected figure, split count, denominator
+description: Part 2 of 2 of the Required Context fidelity reference — derived figures in a task brief and a cut task's survivors (§9.A.20 to §9.A.23). A corrected figure re-derives every rule that cites it, a split count is checked per row against its membership rule, every count names its denominator, and a compress, collapse or dedupe task lists each lesson survivor in Required Context as a Grep-only read. Part 1, task-content-fidelity.md, carries §9.A.1 to §9.A.19
+consult-when: A brief's derived figures: corrected figure, split count, denominator; a cut task lists its lesson survivors (§9.A.23)
 ---
 
-# Task Content Fidelity — Part 2: Derived Figures
+# Task Content Fidelity — Part 2: Derived Figures and Cut Survivors
 
-**Purpose:** Three rules for figures a brief derives rather than measures directly: a count, a ratio or a split. A runner treats each figure in a brief as checked by the orchestrator. A wrong or conflicting figure makes the runner either follow a visibly false rule or own a design decision it was not given.
+**Purpose:** Four rules for a task brief. Three cover figures a brief derives rather than measures directly: a count, a ratio or a split. A runner treats each figure in a brief as checked by the orchestrator. A wrong or conflicting figure makes the runner either follow a visibly false rule or own a design decision it was not given. The fourth covers a cut task, which may remove a claim only where a survivor it can read still holds it.
 
 This file continues [task-content-fidelity.md](task-content-fidelity.md), which carries §9.A.1 to §9.A.19 and the Plan-Review Enforcement Summary. Section numbers run on from Part 1.
 
@@ -13,7 +13,7 @@ This file continues [task-content-fidelity.md](task-content-fidelity.md), which 
 
 ## 9.A Required Context Fidelity, Continued
 
-The three rules below cover figures inside the brief's prose, steps and criteria. Part 1 covers the Required Context cells.
+The four rules below cover the brief's prose, steps and criteria. The first three cover its figures. The fourth covers the Required Context rows a cut task owes its survivors. Part 1 covers the other Required Context cells.
 
 ### 9.A.20 A corrected figure re-derives every rule, gate or prohibition that cites it
 
@@ -100,11 +100,35 @@ Four obligations follow:
 > Columns to cover: 19 of all columns on the table are NULL (19 = 7 + 12; see the list below).
 > ```
 
+### 9.A.23 A cut task's survivor is a listed, scoped read
+
+A compress, collapse or dedupe task removes text. Its brief lets it cut a claim only where a named survivor holds that claim, and asks it to record the survivor's file and line. The survivor may be a sibling reference, a decision record or a lesson. A runner under a DELEGATED context boundary reads only what Required Context lists. When the survivor is a lesson that Required Context omits, the cut rule and the read rule conflict. A strict runner keeps every claim, so the file shrinks less. A loose runner cuts without citing a survivor line.
+
+**The rule.** When the plan already names the survivor, list it in Required Context as a scoped read. For a lesson that the task's Execution Input maps to a claim the task may cut, Required Context holds a row whose path names the lesson file, marked `Grep only`. The Grep reads the survivor line, and no whole-file Read is needed.
+
+**The measured case.** Compress tasks cut incident narratives whose only survivor was a lesson file. The Execution Input's lesson table already named those lessons, and no task listed them. The first runner resolved the conflict alone with a Grep over five archived lesson files and disclosed it. The orchestrator then added a Grep-only allowance to the next three spawn prompts.
+
+> [!constraint] The survivor the plan already names is a listed, Grep-only read
+> WRONG — the cut rule names a survivor that the read boundary leaves out:
+> ```
+> Compress Rules: cut a claim only when a named survivor holds it; record file and line
+> Required Context: `../{Abbrev}-S{NN}-Execution-Input.md` §{n}, the decision record, the file to compress
+> Execution Input §{n} lesson table: incident narrative of part 3 → LL-{NNN}
+> ```
+> CORRECT — the same task lists the lesson file as a scoped read:
+> ```
+> Required Context: ... plus `{lessons_dir}/**/LL-{NNN}-*.md` (Grep only), to cite the survivor line for a cut
+> ```
+
+**Enforced by:** lint Check 84. For each task file whose name holds `Compress`, `Collapse` or `Dedupe`, it reads the Execution Input sections that the task's Required Context rows name, written as a section sign or as the word `Section` before the number. A row that names no section reads the whole file. In a shared table or list, it skips a line about a file the task does not list, because that line maps another task's lessons. It warns once for each lesson id it keeps that no Required Context path names, or that only a row without `Grep only` names.
+
+**What the check cannot see.** A survivor with no lesson id shape, such as a sibling reference or a decision record. An Execution Input outside the plan root, or one that Required Context does not list. `Grep only` written in other words. Whether the runner actually cites the survivor line. It also over-reports two kinds of id: those on a line about a file the task lists for another reason, such as a merge sibling, and those of a shared section where no line names the task's own file.
+
 ---
 
 ## Cross-References
 
-Each rule below sits beside the three rules of this file. Each line says what that rule does not cover.
+Each rule below sits beside the four rules of this file. Each line says what that rule does not cover.
 
 - [task-content-fidelity.md](task-content-fidelity.md) §9.A.9 re-derives a single count that summarises a list. It does not cover a split count whose halves sum correctly, which §9.A.21 covers.
 - [scaffolding-hygiene.md](scaffolding-hygiene.md) §12.7 checks a caption that counts a table before the caption is carried forward. It does not cover a corrected figure that a rule cites, or two counts over different denominators.

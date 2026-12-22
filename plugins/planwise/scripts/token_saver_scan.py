@@ -83,7 +83,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
-from check_prior_sprint_outputs import _parse_tracking_table
+from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
 from config_loader import (
     get_effective_token_saver_config,
     load_config,
@@ -198,10 +198,17 @@ _PAGED_EXCEPTION_RE = re.compile(
 )
 _PAGED_ROW_RE = re.compile(r"⚠\s*PAGED")
 
+# The value of a header field line. The lazy value stops before the \r of a
+# CRLF line and still reads past a lone \r inside the line.
+_TOKEN_BUDGET_LINE_RE = re.compile(
+    r"^\*\*Token Budget:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE
+)
+_AGENT_LINE_RE = re.compile(r"^\*\*Agent:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE)
+
 
 def parse_paged_read_exception(text: str) -> bool:
     """True when the task's `**Token Budget:**` field records the exception."""
-    m = re.search(r"^\*\*Token Budget:\*\*(.*)$", text, re.MULTILINE)
+    m = _TOKEN_BUDGET_LINE_RE.search(text)
     return bool(m and _PAGED_EXCEPTION_RE.search(m.group(1)))
 
 
@@ -238,8 +245,8 @@ def parse_estimated_tokens(text: str) -> int | None:
 
 def parse_one_m_flag(text: str) -> bool:
     """True when the task carries the 1M flag in Token Budget or Agent."""
-    for label in ("Token Budget", "Agent"):
-        m = re.search(rf"^\*\*{label}:\*\*(.*)$", text, re.MULTILINE)
+    for field_re in (_TOKEN_BUDGET_LINE_RE, _AGENT_LINE_RE):
+        m = field_re.search(text)
         if m and _ONE_M_RE.search(m.group(1)):
             return True
     return False
@@ -469,15 +476,14 @@ def task_session_key(task_path: Path) -> tuple[int, int] | None:
 
 
 def complete_sessions(master_plan: Path | None) -> set[tuple[int, int]]:
-    """Return the (sprint, session) keys the Master Plan's Session Completion
-    Tracking table marks COMPLETE. An absent plan, an absent table or an
-    unreadable file returns an empty set, so every task stays flagged."""
+    """Return the (sprint, session) keys the Session Completion Tracking
+    tables of the Master Plan and its `-Master-Plan-Part-N-` files mark
+    COMPLETE. An absent plan, an absent table or an unreadable file returns
+    an empty set, so every task stays flagged."""
     if master_plan is None:
         return set()
     try:
-        rows = _parse_tracking_table(
-            master_plan.read_text(encoding="utf-8", errors="replace")
-        )
+        rows = read_plan_tracking_rows(plan_group_files(master_plan))
     except OSError:
         return set()
     done: set[tuple[int, int]] = set()

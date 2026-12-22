@@ -201,7 +201,7 @@ def check_values(agents: dict, value_sets: dict) -> list:
 
 
 SPECIFIER_RE = re.compile(r"\([^()\n]*\)")
-YAML_COMMENT_RE = re.compile(r"(^|\s)#.*$", re.MULTILINE)
+YAML_COMMENT_RE = re.compile(r"(^|\s)#[^\n]*?(?=\r?$)", re.MULTILINE)
 TOOL_NAME_RE = re.compile(r"[\w*][^\s,()\[\]\"']*")
 
 

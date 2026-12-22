@@ -596,7 +596,7 @@ def _held_blocks(config: dict, index_path: Path, texts: dict) -> dict:
     return held
 
 
-_COMMENT_RE = re.compile(r"[ \t]+#.*$", re.MULTILINE)  # a trailing YAML comment, as the generator strips it
+_COMMENT_RE = re.compile(r"[ \t]+#[^\n]*?(?=\r?$)", re.MULTILINE)  # a trailing YAML comment, as the generator strips it
 
 
 def _blocks_extent(lines: list) -> tuple | None:

@@ -22,7 +22,7 @@ Record the 40000-byte limit exactly once in the config notes.
 > **After:** *(runner)*
 > ```bash
 > grep -rn '40000' config/
-> # pre-edit: 0 → expect 1
+> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1
 > ```
 
 ---

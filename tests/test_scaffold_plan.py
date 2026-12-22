@@ -467,7 +467,7 @@ def test_a_session_outputs_spelling_is_in_no_write_set(output):
     assert "docs/Outputs/x.md" in paths
     assert paths == sp.write_paths(plain["sprints"][0])
     rel = sp.sprint_plan_path(spec, spec["sprints"][0])
-    got, want = (re.findall(r"^\| `.+ \| QZX-S01-\d\d-\d\d \|.*$", sp.render_all(s, TEMPLATES)[0][rel], re.MULTILINE)
+    got, want = (re.findall(r"^\| `.+ \| QZX-S01-\d\d-\d\d \|[^\n]*?(?=\r?$)",sp.render_all(s, TEMPLATES)[0][rel], re.MULTILINE)
                  for s in (spec, plain))
     assert any("docs/Outputs/x.md" in row for row in got)
     assert got == want

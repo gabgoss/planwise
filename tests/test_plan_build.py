@@ -931,7 +931,7 @@ PLAN_DIR = ("Plans", "OrchardLedger")
 PLAIN_SITES = (f"{META}-Master-Plan", "{Abbrev}-S{XX}-Sprint-Plan")  # the two forms a render prints
 META_SITES = (f"{META}-META-Master-Plan", "{Abbrev}-META-S{XX}-Sprint-Plan")
 META_OUTPUT = f"Outputs/{META}-META-S01-01-01-Parse.md"
-GATE_LINE_RE = re.compile(r"^gate=(\w+) status=(\w+) files=(\d+) (.*)$", re.MULTILINE)
+GATE_LINE_RE = re.compile(r"^gate=(\w+) status=(\w+) files=(\d+) ([^\n]*?)(?=\r?$)", re.MULTILINE)
 
 
 def meta_spec(meta=True):

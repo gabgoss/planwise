@@ -1,5 +1,5 @@
 ---
-description: Required Context fidelity — measured estimates, freshness across file splits, bytes-per-token ratios, the Token Saver large-file ladder, and giving a copy or quote task every source it quotes from — for planwise task files. Part 1 of 2 — §9.A.20 to §9.A.22, the derived-figure rules, live in task-content-fidelity-Part-2-DerivedFigures.md
+description: Required Context fidelity — measured estimates, freshness across file splits, bytes-per-token ratios, the Token Saver large-file ladder, and giving a copy or quote task every source it quotes from — for planwise task files. Part 1 of 2 — §9.A.20 to §9.A.23, the derived-figure rules and the cut-survivor rule, live in task-content-fidelity-Part-2-DerivedFigures.md
 consult-when: Checking Required Context fidelity in a task file — measured estimates, freshness, large-file ladder, and a copy or quote task's brief lists every quote source in Required Context (§9.A.16), pricing table-shaped output by column count (§9.A.18), and a brief that names a plan-level id (a Master Plan decision or hypothesis) carries its definition (§9.A.19), derived figures (Part 2)
 ---
 
@@ -11,8 +11,8 @@ consult-when: Checking Required Context fidelity in a task file — measured est
 
 ---
 
-> [!hazard] This reference is split across two files — §9.A.20 to §9.A.22 live in Part 2
-> This part carries §9.A.1 to §9.A.19. The derived-figure rules (a corrected figure re-derives the rules that cite it, a split count is checked per row, every count names its denominator) and Reviewer Check 140 are held in [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md).
+> [!hazard] This reference is split across two files — §9.A.20 to §9.A.23 live in Part 2
+> This part carries §9.A.1 to §9.A.19. The derived-figure rules (a corrected figure re-derives the rules that cite it, a split count is checked per row, every count names its denominator), Reviewer Check 140, and the cut-survivor rule (a compress, collapse or dedupe task lists each lesson survivor in Required Context as a Grep-only read, lint Check 84) are held in [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md).
 
 ## 9.A Required Context Fidelity (BINDING)
 
@@ -743,7 +743,7 @@ These figures are an observation from two tasks, not a fitted model: an INSERT s
 
 ### 9.A.19 Carry every plan-level identifier the brief names
 
-A task brief can name an id that only the Master Plan defines, such as a hypothesis `H4` or a decision `D2`. A runner under a DELEGATED context boundary cannot read the Master Plan. It must guess what the id means, and a wrong guess ships as a confident result. Give the runner the definition. Inline the id's row in the task file, or add a measured Required Context row for the Master Plan section that defines it (§9.A.14).
+A task brief can name an id that only the Master Plan or a plan design file defines, such as a hypothesis `H4`, a decision `D2` or a premise `PR7`. A runner under a DELEGATED context boundary cannot read those files. It must guess what the id means, and a wrong guess ships as a confident result. Give the runner the definition. Inline the id's row in the task file, or add a measured Required Context row for the section of the Master Plan or design file that defines it (§9.A.14).
 
 > [!constraint] Carry the definition of every plan-level id a brief names
 > WRONG — a step names ids that only the Master Plan's tables define, and Required Context has no Master Plan row:
@@ -762,19 +762,19 @@ A task brief can name an id that only the Master Plan defines, such as a hypothe
 > | H9 | {claim H9 tests} | OPEN |
 > ```
 
-**Applies to** any task that names a Master Plan decision `D{n}` or a plan-specific table id. Lint Check 56 warns on a task that names such an id with neither form of definition. It cannot see an id the Master Plan defines only in prose, or an id spelled with a prefix of two or more letters.
+**Applies to** any task that names a Master Plan decision `D{n}` or a plan-specific table id, including one defined in a plan design file (`*-Design.md`, `*-Design-Document.md`, `*-Design-Spec.md`, `*-Design-Reference.md` or a `-Part-N-` file of one; a review or findings log named `*-Design-Review*.md` records ids and does not define them). Lint Check 56 warns on a task that names such an id with neither form of definition. It reads ids of one or two capital letters followed by digits, in tables whose header's first cell is `ID` or `#`. It cannot see an id a plan file defines only in prose, an id table with another header, or a `Required Context:` line outside a `## Required Context` section.
 
 #### Reviewer Check 136 — Plan-Level Id Named With No Definition the Runner Can Read
 
 - **Severity / Role / Type:** WARNING | Task Reviewer | NEW
-- **What:** A task names an id that only a Master Plan table defines, and the task neither defines it nor lists the Master Plan in Required Context (lint Check 56).
-- **Detection:** List each `D{n}` or table id the task names. Look each one up in the Master Plan's `ID` and `#` tables. For each id defined there, confirm the task file carries its definition row or its Required Context names the Master Plan. A coincidence, such as `H2` meaning a heading level, is not a finding.
+- **What:** A task names an id that only a Master Plan or plan design file table defines, and the task neither defines it nor lists a file that defines it in Required Context (lint Check 56).
+- **Detection:** List each `D{n}` or table id the task names. Look each one up in the `ID` and `#` tables of the Master Plan and the design files, from the task's folder up to the plan root. For each id defined there, confirm the task file carries its definition row or its Required Context names a file that defines it. A coincidence, such as `H2` meaning a heading level, is not a finding.
 - **Finding template:**
 ```
 [WARNING] Task names a plan-level id with no definition the runner can read
 File: {task file path} | Location: {section}, line {N}
-Issue: the task names {id}, which only {Master Plan file} defines, and Required Context has no row for it
-Fix: Inline the id's definition row in the task | add a measured Required Context row for the Master Plan section that defines it | Confidence: MEDIUM
+Issue: the task names {id}, which only {Master Plan or design file} defines, and Required Context has no row for it
+Fix: Inline the id's definition row in the task | add a measured Required Context row for the section of the Master Plan or design file that defines it | Confidence: MEDIUM
 ```
 
 ---
@@ -799,13 +799,14 @@ The structural and content reviewers in `/planwise review` MUST surface BLOCKING
 | 12 | Quote source outside Required Context | A task brief demands a verbatim copy or quote of recorded content, and a source file the brief names for any quote is absent from the task's Required Context | §9.A.16 |
 | 13 | Execution Steps read with no Required Context row | A path the Execution Steps Read, Grep or Edit has no row in the task's Required Context File column | §9.A.17 |
 | 14 | Table-shaped output with no column term | Schema Pin recount of 20 or more columns, a column-enumerating deliverable, and no column term in Expected Output or the subtotal | §9.A.18 |
-| 15 | Plan-level id with no definition the runner can read | A task names a Master Plan decision or table id, and neither defines it nor lists the Master Plan in Required Context | §9.A.19 |
+| 15 | Plan-level id with no definition the runner can read | A task names a decision or table id that a Master Plan or plan design file defines, and neither defines it nor lists a file that defines it in Required Context | §9.A.19 |
 | 16 | Conclusion not re-derived from a corrected figure | A brief corrects a figure that a rule, gate or prohibition cites, and the conclusion is neither withdrawn nor kept by a superseding callout | [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.20 |
 | 17 | Split count not checked per row | A split count over a table disagrees with a per-row application of its stated membership rule, or is satisfied by a no-op entry | [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.21 |
 | 18 | Count with no denominator | A count in a brief names no denominator, or two related counts over different sets carry no inline relation | [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.22 |
+| 19 | Cut survivor outside Required Context | A compress, collapse or dedupe task's Execution Input maps a lesson id that no Required Context row names, or names without Grep only | [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.23 |
 
 For the Verify-Before-Cite checks (§9.B: cited-artifact verification, field-name drift, facade re-export, upsert column-presence, Schema Pin / Pre-SQL verification), see [verify-before-cite.md](verify-before-cite.md)'s Plan-Review Enforcement Summary.
 
 ---
 
-*Companion files: [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.20–§9.A.22 (derived figures in a brief, Reviewer Check 140), [session-plan-requirements.md](session-plan-requirements.md), [verify-before-cite.md](verify-before-cite.md), [agent-orchestration-delegated.md](agent-orchestration-delegated.md) §1.1–§1.3 (DELEGATED triggers, task-file error recovery, orchestration context boundary) and §1.4–§1.13 (dispatch-prompt construction), [agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md](agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md) §1.14–§1.22 (dispatch mechanics and returns).*
+*Companion files: [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.20–§9.A.23 (derived figures in a brief, Reviewer Check 140, and a cut task's survivors, lint Check 84), [session-plan-requirements.md](session-plan-requirements.md), [verify-before-cite.md](verify-before-cite.md), [agent-orchestration-delegated.md](agent-orchestration-delegated.md) §1.1–§1.3 (DELEGATED triggers, task-file error recovery, orchestration context boundary) and §1.4–§1.13 (dispatch-prompt construction), [agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md](agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md) §1.14–§1.22 (dispatch mechanics and returns).*

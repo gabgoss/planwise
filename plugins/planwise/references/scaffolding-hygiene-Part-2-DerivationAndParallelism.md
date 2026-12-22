@@ -405,7 +405,7 @@ Non-determinism is what makes this expensive. An order-dependent gate reads as f
 > ```
 > {vcs} diff --name-only -- {this task's declared output paths} | wc -l   # 1
 > ```
-> Keep the repo-wide form for a **session-closing sweep task**, where the whole-session delta genuinely is the subject. The two answer different questions; do not collapse one into the other.
+> Keep the repo-wide form for a **session-closing sweep task**, where the whole-session delta genuinely is the subject. The two answer different questions; do not collapse one into the other. Write `session sweep` in the comment of each such gate, as in `# session sweep: MUST equal 3`; lint Check 28 skips a gate with that note only in the last task file of the session folder.
 
 Path scoping is not an exemption. A changed path that no `**Output:**` line of the session names is a HALT for the orchestrator. It attributes the path to a task, a peer writer or a census gap before it accepts the layer (`verify-caller-before-complete.md` §6).
 

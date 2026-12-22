@@ -15,7 +15,9 @@ Every check here is advisory and reports at WARNING, except Check 57, which repo
 ERROR because three layers that state one dependency set and disagree cannot all be
 right, the two missing-path branches of Check 59, which report at ERROR because the overlap
 check cannot see a write the Output line leaves out, and the first branch of Check 60,
-which reports at ERROR because Reviewer Checks 037 and 038 are BLOCKER. Checks 72 to 74 read
+which reports at ERROR because Reviewer Checks 037 and 038 are BLOCKER, and Check 81, which
+reports at ERROR because a count equality over a directory beside a Write-Set fails correct
+work whenever a peer writes under that directory. Checks 72 to 74 read
 one task file for the three turn-cap counts: unpriced proof runs, many write deliverables with
 a suite gate, and a per-item native gate with no call budget. Each docstring states the
 predicate, the input and what the check cannot see.
@@ -35,10 +37,19 @@ from dispatch_preflight import (
     output_paths,
     paths_meet,
 )
+from lint_gate_checks_commands import _norm
 from lint_gate_checks_dispatch import (
     _required_context_rows,
     _section_lines,
     _walk_section,
+)
+from lint_gate_checks_plan import (
+    _EXCLUDE_PATHSPEC_RE,
+    _INEQUALITY_RE,
+    _SPRINT_DIR_RE,
+    _anchored_forms,
+    _count_sources,
+    _stated_count,
 )
 from lint_gate_checks_verify import (
     SEVERITY_ERROR,
@@ -503,11 +514,17 @@ def _write_set_texts(lines) -> tuple:
 
 def _sprint_plan(task_path, cache) -> tuple:
     """``(Write-Set rows, Write-Set texts, alias legend)`` of the one Sprint Plan one folder
-    above the task's session folder. The rows are None when that file is missing, not unique,
-    unreadable or states no Write-Set rows. The texts and the legend are empty when the file
-    is missing, not unique or unreadable. Cached per Sprint Plan, so each plan is read once
-    however many tasks it holds."""
-    plans = sorted(task_path.parent.parent.glob(f"*{_SPRINT_PLAN_SUFFIX}"))
+    above the task's session folder, read by ``_sprint_plan_in``."""
+    return _sprint_plan_in(task_path.parent.parent, cache)
+
+
+def _sprint_plan_in(folder, cache) -> tuple:
+    """``(Write-Set rows, Write-Set texts, alias legend)`` of the one Sprint Plan in
+    ``folder``. The rows are None when that file is missing, not unique, unreadable or states
+    no Write-Set rows. The texts and the legend are empty when the file is missing, not unique
+    or unreadable. Cached per Sprint Plan, so each plan is read once however many tasks it
+    holds."""
+    plans = sorted(folder.glob(f"*{_SPRINT_PLAN_SUFFIX}"))
     if len(plans) != 1:
         return None, [], {}
     if plans[0] not in cache:
@@ -851,6 +868,178 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
                         "it, or to Required Context if the task reads it"
                     ),
                 ))
+    return findings
+
+
+# --- Check 81: a closing count equality over a directory in a sprint whose Sprint Plan names a Write-Set ---
+# A pathspec that holds one of these characters is a slot the author fills, not a path.
+_PATHSPEC_SLOT_CHARS = frozenset("<>{}$")
+_GLOB_CHARS = frozenset("*?[")
+
+
+def _sprint_folder(path: Path, root: Path):
+    """The nearest folder, from ``path``'s own folder up to ``root``, whose name has the
+    sprint folder shape. None when no folder on that walk has it."""
+    for folder in (path.parent, *path.parent.parents):
+        if folder != root and root not in folder.parents:
+            return None
+        if _SPRINT_DIR_RE.match(folder.name):
+            return folder
+        if folder == root:
+            return None
+    return None
+
+
+def _directory_form(form: str):
+    """The folder a normalised pathspec form names, with no trailing slash, or None when it
+    names one file. ``.`` and an empty form name the root, which is the empty string. A glob
+    names the folder before its first segment with a wildcard. A path that ends in a slash
+    names itself, a dot in its name included, and so does a path whose last segment has no
+    extension."""
+    slashed = form.endswith("/")
+    form = form.rstrip("/")
+    while form.endswith("/."):
+        form = form[:-2].rstrip("/")
+    if form in ("", "."):
+        return ""
+    segments = form.split("/")
+    for index, segment in enumerate(segments):
+        if any(char in _GLOB_CHARS for char in segment):
+            return "/".join(segments[:index])
+    last = segments[-1]
+    return form if slashed or last == ".." or "." not in last else None
+
+
+def _is_directory_spec(spec: str) -> bool:
+    """True when a positive pathspec names a directory: ``.``, a path that ends in ``/``, a
+    glob, or a last segment with no extension. A slot, an exclude and other magic are not."""
+    if not spec or spec.startswith(":") or any(char in _PATHSPEC_SLOT_CHARS for char in spec):
+        return False
+    norm = _norm(spec)
+    return norm.endswith("/") or norm in ("", ".") or _directory_form(norm) is not None
+
+
+def _write_set_names(folder, cache) -> set:
+    """The first word of every code span in a path cell of the first Write-Set table of the
+    one Sprint Plan in ``folder``, alias legend expanded, normalised and with no trailing
+    slash. Unlike ``_write_set_rows``, no path-shape filter applies, so a bare file name with
+    no extension, such as ``Makefile``, is kept. Empty when the file is missing, not unique or
+    unreadable. Cached per Sprint Plan."""
+    plans = sorted(folder.glob(f"*{_SPRINT_PLAN_SUFFIX}"))
+    if len(plans) != 1:
+        return set()
+    if plans[0] not in cache:
+        lines = _read_lines(plans[0])
+        cache[plans[0]] = _write_set_spans(lines) if lines is not None else set()
+    return cache[plans[0]]
+
+
+def _write_set_spans(lines) -> set:
+    """See ``_write_set_names``: the reading of one Sprint Plan's lines."""
+    import lint_execution_input as core
+
+    plan = lint_execution_input_plan
+    doc = core.Doc(Path("Sprint-Plan.md"), list(lines))
+    names = set()
+    for span in core.ranges_titled(doc.lines, plan.WRITE_SET_TITLE_RE):
+        legend = plan._alias_legend(doc.lines, span)
+        header, rows = core.first_table(doc.lines, span)
+        path_at = plan._column_index(header, r"path|file") or 0
+        for _index, cells in rows:
+            if path_at >= len(cells):
+                continue
+            for code in _CODE_SPAN_RE.findall(cells[path_at]):
+                words = code.split(None, 1)
+                if words:
+                    names.add(normalise_path(plan._expand_alias(words[0].rstrip(",.;"), legend)).rstrip("/"))
+        break
+    return names
+
+
+def _held_by_write_set(spec: str, repo_dir, rows, names) -> bool:
+    """True when the Write-Set holds the path a directory-shaped pathspec names, in either of
+    the pathspec's anchored forms. A Write-Set path cell that names that very path holds it, a
+    file included, because a file with no extension looks like a directory: ``names`` is that
+    unfiltered set. A folder row, one that ends in ``/``, also holds every directory under it."""
+    paths = {path.rstrip("/") for _index, path, _tasks in rows} | names
+    folders = [path.rstrip("/") for _index, path, _tasks in rows if path.endswith("/")]
+    for form in _anchored_forms(spec, repo_dir):
+        if form.rstrip("/") in paths:
+            return True
+        directory = _directory_form(form if form.endswith("/") else form + "/")
+        if directory is None:
+            continue
+        if any(not folder or directory == folder or directory.startswith(folder + "/") for folder in folders):
+            return True
+    return False
+
+
+def _check81_count_equality_over_directory_beside_write_set(context) -> list:
+    """Check 81 -- a gate states one expected count of ``git diff --name-only ... | wc -l``,
+    or of the ``{ git diff --name-only ...; git ls-files ...; } | sort -u | wc -l`` union,
+    over a directory pathspec, in a sprint whose Sprint Plan names a Write-Set
+    (gate-diff-baseline-pinning.md section 8.6). A directory count also counts every file a
+    peer writes under it, so the equality fails correct work. The Write-Set paths after
+    ``--`` carry the equality, and the directory listing is printed with no count. ERROR.
+
+    Input: every gate in ``context.commands`` whose note states one count (``expect N``,
+    ``MUST equal N`` or a bare ``# N``) and no inequality, read by ``_count_sources``. A
+    directory pathspec is ``.``, a path that ends in ``/``, a glob, or a last segment with no
+    extension. A ``git diff`` with no ``--`` contributes its operands that are ``.`` or end in
+    ``/``. The gate's file sits under a folder named ``Sprint-NN-...``, up to the plan root,
+    and the one ``*-Sprint-Plan.md`` in that folder states Write-Set rows. A Write-Set row
+    that names the pathspec's own path exempts it, a file row included, and so does a folder
+    row, one that ends in ``/``, that is the directory or a folder above it. Both anchored forms of the pathspec are compared: as written, and joined to a
+    relative ``-C`` directory. A pathspec with a slot (``<``, ``>``, ``{``, ``}``, ``$``), an
+    exclude and other magic are not read. One finding per gate.
+
+    It cannot see a count gate with no pathspec and no directory operand, such as
+    ``git diff --name-only <base> | wc -l``, because without ``--`` a revision and a file path
+    look alike. It cannot see a sprint whose Sprint Plan is missing, not unique or states no
+    Write-Set rows, or a gate outside a sprint folder.
+    """
+    root = Path(context.plan_root)
+    cache: dict = {}
+    name_cache: dict = {}
+    findings = []
+    for command in context.commands:
+        if not command.is_gate:
+            continue
+        if _INEQUALITY_RE.search(f"{command.comment} {command.annotation}"):
+            continue
+        stated = _stated_count(command)
+        if stated is None:
+            continue
+        sources = _count_sources(command)
+        if not sources:
+            continue
+        sprint = _sprint_folder(Path(command.path), root)
+        if sprint is None:
+            continue
+        rows = _sprint_plan_in(sprint, cache)[0]
+        if rows is None:
+            continue
+        names = _write_set_names(sprint, name_cache)
+        directories = list(dict.fromkeys(
+            _norm(spec)
+            for group in sources for repo_dir, specs in group for spec in specs
+            if not _EXCLUDE_PATHSPEC_RE.match(spec)
+            and _is_directory_spec(spec) and not _held_by_write_set(spec, repo_dir, rows, names)
+        ))
+        if not directories:
+            continue
+        named = ", ".join(repr(directory) for directory in directories)
+        count = len({path for _index, path, _tasks in rows})
+        findings.append(_finding(
+            check=81, severity=SEVERITY_ERROR, file=command.file, line=command.line, command=command.command,
+            message=(
+                f"This gate asserts a count of {stated} over the directory pathspec {named}, and the "
+                f"Sprint Plan names {count} Write-Set path(s) with no folder row that holds it. A directory "
+                "count also counts every file a peer writes under it, so the equality fails correct work. "
+                "Put the Write-Set paths after `--`, and print the directory listing with no expected count "
+                "(gate-diff-baseline-pinning.md section 8.6)"
+            ),
+        ))
     return findings
 
 
@@ -1200,4 +1389,5 @@ CHECKS = [
     _check72_proof_runs_unpriced,
     _check73_deliverables_plus_suite_gate,
     _check74_per_item_native_gate_without_budget,
+    _check81_count_equality_over_directory_beside_write_set,
 ]

@@ -454,7 +454,7 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 > CORRECT — the measured pre-edit value sits inline, immediately beside the expectation:
 > ```bash
 > grep -c '{token}' {file}
-> # pre-edit: 0 → expect >=1
+> # pre-edit: 0; control (scratch copy with the line): 1 → expect >=1
 > ```
 
 ---

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Lint check for a gate path wider than the task's own rows, registered into the linter.
+"""Lint checks for a gate path wider than the task's own rows and for an empty-asserted
+gate with no positive control, registered into the linter.
 
 ``lint_verification_gates`` imports ``CHECKS`` from this module and extends its
 ``CHECK_REGISTRY`` with it. This module imports nothing from the linter, for the
@@ -10,16 +11,20 @@ has a second copy. Nothing here runs a command.
 
 import posixpath
 import re
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 from lint_gate_checks_commands import (
+    _INLINE_CODE_RE,
     _diff_parts,
     _git_subcommand,
     _grep_has,
+    _is_absence_gate,
     _is_task_file,
     _norm,
     _pipelines,
+    _success_criteria_code_spans,
     _tokens,
 )
 from lint_gate_checks_plan import (
@@ -30,16 +35,22 @@ from lint_gate_checks_plan import (
     _output_paths,
 )
 
-# The expected-output line beside a command: an expectation word, a comparison, or a
-# note that opens with the expected reading itself (``# empty``, ``# 4``).
+# The expected-output line beside a command: an expectation word, a comparison, a note
+# that opens with the expected reading itself (``# empty``, ``# 4``), a note that says
+# ``asserted``, or a ``before:`` reading paired with an ``after`` one.
 _ASSERTED_RE = re.compile(
     r"\bexpect|\bMUST\b|\binvariant\b|\bHALT\b|\ball checks passed\b|\bequals?\b|\bunchanged\b|[≥≤]|[<>]=?\s*\d"
-    r"|^\W*(?:empty|clean|nothing|none|no output|\d+)\b",
+    r"|^\W*(?:empty|clean|nothing|none|no output|\d+)\b|\basserted\b|\bbefore:.*\bafter\b",
     re.IGNORECASE,
 )
 _PRINTED_RE = re.compile(
     r"\b(?:never|not)\s+(?:asserted|a\s+gate)\b|\b(?:for\s+information|information\s+only)\b", re.IGNORECASE
 )
+# A criterion line that says its reading is printed, but not one that states the reading.
+_CRITERION_PRINTED_RE = re.compile(r"\bprinted\b(?!\s+(?:nothing|none|no|empty|\d))", re.IGNORECASE)
+# A note that opens with an empty reading as the expected one (``# empty before and
+# after``). The worded and numeric forms come from ``_is_absence_gate``.
+_OPENS_EMPTY_RE = re.compile(r"^\W*(?:empty|nothing|clean|no output|no lines?|0)\b(?!-)", re.IGNORECASE)
 
 _SLOT_RE = re.compile(r"<[^<>|&;]*>|\{[^{}|&;]*\}")
 _VARIABLE_RE = re.compile(r"\$(?:(\w+)|\{(\w+)(?::[^}]*)?\})")
@@ -47,6 +58,9 @@ _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 _UNRESOLVED_CHARS = frozenset("<>{}$")
 _REDIRECTION_RE = re.compile(r"^(?:\d|&)?>{1,2}(.*)$")
 _DRIVE_RE = re.compile(r"^/([A-Za-z])/")
+
+_SECTION_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
+_FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 
 _PYTHON_RE = re.compile(r"python[\d.]*(?:\.exe)?$")
 _RUNNER_WORDS = frozenset({"-B", "-m", "-y", "npx", "uvx", "uv", "run"})
@@ -59,11 +73,42 @@ _LINTER_VALUE_OPTIONS = frozenset({
 })
 
 
+@dataclass
+class _Gate:
+    """A gate read outside the linter's command blocks: an inline code span of a
+    criteria section, or one line of a backlog item's Verification fence."""
+
+    command: str
+    path: Path
+    file: str
+    line: int
+    comment: str = ""
+    annotation: str = ""
+
+
 def _is_asserted(command) -> bool:
     """True when the line beside the command states its expected output. A command with
     no such line, or one whose note says it is not asserted, prints a reading."""
     note = f"{command.comment} {command.annotation}".strip()
     return bool(_ASSERTED_RE.search(note)) and not _PRINTED_RE.search(note)
+
+
+def _criterion_is_asserted(line: str) -> bool:
+    """True for a criterion line: a criterion is a pass condition, so a gate span in it
+    is asserted by its position, unless the line says the reading is printed. A line
+    that states what was printed (``printed nothing``) still asserts it."""
+    return not (_PRINTED_RE.search(line) or _CRITERION_PRINTED_RE.search(line))
+
+
+def _criterion_gates(path: Path, file: str, number: int, line: str) -> list:
+    """``(gate, asserted)`` pairs of one criterion line. A span of fewer than three
+    words, such as `ruff check` or `mypy`, names a tool in prose and is no gate, as in
+    Check 21."""
+    asserted = _criterion_is_asserted(line)
+    return [
+        (_Gate(span, path, file, number), asserted)
+        for span in _INLINE_CODE_RE.findall(line) if len(_words(span)) >= 3
+    ]
 
 
 def _words(text: str) -> list:
@@ -254,14 +299,53 @@ def _named(written: str, writers: list) -> str:
     return f"{written!r} (also written by {', '.join(writers[:3])}{more})"
 
 
+def _gate_findings(gates, path: Path, noun: str, own_set: str, tree: _Tree, rows: dict) -> list:
+    """The findings of one task's or one item's gates. ``gates`` holds ``(gate, asserted)``
+    pairs, where None means the gate's own note decides. ``rows`` maps ``path`` and every
+    other writer to its placed own rows. ``noun`` is ``task`` or ``item`` and ``own_set``
+    names where its own rows come from."""
+    names = _assignments(gate for gate, _ in gates)
+    findings = []
+    for gate, asserted in gates:
+        if not (_is_asserted(gate) if asserted is None else asserted):
+            continue
+        wide, unread = _wider_paths(gate, names, tree, rows)
+        reports = []
+        if wide:
+            own = "does not name that folder" if rows[path] else "names no path this check can read"
+            reports.append((SEVERITY_WARNING if rows[path] else SEVERITY_UNCERTAIN, (
+                f"The gate of {noun} {path.stem} asserts on "
+                f"{'; '.join(_named(written, writers) for written, writers in wide.items())}, and the {noun}'s "
+                f"{own_set} {own}. Another writer's change there fails or passes this gate. Name the files "
+                f"the {noun} reads or writes, and print the folder form with no expected output. A hit is a "
+                "candidate"
+            )))
+        if unread:
+            reports.append((SEVERITY_UNCERTAIN, (
+                f"The gate of {noun} {path.stem} asserts on {', '.join(map(repr, unread))}, which names no path, "
+                f"so it was not compared with the {noun}'s {own_set}. Write the literal paths"
+            )))
+        findings.extend(
+            _finding(check=79, severity=severity, file=gate.file, line=gate.line,
+                     command=gate.command, message=message)
+            for severity, message in reports
+        )
+    return findings
+
+
 def _check79_gate_path_wider_than_own_rows(context) -> list:
     """Check 79 -- an asserted gate of a task file reads a folder that the task's
     ``**Output:**`` line does not name (gate-diff-baseline-pinning.md §8.6, point 1).
     Another task or another session that writes in the folder then fails or passes the
     gate. Input: the ``--`` pathspecs of ``git diff``, the pathspecs of ``git status``
     and the path arguments of a linter (``_LINTERS``), in the commands the linter
-    extracts. A gate is asserted when the line beside it states an expected output. The
-    same command with no such line prints a reading and is silent.
+    extracts and in each inline code span of a task's Success Criteria section. A command
+    is asserted when the line beside it states an expected output, which includes a note
+    that says ``asserted`` or pairs ``before:`` with ``after``. The same command with no
+    such line prints a reading and is silent. A Success Criteria span is asserted by its
+    position, because a criterion is a pass condition, unless its line says the reading
+    is printed (``_criterion_is_asserted``). A span of fewer than three words names a
+    tool in prose and is skipped, as Check 21 skips it.
 
     Each path is compared from the repository root. An absolute path, a variable that the
     file assigns, a path after a root slot (``<abs>/x/``) and a path under ``git -C`` are
@@ -271,9 +355,10 @@ def _check79_gate_path_wider_than_own_rows(context) -> list:
     this check can read, and when a slot leaves no path to compare.
 
     It cannot see a writer outside the plan, so it reports a folder with no known writer
-    too. It does not read a Success Criteria span, a ``git status`` or ``git diff`` with no
-    pathspec (Check 21 and ``lint_layer_disjointness``), pathspec magic, a linter outside
-    the list, or a path given to a linter option that the list of options lacks.
+    too. It does not read a ``git status`` or ``git diff`` with no pathspec (Check 21 and
+    ``lint_layer_disjointness``), pathspec magic, a linter outside the list, or a path
+    given to a linter option that the list of options lacks. ``item_findings`` runs the
+    same comparison over a backlog item body.
     """
     tree = _Tree(Path(context.plan_root))
     rows = {
@@ -283,35 +368,196 @@ def _check79_gate_path_wider_than_own_rows(context) -> list:
     by_task: dict = {}
     for command in context.commands:
         if command.path in rows:
-            by_task.setdefault(command.path, []).append(command)
+            by_task.setdefault(command.path, []).append((command, None))
+    seen = set()
+    for path, rel, number, line, _ in _success_criteria_code_spans(context):
+        if path in rows and (path, number) not in seen:
+            seen.add((path, number))
+            by_task.setdefault(path, []).extend(_criterion_gates(path, rel, number, line))
     findings = []
-    for path, commands in by_task.items():
-        names = _assignments(commands)
-        for command in commands:
-            if not _is_asserted(command):
-                continue
-            wide, unread = _wider_paths(command, names, tree, rows)
-            reports = []
-            if wide:
-                own = "does not name that folder" if rows[path] else "names no path this check can read"
-                reports.append((SEVERITY_WARNING if rows[path] else SEVERITY_UNCERTAIN, (
-                    f"The gate of task {path.stem} asserts on "
-                    f"{'; '.join(_named(written, writers) for written, writers in wide.items())}, and the task's "
-                    f"Output line {own}. Another writer's change there fails or passes this gate. Name the files "
-                    "the task reads or writes, and print the folder form with no expected output. A hit is a "
-                    "candidate"
-                )))
-            if unread:
-                reports.append((SEVERITY_UNCERTAIN, (
-                    f"The gate of task {path.stem} asserts on {', '.join(map(repr, unread))}, which names no path, "
-                    "so it was not compared with the task's Output line. Write the literal paths"
-                )))
-            findings.extend(
-                _finding(check=79, severity=severity, file=command.file, line=command.line,
-                         command=command.command, message=message)
-                for severity, message in reports
-            )
+    for path, gates in by_task.items():
+        findings.extend(_gate_findings(gates, path, "task", "Output line", tree, rows))
     return findings
 
 
-CHECKS = [_check79_gate_path_wider_than_own_rows]
+def _asserts_empty(command) -> bool:
+    """True when the note beside the command expects an empty reading: the linter's
+    absence rule (``expect empty``, ``MUST print nothing``, ``expect 0``), or a note
+    that opens with the empty reading. A ``pre-edit:`` or ``before:`` reading is not
+    the expectation, and a negated word (``non-empty``) is not empty."""
+    note = f"{command.comment} {command.annotation}".strip()
+    return _is_asserted(command) and (_is_absence_gate(note) or bool(_OPENS_EMPTY_RE.match(note)))
+
+
+def _git_pathspecs(text: str) -> list:
+    """``[(git -C directory, frozenset(paths))]`` of each ``git diff`` (not ``--no-index``)
+    and ``git status`` stage of one command that names a pathspec. The paths are the
+    written tokens, as ``_stage_paths`` reads them, so an allowed-set listing gives none."""
+    found = []
+    pipelines = _pipelines(_words(text))
+    for at, stages in enumerate(pipelines):
+        for index, stage in enumerate(stages):
+            bare = _bare_stage(stage)
+            sub = _git_subcommand(bare)[1]
+            if sub is None or bare[sub] not in ("diff", "status"):
+                continue
+            repo_dir, paths = _stage_paths(stage, _later_stages(pipelines, at, index))
+            if paths:
+                found.append((repo_dir or ".", frozenset(paths)))
+    return found
+
+
+def _control_findings(commands, noun: str) -> list:
+    """Check 80 over the commands of one task file or one backlog item: one WARNING per
+    gate with an empty-asserted pathspec that no other command of the same file covers.
+    A control is a ``git diff`` or ``git status`` under the same ``-C`` directory whose
+    pathspec holds every gate path and at least one more, and whose own note does not
+    assert an empty reading."""
+    specs = [(command, _git_pathspecs(command.command)) for command in commands]
+    controls = [spec for command, found in specs if not _asserts_empty(command) for spec in found]
+    findings = []
+    for command, found in specs:
+        if not found or not _asserts_empty(command):
+            continue
+        uncovered = [
+            paths for repo_dir, paths in found
+            if not any(other_dir == repo_dir and other > paths for other_dir, other in controls)
+        ]
+        if not uncovered:
+            continue
+        named = ", ".join(repr(path) for paths in uncovered for path in sorted(paths))
+        findings.append(_finding(
+            check=80, severity=SEVERITY_WARNING, file=command.file, line=command.line, command=command.command,
+            message=(
+                f"The gate of {noun} {command.path.stem} asserts an empty reading on {named}, and no command of "
+                f"the {noun} names those paths plus one known-dirty path. An empty reading can also mean a wrong "
+                "path. Add `git status --porcelain -- <the gate's paths> <a known-dirty path>` beside it as a "
+                "control. A hit is a candidate"
+            ),
+        ))
+    return findings
+
+
+def _check80_empty_gate_without_positive_control(context) -> list:
+    """Check 80 -- a task-file command asserts an empty ``git diff`` or ``git status``
+    reading over a pathspec, and no other command of the same task file runs over the
+    gate's paths plus one known-dirty path (gate-positive-and-mutation-controls.md §1).
+    An empty reading over a mistyped or wrong path looks the same as a clean one, and
+    only a control in the same command shape that prints the known-dirty path tells the
+    two apart.
+
+    Input: the commands the linter extracts from each task file. A gate is a command
+    whose note expects an empty reading (``_asserts_empty``).
+    A control is a ``git diff`` or ``git status`` stage of any command in the same task
+    file, under the same ``-C`` directory as written, whose pathspec holds every gate
+    path and at least one more, and whose own note does not assert an empty reading.
+    Paths are compared as written tokens. One WARNING per gate names the task and the
+    paths with no control. A hit is a candidate, because a control may take another
+    shape.
+
+    It cannot see a control in another file, a control of another shape (a planted
+    edit, a ``git diff --stat`` over a scratch copy), a path spelled two ways, a gate
+    with no pathspec (Check 21 owns it), an allowed-set listing that ``_stage_paths``
+    drops, or a Success Criteria span. The linter's extractor reads each line of a task
+    file's fence as one command, so a control continued with a trailing ``\\`` is cut at
+    the backslash and the gate it covers is reported. A note is read on the line under
+    its command, so a note written above it belongs to the command before.
+    ``item_findings`` runs the same comparison over a backlog item body, where a
+    ``\\``-continued line is joined first.
+    """
+    by_task: dict = {}
+    for command in context.commands:
+        if _is_task_file(command.path):
+            by_task.setdefault(command.path, []).append(command)
+    findings = []
+    for commands in by_task.values():
+        findings.extend(_control_findings(commands, "task"))
+    return findings
+
+
+def _comment_split(line: str) -> tuple:
+    """``(command, comment)`` of one fence line. The comment starts at a ``#`` that
+    follows whitespace outside quotes."""
+    quote = None
+    for at, char in enumerate(line):
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and at and line[at - 1].isspace():
+            return line[:at].rstrip(), line[at:].strip()
+    return line.rstrip(), ""
+
+
+def _item_gates(body: str, item_file: Path, file: str) -> list:
+    """``(gate, asserted)`` pairs of a backlog item body: each command of its
+    ``## Verification`` fences, with its trailing comment and the ``#`` line under it as
+    the note, and each inline code span of its ``## Acceptance Criteria`` section,
+    asserted by position. A criterion line containing WRONG is skipped.
+
+    A command line that ends in ``\\`` continues on the next line: the lines are joined
+    into one command that keeps the first line's number. A note is read under its
+    command only, as the linter reads a task file's After block, so a note written
+    above its command is attached to the command before it."""
+    gates: list = []
+    section, fence, previous = "", False, None
+    held, held_at = "", 0
+    for number, raw in enumerate(body.split("\n"), start=1):
+        line = raw.rstrip("\r")
+        if held and not _FENCE_RE.match(line):
+            line, number, held = f"{held} {line.strip()}", held_at, ""
+        elif held:
+            gates.append((_Gate(held, item_file, file, held_at), None))
+            held = ""
+        continued = line.rstrip().endswith("\\") and not line.lstrip().startswith("#")
+        if fence and section.startswith("verification") and continued:
+            held, held_at = line.rstrip()[:-1].rstrip(), number
+            continue
+        if _FENCE_RE.match(line):
+            fence, previous = not fence, None
+            continue
+        heading = None if fence else _SECTION_RE.match(line)
+        if heading:
+            section, previous = heading.group(1).casefold(), None
+            continue
+        if section.startswith("verification"):
+            stripped = line.strip()
+            if fence and stripped.startswith("#"):
+                if previous is not None and not previous.annotation:
+                    previous.annotation = stripped
+            elif fence and stripped:
+                command, comment = _comment_split(stripped)
+                previous = _Gate(command, item_file, file, number, comment)
+                gates.append((previous, None))
+            else:
+                previous = None
+        elif section.startswith("acceptance criteria") and "WRONG" not in line:
+            gates.extend(_criterion_gates(item_file, file, number, line))
+    return gates
+
+
+def item_findings(body: str, rows, project_root, item_file) -> list:
+    """Checks 79 and 80 over a backlog item body. Check 79: an asserted gate that reads a
+    folder the item's ``## Files Touched`` table does not name. ``rows`` holds the
+    table's paths from the project root, every role included, because a gate's pathspec
+    is built from the read set as well as the write set. The gates come from the item's
+    ``## Verification`` fences and its ``## Acceptance Criteria`` spans
+    (``_item_gates``). No other writer is listed: a scan of every open item would cost a
+    full backlog read on each call. Check 80: an empty-asserted ``git diff`` or
+    ``git status`` line of the Verification fences with no positive control among them
+    (``_control_findings``)."""
+    root, item_file = Path(project_root), Path(item_file)
+    tree = _Tree(root)
+    try:
+        file = item_file.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        file = item_file.name
+    own = {item_file: [tree.place(row, item_file.parent) for row in rows]}
+    gates = _item_gates(body, item_file, file)
+    return (
+        _gate_findings(gates, item_file, "item", "Files Touched table", tree, own)
+        + _control_findings([gate for gate, asserted in gates if asserted is None], "item")
+    )
+
+
+CHECKS = [_check79_gate_path_wider_than_own_rows, _check80_empty_gate_without_positive_control]

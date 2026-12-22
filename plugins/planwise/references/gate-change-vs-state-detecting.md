@@ -47,6 +47,8 @@ Anything predating the diff is a **context line**: invisible to a change-detecti
 > Grep  pattern='<forbidden>'  path='<file>'  output_mode='count'  # 0: none exists in the file
 > ```
 
+Plan-lint reports a task file whose Verification Commands gates all read a diff and whose section holds no line with the words `no state property is at risk`.
+
 **Enumeration drift is the worst case for a change-shaped battery.** A missing entry is an *absence*, so there is no line for any pattern to match. A stale count is *syntactically valid*, so nothing is malformed and the number is merely false. Neither leaves a trace in a diff that did not touch them.
 
 ### 11.1 The sharp edge — a pre-existing omission can arm a gate against correct work

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-18",
+  "generated_on": "2026-12-22",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, paths: and consult-when: keys removed, sha256 hex (rule_divergence.rule_history_digest)",
   "purpose": "Every body each installed, de-scoped and style rule reference has ever shipped with. rule_divergence._classify_diverged returns SUBSET at exact confidence for an installed body matching any listed digest, so an unedited older rule is adopted without a transfer. Regenerate with tools/gen_rule_history.py after editing a listed reference; tests/test_rule_history.py enforces it.",
   "rules": {
@@ -14,6 +14,7 @@
       "5fad04592f380ee89b233a8617740d78440716320d070ca7bc793e870f225a82",
       "681ad0dfa5587580fe2af64215ed989b23ff78cd9a6b71a2def0da2c48ff304f",
       "68d7041bd1f9ac02204a06d525e0fbf22580543dc6ecbcd39976eb93fda46a5a",
+      "755db75c50c21bb9d59e14fbd519b3db091cf49e0711ea6cb91b6629f58d4ae5",
       "8a01e1a1f59ee45e33498774537245d7bb4c13c228f86e81eb2813875c5bb34d",
       "94190b3fc015c3c5cb5ec9b7edf32dda22c483078e73bad31f621c79cbc740dc",
       "9f75bc249f60324c652089359bd19cd0ae31bb4455cffc3c607b9a245655d80e",
@@ -110,7 +111,8 @@
       "de23eef11e2695f673170e8a2b8a5a7a4b7c7446e69d91abd4dea72885398a65",
       "e282ef763eb33af23106387a61c1ed2904be904955b0e31197ef364c8891dcf5",
       "f907fa3eeb1ceffe6be95123308b9d2259657351c44e078f41d77db6c7d49547",
-      "faed925f008bfc4838ada7e9eeec8d30e8e960117de294cff86d8ecb5a7ef83c"
+      "faed925f008bfc4838ada7e9eeec8d30e8e960117de294cff86d8ecb5a7ef83c",
+      "fe86db903b413e423289b46854409882a5e2aad16a23537ab746ed3558cc606d"
     ],
     "callout-conventions.md": [
       "014a8798f5970bf64b2c6c0949420fd49629b073dfc95e073502fe4b28a7c460",
@@ -164,6 +166,7 @@
       "08a337764550c2e2984ece3fe35a335d7d43168e7101ed33f66d1520889aad43"
     ],
     "plain-presentation.md": [
+      "74fadba760f2b9fa8c7845729216ce21701ca59ae739a6ae6d5d0c52d79f3314",
       "9d69c65a8da96336d3cc14b55cdb4c4665983f2fab4c3ea6279c315e22f07a7e"
     ],
     "rule-authoring.md": [
@@ -361,6 +364,7 @@
       "467e9e4e5689eb29b79fa4bad1b7d6089edabb368d337052cdb26a38abac3d07",
       "4812e287188b2897598be604887a5bee25cd7416e2722cb80805200eb63ae55d",
       "5219f354dc4181cf5bd76a4af1cc0fd19803a72b43ff133216ea81ee8777fdec",
+      "56bf56c7dd051c6224f1991f8510f7e70ffb4c98f05f6d4f2f8988ddcfbaf67c",
       "64e15a1aa315fdb7ed3ec046397015b9ae757a218cab94a91f24e8b75efd319e",
       "6e3f644bea1188477fa1af9cff4cffdb9d911d5341fe9262c50a42fb858a2df3",
       "6f28b8d4a7d14334d5e4b3e7cb29d5d359303d8f83779dd87c92e4af768f89fb",

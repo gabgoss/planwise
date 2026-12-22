@@ -52,6 +52,14 @@ measure nothing, so each one reads only the plan text.
   name planned additions in a file that states per-file or per-rule deltas. Input: task
   files. Severity: WARNING. It cannot see an addition the exclusion list omits, or a bound
   worded without ``cost`` or ``load``.
+
+Check 85 reads the gate blocks of task files, as Checks 49 to 53 do.
+
+- Check 85, predicate: a gate's note says line endings or bytes are preserved, unchanged or
+  identical, its command reads ``git diff``, ``git status`` or ``--numstat``, the note compares
+  nothing with a capture or baseline, and its block holds no ``'rb'`` read, ``read_bytes(`` or
+  ``byte_tally.py``. Input: task files. Severity: WARNING. It cannot see a claim in prose
+  outside the gate's note, a byte read in another block, or a git read inside a script.
 """
 
 import re
@@ -63,6 +71,7 @@ sys.dont_write_bytecode = True
 from lint_gate_checks_commands import (
     _command_pipelines,
     _diff_parts,
+    _git_part,
     _git_subcommand,
     _grep_pattern_and_target,
     _is_count_stage,
@@ -109,6 +118,130 @@ _BASE_TOKEN_RE = re.compile(
 )
 _LITERAL_BASE_RE = re.compile(r"(?<!\$)\{(?:\w*_)?base(?:[-_](?:sha|commit))?\}", re.IGNORECASE)
 _CAT_FILE_RE = re.compile(r"cat-file\s+-\w*e\b")
+# Reading (c) of Check 50: a ``$NAME`` or ``${NAME...}`` operand of a git stage. The
+# third group is the operator of a braced form: ``-``, ``=`` and ``?`` (with or without
+# ``:``) give a default or stop the shell, so that reference is never empty.
+_SHELL_VAR_RE = re.compile(r"\$(\{)?([A-Za-z_]\w*)(:?[-=?])?")
+_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
+# Names the shell itself sets in every Bash call, so they are never empty.
+_SHELL_SET_NAMES = frozenset({"PWD", "OLDPWD", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "PATH", "SHELL"})
+# Names the environment of the call sets: the Claude Code harness (``CLAUDE_PROJECT_DIR``,
+# ``CLAUDE_PLUGIN_ROOT``) and a CI runner (``GITHUB_SHA``, ``RUNNER_TEMP``, ``CI``).
+_ENVIRONMENT_NAME_RE = re.compile(r"^(?:CLAUDE_|GITHUB_|RUNNER_)\w+$|^CI$")
+# Words that may stand before the command word of a stage.
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "time", "{", "("})
+_DECLARE_WORDS = frozenset({"export", "local", "declare", "readonly", "typeset"})
+# ``read`` options that take a value, so the next word is not a name.
+_READ_VALUE_OPTIONS = frozenset({"-p", "-d", "-n", "-N", "-t", "-u", "-i"})
+
+
+def _may_be_empty(match) -> bool:
+    """True when a ``_SHELL_VAR_RE`` match can expand to nothing: a bare ``$NAME``,
+    or a braced form with no default or guard operator."""
+    return not (match.group(1) and match.group(3))
+
+
+def _expanding_names(text: str) -> set:
+    """The names of the references in ``text`` that the shell expands and that may be
+    empty: outside single quotes, not escaped by a backslash, and with no default.
+    The tokeniser drops quotes and escapes, so it cannot tell ``'$S'`` or ``\\$S``
+    from ``$S``."""
+    names = set()
+    quote = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif char == "\\":
+            index += 2
+            continue
+        elif char == "'" and quote is None:
+            quote = "'"
+        elif char == '"':
+            quote = None if quote == '"' else '"'
+        elif char == "$":
+            match = _SHELL_VAR_RE.match(text, index)
+            if match and _may_be_empty(match):
+                names.add(match.group(2))
+        index += 1
+    return names
+
+
+def _stage_words(stage):
+    """Split a stage into its leading assignment words and the rest, which starts at
+    the command word. Leading shell keywords such as ``do`` or ``then`` are skipped.
+    The tokeniser splits an unquoted ``$(...)`` or backtick value into several words
+    (``S=$(git``, ``ls-files``, ``plugins)``), so the words up to the close of the
+    substitution belong to the assignment, not to a command."""
+    index = 0
+    while index < len(stage) and stage[index] in _SHELL_KEYWORDS:
+        index += 1
+    assignments = []
+    while index < len(stage) and _ASSIGNMENT_RE.match(stage[index]):
+        word = stage[index]
+        assignments.append(word)
+        index += 1
+        depth = word.count("$(") - word.count(")")
+        tick = word.count("`") % 2
+        while (depth > 0 or tick) and index < len(stage):
+            depth += stage[index].count("(") - stage[index].count(")")
+            tick ^= stage[index].count("`") % 2
+            index += 1
+    return assignments, stage[index:]
+
+
+def _names_set_by_stage(assignments, rest) -> set:
+    """The names a stage leaves set for the stages after it: a bare assignment, an
+    ``export NAME=`` style declaration, a ``for NAME in`` header or a ``read`` target.
+    An assignment before a command word sets the name for that command only."""
+    if not rest:
+        return {m.group(1) for m in map(_ASSIGNMENT_RE.match, assignments) if m}
+    word = rest[0]
+    if word in _DECLARE_WORDS:
+        return {m.group(1) for m in map(_ASSIGNMENT_RE.match, rest[1:]) if m}
+    if word in ("for", "select") and len(rest) > 1:
+        return {rest[1]}
+    if word == "read":
+        names, skip = set(), False
+        for token in rest[1:]:
+            if skip:
+                skip = False
+            elif token in _READ_VALUE_OPTIONS:
+                skip = True
+            elif not token.startswith("-") and re.fullmatch(r"[A-Za-z_]\w*", token):
+                names.add(token)
+        return names
+    return set()
+
+
+def _scan_git_variables(command):
+    """Walk the stages of ``command`` in order. Return ``(unset, set_names)``: the
+    sorted names a git stage reads, from its assignment prefix or from the words after
+    ``git``, that no earlier stage of the line set, and every name the line sets. A
+    base-named operand stays with reading (a), and a name the shell sets is never
+    empty, so both are left out of ``unset``."""
+    expanding = _expanding_names(command.command)
+    set_names: set = set()
+    unset: set = set()
+    for stages in _command_pipelines(command):
+        for stage in stages:
+            assignments, rest = _stage_words(stage)
+            if rest and rest[0] == "git":
+                for token in assignments + rest[1:]:
+                    for match in _SHELL_VAR_RE.finditer(token):
+                        name = match.group(2)
+                        if (
+                            _may_be_empty(match)
+                            and name in expanding
+                            and name not in set_names
+                            and name not in _SHELL_SET_NAMES
+                            and not _ENVIRONMENT_NAME_RE.match(name)
+                            and not _BASE_TOKEN_RE.match("$" + name)
+                        ):
+                            unset.add(name)
+            set_names |= _names_set_by_stage(assignments, rest)
+    return sorted(unset), set_names
 
 
 def _is_whole_file_cell(file_cell: str, kib_cell: str) -> bool:
@@ -363,7 +496,7 @@ def _base_diff_command(command) -> bool:
 
 
 def _check50_base_gate_unresolved_or_uncounted(context) -> list:
-    """Check 50 -- a gate that pins a base commit is unguarded, in one of two ways
+    """Check 50 -- a git gate is unguarded, in one of three ways
     (measurement-discipline.md §8.7). (a) The task file uses a ``$..._BASE`` or
     ``<..._BASE>`` operand and holds no ``cat-file -e`` resolve step, or a command line
     holds the literal placeholder ``{BASE}``: the base may not resolve, and a diff
@@ -374,9 +507,19 @@ def _check50_base_gate_unresolved_or_uncounted(context) -> list:
     count), so a diff that spans nothing looks like a clean one. A diff already
     reported by Check 49 is not reported again. Check 21 reports an unpinned or
     unscoped diff and Check 29 reports a base nobody pins, so neither is repeated
-    here. WARNING. It cannot see a resolve step in a file other than the task file, a
-    base spelled without ``base`` in any case in its name, or a count the block gets from a
-    script.
+    here. (c) A git stage of a command line reads a ``$NAME`` or ``${NAME}`` operand, the
+    ``-C`` directory and an environment prefix included, that no earlier stage of the same
+    line sets: a bare ``NAME=`` word, ``export NAME=``, ``for NAME in`` or ``read NAME``.
+    The git stage may follow a keyword such as ``do`` or ``then``. A Bash call keeps no
+    variable from an earlier call, so the operand is empty and git runs a weaker gate with
+    no error. A base-named operand stays with (a), a name the shell sets (``PWD``,
+    ``HOME`` and the like) or the harness or a CI runner sets (``CLAUDE_*``,
+    ``GITHUB_*``, ``RUNNER_*``, ``CI``) is left out, and so is a braced form with a default or a guard
+    (``${NAME:-x}``, ``${NAME:?msg}``). One finding per command line names every such
+    variable, and says so when an earlier line of the block sets it. WARNING. It cannot
+    see a resolve step in a file other than the task file, a count the block gets from a
+    script, a variable set by a script the line sources, or a git call inside a command
+    substitution.
     """
     findings = []
     grouped = _task_commands(context)
@@ -433,6 +576,30 @@ def _check50_base_gate_unresolved_or_uncounted(context) -> list:
                     ),
                 ))
                 break
+    for commands in grouped.values():
+        earlier: set = set()
+        for command in commands:
+            unset, set_names = _scan_git_variables(command)
+            if unset:
+                named = ", ".join(f"${name}" for name in unset)
+                message = (
+                    f"This git gate reads the shell variable {named}, and the same command line "
+                    "does not set it. A Bash call keeps no shell variable from an earlier call, "
+                    "so the operand is empty when the gate runs and git runs the gate without "
+                    "it. Type the resolved value, or set the variable on the same command line "
+                    "(measurement-discipline.md, §8.7)"
+                )
+                before = [name for name in unset if name in earlier]
+                if before:
+                    message += (
+                        f". An earlier line of this block sets {', '.join(f'${n}' for n in before)}, "
+                        "which holds only when the whole block runs as one Bash call"
+                    )
+                findings.append(_finding(
+                    check=50, severity=SEVERITY_WARNING, file=command.file, line=command.line,
+                    command=command.command, message=message,
+                ))
+            earlier |= set_names
     return findings
 
 
@@ -512,6 +679,20 @@ _CHECKOUT_BYTES_RES = (
     re.compile(r"\bwc\s+-c\s*<\s*[^\s|;&)]+"),
 )
 _NUMERIC_PIN_RE = re.compile(r"(?:\s-eq\s|==|!=|\s-ne\s)\s*\"?\d{3,}")
+
+# --- Check 85: a line-ending or byte claim read from git (gate-generated-input-integrity.md §18) ---
+# ``crlf`` has no word boundary, so ``autocrlf`` counts as an ending term.
+_ENDING_TERM_RE = re.compile(r"crlf|\beol\b|line[- ]endings?|\bbytes?\b", re.IGNORECASE)
+_PRESERVE_TERM_RE = re.compile(r"preserv|unchanged|identical|intact|untouched", re.IGNORECASE)
+# A note that compares git's own output with an earlier capture of that output makes no
+# claim about the file bytes: "to the Before capture", "from the first reading", or "to
+# it" after the note names the recorded output. "to the original" names the file, and
+# stays a claim.
+_CAPTURE_COMPARE_RE = re.compile(
+    r"\b(?:to|from) (?:it\b|the (?:\w+ )?(?:capture|baseline|output|reading)s?\b)", re.IGNORECASE
+)
+_BYTE_READ_RE = re.compile(r"['\"]rb['\"]|read_bytes\(|byte_tally\.py")
+_NORMALIZED_GIT_READS = frozenset({"diff", "status"})
 
 
 def _check51_char_count_in_byte_identity(context) -> list:
@@ -637,6 +818,67 @@ def _check53_blob_bytes_against_checkout_pin(context) -> list:
                     "the two differ by the line count. Add the blob line count, or take both "
                     "sides from the checkout "
                     "(measurement-discipline-Part-3-RecordedDeltaAndPinnedCount.md, §8.12)"
+                ),
+            ))
+    return findings
+
+
+def _reads_git_normalized(command) -> bool:
+    """True when a stage of the command runs ``git diff`` or ``git status``, an
+    ``xargs`` prefix dropped, or any stage carries ``--numstat``."""
+    for stages in _command_pipelines(command):
+        for stage in stages:
+            if "--numstat" in stage:
+                return True
+            git = _git_part(stage)
+            _repo, at = _git_subcommand(git)
+            if at is not None and git[at] in _NORMALIZED_GIT_READS:
+                return True
+    return False
+
+
+def _claims_bytes_kept(note: str) -> bool:
+    return (
+        bool(_ENDING_TERM_RE.search(note))
+        and bool(_PRESERVE_TERM_RE.search(note))
+        and not _CAPTURE_COMPARE_RE.search(note)
+    )
+
+
+def _check85_line_ending_claim_read_from_git(context) -> list:
+    """Check 85 -- a gate's own note (its comment and its annotation line) says line
+    endings, CRLF, an EOL or bytes are preserved, unchanged, identical, intact or
+    untouched, while its command reads ``git diff``, ``git status`` or ``--numstat``,
+    and no command of its block holds a ``'rb'`` read, a ``read_bytes(`` call or
+    ``byte_tally.py`` (gate-generated-input-integrity.md §18). Under
+    ``core.autocrlf`` git compares a normalized view, so it reads the same before and
+    after a change of line endings and cannot prove the claim. A note that compares
+    git's output with an earlier capture or baseline of that output is silent. A block
+    is the Before or After group of one task file. One finding per offending command.
+    WARNING, because the note is prose a reader judges.
+
+    It cannot see a claim held in prose outside the gate's note, a byte read held in
+    another block, a git read hidden in a script, or a command in an Execution Steps
+    fence, which the linter does not read as a gate.
+    """
+    findings = []
+    for commands in _task_commands(context).values():
+        if any(_BYTE_READ_RE.search(c.command) for c in commands):
+            continue
+        for command in commands:
+            if not _claims_bytes_kept(f"{command.comment} {command.annotation}"):
+                continue
+            if not _reads_git_normalized(command):
+                continue
+            findings.append(_finding(
+                check=85, severity=SEVERITY_WARNING, file=command.file, line=command.line,
+                command=command.command,
+                message=(
+                    "This gate's note says line endings or bytes are kept, and its command "
+                    "reads git diff, git status or --numstat. Under core.autocrlf git compares "
+                    "a normalized view, so it reads the same after a change of line endings. "
+                    "Add a byte tally to the block: count \\r\\n and bare \\n in an 'rb' read, "
+                    "or run scripts/byte_tally.py (gate-generated-input-integrity.md, §18)"
                 ),
             ))
     return findings
@@ -990,4 +1232,5 @@ CHECKS = [
     _check69_unlabelled_size_ceiling,
     _check70_fixed_overflow_sibling_count,
     _check71_unbudgeted_cost_bound,
+    _check85_line_ending_claim_read_from_git,
 ]

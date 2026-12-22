@@ -79,6 +79,12 @@ def resolve_rule_paths_value(cfg: "InitConfig", paths_template: str) -> str:
     return paths_template.replace("{plans_path}", plans_path).replace("{all_paths}", all_paths)
 
 
+# The whole `paths:` line, up to its line ending. The lazy match stops before
+# the \r of a CRLF line, so a rewrite keeps it, and still reads past a lone \r
+# inside the line.
+_PATHS_LINE_RE = re.compile(r"^paths:[^\n]*?(?=\r?$)", re.MULTILINE)
+
+
 def update_frontmatter(content: str, paths_value: str) -> str:
     """Update or add paths: field in YAML frontmatter."""
     if content.startswith("---\n"):
@@ -90,9 +96,8 @@ def update_frontmatter(content: str, paths_value: str) -> str:
         body = content[end + 5:]
 
         if re.search(r"^paths:", frontmatter, re.MULTILINE):
-            frontmatter = re.sub(
-                r"^paths:.*$", f"paths: {paths_value}",
-                frontmatter, count=1, flags=re.MULTILINE
+            frontmatter = _PATHS_LINE_RE.sub(
+                f"paths: {paths_value}", frontmatter, count=1
             )
         else:
             frontmatter = frontmatter.rstrip() + f"\npaths: {paths_value}"

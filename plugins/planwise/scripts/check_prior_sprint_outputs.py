@@ -22,13 +22,21 @@ Recommended invocation: closeout-only (run handler Step 4.0), not per-task --
 the artifact is not permanent until the session-end commit, and per-task
 invocation costs one `git status` per task in long DELEGATED sessions.
 
+A plan is read as one group: its `{X}-Master-Plan.md` together with every
+`{X}-Master-Plan-Part-N-{Topic}.md` sibling in the same folder, so tracking
+rows that moved to a Part file are still protected. A file whose tracking
+table starts but does not parse is named on the coverage line, even when
+another file of the same plan holds a table.
+
 Exit code: 1 when a BLOCKING finding is printed, 0 otherwise -- including
-when git is unavailable or a Master Plan carries no parseable tracking
-table. Coverage is always reported, never inferred: an uncovered plan is
-named on the coverage line rather than silently treated as clean.
+when git is unavailable or no file of a plan (its Master Plan and Part
+files) carries a parseable tracking table. Coverage is always reported,
+never inferred: an uncovered plan is counted on the coverage line rather
+than silently treated as clean.
 """
 
 import argparse
+import glob
 import json
 import re
 import subprocess
@@ -48,26 +56,56 @@ from markdown_parser import split_row_cells
 BLOCKING = {"M", "D", "R", "T"}  # modify / delete / rename / typechange
 
 _HEADING_RE = re.compile(r"^##\s+Session Completion Tracking", re.MULTILINE)
+# A level-1 or level-2 heading ends the tracking section; a `###` subheading
+# does not, so a table under a subheading is still found. Matched on the raw
+# line (up to three spaces of indent, as markdown allows), never on a
+# stripped one, so an indented code line is not a heading.
+_SECTION_END_RE = re.compile(r"^ {0,3}#{1,2}(?:\s|$)")
+_FENCE_RE = re.compile(r"^ {0,3}(```|~~~)")
+# A table's separator row: pipes around cells of dashes, each with an
+# optional colon at either end.
+_SEPARATOR_RE = re.compile(r"^\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*)?$")
 _ABBREV_RE = re.compile(r"^([A-Za-z0-9]+)-(?:META-)?Master-Plan\.md$")
+# A plan's main file and its Part files: group(1) is the shared prefix, and
+# group(2) is the Part number (None for the main file).
+_PLAN_FILE_RE = re.compile(r"^(.+)-Master-Plan(?:-Part-(\d+)-.+)?\.md$")
 _LINK_HREF_RE = re.compile(r"\]\(([^)]+)\)")
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
 
 
-def _parse_tracking_table(text: str) -> list[list[str]] | None:
-    """Return the Session Completion Tracking table's data rows as cell
-    lists, or None when the heading or a parseable table is absent."""
+def _scan_tracking_table(text: str) -> tuple[list[list[str]] | None, str]:
+    """Return (rows, state) for the Session Completion Tracking table.
+
+    state is "absent" (no heading), "no_table" (no table before the next
+    level-1 or level-2 heading or the end of the file), "unparsed" (a table
+    starts but its separator row is missing) or "ok". rows is None unless
+    state is "ok".
+
+    A heading left over a pointer line reads as "no_table", and a later
+    section's table is never taken as the tracking table. Lines inside a
+    fenced code block are skipped: a `#` comment there is not a heading,
+    and a `|` line there is not the table."""
     heading = _HEADING_RE.search(text)
     if heading is None:
-        return None
-    lines = text[heading.end():].split("\n")
-    idx = 0
-    while idx < len(lines) and not lines[idx].strip().startswith("|"):
+        return None, "absent"
+    lines = [line.rstrip("\r") for line in text[heading.end():].split("\n")]
+    idx = 1  # lines[0] is the rest of the heading line itself
+    in_fence = False
+    while idx < len(lines):
+        line = lines[idx]
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+        elif not in_fence:
+            if line.strip().startswith("|"):
+                break
+            if _SECTION_END_RE.match(line):
+                return None, "no_table"
         idx += 1
     if idx >= len(lines):
-        return None
+        return None, "no_table"
     idx += 1  # skip header row
-    if idx >= len(lines) or not lines[idx].strip().startswith("|"):
-        return None  # no separator row -- malformed table
+    if idx >= len(lines) or not _SEPARATOR_RE.match(lines[idx].strip()):
+        return None, "unparsed"  # no separator row -- malformed table
     idx += 1  # skip separator row
     rows = []
     while idx < len(lines) and lines[idx].strip().startswith("|"):
@@ -77,7 +115,14 @@ def _parse_tracking_table(text: str) -> list[list[str]] | None:
         cells = split_row_cells(lines[idx])
         rows.append(cells)
         idx += 1
-    return rows
+    return rows, "ok"
+
+
+def _parse_tracking_table(text: str) -> list[list[str]] | None:
+    """Return the Session Completion Tracking table's data rows as cell
+    lists, or None when the heading or a parseable table is absent.
+    The search rules are those of `_scan_tracking_table`."""
+    return _scan_tracking_table(text)[0]
 
 
 def _summary_cell_path(cell: str) -> str | None:
@@ -103,25 +148,129 @@ def _outputs_dir_from_path(rel_path: str) -> str | None:
     return str(Path(*parts[: parts.index("Outputs") + 1]))
 
 
-def resolve_complete_outputs_dirs(plans_dir: Path) -> tuple[dict, int]:
-    """Scan every Master Plan under plans_dir for COMPLETE sessions.
+def _read_plan_files(files: list[Path]) -> tuple[list[list[str]] | None, list[Path]]:
+    """Return (rows, unparsed) for one plan's files: the concatenated rows
+    of every file that holds a parseable tracking table (None when no file
+    does), and the files whose tracking table starts but does not parse."""
+    found = False
+    rows: list[list[str]] = []
+    unparsed: list[Path] = []
+    for path in files:
+        parsed, state = _scan_tracking_table(path.read_text(encoding="utf-8", errors="replace"))
+        if state == "unparsed":
+            unparsed.append(path)
+        if parsed is None:
+            continue
+        found = True
+        rows.extend(parsed)
+    return (rows if found else None), unparsed
 
-    Returns (complete_dirs, uncovered) where complete_dirs maps an
+
+def read_plan_tracking_rows(files: list[Path]) -> list[list[str]] | None:
+    """Return the tracking rows of one plan, read from every file of the
+    plan (its Master Plan and its Part files) in the order given.
+
+    The rows of every file that holds a parseable tracking table are
+    concatenated. A row whose Sprint and Session cells repeat in a later
+    row is dropped, so the later copy (the main file's, in the order
+    `plan_group_files` gives) is the one every reader sees.
+
+    Returns None when no file holds a parseable table, and also when any
+    file's table starts but does not parse: its rows are lost, so the
+    caller takes its no-table fallback rather than reading a partial
+    plan."""
+    rows, unparsed = _read_plan_files(files)
+    if rows is None or unparsed:
+        return None
+    last = {}
+    for index, cells in enumerate(rows):
+        if len(cells) >= 2:
+            last[(cells[0].strip(), cells[1].strip())] = index
+    return [
+        cells
+        for index, cells in enumerate(rows)
+        if len(cells) < 2 or last[(cells[0].strip(), cells[1].strip())] == index
+    ]
+
+
+def plan_group_files(master_plan: Path) -> list[Path]:
+    """Return the files of the plan whose main file is master_plan.
+
+    The `{prefix}-Master-Plan-Part-N-{Topic}.md` siblings come first, in
+    Part-number order, and master_plan comes last. Only the rows of closed
+    sprints move to a Part file, so this is the plan's row order. A name
+    that is not a Master Plan name returns [master_plan] alone."""
+    match = _PLAN_FILE_RE.match(master_plan.name)
+    if match is None:
+        return [master_plan]
+    prefix = match.group(1)
+    parts = []
+    for path in master_plan.parent.glob(glob.escape(prefix) + "-Master-Plan-Part-*.md"):
+        part = _PLAN_FILE_RE.match(path.name)
+        if part is None or part.group(1) != prefix or part.group(2) is None:
+            continue
+        if path != master_plan:
+            parts.append((int(part.group(2)), path.name, path))
+    parts.sort()
+    return [path for _, _, path in parts] + [master_plan]
+
+
+def _plan_groups(plans_dir: Path) -> list[tuple[Path, str, list[Path]]]:
+    """Group the Master Plan and Part files under plans_dir by plan.
+
+    Returns (folder, prefix, files) per plan, where files are in the order
+    `plan_group_files` gives: the `{prefix}-Master-Plan-Part-N-{Topic}.md`
+    siblings by Part number, then the main `{prefix}-Master-Plan.md` when
+    present."""
+    groups: dict[tuple[Path, str], list[Path]] = {}
+    for path in sorted(plans_dir.glob("**/*-Master-Plan*.md")):
+        match = _PLAN_FILE_RE.match(path.name)
+        if match is None:
+            continue
+        groups.setdefault((path.parent, match.group(1)), []).append(path)
+    result = []
+    for (folder, prefix), files in sorted(groups.items()):
+        members = set(files)
+        ordered = plan_group_files(folder / f"{prefix}-Master-Plan.md")
+        result.append((folder, prefix, [path for path in ordered if path in members]))
+    return result
+
+
+def resolve_complete_outputs_dirs(plans_dir: Path) -> tuple[dict, int]:
+    """Scan every plan under plans_dir for COMPLETE sessions.
+
+    A plan is its Master Plan together with its Part files in the same
+    folder. Returns (complete_dirs, uncovered) where complete_dirs maps an
     absolute, resolved Outputs/ directory to an owner label
-    ("{Abbrev} {Sprint cell} {Session cell}"), and uncovered counts Master
-    Plan files with no parseable Session Completion Tracking table.
+    ("{Abbrev} {Sprint cell} {Session cell}"), and uncovered counts plans
+    none of whose files holds a parseable Session Completion Tracking table.
     """
+    complete_dirs, uncovered, _unparsed = _resolve_coverage(plans_dir)
+    return complete_dirs, uncovered
+
+
+def _resolve_coverage(plans_dir: Path) -> tuple[dict, int, list[Path]]:
+    """resolve_complete_outputs_dirs, plus the files whose tracking table
+    starts but does not parse. Such a file is reported even when another
+    file of the same plan holds a table, so rows lost to a broken table in
+    one Part file never read as a clean run."""
     complete_dirs: dict[Path, str] = {}
     uncovered = 0
-    for master_plan in sorted(plans_dir.glob("**/*-Master-Plan.md")):
-        text = master_plan.read_text(encoding="utf-8", errors="replace")
-        rows = _parse_tracking_table(text)
+    unparsed_files: list[Path] = []
+    for plan_dir, prefix, files in _plan_groups(plans_dir):
+        rows, unparsed = _read_plan_files(files)
+        unparsed_files.extend(unparsed)
         if rows is None:
             uncovered += 1
             continue
-        abbrev_match = _ABBREV_RE.match(master_plan.name)
-        abbrev = abbrev_match.group(1) if abbrev_match else master_plan.stem
-        plan_dir = master_plan.parent
+        main_name = f"{prefix}-Master-Plan.md"
+        abbrev_match = _ABBREV_RE.match(main_name)
+        if abbrev_match:
+            abbrev = abbrev_match.group(1)
+        elif files[-1].name == main_name:
+            abbrev = files[-1].stem
+        else:
+            abbrev = prefix
         for cells in rows:
             if len(cells) < 3 or "complete" not in cells[2].lower():
                 continue
@@ -132,7 +281,7 @@ def resolve_complete_outputs_dirs(plans_dir: Path) -> tuple[dict, int]:
                 continue  # row carries no resolvable Outputs/ path -- skip silently
             outputs_dir = (plan_dir / outputs_rel).resolve()
             complete_dirs[outputs_dir] = f"{abbrev} {cells[0]} {cells[1]}"
-    return complete_dirs, uncovered
+    return complete_dirs, uncovered, unparsed_files
 
 
 def _git_context(plans_dir: Path) -> tuple[Path | None, bytes, bool]:
@@ -241,7 +390,8 @@ def main() -> None:
     if args.current_session:
         current_session_outputs = (Path(args.current_session) / "Outputs").resolve()
 
-    complete_dirs, uncovered = resolve_complete_outputs_dirs(plans_dir)
+    complete_dirs, uncovered, unparsed_files = _resolve_coverage(plans_dir)
+    unparsed_names = [p.relative_to(plans_dir).as_posix() for p in unparsed_files]
     repo_root, raw, is_git_repo = _git_context(plans_dir)
 
     findings = []
@@ -275,8 +425,14 @@ def main() -> None:
 
     coverage_line = (
         f"Coverage: {len(complete_dirs)} COMPLETE session Outputs/ dirs checked; "
-        f"{uncovered} plan(s) had no parseable tracking table."
+        f"{uncovered} plan(s) had no parseable tracking table"
     )
+    if unparsed_names:
+        coverage_line += (
+            f"; {len(unparsed_names)} file(s) had a tracking table that did not parse: "
+            + ", ".join(unparsed_names)
+        )
+    coverage_line += "."
     if not is_git_repo:
         coverage_line += " Not a git repository -- guard inactive."
 
@@ -288,6 +444,7 @@ def main() -> None:
                     "coverage": {
                         "complete_dirs_checked": len(complete_dirs),
                         "uncovered_plans": uncovered,
+                        "unparsed_table_files": unparsed_names,
                         "git_repo": is_git_repo,
                     },
                 },

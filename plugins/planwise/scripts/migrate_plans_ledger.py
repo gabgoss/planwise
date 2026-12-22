@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from migrate_backlog_support import newline_of
 
 JOURNAL_MODE = "write-in-progress"
-_SUMMARY_RE = re.compile(r"^- ([^:\n]+): ?(.*?)\r?$", re.MULTILINE)
+_SUMMARY_RE = re.compile(r"^- ([^:\n]+): ?([^\n]*?)(?=\r?$)", re.MULTILINE)
 _SUMMARY_COUNTS = (
     ("Rows before (PRE)", "rows_pre"), ("Rows mapped to a Master Plan", "rows_mapped"),
     ("Rows after (POST)", "rows_post"), ("Rows added from the disk walk", "rows_added"),

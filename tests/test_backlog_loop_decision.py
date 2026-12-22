@@ -288,6 +288,30 @@ class TestNoQuestionsAfterSetup(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertIn(row, text)
 
+    def test_gate_scope_finding_has_a_recorded_loop_disposition(self):
+        # The route report's `gate_scope:` lines ask for a gate rewrite before
+        # Route B. Under automation the rewrite proceeds, and each one is named
+        # in `Reason:`, so an unattended run never weakens a gate silently.
+        for path, needle in (
+            (LOOP_PART2, "| Phase 3 `gate_scope:` finding | Proceed."),
+            (AUTO_MODE_POLICY, "A `gate_scope:` finding proceeds"),
+            (BACKLOG_HANDLER, "Name each rewrite in `Reason:`"),
+        ):
+            with self.subTest(file=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(needle, text)
+                self.assertIn("in `Reason:`", text[text.index(needle):text.index(needle) + 400])
+
+    def test_empty_gate_finding_asks_for_a_control_on_every_surface(self):
+        # A `gate_scope:` line can also name an empty-asserted gate with no positive
+        # control (Check 80). Its remedy is a control beside the gate, not a rewrite,
+        # and the handler, the loop table and the policy all say so.
+        for path in (LOOP_PART2, AUTO_MODE_POLICY, BACKLOG_HANDLER):
+            with self.subTest(file=path.name):
+                text = path.read_text(encoding="utf-8")
+                start = text.index("`gate_scope:`")
+                self.assertIn("add its control", text[start:start + 900])
+
     def test_part_2_carries_the_refine_step(self):
         text = LOOP_PART2.read_text(encoding="utf-8")
         for needle in (

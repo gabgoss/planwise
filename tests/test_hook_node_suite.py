@@ -2,7 +2,7 @@
 
 Each `tests/hooks/*.test.ts` file runs under `node --test`. Nothing else in CI starts them, so a
 hook module that node cannot load (a value import from a package node does not have, a syntax
-node cannot strip) would pass every Python test and fail only when the host loads it.
+node cannot strip, a `.tsx` file that no loader stub covers) would pass every Python test and fail only when the host loads it.
 
 `node --test` with no file exits 0, so the empty list is refused before node starts.
 
@@ -91,6 +91,24 @@ def test_a_hook_module_that_node_cannot_load_fails(tmp_path: Path) -> None:
     problems = node_problems(node, [test_file])
     assert problems, "a module node cannot load passed"
     assert "ERR_MODULE_NOT_FOUND" in "\n".join(problems)
+
+
+@pytest.mark.parametrize(("ext", "error"), [("tsx", "ERR_UNKNOWN_FILE_EXTENSION"), ("ts", None)])
+def test_a_tsx_module_register_imports_fails(tmp_path: Path, ext: str, error: str | None) -> None:
+    # The ts arm is the control: the same import of a .ts module loads, so the extension fails the tsx arm.
+    node = usable_node()
+    hooks = tmp_path / "plugins" / "planwise" / "hooks"
+    shutil.copytree(PLUGIN / "hooks", hooks)
+    shutil.copytree(NODE_TESTS, tmp_path / "tests" / "hooks")
+    (hooks / f"probe-card.{ext}").write_bytes(b"export const probe = 1\n")
+    register = hooks / "register.ts"
+    register.write_bytes(f"import {{ probe }} from './probe-card.{ext}'\nvoid probe\n".encode() + register.read_bytes())
+    problems = node_problems(node, [tmp_path / "tests" / "hooks" / "register-logic.test.ts"])
+    if error is None:
+        assert problems == []
+    else:
+        assert problems, f"a register.ts that imports a .{ext} module passed"
+        assert error in "\n".join(problems)
 
 
 def test_an_empty_file_list_fails() -> None:

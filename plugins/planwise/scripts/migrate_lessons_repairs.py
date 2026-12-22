@@ -71,7 +71,7 @@ _ROW_ID_DIGITS_RE = re.compile(r"(\d{3,})")
 # separator -- colon, em dash, en dash or hyphen -- with its whitespace.
 _H1_TITLE_RE = re.compile(
     r"^#[ \t]+LL-\d+(?:-[A-Za-z0-9]+(?=[ \t]*(?::|—|–|-[ \t])))?"
-    r"[ \t]*(?::|—|–|-)?[ \t]*(.+)$",
+    r"[ \t]*(?::|—|–|-)?[ \t]*([^\r\n][^\n]*?)(?=\r?$)",
     re.MULTILINE,
 )
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

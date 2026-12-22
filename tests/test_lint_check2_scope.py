@@ -13,7 +13,11 @@ The last group, ``TestCheck2AbsenceControl``, pins the control run. An absence
 gate whose pre-edit reading is already empty needs a ``control:`` value beside
 ``pre-edit:``, and a control of 0 does not count. The first eight cases, ``ab``
 to ``ai``, copy the layout of real After-block rows. The cases after them cover
-the other two kinds of gate and the boundaries.
+the other two kinds of gate and the boundaries. A presence gate whose pre-edit
+reading is empty needs a control too, because 0 is also what a pattern that
+can never match reads. Its control is a run on a scratch copy of the target
+with the intended line added. ``invariant:`` exempts a presence gate, and an
+expectation that 0 satisfies, such as ``expect <=2``, is no presence gate.
 
 Every plan is built in a temp dir that holds ``target.txt`` with the text
 ``foo``. The linter runs with ``execute=False``, so Check 2 reads text only.
@@ -97,7 +101,7 @@ class TestCheck2FiresOnEachGateKind(unittest.TestCase):
             "# Task: Fixture\n\n"
             "## Success Criteria\n\n"
             f"- {GREP_CALL} -> expect 1\n"
-            "  # pre-edit: 0\n"
+            "  # pre-edit: 0; control (scratch copy with the line): 1\n"
             f"- {GREP_CALL} -> expect 2\n"
             f"- {GREP_CALL} -> expect 3\n"
         )
@@ -167,7 +171,7 @@ class TestCheck2FiresOnEachGateKind(unittest.TestCase):
             "# Task: Fixture\n\n"
             "## Exit Criteria\n\n"
             "grep -c foo target.txt   # expect 2\n"
-            "# pre-edit: 0\n"
+            "# pre-edit: 0; control (scratch copy with the line): 1\n"
             "grep -c foo target.txt   # expect 3\n"
         )
         findings = _check2_findings(text)
@@ -187,14 +191,17 @@ class TestCheck2StaysSilent(unittest.TestCase):
         findings = _check2_findings(
             _exit_criterion_plan(
                 "grep -c 'foo' target.txt   # expect 2",
-                "# pre-edit (2026-12-12): 0",
+                "# pre-edit (2026-12-12): 0; control (scratch copy with the line): 1",
             )
         )
         self.assertEqual(findings, [])
 
     def test_f_success_criteria_row_with_a_pre_edit_value(self):
         findings = _check2_findings(
-            _rows_plan("Success Criteria", f"{GREP_CALL} -> expect 1, pre-edit (2026-12-12): 0")
+            _rows_plan(
+                "Success Criteria",
+                f"{GREP_CALL} -> expect 1, pre-edit (2026-12-12): 0; control (scratch copy with the line): 1",
+            )
         )
         self.assertEqual(findings, [])
 
@@ -298,7 +305,7 @@ class TestCheck2StaysSilent(unittest.TestCase):
         findings = _check2_findings(
             _exit_criterion_plan(
                 "Grep  pattern='foo'  path='target.txt'  output_mode='count'  # expect 1",
-                "# pre-edit: 0",
+                "# pre-edit: 0; control (scratch copy with the line): 1",
             )
         )
         self.assertEqual(findings, [])
@@ -402,11 +409,12 @@ class TestCheck2AbsenceControl(unittest.TestCase):
         )
         self.assertEqual(findings, [])
 
-    def test_an_presence_gate_with_an_empty_reading_needs_no_control(self):
-        # `expect >=1` with a pre-edit of 0 is a presence gate that fails
-        # before the edit. It is no absence gate, so no control is asked for.
+    def test_an_presence_gate_with_an_empty_reading_needs_a_control(self):
+        # `expect >=1` with a pre-edit of 0 fails before the edit, but 0 is
+        # also what a pattern that can never match reads. The gate has never
+        # shown that it can see the line it waits for, so it needs a control.
         row = "grep -c 'foo' target.txt   # pre-edit: 0 → expect >=1"
-        self.assertEqual(_check2_findings(_after_plan(row)), [])
+        self._assert_one_warning(_check2_findings(_after_plan(row)), "control")
 
     def test_ao_a_word_that_merely_ends_in_control_is_not_a_control_run(self):
         note = GREP_NOTE + "; no_control: 1"
@@ -433,6 +441,52 @@ class TestCheck2AbsenceControl(unittest.TestCase):
     def test_as_a_control_of_zero_on_a_pipeline_saw_nothing(self):
         note = "# pre-edit: 0 → expect: 0 (removed); control (a worktree named golden present): 0"
         self._assert_one_warning(_check2_findings(_after_plan(WORKTREE_ROW, note)), "saw nothing")
+
+    def test_at_presence_gate_with_a_control_that_found_the_line(self):
+        row = "grep -c 'foo' target.txt   # pre-edit: 0; control (scratch copy with the line): 1 → expect >=1"
+        self.assertEqual(_check2_findings(_after_plan(row)), [])
+
+    def test_au_presence_gate_whose_control_saw_nothing(self):
+        row = "grep -c 'foo' target.txt   # pre-edit: 0; control (scratch copy with the line): 0 → expect >=1"
+        self._assert_one_warning(_check2_findings(_after_plan(row)), "saw nothing")
+
+    def test_av_presence_row_with_an_empty_reading_and_no_control(self):
+        row = f"{GREP_CALL} -> expect 1, pre-edit: 0"
+        findings = _check2_findings(_rows_plan("Success Criteria", row))
+        self._assert_one_warning(findings, "Success Criteria row")
+        self.assertIn("control", findings[0]["message"])
+
+    def test_aw_an_invariant_presence_gate_needs_no_control(self):
+        row = "grep -c 'foo' target.txt   # pre-edit: 0 → expect >=1 invariant: the line lands in step 3"
+        self.assertEqual(_check2_findings(_after_plan(row)), [])
+
+    def test_ax_an_expectation_that_zero_satisfies_is_no_presence_gate(self):
+        row = "grep -c 'foo' target.txt   # pre-edit: 0 → expect <=2"
+        self.assertEqual(_check2_findings(_after_plan(row)), [])
+
+    def test_ay_presence_gate_whose_pre_edit_reading_is_not_empty(self):
+        row = "grep -c 'foo' target.txt   # pre-edit: 1 → expect 2"
+        self.assertEqual(_check2_findings(_after_plan(row)), [])
+
+    def test_az_worded_presence_gates_with_an_empty_reading_need_a_control(self):
+        # A worded expectation that is not an empty one waits for a match, as
+        # `expect >=1` does, so its empty reading needs a control too.
+        for note in (
+            "# pre-edit: empty → expect non-empty",
+            "# pre-edit: 0 → MUST print the line and nothing else",
+            "# pre-edit: nothing → MUST NOT be empty",
+        ):
+            with self.subTest(note=note):
+                row = f"grep 'foo' target.txt   {note}"
+                self._assert_one_warning(_check2_findings(_after_plan(row)), "control")
+
+    def test_ba_worded_presence_gate_with_a_control_that_found_the_line(self):
+        row = "grep 'foo' target.txt   # pre-edit: empty; control (scratch copy with the line): 1 → expect non-empty"
+        self.assertEqual(_check2_findings(_after_plan(row)), [])
+
+    def test_bb_a_word_that_merely_ends_in_invariant_does_not_exempt_a_presence_gate(self):
+        row = "grep -c 'foo' target.txt   # pre-edit: 0 → expect >=1; no_invariant: x"
+        self._assert_one_warning(_check2_findings(_after_plan(row)), "control")
 
 
 if __name__ == "__main__":

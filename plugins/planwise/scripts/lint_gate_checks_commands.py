@@ -12,7 +12,9 @@ strings equal the linter's ``SEVERITY_*`` constants. A test pins both
 agreements, so a change on either side shows up.
 
 Checks 39 to 41 and Check 78 read the command text alone. Check 40 also reads the task
-file that holds the command, to count the test names it lists.
+file that holds the command, to count the test names it lists. Check 83 reads each
+task file's lines, as Check 25 does, for an identifier exemption declared with no
+count clause.
 
 Every check here is static except Check 18, which in execute mode asks git
 whether a gated path is tracked. That query has a fixed argument vector:
@@ -23,9 +25,11 @@ directory outside every repository that holds the plan root is reported, not
 queried.
 """
 
+import fnmatch
 import re
 import shlex
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from lint_gate_grep_tool import locate_relative_path
@@ -34,6 +38,103 @@ from lint_gate_tool_calls import iter_tool_calls
 SEVERITY_ERROR = "ERROR"
 SEVERITY_WARNING = "WARNING"
 SEVERITY_UNCERTAIN = "UNCERTAIN"
+
+# The stated-expectation reader lives here, in a module every check module may
+# import, so the linter and the check modules read a gate's expected output by
+# one rule. The linter imports these names back.
+
+# A worded expectation of an empty result: ``expect empty``, ``MUST print
+# nothing``, ``expect No files found``. A negated or qualified word is not one:
+# ``non-empty``, ``not empty``, ``MUST NOT be empty``, ``nothing else``,
+# ``nothing but``. A ``not``, ``non`` or ``never`` anywhere between the keyword
+# and the empty word negates it, not only one directly before it.
+_EMPTY_EXPECT_RE = re.compile(
+    r"(?i)\b(?:expect|MUST)\b(?:(?!\b(?:not|non|never)\b)[^\n]){0,20}?"
+    r"(?:\b(?:empty|nothing|no output|zero lines|zero matches)\b(?!-|\s+(?:else|but|more|other)\b)"
+    r"|No (?:files|matches) found)"
+)
+# Any worded expectation, negated or qualified forms included: ``expect
+# non-empty`` and ``MUST print X and nothing else`` state an expectation too.
+# The linter reads it to decide whether a note states one at all, and only the
+# narrow form above decides that a gate expects an empty result.
+_WORDED_EXPECT_RE = re.compile(
+    r"(?i)\b(?:expect|MUST)\b[^\n]{0,20}?"
+    r"(?:\b(?:empty|nothing|no output|zero lines|zero matches)\b|No (?:files|matches) found)"
+)
+# ``expect 0``, ``expect >=1`` and the colon form ``expect: 0`` / ``expect: >= 1``.
+_EXPECT_KEYWORD_RE = re.compile(
+    r"expect\s*:?\s*(>=|<=|==|>|<|≥|≤)?\s*(\d+)", re.IGNORECASE
+)
+# ``MUST be 0`` and ``MUST be >= 1``. The upper-case word is the signal, so prose
+# that says "must be" in passing is not read as an expectation.
+_MUST_BE_RE = re.compile(r"\bMUST\s+be\s*(>=|<=|==|>|<|≥|≤)?\s*(\d+)")
+_BARE_COMPARATOR_RE = re.compile(r"(?<![\w.])(>=|<=|≥|≤)\s*(\d+)")
+_BARE_NUMBER_ONLY_RE = re.compile(r"^#?\s*(\d+)\s*$")
+
+
+@dataclass
+class _Expectation:
+    """A parsed ``{comparator}{value}`` reading lifted out of a gate's own
+    comment or annotation text."""
+
+    comparator: str | None
+    value: int
+
+    def satisfies(self, measured: int) -> bool:
+        if self.comparator in (None, "=="):
+            return measured == self.value
+        if self.comparator == ">=":
+            return measured >= self.value
+        if self.comparator == "<=":
+            return measured <= self.value
+        if self.comparator == ">":
+            return measured > self.value
+        if self.comparator == "<":
+            return measured < self.value
+        return False
+
+
+def _normalize_comparator(token: str | None) -> str | None:
+    return {"≥": ">=", "≤": "<="}.get(token, token)
+
+
+def _parse_expectation(note: str):
+    """Read a stated expectation out of a gate's own comment/annotation text.
+
+    Tries the keyworded form first (``expect >=1``, ``expect 0``, ``expect: 0``),
+    then ``MUST be N`` (``MUST be >= N``), then the bare comparator form some
+    authors write without a keyword (``>=2``). A gate stating no expectation at
+    all -- prose only -- returns None, and a caller must treat that as "nothing
+    to evaluate", not as zero.
+    """
+    match = _EXPECT_KEYWORD_RE.search(note)
+    if not match:
+        match = _MUST_BE_RE.search(note)
+    if not match:
+        match = _BARE_COMPARATOR_RE.search(note)
+    if not match:
+        # A trailing-comment gate can be terse enough to state only the bare
+        # number and nothing else -- no "expect" keyword, no comparator
+        # symbol. Treat a comment/annotation pair that reduces (once the
+        # leading '#' and surrounding whitespace are stripped) to nothing
+        # but digits as an implicit equality expectation. Anything with
+        # additional words does not match this, so it cannot mask an
+        # unparseable gate as a false zero.
+        bare = _BARE_NUMBER_ONLY_RE.match(note.strip())
+        if not bare:
+            return None
+        return _Expectation(None, int(bare.group(1)))
+    comparator, value = match.group(1), match.group(2)
+    return _Expectation(_normalize_comparator(comparator), int(value))
+
+
+def _is_absence_gate(note: str) -> bool:
+    """True when a note expects an empty result: a zero with no comparator or
+    ``==``, or a worded expectation such as ``expect empty``."""
+    expectation = _parse_expectation(note)
+    if expectation is not None and expectation.value == 0 and expectation.comparator in (None, "=="):
+        return True
+    return bool(_EMPTY_EXPECT_RE.search(note))
 
 _GIT_TIMEOUT_SECONDS = 30
 
@@ -82,6 +183,17 @@ _HEAD_OPERAND_RE = re.compile(r"\bHEAD\b")
 _COMMENT_MARKER_RE = re.compile(r"#|//")
 _COMMENT_ONLY_NOTE_RE = re.compile(r"comment[- ]only|no[- ]logic|logic[- ]identical", re.IGNORECASE)
 
+# A grep pattern that is a bare added-line anchor and nothing more: ``^+``,
+# ``^\+``, ``^+++``, ``^\+\+\+`` or ``^\+[^+]``. A pattern with a token after the
+# anchor, such as ``^\+.*LEAK-[0-9]``, asks whether something appears.
+_ADDED_LINE_ANCHOR_RE = re.compile(r"^\^(\\?\+)+(\[\^\\?\+\])?$")
+# The ``+++ b/<file>`` header anchor: one header per file. A grep that keeps it
+# counts files, and only a ``grep -v`` of it helps an added-line count.
+_HEADER_ANCHOR_RE = re.compile(r"^\^(\\?\+){3}$")
+
+# git diff options whose output carries per-file line counts.
+_LINE_STAT_OPTIONS = ("--numstat", "--stat", "--shortstat")
+
 # A ``$( ... )`` command substitution with no nested parenthesis.
 _SUBSTITUTION_RE = re.compile(r"\$\(([^()]*)\)")
 _ASSIGNED_SUBSTITUTION_RE = re.compile(r"\b([A-Za-z_]\w*)=\$\(([^()]*)\)")
@@ -115,6 +227,25 @@ _SUCCESS_CRITERIA_HEADING_RE = re.compile(r"^#{1,6}\s+Success Criteria\b", re.IG
 _HEADING_RE = re.compile(r"^#{1,6}\s")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _FENCE_MARKER_RE = re.compile(r"^(`{3,}|~{3,})")
+
+# Check 83: a declared identifier exemption with no count clause. The sweep
+# script is named by its file name; its zone value is quoted or bare, after a
+# space or an equals sign. A bare value stops at a shell operator and at the
+# backtick or parenthesis that closes a code span around the command, and
+# sheds trailing sentence punctuation. A zone states its count as
+# ``=<family>:<n>``.
+_LEAK_SCRIPT = "check_identifier_leaks.py"
+_EXEMPT_VALUE_RE = re.compile(r"(?<!\S)--exempt(?:=|\s+)(?:\"([^\"]*)\"|'([^']*)'|([^\s;|&`)]+))")
+_VALUE_TRAILING_PUNCTUATION = ".,:"
+_ZONE_COUNT_RE = re.compile(r"=[^=\s]+:[0-9]+$")
+_DIFF_MODE_RE = re.compile(r"(?<!\S)--diff(?:=|\s)")
+# A native Grep call starts at the word Grep. A line that starts with an
+# argument (``glob='...'``) continues the call on the line above.
+_GREP_CALL_START_RE = re.compile(r"\bGrep\b(?=\s+[-\w]+\s*=)")
+_GREP_ARG_RE = re.compile(r"(?<![\w-])(pattern|path|glob|output_mode)\s*=\s*(['\"])(.*?)\2")
+_CONTINUATION_RE = re.compile(r"^[>\s]*[-\w]+=\S")
+_PYTHON_WORD_RE = re.compile(r"\bpython[0-9.]*(?:\.exe)?\b", re.IGNORECASE)
+_EXEMPTION_MARKER_RE = re.compile(r"not an exemption:\s*\S", re.IGNORECASE)
 
 
 def _finding(*, check, severity, file, line, command, message) -> dict:
@@ -521,14 +652,71 @@ def _comment_filter_after(stages, diff_index: int) -> bool:
     return False
 
 
-def _check19_intent_to_add_before_comment_only_diff(context) -> list:
-    """Check 19 -- ``git add -N <path>`` precedes a comment-only or no-logic
-    assertion on the same path (gate-baseline-independence.md §2). Intent-to-add
-    records the path against an empty blob, so every pre-existing line of the
-    file shows as an addition and the assertion fails correct work, naming
-    lines the task never touched. A comment-only assertion is a ``git diff``
-    over the path whose pipeline drops comment lines with ``grep -v``, or whose
-    note says comment-only or no-logic. ERROR.
+def _has_option(stage, options) -> bool:
+    """True when the stage holds one of ``options``, bare or as ``--opt=value``."""
+    return any(token == option or token.startswith(option + "=") for token in stage for option in options)
+
+
+def _added_line_count_after(stages, diff_index: int, stage) -> bool:
+    """True when the diff stage measures how many lines were added.
+
+    Two shapes qualify. A ``--numstat``, ``--stat`` or ``--shortstat`` diff
+    whose listing no later ``grep`` or ``wc`` reads: those stages find or
+    count files in the listing, not lines. Or a plain diff piped into a count
+    stage, where every later stage is ``wc`` or a ``grep`` whose pattern is a
+    bare added-line anchor, and at least one such grep is present. A grep
+    with any other pattern makes the count a presence gate, and a count with
+    no anchor counts every diff line. So a file count over ``--name-only``
+    or ``--name-status`` never qualifies, and ``--dirstat``, which reports
+    directory shares, is not a line stat."""
+    later = stages[diff_index + 1:]
+    if _has_option(stage, _LINE_STAT_OPTIONS):
+        return not any(next_stage[0] in ("grep", "wc") for next_stage in later)
+    if not any(_is_count_stage(next_stage) for next_stage in later):
+        return False
+    anchored = False
+    for next_stage in later:
+        if next_stage[0] == "wc":
+            continue
+        if next_stage[0] != "grep":
+            return False
+        pattern, _ = _grep_pattern_and_target(next_stage)
+        if not pattern or not _ADDED_LINE_ANCHOR_RE.match(pattern):
+            return False
+        if _HEADER_ANCHOR_RE.match(pattern):
+            # Keeping the ``+++`` headers counts files; dropping them leaves the count as it was.
+            if not _grep_has(next_stage, "v", "--invert-match"):
+                return False
+            continue
+        anchored = True
+    return anchored
+
+
+# A gate note that says the task creates the counted file.
+_NEW_FILE_NOTE_RE = re.compile(r"\bnew file\b", re.IGNORECASE)
+
+
+def _check19_intent_to_add_before_diff_property(context) -> list:
+    """Check 19 -- ``git add -N <path>`` precedes a comment-only, no-logic or
+    added-line-count assertion on the same path (gate-baseline-independence.md
+    §2). Intent-to-add records the path against an empty blob, so every
+    pre-existing line of the file shows as an addition. A comment-only
+    assertion then fails correct work, naming lines the task never touched,
+    and an added-line count measures the file, not the edit.
+
+    A comment-only assertion is a ``git diff`` over the path whose pipeline
+    drops comment lines with ``grep -v``, or whose note says comment-only or
+    no-logic. An added-line count is a ``git diff`` with ``--numstat``,
+    ``--stat`` or ``--shortstat`` whose listing no ``grep`` or ``wc`` reads, or
+    a diff piped into a count (``grep -c`` or ``wc``) through at least one grep
+    whose pattern, like every other grep in the pipeline, is a bare added-line
+    anchor such as ``^+`` or ``^\\+[^+]``. It fires whatever value the gate
+    expects. A count whose grep names a token, such as ``^\\+.*LEAK-[0-9]``,
+    asks whether the token appears, and stays silent. So does a file count
+    over ``--name-only``, ``--name-status`` or a stat listing, the identifier
+    battery's own form, for which intent-to-add is the right repair. So does
+    an added-line count whose note says ``new file``: for a file the task
+    creates, every line is the task's addition. ERROR.
     """
     findings = []
     for file, commands in _commands_by_file(context).items():
@@ -545,17 +733,29 @@ def _check19_intent_to_add_before_comment_only_diff(context) -> list:
                     hit = sorted(_norm(p) for p in parts[2] if _norm(p) in intent)
                     if not hit:
                         continue
-                    if not (_comment_filter_after(stages, index) or _COMMENT_ONLY_NOTE_RE.search(note)):
-                        continue
-                    findings.append(_finding(
-                        check=19, severity=SEVERITY_ERROR, file=file, line=command.line,
-                        command=command.command,
-                        message=(
+                    if _comment_filter_after(stages, index) or _COMMENT_ONLY_NOTE_RE.search(note):
+                        message = (
                             f"An earlier git add -N registers {', '.join(hit)} against an "
                             "empty blob, so this comment-only or no-logic assertion reads "
                             "every pre-existing line as an addition and fails correct work. "
                             "Diff against a baseline copy taken before the first edit"
-                        ),
+                        )
+                    elif _added_line_count_after(stages, index, stage):
+                        if _NEW_FILE_NOTE_RE.search(note):
+                            continue
+                        message = (
+                            f"An earlier git add -N registers {', '.join(hit)} against an "
+                            "empty blob, so this added-line count reads every pre-existing "
+                            "line of the file as an addition and measures the file, not the "
+                            "edit. Diff against a baseline copy taken before the first edit. "
+                            "If the task creates the file, every line is its addition: say "
+                            "new file in the gate's note"
+                        )
+                    else:
+                        continue
+                    findings.append(_finding(
+                        check=19, severity=SEVERITY_ERROR, file=file, line=command.line,
+                        command=command.command, message=message,
                     ))
             intent |= _intent_to_add_paths(command)
     return findings
@@ -637,10 +837,10 @@ def _diff_defects(stages, union=False) -> list:
     return defects
 
 
-def _success_criteria_spans(context):
-    """Yield ``(file, line, span)`` for each inline-code ``git … diff`` command
-    in a Success Criteria section. A bare two-word mention is prose, not a
-    command, and is skipped, as is any line containing WRONG."""
+def _success_criteria_code_spans(context):
+    """Yield ``(path, file, number, line, span)`` for each inline code span in a
+    Success Criteria section. ``file`` is the path from the plan root and ``line``
+    the whole source line. A line containing WRONG is skipped."""
     root = Path(context.plan_root)
     for path in context.markdown_files():
         try:
@@ -661,9 +861,17 @@ def _success_criteria_spans(context):
             if not inside or "WRONG" in line:
                 continue
             for span in _INLINE_CODE_RE.findall(line):
-                tokens = _tokens(span)
-                if tokens and tokens[0] == "git" and "diff" in tokens and len(tokens) >= 3:
-                    yield rel, number, span
+                yield path, rel, number, line, span
+
+
+def _success_criteria_spans(context):
+    """Yield ``(file, line, span)`` for each inline-code ``git … diff`` command
+    in a Success Criteria section. A bare two-word mention is prose, not a
+    command, and is skipped, as is any line containing WRONG."""
+    for _, rel, number, _, span in _success_criteria_code_spans(context):
+        tokens = _tokens(span)
+        if tokens and tokens[0] == "git" and "diff" in tokens and len(tokens) >= 3:
+            yield rel, number, span
 
 
 def _check21_diff_gate_not_baseline_pinned(context) -> list:
@@ -749,6 +957,57 @@ def _counts_list(stages, name: str) -> bool:
     return any(_is_count_stage(s) and name in (_norm(t) for t in s[1:]) for s in stages)
 
 
+def _git_part(stage):
+    """The git command of a stage, with an ``xargs`` prefix and its options
+    dropped. A stage that runs no git through xargs is returned unchanged."""
+    if stage and stage[0] == "xargs" and "git" in stage[1:]:
+        return stage[stage.index("git", 1):]
+    return stage
+
+
+def _is_working_tree_diff(stage) -> bool:
+    """True for a ``git diff`` stage with no recorded base: no revision
+    operand, or ``HEAD`` alone. It compares the working tree or the index, so
+    its output lists changed files only. A diff against a base also lists the
+    files committed since the base, which a later status no longer shows."""
+    parts = _diff_parts(_git_part(stage))
+    return parts is not None and all(operand == "HEAD" for operand in parts[1])
+
+
+def _is_short_status(stage) -> bool:
+    """True for a ``git status`` stage in a short form, ``--porcelain``,
+    ``--short`` or ``-s``: it prints one line per changed file and nothing on
+    a clean list."""
+    git = _git_part(stage)
+    _, at = _git_subcommand(git)
+    if at is None or git[at] != "status":
+        return False
+    rest = git[at:]
+    long_form = any(t in ("--porcelain", "--short") or t.startswith("--porcelain=") for t in rest[1:])
+    return long_form or "s" in _short_flags(rest)
+
+
+# git steps after which a changed file may no longer show in the status: a
+# commit records it, and a stash, checkout, restore or reset discards it.
+_STATUS_CLEARING_SUBCOMMANDS = frozenset({"commit", "stash", "checkout", "restore", "reset"})
+
+
+def _clears_status(stages) -> bool:
+    """True when a stage of this pipeline runs a git step that can empty the
+    status of a changed file. ``git stash list`` and ``git stash show`` read
+    the stash and change nothing."""
+    for stage in stages:
+        git = _git_part(stage)
+        _, at = _git_subcommand(git)
+        if at is None or git[at] not in _STATUS_CLEARING_SUBCOMMANDS:
+            continue
+        following = git[at + 1] if at + 1 < len(git) else None
+        if git[at] == "stash" and following in ("list", "show"):
+            continue
+        return True
+    return False
+
+
 def _check22_path_list_read_before_counted(context) -> list:
     """Check 22 -- a gate reads a path list through ``xargs -a <list>`` or
     ``--pathspec-from-file=<list>`` and no earlier gate counts that list
@@ -756,17 +1015,50 @@ def _check22_path_list_read_before_counted(context) -> list:
     carriage return matches no file, and git prints nothing for an unmatched
     pathspec, so every "must print nothing" gate that reads it passes. A
     reader that itself ends in a count is the count gate. WARNING.
+
+    Second form: the count over a list is a working-tree ``git diff`` count
+    (``--numstat``, ``--name-only`` or any other diff with no recorded base)
+    that expects more than 0, and a later short ``git status`` gate over the
+    same list expects an empty result, with no ``git commit``, ``stash``,
+    ``checkout``, ``restore`` or ``reset`` between them. A diff count lists
+    changed files only:
+    it prints 0 on a sound list of unchanged files, and above 0 it means the
+    status lists those files, so the two gates cannot both pass. The fix is a
+    ``git ls-files -c -o --exclude-standard`` count, which holds before and
+    after the edits. WARNING.
     """
     findings = []
     for file, commands in _commands_by_file(context).items():
         counted: set = set()
+        changed_counts: dict = {}
         for command in commands:
             if command.is_placeholder:
                 continue
+            note = f"{command.comment} {command.annotation}"
             for stages in _command_pipelines(command):
                 for name in _list_reads(stages):
+                    if (
+                        name in changed_counts
+                        and any(_is_short_status(s) for s in stages)
+                        and _is_absence_gate(note)
+                    ):
+                        findings.append(_finding(
+                            check=22, severity=SEVERITY_WARNING, file=file, line=command.line,
+                            command=command.command,
+                            message=(
+                                f"This gate expects an empty git status over the path list {name!r}, "
+                                f"and line {changed_counts[name]} counts that list with a git diff. "
+                                "A diff count lists changed files only: it prints 0 on a sound list "
+                                "of unchanged files, and above 0 it means this status lists those "
+                                "files, so the two gates cannot both pass. Count the list with "
+                                "`git ls-files -c -o --exclude-standard -- | wc -l`, which holds "
+                                "before and after the edits"
+                            ),
+                        ))
                     if _counts_list(stages, name):
                         counted.add(name)
+                        if any(_is_working_tree_diff(s) for s in stages) and not _is_absence_gate(note):
+                            changed_counts.setdefault(name, command.line)
                         continue
                     if name in counted:
                         continue
@@ -782,6 +1074,8 @@ def _check22_path_list_read_before_counted(context) -> list:
                 for stage in stages:
                     if _is_count_stage(stage):
                         counted.update(_norm(t) for t in stage[1:] if not t.startswith("-"))
+                if _clears_status(stages):
+                    changed_counts.clear()
     return findings
 
 
@@ -1053,6 +1347,169 @@ def _check25_tolerance_word_without_numeric_band(context) -> list:
     return findings
 
 
+def _logical_lines(text: str) -> list:
+    """Return ``(first line number, text)`` for each logical line of a file.
+    A line that ends in a backslash joins the next line. A line that starts
+    with an argument such as ``glob='...'`` joins a native Grep call above it."""
+    lines: list = []
+    for number, raw in enumerate(text.split("\n"), start=1):
+        line = raw.rstrip("\r")
+        if lines:
+            start, previous = lines[-1]
+            if previous.rstrip().endswith("\\") or (
+                _GREP_CALL_START_RE.search(previous) and _CONTINUATION_RE.match(line)
+            ):
+                lines[-1] = (start, previous.rstrip().rstrip("\\") + " " + line.lstrip("> \t"))
+                continue
+        lines.append((number, line))
+    return lines
+
+
+def _grep_calls(text: str):
+    """Yield the argument dict of each native Grep call on a logical line. A
+    call runs from its ``Grep`` word to the next call, and has a pattern."""
+    starts = [m.start() for m in _GREP_CALL_START_RE.finditer(text)]
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(text)
+        args: dict = {}
+        for match in _GREP_ARG_RE.finditer(text[start:end]):
+            args.setdefault(match.group(1), match.group(3))
+        if "pattern" in args:
+            yield args
+
+
+def _uncounted_zones(text: str) -> list:
+    """The ``--exempt`` zones of each sweep-script run on the line that state
+    no ``=<family>:<n>`` count. A run with ``--diff`` is skipped: the script
+    refuses a zone count in diff mode."""
+    first = text.find(_LEAK_SCRIPT)
+    if first < 0 or not _PYTHON_WORD_RE.search(text[:first]):
+        return []
+    zones = []
+    for segment in text[first:].split(_LEAK_SCRIPT)[1:]:
+        if _DIFF_MODE_RE.search(segment):
+            continue
+        for match in _EXEMPT_VALUE_RE.finditer(segment):
+            value = next(group for group in match.groups() if group is not None)
+            if match.group(3) is not None:
+                value = value.rstrip(_VALUE_TRAILING_PUNCTUATION)
+            if not _ZONE_COUNT_RE.search(value):
+                zones.append(value)
+    return zones
+
+
+_BRACE_RE = re.compile(r"\{([^{}]*)\}")
+
+
+def _brace_alternatives(glob_body: str) -> list:
+    """The glob with each ``{a,b}`` group expanded, as the native Grep ``glob``
+    argument expands it. ``fnmatch`` has no brace syntax, so each alternative
+    is matched on its own."""
+    match = _BRACE_RE.search(glob_body)
+    if match is None:
+        return [glob_body]
+    head, tail = glob_body[:match.start()], glob_body[match.end():]
+    return [
+        expanded
+        for option in match.group(1).split(",")
+        for expanded in _brace_alternatives(head + option + tail)
+    ]
+
+
+def _exclusion_covered(glob_body: str, count_paths: list) -> bool:
+    """True when every zone of the excluded glob holds a count row's path. A
+    ``{a,b}`` group is two zones, and each needs its own count. Backslashes
+    read as ``/``, ``**`` as ``*``, and a body that does not start with ``*``
+    or ``/`` matches at any depth. A path that names a directory matches the
+    zone through a child of it."""
+    return all(_zone_covered(zone, count_paths) for zone in _brace_alternatives(glob_body))
+
+
+def _zone_covered(glob_body: str, count_paths: list) -> bool:
+    body = glob_body.replace("\\", "/").replace("**", "*")
+    bodies = [body] if body.startswith(("*", "/")) else [body, "*/" + body]
+    for raw in count_paths:
+        path = raw.replace("\\", "/").rstrip("/")
+        for candidate in bodies:
+            if fnmatch.fnmatchcase(path, candidate) or fnmatch.fnmatchcase(path + "/x", candidate):
+                return True
+    return False
+
+
+def _check83_exemption_without_count_clause(context) -> list:
+    """Check 83 -- a task-file gate row declares an identifier exemption with
+    no count clause (references/artifact-self-containment.md, section
+    "7. Exemptions", the two-clause constraint). An exclusion alone passes on a
+    tree where the exempt literal was deleted or its path mistyped, so the
+    exempt set needs a stated count too. Two forms are read:
+
+    1. A ``check_identifier_leaks.py`` run without ``--diff`` whose
+       ``--exempt`` zone does not end in ``=<family>:<n>``. One finding per
+       line, naming each such zone.
+    2. A native ``Grep`` call whose ``glob`` starts with ``!``, where the same
+       task file holds no count row over the excluded path. A count row is a
+       Grep call with ``output_mode='count'``, a path, and no negated glob.
+
+    A row whose own text says ``not an exemption:`` and a reason waives form 2
+    only: an ``--exempt`` zone of the sweep script is an identifier exemption
+    by definition. A line holding WRONG is a counter-example and is skipped.
+    Task files are the files whose first heading starts ``# Task:``. ERROR.
+    """
+    root = Path(context.plan_root)
+    findings = []
+    for path in context.markdown_files():
+        if not _is_task_file(path):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            rel = path.name
+        rows = [(n, line) for n, line in _logical_lines(text) if "WRONG" not in line]
+        count_paths = [
+            args["path"]
+            for _, line in rows
+            for args in _grep_calls(line)
+            if args.get("output_mode") == "count" and "path" in args
+            and not args.get("glob", "").startswith("!")
+        ]
+        for number, line in rows:
+            zones = _uncounted_zones(line)
+            if zones:
+                findings.append(_finding(
+                    check=83, severity=SEVERITY_ERROR, file=rel, line=number,
+                    command=line.strip(),
+                    message=(
+                        f"This sweep run exempts {', '.join(zones)} with no stated count. "
+                        "An exemption alone passes when the exempt literal is deleted or "
+                        "the zone path is mistyped. Write each zone as "
+                        "<zone>=<family>:<n>, with n the hit lines the zone must hold"
+                    ),
+                ))
+            if _EXEMPTION_MARKER_RE.search(line):
+                continue
+            for args in _grep_calls(line):
+                glob = args.get("glob", "")
+                if not glob.startswith("!") or _exclusion_covered(glob[1:], count_paths):
+                    continue
+                findings.append(_finding(
+                    check=83, severity=SEVERITY_ERROR, file=rel, line=number,
+                    command=line.strip(),
+                    message=(
+                        f"This Grep row excludes {glob!r}, and no row in this task file "
+                        "counts the excluded path with output_mode='count'. An exclusion "
+                        "alone passes when the exempt literal is deleted or the glob is "
+                        "mistyped. Add a count row over the excluded path with its expected "
+                        "number, or mark a row whose exclusion is no identifier exemption "
+                        "with '# not an exemption: <reason>'"
+                    ),
+                ))
+    return findings
+
+
 def _pytest_args(stage):
     """The arguments after ``pytest`` in a stage, or None when the stage does
     not run pytest. ``python -m pytest``, ``uv run pytest`` and a path-prefixed
@@ -1254,7 +1711,7 @@ def _check41_star_import_then_private_name(context) -> list:
 
 CHECKS = [
     _check18_diff_property_gate_over_untracked_path,
-    _check19_intent_to_add_before_comment_only_diff,
+    _check19_intent_to_add_before_diff_property,
     _check20_count_grep_chained_with_and,
     _check21_diff_gate_not_baseline_pinned,
     _check22_path_list_read_before_counted,
@@ -1265,4 +1722,5 @@ CHECKS = [
     _check40_selector_paired_with_pass_count,
     _check41_star_import_then_private_name,
     _check78_grep_digit_escape_without_perl,
+    _check83_exemption_without_count_clause,
 ]

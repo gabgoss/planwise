@@ -213,6 +213,7 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Phase 3 premise probe fails | Documented skip |
 | Phase 3 scoped-rule verdict `inject` or `none` | Proceed. An `inject` verdict carries the listed rules into the fix-agent prompt |
 | Phase 3 scoped-rule verdict `placement` | Documented skip. The evidence names the destination, the rule or content tree, and an interactive `/planwise backlog <id>` run as the way to approve the path |
+| Phase 3 `gate_scope:` finding | Proceed. Before Route B, rewrite the named gate over the item's own files, or mark its folder reading as printed. For an empty reading with no positive control, add its control beside the gate. Name each rewrite in `Reason:` and in the close record |
 | Phase 3 acceptance criteria already met | Unattended close (§ Unattended close): every criterion's proving command is run, the record is written under `## Resolution`, and the item is closed `COMPLETE`; the refine step closes an item whose preflight proved every criterion MET the same way, with the close record under `## Resolution` |
 | Phase 3 conditional check resolves to close | Documented skip. The evidence is the item's `Conditional:` lines. Never an unattended close: a resolved conditional is not a met criterion |
 | Refine step returns `QUESTIONS` | Written into `## Open Questions`; skip with the short note; no `--decision` |

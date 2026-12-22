@@ -66,6 +66,7 @@ from item_shape import (
     compute_item_shape,
     read_item_sections,  # noqa: F401 -- re-exported for callers of score_backlog
 )
+from lint_gate_checks_ownset import item_findings
 from markdown_parser import (
     normalize_id,
     parse_markdown_table,
@@ -988,6 +989,10 @@ def compute_route_signals(
     The result's `ready_to_close` is `ready_to_close_block` over it: None for
     an item that is no decomposed parent, and for a caller that passes nothing.
     It never changes the route letter either.
+
+    With `config` and a readable body, the result carries `gate_scope`, the
+    Check 79 and Check 80 findings of the item (`gate_scope_findings`); otherwise None. It
+    never changes the route letter.
     """
     raw_body = frontmatter.get("_body") or ""
     loop_body, _ = strip_loop_sections(raw_body)
@@ -1083,6 +1088,14 @@ def compute_route_signals(
         ),
     )
 
+    scoped = (
+        None
+        if config is None
+        else scoped_rules_block(
+            item["id"], raw_body, config, approved=frontmatter.get("placement_approved")
+        )
+    )
+
     return {
         "id": item["id"],
         "body_available": body_available,
@@ -1123,14 +1136,39 @@ def compute_route_signals(
         "routable": None if open_blockers is None else not open_blockers,
         "ready_to_close": ready_to_close_block(frontmatter, blocking_rows),
         "hint": hint,
-        "scoped_rules": (
+        "scoped_rules": scoped,
+        "gate_scope": (
             None
-            if config is None
-            else scoped_rules_block(
-                item["id"], raw_body, config, approved=frontmatter.get("placement_approved")
-            )
+            if scoped is None or not body_available
+            else gate_scope_findings(item, raw_body, line_count, config, scoped)
         ),
     }
+
+
+def _item_file(item: dict, config: dict) -> Path:
+    """The item's file, from its index row's Files link. A row with no link, or a
+    config with no backlog folder, names a file under the project root."""
+    backlog_dir = config.get("_backlog_dir")
+    found = (
+        get_first_file_path(item, Path(backlog_dir))
+        if backlog_dir and item.get("files_raw")
+        else None
+    )
+    return found or Path(config["_project_root"]) / f"{item['id']}.md"
+
+
+def gate_scope_findings(item: dict, raw_body: str, line_count, config: dict, scoped: dict) -> list[dict]:
+    """Checks 79 and 80 over one backlog item (`lint_gate_checks_ownset.item_findings`):
+    each asserted `## Verification` or `## Acceptance Criteria` gate that reads a
+    folder the item's `## Files Touched` table does not name, and each empty-asserted
+    `git diff` or `git status` line with no positive control. The table rows are
+    the `scoped` block's destinations when it took them from the table, and none
+    otherwise. Each finding's `line` counts the lines of the file, so the
+    frontmatter lines that `_body` leaves out are added back."""
+    rows = [dest["path"] for dest in scoped["destinations"]] if scoped["source"] == "files-touched" else []
+    offset = 0 if line_count is None else line_count - raw_body.count("\n")
+    findings = item_findings(raw_body, rows, config["_project_root"], _item_file(item, config))
+    return [{**finding, "line": finding["line"] + offset} for finding in findings]
 
 
 ROUTE_LEGEND = (
@@ -1217,6 +1255,18 @@ def _format_scoped_rules(block: dict | None) -> list[str]:
         )
     lines.append(f"  rules_to_inject:   {', '.join(block['rules_to_inject']) or 'none'}")
     return lines
+
+
+def _format_gate_scope(findings: list[dict] | None) -> list[str]:
+    """The `gate_scope:` lines of the `--route --id N` detail: one per finding."""
+    if findings is None:
+        return ["  gate_scope:        (not computed)"]
+    if not findings:
+        return ["  gate_scope:        none"]
+    return [
+        f"  gate_scope:        {f['severity']} L{f['line']} `{f['command']}`: {f['message']}"
+        for f in findings
+    ]
 
 
 def _format_shape(shape: dict) -> list[str]:
@@ -1313,6 +1363,7 @@ def format_route_detail(signals: dict, score: int) -> str:
             f"stale: {'unknown' if hint['stale'] is None else yes_no(hint['stale'])}"
         )
     lines.extend(_format_scoped_rules(signals.get("scoped_rules")))
+    lines.extend(_format_gate_scope(signals.get("gate_scope")))
     if not signals["body_available"]:
         lines.append("  (item body unavailable -- frontmatter did not parse; body signals are empty)")
     return "\n".join(lines)
