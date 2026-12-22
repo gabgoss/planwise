@@ -3,7 +3,9 @@
 
 `/planwise run` closeout (Step 4.1) calls this once, before Step 4.3 marks
 the current session COMPLETE. The script reads the nearest Master Plan's
-`## Session Completion Tracking` table, treats the closing session as
+`## Session Completion Tracking` table, together with the tables of its
+`-Master-Plan-Part-N-` files (first, in Part-number order, because the
+rows of closed sprints move there), treats the closing session as
 complete, and picks the first later row whose status is not COMPLETE. It
 then maps that row to its orchestration file on disk, so the run can end
 with a copy-ready command even when the next session sits in the next
@@ -22,7 +24,8 @@ Output: the first line is exactly one of these.
 When a session ordered before the closing one is not COMPLETE, an
 `Unfinished earlier: {label}; {label}` line follows and names each one. It
 never changes the first line.
-When the tracking table or the Master Plan is absent, a `Coverage:` line
+When the Master Plan is absent, when no file of the plan holds a tracking
+table, or when a file's table starts but does not parse, a `Coverage:` line
 comes last and names the fallback used. Session order then comes from the
 orchestration file names, and status from each orchestration's `Status:`.
 
@@ -40,13 +43,13 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
-from check_prior_sprint_outputs import _parse_tracking_table
+from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
 from config_loader import load_config
 
 _ORCH_RE = re.compile(r"-S(\d+)-(\d+)-Orchestration\.md$")
 _SPRINT_CELL_RE = re.compile(r"Sprint-(\d+)|\bS(\d+)\b")
 _SESSION_CELL_RE = re.compile(r"Session-(\d+)|\bS\d+-(\d+)\b")
-_STATUS_LINE_RE = re.compile(r"^\**Status:?\**:?\s*(.+)$", re.MULTILINE)
+_STATUS_LINE_RE = re.compile(r"^\**Status:?\**:?\s*([^\r\n][^\n]*?)(?=\r?$)", re.MULTILINE)
 
 RUN_PREFIX = "/planwise:planwise run @"
 
@@ -138,9 +141,7 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
     on_disk = scan_orchestrations(plan_dir)
     rows = None
     if master_plan is not None:
-        rows = _parse_tracking_table(
-            master_plan.read_text(encoding="utf-8", errors="replace")
-        )
+        rows = read_plan_tracking_rows(plan_group_files(master_plan))
 
     coverage: list[str] = []
     if rows is not None:
@@ -162,7 +163,7 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
         unfinished = [label for _, label in _open_rows(earlier)]
     else:
         reason = "no Master Plan" if master_plan is None else (
-            f"no Session Completion Tracking table in {master_plan.name}"
+            f"no Session Completion Tracking table in {master_plan.name} or its Part files"
         )
         coverage.append(
             f"Coverage: {reason}; sessions ordered by orchestration file name, "
@@ -207,11 +208,12 @@ def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
         ]
     plan_dir = master_plan.parent
     on_disk = scan_orchestrations(plan_dir)
-    rows = _parse_tracking_table(master_plan.read_text(encoding="utf-8", errors="replace"))
+    rows = read_plan_tracking_rows(plan_group_files(master_plan))
     if rows is None:
         notes = [
             (
-                f"Coverage: no Session Completion Tracking table in {master_plan.name}; "
+                f"Coverage: no Session Completion Tracking table in {master_plan.name} "
+                "or its Part files; "
                 "sessions ordered by orchestration file name, status read from "
                 "each orchestration's Status: line."
             )

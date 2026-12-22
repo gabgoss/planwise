@@ -67,7 +67,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
-from lint_gate_checks_commands import _grep_digit_escape_as_letter
+from lint_gate_checks_commands import (
+    _EMPTY_EXPECT_RE,
+    _WORDED_EXPECT_RE,
+    _Expectation,
+    _grep_digit_escape_as_letter,
+    _is_absence_gate,
+    _parse_expectation,
+)
 from lint_gate_git_policy import git_refusal, hardened_git_argv_env
 from lint_gate_grep_tool import measured_value as grep_tool_measured_value
 from lint_gate_grep_tool import parse_grep_call, run_grep_call, translate_posix_classes
@@ -848,37 +855,25 @@ _PRE_EDIT_DEFERRAL_RE = re.compile(
     r"|tbd\b|todo\b|to\s+be\s+(?:measured|determined))",
     re.IGNORECASE,
 )
-# An absence gate whose pre-edit reading is already empty has never shown that
-# it can see a match. A ``control: {value}`` token beside ``pre-edit:`` records
-# the second run, in which the gate found a match that was present. The
-# parenthesised note is optional, as it is on ``pre-edit``.
+# A gate whose pre-edit reading is empty has never shown that it can see a
+# match: an absence gate that already reads its expected empty result, and a
+# presence gate whose 0 is also what a pattern that can never match reads. A
+# ``control: {value}`` token beside ``pre-edit:`` records the second run, in
+# which the gate found a match that was present. The parenthesised note is
+# optional, as it is on ``pre-edit``.
 _CONTROL_RE = re.compile(r"\bcontrol(?:\s*\([^)]*\))?:\s*(\d+)")
-# A worded expectation of an empty result: ``expect empty``, ``MUST print
-# nothing``, ``expect No files found``.
-_EMPTY_EXPECT_RE = re.compile(
-    r"(?i)\b(?:expect|MUST)\b[^\n]{0,20}?"
-    r"(?:\b(?:empty|nothing|no output|zero lines|zero matches)\b|No (?:files|matches) found)"
-)
 # The text after the ``pre-edit:`` token, when it records an empty reading.
 _EMPTY_READING_RE = re.compile(
     r"(?i)^\(?\s*(?:0\b|empty|nothing|none\b|no output|no files found|no matches found)"
 )
 _INVARIANT_TOKEN = "invariant:"
+# The token as a whole word, so ``no_invariant:`` does not exempt a presence gate.
+_INVARIANT_WORD_RE = re.compile(r"\binvariant:")
 _BASELINE_RE = re.compile(r"baseline:\s*(\d+)", re.IGNORECASE)
-
-# ``expect 0``, ``expect >=1`` and the colon form ``expect: 0`` / ``expect: >= 1``.
-_EXPECT_KEYWORD_RE = re.compile(
-    r"expect\s*:?\s*(>=|<=|==|>|<|≥|≤)?\s*(\d+)", re.IGNORECASE
-)
-# ``MUST be 0`` and ``MUST be >= 1``. The upper-case word is the signal, so prose
-# that says "must be" in passing is not read as an expectation.
-_MUST_BE_RE = re.compile(r"\bMUST\s+be\s*(>=|<=|==|>|<|≥|≤)?\s*(\d+)")
-_BARE_COMPARATOR_RE = re.compile(r"(?<![\w.])(>=|<=|≥|≤)\s*(\d+)")
-_BARE_NUMBER_ONLY_RE = re.compile(r"^#?\s*(\d+)\s*$")
 
 _SECTION_ANCHOR_RE = re.compile(r"§(\d+)(?:\.(\d+))?")
 _MD_LINK_RE = re.compile(r"[\w./\\-]+\.md")
-_OUTPUT_FIELD_RE = re.compile(r"^\*\*Output:\*\*\s*(.+)$", re.MULTILINE)
+_OUTPUT_FIELD_RE = re.compile(r"^\*\*Output:\*\*\s*([^\r\n][^\n]*?)(?=\r?$)", re.MULTILINE)
 _BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s")
 _LEGEND_LINE_RE = re.compile(r"^\s*(?:[-*>]\s+)?(?:\*\*)?legend\b", re.IGNORECASE)
@@ -888,62 +883,6 @@ _TABLE_SEPARATOR_RE = re.compile(
 )
 
 _RECURSIVE_FLAG_CHARS = frozenset("rR")
-
-
-@dataclass
-class _Expectation:
-    """A parsed ``{comparator}{value}`` reading lifted out of a gate's own
-    comment or annotation text."""
-
-    comparator: str | None
-    value: int
-
-    def satisfies(self, measured: int) -> bool:
-        if self.comparator in (None, "=="):
-            return measured == self.value
-        if self.comparator == ">=":
-            return measured >= self.value
-        if self.comparator == "<=":
-            return measured <= self.value
-        if self.comparator == ">":
-            return measured > self.value
-        if self.comparator == "<":
-            return measured < self.value
-        return False
-
-
-def _normalize_comparator(token: str | None) -> str | None:
-    return {"≥": ">=", "≤": "<="}.get(token, token)
-
-
-def _parse_expectation(note: str):
-    """Read a stated expectation out of a gate's own comment/annotation text.
-
-    Tries the keyworded form first (``expect >=1``, ``expect 0``, ``expect: 0``),
-    then ``MUST be N`` (``MUST be >= N``), then the bare comparator form some
-    authors write without a keyword (``>=2``). A gate stating no expectation at
-    all -- prose only -- returns None, and a caller must treat that as "nothing
-    to evaluate", not as zero.
-    """
-    match = _EXPECT_KEYWORD_RE.search(note)
-    if not match:
-        match = _MUST_BE_RE.search(note)
-    if not match:
-        match = _BARE_COMPARATOR_RE.search(note)
-    if not match:
-        # A trailing-comment gate can be terse enough to state only the bare
-        # number and nothing else -- no "expect" keyword, no comparator
-        # symbol. Treat a comment/annotation pair that reduces (once the
-        # leading '#' and surrounding whitespace are stripped) to nothing
-        # but digits as an implicit equality expectation. Anything with
-        # additional words does not match this, so it cannot mask an
-        # unparseable gate as a false zero.
-        bare = _BARE_NUMBER_ONLY_RE.match(note.strip())
-        if not bare:
-            return None
-        return _Expectation(None, int(bare.group(1)))
-    comparator, value = match.group(1), match.group(2)
-    return _Expectation(_normalize_comparator(comparator), int(value))
 
 
 def _static_argv(command_text: str):
@@ -1312,27 +1251,43 @@ _COMMAND_FLAG_RE = re.compile(r"(?:^|\s)-\S")
 
 def _states_expectation(note: str) -> bool:
     """True when a note states a numeric expectation or a worded empty one."""
-    return _parse_expectation(note) is not None or bool(_EMPTY_EXPECT_RE.search(note))
+    return _parse_expectation(note) is not None or bool(_WORDED_EXPECT_RE.search(note))
 
 
-def _is_absence_gate(note: str) -> bool:
-    """True when a note expects an empty result: a zero with no comparator or
-    ``==``, or a worded expectation such as ``expect empty``."""
+def _is_presence_gate(note: str) -> bool:
+    """True when a note states a numeric expectation that a reading of 0 does
+    not satisfy, such as ``expect >=1``, ``expect > 0`` or ``expect 2``, or a
+    worded expectation that is not an empty one, such as ``expect non-empty``
+    or ``MUST print the line and nothing else``."""
     expectation = _parse_expectation(note)
-    if expectation is not None and expectation.value == 0 and expectation.comparator in (None, "=="):
-        return True
-    return bool(_EMPTY_EXPECT_RE.search(note))
+    if expectation is not None:
+        return not expectation.satisfies(0)
+    return bool(_WORDED_EXPECT_RE.search(note)) and not _EMPTY_EXPECT_RE.search(note)
 
 
 def _absence_control_message(subject: str, note: str, reading_start: int):
-    """The Check 2 message for an absence gate whose measured ``pre-edit:``
-    reading is already empty, or None. Such a gate has never shown that it can
-    see a match, so it needs a ``control:`` run in which a match was present.
-    A control of 0 saw nothing and proves nothing."""
-    if not _is_absence_gate(note) or not _EMPTY_READING_RE.match(note[reading_start:].lstrip()):
+    """The Check 2 message for a gate whose measured ``pre-edit:`` reading is
+    empty and that has never shown it can see a match, or None.
+
+    Two kinds of gate qualify. An absence gate expects the empty result it
+    already reads. A presence gate expects a match, and its empty reading is
+    also what a pattern that can never match gives; ``invariant:`` exempts
+    it. Either needs a ``control:`` run in which a match was present. A
+    control of 0 saw nothing and proves nothing."""
+    if not _EMPTY_READING_RE.match(note[reading_start:].lstrip()):
+        return None
+    absence = _is_absence_gate(note)
+    if not absence and (not _is_presence_gate(note) or _INVARIANT_WORD_RE.search(note)):
         return None
     control = _CONTROL_RE.search(note)
     if control is None:
+        if not absence:
+            return (
+                f"This {subject}'s pre-edit reading is empty, the same reading a "
+                "pattern that can never match gives, and it records no control "
+                "run; run it once on a scratch copy of the target with the intended "
+                "line added, and write 'control: {value}' beside 'pre-edit:'"
+            )
         return (
             f"This {subject}'s pre-edit reading already equals its expected empty "
             "result and records no control run; run it once with a match present "
@@ -1523,6 +1478,13 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
     in which a match was present. A missing control and a control of 0 each
     draw a WARNING. A gate whose pre-edit reading is not empty needs no
     control, because that reading already came from a run with a match.
+
+    The same finding covers a presence gate, one whose expectation a reading
+    of 0 does not satisfy or whose worded expectation is not an empty one
+    (``expect non-empty``), when its ``pre-edit:`` reading is empty. That 0 is
+    the reading a pattern that can never match gives too, so the gate needs a
+    control run on a scratch copy of the target with the intended line added.
+    A note that carries ``invariant:`` exempts a presence gate.
     """
     findings = []
     for command in context.commands:
@@ -1952,8 +1914,9 @@ def _session_state_reader():
     """Return a function that says whether Checks 1 and 66 may compare a task's
     gates with the live tree.
 
-    It reads the nearest Master Plan's Session Completion Tracking table with
-    the readers ``token_saver_scan`` uses for its COMPLETE-session skip. They
+    It reads the Session Completion Tracking tables of the nearest Master Plan
+    and its ``-Master-Plan-Part-N-`` files with the readers
+    ``token_saver_scan`` uses for its COMPLETE-session skip. They
     are imported here rather than at module load: the import pulls in the
     Master Plan readers, which only these two checks need. Importing it loads no
     module that imports this linter, so running the linter as ``__main__``
@@ -1964,8 +1927,8 @@ def _session_state_reader():
     live tree need not hold the pre-task state. A task with no session folder,
     no Master Plan or no row has no recorded state, so it returns True.
     """
+    from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
     from token_saver_scan import (
-        _parse_tracking_table,
         find_master_plan,
         session_key,
         task_session_key,
@@ -1977,9 +1940,9 @@ def _session_state_reader():
         if master_plan not in cache:
             table: dict = {}
             try:
-                rows = _parse_tracking_table(
-                    master_plan.read_text(encoding="utf-8", errors="replace")
-                )
+                # A row duplicated in a Part file and the main file reads
+                # as the main file's copy.
+                rows = read_plan_tracking_rows(plan_group_files(master_plan))
             except OSError:
                 rows = []
             for cells in rows or []:

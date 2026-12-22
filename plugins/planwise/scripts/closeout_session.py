@@ -63,7 +63,7 @@ _ID_IN_TEXT_RE = re.compile(
     r"(?<![A-Za-z0-9-])(?P<abbrev>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*?)-S(?P<sprint>\d{2})"
     r"(?:-(?P<session>\d{2}))?(?:-(?P<task>\d{2}))?(?![A-Za-z0-9])"
 )
-_SESSION_STATUS_RE = re.compile(r"^\*\*Session Status:\*\*[ \t]*(\S.*)$", re.MULTILINE)
+_SESSION_STATUS_RE = re.compile(r"^\*\*Session Status:\*\*[ \t]*(\S[^\n]*?)(?=\r?$)", re.MULTILINE)
 _FLAG_NUMBER_RE = re.compile(r"^F?(\d+)$")
 _STATUS_PREFIX = "**Status:** "
 _COMPLETE_ROW_STATUS = "✅ COMPLETE"

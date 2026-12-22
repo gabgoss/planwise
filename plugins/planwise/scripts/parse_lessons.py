@@ -34,8 +34,8 @@ Public surface: `LESSON_ROW_RE`, `LESSON_FILE_RE`, `format_id`,
 `parse_legacy_master_table`, `parse_generated_table`, `Row`,
 `generated_index_files`, `parse_index`, `ParsedIndex`,
 `collect_all_known_ids`, `compute_next_id`, `list_lessons_by_status`,
-`resolve_owners`, and a CLI (`--config`, `--next-id`, `--json`, `--status`,
-`--owners`).
+`resolve_owners`, `check_pointers`, and a CLI (`--config`, `--next-id`,
+`--json`, `--status`, `--owners`, `--pointer-check`, `--base`).
 
 The two read views answer the curate workflow's questions without a one-off
 script. `--status VALUE` lists each lesson whose frontmatter status equals
@@ -43,12 +43,23 @@ VALUE. `--owners` resolves each lesson's `promoted-to:` ids to the backlog
 item file (by id prefix, in the backlog and its `Archive/`) and prints that
 item's status, or `MISSING` when no file matches. Both read the lesson files
 through the CRLF-safe `lessons_index_scan` reader.
+
+`--pointer-check [--base REV]` checks the lesson pointer fields against the
+promotion log. Every lesson whose status is `applied`, `rule` or `promoted`
+and whose `applied-as:` holds a landed value (not `null` and not only a
+`PENDING:` marker) needs a row in the promotion-log file
+`migrate_lessons_support.log_destination` names. No lesson may carry a
+`rule-as:` frontmatter key its file did not carry at REV (default HEAD). Exit
+0 clean, 1 on a finding or an unreadable lesson or log file, 3 when a clause
+did not run: no promotion log, no git work tree, a REV that names no commit,
+or a lessons folder that holds no tracked file at REV.
 """
 
 import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -643,6 +654,184 @@ def resolve_owners(config: dict, records: list) -> list:
     return resolved
 
 
+# The statuses whose `applied-as:` value is checked against the promotion log.
+# `promoted` is included because a lesson can land while its owner is still open.
+_LANDED_STATUSES = ("applied", "rule", "promoted")
+_PENDING_PREFIX = "PENDING:"
+_NO_VALUE = ("", "null", "~")
+_RULE_AS_KEY_RE = r"^rule-as:"
+
+
+class _ClauseDidNotRun(Exception):
+    """A clause of the pointer check could not run; the message says why."""
+
+
+def _landed_values(raw: str) -> list:
+    """The artifact values of a raw `applied-as:` text: a scalar or a list,
+    with `null`, `~`, empty and `PENDING:` markers left out. A comment-only
+    line is dropped first, because the frontmatter reader appends one to the
+    key above it."""
+    from lessons_index_scan import (
+        _parse_list_field,
+        _strip_inline_comment,
+        _strip_quotes,
+    )
+
+    kept = "\n".join(line for line in raw.split("\n") if not line.lstrip().startswith("#"))
+    value = _strip_inline_comment(kept).strip()
+    values = _parse_list_field(value) if value.startswith(("[", "-")) else [_strip_quotes(value)]
+    return [v.strip() for v in values
+            if v.strip().lower() not in _NO_VALUE and not v.strip().startswith(_PENDING_PREFIX)]
+
+
+def _git(args: list, cwd) -> subprocess.CompletedProcess:
+    """Run git with an argument list and no shell. A missing git binary is a
+    clause that did not run, never a finding."""
+    try:
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False)
+    except OSError as exc:
+        raise _ClauseDidNotRun(f"git could not be started: {exc}") from exc
+
+
+def _has_frontmatter_key(text: str, key: str) -> bool:
+    """True when `text` opens with a frontmatter block that holds `key`. A
+    line in the body that starts with the key does not count."""
+    from frontmatter_parser import parse_frontmatter_map, split_frontmatter_block
+
+    parts = split_frontmatter_block(text.replace("\r\n", "\n"))
+    fm_map = parse_frontmatter_map(parts[0]) if parts is not None else None
+    return fm_map is not None and key in fm_map
+
+
+def _rule_as_ids_at_base(lessons_dir, base: str) -> set:
+    """The lesson ids whose file carried a `rule-as:` frontmatter key at
+    `base`. One `git grep` lists the files with a matching line, and each
+    one's frontmatter at `base` is then read, so a body line does not count.
+    Colour and path quoting are switched off and the records are NUL-split,
+    so a user's git config cannot change the parse. Raises
+    `_ClauseDidNotRun` when the folder is not in a git work tree, `base`
+    names no commit, or the folder holds no tracked file at `base`."""
+    inside = _git(["rev-parse", "--is-inside-work-tree"], lessons_dir)
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        raise _ClauseDidNotRun(f"{Path(lessons_dir).as_posix()} is not inside a git work tree")
+    if _git(["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"], lessons_dir).returncode != 0:
+        raise _ClauseDidNotRun(f"base {base} does not resolve to a commit")
+    tracked = _git(["ls-tree", "--name-only", base, "--", "."], lessons_dir)
+    if tracked.returncode != 0 or not tracked.stdout.strip():
+        raise _ClauseDidNotRun(f"{Path(lessons_dir).as_posix()} holds no tracked file at base {base}")
+    grep = _git(["-c", "core.quotePath=false", "grep", "--no-color", "-z", "-l", "--full-name",
+                 "-E", _RULE_AS_KEY_RE, base, "--", "."], lessons_dir)
+    if grep.returncode not in (0, 1):  # 1 = no file matched
+        raise _ClauseDidNotRun(f"git grep at {base} failed: {grep.stderr.strip()}")
+    ids = set()
+    for record in filter(None, grep.stdout.split("\0")):
+        # `<rev>:<path from the repo root>`, which `git show` reads as one object
+        # name. A revision name cannot hold a colon, so the path follows the first.
+        match = LESSON_FILE_RE.match(record.split(":", 1)[-1].rsplit("/", 1)[-1])
+        if match is None:
+            continue
+        blob = _git(["show", record], lessons_dir)
+        if blob.returncode != 0:
+            raise _ClauseDidNotRun(f"git show {record} failed: {blob.stderr.strip()}")
+        if _has_frontmatter_key(blob.stdout, "rule-as"):
+            ids.add(int(match.group(1)))
+    return ids
+
+
+def check_pointers(config: dict, base: str = "HEAD") -> dict:
+    """The pointer check over every lesson in the working directory and
+    `Archive/`. Clause (a): each lesson whose status is `applied`, `rule` or
+    `promoted` and whose `applied-as:` holds a landed value has at least one
+    row in the promotion-log file `migrate_lessons_support.log_destination`
+    names for its id. Presence is per lesson, not per (lesson, artifact)
+    pair, because a landed value may name a file that was later renamed or
+    split. Clause (b): no lesson carries a `rule-as:` frontmatter key that
+    its file did not carry at `base`; the base side is matched by lesson id,
+    so a file moved to `Archive/` since `base` keeps its key.
+
+    Returns `{"findings", "landed", "rule_as_read", "base", "log_ran",
+    "rule_as_ran", "not_run"}`. Each finding is `{"id", "kind", "path"}` with
+    `kind` `no-log-row` or `adds-rule-as`. `not_run` names each clause that
+    could not run and why. Raises `LessonsGeneratorError` naming every lesson
+    file whose frontmatter cannot be read, and `migrate_lessons_support.Refusal`
+    for a promotion-log file that cannot be read.
+
+    The imports are function-local: `promotion_log` and `lessons_index_scan`
+    import this module at their top level.
+    """
+    from lessons_index_scan import _read_frontmatter_map, scan_lessons
+    from lessons_index_schema import _resolve_valid_statuses
+    from migrate_lessons_support import _promotion_log_filename, log_destination
+    from promotion_log import _read_rows, _read_text
+
+    lessons_dir = config["_lessons_dir"]
+    index_path = config["_lessons_index"]
+    scanned = scan_lessons(lessons_dir, lessons_dir / "Archive", index_path, _resolve_valid_statuses(config))
+    naming = _index_naming(Path(index_path))
+
+    not_run = []
+    hub = lessons_dir / _promotion_log_filename(naming)
+    log_ran = hub.is_file()
+    if not log_ran:
+        not_run.append(f"log clause did not run: the promotion log {hub.as_posix()} does not exist")
+    try:
+        base_ids = _rule_as_ids_at_base(lessons_dir, base)
+        rule_as_ran = True
+    except _ClauseDidNotRun as exc:
+        base_ids, rule_as_ran = set(), False
+        not_run.append(f"rule-as clause did not run: {exc}")
+
+    logged: dict = {}
+    findings = []
+    landed = 0
+    rule_as_read = 0
+    for item in scanned.items:
+        raw_map = _read_frontmatter_map(item["_path"])
+        path = Path(item["_path"])
+        if item["status"] in _LANDED_STATUSES and _landed_values(raw_map.get("applied-as", "")):
+            landed += 1
+            if log_ran:
+                dest = lessons_dir / log_destination(item["id"], naming)
+                if dest not in logged:
+                    logged[dest] = ({row["lesson_id"] for row in _read_rows(_read_text(dest), dest)}
+                                    if dest.is_file() else set())
+                if item["id"] not in logged[dest]:
+                    findings.append({"id": item["id"], "kind": "no-log-row", "path": path})
+        if "rule-as" in raw_map:
+            rule_as_read += 1
+            if rule_as_ran and item["id"] not in base_ids:
+                findings.append({"id": item["id"], "kind": "adds-rule-as", "path": path})
+
+    return {"findings": findings, "landed": landed, "rule_as_read": rule_as_read, "base": base,
+            "log_ran": log_ran, "rule_as_ran": rule_as_ran, "not_run": not_run}
+
+
+def _run_pointer_check(config: dict, base: str) -> int:
+    """The `--pointer-check` CLI. Exit 0 clean, 1 on a finding or an
+    unreadable lesson or log file, 3 when a clause did not run."""
+    from lessons_index_schema import LessonsGeneratorError
+    from migrate_lessons_support import Refusal
+
+    try:
+        result = check_pointers(config, base)
+    except (LessonsGeneratorError, Refusal) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    for finding in result["findings"]:
+        print(f"{format_id(finding['id'])}\t{finding['kind']}\t{finding['path'].as_posix()}")
+    for reason in result["not_run"]:
+        print(reason)
+    count = len(result["findings"])
+    noun = "finding" if count == 1 else "findings"
+    rule_as = (f"{result['rule_as_read']} rule-as: keys read, base {base}" if result["rule_as_ran"]
+               else "rule-as clause did not run")
+    print(f"Pointer check: {count} {noun} ({result['landed']} landed lessons checked, {rule_as})")
+    if result["not_run"]:
+        return 3
+    return 1 if count else 0
+
+
 def _format_status_lines(records: list) -> list:
     return [f"{format_id(r['id'])}\t{r['status']}\t{Path(r['path']).as_posix()}" for r in records]
 
@@ -753,7 +942,28 @@ def main() -> int:
         help="Resolve each lesson's promoted-to ids to their backlog files and print each owner's status "
         "(`MISSING` when no file matches). Combine with --status to limit the lessons.",
     )
+    parser.add_argument(
+        "--pointer-check",
+        action="store_true",
+        help="Check that every landed lesson (status applied, rule or promoted, with an applied-as: value) "
+        "has a promotion-log row, and that no lesson gained a rule-as: key since --base. One "
+        "`LL-NNN<TAB>{no-log-row|adds-rule-as}<TAB>path` line per finding. Exit 0 clean, 1 on a finding "
+        "or an unreadable file, 3 when a clause did not run.",
+    )
+    parser.add_argument(
+        "--base",
+        type=str,
+        default=None,
+        metavar="REV",
+        help="The git revision the rule-as: clause of --pointer-check compares with (default HEAD).",
+    )
     args = parser.parse_args()
+    if args.base is not None and not args.pointer_check:
+        parser.error("--base needs --pointer-check")
+    if args.base is not None and not args.base.strip():
+        parser.error("--base needs a revision: it was given an empty value")
+    if args.pointer_check and (args.status is not None or args.owners or args.next_id):
+        parser.error("--pointer-check runs alone: drop --status, --owners and --next-id")
 
     config = load_config(Path(__file__))
     lessons_dir = config.get("_lessons_dir")
@@ -763,6 +973,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+
+    if args.pointer_check:
+        return _run_pointer_check(config, "HEAD" if args.base is None else args.base)
 
     if args.status is not None or args.owners:
         return _run_lesson_view(config, args.status, args.owners, args.json)

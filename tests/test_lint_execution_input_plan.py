@@ -365,6 +365,56 @@ def test_missing_plan_module_exits_3_at_run_time(tmp_path):
     assert "Traceback" not in proc.stderr
 
 
+GUARD = b"except ImportError as exc:"
+
+
+def _run_alone(tmp_path, source: bytes):
+    """Run ``source`` as the lint core, copied alone: no markdown_parser.py beside it."""
+    alone = tmp_path / "core-alone"
+    alone.mkdir()
+    script = alone / "lint_execution_input.py"
+    script.write_bytes(source)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-I",
+            str(script),
+            "--sprint",
+            str(tmp_path / SPRINT),
+            "--master-plan",
+            str(tmp_path / KEYS["master"]),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_missing_reader_module_exits_3_at_import(tmp_path):
+    """The core copied without markdown_parser.py: the guarded import exits 3, not a traceback."""
+    build(tmp_path, edited())
+    proc = _run_alone(tmp_path, (SCRIPTS / "lint_execution_input.py").read_bytes())
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert proc.stdout == ""
+    assert "cannot import a sibling module" in proc.stderr
+    assert "No module named 'markdown_parser'" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_unguarded_reader_import_ends_in_a_traceback(tmp_path):
+    """Known-bad arm: with the guard's except clause changed, the same run ends in a traceback."""
+    build(tmp_path, edited())
+    src = (SCRIPTS / "lint_execution_input.py").read_bytes()
+    assert src.count(GUARD) == 1
+    bad = src.replace(GUARD, b"except KeyError as exc:", 1)
+    assert bad != src
+    proc = _run_alone(tmp_path, bad)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Traceback" in proc.stderr
+
+
 # --------------------------------------------------------------------------- threshold-alignment
 
 

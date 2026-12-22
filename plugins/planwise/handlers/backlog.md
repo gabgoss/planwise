@@ -256,6 +256,8 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
 
    > **Placement decision needed:** destination `{path}` would be created under `{rule-file or content tree}`. Confirm the file belongs there before delegating.
 
+   Read the `gate_scope:` lines too. Each names a `## Verification` or Acceptance Criteria gate that asserts on a folder the item's `## Files Touched` table does not name. Before Route B, rewrite that gate over the item's own files, or mark the folder reading as printed. A line on an empty reading with no positive control asks for one more step: add its control beside the gate, over the gate's paths plus one known-dirty path. Name each rewrite in `Reason:`, also under automation, where it needs no prompt.
+
    **Promotion exemption.** An item is exempt from the `placement` verdict when an archived lesson names it in `promoted-to:` and that lesson's `promotion-target:` includes `rule`. The script finds the owning lessons under `{lessons_dir}` and `{lessons_dir}/Archive` and reports them in the block; `promote-batch` already decided the placement of such an item, and its existing-rule check chose between extending a rule and writing a new one. The exemption covers any destination tree.
 
    This gate applies regardless of route (Route A or Route B) — do not skip it. The verdict is the script's; override it only on a signal the script cannot see, and name that signal in `Reason:`.

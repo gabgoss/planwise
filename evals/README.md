@@ -38,6 +38,9 @@ regression-tests the tier-count gate runs its own nested marker-scoped pytest
 with `--collect-only` rather than actually executing the rows it counts. If either half regresses
 — a new case row without the skip guard, or a nested-subprocess selftest that
 drops `--collect-only` — the bare form silently starts spending money again.
+CI runs `tests/test_eval_marker_less_spend.py` on every PR. It runs the case
+rows marker-less against a stub `claude` and fails when a row's guard leaves
+the fixture, by counting the scratch roots built and the CLI calls made.
 
 The guard belongs in the **fixture**, not the test body. Pytest resolves a
 test's fixtures before entering its body, so a body-level skip runs only

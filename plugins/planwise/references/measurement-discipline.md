@@ -291,7 +291,7 @@ This is worse than a missing gate. A missing gate is visible in review; a gate t
 > ```
 > **Record that spanned-file count in the verification report, beside the gate's own result.** A real empty sweep and an empty sweep over an empty input set produce byte-identical output; the count is the only thing that tells them apart afterwards, and afterwards is when every reader arrives.
 >
-> Lint Check 50 in `scripts/lint_gate_checks_measure.py` flags a base operand with no `cat-file -e` resolve step, and a base diff with no spanned-file count.
+> Lint Check 50 in `scripts/lint_gate_checks_measure.py` flags a base operand with no `cat-file -e` resolve step, a base diff with no spanned-file count, and any other shell variable in a git gate that the same command line does not set.
 >
 > **Generalisation beyond git.** A variable used inside a command that remains *valid without it* is an unexploded failure — `git diff $BASE …` silently becomes a comparison against HEAD, `rm -rf "$PREFIX/"` silently targets the root, `curl "$BASE_URL/health"` silently probes a relative path. Where the degraded form fails **loudly**, a presence guard is proportionate. Where it fails in the **passing** direction, it is not: the whole risk is that nothing announces the degradation, and `test -n` is a check against the one failure mode that would have announced itself anyway.
 

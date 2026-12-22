@@ -49,7 +49,7 @@ class RuleComparatorProtocolTests(unittest.TestCase):
 
     def test_sibling_step_names_its_bound_and_depth(self):
         text = _read_agent()
-        match = re.search(r"^## Step 3b\b.*$", text, re.MULTILINE)
+        match = re.search(r"^## Step 3b\b[^\n]*?(?=\r?$)", text, re.MULTILINE)
         self.assertIsNotNone(match, "no Step 3b heading in the agent body")
         start = match.end()
         nxt = re.search(r"^## ", text[start:], re.MULTILINE)
@@ -73,7 +73,7 @@ class RuleComparatorProtocolTests(unittest.TestCase):
 
     def _step_3b(self) -> str:
         text = _read_agent()
-        match = re.search(r"^## Step 3b\b.*$", text, re.MULTILINE)
+        match = re.search(r"^## Step 3b\b[^\n]*?(?=\r?$)", text, re.MULTILINE)
         self.assertIsNotNone(match)
         start = match.end()
         nxt = re.search(r"^## ", text[start:], re.MULTILINE)
@@ -107,7 +107,7 @@ class RuleComparatorProtocolTests(unittest.TestCase):
 
     def test_step_5_lists_every_extra_key(self):
         text = _read_agent()
-        match = re.search(r"^## Step 5\b.*$", text, re.MULTILINE)
+        match = re.search(r"^## Step 5\b[^\n]*?(?=\r?$)", text, re.MULTILINE)
         self.assertIsNotNone(match)
         body = text[match.end() :].lstrip()
         first_para = body.split("\n\n", 1)[0]

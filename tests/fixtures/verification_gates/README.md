@@ -113,7 +113,7 @@ The suite asserts **zero** findings here. Without this fixture, "Check 1 fires" 
 "Check 1 fires on everything" are indistinguishable — and a linter that flags every
 preservation gate trains its users to ignore it.
 
-The fixture's *first* gate (`pre-edit: 0 → expect >=1`) is a normal discriminating
+The fixture's *first* gate (`pre-edit: 0; control (scratch copy with the line): 1 → expect >=1`) is a normal discriminating
 gate, included so the fixture is not trivially finding-free.
 
 `grep_literal_pipe_ok/` is the same guard for Check 8. It carries a table-row anchor

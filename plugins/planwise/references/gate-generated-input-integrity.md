@@ -34,14 +34,14 @@ paths: {planwise_root}/{plans_dir}/**
 >
 > # CORRECT — LF-only list, and a count gate the list must pass first:
 > python -c "import sys; open(sys.argv[1],'w',newline='\n').write('\n'.join(paths)+'\n')" <list>.txt
-> xargs -a <list>.txt git diff --numstat -- | wc -l   # MUST equal the expected file count
+> xargs -a <list>.txt git ls-files -c -o --exclude-standard -- | wc -l   # MUST equal the expected file count
 > xargs -a <list>.txt git status --porcelain --        # only now is "prints nothing" evidence
 > ```
-> The positive count is the only gate in this block that can fail when the list is corrupt. Run it first. It needs a diff that changes every listed file, so run it on the edit set after the edits land. On a corrupt list it prints `0`, and on a sound list it prints the file count.
+> The positive count is the only gate in this block that can fail when the list is corrupt. Run it first. `git ls-files -c -o --exclude-standard` lists every listed file that exists, changed or not, so the count holds before and after the edits. On a corrupt list it prints `0`, and on a sound list it prints the file count. A `git diff --numstat` or `--name-only` count, or any other diff count with no recorded base, lists changed files only. It prints `0` on a sound list of unchanged files, and beside a count above 0 a later empty status gate over the same list can never pass, unless a commit between them records the changes.
 >
 > A list built with `git ls-files -z` and read with `xargs -0` avoids the line-ending question entirely.
 
-`scripts/lint_verification_gates.py` registers Check 22 (`scripts/lint_gate_checks_commands.py`), which flags a gate that reads a list through `xargs -a` or `--pathspec-from-file` when no earlier gate counts that list.
+`scripts/lint_verification_gates.py` registers Check 22 (`scripts/lint_gate_checks_commands.py`), which flags a gate that reads a list through `xargs -a` or `--pathspec-from-file` when no earlier gate counts that list. It also warns when the count over a list is a `git diff --numstat` or `--name-only` count, or another diff count with no recorded base, and a later `git status --porcelain` gate over the same list expects to print nothing. A `git commit`, `stash`, `checkout`, `restore` or `reset` between the two gates silences the warning.
 
 ## 17. A Row-Count Gate and Its Consumer Must Split Lines the Same Way
 
@@ -86,7 +86,7 @@ paths: {planwise_root}/{plans_dir}/**
 
 Four operative points:
 
-- **Make the acceptance check a byte-level tally.** Count `\r\n` and bare `\n` per file, before and after the edit. A file that counts both is mixed, and the edit broke it. `scripts/byte_tally.py` is that tally: `python -B scripts/byte_tally.py --before <dir> --after <dir>` prints `files=<n> mixed=<n> changed=<n>` and exits 0 only when `mixed` and `changed` are both 0.
+- **Make the acceptance check a byte-level tally.** Count `\r\n` and bare `\n` per file, before and after the edit. A file that counts both is mixed, and the edit broke it. `scripts/byte_tally.py` is that tally: `python -B scripts/byte_tally.py --before <dir> --after <dir>` prints `files=<n> mixed=<n> changed=<n>` and exits 0 only when `mixed` and `changed` are both 0. Check 85 of `scripts/lint_gate_checks_measure.py` warns on a task gate whose note says line endings or bytes are preserved, unchanged or identical while its command reads `git diff`, `git status` or `--numstat`, and whose block holds no `rb` read and no `byte_tally.py`.
 - **Match the value, not the line.** `[^\r\n]*` stops before either terminator. `.*` and `.+?` match `\r`. In MULTILINE mode `$` sits between `\r` and `\n`, so a `\r?$` suffix is consumed into the lazy group, and the replacement then drops the `\r`. In plugin development, `tests/test_no_cr_consuming_regex.py` holds the plugin's own scripts to this rule.
 - **Treat git's `LF will be replaced by CRLF` warning as a gate failure on a file you just edited.** On a checkout that was clean before the edit, the warning names exactly the files whose working-copy endings no longer match what `autocrlf` would produce.
 - **Prefer a whole-block rewrite to a one-line splice when the block is small.** Read the frontmatter as bytes, detect the file's ending once, and re-emit the whole block with that ending.

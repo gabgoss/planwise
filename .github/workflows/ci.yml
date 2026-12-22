@@ -49,6 +49,9 @@ jobs:
       - name: Reference library is current
         run: python -B tools/gen_reference_library.py --check
 
+      - name: Hook-served tools are pinned and live-called
+        run: python -B tools/check_hook_served_tools.py
+
       - name: Marketplace and plugin manifests validate
         run: |
           npm install -g @anthropic-ai/claude-code
@@ -94,6 +97,12 @@ jobs:
             echo "::error::the identifier check did not run to a verdict (exit $status). Read its error line above"
           fi
           exit "$status"
+
+      - name: No removed script or tools name is still referenced
+        if: github.event_name == 'pull_request'
+        # A FINDING is a test or script that still imports, reads or patches a
+        # module-level name this PR removes; collection alone does not see it.
+        run: python -B tests/test_removed_names.py --base-ref "origin/${{ github.base_ref }}"
 
   tests:
     name: Tests (${{ matrix.os }})

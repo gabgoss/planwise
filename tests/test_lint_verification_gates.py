@@ -258,7 +258,7 @@ class TestCheck9LineEndingArms(unittest.TestCase):
         "> **After:** *(runner)*\n"
         "> ```bash\n"
         "> grep -c '^The exact required sentence\\.$' deliverable.md\n"
-        "> # pre-edit: 0 → expect 1\n"
+        "> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1\n"
         "> ```\n"
     )
 
@@ -688,7 +688,7 @@ class TestCheck3AbsorptionFiresOnEscapedMetacharacterPattern(unittest.TestCase):
                 "> **After:** *(runner)*\n"
                 "> ```bash\n"
                 "> grep -c 'foo\\.bar' counts.md   # expect 3\n"
-                "> # pre-edit: 0 → expect 3\n"
+                "> # pre-edit: 0; control (scratch copy with the line): 1 → expect 3\n"
                 "> ```\n",
                 encoding="utf-8",
             )
@@ -796,20 +796,20 @@ class TestCheck3FixedStringGrep(unittest.TestCase):
             "grep -F -c 'foo(bar)' target.txt   # expect 1",
         ):
             with self.subTest(gate=gate):
-                findings = self._lint_gate(gate, annotation="# pre-edit (2026-10-07): 0")
+                findings = self._lint_gate(gate, annotation="# pre-edit (2026-10-07): 0; control (scratch copy with the line): 1")
                 self.assertEqual(findings, [])
 
     def test_long_fixed_strings_flag_is_not_flagged(self):
         findings = self._lint_gate(
             "grep -c --fixed-strings 'foo(bar)' target.txt   # expect 1",
-            annotation="# pre-edit: 0",
+            annotation="# pre-edit: 0; control (scratch copy with the line): 1",
         )
         self.assertEqual(findings, [])
 
     def test_parenthesis_without_extended_or_fixed_flag_is_still_an_error(self):
         findings = self._lint_gate(
             "grep -c 'foo(bar)' target.txt   # expect 1",
-            annotation="# pre-edit: 0",
+            annotation="# pre-edit: 0; control (scratch copy with the line): 1",
         )
         self.assertEqual(_checks_present(findings), [3])
         self.assertEqual(_severities_for_check(findings, 3), ["ERROR"])
@@ -836,7 +836,7 @@ class TestCheck3FixedStringGrep(unittest.TestCase):
         findings = self._lint_gate(
             "grep -cF 'a.b' target.txt   # expect 3",
             target_text=text,
-            annotation="# pre-edit: 0",
+            annotation="# pre-edit: 0; control (scratch copy with the line): 1",
         )
         self.assertEqual(_checks_present(findings), [3])
         self.assertEqual(_severities_for_check(findings, 3), ["ERROR"])
@@ -846,6 +846,48 @@ class TestCheck3FixedStringGrep(unittest.TestCase):
         self.assertEqual(_count_line_and_occurrence_totals("a.b", text, fixed=True), (2, 3))
         self.assertEqual(_count_line_and_occurrence_totals("a.b", text), (3, 4))
         self.assertEqual(_count_line_and_occurrence_totals("foo(bar)", "foo(bar)\n", fixed=True), (1, 1))
+
+
+class TestStatesExpectationReadsEveryWordedNote(unittest.TestCase):
+    """A negated or qualified worded note (``expect non-empty``) states an
+    expectation, so Check 2 still reads its gate. It is no absence gate: the
+    narrow empty reader that ``_is_absence_gate`` uses rejects it."""
+
+    NEGATED = (
+        "# expect non-empty",
+        "# expect: not empty",
+        "# MUST print nothing else",
+        "# expect nothing but known.py",
+        "# MUST NOT be empty",
+        "# expect not-empty",
+        "# MUST never be empty",
+        "# expect it not to print nothing",
+    )
+    EMPTY = (
+        "# MUST be empty",
+        "# MUST print nothing",
+        "# expect No files found",
+        "# expect no output",
+        "# expect: zero lines",
+    )
+
+    def test_plain_empty_forms_are_absence_gates(self):
+        for note in self.EMPTY:
+            with self.subTest(note=note):
+                self.assertTrue(lint_module._is_absence_gate(note))
+
+    def test_negated_wording_states_an_expectation(self):
+        for note in self.NEGATED:
+            with self.subTest(note=note):
+                self.assertTrue(lint_module._states_expectation(note))
+                self.assertFalse(lint_module._is_absence_gate(note))
+
+    def test_plain_empty_wording_states_an_expectation(self):
+        self.assertTrue(lint_module._states_expectation("# expect empty"))
+        self.assertTrue(lint_module._is_absence_gate("# expect empty"))
+
+    def test_no_wording_states_nothing(self):
+        self.assertFalse(lint_module._states_expectation("# the diff of the edited file"))
 
 
 class TestCheck2PreEditSpellings(unittest.TestCase):
@@ -864,10 +906,10 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
         return [f for f in findings if f["check"] == 2]
 
     def test_dated_pre_edit_annotation_is_accepted(self):
-        self.assertEqual(self._check2("# pre-edit (2026-10-07): 0"), [])
+        self.assertEqual(self._check2("# pre-edit (2026-10-07): 0; control (scratch copy with the line): 1"), [])
 
     def test_plain_pre_edit_annotation_is_still_accepted(self):
-        self.assertEqual(self._check2("# pre-edit: 0"), [])
+        self.assertEqual(self._check2("# pre-edit: 0; control (scratch copy with the line): 1"), [])
 
     def test_missing_annotation_still_warns_and_names_the_canonical_spelling(self):
         findings = self._check2(None)
@@ -896,10 +938,10 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
         self.assertEqual(len(self._check2("# pre-edit (matching lines): TBD")), 1)
 
     def test_numeric_value_with_a_shape_note_is_silent(self):
-        self.assertEqual(self._check2("# pre-edit (matching lines): 0 -> expect 2"), [])
+        self.assertEqual(self._check2("# pre-edit (matching lines): 0; control (scratch copy with the line): 1 -> expect 2"), [])
 
     def test_a_value_that_merely_mentions_execution_is_silent(self):
-        self.assertEqual(self._check2("# pre-edit: 0 (measured before execution) -> expect 2"), [])
+        self.assertEqual(self._check2("# pre-edit: 0 (measured before execution); control (scratch copy with the line): 1 -> expect 2"), [])
 
     def _check_for_fence_line(self, fence_line, check, execute=False):
         """Lint a task whose After block is the one ``fence_line``, no annotation line."""
@@ -911,7 +953,9 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
         return [f for f in findings if f["check"] == check]
 
     def test_trailing_comment_pre_edit_is_accepted(self):
-        findings = self._check_for_fence_line("grep -c 'foo' target.txt   # expect 2  pre-edit: 0", 2)
+        findings = self._check_for_fence_line(
+            "grep -c 'foo' target.txt   # expect 2  pre-edit: 0; control (scratch copy with the line): 1", 2
+        )
         self.assertEqual(findings, [])
 
     def test_trailing_comment_deferral_warns(self):

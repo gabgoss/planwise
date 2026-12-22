@@ -70,6 +70,9 @@ _PLACEHOLDER_CHARS = frozenset("<>{}$*?")
 _PATH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_./-]*$")
 
 _INEQUALITY_RE = re.compile(r">=|<=|≥|≤|\bat (?:least|most)\b|\bor (?:more|fewer)\b|\s[<>]\s", re.IGNORECASE)
+# The session-sweep note, in its own words or as the identifier battery's form 3b
+# writes it ("3b. SESSION SWEEP", "MUST equal the SESSION's edited-file count").
+_SESSION_SWEEP_RE = re.compile(r"\bsession sweep\b|\bsession's edited-file count\b", re.IGNORECASE)
 
 _SPRINT_DIR_RE = re.compile(r"^Sprint-\d+")
 _BASE_NAME_RE = re.compile(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_BASE)\b")
@@ -405,19 +408,29 @@ def _output_paths(lines: list) -> list:
     return []
 
 
+def _components(path: str) -> str:
+    """A path as its whole components with every ``.`` segment dropped, so
+    ``.`` and ``./`` are the empty root and ``repo/.`` is ``repo``. A leading
+    slash is kept."""
+    path = _norm(path)
+    lead = "/" if path.startswith("/") else ""
+    return lead + "/".join(part for part in path.split("/") if part not in ("", "."))
+
+
 def _covers(gate_forms, output: str) -> bool:
     """True when any anchored form of a gate pathspec covers an Output path,
     compared by whole path components from the same root: the two are equal,
     the pathspec is a directory holding the Output, or the Output is a
-    directory holding the pathspec. A pathspec that is only a suffix or a
-    middle segment of the Output (``tests`` against ``a/tests/b.py``) does
-    not match."""
-    out = _norm(output).rstrip("/")
+    directory holding the pathspec. A ``.`` pathspec is the whole tree, so
+    it holds every Output. A pathspec that is only a suffix or a middle
+    segment of the Output (``tests`` against ``a/tests/b.py``) does not
+    match."""
+    out = _components(output)
     if not out:
         return False
     for form in gate_forms:
-        gate = _norm(form).rstrip("/")
-        if gate and (gate == out or out.startswith(gate + "/") or gate.startswith(out + "/")):
+        gate = _components(form)
+        if not gate or gate == out or out.startswith(gate + "/") or gate.startswith(out + "/"):
             return True
     return False
 
@@ -425,11 +438,14 @@ def _covers(gate_forms, output: str) -> bool:
 def _anchored_forms(spec: str, repo_dir) -> tuple:
     """The pathspec as written, and joined to the gate's relative ``-C``
     directory, so an Output written from the outer root compares with the
-    pathspec from the same root."""
+    pathspec from the same root. A ``.`` pathspec under ``-C`` keeps only the
+    joined form: as written it is the whole outer tree, which would cover an
+    Output the repo's diff can never list."""
     spec = _norm(spec)
     if repo_dir is None or Path(repo_dir).is_absolute() or Path(spec).is_absolute():
         return (spec,)
-    return (spec, _norm(repo_dir.rstrip("/\\") + "/" + spec))
+    joined = _norm(repo_dir.rstrip("/\\") + "/" + spec)
+    return (joined,) if not _components(spec) else (spec, joined)
 
 
 _EXCLUDE_PATHSPEC_RE = re.compile(r"^:(?:\(exclude\)|!|\^)(.+)$")
@@ -443,12 +459,17 @@ def _counts_lines(stages) -> bool:
 def _listing_pathspecs(stage, allow_ls_files: bool):
     """For a ``git diff --name-only`` stage, and for a ``git ls-files`` stage
     when ``allow_ls_files`` is set, return ``(repo_dir, pathspecs)`` with the
-    pathspecs written after ``--``. None for any other stage."""
+    pathspecs written after ``--``. A ``git diff`` stage with no ``--`` takes
+    each operand that is ``.`` or ends in ``/`` as a pathspec, because a
+    revision never ends in a slash. None for any other stage."""
     repo_dir, at = _git_subcommand(stage)
     if at is None:
         return None
     if stage[at] == "diff" and "--name-only" in stage:
-        return repo_dir, _diff_parts(stage)[2]
+        _repo, operands, paths, scoped = _diff_parts(stage)
+        if scoped:
+            return repo_dir, paths
+        return repo_dir, [operand for operand in operands if operand == "." or operand.endswith("/")]
     if stage[at] == "ls-files" and allow_ls_files:
         rest = stage[at + 1:]
         return repo_dir, (rest[rest.index("--") + 1:] if "--" in rest else [])
@@ -505,16 +526,39 @@ def _name_only_count_paths(command):
     return paths, excludes
 
 
+def _comment_block_above(command) -> str:
+    """The ``#`` comment lines directly above the command's line, joined, so a
+    label written over a gate (the identifier battery's ``3b. SESSION
+    SWEEP``) is read with the gate's own note."""
+    lines = _lines(command.path)
+    block = []
+    index = command.line - 2
+    while 0 <= index < len(lines):
+        text = _unquote(lines[index]).strip()
+        if not text.startswith("#"):
+            break
+        block.append(text)
+        index -= 1
+    return " ".join(reversed(block))
+
+
 def _check28_count_over_sibling_output(context) -> list:
     """Check 28 -- a gate asserts ``git diff --name-only -- <files> | wc -l``
     equals N while a sibling task's ``**Output:**`` names one of those files
     (gate-denominator-integrity.md §2). The sibling's edit supplies part of
     the count, so the gate passes with this task's work missing and fails
-    correct additive work. A sibling is another task file in the same folder
+    correct additive work. A ``git diff --name-only`` with no ``--`` counts
+    its ``.`` or slash-ended operand as a pathspec (``_listing_pathspecs``),
+    so the whole-directory form ``git diff --name-only <dir>/ | wc -l`` is read
+    too. A sibling is another task file in the same folder
     as the gate, the tasks one session dispatches into one working tree. An
     Output an exclude pathspec removes is not counted. A gate whose note
-    states an inequality (``>=``, "at least") is skipped. Placeholder lines
-    are read, because the pathspec is usually literal beside a base slot.
+    states an inequality (``>=``, "at least") is skipped. A gate whose note
+    says ``session sweep`` is skipped when it sits in the last task file of
+    its folder, by file name: the session-closing sweep task owns the whole
+    session's diff. The same note in an earlier task is still reported, with
+    a sentence that names the last-task condition. Placeholder lines are
+    read, because the pathspec is usually literal beside a base slot.
     ERROR.
     """
     root = Path(context.plan_root)
@@ -522,11 +566,19 @@ def _check28_count_over_sibling_output(context) -> list:
     for path in context.markdown_files():
         if _is_task_file(path):
             outputs[path] = _output_paths(_lines(path))
+    last = {}
+    for path in outputs:
+        if path.parent not in last or path.name > last[path.parent].name:
+            last[path.parent] = path
     findings = []
     for command in context.commands:
         if not command.is_gate:
             continue
-        if _INEQUALITY_RE.search(f"{command.comment} {command.annotation}"):
+        note = f"{command.comment} {command.annotation}"
+        if _INEQUALITY_RE.search(note):
+            continue
+        sweep_note = bool(_SESSION_SWEEP_RE.search(f"{note} {_comment_block_above(command)}"))
+        if sweep_note and last.get(command.path.parent) == command.path:
             continue
         paths, excludes = _name_only_count_paths(command)
         if not paths:
@@ -542,13 +594,17 @@ def _check28_count_over_sibling_output(context) -> list:
             continue
         named = "; ".join(f"{gate} (Output of {task})" for task, gate in hits[:3])
         more = f"; and {len(hits) - 3} more" if len(hits) > 3 else ""
+        sweep = (
+            ". The `session sweep` note is read only in the last task file of the session folder"
+            if sweep_note else ""
+        )
         findings.append(_finding(
             check=28, severity=SEVERITY_ERROR, file=command.file, line=command.line,
             command=command.command,
             message=(
                 f"This gate counts changed files over pathspecs a sibling task also writes: "
                 f"{named}{more}. The sibling's edit supplies part of the count, so the gate "
-                "passes with this task's work missing. Prove each file's content separately"
+                f"passes with this task's work missing. Prove each file's content separately{sweep}"
             ),
         ))
     return findings
@@ -759,6 +815,17 @@ _FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 _WORKING_DIRECTORY_RE = re.compile(r"\*\*Working directory:\*\*\s*`([^`]+)`")
 _SESSION_RELATIVE_RE = re.compile(r"^(?:Outputs/|\.\./)")
 _COMMENT_RE = re.compile(r"\s#.*$")
+_STATE_WAIVER_RE = re.compile(r"\bno state property is at risk\b", re.IGNORECASE)
+_SHELL_FENCE_LANGUAGES = frozenset({
+    "", "bash", "sh", "shell", "zsh", "powershell", "pwsh", "ps1", "cmd", "bat", "python", "py", "python3",
+})
+# A console fence holds prompt lines and their output: only a prompt line is a command.
+_CONSOLE_FENCE_LANGUAGES = frozenset({"console", "shell-session"})
+_CONSOLE_PROMPT_RE = re.compile(r"^(?:\$|>|PS>|PS [^>]*>)\s+")
+# A lead that opens with WRONG or CORRECT (an exemplar) or with "Expected output".
+_OUTPUT_LEAD_RE = re.compile(r"^[*_]*(?:WRONG|CORRECT|expected output)\b", re.IGNORECASE)
+# A native tool row (a state-detecting read of a file as it stands).
+_NATIVE_ROW_RE = re.compile(r"\b(?:Grep|Glob|Read)\b\s+(?:\w+=)")
 
 
 def _repo_root(path: Path):
@@ -781,11 +848,22 @@ def _resolves_from(base: Path, token: str) -> bool:
 def _verification_sections(lines: list) -> list:
     """Each ``## Verification Commands`` section of a task file as a dict:
     ``field`` is ``(declared directory, line)`` from its first
-    ``**Working directory:** `<dir>``` line outside a fence, or None, and
-    ``commands`` lists ``(line, text)`` for every line inside a fenced block.
-    Prose is not read, because a callout that describes the rule would
-    otherwise match it."""
-    sections, current, fence = [], None, None
+    ``**Working directory:** `<dir>``` line outside a fence, or None,
+    ``commands`` lists ``(line, text)`` for every line inside a fenced block,
+    ``output_lines`` holds the numbers of the fenced lines that are not
+    commands, ``state_rows`` lists ``(line, text)`` for each native
+    ``Grep``/``Glob``/``Read`` row the section holds in a table cell or in a
+    fence of another language, and ``waived`` is True when a line outside a
+    fence holds the words ``no state property is at risk``. A fence holds no
+    commands when its info string names neither a shell nor Python
+    (```` ```text ````), or when the last prose line before it opens with
+    ``Expected output``, ``WRONG`` or ``CORRECT`` (an exemplar); a fence's
+    lead ends when the fence closes. In a ``console`` fence only a prompt
+    line is a command, read without its prompt. Prose is not read for
+    commands, because a callout that describes the rule would otherwise
+    match it."""
+    sections, current, fence, lead = [], None, None, ""
+    output_fence, exemplar_fence, console_fence = False, False, False
     for number, raw in enumerate(lines, 1):
         stripped = _unquote(raw).strip()
         marker = _FENCE_RE.match(stripped)
@@ -793,19 +871,38 @@ def _verification_sections(lines: list) -> list:
             token = marker.group(1)
             if fence is None:
                 fence = token
+                info = stripped[len(token):].split()
+                language = info[0].lower() if info else ""
+                led = bool(_OUTPUT_LEAD_RE.match(lead))
+                exemplar_fence = led
+                console_fence = language in _CONSOLE_FENCE_LANGUAGES and not led
+                output_fence = led or (language not in _SHELL_FENCE_LANGUAGES and not console_fence)
             elif token[0] == fence[0] and len(token) >= len(fence) and stripped == token:
-                fence = None
+                fence, lead = None, ""
             continue
         if fence is not None:
             if current is not None:
-                current["commands"].append((number, stripped))
+                prompt = _CONSOLE_PROMPT_RE.match(stripped) if console_fence else None
+                current["commands"].append((number, stripped[prompt.end():] if prompt else stripped))
+                if output_fence or (console_fence and prompt is None):
+                    current["output_lines"].add(number)
+                    if not exemplar_fence and _NATIVE_ROW_RE.search(stripped):
+                        current["state_rows"].append((number, stripped))
             continue
         if _H2_RE.match(raw):
-            current = None
+            current, lead = None, ""
             if _VERIFICATION_HEADING_RE.match(raw):
-                current = {"field": None, "commands": []}
+                current = {
+                    "field": None, "commands": [], "output_lines": set(), "state_rows": [], "waived": False,
+                }
                 sections.append(current)
             continue
+        if stripped:
+            lead = stripped
+        if current is not None and stripped.startswith("|") and _NATIVE_ROW_RE.search(stripped):
+            current["state_rows"].append((number, stripped))
+        if current is not None and _STATE_WAIVER_RE.search(stripped):
+            current["waived"] = True
         if current is not None and current["field"] is None:
             declared = _WORKING_DIRECTORY_RE.search(stripped)
             if declared:
@@ -934,12 +1031,226 @@ def _check34_verification_path_outside_working_directory(context) -> list:
 
 
 # ---------------------------------------------------------------------------
+# A Verification Commands battery of only change-shaped gates (Check 82)
+# ---------------------------------------------------------------------------
+
+_SETUP_GIT_SUBCOMMANDS = frozenset({"add", "rev-parse", "cat-file", "status", "log"})
+_DIFF_GIT_SUBCOMMANDS = frozenset({"diff-tree", "diff-index", "diff-files", "whatchanged"})
+_PATCH_LOG_OPTIONS = frozenset({
+    "-p", "-u", "--patch", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status",
+})
+_CONTINUED_RE = re.compile(r"(?:\||&&)$")
+_PLACEHOLDER_LINE_RE = re.compile(r"^(?:\{[A-Za-z_][\w-]*\}|<!--)")
+_CHANGE, _NEUTRAL, _STATE = "change", "neutral", "state"
+
+
+def _gate_lines(commands: list) -> list:
+    """``(line, text)`` for each gate of a section's fenced lines. A line that
+    ends in a continuation backslash, or in ``|``, ``||`` or ``&&`` once its
+    comment is cut, is joined to the next, and the gate keeps the number of
+    its first line."""
+    gates, pending = [], None
+    for number, text in commands:
+        pending = (number, text) if pending is None else (pending[0], f"{pending[1]} {text}")
+        body = _COMMENT_RE.sub("", pending[1]).rstrip()
+        if body.endswith("\\"):
+            pending = (pending[0], body[:-1].rstrip())
+            continue
+        if _CONTINUED_RE.search(body):
+            pending = (pending[0], body)
+            continue
+        gates.append(pending)
+        pending = None
+    if pending is not None:
+        gates.append(pending)
+    return gates
+
+
+def _from_git(stage):
+    """The stage from its first ``git`` token on, or None. A ``VAR=value``
+    prefix, ``xargs``, a loop's ``do`` or a subshell's ``(`` before git is
+    skipped this way."""
+    for index, token in enumerate(stage):
+        if token in ("git", "(git"):
+            return ["git", *stage[index + 1:]]
+    return None
+
+
+def _reads_a_diff(stage) -> bool:
+    """True when the stage runs git so that it prints a diff: ``git diff``
+    other than ``--no-index`` (a two-file comparison reads two surfaces as
+    they stand), the ``diff-*`` plumbing, ``git show`` of a commit rather than
+    of a ``<rev>:<path>`` blob (and without ``-s``), and ``git log`` with a
+    patch, stat or name option."""
+    git = _from_git(stage)
+    if git is None:
+        return False
+    _, at = _git_subcommand(git)
+    if at is None:
+        return False
+    subcommand, rest = git[at], git[at + 1:]
+    head = rest[:rest.index("--")] if "--" in rest else rest
+    if subcommand == "diff":
+        return "--no-index" not in head
+    if subcommand in _DIFF_GIT_SUBCOMMANDS:
+        return True
+    if subcommand == "show":
+        if "-s" in head or "--no-patch" in head:
+            return False
+        operands = [token for token in head if not token.startswith("-")]
+        return not operands or not all(":" in token for token in operands)
+    if subcommand == "log":
+        return any(token.split("=")[0] in _PATCH_LOG_OPTIONS for token in head)
+    if subcommand == "stash":
+        return bool(rest) and rest[0] == "show"
+    return subcommand in ("range-diff", "format-patch")
+
+
+# A command whose only effect on a battery is setup or display.
+_NEUTRAL_COMMANDS = frozenset({
+    "echo", "printf", "cd", "pushd", "popd", "export", "set", "unset", "local", "readonly", "true", ":",
+})
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
+# A result line in a command fence: "Expected: empty", "Result: 0".
+_RESULT_LINE_RE = re.compile(r"^[A-Za-z][\w ()-]*:(?:\s|$)")
+# Text a shell runs as a command inside a line: $(...), `...` and a -c string.
+_EMBEDDED_COMMAND_RES = (
+    (re.compile(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)"), 1),
+    (re.compile(r"`([^`]+)`"), 1),
+    (re.compile(r"\b(?:bash|sh|zsh|dash)\s+-\w*c\s+(['\"])(.+?)\1"), 2),
+)
+
+
+def _embedded_commands(text: str) -> list:
+    """The command text a shell runs inside the line: each ``$(...)`` and
+    backtick substitution, and the string of a ``bash -c``."""
+    return [
+        match.group(group)
+        for pattern, group in _EMBEDDED_COMMAND_RES
+        for match in pattern.finditer(text)
+    ]
+
+
+def _command_words(stage):
+    """The stage's command and its arguments, with leading ``NAME=value``
+    words dropped. None when the stage only assigns, including an assignment
+    whose value opens a command substitution that the tokeniser split."""
+    words = list(stage)
+    if words and words[0] in ("export", "local", "readonly") and len(words) > 1 and _ASSIGNMENT_RE.match(words[1]):
+        return None
+    while words and _ASSIGNMENT_RE.match(words[0]):
+        value = words[0].split("=", 1)[1]
+        if value.startswith(("$(", "`", '"$(', "'$(")):
+            return None
+        words = words[1:]
+    return words or None
+
+
+def _gate_shape(text: str) -> str:
+    """The shape of one gate. Change-shaped when any pipeline stage prints a
+    diff (``_reads_a_diff``), whatever reads its output, or when a command
+    the line runs inside a substitution or a ``bash -c`` string does.
+    Neutral when the line is blank, a ``#`` comment, a ``{placeholder}`` or
+    ``<!--`` line, a result line such as ``Expected: empty``, or when each
+    pipeline only assigns a variable, runs ``echo``, ``cd``, ``export`` or
+    ``set``, or runs git ``add``, ``rev-parse``, ``cat-file``, ``status`` or
+    ``log`` setup, with or without a ``NAME=value`` prefix. State-detecting
+    otherwise: a native ``Grep`` row, a ``test -f``, a test run, a
+    whole-file count, a ``<rev>:<path>`` blob read. A line that does not
+    tokenise is change-shaped when it names git and then diff."""
+    if not text or text.startswith("#") or _PLACEHOLDER_LINE_RE.match(text):
+        return _NEUTRAL
+    text = _COMMENT_RE.sub("", text).strip()
+    if any(_gate_shape(inner.strip()) == _CHANGE for inner in _embedded_commands(text)):
+        return _CHANGE
+    if _RESULT_LINE_RE.match(text):
+        return _NEUTRAL
+    tokens = _tokens(text)
+    if tokens is None:
+        return _CHANGE if _DIFF_LINE_RE.search(text) else _STATE
+    pipelines = _pipelines(tokens)
+    if any(_reads_a_diff(stage) for stages in pipelines for stage in stages):
+        return _CHANGE
+    for stages in pipelines:
+        first = _command_words(stages[0])
+        if first is None or first[0] in _NEUTRAL_COMMANDS:
+            continue
+        if first[0] == "(git":
+            first = ["git", *first[1:]]
+        _, at = _git_subcommand(first)
+        if at is None or first[at] not in _SETUP_GIT_SUBCOMMANDS:
+            return _STATE
+    return _NEUTRAL
+
+
+def _check82_change_shaped_battery_without_state_gate(context) -> list:
+    """Check 82 -- every gate in a task file's Verification Commands reads a
+    diff, and the section names no state-detecting gate
+    (gate-change-vs-state-detecting.md section 11). A change-shaped battery
+    proves the change was clean and says nothing about the file as it
+    stands, so a defect older than the diff passes it. The gates are the
+    fenced lines of the task's Verification Commands sections, read by
+    ``_verification_sections`` as Check 34 reads them, less the fences of
+    expected output and of WRONG/CORRECT exemplars, with a continued line
+    joined to the next (``_gate_lines``). Each gate is change-shaped, neutral
+    or state-detecting (``_gate_shape``). The check fires once per task file
+    that holds at least one change-shaped gate and no state-detecting one,
+    at the first change-shaped gate. A line outside a fence in the same
+    section that holds the words ``no state property is at risk`` is the
+    waiver the reference names, and it silences the check. A native
+    ``Grep``, ``Glob`` or ``Read`` row in a table cell or in a fence of
+    another language is a state-detecting gate too (``state_rows``). Gates
+    in other sections, such as Success Criteria, are not read. ERROR.
+    """
+    root = Path(context.plan_root)
+    findings = []
+    for path in context.markdown_files():
+        if not _is_task_file(path):
+            continue
+        sections = _verification_sections(_lines(path))
+        if not sections or any(section["waived"] or section["state_rows"] for section in sections):
+            continue
+        shapes = [
+            (number, text, _gate_shape(text))
+            for section in sections
+            for number, text in _gate_lines(
+                [line for line in section["commands"] if line[0] not in section["output_lines"]]
+            )
+        ]
+        if any(shape == _STATE for _, _, shape in shapes):
+            continue
+        changed = [(number, text) for number, text, shape in shapes if shape == _CHANGE]
+        if not changed:
+            continue
+        number, text = changed[0]
+        findings.append(_finding(
+            check=82, severity=SEVERITY_ERROR, file=_rel(path, root), line=number, command=text,
+            message=(
+                "Every gate in this task's Verification Commands reads a git diff, so the "
+                "battery proves the change was clean and says nothing about the file as it "
+                "stands: a defect older than the diff passes it "
+                "(references/gate-change-vs-state-detecting.md section 11). Add one "
+                "state-detecting gate, such as a Grep count over the file, or write a line "
+                "in the section that says no state property is at risk, and why"
+            ),
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # A plan-level id a task names with no definition it can read (Check 56)
 # ---------------------------------------------------------------------------
 
 _MASTER_PLAN_NAME_RE = re.compile(r"Master-Plan\.md$")
-_PLAN_ID_RE = re.compile(r"^[A-Z]\d+$")
-_PLAN_ID_MENTION_RE = re.compile(r"(?<![\w.-])([A-Z]\d+)(?![\w-]|\.\w)")
+# A file that can define a plan-level id: a Master Plan, a design file
+# (`-Design`, `-Design-Document`, `-Design-Spec`, `-Design-Reference`), or one
+# of its `-Part-N-{Topic}` files. Any other `-Design-` suffix, such as a review
+# or findings log, records ids rather than defining them.
+_DEFINING_FILE_NAME_RE = re.compile(
+    r"(?:Master-Plan|-Design(?:-(?:Document|Spec|Reference))?(?:-Part-\d+-[^/\\]+)?)\.md$"
+)
+_PLAN_ID_RE = re.compile(r"^[A-Z]{1,2}\d+$")
+_PLAN_ID_MENTION_RE = re.compile(r"(?<![\w.-])([A-Z]{1,2}\d+)(?![\w-]|\.\w)")
 _REQUIRED_CONTEXT_HEADING_RE = re.compile(r"^##\s+Required Context\b", re.IGNORECASE)
 _ID_TABLE_HEADERS = frozenset({"id", "#"})
 
@@ -963,8 +1274,9 @@ def _outside_fences(lines: list):
 
 
 def _master_plan_ids(lines: list) -> set:
-    """The ids a Master Plan defines: the first cell of each row, when it reads
-    ``^[A-Z]\\d+$``, in a table whose header's first cell is ``ID`` or ``#``."""
+    """The ids a Master Plan or a plan design file defines: the first cell of each
+    row, when it reads ``^[A-Z]{1,2}\\d+$``, in a table whose header's first cell is
+    ``ID`` or ``#``."""
     defined, in_id_table, previous_was_row = set(), False, False
     for _number, text in _outside_fences(lines):
         if not text.startswith("|"):
@@ -980,22 +1292,29 @@ def _master_plan_ids(lines: list) -> set:
     return defined
 
 
-def _nearest_master_plan(path: Path, root: Path, known: dict):
-    """The ``*Master-Plan.md`` file in the nearest folder above ``path``, stopping at
-    ``root``, as ``(path, ids)``; None when no folder up to ``root`` holds one. A
-    folder that holds two uses the first by name. ``known`` caches each folder."""
+def _defining_files(path: Path, root: Path, known: dict) -> list:
+    """Every file that can define a plan-level id (``_DEFINING_FILE_NAME_RE``: a
+    Master Plan, a design file or a design part file) in each folder from the
+    folder of ``path`` up to ``root``,
+    as ``(path, ids)`` pairs, nearest folder first and by name within a folder. A
+    task file whose name matches, such as ``...-API-Design.md``, is not a defining
+    file. ``known`` caches each folder."""
+    found = []
     for folder in [path.parent, *path.parent.parents]:
         if folder not in known:
             try:
-                names = sorted(item for item in folder.iterdir() if _MASTER_PLAN_NAME_RE.search(item.name))
+                names = sorted(
+                    item for item in folder.iterdir()
+                    if item.is_file() and _DEFINING_FILE_NAME_RE.search(item.name)
+                    and not _is_task_file(item)
+                )
             except OSError:
                 names = []
-            known[folder] = (names[0], _master_plan_ids(_lines(names[0]))) if names else None
-        if known[folder] is not None:
-            return known[folder]
+            known[folder] = [(name, _master_plan_ids(_lines(name))) for name in names]
+        found.extend(known[folder])
         if folder == root:
             break
-    return None
+    return found
 
 
 def _required_context_names(lines: list, name: str) -> bool:
@@ -1024,20 +1343,25 @@ def _defines_id(lines: list, ident: str) -> bool:
 
 
 def _check56_plan_level_id_without_definition(context) -> list:
-    """Check 56 -- a task file names a plan-level id (a hypothesis ``H4`` or a decision
-    ``D2``) that only the Master Plan defines (task-content-fidelity.md §9.A.19,
-    Reviewer Check 136). A runner under a DELEGATED context boundary cannot read the
-    Master Plan, so it must guess what the id means. Input: the task files under
-    ``plan_root`` and the nearest ``*Master-Plan.md`` above each. The Master Plan's
-    defined ids are the first cells matching ``^[A-Z]\\d+$`` in tables whose header's
-    first cell is ``ID`` or ``#``. For each task file, an id is flagged when it is
-    named as a whole word outside fenced blocks, the task's Required Context has no
-    row naming the Master Plan file, and the task does not define the id itself (a
-    table row whose first cell is the id, or a line where the id is followed by ``:``
-    or a dash). One finding per task and id, at the first mention. WARNING, because
-    the name may be a coincidence, such as an ``H2`` that means a heading. Silent when
-    no Master Plan is found. It cannot see an id the Master Plan defines only in prose,
-    or an id spelled with a prefix of two or more letters.
+    """Check 56 -- a task file names a plan-level id (a hypothesis ``H4``, a decision
+    ``D2`` or a premise ``PR7``) that only a Master Plan or a plan design file defines
+    (task-content-fidelity.md §9.A.19, Reviewer Check 136). A runner under a DELEGATED
+    context boundary cannot read those files, so it must guess what the id means.
+    Input: the task files under ``plan_root`` and every ``*Master-Plan.md``,
+    ``*-Design.md``, ``*-Design-Document.md``, ``*-Design-Spec.md`` and
+    ``*-Design-Reference.md``, or a ``-Part-N-`` file of one, in each folder from
+    the task's folder up to ``plan_root``. A defining file's ids are the first cells matching
+    ``^[A-Z]{1,2}\\d+$`` in tables whose header's first cell is ``ID`` or ``#``. For
+    each task file, an id is flagged when it is named as a whole word outside fenced
+    blocks, the task's ``## Required Context`` section names none of the files that
+    define it, and the task does not define the id itself (a table row whose first
+    cell is the id, or a line where the id is followed by ``:`` or a dash). The
+    message names the nearest defining file. One finding per task and id, at the
+    first mention. WARNING, because the name may be a coincidence, such as an ``H2``
+    that means a heading. Silent when no defining file is found. It cannot see an id
+    a plan file defines only in prose, an id table whose header's first cell is
+    neither ``ID`` nor ``#``, or a ``Required Context:`` line outside a
+    ``## Required Context`` section.
     """
     root = Path(context.plan_root)
     known: dict = {}
@@ -1045,31 +1369,34 @@ def _check56_plan_level_id_without_definition(context) -> list:
     for path in context.markdown_files():
         if not _is_task_file(path):
             continue
-        master = _nearest_master_plan(path, root, known)
-        if master is None or not master[1]:
+        owners: dict = {}
+        for defining, ids in _defining_files(path, root, known):
+            for ident in ids:
+                owners.setdefault(ident, []).append(defining)
+        if not owners:
             continue
-        master_path, defined = master
         lines = _lines(path)
-        if _required_context_names(lines, master_path.name):
-            continue
         rel = _rel(path, root)
         reported = set()
         for number, text in _outside_fences(lines):
             for match in _PLAN_ID_MENTION_RE.finditer(text):
                 ident = match.group(1)
-                if ident not in defined or ident in reported:
+                if ident not in owners or ident in reported:
                     continue
                 reported.add(ident)
+                if any(_required_context_names(lines, owner.name) for owner in owners[ident]):
+                    continue
                 if _defines_id(lines, ident):
                     continue
                 findings.append(_finding(
                     check=56, severity=SEVERITY_WARNING, file=rel, line=number, command=text,
                     message=(
-                        f"This task names the plan-level id {ident}, which {master_path.name} defines, "
-                        "and the task neither defines it nor lists that file in Required Context. A "
-                        "runner under a DELEGATED context boundary cannot read the Master Plan, so it "
-                        "must guess the meaning. Inline the id's definition row in the task, or add a "
-                        "measured Required Context row for the Master Plan section that defines it "
+                        f"This task names the plan-level id {ident}, which {owners[ident][0].name} "
+                        "defines, and the task neither defines it nor lists a file that defines it in "
+                        "Required Context. A runner under a DELEGATED context boundary cannot read the "
+                        "Master Plan or a plan design file, so it must guess the meaning. Inline the "
+                        "id's definition row in the task, or add a measured Required Context row for "
+                        "the section of the Master Plan or design file that defines it "
                         "(task-content-fidelity.md §9.A.19, Reviewer Check 136)"
                     ),
                 ))
@@ -1223,6 +1550,220 @@ def _check75_requirement_surface_without_owner(context) -> list:
     return findings
 
 
+# ---------------------------------------------------------------------------
+# A lesson survivor of a cut task outside Required Context (Check 84)
+# ---------------------------------------------------------------------------
+
+_CUT_TASK_NAME_RE = re.compile(r"Compress|Collapse|Dedupe")
+_EI_PATH_RE = re.compile(r"[\w./~-]*-Execution-Input[\w.-]*\.md")
+# "§N" or "§N.M", and the template's word form "Section N" or "Section N.M".
+_SECTION_REF_RE = re.compile(r"(?:§\s*|\bSection\s+)(\d+)(?:\.(\d+))?")
+_SECTION_HEADING_RE = re.compile(r"^##\s+Section\s+(\d+)\s*:")
+_SUBSECTION_HEADING_RE = re.compile(r"^###\s+(\d+)\.(\d+)(?![\d])")
+_LEVEL_RE = re.compile(r"^(#{1,6})\s")
+# A lesson id as a whole word: a hyphen may follow it, as in a lesson file name.
+_LESSON_ID_RE = re.compile(r"(?<![\w-])LL-[A-Z0-9]+(?!\w)")
+_GREP_ONLY_RE = re.compile(r"\bgrep[ -]only\b", re.IGNORECASE)
+_PATH_SPLIT_RE = re.compile(r"[\s`|()\[\],;]+")
+
+
+def _required_context_lines(lines: list):
+    """``(line number, text)`` for each line of the task's ``## Required Context``
+    section, outside fenced blocks."""
+    inside = False
+    for number, text in _outside_fences(lines):
+        if _H2_RE.match(text):
+            inside = bool(_REQUIRED_CONTEXT_HEADING_RE.match(text))
+        elif inside and text:
+            yield number, text
+
+
+def _ei_reference(text: str):
+    """The Execution Input path a Required Context line names, and the text its
+    section numbers are read from: the table cell that holds the path, or the
+    whole line when the line is not a table row. ``None`` when the line names no
+    Execution Input."""
+    if text.startswith("|"):
+        for cell in _cells(text):
+            match = _EI_PATH_RE.search(cell)
+            if match:
+                return match.group(0), cell
+        return None
+    match = _EI_PATH_RE.search(text)
+    return (match.group(0), text) if match else None
+
+
+def _resolve_ei(token: str, task: Path, root: Path, files: list):
+    """The Execution Input file a path token names: the token read from the task's
+    folder, then from ``root``, then the one markdown file with that name whose
+    folder is nearest above the task. ``None`` when nothing matches."""
+    for base in (task.parent, root):
+        candidate = (base / token).resolve()
+        if candidate.is_file():
+            return candidate
+    name = Path(token).name
+    for folder in [task.parent, *task.parent.parents]:
+        for path in files:
+            if path.name == name and path.parent == folder:
+                return path
+        if folder == root:
+            break
+    return None
+
+
+def _ei_sections(lines: list, refs: list) -> list:
+    """``(line, text)`` pairs of the parts of an Execution Input that ``refs`` names,
+    outside fenced blocks. A ``(N, None)`` ref reads the ``## Section N:`` block, a
+    ``(N, M)`` ref reads the ``### N.M`` block, and an empty list reads the whole file."""
+    body = list(_outside_fences(lines))
+    if not refs:
+        return body
+    picked = []
+    for section, sub in refs:
+        level, inside = 0, False
+        for number, text in body:
+            heading = _LEVEL_RE.match(text)
+            if heading:
+                depth = len(heading.group(1))
+                if inside and depth <= level:
+                    inside = False
+                if not inside:
+                    if sub is None:
+                        match = _SECTION_HEADING_RE.match(text)
+                        inside = bool(match) and match.group(1) == section
+                    else:
+                        match = _SUBSECTION_HEADING_RE.match(text)
+                        inside = bool(match) and match.groups() == (section, sub)
+                    if inside:
+                        level = depth
+                        continue
+            if inside:
+                picked.append((number, text))
+    return picked
+
+
+def _path_tokens(text: str) -> list:
+    """The words of ``text`` that read as a path: a word with a ``/`` or ending ``.md``."""
+    words = (word.strip(".:'\"") for word in _PATH_SPLIT_RE.split(text))
+    return [word for word in words if "/" in word or word.endswith(".md")]
+
+
+def _file_names(text: str) -> set:
+    """The file names of the path tokens in ``text``, without the folders."""
+    return {Path(token).name for token in _path_tokens(text)}
+
+
+def _row_subject(text: str) -> set:
+    """The file names a line is about. For a table row, those of its first cell
+    that holds a path token, such as the File column of a disposition table, so a
+    later cell that names a sibling or a checker does not change the subject. For
+    any other line, every file it names. Empty for a line that names no file."""
+    if not text.startswith("|"):
+        return _file_names(text)
+    for cell in _cells(text):
+        names = _file_names(cell)
+        if names:
+            return names
+    return set()
+
+
+def _own_rows(picked: list, own: set) -> list:
+    """The lines of ``picked`` that map this task's own files. A shared table or
+    list, such as a sprint's disposition table, gives one line per file; a line
+    whose subject is a file the task's Required Context does not list belongs to
+    another task and is dropped. A line that names no file is kept. When no line's
+    subject is a file the task lists, every line is kept."""
+    subjects = [(number, text, _row_subject(text)) for number, text in picked]
+    if not any(subject & own for _number, _text, subject in subjects):
+        return picked
+    return [(number, text) for number, text, subject in subjects if not subject or subject & own]
+
+
+def _lesson_rows(rc_lines: list, ident: str) -> list:
+    """The Required Context lines that hold ``ident`` inside a path token."""
+    pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(ident)}(?![A-Za-z0-9])")
+    return [text for _number, text in rc_lines if any(pattern.search(token) for token in _path_tokens(text))]
+
+
+def _check84_cut_survivor_outside_required_context(context) -> list:
+    """Check 84 -- a compress, collapse or dedupe task's Execution Input maps a claim
+    to a lesson that survives the cut, and the task's Required Context does not list
+    that lesson as a scoped read (task-content-fidelity-Part-2-DerivedFigures.md
+    §9.A.23). A cut task cuts a claim only where a named survivor holds it, and a
+    runner that cannot read the survivor cannot cite the line that holds it.
+    Input: each task file under ``plan_root`` whose name holds ``Compress``,
+    ``Collapse`` or ``Dedupe`` (case-sensitive). For each line of its
+    ``## Required Context`` section that names a ``-Execution-Input`` file, the check
+    reads that file: ``§N`` or ``Section N`` in the cell that holds the path reads the
+    ``## Section N:`` block, ``§N.M`` or ``Section N.M`` reads the ``### N.M`` block,
+    and a cell with no section reads the whole file. A shared table or list gives one line per file:
+    a line whose subject (a table row's first cell that names a file, or every file
+    another line names) is a file the task's Required Context does not list belongs
+    to another task and is skipped, unless no line's subject is a listed file. It
+    takes every lesson id (``LL-{NNN}``: ``LL-`` followed by capitals or digits, as a
+    whole word) outside fenced blocks in what it kept. WARNING when no Required
+    Context line holds the id inside a path token (a word with a ``/`` or ending
+    ``.md``), and WARNING when the lines that do hold it never say ``Grep only`` (any
+    case, hyphen or space). One finding per task and id, at the first Execution Input
+    row that maps it. WARNING, not ERROR, because the id may name no survivor of this
+    task's cut, and the plan review sorts that. It cannot see a survivor with no
+    lesson id shape, such as a sibling reference or a decision record; an Execution
+    Input outside ``plan_root`` or not listed in Required Context; ``Grep only``
+    beyond the word itself; or whether the runner cites the survivor line. It
+    over-reports the ids of a line about a file the task lists for another reason,
+    such as a merge sibling, and the ids a shared line maps when no line names the
+    task's own file.
+    """
+    root = Path(context.plan_root)
+    files = list(context.markdown_files())
+    findings = []
+    for path in files:
+        if not _CUT_TASK_NAME_RE.search(path.name) or not _is_task_file(path):
+            continue
+        rc_lines = list(_required_context_lines(_lines(path)))
+        own = set().union(*(_file_names(text) for _number, text in rc_lines)) if rc_lines else set()
+        rel = _rel(path, root)
+        reported = set()
+        for number, text in rc_lines:
+            reference = _ei_reference(text)
+            if reference is None:
+                continue
+            token, cell = reference
+            ei = _resolve_ei(token, path, root, files)
+            if ei is None:
+                continue
+            refs = [(match.group(1), match.group(2)) for match in _SECTION_REF_RE.finditer(cell)]
+            for _line, part in _own_rows(_ei_sections(_lines(ei), refs), own - {ei.name}):
+                for ident in _LESSON_ID_RE.findall(part):
+                    if ident in reported:
+                        continue
+                    reported.add(ident)
+                    rows = _lesson_rows(rc_lines, ident)
+                    if not rows:
+                        problem = (
+                            f"no Required Context row names the lesson {ident}, which "
+                            f"{ei.name} maps as a survivor of the cut"
+                        )
+                    elif not any(_GREP_ONLY_RE.search(row) for row in rows):
+                        problem = (
+                            f"the Required Context row that names the lesson {ident}, which "
+                            f"{ei.name} maps as a survivor of the cut, does not say Grep only"
+                        )
+                    else:
+                        continue
+                    findings.append(_finding(
+                        check=84, severity=SEVERITY_WARNING, file=rel, line=number, command=text,
+                        message=(
+                            f"This cut task reads {ei.name}, and {problem}. A runner cuts a claim "
+                            "only where a named survivor holds it, and it cannot cite a survivor it "
+                            "may not read. Add a Required Context row whose path names the lesson "
+                            "file, marked Grep only, to cite the survivor line for a cut "
+                            "(task-content-fidelity-Part-2-DerivedFigures.md §9.A.23)"
+                        ),
+                    ))
+    return findings
+
+
 CHECKS = [
     _check26_anchor_branch_count,
     _check27_anchor_path_outside_declared_cwd,
@@ -1232,4 +1773,6 @@ CHECKS = [
     _check55_count_expect_exceeds_pathspecs,
     _check56_plan_level_id_without_definition,
     _check75_requirement_surface_without_owner,
+    _check82_change_shaped_battery_without_state_gate,
+    _check84_cut_survivor_outside_required_context,
 ]

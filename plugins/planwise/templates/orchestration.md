@@ -173,7 +173,7 @@ In `Allocates from`, name each shared next-free namespace a member takes a value
 > ```
 > {vcs} diff --name-only -- {this task's declared output paths} | wc -l   # 1
 > ```
-> Keep the repo-wide form only in a **session-closing sweep task**, where the whole-session delta genuinely is the subject.
+> Keep the repo-wide form only in a **session-closing sweep task**, where the whole-session delta genuinely is the subject. Write `session sweep` in the comment of each such gate, as in `# session sweep: MUST equal 3`; lint Check 28 skips a gate with that note only in the last task file of the session folder.
 
 ---
 

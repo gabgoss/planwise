@@ -42,6 +42,8 @@ This section is the exercising half only. [`gate-instrument-proof-obligations.md
 
 For a count gate over a runner-written table or a transcript, the positive control is a presence count from the same pattern family. Run it over the same file, beside the absence count: [`gate-predicate-discrimination.md`](gate-predicate-discrimination.md) §19.
 
+An empty `git diff` or `git status` gate over a pathspec takes a control in the same command shape. Run the same command over the gate's paths plus one path known to be dirty, and require it to print that path. Without the control, an empty reading can also mean a wrong path. `scripts/lint_gate_checks_ownset.py` Check 80 warns on an empty-asserted gate of a task file when no command of the same file names the gate's paths plus one more path.
+
 ### A diff control's edit lies between the base and the tree
 
 > [!constraint] A diff control's edit lies between the base and the tree

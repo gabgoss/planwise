@@ -67,9 +67,11 @@ BOTH = [LANGUAGE, PRESENTATION]
 # record. The current values were re-pinned on 2026-10-21 from the reviewed
 # files, after a one-line `consult-when:` frontmatter key was added to each and
 # the change was reviewed; the bodies are byte-identical to the previous pin.
+# PRESENTATION was re-pinned on 2026-12-20 after its closing credit line (and
+# the blank line above it) moved to the plugin README.
 PINNED_LF_SHA256 = {
     LANGUAGE: "05a4e19db5a533bfd706240918c136c524620783f977b63830777e826748d2ad",
-    PRESENTATION: "1c56e036ac5095900b6f80f025d7ebc418ca251ab18a8ad796b065bccf7677dc",
+    PRESENTATION: "da87ff0d0f73712a272d691aa523ebba382ed33f45aaac39d2ce6b394d4624b9",
 }
 
 # The four path-scoped rules `install_rules` writes, in the order it returns

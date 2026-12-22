@@ -45,10 +45,10 @@ _LEADING_NON_ALNUM_RE = re.compile(r"^[^A-Za-z0-9]+")
 # so `Complete` (title case) is not misread as the one-letter token `C`, and
 # `ON_hold` is not cut back to `ON`.
 _TOKEN_RUN_RE = re.compile(r"[A-Z][A-Z0-9_]*(?![A-Za-z0-9_])")
-_STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*(\S.*)$", re.MULTILINE)
+_STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*(\S[^\n]*?)(?=\r?$)", re.MULTILINE)
 _CREATED_RE = re.compile(r"\*\*Created:\*\*[ \t]*(\d{4}-\d{2}-\d{2})")
-_FOOTER_LINE_RE = re.compile(r"^\*Last Updated:.*$", re.MULTILINE)
-_HEADER_UPDATED_LINE_RE = re.compile(r"^\*\*Last Updated:\*\*.*$", re.MULTILINE)
+_FOOTER_LINE_RE = re.compile(r"^\*Last Updated:[^\n]*?(?=\r?$)", re.MULTILINE)
+_HEADER_UPDATED_LINE_RE = re.compile(r"^\*\*Last Updated:\*\*[^\n]*?(?=\r?$)", re.MULTILINE)
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -242,7 +242,7 @@ def master_plan_path_for(plans_dir: Path, path: str, abbrev: str) -> Path:
 
 _HEADER_RE = re.compile(r"^\|\s*Abbrev\s*\|")
 _HEADER_LINE_RE = re.compile(r"^[ \t]*\|[ \t]*Abbrev[ \t]*\|", re.MULTILINE)
-_GENERATED_LINE_RE = re.compile(r"^Generated:.*$", re.MULTILINE)
+_GENERATED_LINE_RE = re.compile(r"^Generated:[^\n]*?(?=\r?$)", re.MULTILINE)
 _SEPARATOR_RE = re.compile(r"^\|[\s:|-]*-[\s:|-]*$")
 _SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
 OUTSIDE_REGION_REASON = "outside-table-region"

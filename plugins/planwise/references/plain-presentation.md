@@ -38,5 +38,3 @@ consult-when: Changing the shipped presentation style rule — tables, lists, he
 ## Labels and references
 - Label every table, list, and fenced block. The label is a heading directly above it, or one lead-in sentence naming its contents.
 - Refer to a table, list, or section by its heading or name. "Above" and "below" are not references.
-
-*Sources: Google developer documentation style guide, Microsoft Writing Style Guide, Chicago Manual of Style chapter 3, IEEE Editorial Style Manual for Authors.*

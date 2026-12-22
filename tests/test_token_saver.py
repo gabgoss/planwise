@@ -606,7 +606,7 @@ class TestSetTokenSaverWriter(unittest.TestCase):
             "the measured value must be rewritten in place",
         )
         # ... and the inline comment survived the rewrite (the core gate).
-        line = re.search(r"(?m)^.*token_saver_runner_overhead:.*$", text).group(0)
+        line = re.search(r"(?m)^.*token_saver_runner_overhead:[^\n]*?(?=\r?$)", text).group(0)
         self.assertTrue(
             line.rstrip().endswith("# measured"),
             "the inline `# measured` comment must survive the value rewrite",

@@ -706,7 +706,7 @@ style:
 
 A key accepts `on`, `off`, `true`, or `false`, in any case. A malformed value prints a warning on stderr and counts as `on`.
 
-The two rules cost about 1,400 to 1,600 tokens per session: 1,623 by a conservative byte estimate, 1,418 measured with `/context` in another project. The rules are global, so spawned subagents receive them, except Explore and Plan subagents.
+The two rules cost about 1,400 to 1,600 tokens per session: 1,560 by a conservative byte estimate, 1,418 measured with `/context` in another project before the credit line moved to this README. The rules are global, so spawned subagents receive them, except Explore and Plan subagents.
 
 To turn a rule off, set its key to `off` and run `/planwise upgrade`. The change applies on that run, also when the plugin version is already current. The run removes an untouched copy and keeps an edited copy. An added `paths:` line counts as an edit. The run never removes a symlinked copy.
 
@@ -717,6 +717,8 @@ planwise installs no second copy when a file of the same name sits at the top le
 Evidence for `plain-language`: in a controlled comparison it gave shorter sentences on 10 of 10 test prompts. It won a blinded human read and passed all six correctness guards. A later rerun on one model at one repetition made 5 of 6 answers plainer and dropped a small amount of detail on 3.
 
 Evidence for `plain-presentation`: it follows four published style guides. Structure checks and human review verified it. No prompt campaign tested it.
+
+*Sources: Google developer documentation style guide, Microsoft Writing Style Guide, Chicago Manual of Style chapter 3, IEEE Editorial Style Manual for Authors.*
 
 ### Plugin file structure
 

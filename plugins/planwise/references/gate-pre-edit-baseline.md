@@ -41,7 +41,7 @@ The defect is invisible on the page. The command is well-formed, the expectation
 > CORRECT — the measured pre-edit value sits inline, immediately beside the expectation it is supposed to contradict:
 > ```bash
 > grep -c '{token}' {file}
-> # pre-edit: 0 → expect >=1
+> # pre-edit: 0; control (scratch copy with the line): 1 → expect >=1
 > ```
 > The annotation is written **from a run against the live pre-edit tree**, never from intent. A value recalled from memory, inferred from the task's own objective, or copied from a sibling gate is not a measurement and does not satisfy this rule.
 
@@ -59,7 +59,7 @@ The literal token `pre-edit:` is the load-bearing part — a reviewer or a mecha
 
 It skips an Execution Steps row, because a step may state a value that the run itself observes. It reads a Success Criteria row as one gate, so one `pre-edit:` value on the row or on the `#` line below it covers the row.
 
-Record the command's observed output shape in the parenthesised note the grammar already accepts, as in `# pre-edit (matching lines): 0 → expect >=1`. A bare number leaves open whether the command counts lines, occurrences or files. The shape comes from reading one real run of the command, never from memory of how the tool usually prints.
+Record the command's observed output shape in the parenthesised note the grammar already accepts, as in `# pre-edit (matching lines): 0; control (scratch copy with the line): 1 → expect >=1`. A bare number leaves open whether the command counts lines, occurrences or files. The shape comes from reading one real run of the command, never from memory of how the tool usually prints.
 
 An absence gate whose pre-edit reading already equals its expected empty result has never shown that it can see a match. This holds for a `Grep` or `Glob` call, a single command and a pipeline alike. A wrong path, a wrong pattern or a wrong engine prints the same empty result as a clean tree. Record one more run, in which the gate finds a match that was present, as a `control:` token beside `pre-edit:`, with the same optional parenthesised note:
 
@@ -67,7 +67,7 @@ An absence gate whose pre-edit reading already equals its expected empty result 
 # pre-edit: 0 → expect 0; control (scratch copy, one call site): 1
 ```
 
-Check 2 warns when such a gate records no `control:` value, and when the value is 0, because a control that saw nothing proves nothing. Check 1 flags an `expect 0` gate whose pre-edit reading is already 0 as vacuous (§10.2) unless the gate is marked `invariant:` (§10.3). The control run is what shows that an invariant absence gate can fail. A gate whose pre-edit reading is not empty needs no control, because that reading already came from a run with a match in place.
+Check 2 warns when such a gate records no `control:` value, and when the value is 0, because a control that saw nothing proves nothing. Check 1 flags an `expect 0` gate whose pre-edit reading is already 0 as vacuous (§10.2) unless the gate is marked `invariant:` (§10.3). The control run is what shows that an invariant absence gate can fail. A gate whose pre-edit reading is not empty needs no control, because that reading already came from a run with a match in place. A presence gate whose pre-edit reading is empty, such as `expect >=1`, `expect 1` or `expect non-empty` beside an empty reading, has the same gap: the 0 is also the reading a pattern that can never match gives, so it shows only that the gate fails before the edit, never that it can pass after it. Dry-run the gate on a scratch copy of the target with the intended line added, and record that reading as `control:` beside `pre-edit:`. Check 2 warns on a missing control and on a control of 0, and a gate marked `invariant:` is exempt.
 
 A deferral is not a value. "Measure at execution", "TBD" and "at run time" record nothing, and each one hides a gate that may already be satisfied or may be unable to fail. One 41-task plan carried about ten gates deferred this way, and a stated baseline of 1 measured 0. Measure at scaffold time, while the pre-edit tree still exists.
 
@@ -164,7 +164,7 @@ Two rules follow:
 > CORRECT — the gate adds a second key, and the Before is the live reading:
 > ```bash
 > {count-cmd} "SELECT COUNT(*) FROM {table} WHERE task_id = '{task_id}' AND created_at >= '{session_start}'"
-> # pre-edit: 0 (live table, both keys) → expect 1
+> # pre-edit: 0 (live table, both keys); control (scratch table with one matching row): 1 → expect 1
 > ```
 
 #### 10.1.3 A Before reading finishes on the unedited tree before the first edit
@@ -222,7 +222,7 @@ Once both numbers sit side by side, the test is arithmetic. If the recorded pre-
 > grep -c '{token}' {file}
 > # pre-edit: 2 → expect 3          # the 2 pre-existing matching lines plus the 1 this task adds
 > grep -c '{anchor-the-edit-introduces}' {file}
-> # pre-edit: 0 → expect 1
+> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1
 > ```
 > Both rewrites share the property the original lacked: the pre-edit value contradicts the expectation. That property — not the presence of an annotation — is what makes a gate discriminate. The annotation is what makes the property checkable by someone other than the author.
 

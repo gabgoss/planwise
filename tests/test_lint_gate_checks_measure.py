@@ -207,7 +207,11 @@ class TestCheck50BaseGate(unittest.TestCase):
                 text = _task(verification=_verification(
                     before=self.RESOLVE, after=f"git diff --numstat {operand} -- a.md"
                 ))
-                self.assertEqual(_lint(50, text), [])
+                findings = _lint(50, text)
+                # Reading (c) reports ``$database`` as an unset shell variable; no base reading fires.
+                unset = [f for f in findings if "does not set it" in f["message"]]
+                self.assertEqual([f for f in findings if f not in unset], [])
+                self.assertEqual(len(unset), 1 if operand.startswith("$") else 0)
 
     def test_braced_shell_variable_is_not_a_literal_placeholder(self):
         text = _task(verification=_verification(
@@ -236,6 +240,144 @@ class TestCheck50BaseGate(unittest.TestCase):
     def test_a_non_task_file_is_not_read(self):
         text = "# Notes\n\n" + _verification(after=self.NUMSTAT)
         self.assertEqual(_lint(50, text, name="Notes.md"), [])
+
+
+class TestCheck50UnsetVariable(unittest.TestCase):
+    """Reading (c): a ``$NAME`` git operand that the same command line does not set."""
+
+    def _findings(self, after, before=""):
+        return _lint(50, _task(verification=_verification(before=before, after=after)))
+
+    def test_bad_unset_pathspec_variable(self):
+        findings = self._findings("git diff --name-only 1bc4e0a -- $S | wc -l")
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(50, "WARNING")])
+        self.assertIn("$S", findings[0]["message"])
+
+    def test_bad_unset_repo_variable(self):
+        findings = self._findings("git -C $REPO diff --name-only 1bc4e0a -- a.md | wc -l")
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(50, "WARNING")])
+        self.assertIn("$REPO", findings[0]["message"])
+
+    def test_good_variable_set_on_the_same_line(self):
+        self.assertEqual(self._findings('S="a.md b.md"; git diff --name-only 1bc4e0a -- $S | wc -l'), [])
+
+    def test_good_variable_set_by_an_unquoted_command_substitution(self):
+        for line in (
+            "SHA=$(git rev-parse HEAD); git diff --name-only $SHA -- a.md | wc -l",
+            "S=$(git ls-files plugins); git diff --name-only 1bc4e0a -- $S | wc -l",
+            "S=`git ls-files plugins`; git diff --name-only 1bc4e0a -- $S | wc -l",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._findings(line), [])
+
+    def test_good_variable_the_harness_or_ci_sets(self):
+        for line in (
+            'git -C "$CLAUDE_PROJECT_DIR" status --porcelain -- x.md | wc -l',
+            'git -C "$CLAUDE_PLUGIN_ROOT" diff --name-only 1bc4e0a -- a.md | wc -l',
+            "git diff --name-only $GITHUB_SHA -- a.md | wc -l",
+            "git -C $RUNNER_TEMP/repo status --porcelain -- a.md | wc -l",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    [f for f in self._findings(line) if "does not set it" in f["message"]], []
+                )
+
+    def test_good_shell_set_variable(self):
+        self.assertEqual(self._findings('git -C "$PWD/sub" diff --name-only 1bc4e0a -- a.md | wc -l'), [])
+
+    def test_braced_unset_variable_is_read(self):
+        findings = self._findings("git diff --name-only 1bc4e0a -- ${FILES} | wc -l")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("$FILES", findings[0]["message"])
+
+    def test_good_for_and_read_set_the_name(self):
+        for line in (
+            "for F in a.md b.md; do git diff --name-only 1bc4e0a -- $F | wc -l; done",
+            "ls | while read -r F; do git diff --name-only 1bc4e0a -- $F | wc -l; done",
+            "export F=a.md; git diff --name-only 1bc4e0a -- $F | wc -l",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._findings(line), [])
+
+    def test_bad_loop_variable_of_another_name(self):
+        for line in (
+            "for G in a.md b.md; do git diff --name-only 1bc4e0a -- $F | wc -l; done",
+            "ls | while read -r G; do git diff --name-only 1bc4e0a -- $F | wc -l; done",
+        ):
+            with self.subTest(line=line):
+                findings = self._findings(line)
+                self.assertEqual(len(findings), 1)
+                self.assertIn("$F", findings[0]["message"])
+                self.assertNotIn("$G", findings[0]["message"])
+
+    def test_bad_git_after_a_keyword_or_an_environment_prefix(self):
+        for line, name in (
+            ("for F in a.md; do git diff --name-only 1bc4e0a -- $S | wc -l; done", "$S"),
+            ("if true; then git diff --name-only 1bc4e0a -- $S | wc -l; fi", "$S"),
+            ("GIT_DIR=$X git diff --name-only 1bc4e0a -- a.md | wc -l", "$X"),
+        ):
+            with self.subTest(line=line):
+                findings = self._findings(line)
+                self.assertEqual(len(findings), 1)
+                self.assertIn(name, findings[0]["message"])
+
+    def test_bad_text_spelled_like_an_assignment_does_not_set(self):
+        for line, name in (
+            ("git log --format=%H --since=$since 1bc4e0a -- a.md", "$since"),
+            ("git log --format=%H --grep='S=1' 1bc4e0a -- $S", "$S"),
+            ("git diff --name-only 1bc4e0a -- $S | wc -l; S=a.md", "$S"),
+            ("S=a.md git diff --name-only 1bc4e0a -- $S | wc -l", "$S"),
+            ("S=a.md git status --porcelain -- a.md; git diff --name-only 1bc4e0a -- $S | wc -l", "$S"),
+        ):
+            with self.subTest(line=line):
+                findings = self._findings(line)
+                self.assertEqual(len(findings), 1)
+                self.assertIn(name, findings[0]["message"])
+
+    def test_good_expansion_with_a_default_or_a_guard(self):
+        for operand in ("${S:-a.md}", "${S-a.md}", "${S:=a.md}", "${S:?S is unset}"):
+            with self.subTest(operand=operand):
+                self.assertEqual(self._findings(f"git diff --name-only 1bc4e0a -- {operand} | wc -l"), [])
+
+    def test_bad_expansion_that_can_still_be_empty(self):
+        findings = self._findings("git diff --name-only 1bc4e0a -- ${S:+a.md} $T | wc -l")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("$S", findings[0]["message"])
+        self.assertIn("$T", findings[0]["message"])
+
+    def test_good_variable_in_a_trailing_comment(self):
+        self.assertEqual(self._findings("git status --porcelain -- a.md | grep -c '^??'   # expect $EXPECTED lines"), [])
+
+    def test_earlier_line_of_the_block_is_named_in_the_finding(self):
+        findings = self._findings('S="a.md b.md"\ngit diff --name-only 1bc4e0a -- $S | wc -l')
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(50, "WARNING")])
+        self.assertIn("An earlier line of this block sets $S", findings[0]["message"])
+        alone = self._findings("git diff --name-only 1bc4e0a -- $S | wc -l")
+        self.assertNotIn("earlier line", alone[0]["message"])
+
+    def test_good_single_quoted_or_escaped_dollar_is_no_variable(self):
+        for line in (
+            "git log --format=%H -G '$S' 1bc4e0a -- a.md",
+            "git log --format=%H -G \\$S 1bc4e0a -- a.md",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._findings(line), [])
+
+    def test_variable_outside_the_git_stage_is_not_read(self):
+        self.assertEqual(self._findings("git diff --name-only 1bc4e0a -- a.md | grep -c $PAT"), [])
+
+    def test_base_named_operand_stays_with_reading_a(self):
+        text = _task(verification=_verification(
+            before=TestCheck50BaseGate.RESOLVE,
+            after=f"{TestCheck50BaseGate.NUMSTAT}\n{TestCheck50BaseGate.COUNT}",
+        ))
+        self.assertEqual(_lint(50, text), [])
+
+    def test_one_finding_names_every_unset_variable(self):
+        findings = self._findings("git -C $REPO diff --name-only $REV -- $S | wc -l")
+        self.assertEqual(len(findings), 1)
+        for name in ("$REPO", "$REV", "$S"):
+            self.assertIn(name, findings[0]["message"])
 
 
 class TestCheck51CharCountInByteIdentity(unittest.TestCase):
@@ -418,6 +560,99 @@ class TestCheck53BlobBytesAgainstCheckoutPin(unittest.TestCase):
     def test_piped_wc_is_not_a_checkout_pin(self):
         after = f"{self.BLOB}\ncat a.md | wc -c"
         self.assertEqual(_lint(53, _task(verification=_verification(after=after))), [])
+
+
+class TestCheck85LineEndingClaimReadFromGit(unittest.TestCase):
+    # The bad and good inputs of the work order that asked for the check, copied once.
+    NUMSTAT = "git diff --numstat                     # unchanged: autocrlf hides the difference"
+    TALLY = (
+        r"""python -B -c "import sys; d=open(sys.argv[1],'rb').read(); c=d.count(b'\r\n'); """
+        r"""print(c, d.count(b'\n')-c)" a.md   # line endings unchanged: expect 351 0"""
+    )
+    # A real gate line of a closed plan, with its absolute script path made relative.
+    REAL_STATUS = (
+        "python scripts/generate_lessons_index.py --config planwise/config.yaml --write && "
+        "git status --porcelain -- planwise/LessonsLearned/    # empty: second write byte-identical"
+    )
+    # A real gate line of another closed plan: git's output is compared with a capture.
+    REAL_CAPTURE = (
+        "git -C cloned-repos/planwise status --porcelain plugins/planwise/   "
+        "# MUST be byte-identical to the Before capture — this task adds nothing"
+    )
+    # A third real gate, with its annotation line: git's output is compared with the
+    # output the Before block recorded, named only as "it".
+    REAL_RECORDED = (
+        "git -C cloned-repos/planwise status --porcelain -- plugins/planwise tests   # owner: runner\n"
+        "# pre-edit: the output recorded in Before → invariant: byte-identical to it, because this "
+        "task edits no plugin file. A peer's dirty path appears in both readings and cancels"
+    )
+
+    def _findings(self, after, before=""):
+        return _lint(85, _task(verification=_verification(before=before, after=after)))
+
+    def _assert_one_warning(self, after, command_part):
+        findings = self._findings(after)
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(85, "WARNING")])
+        self.assertIn(command_part, findings[0]["command"])
+        self.assertIn("gate-generated-input-integrity.md, §18", findings[0]["message"])
+
+    def test_bad_numstat_read_claims_unchanged(self):
+        self._assert_one_warning(self.NUMSTAT, "--numstat")
+
+    def test_bad_real_status_read_claims_byte_identical(self):
+        self._assert_one_warning(self.REAL_STATUS, "git status --porcelain")
+
+    def test_bad_status_read_claims_line_endings_preserved(self):
+        self._assert_one_warning("git -C repo status --porcelain -- a.md   # line endings preserved", "-C repo")
+
+    def test_bad_git_read_through_xargs(self):
+        self._assert_one_warning("xargs -a list.txt git diff --stat --   # bytes unchanged", "xargs")
+
+    def test_bad_claim_on_the_annotation_line(self):
+        after = "git diff --numstat -- a.md\n# pre-edit: 1 → invariant: line endings preserved"
+        self._assert_one_warning(after, "--numstat")
+
+    def test_bad_numstat_outside_git_diff(self):
+        self._assert_one_warning("git log --numstat -1 -- a.md   # bytes unchanged", "git log")
+
+    def test_good_note_needs_both_an_ending_and_a_preservation_term(self):
+        for note in ("3 files unchanged", "CRLF files listed"):
+            with self.subTest(note=note):
+                self.assertEqual(self._findings(f"git status --porcelain -- a.md   # {note}"), [])
+
+    def test_good_claim_on_a_command_that_reads_no_git(self):
+        self.assertEqual(self._findings("python -B scripts/fix.py a.md   # line endings preserved"), [])
+
+    def test_good_rb_tally_in_the_same_block(self):
+        self.assertEqual(self._findings(f"{self.NUMSTAT}\n{self.TALLY}"), [])
+
+    def test_good_byte_tally_script_in_the_same_block(self):
+        after = f"{self.NUMSTAT}\npython -B scripts/byte_tally.py --before b --after a"
+        self.assertEqual(self._findings(after), [])
+
+    def test_good_real_comparison_with_a_capture(self):
+        self.assertEqual(self._findings(self.REAL_CAPTURE), [])
+
+    def test_good_real_comparison_with_the_recorded_output(self):
+        self.assertEqual(self._findings(self.REAL_RECORDED), [])
+
+    def test_good_comparison_with_an_earlier_output_or_reading(self):
+        for note in ("bytes unchanged from the Before output", "byte-identical to the first reading"):
+            with self.subTest(note=note):
+                self.assertEqual(self._findings(f"git status --porcelain -- a.md   # {note}"), [])
+
+    def test_bad_comparison_with_the_original_file_still_warns(self):
+        self._assert_one_warning("git diff -- a.md   # line endings identical to the original", "git diff")
+
+    def test_good_note_claims_no_ending_or_byte_property(self):
+        self.assertEqual(self._findings("git diff --numstat -- a.md   # 3 files"), [])
+
+    def test_good_byte_read_with_no_git_read(self):
+        self.assertEqual(self._findings(self.TALLY), [])
+
+    def test_byte_read_in_another_block_does_not_clear_the_claim(self):
+        findings = self._findings(self.NUMSTAT, before=self.TALLY)
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(85, "WARNING")])
 
 
 # The lines below were copied once from real task files of a closed plan. The one path
@@ -804,7 +1039,7 @@ class TestRegistrationContract(unittest.TestCase):
 
     def test_check_numbers(self):
         names = [check.__name__.split("_")[1] for check in measure_module.CHECKS]
-        self.assertEqual(names, [f"check{number}" for number in (48, 49, 50, 51, 52, 53, 61, 62, 69, 70, 71)])
+        self.assertEqual(names, [f"check{number}" for number in (48, 49, 50, 51, 52, 53, 61, 62, 69, 70, 71, 85)])
 
     def test_severity_constants_match_the_linter(self):
         for name in ("SEVERITY_ERROR", "SEVERITY_WARNING", "SEVERITY_UNCERTAIN"):

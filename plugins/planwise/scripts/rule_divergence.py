@@ -82,6 +82,10 @@ def _destructively_removable(v) -> bool:
 # content, so a copy installed before the key existed is not a customization.
 _CONSULT_WHEN_LINE_RE = re.compile(r"^consult-when:.*$\n?", re.MULTILINE)
 
+# The `paths:` line's value. The lazy value stops before the \r of a CRLF line
+# and still reads past a lone \r inside the line.
+_PATHS_LINE_RE = re.compile(r"^paths:([^\n]*?)(?=\r?$)", re.MULTILINE)
+
 
 def normalize_rule_for_diff(content: str) -> str:
     """Return the rule body with the `paths:` and `consult-when:` keys removed.
@@ -128,7 +132,7 @@ def _extract_paths_value(content: str) -> str | None:
     if end == -1:
         return None
     frontmatter_text = content[4:end]
-    match = re.search(r"^paths:(.*)$", frontmatter_text, re.MULTILINE)
+    match = _PATHS_LINE_RE.search(frontmatter_text)
     if not match:
         return None
     return match.group(1).strip()

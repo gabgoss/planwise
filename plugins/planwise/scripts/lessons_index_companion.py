@@ -81,7 +81,7 @@ _COMPANION_HEADING_RE = re.compile(r"^(#{2,3})\s+([^\s.]+)\.\s+.+?\((\d+)\)\s*$"
 _COMPANION_ID_CELL_RE = re.compile(r"^\*{0,2}LL-(\d+)\*{0,2}$")
 _COMPANION_LEGACY_LAST_UPDATED_RE = re.compile(r"^\*\*Last Updated:\*\*", re.MULTILINE)
 _COMPANION_LEGACY_HEADING_RE = re.compile(r"^##\s+Cross-cutting observations\s*$", re.MULTILINE)
-_COMPANION_GENERATED_RE = re.compile(r"^Generated: .*$", re.MULTILINE)
+_COMPANION_GENERATED_RE = re.compile(r"^Generated: [^\n]*?(?=\r?$)", re.MULTILINE)
 _COMPANION_TO_RE = re.compile(r"^\*\*Companion to:\*\*", re.MULTILINE)
 _COMPANION_ANY_HEADING_RE = re.compile(r"^#{2,3}\s+\S")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")

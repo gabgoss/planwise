@@ -1010,9 +1010,100 @@ class TestCheck73OnARenderedTaskFile(_RenderedPlan):
         task = next(p for p in sorted(self.template.rglob("*.md")) if p.read_text(encoding="utf-8").startswith("# Task:"))
         text = task.read_text(encoding="utf-8")
         self.assertIn("whole-suite", text)
-        text, replaced = re.subn(r"(?m)^\*\*Output:\*\*.*$", lambda _m: MANY_DELIVERABLES, text, count=1)
+        text, replaced = re.subn(r"(?m)^\*\*Output:\*\*[^\n]*?(?=\r?$)", lambda _m: MANY_DELIVERABLES, text, count=1)
         self.assertEqual(replaced, 1)
         self.assertEqual(_turn_cap(73, text), [])
+
+
+# The rendered task file's After fence opener. Each gate below is put on the line after it.
+AFTER_FENCE = "> **After:**\n> ```\n"
+DIRECTORY_GATE = "git -C repo diff --name-only 1a2b3c4 -- src/orchard/ | wc -l   # MUST equal 2"
+
+
+class TestCheck81CountEqualityOverDirectoryBesideWriteSet(_RenderedPlan):
+    """A closing equality over a directory in a sprint whose Sprint Plan names a Write-Set. The
+    rendered Write-Set gives sprint one two files under ``src/orchard/`` and no folder row."""
+
+    def gate(self, command, *edits):
+        return self.lint(81, (TASK_ONE_TWO, AFTER_FENCE, f"{AFTER_FENCE}> {command}\n"), *edits)
+
+    def test_good_the_rendered_plan_is_silent(self):
+        self.assertEqual(self.lint(81), [])
+
+    def test_bad_the_directory_after_a_double_dash(self):
+        findings = self.gate(DIRECTORY_GATE)
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(81, "ERROR", TASK_ONE_TWO)])
+        self.assertIn("'src/orchard/'", findings[0]["message"])
+        self.assertIn("2 Write-Set path(s)", findings[0]["message"])
+        self.assertIn("gate-diff-baseline-pinning.md", findings[0]["message"])
+
+    def test_bad_the_directory_as_an_operand_with_no_double_dash(self):
+        findings = self.gate("git -C repo diff --name-only src/orchard/ | wc -l   # MUST equal 2")
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(81, "ERROR")])
+
+    def test_bad_the_union_form_over_the_directory(self):
+        union = (
+            "{ git -C repo diff --name-only 1a2b3c4 -- src/orchard/; "
+            "git -C repo ls-files --others --exclude-standard -- src/orchard/; } | sort -u | wc -l   # MUST equal 2"
+        )
+        self.assertEqual([(f["check"], f["severity"]) for f in self.gate(union)], [(81, "ERROR")])
+
+    def test_bad_a_dot_a_glob_and_an_extensionless_segment(self):
+        for spec in (".", "'src/orchard/*.py'", "src/orchard"):
+            with self.subTest(spec=spec):
+                gate = f"git -C repo diff --name-only 1a2b3c4 -- {spec} | wc -l   # MUST equal 2"
+                self.assertEqual([(f["check"], f["severity"]) for f in self.gate(gate)], [(81, "ERROR")])
+
+    def test_good_the_write_set_files_typed(self):
+        typed = "git -C repo diff --name-only 1a2b3c4 -- src/orchard/parse.py src/orchard/index.py | wc -l   # MUST equal 2"
+        self.assertEqual(self.gate(typed), [])
+
+    def test_good_the_directory_listing_printed_with_no_count(self):
+        printed = "git -C repo diff --name-only 1a2b3c4 -- src/orchard/   # printed: class each name against the Write-Set"
+        self.assertEqual(self.gate(printed), [])
+
+    def test_good_a_count_with_no_stated_number(self):
+        self.assertEqual(self.gate("git -C repo diff --name-only 1a2b3c4 -- src/orchard/ | wc -l   # printed"), [])
+
+    def test_good_an_inequality(self):
+        self.assertEqual(self.gate(DIRECTORY_GATE.replace("MUST equal 2", "at least 2")), [])
+
+    def test_good_a_placeholder_pathspec(self):
+        placeholder = "git -C repo diff --name-only 1a2b3c4 -- <write-set paths> | wc -l   # MUST equal 2"
+        self.assertEqual(self.gate(placeholder), [])
+
+    def test_good_no_write_set_rows(self):
+        self.assertEqual(self.gate(DIRECTORY_GATE, NO_WRITE_SET), [])
+
+    def test_good_a_write_set_folder_row_holds_the_directory(self):
+        self.assertEqual(self.gate(DIRECTORY_GATE, (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/orchard/"))), [])
+
+    def test_good_a_write_set_folder_row_written_from_the_outer_root(self):
+        edit = (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("repo/src/"))
+        self.assertEqual(self.gate(DIRECTORY_GATE, edit), [])
+
+    def test_good_an_extensionless_file_the_write_set_names(self):
+        # The shared Write-Set reader drops a bare one-segment name, so Makefile tests the unfiltered span read.
+        for name in ("Makefile", ".githooks/pre-commit"):
+            with self.subTest(name=name):
+                typed = f"git -C repo diff --name-only 1a2b3c4 -- src/orchard/parse.py src/orchard/index.py {name} | wc -l   # MUST equal 3"
+                self.assertEqual(self.gate(typed, (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row(name))), [])
+
+    def test_bad_an_extensionless_name_no_write_set_row_names(self):
+        typed = "git -C repo diff --name-only 1a2b3c4 -- src/orchard/parse.py src/orchard/index.py Makefile | wc -l   # MUST equal 3"
+        self.assertEqual([(f["check"], f["severity"]) for f in self.gate(typed)], [(81, "ERROR")])
+
+    def test_good_a_folder_row_holds_a_directory_whose_name_has_a_dot(self):
+        dotted = "git -C repo diff --name-only 1a2b3c4 -- .claude/ | wc -l   # MUST equal 2"
+        self.assertEqual(self.gate(dotted, (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row(".claude/"))), [])
+
+    def test_bad_a_directory_whose_name_has_a_dot_with_no_folder_row(self):
+        dotted = "git -C repo diff --name-only 1a2b3c4 -- .claude/ | wc -l   # MUST equal 2"
+        self.assertEqual([(f["check"], f["severity"]) for f in self.gate(dotted)], [(81, "ERROR")])
+
+    def test_bad_a_write_set_folder_row_for_another_directory(self):
+        edit = (SPRINT_ONE_PLAN, INDEX_WRITE_ROW, _hook_row("src/other/"))
+        self.assertEqual([(f["check"], f["severity"]) for f in self.gate(DIRECTORY_GATE, edit)], [(81, "ERROR")])
 
 
 class TestRegistrationContract(unittest.TestCase):
@@ -1024,7 +1115,7 @@ class TestRegistrationContract(unittest.TestCase):
         names = [check.__name__.split("_")[1] for check in layers_module.CHECKS]
         self.assertEqual(
             names,
-            ["check54", "check57", "check58", "check59", "check60", "check72", "check73", "check74"],
+            ["check54", "check57", "check58", "check59", "check60", "check72", "check73", "check74", "check81"],
         )
 
     def test_severity_constants_match_the_linter(self):

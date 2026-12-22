@@ -212,6 +212,86 @@ class TestCheck19IntentToAddBeforeCommentOnlyAssertion(unittest.TestCase):
         ])
         self.assertEqual(findings, [])
 
+    def test_bad_add_n_then_added_line_count(self):
+        # After intent-to-add every pre-existing line is an addition, so an
+        # exact added-line count measures the file, whatever N the gate states.
+        gates = [
+            "git diff -- hook.ps1 | grep -c '^+'   # expect 3",
+            "git diff -- hook.ps1 | grep '^+' | grep -v '^+++' | wc -l   # expect 3",
+            "git diff --numstat -- hook.ps1   # expect 3",
+            "git diff -- hook.ps1 | grep -cE '^\\+[^+]'   # expect 12",
+            "git diff --shortstat -- hook.ps1   # expect 1 file changed, 3 insertions",
+            "git diff --numstat -- hook.ps1 | cut -f1   # expect 3",
+            "git diff --stat=80 -- hook.ps1   # expect 3 insertions",
+        ]
+        for gate in gates:
+            with self.subTest(gate=gate):
+                findings = _lint_lines(19, ["git add -N hook.ps1", gate])
+                self.assertEqual([(f["check"], f["severity"]) for f in findings], [(19, "ERROR")])
+                self.assertIn("added-line count", findings[0]["message"])
+
+    def test_good_add_n_then_forbidden_token_count(self):
+        findings = _lint_lines(19, [
+            "git add -N hook.ps1",
+            "git diff -- hook.ps1 | grep -cE '^\\+.*LEAK-[0-9]'   # expect 0",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_add_n_then_file_count_or_file_presence(self):
+        # These gates count or find files, or count every diff line with no
+        # added-line anchor. None of them is an added-line count.
+        gates = [
+            "git diff --name-only -- hook.ps1 | wc -l   # MUST equal 1",
+            "git diff --name-status -- hook.ps1 | wc -l   # expect 1",
+            "git diff -- hook.ps1 | wc -l   # expect 5",
+            "git diff --stat -- hook.ps1 | grep -c 'hook.ps1'   # expect 1",
+            "git diff --numstat -- hook.ps1 | wc -l   # expect 1",
+            "git diff --dirstat -- hook.ps1   # expect 100.0% ./",
+            "git diff --quiet -- hook.ps1   # expect exit 1",
+            "git diff -- hook.ps1 | grep -c '^+++'   # expect 1",
+            "git diff -- hook.ps1 | grep -c '^\\+\\+\\+'   # expect 1",
+        ]
+        for gate in gates:
+            with self.subTest(gate=gate):
+                self.assertEqual(_lint_lines(19, ["git add -N hook.ps1", gate]), [])
+
+    def test_good_added_line_count_on_a_path_not_registered_with_add_n(self):
+        findings = _lint_lines(19, [
+            "git add -N other.ps1",
+            "git diff -- hook.ps1 | grep -c '^+'   # expect 3",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_add_n_then_count_after_a_non_count_stage(self):
+        # A pipeline that sorts or trims the lines is not a bare added-line count.
+        findings = _lint_lines(19, [
+            "git add -N hook.ps1",
+            "git diff -- hook.ps1 | grep '^+' | sort -u | wc -l   # expect 3",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_added_line_count_on_a_file_the_note_says_is_new(self):
+        # For a file the task creates, every line really is the task's addition.
+        for gate in (
+            "git diff --numstat -- hook.ps1   # expect 32 (new file)",
+            "git diff -- hook.ps1 | grep -c '^+'   # new file: expect 32",
+        ):
+            with self.subTest(gate=gate):
+                self.assertEqual(_lint_lines(19, ["git add -N hook.ps1", gate]), [])
+
+    def test_added_line_count_message_names_the_new_file_note(self):
+        findings = _lint_lines(19, ["git add -N hook.ps1", "git diff --numstat -- hook.ps1   # expect 32"])
+        self.assertEqual(len(findings), 1)
+        self.assertIn("new file", findings[0]["message"])
+
+    def test_comment_only_count_keeps_its_own_message(self):
+        findings = _lint_lines(19, [
+            "git add -N hook.ps1",
+            "git diff -- hook.ps1 | grep -E '^\\+[^+]' | grep -vcE '^\\+\\s*#'   # expect 0",
+        ])
+        self.assertEqual(len(findings), 1)
+        self.assertIn("comment-only or no-logic", findings[0]["message"])
+
 
 class TestCheck20CountGrepChainedWithAnd(unittest.TestCase):
     def test_bad_grep_count_then_and(self):
@@ -319,12 +399,156 @@ class TestCheck22PathListReadBeforeCounted(unittest.TestCase):
         findings = _lint_lines(22, [self.READER])
         self.assertEqual([(f["check"], f["severity"]) for f in findings], [(22, "WARNING")])
 
+    COUNT = "xargs -a paths.txt git ls-files -c -o --exclude-standard -- | wc -l   # expect 3"
+
     def test_good_list_counted_first(self):
+        findings = _lint_lines(22, [self.COUNT, self.READER])
+        self.assertEqual(findings, [])
+
+    def _assert_one_paired_warning(self, count_line, status_line):
+        """The status line, the one after the count, carries the only finding,
+        and its message names the count's line and the ls-files fix."""
+        findings = _lint_lines(22, [count_line, status_line])
+        self.assertEqual(
+            [(f["check"], f["severity"], f["command"]) for f in findings],
+            [(22, "WARNING", status_line.split("   #")[0])],
+        )
+        message = findings[0]["message"]
+        self.assertIn(f"line {findings[0]['line'] - 1}", message)
+        self.assertIn("git ls-files -c -o --exclude-standard -- | wc -l", message)
+
+    def test_bad_changed_file_count_before_empty_status(self):
+        self._assert_one_paired_warning(
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3", self.READER,
+        )
+
+    def test_bad_name_only_count_before_empty_status(self):
+        self._assert_one_paired_warning(
+            "xargs -a paths.txt git diff --name-only -- | wc -l   # expect 3", self.READER,
+        )
+
+    def test_bad_changed_file_count_before_zero_status(self):
+        self._assert_one_paired_warning(
+            "xargs -a paths.txt git -C repo diff --numstat -- | wc -l   # expect 3",
+            "xargs -a paths.txt git -C repo status --porcelain -- | wc -l   # expect 0",
+        )
+
+    def test_bad_pathspec_file_forms_are_paired(self):
+        self._assert_one_paired_warning(
+            "git diff --name-only --pathspec-from-file=paths.txt | wc -l   # expect 3",
+            "git status --porcelain --pathspec-from-file=paths.txt   # MUST print nothing",
+        )
+
+    def test_bad_every_short_status_form_is_an_empty_status(self):
+        for form in ("-s", "--short", "-sb", "--porcelain=v2"):
+            with self.subTest(form=form):
+                self._assert_one_paired_warning(
+                    "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+                    f"xargs -a paths.txt git status {form} --   # expect empty",
+                )
+
+    def test_good_zero_diff_count_beside_empty_status(self):
+        # A diff count of 0 and an empty status agree, so this form stays silent.
         findings = _lint_lines(22, [
-            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 0",
             self.READER,
         ])
         self.assertEqual(findings, [])
+
+    def test_good_changed_file_count_with_no_empty_status_after(self):
+        findings = _lint_lines(22, [
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+            "xargs -a paths.txt git status --porcelain --   # expect 3 lines",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_status_that_must_not_be_empty(self):
+        findings = _lint_lines(22, [
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+            "xargs -a paths.txt git status --porcelain --   # MUST NOT be empty",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_commit_between_the_count_and_the_empty_status(self):
+        for step in (
+            "git commit -m msg -- a.py b.py c.py",
+            "git -C repo commit -q -m msg",
+            "git stash push -m keep",
+            "git checkout -- a.py b.py c.py",
+            "git restore a.py b.py c.py",
+            "git reset --hard",
+        ):
+            with self.subTest(step=step):
+                findings = _lint_lines(22, [
+                    "xargs -a paths.txt git diff --name-only -- | wc -l   # expect 3",
+                    step,
+                    self.READER,
+                ])
+                self.assertEqual(findings, [])
+
+    def test_bad_a_stash_read_between_clears_nothing(self):
+        for step in ("git stash list", "git stash show -p"):
+            with self.subTest(step=step):
+                self._assert_one_paired_warning_across(step)
+
+    def _assert_one_paired_warning_across(self, step):
+        findings = _lint_lines(22, [
+            "xargs -a paths.txt git diff --name-only -- | wc -l   # expect 3",
+            step,
+            self.READER,
+        ])
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(22, "WARNING")])
+
+    def test_bad_a_count_after_the_commit_pairs_again(self):
+        findings = _lint_lines(22, [
+            "xargs -a paths.txt git diff --name-only -- | wc -l   # expect 3",
+            "git commit -m msg -- a.py b.py c.py",
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+            self.READER,
+        ])
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(22, "WARNING")])
+        self.assertIn(f"line {findings[0]['line'] - 1}", findings[0]["message"])
+
+    def test_good_other_reader_expecting_empty_after_the_diff_count(self):
+        # A grep over the listed files can find nothing on a changed list.
+        findings = _lint_lines(22, [
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+            "xargs -a paths.txt grep -l 'TODO' --   # expect empty",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_empty_status_over_another_list(self):
+        findings = _lint_lines(22, [
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+            "xargs -a other.txt git ls-files -c -o --exclude-standard -- | wc -l   # expect 2",
+            "xargs -a other.txt git status --porcelain --   # expect empty",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_good_empty_status_before_the_changed_file_count(self):
+        findings = _lint_lines(22, [
+            self.COUNT,
+            self.READER,
+            "xargs -a paths.txt git diff --numstat -- | wc -l   # expect 3",
+        ])
+        self.assertEqual(findings, [])
+
+    def test_bad_every_working_tree_diff_form_is_a_changed_file_count(self):
+        for form in ("--stat", "--name-status", "", "HEAD --numstat", "--cached --name-only"):
+            with self.subTest(form=form):
+                self._assert_one_paired_warning(
+                    f"xargs -a paths.txt git diff {form} -- | wc -l   # expect 3", self.READER,
+                )
+
+    def test_good_diff_against_a_recorded_base_beside_empty_status(self):
+        # Files committed since the base count above 0 while the status is empty.
+        for base in ("$ABC_S01_BASE", "abc1234", "HEAD~1"):
+            with self.subTest(base=base):
+                findings = _lint_lines(22, [
+                    f"xargs -a paths.txt git diff --numstat {base} -- | wc -l   # expect 3",
+                    self.READER,
+                ])
+                self.assertEqual(findings, [])
 
 
 class TestCheck23KeywordCountCoverageDenominator(unittest.TestCase):
@@ -408,6 +632,150 @@ class TestCheck25ToleranceWordWithoutBand(unittest.TestCase):
     def test_good_quoted_mention(self):
         extra = 'Flag a spec that says "approximate" with no band.\n\n'
         self.assertEqual(_lint_lines(25, ["wc -l notes.md   # expect 3"], extra=extra), [])
+
+
+class TestCheck83ExemptionWithoutCountClause(unittest.TestCase):
+    """Each row is a real producer line, copied unedited from a plan task file
+    or from the exemplar of the two-clause exemption rule."""
+
+    # A plan task file's sweep row: two --exempt zones, neither with :<n>.
+    SWEEP = (
+        "python -B cloned-repos/planwise/plugins/planwise/scripts/check_identifier_leaks.py "
+        "cloned-repos/planwise/plugins/planwise --plans-index planwise/Plans/00-Index-Plans.md "
+        "--exempt cloned-repos/planwise/plugins/planwise/templates "
+        "--exempt cloned-repos/planwise/plugins/planwise/examples; echo \"exit=$?\""
+    )
+    # A plan task file's Grep row that excludes a glob and has no count row.
+    GREP_EXCLUSION = (
+        "Grep  pattern='run\\.md\\)?`?\\s*\\(?(§ DELEGATED|Step [34]\\.|Phase [34]|Self-Correction|Model-Floor)'"
+        "  path='cloned-repos/planwise/plugins/planwise'  glob='!**/handlers/run*.md'  output_mode='count'"
+    )
+    # A plan task file's Grep row whose exclusion is a peer's write set.
+    PEER_EXCLUSION = (
+        "Grep  pattern='\\[\\{parent\\}\\]|carry the parent'  path='cloned-repos/planwise/plugins/planwise'"
+        "  glob='!**/agents/**'  output_mode='count'   # owner: runner. pre-edit: 2 files, 2 lines "
+        "(2026-11-14). The glob leaves out agents/, which task 02 owns"
+    )
+    # The clause (a) and clause (b) exemplar rows of the two-clause rule.
+    EXEMPLAR = (
+        "# (a) residue outside the exemption MUST be empty:",
+        "Grep  pattern='(LL|BB)-[0-9]{3}'  path='{plugin_root}/{paths-touched}'",
+        "      glob='!**/seed/00-Index-LessonsLearned.md'  output_mode='content'  -n=true",
+        "# (b) exempt set MUST be intact. MUST print 1:",
+        "Grep  pattern='(LL|BB)-[0-9]{3}'  path='{plugin_root}/seed/00-Index-LessonsLearned.md'  output_mode='count'",
+    )
+
+    def test_bad_sweep_exempt_without_count(self):
+        findings = _lint_lines(83, [self.SWEEP])
+        self.assertEqual([(f["check"], f["severity"], f["line"]) for f in findings], [(83, "ERROR", 8)])
+        self.assertIn("cloned-repos/planwise/plugins/planwise/templates", findings[0]["message"])
+        self.assertIn("cloned-repos/planwise/plugins/planwise/examples", findings[0]["message"])
+
+    def test_bad_grep_exclusion_without_count_row(self):
+        findings = _lint_lines(83, [self.GREP_EXCLUSION])
+        self.assertEqual([(f["check"], f["severity"], f["line"]) for f in findings], [(83, "ERROR", 8)])
+
+    def test_bad_grep_exclusion_on_a_crlf_file(self):
+        self.assertEqual(len(_lint_lines(83, [self.GREP_EXCLUSION], newline="\r\n")), 1)
+
+    def test_bad_marker_does_not_waive_sweep_row(self):
+        self.assertEqual(len(_lint_lines(83, [self.SWEEP + "   # not an exemption: x"])), 1)
+
+    def test_good_sweep_with_zone_counts(self):
+        line = self.SWEEP.replace("/templates ", "/templates=structure-name:12 ").replace(
+            "/examples;", "/examples=structure-name:28;"
+        )
+        self.assertEqual(_lint_lines(83, [line]), [])
+
+    def test_good_diff_mode(self):
+        line = (
+            "python -B cloned-repos/planwise/plugins/planwise/scripts/check_identifier_leaks.py --diff main "
+            "cloned-repos/planwise/plugins/planwise --exempt cloned-repos/planwise/plugins/planwise/templates"
+        )
+        self.assertEqual(_lint_lines(83, [line]), [])
+
+    def test_good_grep_with_count_row(self):
+        self.assertEqual(_lint_lines(83, self.EXEMPLAR), [])
+
+    def test_good_marker(self):
+        self.assertEqual(_lint_lines(83, [self.PEER_EXCLUSION + " # not an exemption: task 02 owns agents/"]), [])
+
+    def test_good_wrong_line_skipped(self):
+        self.assertEqual(_lint_lines(83, [self.GREP_EXCLUSION + " # WRONG"]), [])
+
+    def test_bad_two_line_grep_row_without_count_row(self):
+        # The clause (a) row alone: its glob sits on a continuation line.
+        findings = _lint_lines(83, self.EXEMPLAR[1:3])
+        self.assertEqual([(f["check"], f["line"]) for f in findings], [(83, 8)])
+
+    def test_bad_sweep_names_only_the_zone_without_count(self):
+        line = self.SWEEP.replace("/templates ", "/templates=structure-name:12 ")
+        findings = _lint_lines(83, [line])
+        self.assertEqual(len(findings), 1)
+        self.assertIn("cloned-repos/planwise/plugins/planwise/examples", findings[0]["message"])
+        self.assertNotIn("templates", findings[0]["message"])
+
+    def test_bad_sweep_exempt_equals_form(self):
+        line = self.SWEEP.replace("--exempt ", "--exempt=")
+        self.assertEqual(len(_lint_lines(83, [line])), 1)
+
+    def test_good_count_row_over_a_directory_zone(self):
+        count_row = (
+            "Grep  pattern='\\[\\{parent\\}\\]|carry the parent'"
+            "  path='cloned-repos/planwise/plugins/planwise/agents'  output_mode='count'"
+        )
+        self.assertEqual(_lint_lines(83, [self.PEER_EXCLUSION, count_row]), [])
+
+    def test_bad_count_row_with_its_own_exclusion_is_no_count_row(self):
+        # A count row that itself excludes a glob counts a residue, not the zone.
+        row = (
+            "Grep  pattern='x'  path='cloned-repos/planwise/plugins/planwise/handlers/run.md'"
+            "  glob='!**/other.md'  output_mode='count'"
+        )
+        self.assertEqual(len(_lint_lines(83, [self.GREP_EXCLUSION, row])), 2)
+
+    # A brace exclusion over two zones, and a count row for each zone.
+    BRACE_EXCLUSION = (
+        "Grep  pattern='Sprint-[0-9]'  path='cloned-repos/planwise/plugins/planwise'"
+        "  glob='!**/{templates,examples}/**'  output_mode='content'"
+    )
+    BRACE_COUNTS = (
+        "Grep  pattern='Sprint-[0-9]'  path='cloned-repos/planwise/plugins/planwise/templates'  output_mode='count'",
+        "Grep  pattern='Sprint-[0-9]'  path='cloned-repos/planwise/plugins/planwise/examples'  output_mode='count'",
+    )
+
+    def test_good_brace_exclusion_with_a_count_row_for_each_zone(self):
+        self.assertEqual(_lint_lines(83, [self.BRACE_EXCLUSION, *self.BRACE_COUNTS]), [])
+
+    def test_bad_brace_exclusion_with_one_zone_uncounted(self):
+        self.assertEqual(len(_lint_lines(83, [self.BRACE_EXCLUSION, self.BRACE_COUNTS[0]])), 1)
+
+    def test_bad_sweep_split_with_backslash(self):
+        lines = [
+            "python -B cloned-repos/planwise/plugins/planwise/scripts/check_identifier_leaks.py \\",
+            "  cloned-repos/planwise/plugins/planwise --exempt cloned-repos/planwise/plugins/planwise/templates",
+        ]
+        findings = _lint_lines(83, lines)
+        self.assertEqual([(f["check"], f["line"]) for f in findings], [(83, 8)])
+
+    def test_good_counted_zone_in_a_code_span(self):
+        for closer in ("`", ")", "`)", "`.", "."):
+            with self.subTest(closer=closer):
+                extra = (
+                    "- [ ] `python -B s/check_identifier_leaks.py p --exempt t=structure-name:12"
+                    + closer + " exits 0\n\n"
+                )
+                self.assertEqual(_lint_lines(83, ["wc -l notes.md   # expect 3"], extra=extra), [])
+
+    def test_bad_uncounted_zone_in_a_code_span_names_the_bare_zone(self):
+        extra = "- [ ] `python -B s/check_identifier_leaks.py p --exempt t/zone` exits 0\n\n"
+        findings = _lint_lines(83, ["wc -l notes.md   # expect 3"], extra=extra)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("exempts t/zone with", findings[0]["message"])
+
+    def test_good_prose_mention_without_python(self):
+        extra = "Each check_identifier_leaks.py --exempt zone states its count.\n\n"
+        self.assertEqual(_lint_lines(83, ["wc -l notes.md   # expect 3"], extra=extra), [])
 
 
 class TestCheck39PytestQuietWithVerbose(unittest.TestCase):

@@ -12,6 +12,17 @@
 #
 # tests/test_shebang_mode.py fails on any shebang file stored as 100644, for
 # a clone without the hook.
+#
+# The hook then runs tools/check_removed_literal_pins.py --staged. It refuses a
+# commit whose staged diff removes a script literal or a backticked markdown
+# span that a test module outside the commit still asserts.
+#
+# Last, the hook runs the shipped-tree walk, tests/test_shipped_tree_clean.py,
+# on the working tree, ignored files included. CI checks out tracked files
+# only, so it cannot see an ignored __pycache__/ that the installer would ship.
+# The hook skips the walk when that test file is absent, and refuses the
+# commit when the walk fails or cannot run. PRECOMMIT_PYTHON names the
+# interpreter for both checks; without it the hook searches PATH.
 
 git -c core.quotepath=off diff --cached --name-only --diff-filter=AM -- '*.py' | while IFS= read -r path; do
     mode=$(git ls-files -s -- "$path" | cut -d' ' -f1)
@@ -21,4 +32,36 @@ git -c core.quotepath=off diff --cached --name-only --diff-filter=AM -- '*.py' |
         git update-index --chmod=+x -- "$path" || exit 1
         echo "pre-commit: marked $path executable (it starts with a shebang)"
     fi
-done
+done || exit 1  # the loop runs in a subshell, so its exit 1 ends only the loop
+
+# Take the first interpreter that runs and is Python 3.8 or later. On Windows a
+# name on PATH can be the Microsoft Store stub, which exists and never runs.
+# The walk needs pytest, so a candidate that cannot import it is skipped.
+probe="import sys; sys.exit(sys.version_info < (3, 8))"
+need="python 3.8 or later"
+if [ -f tests/test_shipped_tree_clean.py ]; then
+    probe="import pytest; $probe"
+    need="$need with pytest"
+fi
+py=
+if [ -n "${PRECOMMIT_PYTHON:-}" ]; then
+    "$PRECOMMIT_PYTHON" -c "$probe" >/dev/null 2>&1 \
+        || { echo "pre-commit: PRECOMMIT_PYTHON=$PRECOMMIT_PYTHON is not a working $need, so git made no commit"; exit 1; }
+    py=$PRECOMMIT_PYTHON
+else
+    for candidate in python3 python; do
+        if "$candidate" -c "$probe" >/dev/null 2>&1; then
+            py=$candidate
+            break
+        fi
+    done
+fi
+[ -n "$py" ] || { echo "pre-commit: no working $need on PATH, so the removed-literal check and the shipped-tree walk cannot run"; exit 1; }
+"$py" -B tools/check_removed_literal_pins.py --staged || exit 1
+
+# SHIPPED_TREE_ROOT is the walk test's own repoint knob; an empty value keeps the real tree.
+# --noconftest: tests/conftest.py imports shipped scripts and PyYAML, which the walk does not need.
+if [ -f tests/test_shipped_tree_clean.py ]; then
+    SHIPPED_TREE_ROOT= "$py" -B -m pytest -q -p no:cacheprovider --noconftest tests/test_shipped_tree_clean.py \
+        || { echo "pre-commit: the shipped tree holds a test file, cache or scaffolding, or the walk could not run, so git made no commit"; exit 1; }
+fi

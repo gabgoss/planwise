@@ -321,16 +321,27 @@ def case_path_with_a_space(tmp_path, bad):
     return diff_args(root), None, "[external-id]"
 
 
-def case_peer_commit_on_the_base(tmp_path, bad):
+def peer_commit_repo(tmp_path, added):
     # A peer lands a bad line on the base after this branch left it. The merge base excludes it.
     root = make_repo(tmp_path / "r", {A: "one\n"})
     git(root, "checkout", "-q", "base")
     put(root / A, "one\n" + BAD)
     git(root, "commit", "-qam", "peer")
     git(root, "checkout", "-q", "-b", "work", "base~1")
-    put(root / B, "two\n" + (BAD if bad else "clean\n"))
+    put(root / B, "two\n" + added)
     git(root, "add", "-A")
+    return root
+
+
+def case_peer_commit_on_the_base(tmp_path, bad):
+    root = peer_commit_repo(tmp_path, BAD if bad else "clean\n")
     return diff_args(root), None, "[external-id]"
+
+
+def case_peer_commit_with_expect_files(tmp_path, bad):
+    # Only the session's file counts. A diff against the base tip would also count the peer's file.
+    root = peer_commit_repo(tmp_path, "clean\n")
+    return diff_args(root, "--expect-files", "2" if bad else "1"), None, "files: expected 2, found 1"
 
 
 def case_file_named_with_an_id_prefix(tmp_path, bad):
@@ -392,6 +403,7 @@ DIFF_CASES = {
     "outer-repo-ignores-nested": case_outer_repo_ignores_nested,
     "path-with-a-space": case_path_with_a_space,
     "peer-commit-on-the-base": case_peer_commit_on_the_base,
+    "peer-commit-with-expect-files": case_peer_commit_with_expect_files,
     "file-named-with-an-id-prefix": case_file_named_with_an_id_prefix,
     "py-file": case_py_file,
     "template-file": case_template_file,

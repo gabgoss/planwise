@@ -17,7 +17,9 @@ Run with:  python -m pytest tests/test_parse_lessons.py -q
 import contextlib
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -603,6 +605,288 @@ class TestStatusAndOwnersViews(_ParseLessonsFixtureBase):
         self.assertEqual(report["status"], "promoted")
         self.assertEqual(report["lessons"][0]["promoted_to"], ["BB-153"])
         self.assertEqual(report["owners"][0]["owners"][0]["status"], "NOT_STARTED")
+
+
+class TestPointerCheck(_ParseLessonsFixtureBase):
+    """`--pointer-check [--base REV]`: (a) every landed lesson has a row in the
+    promotion-log file `log_destination` names, and (b) no lesson gained a
+    `rule-as:` key since the base revision.
+
+    The log family comes from its real producers: the shipped seed file is
+    copied in, the lessons index is written by `generate_lessons_index.py
+    --write`, and every row is appended by `promotion_log.main`. The base
+    revision is a real `git commit` in the temp folder.
+    """
+
+    SEED_LOG = (Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "seed"
+                / "00-PromotionLog-LessonsLearned.md")
+
+    def setUp(self):
+        super().setUp()
+        # Stop git discovery at the temp folder, so a repo above it never counts.
+        ceiling = unittest.mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.tmp.parent)})
+        ceiling.start()
+        self.addCleanup(ceiling.stop)
+
+    def _lesson(self, number: int, status: str, *, applied_as=None, rule_as=None, directory=None,
+                body: str = "") -> Path:
+        target_dir = directory if directory is not None else self.archive_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        lines = [
+            "---",
+            f"id: LL-{number:03d}",
+            "title: Fixture lesson",
+            "category: process",
+            "severity: medium",
+            "language: [python]",
+            "technology: []",
+            "domain: []",
+            "source: fixture",
+            f"status: {status}",
+        ]
+        if isinstance(applied_as, list):
+            lines.append("applied-as:")
+            lines += [f"  - {value}" for value in applied_as]
+        elif applied_as is not None:
+            lines.append(f"applied-as: {applied_as}")
+        if rule_as is not None:
+            lines.append(f"rule-as: {rule_as}")
+        lines += ["---", "", f"# LL-{number:03d}-PROC: Fixture lesson", "", body]
+        path = target_dir / f"LL-{number:03d}-PROC-Fixture{number}.md"
+        path.write_bytes("\n".join(lines).encode())
+        return path
+
+    def _family(self) -> None:
+        """A generated lessons index and the seeded hub-side promotion log."""
+        import generate_lessons_index
+
+        out = io.StringIO()
+        argv = ["generate_lessons_index", "--config", str(self.planwise_dir / "config.yaml"), "--write"]
+        with unittest.mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+            code = generate_lessons_index.main()
+        self.assertEqual(code, 0, out.getvalue())
+        shutil.copyfile(self.SEED_LOG, self.lessons_dir / "00-PromotionLog-LessonsLearned.md")
+
+    def _log(self, lesson: str, artifact: str, file_: str) -> None:
+        import promotion_log
+
+        out = io.StringIO()
+        argv = ["--config", str(self.planwise_dir / "config.yaml"), "--lesson", lesson,
+                "--artifact", artifact, "--file", file_]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = promotion_log.main(argv)
+        self.assertEqual(code, 0, out.getvalue())
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args],
+            cwd=self.tmp, check=True, capture_output=True,
+        )
+
+    def _commit(self, *paths: str) -> None:
+        if not (self.tmp / ".git").exists():
+            self._git("init", "-q")
+        self._git("add", *(paths or ("-A",)))
+        self._git("commit", "-q", "-m", "fixture")
+
+    def _run(self, *flags: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            unittest.mock.patch.object(sys, "argv", [*sys.argv[:3], "--pointer-check", *flags]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = parse_lessons.main()
+        return code, out.getvalue(), err.getvalue()
+
+    @staticmethod
+    def _findings(out: str) -> list:
+        return [line.split("\t") for line in out.strip().split("\n") if "\t" in line]
+
+    def test_landed_lesson_without_a_log_row_is_reported(self):
+        path = self._lesson(201, "applied", applied_as="references/fixture.md")
+        self._family()
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 1)
+        findings = self._findings(out)
+        self.assertEqual([row[:2] for row in findings], [["LL-201", "no-log-row"]])
+        self.assertTrue(findings[0][2].endswith(path.relative_to(self.tmp).as_posix()))
+        self.assertTrue(out.strip().split("\n")[-1].startswith("Pointer check: 1 finding "))
+
+    def test_landed_lesson_with_its_log_row_is_clean(self):
+        self._lesson(201, "applied", applied_as="references/fixture.md")
+        self._family()
+        self._log("LL-201", "fixture rule", "references/fixture.md")
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self._findings(out), [])
+        self.assertEqual(
+            out.strip().split("\n")[-1],
+            "Pointer check: 0 findings (1 landed lessons checked, 0 rule-as: keys read, base HEAD)",
+        )
+
+    def test_row_is_read_from_the_century_file_the_id_routes_to(self):
+        self._lesson(10, "rule", applied_as="references/fixture.md")
+        self._lesson(60, "rule", applied_as="references/other.md")
+        self._family()
+        self._log("LL-010", "fixture rule", "references/fixture.md")
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 1)
+        self.assertEqual([row[:2] for row in self._findings(out)], [["LL-060", "no-log-row"]])
+        self.assertTrue((self.archive_dir / "PromotionLog-LessonsLearned-001-050.md").is_file())
+
+    def test_list_valued_applied_as_is_landed(self):
+        self._lesson(202, "rule", applied_as=["references/a.md", "references/b.md"])
+        self._family()
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 1)
+        self.assertEqual([row[:2] for row in self._findings(out)], [["LL-202", "no-log-row"]])
+
+    def test_documented_lesson_with_applied_as_is_not_reported(self):
+        self._lesson(201, "documented", applied_as="references/fixture.md")
+        self._family()
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("(0 landed lessons checked,", out)
+
+    def test_promoted_lesson_with_only_a_pending_marker_is_not_reported(self):
+        self._lesson(201, "promoted", applied_as="PENDING:BB-153")
+        self._lesson(202, "promoted", applied_as="null")
+        self._lesson(203, "promoted", applied_as=["PENDING:BB-154", "PENDING:BB-155"])
+        self._family()
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self._findings(out), [])
+
+    def test_rule_as_key_added_after_the_base_is_reported(self):
+        self._family()
+        self._commit()
+        path = self._lesson(203, "documented", rule_as="references/fixture.md")
+        code, out, _ = self._run()
+        self.assertEqual(code, 1)
+        findings = self._findings(out)
+        self.assertEqual([row[:2] for row in findings], [["LL-203", "adds-rule-as"]])
+        self.assertTrue(findings[0][2].endswith(path.name))
+        self.assertIn("1 rule-as: keys read", out)
+
+    def test_legacy_rule_as_at_base_moved_to_archive_is_not_reported(self):
+        working = self._lesson(204, "documented", rule_as="references/fixture.md", directory=self.lessons_dir)
+        self._family()
+        self._commit()
+        self.archive_dir.mkdir(exist_ok=True)
+        working.rename(self.archive_dir / working.name)
+        code, out, _ = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self._findings(out), [])
+        self.assertIn("1 rule-as: keys read", out)
+
+    def test_rule_as_line_in_a_base_body_does_not_count_as_the_key(self):
+        body = "```yaml\nrule-as: references/sample.md\n```"
+        path = self._lesson(206, "documented", directory=self.lessons_dir, body=body)
+        self._family()
+        self._commit()
+        self._lesson(206, "documented", rule_as="references/fixture.md", directory=self.lessons_dir, body=body)
+        self.assertEqual(path.read_bytes().count(b"\nrule-as:"), 2)
+        code, out, _ = self._run()
+        self.assertEqual(code, 1)
+        self.assertEqual([row[:2] for row in self._findings(out)], [["LL-206", "adds-rule-as"]])
+
+    def test_lessons_folder_untracked_at_base_exits_three(self):
+        self._lesson(207, "documented", rule_as="references/fixture.md", directory=self.lessons_dir)
+        self._family()
+        self._commit("planwise/config.yaml")
+        code, out, _ = self._run()
+        self.assertEqual(code, 3)
+        self.assertIn("holds no tracked file at base HEAD", out)
+        self.assertEqual(self._findings(out), [])
+
+    def test_git_colour_and_quoting_config_does_not_change_the_base_ids(self):
+        self._lesson(208, "documented", rule_as="references/fixture.md", directory=self.lessons_dir)
+        self._family()
+        self._commit()
+        for key in ("color.ui", "color.grep"):
+            self._git("config", key, "always")
+        self._git("config", "core.quotePath", "true")
+        code, out, _ = self._run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 rule-as: keys read", out)
+
+    def test_empty_base_is_refused(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            unittest.mock.patch.object(sys, "argv", [*sys.argv[:3], "--pointer-check", "--base", " "]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            parse_lessons.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--base needs a revision", err.getvalue())
+
+    def test_base_flag_moves_the_comparison_point(self):
+        self._family()
+        self._commit()
+        self._lesson(205, "documented", rule_as="references/fixture.md")
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 0, out)
+        code, out, _ = self._run("--base", "HEAD~1")
+        self.assertEqual(code, 1)
+        self.assertEqual([row[:2] for row in self._findings(out)], [["LL-205", "adds-rule-as"]])
+        self.assertIn("base HEAD~1)", out)
+
+    def test_base_that_does_not_resolve_exits_three(self):
+        self._family()
+        self._commit()
+        code, out, _ = self._run("--base", "no-such-revision")
+        self.assertEqual(code, 3)
+        self.assertIn("rule-as clause did not run: base no-such-revision does not resolve to a commit", out)
+
+    def test_lessons_folder_outside_a_git_tree_exits_three(self):
+        self._lesson(201, "applied", applied_as="references/fixture.md")
+        self._family()
+        self._log("LL-201", "fixture rule", "references/fixture.md")
+        code, out, _ = self._run()
+        self.assertEqual(code, 3)
+        self.assertIn("rule-as clause did not run", out)
+        self.assertEqual(self._findings(out), [])
+
+    def test_missing_hub_side_log_exits_three(self):
+        self._lesson(201, "applied", applied_as="references/fixture.md")
+        self._family()
+        (self.lessons_dir / "00-PromotionLog-LessonsLearned.md").unlink()
+        self._commit()
+        code, out, _ = self._run()
+        self.assertEqual(code, 3)
+        self.assertIn("log clause did not run", out)
+        self.assertEqual(self._findings(out), [])
+
+    def test_unreadable_lesson_exits_one_and_names_the_file(self):
+        self._family()
+        self.write_lesson(7)  # frontmatter holds only id and status
+        self._commit()
+        code, _, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("LL-007-PROC-Fixture7.md", err)
+
+    def test_base_without_pointer_check_is_refused(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            unittest.mock.patch.object(sys, "argv", [*sys.argv[:3], "--base", "HEAD"]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            parse_lessons.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--base needs --pointer-check", err.getvalue())
 
 
 if __name__ == "__main__":

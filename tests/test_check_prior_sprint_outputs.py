@@ -26,6 +26,18 @@ Covers the behavior matrix:
     subprocess cwd; the script resolves them via `_git_context`'s
     `git rev-parse --show-toplevel` rather than assuming plans_dir is the
     root. TestNestedRepoRoot below is the regression guard for that fix.
+  * a plan is read as one group, its Master Plan with its
+    `-Master-Plan-Part-N-{Topic}.md` siblings: COMPLETE rows that moved to a
+    Part file are still checked and block, and a plan whose files hold no
+    table between them counts once as uncovered;
+  * the tracking table is looked for only up to the next level-1 or level-2
+    heading, so a heading left over a pointer line reads as "no table" and
+    never takes a later section's table, while a table under a `###`
+    subheading is still found. A `#` or `|` line inside a fenced code block
+    is neither a heading nor the table;
+  * a file whose tracking table starts but does not parse (no separator
+    row) is named on the coverage line, even when another file of the same
+    plan holds a table.
 
 Tests that need git are skipped when git is not on PATH.
 
@@ -34,6 +46,7 @@ Run with:  python -m pytest tests/test_check_prior_sprint_outputs.py -q
 
 import contextlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -312,6 +325,199 @@ class TestNoParseableTrackingTable(_GitFixtureBase):
             "Coverage: 0 COMPLETE session Outputs/ dirs checked; "
             "1 plan(s) had no parseable tracking table.",
             out,
+        )
+
+
+# The Master Plan template's tracking header, five columns.
+_TRACKING_HEADER = (
+    "| Sprint | Session | Status | Summary File | Completed |\n"
+    "|--------|---------|--------|--------------|-----------|\n"
+)
+_POINTER_LINE = "Rows of closed sprints are in the Part 2 file.\n"
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH")
+class TestTrackingRowsInPartFile(_GitFixtureBase):
+    """A Master Plan split into parts keeps the closed sprints' tracking
+    rows in a `-Master-Plan-Part-N-{Topic}.md` sibling. The guard reads the
+    plan as one group, so those rows are still protected."""
+
+    def test_complete_rows_in_a_part_file_are_checked_and_block(self):
+        plan_dir = self.plans_dir / "Widgets"
+        session_paths = (
+            "Exec-TP/Sprint-01-Core/Session-01-Build",
+            "Exec-TP/Sprint-01-Core/Session-02-Wire",
+        )
+        for rel in session_paths:
+            outputs_dir = plan_dir / rel / "Outputs"
+            outputs_dir.mkdir(parents=True, exist_ok=True)
+            (outputs_dir / "summary.md").write_text("Original summary.\n", encoding="utf-8")
+
+        (plan_dir / "TP-Master-Plan.md").write_text(
+            "# Master Plan\n\n## Session Completion Tracking\n\n" + _POINTER_LINE,
+            encoding="utf-8",
+        )
+        (plan_dir / "TP-Master-Plan-Part-2-HistoryAndReferences.md").write_text(
+            "# Master Plan, Part 2\n\n## Session Completion Tracking\n\n"
+            + _TRACKING_HEADER
+            + f"| Sprint-01-Core | Session-01-Build | ✅ COMPLETE | [Summary]({session_paths[0]}/Outputs/summary.md) | 2026-01-02 |\n"
+            + f"| Sprint-01-Core | Session-02-Wire | ✅ COMPLETE | [Summary]({session_paths[1]}/Outputs/summary.md) | 2026-01-03 |\n",
+            encoding="utf-8",
+        )
+        self._commit_all()
+
+        (plan_dir / session_paths[0] / "Outputs" / "summary.md").write_text(
+            "Silently overwritten.\n", encoding="utf-8"
+        )
+
+        out, _err, code = _run_main(["--config", str(self.config_path)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("BLOCKING", out)
+        self.assertIn("TP Sprint-01-Core Session-01-Build", out)
+        self.assertIn(
+            "Coverage: 2 COMPLETE session Outputs/ dirs checked; "
+            "0 plan(s) had no parseable tracking table.",
+            out,
+        )
+
+    def test_plan_with_no_table_in_any_file_counts_once(self):
+        plan_dir = self.plans_dir / "Widgets"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        (plan_dir / "TP-Master-Plan.md").write_text(
+            "# Master Plan\n\nNo tracking section here.\n", encoding="utf-8"
+        )
+        (plan_dir / "TP-Master-Plan-Part-2-HistoryAndReferences.md").write_text(
+            "# Master Plan, Part 2\n\nNo tracking section here either.\n", encoding="utf-8"
+        )
+
+        out, _err, code = _run_main(["--config", str(self.config_path)])
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Coverage: 0 COMPLETE session Outputs/ dirs checked; "
+            "1 plan(s) had no parseable tracking table.",
+            out,
+        )
+
+
+_POINTER_THEN_RISK_REGISTER = (
+    "# Master Plan\n\n"
+    "## Session Completion Tracking\n\n"
+    + _POINTER_LINE
+    + "\n## Risk Register\n\n"
+    "| Risk | Likelihood | Impact |\n"
+    "|------|------------|--------|\n"
+    "| Scope creep | Medium | High |\n"
+    "| Late review | Low | Medium |\n"
+    "| Tool drift | Low | Low |\n"
+)
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH")
+class TestHeadingOverPointerLine(_GitFixtureBase):
+    """A tracking heading left over a pointer line holds no table. The
+    parser stops at the next section heading, so it never takes a later
+    section's table as the tracking table."""
+
+    def test_heading_over_a_pointer_line_reports_no_table(self):
+        plan_dir = self.plans_dir / "Widgets"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        (plan_dir / "TP-Master-Plan.md").write_text(_POINTER_THEN_RISK_REGISTER, encoding="utf-8")
+
+        out, _err, code = _run_main(["--config", str(self.config_path)])
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Coverage: 0 COMPLETE session Outputs/ dirs checked; "
+            "1 plan(s) had no parseable tracking table.",
+            out,
+        )
+
+    def test_parser_stops_at_the_next_section_heading(self):
+        self.assertIsNone(
+            check_prior_sprint_outputs._parse_tracking_table(_POINTER_THEN_RISK_REGISTER)
+        )
+        under_subheading = _POINTER_THEN_RISK_REGISTER.replace("## Risk Register", "### Notes")
+        rows = check_prior_sprint_outputs._parse_tracking_table(under_subheading)
+        self.assertIsNotNone(rows)
+        self.assertEqual([cells[0] for cells in rows], ["Scope creep", "Late review", "Tool drift"])
+
+
+_TRACKING_ROW_01 = (
+    "| Sprint-01-Core | Session-01-Build | ✅ COMPLETE "
+    "| [Summary](Exec-TP/Sprint-01-Core/Session-01-Build/Outputs/summary.md) | 2026-01-02 |\n"
+)
+
+
+class TestFencedBlockUnderTrackingHeading(unittest.TestCase):
+    """Only a real level-1 or level-2 heading ends the search for the
+    table. A `#` line inside a fenced code block, or in an indented code
+    line, is not a heading, and a `|` line inside a fence is not the
+    table."""
+
+    def test_comment_line_in_a_fence_does_not_end_the_search(self):
+        text = (
+            "# Master Plan\n\n## Session Completion Tracking\n\n"
+            "Regenerate the rows with:\n\n"
+            "```bash\n# regenerate the index\npython regen.py\n```\n\n"
+            "    # an indented code line\n\n"
+            + _TRACKING_HEADER
+            + _TRACKING_ROW_01
+        )
+        rows = check_prior_sprint_outputs._parse_tracking_table(text)
+        self.assertIsNotNone(rows)
+        self.assertEqual([cells[1] for cells in rows], ["Session-01-Build"])
+
+    def test_pipe_line_in_a_fence_is_not_the_table(self):
+        text = (
+            "# Master Plan\n\n## Session Completion Tracking\n\n"
+            "~~~text\n| an example row, not the table |\n~~~\n\n"
+            + _TRACKING_HEADER
+            + _TRACKING_ROW_01
+        )
+        rows = check_prior_sprint_outputs._parse_tracking_table(text)
+        self.assertIsNotNone(rows)
+        self.assertEqual([cells[1] for cells in rows], ["Session-01-Build"])
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH")
+class TestUnparsedTableInOneFileIsReported(_GitFixtureBase):
+    """A plan whose main file parses still names a Part file whose tracking
+    table starts but does not parse, so the lost rows are never read as a
+    clean run."""
+
+    def test_part_file_with_a_table_that_does_not_parse_is_named(self):
+        plan_dir = self.plans_dir / "Widgets"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        (plan_dir / "TP-Master-Plan.md").write_text(
+            "# Master Plan\n\n## Session Completion Tracking\n\n"
+            + _TRACKING_HEADER
+            + "| Sprint-02-More | Session-01-Next | ⏳ NOT STARTED | - | - |\n",
+            encoding="utf-8",
+        )
+        (plan_dir / "TP-Master-Plan-Part-2-HistoryAndReferences.md").write_text(
+            "# Master Plan, Part 2\n\n## Session Completion Tracking\n\n"
+            "| Sprint | Session | Status | Summary File | Completed |\n"
+            + _TRACKING_ROW_01,
+            encoding="utf-8",
+        )
+
+        out, _err, code = _run_main(["--config", str(self.config_path)])
+
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Coverage: 0 COMPLETE session Outputs/ dirs checked; "
+            "0 plan(s) had no parseable tracking table; "
+            "1 file(s) had a tracking table that did not parse: "
+            "Widgets/TP-Master-Plan-Part-2-HistoryAndReferences.md.",
+            out,
+        )
+
+        json_out, _err, _code = _run_main(["--config", str(self.config_path), "--json"])
+        self.assertIn(
+            "Widgets/TP-Master-Plan-Part-2-HistoryAndReferences.md",
+            json.loads(json_out)["coverage"]["unparsed_table_files"],
         )
 
 

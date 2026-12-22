@@ -215,6 +215,14 @@ Run `generate_lessons_index.py --config {config_path} --write` once after the fl
 
 Write the log row before the frontmatter flip — the log is the durable trail, and the flip only happens once that trail exists.
 
+Once every lesson in the batch has its row and its flipped frontmatter, check that every landed lesson has its log row and that no lesson gained a deprecated `rule-as:` key:
+
+```
+python {plugin_root}/scripts/parse_lessons.py --config {config_path} --pointer-check
+```
+
+Read its finding lines on exit 1 and on exit 3. A finding for a lesson this batch landed stops the run: report each such line in the Phase 2 chat report. Report a finding for any other lesson in the same report as pre-existing, and go on. On exit 1 with no finding line, the check could not read a lesson or log file: report its `Error:` line and stop. On exit 3, also print the not-run line. The output and exit codes are defined in [`references/lessons-schema.md` § Promotion-Log Contract](lessons-schema.md#promotion-log-contract).
+
 ### 4.4 Archive move — heal step only
 
 Landing a `promoted` lesson (§4.2–4.3) never moves its file: a lesson reaching §4.1 is already in `Archive/`, because `promote-batch` archives at capture (`documented` → `promoted` is archive-on-capture).

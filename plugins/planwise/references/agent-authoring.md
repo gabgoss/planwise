@@ -62,12 +62,11 @@ name: code-reviewer
 
 **`tools`** — Allowlist. Agent receives only listed tools. Omit to inherit all tools.
 
-**`disallowedTools`** — Denylist. Removed from the tool set granted by `tools` (or from all tools if `tools` omitted).
+**`disallowedTools`** — Denylist. Claude Code applies it first, then resolves `tools` against the tools left, so a tool named in both lists is removed. An entry with a specifier, such as `Bash(git push *)`, still removes the whole tool. Never name one tool in both lists.
 
 ```yaml
-# disallowedTools applies TO what tools grants:
-tools: Read, Grep, Glob, Edit
-disallowedTools: Edit   # Result: Read, Grep, Glob
+# tools omitted, so the agent inherits every tool except the denied ones:
+disallowedTools: Write, Edit   # Result: every inherited tool except Write and Edit
 ```
 
 **Common tool patterns:**
@@ -277,14 +276,14 @@ hooks:
 > ```
 
 > [!pitfall] `skills:` Preload vs File System Discovery
-> **Problem:** An agent uses `skills: [planwise]` expecting to restrict which skills it can invoke. This does NOT restrict access — all general-purpose contexts can discover all project skills via file system.
-> **Solution:** `skills:` is for CONTEXT INJECTION only — it injects SKILL.md content at agent startup so the agent has immediate domain knowledge without following links. To restrict skill invocation, use `disallowedTools: Skill(skill-name)`.
+> **Problem:** An agent uses `skills: [planwise]` expecting to restrict which skills it can invoke. This does NOT restrict access. A subagent can still invoke unlisted project, user and plugin skills through the Skill tool.
+> **Solution:** `skills:` is for CONTEXT INJECTION only — it injects SKILL.md content at agent startup so the agent has immediate domain knowledge without following links. `disallowedTools` cannot block one skill: an entry such as `Skill(execute)` removes the whole Skill tool. In an agent the Skill tool is all or nothing, so leave `Skill` out of `tools` or add `Skill` to `disallowedTools`. To stop Claude from invoking one skill, set `disable-model-invocation: true` in that skill's frontmatter; this applies to every agent, not just one. A `Skill(name)` rule in `permissions.deny` blocks one skill for the session (see [skill-authoring.md](skill-authoring.md), Skill Permission Control). Whether that rule reaches a subagent's own Skill calls is unverified, so probe it before an agent relies on it.
 > ```yaml
 > # CORRECT use of skills: — inject context at startup
 > skills:
 >   - planwise
-> # To block a skill from being invoked:
-> disallowedTools: Skill(execute), Skill(planwise)
+> # To block every skill for this agent:
+> disallowedTools: Skill
 > ```
 
 > [!pitfall] A `tools:` List That Leaves Out the MCP Tools the Agent Needs

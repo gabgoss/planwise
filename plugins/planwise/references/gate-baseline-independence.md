@@ -45,7 +45,7 @@ A file moved in the working tree and never committed defeats a diff-property gat
 
 Intent-to-add is the remedy [`measurement-discipline.md`](measurement-discipline.md) §8.7 states for the input-set problem. For a **pattern-presence** gate it is the correct fix. For a **diff-property** gate it is worse than the vacuous form. `git add -N` records the path against an **empty blob**, so every pre-existing line in the file renders as an addition.
 
-`scripts/lint_verification_gates.py` registers Check 19 (`scripts/lint_gate_checks_commands.py`), which flags a `git add -N` in front of a comment-only or no-logic diff gate on the same path.
+`scripts/lint_verification_gates.py` registers Check 19 (`scripts/lint_gate_checks_commands.py`), which flags a `git add -N` in front of a comment-only, no-logic or added-line-count diff gate on the same path. An added-line count over a file the task creates is correct, because every line is the task's addition: write `new file` in that gate's note and the check stays silent.
 
 > [!constraint] `git add -N` repairs a pattern-presence gate and inverts a diff-property gate
 > WRONG — intent-to-add turns the file's own untouched logic into violations:

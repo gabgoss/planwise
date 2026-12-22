@@ -35,7 +35,7 @@ READ_GATE_HEADING = "Consumer Read-Gate Scan"
 CITATION_HEADING = "Consumer Section-Citation Check"
 LESSON_KEYS_HEADING = "Lesson Resolution Keys"
 
-_STAGE_HEADING_RE = re.compile(r"^### Stage ([0-9]+[a-z]?): (.+)$", re.MULTILINE)
+_STAGE_HEADING_RE = re.compile(r"^### Stage ([0-9]+[a-z]?): ([^\r\n][^\n]*?)(?=\r?$)", re.MULTILINE)
 
 # The padded rule is 602 lines of 100 bytes: Warn by tokens, under the line cap.
 _PADDED_RULE = ("a" * 99 + "\n") * 602
@@ -285,7 +285,7 @@ class TestConsumerSectionCitationStage:
 # the reporter stage on the same tree, and asserts the two agree. Fixtures are
 # built from the actor's own predicate, never from the reporter's text.
 
-_STAGE_ROW_RE = re.compile(r"^  (\.claude/rules/\S+):([0-9]+): (.*)$", re.MULTILINE)
+_STAGE_ROW_RE = re.compile(r"^  (\.claude/rules/\S+):([0-9]+): ([^\n]*?)(?=\r?$)", re.MULTILINE)
 
 
 def _stage_rows(out: str) -> dict[tuple[str, int], str]:
@@ -454,7 +454,7 @@ def test_stage24_thirty_k_token_file_level_and_advice_follow_the_config_version(
     run_read_gate_stage(_cfg(root))
     out = capsys.readouterr().out
     assert re.search(rf"^  {level}  reason=\w+  \.claude/rules/thirty\.md  ", out, re.MULTILINE)
-    advice = re.findall(r"^      advice: (.+)$", out, re.MULTILINE)
+    advice = re.findall(r"^      advice: ([^\r\n][^\n]*?)(?=\r?$)", out, re.MULTILINE)
     assert len(advice) == 1
     assert advice[0] == actor["advice"]
     assert ("allow_large" in advice[0]) is has_allow_large

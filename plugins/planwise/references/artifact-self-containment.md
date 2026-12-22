@@ -342,6 +342,8 @@ Each exemption MUST be a sample/placeholder pattern, NOT a load-bearing cross-re
 > 3. **It bounds the assertion.** "Nothing except this exemption, and exactly N of it" is a set a reviewer can audit. "Nothing anywhere" is not.
 >
 > Re-measure N whenever the exempt file changes, and write the file and the date beside the number.
+>
+> `scripts/lint_verification_gates.py` reports, as Check 83 (`scripts/lint_gate_checks_commands.py`), a task-file gate row that declares an exemption with no clause (b). Two rows qualify: a `check_identifier_leaks.py` run without `--diff` whose `--exempt` zone has no `:<n>`, and a `Grep` row with `glob='!...'` when the same task file holds no `output_mode='count'` row over the excluded path. A `Grep` row whose exclusion is not an identifier exemption, such as a path another task writes, carries `# not an exemption: <reason>`.
 
 ---
 

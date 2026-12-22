@@ -232,7 +232,7 @@ style:
   # Costs about 940 tokens in every session, subagents included.
   plain_language: on
   # plain_presentation: rules for tables, lists, headings and code blocks.
-  # Costs about 680 tokens in every session, subagents included.
+  # Costs about 620 tokens in every session, subagents included.
   plain_presentation: on
 
 plan_names:

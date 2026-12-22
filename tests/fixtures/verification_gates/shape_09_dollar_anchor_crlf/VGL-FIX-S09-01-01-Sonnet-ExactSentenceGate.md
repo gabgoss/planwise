@@ -22,7 +22,7 @@ Write the deliverable so that its closing line is the exact required sentence, t
 > **After:** *(runner)*
 > ```bash
 > grep -c '^The exact required sentence\.$' Outputs/deliverable.md
-> # pre-edit: 0 → expect 1
+> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1
 > ```
 
 ---

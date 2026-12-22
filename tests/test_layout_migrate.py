@@ -56,7 +56,7 @@ def _project(tmp_path, plans_dir="Plans", feedback_value="Feedback/Feedback-Draf
 
 def _set_feedback_key(path, value):
     text = path.read_text(encoding="utf-8")
-    pattern = re.compile(r"^([ \t]+)feedback_dir:.*$", re.MULTILINE)
+    pattern = re.compile(r"^([ \t]+)feedback_dir:[^\n]*?(?=\r?$)", re.MULTILINE)
     assert pattern.search(text), "the generated config carries no feedback_dir line"
     new = pattern.sub("", text) if value is None else pattern.sub(lambda m: f'{m.group(1)}feedback_dir: "{value}"', text)
     path.write_text(new, encoding="utf-8")

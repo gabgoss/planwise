@@ -361,6 +361,14 @@ If the writer exits 1 with a `REFUSED:` line because the index is still hand-aut
 
 The lesson's `Status` cell in the generated index follows from Stage 5's frontmatter flip the next time the generator runs — run it. No separate header bump: the generator writes its own `Generated:` line.
 
+Then check that every landed lesson has its log row and that no lesson gained a deprecated `rule-as:` key:
+
+```
+python {plugin_root}/scripts/parse_lessons.py --config {planwise_root}/config.yaml --pointer-check
+```
+
+Read its finding lines on exit 1 and on exit 3. A finding for the lesson this promotion landed stops the run: name each such line to the user. Name a finding for any other lesson as pre-existing, and go on. On exit 1 with no finding line, the check could not read a lesson or log file: name its `Error:` line and stop. On exit 3, also print the not-run line. [`references/lessons-schema.md`](../references/lessons-schema.md) § Promotion-Log Contract defines the output and the exit codes.
+
 ### Promotion Error Handling
 
 | Failure | Recovery |

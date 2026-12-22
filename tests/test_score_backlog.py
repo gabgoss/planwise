@@ -1426,7 +1426,7 @@ class TestItemShape(unittest.TestCase):
         detail = score_backlog.format_route_detail(refined, 0).split("\n")
         labels = ("branch:", "abbrev/is_bug:", "line_count/short:", "file_paths:", "h2 / numbered:",
                   "step_count:", "file_count:", "HAS_CLEAR_FIX:", "HAS_MULTI_SPRINT:", "IS_ARCHITECTURAL:",
-                  "route_hint:", "scoped_rules:")
+                  "route_hint:", "scoped_rules:", "gate_scope:")
         for label in labels:
             line = next(row for row in detail if row.startswith(f"  {label} "))
             value_column = len(line) - len(line[len(label) + 2:].lstrip(" "))
@@ -1470,6 +1470,79 @@ class TestItemShape(unittest.TestCase):
                     self.assertEqual(signals["scoped_rules"]["verdict"], expected)
                     if name != "control":
                         self.assertEqual(signals["scoped_rules"]["placement_approved"], ["src/new_module.py"])
+
+
+def _gate_scope_body(pathspec: str, table: bool = True, control: bool = True) -> str:
+    """An item body whose Verification fence asserts an empty `git diff` over
+    `pathspec`, with a `## Files Touched` table that names `scripts/thing.py` alone.
+    With `control`, a printed `git status` over the same paths plus one known-dirty
+    path follows the gate, so Check 80 stays silent."""
+    lines = f"git status --porcelain -- {pathspec} scripts/known.py\n" if control else ""
+    body = (
+        "\n## Acceptance Criteria\n\n- [ ] the fix lands\n\n## Verification\n\n```\n"
+        f"git diff --stat -- {pathspec}\n# expect: empty\n{lines}```\n"
+    )
+    if table:
+        body += "\n## Files Touched\n\n| Path | Role |\n|------|------|\n| `scripts/thing.py` | EDIT |\n"
+    return body
+
+
+class TestRouteGateScope(unittest.TestCase):
+    """`compute_route_signals` runs Check 79 over the item (`gate_scope`), and
+    `format_route_detail` prints one `gate_scope:` line per finding."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="score_backlog_gate_scope_test_"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.config = {"_project_root": self.root, "_lessons_dir": None}
+
+    def _gate_scope_lines(self, signals: dict) -> list[str]:
+        detail = score_backlog.format_route_detail(signals, 0).split("\n")
+        return [line for line in detail if line.startswith("  gate_scope:")]
+
+    def test_a_gate_on_an_unnamed_folder_prints_one_warning(self):
+        body = _gate_scope_body("scripts/")
+        signals = score_backlog.compute_route_signals(_route_item(), _route_fm(body), self.config)
+        [finding] = signals["gate_scope"]
+        self.assertEqual(finding["severity"], "WARNING")
+        self.assertIn("'scripts/'", finding["message"])
+        [line] = self._gate_scope_lines(signals)
+        self.assertTrue(line.startswith(f"  gate_scope:        WARNING L{finding['line']} "), line)
+        self.assertIn("'scripts/'", line)
+
+    def test_a_clean_item_prints_none(self):
+        body = _gate_scope_body("scripts/thing.py")
+        signals = score_backlog.compute_route_signals(_route_item(), _route_fm(body), self.config)
+        self.assertEqual(signals["gate_scope"], [])
+        self.assertEqual(self._gate_scope_lines(signals), ["  gate_scope:        none"])
+
+    def test_without_config_gate_scope_is_not_computed(self):
+        signals = score_backlog.compute_route_signals(_route_item(), _route_fm(_gate_scope_body("scripts/")))
+        self.assertIsNone(signals["gate_scope"])
+        self.assertEqual(self._gate_scope_lines(signals), ["  gate_scope:        (not computed)"])
+
+    def test_a_finding_line_counts_the_frontmatter_lines(self):
+        # `_body` starts after the frontmatter; `_line_count` is the whole file's.
+        # The finding names the line of the file, as an editor shows it.
+        body = _gate_scope_body("scripts/")
+        at = body.split("\n").index("git diff --stat -- scripts/") + 1
+        signals = score_backlog.compute_route_signals(
+            _route_item(), _route_fm(body, line_count=body.count("\n") + 5), self.config
+        )
+        self.assertEqual([f["line"] for f in signals["gate_scope"]], [at + 5])
+
+    def test_an_item_with_no_files_touched_table_is_uncertain(self):
+        body = _gate_scope_body("scripts/", table=False)
+        signals = score_backlog.compute_route_signals(_route_item(), _route_fm(body), self.config)
+        self.assertEqual([f["severity"] for f in signals["gate_scope"]], ["UNCERTAIN"])
+
+    def test_an_empty_gate_with_no_control_prints_a_check_80_line(self):
+        body = _gate_scope_body("scripts/thing.py", control=False)
+        signals = score_backlog.compute_route_signals(_route_item(), _route_fm(body), self.config)
+        [finding] = signals["gate_scope"]
+        self.assertEqual((finding["check"], finding["severity"]), (80, "WARNING"))
+        [line] = self._gate_scope_lines(signals)
+        self.assertIn("asserts an empty reading on 'scripts/thing.py'", line)
 
 
 class TestDecideRoute(unittest.TestCase):
@@ -2401,6 +2474,38 @@ class TestRouteReportMode(unittest.TestCase):
         self.assertEqual(block["verdict"], "inject")
         self.assertEqual(block["destinations"][0]["path"], "scripts/thing.py")
         self.assertEqual(rows[1]["scoped_rules"]["verdict"], "none")
+
+    # -- the gate_scope block ------------------------------------------------
+
+    def _route_id_json(self, item_id: str) -> tuple[str, dict]:
+        out, _err, code = self.run_score(["--route", "--id", item_id, "--json"])
+        self.assertIsNone(code)
+        json_line = [line for line in out.splitlines() if line.startswith("JSON: ")]
+        self.assertEqual(len(json_line), 1)
+        path = Path(json_line[0][len("JSON: "):])
+        self.addCleanup(shutil.rmtree, path.parent, ignore_errors=True)
+        import json
+        return out, json.loads(path.read_text(encoding="utf-8"))
+
+    def test_route_id_json_carries_gate_scope(self):
+        head = (
+            "---\nid: 002\ntitle: \"Phased\"\npriority: Low\nstatus: NOT_STARTED\n"
+            "abbrev: DOC\ncreated: 2020-01-01\nblocks: []\n---\n"
+        )
+        item = self.backlog_dir / "BB-002-01-DOC-Phased.md"
+        item.write_text(head + _gate_scope_body("scripts/"), encoding="utf-8")
+        at = item.read_text(encoding="utf-8").split("\n").index("git diff --stat -- scripts/") + 1
+
+        out, payload = self._route_id_json("002")
+        [finding] = payload["gate_scope"]
+        self.assertEqual((finding["severity"], finding["line"]), ("WARNING", at))
+        self.assertEqual(finding["file"], "planwise/Backlog/BB-002-01-DOC-Phased.md")
+        self.assertIn("item BB-002-01-DOC-Phased", finding["message"])
+        self.assertIn(f"  gate_scope:        WARNING L{at} ", out)
+
+        out, payload = self._route_id_json("001")
+        self.assertEqual(payload["gate_scope"], [])
+        self.assertIn("  gate_scope:        none", out)
 
     # -- the refined shape block ---------------------------------------------
 

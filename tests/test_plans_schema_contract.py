@@ -31,7 +31,7 @@ SCHEMA_REF = PLUGIN / "references" / "plans-schema.md"
 SEED = PLUGIN / "seed" / "00-Index-Plans.md"
 MANIFEST = PLUGIN / "manifests" / "artifacts.yaml"
 
-_GENERATED_LINE_RE = re.compile(r"^Generated:.*$", re.MULTILINE)
+_GENERATED_LINE_RE = re.compile(r"^Generated:[^\n]*?(?=\r?$)", re.MULTILINE)
 
 # The hand-authored seed this contract retired, byte for byte as it last shipped.
 RETIRED_SEED = (
