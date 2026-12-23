@@ -46,6 +46,7 @@ ever reads it as a plan file.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -128,6 +129,7 @@ REQUIRED_KEYS = {
 OPTIONAL_KEYS = {
     "plan_name": (str, type(None)),
     "abbrev": (str, type(None)),
+    "session": (str, type(None)),
 }
 
 _STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
@@ -316,6 +318,8 @@ def cmd_init(args, config: dict) -> int:
         "input": args.input,
         "plan_name": args.plan_name,
         "abbrev": args.abbrev,
+        # The host sets this variable for each shell call. The hooks module goes on with a chain only in the session that owns it.
+        "session": os.environ.get("CLAUDE_CODE_SESSION_ID") or None,
         "plan": None,
         "design": None,
         "gate": gate_record(GATE_TOKENS, config),

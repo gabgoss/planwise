@@ -32,7 +32,7 @@ export const CHAIN_MODES = ['attended', 'unattended'] as const
 export type ChainMode = (typeof CHAIN_MODES)[number]
 
 /** The top-level state keys the module reads, each as the script writes it. */
-export const CHAIN_STATE_KEYS = { runId: 'run_id', seq: 'seq', stage: 'stage', mode: 'mode', gate: 'gate', stop: 'stop' } as const
+export const CHAIN_STATE_KEYS = { runId: 'run_id', seq: 'seq', stage: 'stage', mode: 'mode', gate: 'gate', stop: 'stop', session: 'session' } as const
 
 /** The keys of a handed-off chain's `handoff` record that the module reads, as the script writes them. */
 export const CHAIN_HANDOFF_KEYS = { handoff: 'handoff', marker: 'marker' } as const

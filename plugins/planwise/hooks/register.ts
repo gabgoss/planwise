@@ -39,7 +39,7 @@ import type { ChainLaunch, ChainStateView } from './plan-chain/decide.ts'
 import { CHAIN_LOG_PREFIX, CHAINS_DIRNAME, ENDED_CHAIN_STAGES, GATE_TOKENS, LAUNCH_WINDOW_MS } from './plan-chain/names.ts'
 import type { ChainMode } from './plan-chain/names.ts'
 import type { ChainMarker } from './plan-chain/parse-marker.ts'
-import { lastChainMarker, parseChainMarker } from './plan-chain/parse-marker.ts'
+import { parseChainMarker } from './plan-chain/parse-marker.ts'
 import { chainReentryArgs, chainResumeCommand } from './plan-chain/reentry.ts'
 import { chainSteerText } from './plan-chain/steer-text.ts'
 
@@ -59,6 +59,8 @@ type Host = {
   background: () => Promise<boolean>
   /** How many prompts this session already holds. A failed read counts as none. */
   turns: () => Promise<number>
+  /** This session's id, or null when the read fails. */
+  sessionId: () => Promise<string | null>
 }
 
 /** One record of module memory. Every field resets with the process. */
@@ -114,8 +116,12 @@ type Session = {
    * not interactive, and session end clear it.
    */
   chainLaunch: ChainLaunch['kind'] | null
-  /** When the launch prompt arrived. A chain that this launch started has an id of this time or later. */
+  /** When the person's prompt for a new chain arrived, until its start turn is settled. Its chain id is not older. */
   launchedAt: Date | null
+  /** The chain that a background launch resumed, as its state file stood at the launch, or null. */
+  launchChain: ChainTurn | null
+  /** How many prompts arrived. A chain step that waits on a file read is dropped when this count moved. */
+  prompts: number
   /**
    * Set when the launch prompt of a session with no person at the dialog carries `--plan-mode`, or null. The flag
    * approves one plan: `armed` answers its plan dialogs, and an ExitPlanMode that ran turns it to `used`. A failed one
@@ -399,20 +405,38 @@ const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
 /** The origins whose `--plan-mode` flag counts: the person's own, and the prompt argument of `claude -p`. */
 const PLAN_LAUNCH_ORIGINS: readonly unknown[] = [...PERSON_ORIGINS, 'sdk']
 
-/**
- * The state file of the chain that a background launch started: the newest one whose id is not older than the launch.
- * The session root follows the session into its worktree, where the file is.
- */
-const launchedChainPath = async (host: Host, launchedAt: Date): Promise<string | null> => {
+/** The folder of this project's chain state files, or null with no config. The session root follows the session into its worktree. */
+const chainsDirOf = async (host: Host): Promise<string | null> => {
+  const found = await findConfigUpward({ exists: host.exists, read: host.read, list: host.list }, await host.root())
+  if (found === null) return null
+  const raw = readScalar(found.text, ['project', 'plans_dir'])
+  return `${resolvePlansDir(found.dir, raw === undefined || raw.trim() === '' ? 'Plans' : raw)}/${CHAINS_DIRNAME}`
+}
+
+/** The state file of the chain that this session started: no older than its prompt, with this session's id in it. */
+const startedChainPath = async (host: Host, since: Date): Promise<string | null> => {
   try {
-    const found = await findConfigUpward({ exists: host.exists, read: host.read, list: host.list }, await host.root())
-    if (found === null) return null
-    const raw = readScalar(found.text, ['project', 'plans_dir'])
-    const dir = `${resolvePlansDir(found.dir, raw === undefined || raw.trim() === '' ? 'Plans' : raw)}/${CHAINS_DIRNAME}`
-    const since = chainStampOf(launchedAt)
-    const names = (await host.list(dir)).map((entry) => entry.name).filter((name) => /^\d{8}-\d{6}.*\.json$/.test(name) && name.slice(0, since.length) >= since)
-    const newest = names.sort().pop()
-    return newest === undefined ? null : `${dir}/${newest}`
+    const [dir, own] = [await chainsDirOf(host), await host.sessionId()]
+    if (dir === null || own === null) return null
+    const stamp = chainStampOf(since)
+    const names = (await host.list(dir)).map((entry) => entry.name).filter((name) => /^\d{8}-\d{6}.*\.json$/.test(name) && name.slice(0, stamp.length) >= stamp)
+    for (const name of names.sort().reverse()) {
+      const path = `${dir}/${name}`
+      if (chainNextOf((await readText(host, path)) ?? '', path)?.session === own) return path
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** The chain a resume prompt names, with its state file's `seq` as it stands now, or null when the file is not here. */
+const resumedChain = async (host: Host, chain: string): Promise<ChainTurn | null> => {
+  try {
+    const dir = /[\\/]/.test(chain) ? null : await chainsDirOf(host)
+    const statePath = dir === null ? chain : `${dir}/${chain}.json`
+    const next = chainNextOf((await readText(host, statePath)) ?? '', statePath)
+    return next !== null && 'marker' in next ? { runId: next.marker.runId, statePath, mode: 'unattended', seq: next.seq } : null
   } catch {
     return null
   }
@@ -630,6 +654,13 @@ function hostOf($: EngineInterface): Host {
         return false
       }
     },
+    sessionId: async () => {
+      try {
+        return await $.session.id()
+      } catch {
+        return null
+      }
+    },
     turns: async () => {
       try {
         return await $.session.turns()
@@ -670,6 +701,8 @@ export function register(on: On, options: PluginOptions) {
     launchCheck: null,
     chainLaunch: null,
     launchedAt: null,
+    launchChain: null,
+    prompts: 0,
     planLaunch: null,
     lastStop: null,
     noticeSinceStop: false,
@@ -721,6 +754,7 @@ export function register(on: On, options: PluginOptions) {
   /** Clears the launch flags of a chain and of a plan-mode plan, and drops a check that still runs. */
   const clearChainLaunch = (): void => {
     session.launchCheck = null
+    session.launchChain = null
     session.chainLaunch = null
     setPlanLaunch(null)
   }
@@ -736,6 +770,7 @@ export function register(on: On, options: PluginOptions) {
     check = (async () => {
       const background = await host.background()
       const unattended = background && launch !== null && (await entersChain(host, launch))
+      const resumed = unattended && launch !== null && launch.chain !== null ? await resumedChain(host, launch.chain) : null
       if (session.launchCheck !== check) return
       session.launchCheck = null
       if (!unattended || launch === null) {
@@ -745,6 +780,7 @@ export function register(on: On, options: PluginOptions) {
         return
       }
       session.chainLaunch = launch.kind
+      session.launchChain = resumed
       syncUnattended()
       host.uiLog(`${CHAIN_LOG_PREFIX} the launch prompt of a background session runs unattended`, 'debug')
     })()
@@ -766,9 +802,10 @@ export function register(on: On, options: PluginOptions) {
 
   /** Prints the no-marker resume line of one chain, drops it, and records the print, so the run prints it once. */
   const printResume = (host: Host, run: ChainTurn): void => {
+    const again = session.printedResume === run
     dropHeld()
     session.printedResume = run
-    host.uiLog(chainResumeLine('the turn ended with no marker', run))
+    if (!again) host.uiLog(chainResumeLine('the turn ended with no marker', run))
   }
 
   /**
@@ -783,19 +820,20 @@ export function register(on: On, options: PluginOptions) {
   /**
    * Goes on with a chain whose turn ended with no marker, when its state file moved on in that turn. The script
    * writes that file before it prints the marker, so the file is the record. The boundary checks it again.
+   * A prompt that arrives during the reads wins: `prompts` is the count when the wait ended.
    *
    * @returns true when a boundary started
    */
-  const recoverChain = async (host: Host, statePath: string | null, seenSeq: number): Promise<boolean> => {
+  const recoverChain = async (host: Host, statePath: string, seenSeq: number, prompts: number): Promise<boolean> => {
     const token = session.token
-    const text = statePath === null ? null : await readText(host, statePath)
-    const next = text === null || statePath === null ? null : chainNextOf(text, statePath)
+    const next = chainNextOf((await readText(host, statePath)) ?? '', statePath)
     if (next === null || next.seq <= seenSeq) return false
-    if (!isCurrent(token, session.token) || session.turnRunning || session.pendingQuestion) return false
+    if (session.prompts !== prompts || !isCurrent(token, session.token) || session.turnRunning || session.pendingQuestion) return false
     const auto = 'autoMarker' in next ? parseAutoMarker(next.autoMarker) : null
     if ('autoMarker' in next && auto === null) return false
     host.uiLog(`${CHAIN_LOG_PREFIX} the turn ended with no marker; its state file moved on to seq ${next.seq}, so the chain goes on (state file ${statePath})`)
     clearChainLaunch()
+    session.launchedAt = null
     dropHeld()
     if ('marker' in next) onChainMarker(host, next.marker)
     else if (auto !== null) {
@@ -805,22 +843,22 @@ export function register(on: On, options: PluginOptions) {
     return true
   }
 
-  /** The end of the settle wait: the chain goes on from its state file, or its resume line prints. */
+  /** The end of a no-marker turn: the chain goes on from its state file, or its resume line prints. */
   const settleChain = (host: Host, run: ChainTurn): void => {
-    void recoverChain(host, run.statePath, run.seq).then((went) => {
-      if (!went && session.heldResume === run) printResume(host, run)
+    const prompts = session.prompts
+    void recoverChain(host, run.statePath, run.seq, prompts).then((went) => {
+      if (!went && session.prompts === prompts && session.heldResume === run) printResume(host, run)
     })
   }
 
-  /** The same wait for the start turn of a background launch, whose chain the module has not seen yet. */
-  const settleLaunch = (host: Host): void => {
+  /** The same wait for the start turn of a new chain, which the module has not seen a marker of. */
+  const settleStart = (host: Host, since: Date): void => {
     cancelSettle()
-    const launchedAt = session.launchedAt
-    if (launchedAt === null) return
     const timer = host.after(CHAIN_SETTLE_MS, () => {
-      if (session.settleTimer !== timer || session.chainLaunch === null) return
+      if (session.settleTimer !== timer || session.launchedAt !== since) return
       session.settleTimer = null
-      void launchedChainPath(host, launchedAt).then((path) => recoverChain(host, path, 0))
+      const prompts = session.prompts
+      void startedChainPath(host, since).then((path) => (path === null ? false : recoverChain(host, path, 0, prompts)))
     })
     session.settleTimer = timer
   }
@@ -836,7 +874,7 @@ export function register(on: On, options: PluginOptions) {
     cancelSettle()
     session.heldResume = run
     if (stop === null) {
-      if (session.liveAgents.size + session.pendingAgents.size === 0) return printResume(host, run)
+      if (session.liveAgents.size + session.pendingAgents.size === 0) return settleChain(host, run)
       host.uiLog(`${CHAIN_LOG_PREFIX} no stop event at this turn end and an agent still runs; a later turn end decides the resume line`, 'debug')
       return
     }
@@ -1167,6 +1205,9 @@ export function register(on: On, options: PluginOptions) {
     const origin = fieldOf(e, 'origin')
     const kind = fieldOf(origin, 'kind')
     const chain = unattendedChain()
+    session.prompts += 1
+    // The person's own prompt may start a chain, in a terminal or in the background. Any other of their prompts ends the wait for one.
+    if (PERSON_ORIGINS.includes(kind)) session.launchedAt = chainLaunchOf(fieldOf(e, 'text'))?.kind === 'start' ? new Date() : null
     // The launch prompt of `claude --bg` reads `composer`, as a typed one does. Only its place in the session tells them apart.
     const first = Date.now() < session.launchUntil
     const launch = first ? chainLaunchOf(fieldOf(e, 'text')) : null
@@ -1175,10 +1216,7 @@ export function register(on: On, options: PluginOptions) {
     if (kind === 'composer') clearChainLaunch()
     // The flag approved the plan of its own launch prompt. Only a completion notice carries that work on.
     if (kind !== 'task-notification') setPlanLaunch(null)
-    if (launch !== null || planMode) {
-      session.launchedAt = new Date()
-      checkLaunch(hostOf($), launch, planMode)
-    }
+    if (launch !== null || planMode) checkLaunch(hostOf($), launch, planMode)
     if (kind === 'composer') {
       const held = session.heldResume
       if (chain !== null) {
@@ -1266,7 +1304,10 @@ export function register(on: On, options: PluginOptions) {
     session.noticeSinceStop = false
     if (chainTurn !== null && (unattendedChain() === null || e.reason !== 'answer' || !session.interactive)) setChainTurn(null)
     // The launch flag follows the same rule: an answer end keeps it, for a turn that a background notice wakes.
-    if (e.reason !== 'answer' || !session.interactive) clearChainLaunch()
+    if (e.reason !== 'answer' || !session.interactive) {
+      clearChainLaunch()
+      session.launchedAt = null
+    }
     // A turn that ends on another reason, or in a session that is not interactive, logs the resume line of its chain
     // turn below, or else of a line still held from an earlier turn end, and drops the held line.
     const stopped = chainTurn ?? session.heldResume
@@ -1287,18 +1328,18 @@ export function register(on: On, options: PluginOptions) {
     if (auto !== null) {
       setChainTurn(null)
       clearChainLaunch()
+      session.launchedAt = null
       dropHeld()
       onAutoMarker(hostOf($), auto)
       return next(e)
     }
     // Then the chain marker, also on the final line only, before the loop marker.
-    // In a turn the module tracks, a missing final line goes to the state file below. Any other turn takes the last
-    // marker line of its answer, as the backlog loop does.
-    const tracked = chainTurn !== null || session.chainLaunch !== null
-    const chainMarker = parseChainMarker(e.answer) ?? (tracked ? null : lastChainMarker(e.answer))
+    // Only the final line counts: another session may quote a chain's marker. A lost marker goes to the state file below.
+    const chainMarker = parseChainMarker(e.answer)
     if (chainMarker !== null) {
       // The marker's boundary sets the chain turn of the next turn, by the mode its state file gives.
       clearChainLaunch()
+      session.launchedAt = null
       dropHeld()
       onChainMarker(hostOf($), chainMarker)
       return next(e)
@@ -1309,11 +1350,14 @@ export function register(on: On, options: PluginOptions) {
     // A turn end with no marker decides the resume line of this chain turn, or of a chain whose line is still
     // held from an earlier turn end, attended or unattended alike. The unattended flag stays. A line printed for
     // this chain run is not decided again. A loop marker stops the chain: it clears the flag and drops any held line.
-    const resumeRun = chainTurn ?? session.heldResume
-    if (resumeRun !== null && marker === null && resumeRun !== session.printedResume) decideResume(hostOf($), resumeRun, stop, noticed)
-    else if (marker === null && session.chainLaunch === 'start' && !noticed && (stop === null || stop.tasks === 0)) settleLaunch(hostOf($))
+    // A run whose line printed is still decided: its state file may move on later, and the line prints once.
+    const resumeRun = chainTurn ?? session.heldResume ?? session.launchChain
+    const idle = !noticed && (stop === null ? session.liveAgents.size + session.pendingAgents.size === 0 : stop.tasks === 0)
+    if (resumeRun !== null && marker === null) decideResume(hostOf($), resumeRun, stop, noticed)
+    else if (marker === null && session.launchedAt !== null && idle) settleStart(hostOf($), session.launchedAt)
     if (marker !== null) {
       clearChainLaunch()
+      session.launchedAt = null
       if (chainTurn !== null) setChainTurn(null)
       dropHeld()
     }

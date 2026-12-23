@@ -126,7 +126,7 @@ export const gateDecision = (gate: ChainGate | null, usageTokens: number | null)
 const PLAN_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+plan(?:\s+([\s\S]*))?$/
 
 /** The two prompts that pick a chain up again: `plan --auto-resume <id>` and `review --chain <id or state path>`. */
-const RESUME_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+(?:plan\s+--auto-resume|review\s+--chain)\s+\S/
+const RESUME_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+(?:plan\s+--auto-resume|review\s+--chain)\s+(\S+)/
 
 /** The flags and phrases that the plan handler's Step 0 routes to Discovery or Scaffolding, which start no chain. */
 const OTHER_MODE_RE = /(?:^|\s)--(?:meta|scaffold(?:-per-sprint)?)(?=\s|$)|meta-plan|discovery phase|consolidated context|\bscaffold|from discovery/i
@@ -142,6 +142,8 @@ export type ChainLaunch = {
   kind: 'start' | 'resume'
   /** The one token of the arguments, which starts a chain only when it names an existing file. Null otherwise. */
   file: string | null
+  /** The chain id or the state path that a resume names. Null for a start. */
+  chain: string | null
 }
 
 /**
@@ -152,12 +154,13 @@ export type ChainLaunch = {
  */
 export const chainLaunchOf = (text: unknown): ChainLaunch | null => {
   if (typeof text !== 'string') return null
-  if (RESUME_PROMPT_RE.test(text)) return { kind: 'resume', file: null }
+  const resumed = RESUME_PROMPT_RE.exec(text)?.[1]
+  if (resumed !== undefined) return { kind: 'resume', file: null, chain: resumed }
   // The flag is no part of the input: a plan name beside it is still one token.
   const args = (PLAN_PROMPT_RE.exec(text)?.[1] ?? '').replace(PLAN_MODE_FLAG_RE, '$1').trim()
   if (args === '' || args.startsWith('--auto-resume') || OTHER_MODE_RE.test(args)) return null
   // A single token is a design file when the file exists, and a plan name otherwise.
-  return { kind: 'start', file: /\s/.test(args) ? null : args.replace(/^@/, '') }
+  return { kind: 'start', file: /\s/.test(args) ? null : args.replace(/^@/, ''), chain: null }
 }
 
 /**
@@ -175,7 +178,7 @@ export const planModeLaunchOf = (text: unknown): boolean => {
 }
 
 /** What a chain's state file says comes next: a live stage, or the auto-run marker of a hand-off. */
-export type ChainNext = { seq: number; mode: ChainMode | null; marker: ChainMarker } | { seq: number; mode: ChainMode | null; autoMarker: string }
+export type ChainNext = { seq: number; session: string | null } & ({ marker: ChainMarker } | { autoMarker: string })
 
 /**
  * Reads the next step of a chain from its state file, for a turn that ended with no marker.
@@ -192,13 +195,14 @@ export const chainNextOf = (text: string, statePath: string): ChainNext | null =
   const seq = state[CHAIN_STATE_KEYS.seq]
   const stage = CHAIN_STAGES.find((s) => s === state[CHAIN_STATE_KEYS.stage])
   if (typeof runId !== 'string' || typeof seq !== 'number' || stage === undefined) return null
-  const mode = modeOf(state[CHAIN_STATE_KEYS.mode])
+  const owner = state[CHAIN_STATE_KEYS.session]
+  const session = typeof owner === 'string' && owner !== '' ? owner : null
   if (stage === 'done') {
     const handoff = state[CHAIN_HANDOFF_KEYS.handoff]
     const line = typeof handoff === 'object' && handoff !== null ? (handoff as Record<string, unknown>)[CHAIN_HANDOFF_KEYS.marker] : undefined
-    return typeof line === 'string' ? { seq, mode, autoMarker: line } : null
+    return typeof line === 'string' ? { seq, session, autoMarker: line } : null
   }
-  return ENDED_CHAIN_STAGES.includes(stage) ? null : { seq, mode, marker: { runId, seq, stage, statePath } }
+  return ENDED_CHAIN_STAGES.includes(stage) ? null : { seq, session, marker: { runId, seq, stage, statePath } }
 }
 
 /** A chain id's leading time stamp, `YYYYMMDD-HHMMSS` in local time, as `plan_chain.py` writes it. */

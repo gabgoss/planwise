@@ -78,6 +78,9 @@ const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve))
 }
 
+/** The id that the fake `$.session.id()` returns. */
+const OWN_SESSION = 'ea56bc2c-25a8-41c2-9c38-bb33b8c8ef4b'
+
 /** Registers the module against a fake engine: captured hooks, a manual clock, recorded calls. */
 const harness = (
   opts: {
@@ -141,6 +144,7 @@ const harness = (
       compact: (o?: unknown) => (calls.compact++, steers.push(o), (opts.compact ?? (async () => ({})))()),
       root: async () => opts.root ?? opts.configRoot ?? Promise.reject(new Error('no root')),
       turns: async () => opts.turns ?? 0,
+      id: async () => OWN_SESSION,
       usage: () => (opts.usage ?? (async () => Promise.reject(new Error('no usage'))))(),
     },
     command: { run: (o?: unknown) => (calls.runCommand++, issued.push(o), (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
@@ -1568,11 +1572,13 @@ test('chain 18: a chain turn that ends with no marker logs the chain resume line
   const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
   h.run('turn.start', {})
   h.complete('Summary, and no marker.')
+  await flush()
   assert.ok(h.logs.includes(line))
   const { h: w } = await intoChain('author', 2, { usage: usageOf(10) })
   w.run('turn.start', {})
   w.run('turn.start', { agentId: 'w1' })
   w.complete('The workflow runs in the background.')
+  await flush()
   assert.ok(!w.logs.includes(line))
 })
 
@@ -1765,10 +1771,11 @@ test('chain 29: a loop marker clears the flag and drops a held resume line', asy
   assert.equal(resumeLines(h), 0)
 })
 
-test('chain 30: with no stop event at a turn end the resume line prints at once and the flag stays', async () => {
+test('chain 30: with no stop event at a turn end the resume line prints with no settle wait and the flag stays', async () => {
   const { h } = await intoChain('author', 2, { usage: usageOf(10) })
   h.run('turn.start', {})
   h.complete('Summary, and no marker.')
+  await flush()
   assert.equal(resumeLines(h), 1)
   await assertChainDenies(h, 'the flag stays')
 })
@@ -1824,7 +1831,8 @@ test('chain 34: a stop that arrives after the turn end prints nothing more', asy
   const { h } = await intoChain('author', 2, { usage: usageOf(10) })
   h.run('turn.start', {})
   h.complete('Summary, and no marker.')
-  assert.equal(resumeLines(h), 1, 'no stop event: the line prints at once')
+  await flush()
+  assert.equal(resumeLines(h), 1, 'no stop event: the line prints with no settle wait')
   h.run('classic.Stop', stopEvent([]))
   await settle(h)
   submit(h, SHELL_NOTICE)
@@ -1853,7 +1861,8 @@ test('chain 36: a stop that carries an agent id is not read as the main loop\'s 
   h.run('turn.start', {})
   h.run('classic.Stop', { ...stopEvent([SHELL_TASK]), agent_id: 'a6d4f0c1e2b3a4958' })
   h.complete('Summary, and no marker.')
-  assert.equal(resumeLines(h), 1, 'no main-loop stop: the line prints at once')
+  await flush()
+  assert.equal(resumeLines(h), 1, 'no main-loop stop: the line prints with no settle wait')
 })
 
 test('chain 37: a plugin prompt that is not this plugin\'s re-entry counts as an unknown origin', async () => {
@@ -1926,7 +1935,8 @@ const configOf = (value: string) => ({ '/proj/planwise/config.yaml': `project:\n
 type LaunchCase = Pick<NonNullable<Parameters<typeof harness>[0]>, 'dirs' | 'env' | 'turns' | 'paths' | 'root' | 'commands' | 'list'> & { prompt?: string; config?: string; files?: Record<string, string>; before?: (h: Harness) => unknown }
 /** Runs a session start and its launch prompt, up to the first tool call of the turn. */
 const launch = async (o: LaunchCase = {}) => {
-  const h = autoHarness({ ...configOf(o.config ?? 'true'), ...o.files }, { usage: usageOf(10), configRoot: '/proj', ...o, env: o.env ?? BACKGROUND })
+  const files: Record<string, string> = { ...configOf(o.config ?? 'true'), ...o.files }
+  const h = autoHarness(files, { usage: usageOf(10), configRoot: '/proj', ...o, env: o.env ?? BACKGROUND })
   try {
     await h.run('session.start', { isInteractive: true })
   } catch (error) {
@@ -1935,7 +1945,7 @@ const launch = async (o: LaunchCase = {}) => {
   await o.before?.(h)
   submit(h, typed(o.prompt ?? START))
   h.run('turn.start', {})
-  return h
+  return Object.assign(h, { files })
 }
 const denyText = async (h: Harness) => String(((await askQuestion(h)).answer as { deny?: unknown }).deny)
 
@@ -2294,35 +2304,105 @@ test('chain 54: a hand-off whose answer lost the auto-run marker starts the run 
   assert.deepEqual(h.issued[1], { command: 'planwise:planwise', args: 'run --auto-resume A1' })
 })
 
-test('chain 55: a background start turn that lost its marker goes on, and an older chain is never picked up', async () => {
-  const dir = '/proj/planwise/Plans/Plan-Chains'
-  const run = async (id: string) => {
-    const path = `${dir}/${id}.json`
-    const state = JSON.stringify({ ...JSON.parse(chainState('author', 2)), run_id: id })
-    const h = await launch({ dirs: { [dir]: [`${id}.json`, 'notes.txt'] }, files: { [path]: state } })
-    await assertChainDenies(h, 'start turn')
+const CHAINS = '/proj/planwise/Plans/Plan-Chains'
+const LATER = '29991231-235959'
+/** A state file as `plan_chain.py` writes it, with the session that ran `--init`. */
+const owned = (id: string, owner: string | null, stage = 'author', seq = 2, mode = 'unattended') =>
+  JSON.stringify({ ...JSON.parse(chainState(stage, seq, mode)), run_id: id, session: owner })
+
+test('chain 55: a start turn that lost its marker goes on with its own chain only', async () => {
+  const cases: [string, string, string | null, LaunchCase, boolean][] = [
+    ['a background launch', LATER, OWN_SESSION, {}, true],
+    ['a terminal session', LATER, OWN_SESSION, { env: async () => undefined }, true],
+    ['another session\'s chain in the same folder', LATER, 'another-session', {}, false],
+    ['a state file with no owner', LATER, null, {}, false],
+    ['a chain older than the prompt', '20200101-000000', OWN_SESSION, {}, false],
+  ]
+  for (const [label, id, owner, o, goes] of cases) {
+    const h = await launch({ dirs: { [CHAINS]: [`${id}.json`, 'notes.txt'] }, files: { [`${CHAINS}/${id}.json`]: owned(id, owner) }, ...o })
+    await askQuestion(h)
     endTurn(h, PARAPHRASE, [])
     await settle(h)
     await h.fire()
-    return h
+    assert.deepEqual(h.issued, goes ? [{ command: 'planwise:planwise', args: `plan --auto-resume ${id}` }] : [], label)
   }
-  const now = await run('29991231-235959')
-  assert.deepEqual(now.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume 29991231-235959' }])
-  await assertChainDenies(now, 'the next turn is a chain turn')
-  const old = await run('20200101-000000')
-  assert.deepEqual(old.issued, [])
-  assert.equal(goesOn(old), 0)
 })
 
-test('chain 56: a turn the module does not track takes a marker line above its final sentence, as the loop does', async () => {
-  const h = autoHarness({ [CHAIN_STATE]: chainState('design', 1, 'attended') }, { usage: usageOf(10) })
+test('chain 56: an answer that quotes a chain marker starts nothing, and never hides a loop marker', async () => {
+  const quote = 'Its last marker reads:\n```\n' + chainMarker('design', 1) + '\n```\nThat chain is idle.'
+  const h = autoHarness({ [CHAIN_STATE]: chainState('design', 1) }, { usage: usageOf(10) })
   await h.run('session.start', { isInteractive: true })
-  h.complete(chainMarker('design', 1) + '\nThe design turn comes next.')
+  submit(h, typed('why is chain C1 idle?'))
+  endTurn(h, quote, [])
   await h.fire()
-  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume C1' }])
-  const stale = autoHarness({ [CHAIN_STATE]: chainState('author', 2, 'attended') }, { usage: usageOf(10) })
-  await stale.run('session.start', { isInteractive: true })
-  stale.complete('Earlier it printed:\n' + chainMarker('design', 1) + '\nThat is done.')
-  await stale.fire()
-  assert.deepEqual(stale.issued, [], 'an older marker fails the state check')
+  assert.deepEqual(h.issued, [])
+  const loop = harness()
+  await loop.run('session.start', { isInteractive: true })
+  loop.complete(quote + '\n' + MARKER)
+  await loop.fire()
+  assert.deepEqual(loop.issued.length, 1, 'the loop goes on')
+})
+
+test('chain 57: a background resume that lost its marker goes on, and prints the resume line when nothing moved', async () => {
+  const path = `${CHAINS}/C1.json`
+  for (const moved of [true, false]) {
+    const files: Record<string, string> = { [path]: owned('C1', 'the-first-session', 'author', 2) }
+    const h = await launch({ prompt: RESUME, config: 'false', files })
+    await assertChainDenies(h, 'control')
+    h.files[path] = owned('C1', 'the-first-session', moved ? 'review' : 'author', moved ? 3 : 2)
+    endTurn(h, 'Sprint 1 is authored.', [])
+    await settle(h)
+    await h.fire()
+    assert.equal(h.issued.length, moved ? 1 : 0)
+    assert.equal(h.logs.filter((l) => l.includes('the turn ended with no marker; resume with')).length, moved ? 0 : 1)
+  }
+})
+
+test('chain 58: a typed prompt that arrives during the state read keeps the chain from starting its next turn', async () => {
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let hold = false
+  const files: Record<string, string> = { [CHAIN_STATE]: chainState('design', 1) }
+  const h = autoHarness({}, { usage: usageOf(10), read: async (path) => (hold && path === CHAIN_STATE ? await gate : undefined, files[path] ?? Promise.reject(new Error('ENOENT'))) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(chainMarker('design', 1))
+  await h.fire()
+  assert.equal(h.issued.length, 1)
+  h.run('turn.start', {})
+  files[CHAIN_STATE] = chainState('author', 2)
+  endTurn(h, PARAPHRASE, [])
+  hold = true
+  await settle(h)
+  submit(h, typed('stop, I will take it from here'))
+  release()
+  await flush()
+  await h.fire()
+  assert.equal(h.issued.length, 1, 'the person took the chain over')
+  assert.equal(goesOn(h), 0)
+})
+
+test('chain 59: a chain goes on after its resume line printed, and with no stop event', async () => {
+  const { h, files } = await intoChain('design', 1, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Nothing done yet.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', { text: SHELL_NOTICE.text })
+  files[CHAIN_STATE] = chainState('author', 2)
+  h.complete(PARAPHRASE)
+  await flush()
+  await h.fire()
+  assert.equal(h.issued.length, 2, 'no classic.Stop came for this turn end')
+  assert.equal(goesOn(h), 1)
+})
+
+test('chain 60: a start turn whose agent still runs waits, also with no stop event', async () => {
+  const h = await launch({ dirs: { [CHAINS]: [`${LATER}.json`] }, files: { [`${CHAINS}/${LATER}.json`]: owned(LATER, OWN_SESSION) } })
+  await askQuestion(h)
+  h.run('turn.start', { agentId: 'a1' })
+  h.complete(PARAPHRASE)
+  await settle(h)
+  await h.fire()
+  assert.deepEqual(h.issued, [])
 })

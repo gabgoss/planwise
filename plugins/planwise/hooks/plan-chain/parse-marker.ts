@@ -28,17 +28,3 @@ export const parseChainMarker = (answer: string): ChainMarker | null => {
     statePath: match[4] ?? '',
   }
 }
-
-/**
- * The last plan-chain marker that stands on a line of its own anywhere in the answer, as the backlog loop reads its
- * marker. The state-file check of the boundary still rejects an older marker.
- *
- * @param answer the full text of the finished answer
- * @returns the last marker found, or `null` when no line is one
- */
-export const lastChainMarker = (answer: string): ChainMarker | null =>
-  answer
-    .split(/\r?\n/)
-    .reverse()
-    .map(parseChainMarker)
-    .find((marker) => marker !== null) ?? null

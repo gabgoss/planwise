@@ -86,6 +86,7 @@ Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema
 | `chain` | `run` (the value of `context.plan_auto_run`) and `review` (the opposite of `context.skip_review`), both booleans |
 | `input` | `prompt`, `design-file` or `design-text` |
 | `plan_name`, `abbrev` | the plan name and the abbreviation `--init` recorded, or null when `--init` had none. A state file without the two keys still loads |
+| `session` | the id of the session that ran `--init`, or null when the host gave none. A state file without the key still loads |
 | `plan`, `design` | project-relative paths of the Master Plan and the Design Document, null until the design boundary |
 | `gate` | `kind` (`tokens` or `always`) and `limit` (the token limit, or null for `always`), or null once the chain ends |
 | `sprints` by sprint number | `at`, `last`, `lint_exit`, written only once the sprint's boundary succeeds |
@@ -125,7 +126,7 @@ The hooks module reads the marker from the last line of the turn's final message
 
 Never compose the marker, and never quote an older one.
 
-**When the marker is missing.** The hooks module then reads the chain's state file. When the file moved on in that turn and no background work runs, the module starts the next stage from it. This covers a turn that the module started and the start turn of a background launch. It is a safety net, not a second way to end a turn.
+**When the marker is missing.** The hooks module then reads the chain's state file. When the file moved on in that turn and no background work runs, the module starts the next stage from it. This covers a turn that the module started, the start turn of a new chain, and a background resume. A start turn goes on only with a chain whose `session` is this session. It is a safety net, not a second way to end a turn.
 
 ---
 
