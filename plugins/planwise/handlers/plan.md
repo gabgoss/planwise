@@ -164,10 +164,10 @@ Passing the flag approves this one plan-mode plan: the plugin's hooks module ans
 
 When the previous answer ended on that line, this is turn 2.
 
-**When the host shows plans in a sidebar.** `EnterPlanMode` then returns an error, such as "Plans open in a sidebar here, without plan mode", and a note names a review file for the plan. Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`. Explore, then write the full design to that review file, even where the note asks for a short plan. It is the plan-mode file that the Design Document Step adopts. When no note names a file, write the design to a scratch file outside `{plans_dir}`.
+**When the host shows plans in a sidebar.** `EnterPlanMode` then returns an error, such as "Plans open in a sidebar here, without plan mode", and a note names a review file for the plan. Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`. Explore, then write the full design to that review file, even where the note asks for a short plan. When no note names a file, write the design to a scratch file outside `{plans_dir}`. Name the path of the file you wrote: it is the plan-mode file that the Design Document Step adopts.
 
 - **One turn, with no person at the dialog:** go on with Steps 1-9 in the same turn. The flag is the go-ahead, so the note's wait for the person does not apply.
-- **Any attended session:** end the turn and let the person comment in the sidebar. A message that says to start continues with Steps 1-9.
+- **Any attended session:** end the turn and let the person comment in the sidebar. A message that says to start is the go-ahead. Read the file again, because the person may have changed it, and continue with Steps 1-9 from that text.
 
 #### Design Document Step
 
