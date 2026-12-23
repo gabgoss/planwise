@@ -17,7 +17,13 @@ here aborts every subcommand, so the checks below read the real SKILL.md:
 - the ``## List`` section names the one-call fallback and ``/planwise init``;
 - the routing table and the Help block still list ``list``;
 - ``allowed-tools`` holds one exact ``Read`` entry for each handler, handler
-  Part and reference on disk, and no other ``Read`` entry.
+  Part and reference on disk, and one entry per folder in ``ROOTED_GRANTS``.
+  A permission rule that starts with one slash is not an absolute path. So on
+  Linux and macOS, where the plugin root starts with a slash, an exact entry
+  matches nothing, and the folder entry with one more slash does;
+- the frontmatter stays under ``FRONTMATTER_CAP``. Past about 16,000 bytes
+  ``claude plugin validate`` 2.1.357 no longer reads it, so a second exact entry
+  for each file does not fit.
 """
 
 from __future__ import annotations
@@ -34,6 +40,8 @@ EXPECTED_ARGUMENTS = "sub"
 SCRIPT_TOKEN_RE = re.compile(r'"\$\{CLAUDE_PLUGIN_ROOT\}/[^"]+"')
 PLACEHOLDER_RE = re.compile(r"'\$([A-Za-z_][A-Za-z0-9_]*)'")
 READ_ENTRY_RE = re.compile(r"(?<![\w/.-])Read(?:\([^()]*\))?")
+ROOTED_GRANTS = [f"Read(/${{CLAUDE_PLUGIN_ROOT}}/{folder}/*)" for folder in ("handlers", "references")]
+FRONTMATTER_CAP = 15_800
 READ_ORDER_RE = re.compile(r"\bRead \[?(handlers/[\w.-]+\.md)")
 
 
@@ -131,17 +139,17 @@ def read_grant_failures(text: str, shipped: list[str]) -> list[str]:
     """Compare the Read entries of ``allowed-tools`` with the shipped files.
 
     One message per handler that the skill says to Read and no entry covers, per
-    shipped file with no entry, and per entry that is repeated or is not one
-    shipped file.
+    shipped file or rooted folder with no entry, and per entry that is repeated
+    or is neither.
     """
     entries = READ_ENTRY_RE.findall((_frontmatter(text.splitlines()) or {}).get("allowed-tools", ""))
-    wanted = [_read_grant(path) for path in shipped]
+    wanted = [*(_read_grant(path) for path in shipped), *ROOTED_GRANTS]
     ordered = [path for path in dict.fromkeys(READ_ORDER_RE.findall(text)) if _read_grant(path) not in entries]
     unique = list(dict.fromkeys(entries))
     return [
         *(f"the skill says to Read {path}, and no Read grant covers it" for path in ordered),
         *(f"add to allowed-tools: {grant}" for grant in wanted if grant not in entries),
-        *(f"remove from allowed-tools, it is not one shipped file: {entry}" for entry in unique if entry not in wanted),
+        *(f"remove from allowed-tools, it is not one shipped file or rooted folder: {entry}" for entry in unique if entry not in wanted),
         *(f"allowed-tools repeats {entry}" for entry in unique if entries.count(entry) > 1),
     ]
 
@@ -161,6 +169,7 @@ class TestPlanwiseSkillLines(unittest.TestCase):
 
 class TestReadGrants(unittest.TestCase):
     BASH = 'Bash(python -B "${CLAUDE_PLUGIN_ROOT}/scripts/skill_preflight.py" *)'
+    ROOTED = " ".join(ROOTED_GRANTS)
     ROW = "| list | if a PLANWISE_LIST_FALLBACK: line is present, Read handlers/list.md and follow it |"
 
     def _failures(self, allowed: str) -> list[str]:
@@ -177,8 +186,19 @@ class TestReadGrants(unittest.TestCase):
 
     def test_exact_file_grant_passes(self):
         grant = _read_grant("handlers/list.md")
-        self.assertEqual(self._failures(f"{self.BASH} {grant}"), [])
-        self.assertEqual(self._failures(f">-\n  {self.BASH}\n  {grant}"), [])
+        self.assertEqual(self._failures(f"{self.BASH} {grant} {self.ROOTED}"), [])
+        self.assertEqual(self._failures(f">-\n  {self.BASH}\n  {grant}\n  " + "\n  ".join(ROOTED_GRANTS)), [])
+
+    def test_a_missing_rooted_folder_is_named(self):
+        grant = _read_grant("handlers/list.md")
+        for kept, lost in (ROOTED_GRANTS, ROOTED_GRANTS[::-1]):
+            with self.subTest(lost=lost):
+                self.assertEqual(self._failures(f"{self.BASH} {grant} {kept}"), [f"add to allowed-tools: {lost}"])
+
+    def test_frontmatter_stays_under_the_validator_cap(self):
+        front = SKILL_MD.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n").split(b"\r\n---\r\n", 1)[0]
+        self.assertGreater(len(front), 5_000, "found no frontmatter to measure")
+        self.assertLess(len(front), FRONTMATTER_CAP)
 
     def test_each_kind_of_file_is_named_when_its_grant_is_lost(self):
         text = SKILL_MD.read_text(encoding="utf-8")
@@ -190,11 +210,11 @@ class TestReadGrants(unittest.TestCase):
 
     def test_entry_that_is_not_one_shipped_file_is_refused(self):
         grant = _read_grant("handlers/list.md")
-        for entry in ("Read", _read_grant("handlers/*"), _read_grant("handlers/gone.md")):
+        for entry in ("Read", _read_grant("handlers/*"), _read_grant("handlers/gone.md"), "Read(/${CLAUDE_PLUGIN_ROOT}/**)"):
             with self.subTest(entry=entry):
                 self.assertEqual(
-                    self._failures(f"{self.BASH} {grant} {entry}"),
-                    [f"remove from allowed-tools, it is not one shipped file: {entry}"],
+                    self._failures(f"{self.BASH} {grant} {self.ROOTED} {entry}"),
+                    [f"remove from allowed-tools, it is not one shipped file or rooted folder: {entry}"],
                 )
 
 

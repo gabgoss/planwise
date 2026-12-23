@@ -153,6 +153,8 @@ allowed-tools: >-
   Read(${CLAUDE_PLUGIN_ROOT}/references/verify-cross-repo-fix-discipline.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/verify-discovery-consolidation.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/verify-verdict-source.md)
+  Read(/${CLAUDE_PLUGIN_ROOT}/handlers/*)
+  Read(/${CLAUDE_PLUGIN_ROOT}/references/*)
 ---
 
 # /planwise — Agentic Project Management
