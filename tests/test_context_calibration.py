@@ -809,7 +809,8 @@ class TestStructuralFloor(unittest.TestCase):
         ts = _engine()
         body = (
             "## Required References\n\n"
-            "**Base references** (`markdown-conventions.md`) are pre-injected by SKILL.md.\n\n"
+            "**Base references** (`markdown-conventions.md`) are linked from SKILL.md, not loaded by it. "
+            "Read one only when a step below cites it.\n\n"
             "**Demo-specific references (always load):**\n"
             "1. Read `references/alpha.md`\n"
             "2. Read `references/beta.md` -- with trailing prose\n\n"

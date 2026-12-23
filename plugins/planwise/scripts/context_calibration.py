@@ -399,8 +399,8 @@ def capture_context(plugin_root, cwd) -> str | None:
 # later CLI -- records ZERO reads of any base-context reference, and the H1
 # title string of each of those files appears zero times in all three
 # transcripts. The harness injects the skill body, which LINKS those references
-# rather than inlining them; each handler's Required References note then states
-# they are already pre-injected, so no component loads them. Counting them here
+# rather than inlining them, and no handler reads one unless one of its steps
+# cites it, so no component loads them by default. Counting them here
 # would write ~22.5K tokens per invocation into a live budget input for text
 # that never enters the window.
 #

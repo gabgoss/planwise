@@ -312,12 +312,12 @@ Use these tables to compute bottom-up token estimates for each task.
 
 ### Per-Invocation Structural Floor
 
-Every subcommand invocation carries a block of instruction text that a runtime `/context` snapshot **structurally cannot observe**: the skill body, the base-context references pre-injected with the skill, the handler body, and the always-load references. Calibration measures the static categories a *fresh* session reports; this block arrives as transcript content during the invocation, landing in `messages` rather than in any static category. It is therefore invisible to calibration by construction, and must be accounted for separately when budgeting a session that will issue subcommands.
+Every subcommand invocation carries a block of instruction text that a runtime `/context` snapshot **structurally cannot observe**: the skill body, the base-context references the skill body links (the hazard below: they never load), the handler body, and the always-load references. Calibration measures the static categories a *fresh* session reports; this block arrives as transcript content during the invocation, landing in `messages` rather than in any static category. It is therefore invisible to calibration by construction, and must be accounted for separately when budgeting a session that will issue subcommands.
 
-Figures are labelled by the tree they were measured on — **dev** (the tree the plugin is developed in) or **installed** (the tree a consumer has on disk). The two differ in line counts, so a figure from one tree is not comparable to a figure from the other.
+Figures are labelled by the tree they were measured on — **dev** (the tree the plugin is developed in) or **installed** (the tree a consumer has on disk). The two differ in line counts, so their figures are not comparable.
 
 > [!hazard] Historical measurement basis
-> The tables below were measured under the superseded per-line token model ("At 13 tok/line" columns). They are kept as the historical record of those probes; a fresh floor measurement should use `measure_files.py` (bytes ÷ bytes-per-token) instead of any per-line rate.
+> The tables below were measured under the superseded per-line token model ("At 13 tok/line" columns) and stay as the record of those probes. Measure a fresh floor with `measure_files.py` (bytes ÷ bytes-per-token), never a per-line rate.
 
 **Whole-path floor** — skill body + base context + handler body + always-load references:
 
@@ -339,18 +339,26 @@ Figures are labelled by the tree they were measured on — **dev** (the tree the
 > The whole-path floor **includes** the skill body; the per-subcommand rows **exclude** it. So one subcommand legitimately carries three different numbers: `run` appears as **2,193** (dev, whole path), **2,386** (installed, skill body excluded), and **2,479** (installed, whole path). The `2,479 − 2,386 = 93`-line gap is exactly the installed skill body — a component boundary, not a disagreement between measurements. A floor figure quoted without both its tree and its component set is unusable; always carry both labels.
 
 > [!constraint] This is an upper bound on what the instruction text MANDATES — not a measurement of what loads
-> The line counts above say what the shipped text *instructs* an invocation to read. Whether every mandated read actually issues is a separate, empirical question, and predictions have missed in both directions: on one minimal handler the predicted floor over-shot the measured cost ~2.9×, while a heavier handler over-shot in the opposite direction.
+> The line counts above say what the shipped text *instructs* an invocation to read. Whether every mandated read actually issues is a separate, empirical question, and predictions have missed both ways: ~2.9× over the measured cost on one minimal handler, under it on a heavier one.
 >
-> **Current verdict: the base-context references do NOT load.** A superseded reading — `mandated-loads-issue (measured +32,692 tok ≥ predicted floor 15,873 tok; ~2.06× the prediction)` — inferred compliance from an aggregate `messages` delta exceeding a prediction. Per-Read attribution of that same transcript refutes it: the invocation read its handler body and one handler-directed reference, and the rest of the delta was the subcommand's own runtime work (real project-file reads plus a reconciliation script). The earlier ~2.9× over-prediction on a minimal handler has the same cause — both predictions counted a base context that never loaded.
+> **Current verdict: the base-context references do NOT load.** A superseded reading — `mandated-loads-issue (measured +32,692 tok ≥ predicted floor 15,873 tok; ~2.06× the prediction)` — inferred compliance from an aggregate `messages` delta. Per-Read attribution of that transcript refutes it: the invocation read its handler body and one handler-directed reference, and the rest was its own runtime work (project-file reads and a reconciliation script). The ~2.9× over-prediction has the same cause: both predictions counted a base context that never loaded.
 
 > [!hazard] "Pre-injected with this skill" is a claim no component implements
-> The skill body is injected. It **links** the base-context references rather than inlining them, and each handler's *Required References* note then states those references are already pre-injected — so no handler reads them either. Nobody loads them.
+> The skill body is injected. It **links** the base-context references rather than inlining them, and a handler reads one only when one of its steps cites it. In the measured invocations no step did, so nobody loaded them.
 >
 > Measured three ways, across two CLI versions: zero Read calls against any base-context reference, and the H1 title string of each of those files appears **zero times** in the transcripts. A zero-runtime-tool-call subcommand measured **6.2K tokens** of `messages` against a **24.7K** prediction that assumed the base context loaded.
 >
-> **What actually loads per invocation:** the skill body, the handler body, and the handler's own *always load* references (`derive_structural_floor()` also counts its `-Part-N-` files as a full-run ceiling, and whether a Part loads in a given mode is not measured). Budget those. Do not budget the linked base context, and do not store it as a calibrated input — `scripts/context_calibration.py`'s `derive_structural_floor()` excludes it for this reason.
+> **What actually loads per invocation:** the skill body, the handler body, and the handler's own *always load* references (`derive_structural_floor()` also counts its `-Part-N-` files as a full-run ceiling, and whether a Part loads in a given mode is not measured). Budget those, never the linked base context, and never store it as a calibrated input: `derive_structural_floor()` in `scripts/context_calibration.py` excludes it.
 
-**Superseded: the conditional-loading opportunity.** An earlier note estimated 10–20K per invocation recoverable by making unreachable references conditional. That saving is **not available, because it is not being spent** — the set costs zero per invocation today. The live set measures 1,215 lines / 67,418 bytes (≈22.5K tokens), which is what it *would* cost if the "pre-injected" claim were true. The open question is therefore the opposite one: decide per reference whether it *should* load, then make the wiring match the claim. Any such change is still a per-reference reachability pass, never a blanket one — the failure mode is a handler silently losing a convention it depended on, and that failure is already live rather than hypothetical.
+**Superseded: the conditional-loading opportunity.** An earlier note estimated 10–20K per invocation recoverable by making unreachable references conditional. That saving is **not available**: the set costs zero today. Its 1,215 lines / 67,418 bytes (≈22.5K tokens) are what it *would* cost if it loaded. The open question is the opposite one: decide per reference whether it *should* load, in a per-reference reachability pass, never a blanket one. The failure mode, a handler silently losing a convention it depended on, is already live.
+
+#### Which Handlers Carry a Required References Section
+
+Three cases decide it:
+
+- A top-level handler with an always-load reference carries the section.
+- A continuation inherits its parent's section: a `-Part-N-` file, `init-fallback.md`, `plan-discovery.md`, `plan-scaffolding.md` or `plan-chaining.md`.
+- A handler with no always-load reference needs no section, and cites each reference at the step that reads it. No section lists a base-context reference as loaded.
 
 ### Agent Assignment
 

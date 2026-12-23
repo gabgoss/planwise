@@ -682,6 +682,7 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `build_commands.test` | Test command a layer gate runs. An empty value means not configured, and the scaffolded gate keeps its marker for the author | `""` |
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |
+| `context.plan_inline_max_sessions` | The plan size gate: a plan spec with at most this many sessions authors its task bodies inline, whatever `context.plan_authoring` says. `0` turns the gate off, and a negative or non-numeric value falls back to `1` | `1` |
 | `context.plan_auto_run` | Whether one `/planwise plan` continues into review and the [auto run](#auto-run) (see [Plan chain](#plan-chain)). `true` turns the chain on. No command-line flag does | `false` |
 | `context.skip_review` | Whether `/planwise plan` skips the review, for every plan, chain or not. `true` skips it, a plan of 2 or more sprints included | `false` |
 | `context.launch_model`, `context.launch_effort` | Model and effort level in the [auto run](#auto-run) launch line. The effort is `low`, `medium`, `high`, `xhigh` or `max` | `opus`, `high` |
