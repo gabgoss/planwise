@@ -10,7 +10,8 @@ block.
 
 Library:
 
-  append_question(path, run_id, text)  write one `### Q{n}. Loop decision (run R)` block
+  append_question(path, run_id, text)  write one `### Q{n}. Loop decision (run R)` block,
+                                       or with check=True one `User check (run R)` block
   validate_question_text(text)         the refusals every loop question passes
   check_question_target(path)          the refusals of the item file itself, before any write
 
@@ -66,6 +67,7 @@ from item_shape import (
     _ANSWER_LINE_RE,
     _QUESTION_HEADING_RE,
     _THEMATIC_BREAK_RE,
+    USER_CHECK_TAG_OPEN,
     block_answered,
     fence_flags_any_indent,
     open_questions_state,
@@ -97,9 +99,10 @@ QUESTION_APPENDED = "appended"
 QUESTION_SAME_RUN = "same_run"
 UNKNOWN_RUN = "unknown"
 _LOOP_TITLE = "Loop decision (run "
+_CHECK_TITLE = "User check (run "
 _TAG_RE = re.compile(r"<!-- loop-decision run=([^\s>]+) -->")
-# The tag, hash and end-marker lines a legacy section carries.
-_LOOP_MARKER_RE = re.compile(r"^<!-- loop-decision[ -]")
+# The tag, hash and end-marker lines a legacy section carries, and the tag of a user check.
+_LOOP_MARKER_RE = re.compile(rf"^(?:<!-- loop-decision[ -]|{re.escape(USER_CHECK_TAG_OPEN)})")
 _LEVEL_3_RE = re.compile(r"^###(?:[ \t]|\r?$)")
 _ANY_HEADING_RE = re.compile(r"^#{1,6}(?:[ \t]|\r?$)")
 _EMPTY_ANSWER_RE = re.compile(r"^\s*(?:[-*]\s+)?\*{0,2}Answer\*{0,2}\s*:[\s*]*$")
@@ -233,17 +236,21 @@ def _q_number(line: str) -> int:
     return int(_QUESTION_HEADING_RE.match(line).group(0)[len("### Q"):])
 
 
-def _block_lines(number: int, run_id: str, question: str) -> list[str]:
+def _block_tag(run_id: str, check: bool) -> str:
+    return f"{USER_CHECK_TAG_OPEN if check else '<!-- loop-decision run='}{run_id} -->"
+
+
+def _block_lines(number: int, run_id: str, question: str, *, check: bool = False) -> list[str]:
     return [
-        f"### Q{number}. {_LOOP_TITLE}{run_id})",
-        f"<!-- loop-decision run={run_id} -->",
+        f"### Q{number}. {_CHECK_TITLE if check else _LOOP_TITLE}{run_id})",
+        _block_tag(run_id, check),
         *question.split("\n"),
         "",
         "Answer:",
     ]
 
 
-def _insert_block(text: str, run_id: str, question: str) -> str:
+def _insert_block(text: str, run_id: str, question: str, *, check: bool = False) -> str:
     """Return LF text with one block added under `## Open Questions`.
 
     An existing section gets the block at its end, numbered one past its
@@ -264,10 +271,10 @@ def _insert_block(text: str, run_id: str, question: str) -> str:
         if not ranges and (not filled or filled in ([form] for form in _EMPTY_FORMS)):
             body = []
         number = max((_q_number(lines[s]) for s, _e in ranges), default=0) + 1
-        new = [lines[0], "", *body, *([""] if body else []), *_block_lines(number, run_id, question)]
+        new = [lines[0], "", *body, *([""] if body else []), *_block_lines(number, run_id, question, check=check)]
         rest = text[end:]
         return text[:start] + "\n".join(new) + "\n" + ("\n" if rest else "") + rest
-    section = [QUESTIONS_HEADING, "", *_block_lines(1, run_id, question)]
+    section = [QUESTIONS_HEADING, "", *_block_lines(1, run_id, question, check=check)]
     lines = text.split("\n")
     flags = fence_flags_any_indent(text)
     at = next(
@@ -296,8 +303,13 @@ def _insert_block(text: str, run_id: str, question: str) -> str:
     return "\n".join([*before, *([""] if before else []), *section, "", *lines[at:]])
 
 
-def append_question(path: Path, run_id: str, text: str) -> str:
+def append_question(path: Path, run_id: str, text: str, *, check: bool = False) -> str:
     """Write one `### Q{n}. Loop decision (run {run_id})` block into the item file.
+
+    With `check`, the block is a user check: its title is `User check (run
+    {run_id})`, its tag is `<!-- user-check run=... -->`, and its text has no
+    length cap, because the lines come from the item itself. A check reworded
+    during the run is a new text, so it gets its own block.
 
     Returns "appended", or "same_run" when a block tagged with this run id
     already stands under `## Open Questions` (nothing is written, so a
@@ -307,7 +319,7 @@ def append_question(path: Path, run_id: str, text: str) -> str:
     closes is refused, because the block would have no safe place.
     Raises QuestionError on a refusal, before any write.
     """
-    question = validate_question_text(text)
+    question = validate_question_text(text, "the user check", None) if check else validate_question_text(text)
     body, eol = _read(path)
     reason = _target_refusal(body)
     if reason is not None:
@@ -315,10 +327,13 @@ def append_question(path: Path, run_id: str, text: str) -> str:
     span = _questions_span(body)
     if span is not None:
         lines, flags, _ranges = question_blocks(body[span[0]:span[1]])
-        tag = f"<!-- loop-decision run={run_id} -->"
-        if any(not flags[i] and line.strip() == tag for i, line in enumerate(lines)):
+        # A decision is written once per run. A check is written once per run and text.
+        same = [_block_tag(run_id, check), *(question.split("\n") if check else [])]
+        if any(
+            not flags[i] and [line.strip() for line in lines[i:i + len(same)]] == same for i in range(len(lines))
+        ):
             return QUESTION_SAME_RUN
-    _write(path, _insert_block(body, run_id, question), eol)
+    _write(path, _insert_block(body, run_id, question, check=check), eol)
     return QUESTION_APPENDED
 
 
@@ -535,7 +550,7 @@ def unanswered_questions(text: str) -> list[dict]:
         body = [line for line in body if not _LOOP_MARKER_RE.match(line) and not _EMPTY_ANSWER_RE.match(line)]
         body = [part for line in body for part in _split_labels(line)]
         title_index = None
-        if not title or title.startswith(_LOOP_TITLE):
+        if not title or title.startswith((_LOOP_TITLE, _CHECK_TITLE)):
             title_index = next((n for n, line in enumerate(body) if not line.startswith(_BLOCK_LABELS)), None)
             if title_index is not None:
                 title = body[title_index]

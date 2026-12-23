@@ -40,7 +40,13 @@ _THEMATIC_BREAK_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*\r?$")
 _EMPTY_QUESTIONS = ("none", "none.")
 _NUMBERED_RE = re.compile(r"^(\d+)\.\s")
 # A step only the user can run, written as one line inside the Verification fence.
-_USER_RUN_RE = re.compile(r"^\s*#\s*user-run:", re.IGNORECASE)
+_USER_RUN_RE = re.compile(r"^\s*#\s*user-run:([^\r\n]*)", re.IGNORECASE)
+# The text a `# user-run:` line with nothing after the colon is read as.
+_NO_CHECK_TEXT = "(no step written)"
+# A `### Q` block that holds a user check: its tag line, and the label of each
+# check line. `backlog_questions` writes both, so the two modules cannot differ.
+USER_CHECK_TAG_OPEN = "<!-- user-check run="
+USER_CHECK_LABEL = "Check: "
 # A fence line at any indent: leading whitespace, a run of 3+ backticks or
 # 3+ tildes, then the rest of the line.
 _ANY_INDENT_FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
@@ -200,6 +206,47 @@ def block_answered(lines: list[str], flags: list[bool], start: int, end: int) ->
     return any(not flags[i] and _ANSWER_LINE_RE.match(lines[i]) for i in range(start + 1, end))
 
 
+def _lines_before_break(section: str) -> list[str]:
+    """The lines under a section's heading, up to its first thematic break."""
+    lines: list[str] = []
+    for line in section.split("\n")[1:]:
+        if _THEMATIC_BREAK_RE.match(line):
+            break
+        lines.append(line)
+    return lines
+
+
+def _user_check_states(checks: list[str], section: str | None) -> tuple[dict[str, str], bool]:
+    """`{check text: state}` for the item's current `# user-run:` texts, and whether
+    a `### Q` block that is not a user check stands in the section too.
+
+    `section` is the fence-blanked `## Open Questions` text. A check is
+    `recorded` when its text stands in an answered `### Q` block that carries the
+    user-check tag, `held` when it stands only in an unanswered one, and
+    `pending` when no tagged block holds it. The whole text is compared, so a
+    reworded check is pending again. `recorded` says that a person wrote a
+    result, not that the check passed: the loop's handler reads the answer.
+    """
+    states = dict.fromkeys(checks, "pending")
+    other_questions = False
+    lines, flags, ranges = question_blocks("\n".join(["", *_lines_before_break(section or "")]))
+    for start, end in ranges:
+        block = {line.strip() for line in lines[start + 1:end]}
+        if not any(line.startswith(USER_CHECK_TAG_OPEN) for line in block):
+            other_questions = True
+            continue
+        state = "recorded" if block_answered(lines, flags, start, end) else "held"
+        for check in checks:
+            if f"{USER_CHECK_LABEL}{check}" in block and states[check] != "recorded":
+                states[check] = state
+    return states, other_questions
+
+
+def _user_check_state(states: dict[str, str]) -> str:
+    """One word for the item: `absent`, `pending`, `held` or `recorded`, the least settled check first."""
+    return next((state for state in ("pending", "held", "recorded") if state in states.values()), "absent")
+
+
 def _open_questions_state(section: str | None) -> str:
     """`absent`, `empty`, `unanswered` or `answered` for a `## Open Questions` section.
 
@@ -216,11 +263,7 @@ def _open_questions_state(section: str | None) -> str:
     """
     if section is None:
         return "absent"
-    lines: list[str] = []
-    for line in section.split("\n")[1:]:
-        if _THEMATIC_BREAK_RE.match(line):
-            break
-        lines.append(line)
+    lines = _lines_before_break(section)
     block_lines, flags, ranges = question_blocks("\n".join(["", *lines]))
     if ranges:
         return "answered" if all(block_answered(block_lines, flags, s, e) for s, e in ranges) else "unanswered"
@@ -252,6 +295,13 @@ def compute_item_shape(frontmatter: dict, *, body: str | None = None, blanked: s
     indent, and `## Open Questions` is absent or empty. `missing` names each
     failed part, in that order, and is empty when the gate passes or the
     item is not refined.
+
+    `user_run_checks` holds the text of each fenced `# user-run:` line of
+    `## Verification`, and `user_check_states` the state of each one.
+    `user_check` is the item's least settled state: `absent` (no such line),
+    `pending`, `held` (written into an unanswered block) or `recorded`.
+    `other_questions` is true when a `### Q` block that is not a user check stands
+    under `## Open Questions`, answered or not.
     """
     if body is None:
         body = strip_loop_sections(frontmatter.get("_body") or "")[0]
@@ -277,12 +327,16 @@ def compute_item_shape(frontmatter: dict, *, body: str | None = None, blanked: s
         lines[index].strip() and not blank_lines[index]
         for index in range(*spans["Verification"])
     )
-    # A fenced `# user-run:` line is a step the loop cannot run, so the item cannot close in a loop.
-    user_run_verification = "Verification" in spans and any(
-        not blank_lines[index] and _USER_RUN_RE.match(lines[index])
-        for index in range(*spans["Verification"])
-    )
+    # A fenced `# user-run:` line is a step the loop cannot run: a person runs it and records
+    # the result. Each text counts once, so one recorded answer covers a repeated line.
+    found = [
+        _USER_RUN_RE.match(lines[index])
+        for index in range(*spans.get("Verification", (0, 0)))
+        if not blank_lines[index]
+    ]
+    user_run_checks = list(dict.fromkeys(match.group(1).strip() or _NO_CHECK_TEXT for match in found if match))
     open_questions = _open_questions_state(blanked_section("Open Questions"))
+    user_check_states, other_questions = _user_check_states(user_run_checks, blanked_section("Open Questions"))
 
     shape_ok = (
         refined and resolution_steps >= 1 and has_verification
@@ -301,7 +355,11 @@ def compute_item_shape(frontmatter: dict, *, body: str | None = None, blanked: s
         "needs_plan": needs_plan,
         "resolution_steps": resolution_steps,
         "has_verification": has_verification,
-        "user_run_verification": user_run_verification,
+        "user_run_verification": bool(user_run_checks),
+        "user_run_checks": user_run_checks,
+        "user_check": _user_check_state(user_check_states),
+        "user_check_states": user_check_states,
+        "other_questions": other_questions,
         "open_questions": open_questions,
         "shape_ok": shape_ok,
         "missing": missing,
