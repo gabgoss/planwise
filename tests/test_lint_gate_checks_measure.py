@@ -564,7 +564,8 @@ class TestCheck53BlobBytesAgainstCheckoutPin(unittest.TestCase):
 
 class TestCheck85LineEndingClaimReadFromGit(unittest.TestCase):
     # The bad and good inputs of the work order that asked for the check, copied once.
-    NUMSTAT = "git diff --numstat                     # unchanged: autocrlf hides the difference"
+    # The bad input keeps one space before its note, so it is not a copy of a rule line.
+    NUMSTAT = "git diff --numstat # unchanged: autocrlf hides the difference"
     TALLY = (
         r"""python -B -c "import sys; d=open(sys.argv[1],'rb').read(); c=d.count(b'\r\n'); """
         r"""print(c, d.count(b'\n')-c)" a.md   # line endings unchanged: expect 351 0"""

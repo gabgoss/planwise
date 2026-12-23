@@ -110,11 +110,7 @@ LEDGERED_OUTER = (
     ("rules/hook-deny-contract.md", "source specification", "§4"),  # CONSUMER: provenance note naming a file outside every root
     ("rules/hook-deny-contract.md", "source specification", "§6"),  # CONSUMER: provenance note naming a file outside every root
     ("rules/plugin-identifier-isolation.md", "a lesson (LL-XXX) or", "§1.4"),  # EXAMPLE: example of a forbidden citation form
-    ("rules/promotion-sync-target-scoping.md", "sibling plugin files", "§13"),  # EXAMPLE: the rule's own worked example of a dead anchor
-    ("rules/promotion-sync-target-scoping.md", "The dev tree is what", "§12"),  # EXAMPLE: the rule's own worked example of a dead anchor
-    ("rules/promotion-sync-target-scoping.md", "The dev tree is what", "§13"),  # EXAMPLE: the rule's own worked example of a dead anchor
     ("rules/promotion-sync-target-scoping.md", "numbered one** where", _SYNC_73),  # EXAMPLE: example of the heading-text citation form
-    ("rules/promotion-sync-target-scoping.md", "a plan review caught", "§13"),  # EXAMPLE: the rule's own worked example of a dead anchor
 )
 
 # One live example per citation form the checker parses, as (form, file,
