@@ -111,21 +111,21 @@ PLANWISE PLAN CHAIN: run=<chain id> seq=<n> stage=<stage> state=<absolute path>
 - The stage names the next turn's work. A chain marker never carries stage `done`. A hand-off prints the auto-run marker of [auto-run.md](auto-run.md), heading "Marker Line", as its last line. The close boundary prints no marker.
 - `--status` never prints a marker line, and a usage error prints none.
 
-The hooks module reads the marker from the final line of a turn only. Stage `design`, `author`, `review`, `fix` or `close` schedules the next turn. Stage `stopped` ends the chain.
+The hooks module reads the marker from the last line of the turn's final message, not from the tool output. Stage `design`, `author`, `review`, `fix` or `close` schedules the next turn. Stage `stopped` ends the chain.
 
-> [!constraint] The script's output is the last text of the turn
-> WRONG — the turn ends with a summary after the boundary call, so the hooks module finds no marker:
+> [!constraint] The marker is the last line of the final message
+> WRONG — a paraphrased marker, or any text after it:
 > ```
-> python -B {plugin_root}/scripts/plan_chain.py --boundary --run {chain id} --stage author --sprint 1
-> Sprint 1 is authored. Next: sprint 2.
+> The design is registered, and the chain is now at stage `author`.
 > ```
-> CORRECT — the boundary call is the turn's last action, and its marker is the last line:
+> CORRECT — the script's marker line, copied verbatim, last:
 > ```
-> python -B {plugin_root}/scripts/plan_chain.py --boundary --run {chain id} --stage author --sprint 1
-> (the turn ends here)
+> PLANWISE PLAN CHAIN: run=20261223-140116 seq=2 stage=author state=C:/proj/planwise/Plans/Plan-Chains/20261223-140116.json
 > ```
 
-Never print the marker by hand, and never quote it as the last line of a turn.
+Never compose the marker, and never quote an older one.
+
+**When the marker is missing.** The hooks module then reads the chain's state file. When the file moved on in that turn and no background work runs, the module starts the next stage from it. This covers a turn that the module started and the start turn of a background launch. It is a safety net, not a second way to end a turn.
 
 ---
 

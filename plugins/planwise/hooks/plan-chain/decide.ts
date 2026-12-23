@@ -1,7 +1,7 @@
 // Pure decisions of the plan-chain module: the latch key, the turn decision,
 // the state-file check and the token gate. Nothing here calls the engine, so node:test covers all of it.
 // Every state key is read through CHAIN_STATE_KEYS or CHAIN_GATE_KEYS, never through a literal of its own.
-import { CHAIN_GATE_KEYS, CHAIN_MODES, CHAIN_STATE_KEYS, ENDED_CHAIN_STAGES, GATE_ALWAYS, GATE_TOKENS } from './names.ts'
+import { CHAIN_GATE_KEYS, CHAIN_HANDOFF_KEYS, CHAIN_MODES, CHAIN_STAGES, CHAIN_STATE_KEYS, ENDED_CHAIN_STAGES, GATE_ALWAYS, GATE_TOKENS } from './names.ts'
 import type { ChainMode, ChainStage, GateKind } from './names.ts'
 import type { ChainMarker } from './parse-marker.ts'
 
@@ -172,4 +172,37 @@ export const planModeLaunchOf = (text: unknown): boolean => {
   if (typeof text !== 'string' || RESUME_PROMPT_RE.test(text)) return false
   const args = PLAN_PROMPT_RE.exec(text)?.[1] ?? ''
   return args.search(PLAN_MODE_FLAG_RE) !== -1 && !OTHER_MODE_FLAG_RE.test(args)
+}
+
+/** What a chain's state file says comes next: a live stage, or the auto-run marker of a hand-off. */
+export type ChainNext = { seq: number; mode: ChainMode | null; marker: ChainMarker } | { seq: number; mode: ChainMode | null; autoMarker: string }
+
+/**
+ * Reads the next step of a chain from its state file, for a turn that ended with no marker.
+ *
+ * @param text the state file text
+ * @param statePath the file's path, which the marker carries
+ * @returns the live stage as a marker, or the hand-off's auto-run marker line; null for a stopped or closed chain,
+ *   and for a file that is not a chain state
+ */
+export const chainNextOf = (text: string, statePath: string): ChainNext | null => {
+  const state = parseRecord(text)
+  if (state === null) return null
+  const runId = state[CHAIN_STATE_KEYS.runId]
+  const seq = state[CHAIN_STATE_KEYS.seq]
+  const stage = CHAIN_STAGES.find((s) => s === state[CHAIN_STATE_KEYS.stage])
+  if (typeof runId !== 'string' || typeof seq !== 'number' || stage === undefined) return null
+  const mode = modeOf(state[CHAIN_STATE_KEYS.mode])
+  if (stage === 'done') {
+    const handoff = state[CHAIN_HANDOFF_KEYS.handoff]
+    const line = typeof handoff === 'object' && handoff !== null ? (handoff as Record<string, unknown>)[CHAIN_HANDOFF_KEYS.marker] : undefined
+    return typeof line === 'string' ? { seq, mode, autoMarker: line } : null
+  }
+  return ENDED_CHAIN_STAGES.includes(stage) ? null : { seq, mode, marker: { runId, seq, stage, statePath } }
+}
+
+/** A chain id's leading time stamp, `YYYYMMDD-HHMMSS` in local time, as `plan_chain.py` writes it. */
+export const chainStampOf = (at: Date): string => {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`
 }

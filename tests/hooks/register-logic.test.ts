@@ -94,6 +94,8 @@ const harness = (
     env?: (name: string) => Promise<string | undefined>
     /** The prompts the session already holds. */
     turns?: number
+    /** The file names of each folder that `$.fs.list` knows. */
+    dirs?: Record<string, string[]>
     /** Paths that exist beside the config. */
     paths?: string[]
     /** The session root, when it is not the config root. */
@@ -145,7 +147,7 @@ const harness = (
     fs: {
       read: (path: string) => (reads.push(path), (opts.read ?? (async () => runFile('plan')))(path)),
       exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml' || (opts.paths ?? []).includes(path)),
-      list: async () => [],
+      list: async (path: string) => (opts.dirs?.[path] ?? []).map((name) => ({ name, kind: 'file' })),
     },
     ui: {
       log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')),
@@ -1921,7 +1923,7 @@ const BACKGROUND = async (name: string) => (name === 'CLAUDE_JOB_DIR' ? 'C:/User
 const START = '/planwise:planwise plan Add a helper. Ask me one question first.'
 const RESUME = '/planwise:planwise plan --auto-resume C1'
 const configOf = (value: string) => ({ '/proj/planwise/config.yaml': `project:\n  name: "x"\ncontext:\n  skip_review: true\n  plan_auto_run: ${value}  # run the chain\n` })
-type LaunchCase = Pick<NonNullable<Parameters<typeof harness>[0]>, 'env' | 'turns' | 'paths' | 'root' | 'commands' | 'list'> & { prompt?: string; config?: string; files?: Record<string, string>; before?: (h: Harness) => unknown }
+type LaunchCase = Pick<NonNullable<Parameters<typeof harness>[0]>, 'dirs' | 'env' | 'turns' | 'paths' | 'root' | 'commands' | 'list'> & { prompt?: string; config?: string; files?: Record<string, string>; before?: (h: Harness) => unknown }
 /** Runs a session start and its launch prompt, up to the first tool call of the turn. */
 const launch = async (o: LaunchCase = {}) => {
   const h = autoHarness({ ...configOf(o.config ?? 'true'), ...o.files }, { usage: usageOf(10), configRoot: '/proj', ...o, env: o.env ?? BACKGROUND })
@@ -2234,4 +2236,93 @@ test('plan launch 10: a build_plan call that needs permission is refused, not as
   const attended = await launch({ prompt: PLAN_LAUNCH, config: 'false', env: async () => undefined })
   await build(attended)
   assert.equal(attended.questions.length, 1, 'a terminal session asks')
+})
+
+// A turn whose answer paraphrases the marker. On 2026-12-23 (CLI 2.1.357) a chain registered its design, its script
+// printed the marker, and the answer ended on the sentence below. The chain then stood idle.
+const PARAPHRASE = 'The design is registered as `planwise/Plans/P/P-Design-Document.md`, and the chain is now at stage `author`.'
+const GOES_ON = 'plan chain: the turn ended with no marker; its state file moved on to seq'
+const goesOn = (h: Harness) => h.logs.filter((l) => l.startsWith(GOES_ON)).length
+
+test('chain 52: a turn that paraphrases its marker goes on from the state file', async () => {
+  for (const mode of ['unattended', 'attended']) {
+    const { h, files } = await intoChain('design', 1, { mode, usage: usageOf(10) })
+    h.run('turn.start', {})
+    files[CHAIN_STATE] = chainState('author', 2, mode)
+    endTurn(h, PARAPHRASE, [])
+    assert.equal(h.issued.length, 1, 'nothing starts before the settle wait')
+    await settle(h)
+    await h.fire()
+    assert.deepEqual(h.issued[1], { command: 'planwise:planwise', args: 'plan --auto-resume C1' }, mode)
+    assert.equal(goesOn(h), 1, mode)
+    assert.equal(resumeLines(h), 0, 'the resume line is for a chain that did not move on')
+  }
+})
+
+test('chain 53: a state file that did not move on, a stopped chain and a running task start nothing', async () => {
+  // An attended design turn waits for the person in the sidebar, so its state file stays where it was.
+  const still = await intoChain('design', 1, { mode: 'attended', usage: usageOf(10) })
+  still.h.run('turn.start', {})
+  endTurn(still.h, 'The design waits for your comments.', [])
+  await settle(still.h)
+  assert.equal(still.h.issued.length, 1)
+  assert.equal(resumeLines(still.h), 1)
+
+  const stopped = await intoChain('author', 2, { usage: usageOf(10) })
+  stopped.h.run('turn.start', {})
+  stopped.files[CHAIN_STATE] = chainState('stopped', 3)
+  endTurn(stopped.h, 'The chain stopped.', [])
+  await settle(stopped.h)
+  assert.equal(stopped.h.issued.length, 1)
+
+  const busy = await intoChain('author', 2, { usage: usageOf(10) })
+  busy.h.run('turn.start', {})
+  busy.files[CHAIN_STATE] = chainState('review', 3)
+  endTurn(busy.h, 'Waiting for the workflow.', [WORKFLOW_TASK])
+  await settle(busy.h)
+  assert.equal(busy.h.issued.length, 1, 'a running task holds the chain')
+})
+
+test('chain 54: a hand-off whose answer lost the auto-run marker starts the run from the state file', async () => {
+  const { h, files } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  files[STATE] = autoState('run', 3)
+  files[CHAIN_STATE] = JSON.stringify({ ...JSON.parse(chainState('done', 3)), handoff: { run: 'A1', state: STATE, marker: autoMarker('run', 3), at: '2026-12-23T13:58:12-06:00' } })
+  endTurn(h, 'The plan is ready and the auto run starts.', [])
+  await settle(h)
+  await h.fire()
+  assert.deepEqual(h.issued[1], { command: 'planwise:planwise', args: 'run --auto-resume A1' })
+})
+
+test('chain 55: a background start turn that lost its marker goes on, and an older chain is never picked up', async () => {
+  const dir = '/proj/planwise/Plans/Plan-Chains'
+  const run = async (id: string) => {
+    const path = `${dir}/${id}.json`
+    const state = JSON.stringify({ ...JSON.parse(chainState('author', 2)), run_id: id })
+    const h = await launch({ dirs: { [dir]: [`${id}.json`, 'notes.txt'] }, files: { [path]: state } })
+    await assertChainDenies(h, 'start turn')
+    endTurn(h, PARAPHRASE, [])
+    await settle(h)
+    await h.fire()
+    return h
+  }
+  const now = await run('29991231-235959')
+  assert.deepEqual(now.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume 29991231-235959' }])
+  await assertChainDenies(now, 'the next turn is a chain turn')
+  const old = await run('20200101-000000')
+  assert.deepEqual(old.issued, [])
+  assert.equal(goesOn(old), 0)
+})
+
+test('chain 56: a turn the module does not track takes a marker line above its final sentence, as the loop does', async () => {
+  const h = autoHarness({ [CHAIN_STATE]: chainState('design', 1, 'attended') }, { usage: usageOf(10) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(chainMarker('design', 1) + '\nThe design turn comes next.')
+  await h.fire()
+  assert.deepEqual(h.issued, [{ command: 'planwise:planwise', args: 'plan --auto-resume C1' }])
+  const stale = autoHarness({ [CHAIN_STATE]: chainState('author', 2, 'attended') }, { usage: usageOf(10) })
+  await stale.run('session.start', { isInteractive: true })
+  stale.complete('Earlier it printed:\n' + chainMarker('design', 1) + '\nThat is done.')
+  await stale.fire()
+  assert.deepEqual(stale.issued, [], 'an older marker fails the state check')
 })

@@ -249,6 +249,13 @@ class ChainProcedureTests(unittest.TestCase):
             with self.subTest(row=row[:60]):
                 self.assertTrue("row of references/auto-mode-policy.md" in row or "heading " in row, row)
 
+    def test_the_marker_rule_tells_the_model_to_copy_the_line_into_its_message(self):
+        rule = next(line for line in _read(CHAIN).splitlines() if line.startswith("2. **The marker"))
+        for words in ("last line of your final message", "verbatim", "The tool output is not enough", "One stage is one turn"):
+            self.assertIn(words, rule)
+        # "Never type the marker" beside "end the turn on its marker" let a model end on a paraphrase.
+        self.assertNotIn("Never type the marker", _read(CHAIN))
+
     def test_the_design_turn_shares_the_review_file_when_the_host_refuses_plan_mode(self):
         design = _section(_read(CHAIN), "Design Turn")
         start = design.index("**When the host shows plans in a sidebar.**")
