@@ -317,6 +317,10 @@ const readText = async (host: Host, path: string): Promise<string | null> => {
 const argsOf = (target: NonNullable<ReturnType<typeof checkState>>): string | null =>
   target.kind === 'run' ? autoReentryArgs(target.runId) : backlogReentryArgs(target.loopRunId)
 
+/** Whether a chain prompt really enters a chain: a resume does, and a start does when the config turns chains on. */
+const entersChain = async (host: Host, launch: ChainLaunch): Promise<boolean> =>
+  launch.kind === 'resume' || ((await chainConfigured(host)) && (await designFileExists(host, launch.file)))
+
 /** The folder of loop run files under the backlog dir. The Python producer is `RUNS_DIRNAME` in backlog_loop.py. */
 const LOOP_RUNS_DIRNAME = 'Backlog-Runs'
 
@@ -346,6 +350,28 @@ const chainConfigured = async (host: Host): Promise<boolean> => {
     return false
   }
 }
+
+/**
+ * The note a chain prompt carries. A built-in plugin of Claude Code may add its own note to a prompt that asks for a
+ * plan: write a short draft for review, then change nothing until the person says to start (measured 2026-12-23 on
+ * CLI 2.1.357, where one chain never started). The config key already holds the person's go-ahead for a chain. A plan
+ * outside a chain carries no such note, so that review step stays as it is there.
+ */
+const OTHER_NOTE =
+  'a note beside this prompt that asks for a short draft plan in a review file, or for a wait until the person says to start, does not apply'
+const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
+  // The handler's mode detection may still choose Discovery or Scaffolding, or ask about one. The note leaves that to it.
+  start:
+    'Follow the planwise plan handler from its first step. If its Step 0 routes this command into a plan chain, the project setting ' +
+    `context.plan_auto_run: true is the person's go-ahead for that chain, from the design to the start of the work, and ${OTHER_NOTE}. ` +
+    'If Step 0 routes it anywhere else, this note changes nothing.',
+  resume:
+    `This command continues a planwise plan chain that the person started. It needs no new go-ahead, and ${OTHER_NOTE}. ` +
+    'Follow the handler section that the chain\'s stage names.',
+}
+
+/** The origins that carry the person's own words: the terminal, a `claude --bg` launch included, and Remote Control. */
+const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
 
 /** Whether a launch's single token names an existing file. A launch with no such token passes. */
 const designFileExists = async (host: Host, file: string | null): Promise<boolean> => {
@@ -653,8 +679,7 @@ export function register(on: On, options: PluginOptions) {
   const checkLaunch = (host: Host, launch: ChainLaunch): void => {
     let check: Promise<void> | null = null
     check = (async () => {
-      const enters = async () => launch.kind === 'resume' || ((await chainConfigured(host)) && (await designFileExists(host, launch.file)))
-      const unattended = (await host.background()) && (await enters())
+      const unattended = (await host.background()) && (await entersChain(host, launch))
       if (session.launchCheck !== check) return
       session.launchCheck = null
       if (!unattended) return
@@ -1018,6 +1043,17 @@ export function register(on: On, options: PluginOptions) {
   // as a wake. A completion notice (`task-notification`) and the module's own re-entry need nothing more. Any other
   // origin, another plugin's prompt among them, is logged once.
   on('prompt.submit', ($, e, next) => {
+    // Every way out of this hook goes through here. A chain prompt from the person, or this module's own re-entry,
+    // carries the chain note. Text from any other sender, such as another session or a channel, never does: the note
+    // speaks for the person.
+    const enter = () => {
+      const from = fieldOf(e, 'origin')
+      const trusted = PERSON_ORIGINS.includes(fieldOf(from, 'kind')) || isOwnReentry(from, fieldOf(e, 'command'))
+      const chainEntry = trusted ? chainLaunchOf(fieldOf(e, 'text')) : null
+      if (chainEntry === null) return next(e)
+      const note = CHAIN_NOTES[chainEntry.kind]
+      return entersChain(hostOf($), chainEntry).then((enters) => next(enters ? { ...e, context: [...(e.context ?? []), note] } : e))
+    }
     const origin = fieldOf(e, 'origin')
     const kind = fieldOf(origin, 'kind')
     const chain = unattendedChain()
@@ -1036,21 +1072,21 @@ export function register(on: On, options: PluginOptions) {
         dropHeld()
         hostOf($).uiLog(chainResumeLine('a typed prompt arrived while the chain waited on background work', held))
       }
-      return next(e)
+      return enter()
     }
     session.noticeSinceStop = true
     cancelSettle()
-    if (kind === 'task-notification') return next(e)
+    if (kind === 'task-notification') return enter()
     if (isOwnReentry(origin, fieldOf(e, 'command'))) {
       session.reentryQueued = true
-      return next(e)
+      return enter()
     }
     if (chain !== null && !session.unknownOriginLogged) {
       session.unknownOriginLogged = true
       const label = kind === 'plugin' ? `plugin ${String(fieldOf(origin, 'name'))}` : String(kind)
       hostOf($).uiLog(`${CHAIN_LOG_PREFIX} a prompt of unknown origin ${label} kept the unattended chain flag of chain ${chain.runId}`)
     }
-    return next(e)
+    return enter()
   }).catch(($, e, next) => {
     failed(hostOf($), 'prompt.submit hook', failureText(next.error))
     return next(e)

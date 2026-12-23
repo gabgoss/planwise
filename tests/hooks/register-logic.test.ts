@@ -2043,3 +2043,58 @@ test('chain 46: a resume launch answers the plan dialogs of a design turn, and l
   }
   assert.equal(((await h.ask('ExitPlanMode', { agent_id: 'a1' })).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
 })
+
+// The chain note. On CLI 2.1.357 the built-in plugin `cc-plugin-plan` added a note to every `/planwise plan` launch
+// (4 of 4): write a draft in `plan-for-review.md` and change nothing until the person says to start.
+const BUILTIN_NOTE = 'If the user is asking for a plan of the work, put the plan in plan-for-review.md and change nothing else until they tell you to start.'
+/** Submits one prompt and returns the context entries that go down to the engine. */
+const contextOf = async (h: Harness, e: Record<string, unknown>) =>
+  ((await h.run('prompt.submit', e)) as { context?: string[] }).context ?? []
+
+test('chain 49: a prompt that enters a chain carries the chain note after the notes it came with', async () => {
+  const cases: [string, Record<string, unknown>, LaunchCase, string][] = [
+    ['a launch', typed(START), {}, 'If its Step 0 routes this command into a plan chain'],
+    ['a chain a person starts in a terminal', typed(START), { env: async () => undefined }, 'context.plan_auto_run: true'],
+    ['a prompt that may still route to Discovery', typed('/planwise plan Consolidate the docs'), {}, 'If Step 0 routes it anywhere else, this note changes nothing'],
+    ['a Remote Control prompt', { ...typed(START), origin: { kind: 'bridge' } }, {}, 'context.plan_auto_run: true'],
+    ['the module\'s own re-entry, with the config key off', reentryPrompt, { config: 'false' }, 'continues a planwise plan chain'],
+    ['a review resume', typed('/planwise review --chain C1'), { config: 'false' }, 'continues a planwise plan chain'],
+  ]
+  for (const [label, e, o, words] of cases) {
+    const h = autoHarness(configOf(o.config ?? 'true'), { configRoot: '/proj', env: o.env ?? BACKGROUND })
+    await h.run('session.start', { isInteractive: true })
+    const context = await contextOf(h, { ...e, context: [BUILTIN_NOTE] })
+    assert.equal(context.length, 2, label)
+    assert.equal(context[0], BUILTIN_NOTE, 'the other note is left as it came')
+    assert.ok(context[1]?.includes(words), label)
+    assert.equal(context[1]?.includes('plan_auto_run'), o.config !== 'false', `${label}: a resume makes no claim about the config key`)
+  }
+})
+
+test('chain 50: a plan outside a chain keeps the built-in review step, and no other prompt gets the note', async () => {
+  const cases: [string, string, string][] = [
+    ['plan_auto_run off', START, 'false'],
+    ['a plan name', '/planwise plan MyPlan', 'true'],
+    ['a Discovery call', '/planwise plan --meta Consolidate the docs', 'true'],
+    ['another command', '/planwise backlog 12 13', 'true'],
+    ['a plain request for a plan', 'Plan a word-count helper for me.', 'true'],
+  ]
+  for (const [label, text, config] of cases) {
+    const h = autoHarness(configOf(config), { configRoot: '/proj', env: BACKGROUND })
+    assert.deepEqual(await contextOf(h, { ...typed(text), context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], label)
+  }
+})
+
+test('chain 51: a chain command that the person did not send never carries the chain note', async () => {
+  const origins: unknown[] = [
+    { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'channel', server: 'slack' }, { kind: 'coordinator' },
+    { kind: 'scheduled-trigger' }, { kind: 'unclassified' }, { kind: 'plugin', name: 'other' }, undefined,
+  ]
+  for (const origin of origins) {
+    for (const text of [START, RESUME]) {
+      const h = autoHarness(configOf('true'), { configRoot: '/proj', env: BACKGROUND })
+      await h.run('session.start', { isInteractive: true })
+      assert.deepEqual(await contextOf(h, { text, wait: false, origin, context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], JSON.stringify(origin))
+    }
+  }
+})
