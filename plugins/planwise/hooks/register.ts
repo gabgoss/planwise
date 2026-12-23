@@ -31,10 +31,10 @@ import { steerText } from './loop/steer-text.ts'
 import { decide as decidePlanExit, nextIsPlanItem } from './plan-exit/decide.ts'
 import type { PlanContext } from './plan-exit/decide.ts'
 import { endsOnLoopMarker, isPlanModeMarker } from './plan-exit/marker.ts'
-import { AUTO_RUN_CONTEXT, LEFT_TO_USER, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
+import { AUTO_RUN_CONTEXT, LEFT_TO_USER, PLAN_LAUNCH_ARMED, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
 import { decide as decideWorkflow } from './workflow-approval/decide.ts'
 import { LEFT_AS_DECIDED, answeredLine as workflowAnsweredLine } from './workflow-approval/names.ts'
-import { chainKeyOf, chainLaunchOf, checkChainState, decideChain, gateDecision } from './plan-chain/decide.ts'
+import { chainKeyOf, chainLaunchOf, checkChainState, decideChain, gateDecision, planModeLaunchOf } from './plan-chain/decide.ts'
 import type { ChainLaunch, ChainStateView } from './plan-chain/decide.ts'
 import { CHAIN_LOG_PREFIX, ENDED_CHAIN_STAGES, GATE_TOKENS, LAUNCH_WINDOW_MS } from './plan-chain/names.ts'
 import type { ChainMode } from './plan-chain/names.ts'
@@ -114,6 +114,12 @@ type Session = {
    * not interactive, and session end clear it.
    */
   chainLaunch: ChainLaunch['kind'] | null
+  /**
+   * True when the launch prompt of a session with no person at the dialog carries `--plan-mode`. The flag approves
+   * one plan, so an ExitPlanMode that ran clears it, and a failed one keeps it for the retry. It outlives an answer
+   * end, for a turn that a background notice wakes. Any other prompt clears it, and so does whatever clears `chainLaunch`.
+   */
+  planLaunch: boolean
   /**
    * The engine's own list of running background work, read from the last main-loop `classic.Stop`, or null
    * when no such event came since the last main-loop turn end. The engine fires it just before `turn.complete`.
@@ -370,8 +376,20 @@ const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
     'Follow the handler section that the chain\'s stage names.',
 }
 
+/**
+ * The note a `--plan-mode` launch prompt carries when no person is at the dialog. The flag is the go-ahead for the one
+ * plan, so a built-in request for a draft and a wait would stop the session with no one to answer it.
+ */
+const PLAN_LAUNCH_NOTE =
+  'Follow the planwise plan handler from its first step. If its Step 0 runs the plan-mode design pass, the --plan-mode flag is the person\'s ' +
+  `go-ahead to design this one plan and to write its plan files with no one present, and ${OTHER_NOTE}. ` +
+  'It is no go-ahead for the work the plan describes. If Step 0 ignores the flag, this note changes nothing.'
+
 /** The origins that carry the person's own words: the terminal, a `claude --bg` launch included, and Remote Control. */
 const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
+
+/** The origins whose `--plan-mode` flag counts: the person's own, and the prompt argument of `claude -p`. */
+const PLAN_LAUNCH_ORIGINS: readonly unknown[] = [...PERSON_ORIGINS, 'sdk']
 
 /** Whether a launch's single token names an existing file. A launch with no such token passes. */
 const designFileExists = async (host: Host, file: string | null): Promise<boolean> => {
@@ -624,6 +642,7 @@ export function register(on: On, options: PluginOptions) {
     launchUntil: 0,
     launchCheck: null,
     chainLaunch: null,
+    planLaunch: false,
     lastStop: null,
     noticeSinceStop: false,
     reentryQueued: false,
@@ -665,24 +684,32 @@ export function register(on: On, options: PluginOptions) {
     if (session.launchUntil > 0) session.launchUntil = Date.now() + LAUNCH_WINDOW_MS
   }
 
-  /** Clears the launch flag of a chain, and drops a check that still runs. */
+  /** Clears the launch flags of a chain and of a plan-mode plan, and drops a check that still runs. */
   const clearChainLaunch = (): void => {
     session.launchCheck = null
     session.chainLaunch = null
+    session.planLaunch = false
     syncUnattended()
   }
 
   /**
    * Checks one launch prompt and sets the flag when a plan chain starts with no person present. A resume names its
-   * chain, so it needs no config key. A prompt or an end that arrives first drops the check.
+   * chain, so it needs no config key. A prompt or an end that arrives first drops the check. A prompt that starts no
+   * chain and carries `--plan-mode` arms the plan dialogs of that plan, in a background session and in one that is
+   * not interactive (`claude -p`).
    */
-  const checkLaunch = (host: Host, launch: ChainLaunch): void => {
+  const checkLaunch = (host: Host, launch: ChainLaunch | null, planMode: boolean): void => {
     let check: Promise<void> | null = null
     check = (async () => {
-      const unattended = (await host.background()) && (await entersChain(host, launch))
+      const background = await host.background()
+      const unattended = background && launch !== null && (await entersChain(host, launch))
       if (session.launchCheck !== check) return
       session.launchCheck = null
-      if (!unattended) return
+      if (!unattended || launch === null) {
+        session.planLaunch = planMode && (background || !session.interactive)
+        if (session.planLaunch) host.uiLog(PLAN_LAUNCH_ARMED, 'debug')
+        return
+      }
       session.chainLaunch = launch.kind
       syncUnattended()
       host.uiLog(`${CHAIN_LOG_PREFIX} the launch prompt of a background session runs unattended`, 'debug')
@@ -1044,24 +1071,32 @@ export function register(on: On, options: PluginOptions) {
   // origin, another plugin's prompt among them, is logged once.
   on('prompt.submit', ($, e, next) => {
     // Every way out of this hook goes through here. A chain prompt from the person, or this module's own re-entry,
-    // carries the chain note. Text from any other sender, such as another session or a channel, never does: the note
-    // speaks for the person.
+    // carries the chain note. A `--plan-mode` launch with no person at the dialog carries its own. Text from any other
+    // sender, such as another session or a channel, never does: the note speaks for the person.
     const enter = () => {
       const from = fieldOf(e, 'origin')
       const trusted = PERSON_ORIGINS.includes(fieldOf(from, 'kind')) || isOwnReentry(from, fieldOf(e, 'command'))
       const chainEntry = trusted ? chainLaunchOf(fieldOf(e, 'text')) : null
-      if (chainEntry === null) return next(e)
-      const note = CHAIN_NOTES[chainEntry.kind]
-      return entersChain(hostOf($), chainEntry).then((enters) => next(enters ? { ...e, context: [...(e.context ?? []), note] } : e))
+      if (chainEntry === null && !planMode) return next(e)
+      const host = hostOf($)
+      const noteOf = async (): Promise<string | null> => {
+        if (chainEntry !== null && (await entersChain(host, chainEntry))) return CHAIN_NOTES[chainEntry.kind]
+        return planMode && (!session.interactive || (await host.background())) ? PLAN_LAUNCH_NOTE : null
+      }
+      return noteOf().then((note) => next(note === null ? e : { ...e, context: [...(e.context ?? []), note] }))
     }
     const origin = fieldOf(e, 'origin')
     const kind = fieldOf(origin, 'kind')
     const chain = unattendedChain()
     // The launch prompt of `claude --bg` reads `composer`, as a typed one does. Only its place in the session tells them apart.
-    const launch = Date.now() < session.launchUntil ? chainLaunchOf(fieldOf(e, 'text')) : null
+    const first = Date.now() < session.launchUntil
+    const launch = first ? chainLaunchOf(fieldOf(e, 'text')) : null
+    const planMode = first && PLAN_LAUNCH_ORIGINS.includes(kind) && planModeLaunchOf(fieldOf(e, 'text'))
     session.launchUntil = 0
     if (kind === 'composer') clearChainLaunch()
-    if (launch !== null) checkLaunch(hostOf($), launch)
+    // The flag approved the plan of its own launch prompt. Only a completion notice carries that work on.
+    if (kind !== 'task-notification') session.planLaunch = false
+    if (launch !== null || planMode) checkLaunch(hostOf($), launch, planMode)
     if (kind === 'composer') {
       const held = session.heldResume
       if (chain !== null) {
@@ -1234,7 +1269,9 @@ export function register(on: On, options: PluginOptions) {
     }
     // A subagent's ask is never answered here.
     // A resume launch may run the design turn, whose plan dialogs the design boundary would have armed.
-    const armed = session.planContext === 'none' && session.chainLaunch === 'resume' ? 'plan-session' : session.planContext
+    // A `--plan-mode` launch with no person at the dialog approved its one plan in the prompt.
+    const launched = session.chainLaunch === 'resume' || session.planLaunch
+    const armed = session.planContext === 'none' && launched ? 'plan-session' : session.planContext
     const context = e.agent_id === undefined ? armed : 'none'
     const answer = decidePlanExit({ tool: e.tool_name, context })
     if (answer.action === 'next') {
@@ -1254,6 +1291,15 @@ export function register(on: On, options: PluginOptions) {
     return { decision: answer.decision }
   }).catch(($, e, next) => {
     failed(hostOf($), 'classic.PermissionRequest hook', failureText(next.error))
+    return next(e)
+  })
+
+  // This event fires only for a call that succeeded. Leaving plan mode uses up the one plan the flag approved.
+  on('classic.PostToolUse', { tool_name: 'ExitPlanMode' }, ($, e, next) => {
+    if (fieldOf(e, 'agent_id') === undefined || fieldOf(e, 'agent_id') === null) session.planLaunch = false
+    return next(e)
+  }).catch(($, e, next) => {
+    failed(hostOf($), 'classic.PostToolUse hook', failureText(next.error))
     return next(e)
   })
 

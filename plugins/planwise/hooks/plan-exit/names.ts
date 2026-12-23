@@ -17,6 +17,9 @@ export const ENTER_DECISION = { behavior: 'allow', updatedInput: {} } as const
 /** Logged on the debug channel when the module leaves a dialog to the person. */
 export const LEFT_TO_USER = 'plan exit: dialog left to the user (no planwise context)'
 
+/** Logged on the debug channel when a launch prompt with `--plan-mode` and no person at the dialog arms its plan. */
+export const PLAN_LAUNCH_ARMED = 'plan exit: the --plan-mode launch prompt approved one plan with no person at the dialog'
+
 /** The plan context of an auto run's run phase. Its line says that no one was asked. */
 export const AUTO_RUN_CONTEXT = 'auto-run'
 
