@@ -314,6 +314,20 @@ class KeyOffBlastRadiusTests(unittest.TestCase):
         two_turn = next(line for line in _lines(PLAN) if line.startswith("| `--plan-mode` flag, and the mode detection below"))
         self.assertIn("that is no background session", two_turn)
 
+    def test_a_refused_plan_mode_writes_the_review_file_and_only_an_attended_session_waits(self):
+        lines = _lines(PLAN)
+        start = next(i for i, line in enumerate(lines) if line.startswith("**When the host shows plans in a sidebar.**"))
+        self.assertIn("write the full design to that review file", lines[start])
+        self.assertIn("Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`", lines[start])
+        self.assertIn("Name the path of the file you wrote: it is the plan-mode file that the Design Document Step adopts", lines[start])
+        unattended, attended = lines[start + 2], lines[start + 3]
+        self.assertTrue(unattended.startswith("- **One turn, with no person at the dialog:**"), unattended)
+        self.assertIn("in the same turn", unattended)
+        self.assertTrue(attended.startswith("- **Any attended session:**"), attended)
+        self.assertIn("end the turn", attended)
+        # The person may have edited the file in the sidebar.
+        self.assertIn("Read the file again", attended)
+
     def test_the_input_class_ignores_the_plan_mode_flag(self):
         line = next(line for line in _lines(PLAN) if line.startswith("**Input class.**"))
         self.assertIn("Take the `--plan-mode` flag out first.", line)

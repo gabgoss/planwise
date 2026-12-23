@@ -117,6 +117,8 @@ const harness = (
   }
   const logs: string[] = []
   const channels: string[] = []
+  // Every question a build_plan call put to the person.
+  const questions: string[] = []
   const calls = { compact: 0, runCommand: 0 }
   const reads: string[] = []
   // Every `{ command, args }` the module ran, and every compaction request, in order.
@@ -145,7 +147,12 @@ const harness = (
       exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml' || (opts.paths ?? []).includes(path)),
       list: async () => [],
     },
-    ui: { log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')) },
+    ui: {
+      log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')),
+      // The person answers Deny, so an asked build_plan call writes and runs nothing.
+      ask: async (question: string) => (questions.push(question), 'Deny'),
+    },
+    tool: { check: async () => ({ decision: 'ask' }) },
     env: { get: opts.env ?? (async () => '1') },
   }
   register(on, {})
@@ -170,7 +177,7 @@ const harness = (
     const answer = await hooks.get('classic.PermissionRequest')!.run($, { tool_name: tool, ...extra }, (x: unknown) => (nexts.push(x), 'NEXT'))
     return { answer, nexts }
   }
-  return { run, caught, complete, fire, ask, logs, channels, calls, reads, existsCalls, timers, registrations, issued, steers }
+  return { run, caught, complete, fire, ask, logs, channels, questions, calls, reads, existsCalls, timers, registrations, issued, steers }
 }
 
 test('load: no event has more than one unmatched registration across the composed module', () => {
@@ -2182,6 +2189,9 @@ test('plan launch 7: with plan_auto_run on, a prompt starts the chain and a plan
 test('plan launch 8: the launch carries its own note beside the built-in one, only with no person at the dialog', async () => {
   const cases: [string, Record<string, unknown>, LaunchCase & { interactive?: boolean }, string | null][] = [
     ['a background launch', typed(PLAN_LAUNCH), { config: 'false' }, 'the --plan-mode flag is the person\'s go-ahead'],
+    // Measured 2026-12-23 on CLI 2.1.357: the built-in note that follows a refused EnterPlanMode stopped a launch.
+    ['a launch whose later tool call brings the built-in note', typed(PLAN_LAUNCH), { config: 'false' }, 'after a later tool call'],
+    ['a launch with a review file', typed(PLAN_LAUNCH), { config: 'false' }, 'in the same turn: the wait does not apply'],
     ['a claude -p launch', { ...typed(PLAN_LAUNCH), origin: { kind: 'sdk' } }, { config: 'false', env: async () => undefined, interactive: false }, 'no go-ahead for the work'],
     ['a chain launch, which keeps the chain note', typed(PLAN_LAUNCH), {}, 'context.plan_auto_run: true'],
     ['a terminal session', typed(PLAN_LAUNCH), { config: 'false', env: async () => undefined }, null],
@@ -2204,4 +2214,24 @@ test('plan launch 9: a flag the person did not send neither arms the dialogs nor
     assert.deepEqual(await contextOf(h, { text: PLAN_LAUNCH, wait: false, origin, context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], JSON.stringify(origin))
     await assertLeftToUser(h)
   }
+})
+
+test('plan launch 10: a build_plan call that needs permission is refused, not asked, from the launch to its last turn', async () => {
+  // Measured 2026-12-23 on CLI 2.1.357: in auto mode the question of a background launch waited with no end.
+  const build = async (h: Harness) =>
+    String(((await h.run('tool.call', { tool: 'mcp__planwise__build_plan', action: 'keys', spec: { abbrev: 'QZX', plan_name: 'Demo' }, out: 'planwise/Plans/Demo' })) as { deny?: unknown }).deny)
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertAnswered(h, 'EnterPlanMode')
+  assert.ok((await build(h)).includes('an unattended run asks no one'), 'a host that refuses plan mode leaves the launch armed')
+  await assertAnswered(h)
+  h.run('classic.PostToolUse', { tool_name: 'ExitPlanMode' })
+  await assertLeftToUser(h)
+  assert.ok((await build(h)).includes('an unattended run asks no one'), 'after the plan is approved')
+  assert.deepEqual(h.questions, [])
+  submit(h, typed('go on'))
+  assert.ok((await build(h)).includes('the user did not allow this call'), 'a person who typed is asked again')
+  assert.equal(h.questions.length, 1)
+  const attended = await launch({ prompt: PLAN_LAUNCH, config: 'false', env: async () => undefined })
+  await build(attended)
+  assert.equal(attended.questions.length, 1, 'a terminal session asks')
 })
