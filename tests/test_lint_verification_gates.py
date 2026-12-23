@@ -50,6 +50,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -179,11 +180,17 @@ class TestPerCheckShapes(unittest.TestCase):
         # (ERROR) and LF (silent) arms are built at test time in
         # TestCheck9LineEndingArms, because a checked-in file's bytes depend
         # on the checkout (README.md Group A, and the rule in
-        # gate-generated-input-integrity.md §21).
-        findings = _lint_fixture("shape_09_dollar_anchor_crlf")
+        # gate-generated-input-integrity.md §21). The gate is a shell grep,
+        # so the arm holds off Windows; Git Bash grep strips the carriage
+        # return, and on Windows the same gate is silent.
+        with patch.object(lint_module, "_on_windows", return_value=False):
+            findings = _lint_fixture("shape_09_dollar_anchor_crlf")
         self.assertEqual(_checks_present(findings), [9])
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["severity"], "WARNING")
+        with patch.object(lint_module, "_on_windows", return_value=True):
+            findings = _lint_fixture("shape_09_dollar_anchor_crlf")
+        self.assertEqual(_checks_present(findings), [])
 
     def test_check10_single_term_coverage_is_warning(self):
         findings = _lint_fixture("shape_10_single_term_coverage")
@@ -241,43 +248,173 @@ class TestPerCheckShapes(unittest.TestCase):
 
 
 class TestCheck9LineEndingArms(unittest.TestCase):
-    """Check 9's two file-backed arms, built in a temp directory so the
-    target's bytes are what the test wrote and not what the checkout did.
-    The CRLF arm must fire ERROR; the LF arm must stay silent. Together with
-    the checked-in absent-target WARNING arm they are the dry-run pair."""
+    """Check 9's file-backed arms, built in a temp directory so the target's
+    bytes are what the test wrote and not what the checkout did. Check 9 reads
+    the `$` anchor by engine. An `rg` stage keeps the carriage return, so `$`
+    misses on a CRLF target on every host. Git Bash `grep` strips the carriage
+    return first, unless `-U` or `--binary` keeps it, so a shell `grep` stage
+    is read through `_on_windows`, which each arm patches. Together with the
+    checked-in absent-target WARNING arm they are the dry-run set."""
 
-    _TASK = (
-        "# Task: ExactSentenceGate\n\n"
-        "**Output:** `deliverable.md`\n\n"
-        "## Verification Commands\n\n"
-        "> [!verify] Before / After Commands\n"
-        "> **Before:** *(runner)*\n"
-        "> ```bash\n"
-        "> ls deliverable.md\n"
-        "> ```\n"
-        "> **After:** *(runner)*\n"
-        "> ```bash\n"
-        "> grep -c '^The exact required sentence\\.$' deliverable.md\n"
-        "> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1\n"
-        "> ```\n"
-    )
+    _SENTENCE = "^The exact required sentence\\.$"
+    _TARGET = "deliverable.md"
+    _ABSENT = "vgl-check9-absent-target.md"
 
-    def _lint_with_endings(self, newline: bytes):
+    def _task(self, gate_line):
+        return (
+            "# Task: ExactSentenceGate\n\n"
+            "**Output:** `deliverable.md`\n\n"
+            "## Verification Commands\n\n"
+            "> [!verify] Before / After Commands\n"
+            "> **Before:** *(runner)*\n"
+            "> ```bash\n"
+            "> ls deliverable.md\n"
+            "> ```\n"
+            "> **After:** *(runner)*\n"
+            "> ```bash\n"
+            f"> {gate_line}\n"
+            "> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1\n"
+            "> ```\n"
+        )
+
+    def _lint(self, task, *, newline=b"\r\n", windows=False):
         with tempfile.TemporaryDirectory() as tmp:
             plan_root = Path(tmp)
-            (plan_root / "TASK-09.md").write_text(self._TASK, encoding="utf-8")
-            body = b"# Deliverable" + newline + newline + b"The exact required sentence." + newline
-            (plan_root / "deliverable.md").write_bytes(body)
-            return lint_plan(plan_root, execute=False)
+            (plan_root / "TASK-09.md").write_text(task, encoding="utf-8")
+            if newline is not None:
+                body = b"# Deliverable" + newline + newline + b"The exact required sentence." + newline
+                (plan_root / self._TARGET).write_bytes(body)
+            with patch.object(lint_module, "_on_windows", return_value=windows):
+                return lint_plan(plan_root, execute=False)
+
+    def _check9(self, findings):
+        return [f for f in findings if f["check"] == 9]
+
+    def _shell(self, command, **kwargs):
+        return self._check9(self._lint(self._task(command), **kwargs))
 
     def test_crlf_target_is_error(self):
-        findings = self._lint_with_endings(b"\r\n")
+        # Off Windows a shell grep keeps the carriage return, so `$` misses
+        # on the CRLF target and the gate returns a sure 0: an ERROR.
+        findings = self._lint(self._task(f"grep -c '{self._SENTENCE}' {self._TARGET}"))
         self.assertEqual(_checks_present(findings), [9])
         self.assertEqual(_severities_for_check(findings, 9), ["ERROR"])
 
     def test_lf_target_is_silent(self):
-        findings = self._lint_with_endings(b"\n")
-        self.assertEqual(findings, [])
+        task = self._task(f"grep -c '{self._SENTENCE}' {self._TARGET}")
+        for windows in (False, True):
+            with self.subTest(windows=windows):
+                self.assertEqual(self._lint(task, newline=b"\n", windows=windows), [])
+
+    def test_shell_grep_arms(self):
+        grep = f"grep -c '{self._SENTENCE}' {self._TARGET}"
+        cases = {
+            "crlf off windows": (grep, {}, ["ERROR"]),
+            "crlf on windows": (grep, {"windows": True}, []),
+            "-U on windows": (f"grep -cU '{self._SENTENCE}' {self._TARGET}", {"windows": True}, ["ERROR"]),
+            "--binary on windows": (
+                f"grep --binary -c '{self._SENTENCE}' {self._TARGET}", {"windows": True}, ["ERROR"]
+            ),
+            "absent off windows": (f"grep -c '{self._SENTENCE}' {self._ABSENT}", {}, ["WARNING"]),
+            "absent on windows": (f"grep -c '{self._SENTENCE}' {self._ABSENT}", {"windows": True}, []),
+            "backslash-r guard off windows": (
+                f"grep -c 'sentence\\.\\r\\?$' {self._TARGET}", {}, ["WARNING"]
+            ),
+            "backslash-r guard on windows": (
+                f"grep -c 'sentence\\.\\r\\?$' {self._TARGET}", {"windows": True}, ["WARNING"]
+            ),
+            "backslash-r guard on an LF target": (
+                f"grep -c 'sentence\\.\\r\\?$' {self._TARGET}", {"newline": b"\n"}, ["WARNING"]
+            ),
+            "backslash-r guard with -E": (
+                f"grep -cE 'sentence\\.\\r?$' {self._TARGET}", {}, ["WARNING"]
+            ),
+            "backslash-r guard with -P": (f"grep -cP 'sentence\\.\\r?$' {self._TARGET}", {}, []),
+            "plain dollar with -P off windows": (f"grep -cP 'sentence\\.$' {self._TARGET}", {}, ["ERROR"]),
+            "fixed strings hold no anchor": (f"grep -cF 'costs 5$' {self._TARGET}", {}, []),
+            "ansi-c quoted carriage return": (f"grep -c $'sentence.\\r$' {self._TARGET}", {}, []),
+            # Git Bash grep has already dropped the carriage return, so a
+            # pattern that requires one can never match, whatever the target.
+            "required cr with -P off windows": (f"grep -cP 'sentence\\.\\r$' {self._TARGET}", {}, []),
+            "required cr with -P on windows": (
+                f"grep -cP 'sentence\\.\\r$' {self._TARGET}", {"windows": True}, ["ERROR"]
+            ),
+            "required cr with -P on windows, absent": (
+                f"grep -cP 'sentence\\.\\r$' {self._ABSENT}", {"windows": True}, ["ERROR"]
+            ),
+            "required cr with -UP on windows": (
+                f"grep -cUP 'sentence\\.\\r$' {self._TARGET}", {"windows": True}, []
+            ),
+            "optional cr with -P on windows": (
+                f"grep -cP 'sentence\\.\\r?$' {self._TARGET}", {"windows": True}, []
+            ),
+            "ansi-c quoted cr on windows": (
+                f"grep -c $'sentence.\\r$' {self._TARGET}", {"windows": True}, ["ERROR"]
+            ),
+        }
+        for name, (command, kwargs, expected) in cases.items():
+            with self.subTest(arm=name):
+                found = self._shell(command, **kwargs)
+                self.assertEqual(sorted(f["severity"] for f in found), expected, found)
+
+    def test_backslash_r_warning_names_the_letter_r(self):
+        found = self._shell(f"grep -c 'sentence\\.\\r\\?$' {self._TARGET}", windows=True)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("letter `r`", found[0]["message"])
+
+    def test_rg_arms(self):
+        cases = {
+            "crlf off windows": (f"rg -c '{self._SENTENCE}' {self._TARGET}", {}, ["ERROR"]),
+            "crlf on windows": (f"rg -c '{self._SENTENCE}' {self._TARGET}", {"windows": True}, ["ERROR"]),
+            "--crlf": (f"rg --crlf -c '{self._SENTENCE}' {self._TARGET}", {"windows": True}, []),
+            "backslash-r guard": (f"rg -c 'sentence\\.\\r?$' {self._TARGET}", {}, []),
+            "absent": (f"rg -c '{self._SENTENCE}' {self._ABSENT}", {"windows": True}, ["WARNING"]),
+            "required cr on windows": (f"rg -c 'sentence\\.\\r$' {self._TARGET}", {"windows": True}, []),
+            # -g takes the rest of its token, so that F is not --fixed-strings.
+            "glob value holding F": (f"rg -c -gFOO.md '{self._SENTENCE}' {self._TARGET}", {}, ["ERROR"]),
+            "fixed strings hold no anchor": (f"rg -cF 'costs 5$' {self._TARGET}", {}, []),
+        }
+        for name, (command, kwargs, expected) in cases.items():
+            with self.subTest(arm=name):
+                found = self._shell(command, **kwargs)
+                self.assertEqual(sorted(f["severity"] for f in found), expected, found)
+
+
+class TestShellGrepStripsCr(unittest.TestCase):
+    """``_shell_grep_strips_cr`` against the grep on this host's PATH. Git Bash
+    grep strips the carriage return before it matches, and GNU grep elsewhere
+    keeps it, so the live count of ``x$`` on one CRLF line is the helper's
+    answer."""
+
+    def test_helper_reads_the_binary_flags(self):
+        strips = lint_module._shell_grep_strips_cr
+        with patch.object(lint_module, "_on_windows", return_value=True):
+            self.assertTrue(strips(["grep", "-c", "x$"]))
+            self.assertFalse(strips(["grep", "-cU", "x$"]))
+            self.assertFalse(strips(["grep", "--binary", "-c", "x$"]))
+            self.assertTrue(strips(["grep", "-e", "xU$"]))
+        with patch.object(lint_module, "_on_windows", return_value=False):
+            self.assertFalse(strips(["grep", "-c", "x$"]))
+
+    def test_live_grep_matches_the_helper(self):
+        grep = shutil.which("grep")
+        if grep is None:
+            self.skipTest("grep is not on PATH, so the live reading cannot be taken")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "crlf.txt"
+            target.write_bytes(b"x\r\n")
+            env = lint_module._msys_noglob_env() if lint_module._on_windows() else None
+            strips = lint_module._shell_grep_strips_cr(["grep", "-c", "x$"])
+            # A pattern that requires the carriage return reads the opposite.
+            for options, pattern, expected in (
+                ("-c", "x$", strips), ("-cP", "x\\r$", not strips), ("-cP", "x\\r?$", True),
+            ):
+                with self.subTest(pattern=pattern):
+                    completed = subprocess.run(
+                        [grep, options, pattern, str(target)],
+                        capture_output=True, text=True, env=env, check=False,
+                    )
+                    self.assertEqual(int(completed.stdout.strip()), int(expected), completed.stderr)
 
 
 class TestInvariantExemption(unittest.TestCase):
@@ -301,7 +438,7 @@ class TestInvariantExemption(unittest.TestCase):
     def test_anchored_heading_fixture_produces_zero_findings(self):
         # The guard for Checks 9 to 15: an anchored heading, a two-word
         # phrase, the skeleton's bold bytes, guarded digit boundaries, a
-        # count with no threshold, and a `\r\?` guard before the anchor.
+        # count with no threshold, and a `-P` pattern whose `\r?` guards the anchor.
         findings = _lint_fixture("anchored_heading_ok")
         self.assertEqual(findings, [])
 
@@ -505,8 +642,11 @@ class TestExecutorDisabled(unittest.TestCase):
             "shape_15_anchored_aggregate_threshold": (15, "WARNING"),
             "shape_16_unscoped_suite_gate": (16, "WARNING"),
         }
+        # The shape_09 gate is a shell grep, read here as it runs off Windows.
         for fixture, (check, severity) in expected.items():
-            with self.subTest(fixture=fixture):
+            with self.subTest(fixture=fixture), patch.object(
+                lint_module, "_on_windows", return_value=False
+            ):
                 findings = _lint_fixture(fixture, execute=False)
                 self.assertEqual(_checks_present(findings), [check])
                 self.assertEqual(len(findings), 1)
@@ -827,6 +967,19 @@ class TestCheck3FixedStringGrep(unittest.TestCase):
         self.assertFalse(has_fixed(["grep", "-cf", "patterns.txt", "target.txt"]))
         self.assertFalse(has_fixed(["grep", "-c", "x", "target.txt"]))
 
+    def test_flag_helpers_read_rg_by_its_own_option_table(self):
+        # rg takes an argument for letters that are plain flags in grep, or no
+        # option there at all, so the rest of such a token is data.
+        for letter in "gtTrjME":
+            with self.subTest(letter=letter):
+                argv = ["rg", f"-{letter}FPi", "x", "target.txt"]
+                self.assertFalse(lint_module._has_fixed_flag(argv))
+                self.assertFalse(lint_module._has_perl_flag(argv))
+                self.assertFalse(lint_module._has_ignore_case_flag(argv))
+        # In grep, E is a flag, and the letters after it are flags too.
+        self.assertTrue(lint_module._has_fixed_flag(["grep", "-EF", "x", "target.txt"]))
+        self.assertTrue(lint_module._has_fixed_flag(["rg", "-cF", "x", "target.txt"]))
+
     def test_absorption_branch_counts_a_fixed_pattern_as_a_literal(self):
         # Literal 'a.b': two occurrences on the first line, one on the
         # second, none in "xayb". Lines = 2, occurrences = 3, so a stated
@@ -1079,7 +1232,9 @@ class TestExitNotChecked(unittest.TestCase):
 
     REFUSED_GATE = "curl -s x   # expect: 1"
     # A piped gate is refused whole, yet Check 9 still reads its first stage.
-    PIPED_CRLF_GATE = "grep -c '^The exact required sentence\\.$' target.md | wc -l   # expect: 1"
+    # The stage is `rg`, which keeps the carriage return on every host, so the
+    # CLI child reads the same ERROR on Windows and elsewhere.
+    PIPED_CRLF_GATE = "rg -c '^The exact required sentence\\.$' target.md | wc -l   # expect: 1"
 
     def _run_cli(self, plan_root, *extra):
         env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}

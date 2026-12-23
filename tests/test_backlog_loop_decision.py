@@ -359,9 +359,70 @@ class TestNoQuestionsAfterSetup(unittest.TestCase):
             line for line in text.splitlines() if line.startswith("**Checks on a new design.**")
         )
         self.assertIn("`# user-run:`", paragraph)
-        self.assertIn('--note "user-run verification"', paragraph)
+        self.assertIn("build the item, then apply § Hold for a user check", paragraph)
+        self.assertNotIn("user-run verification", paragraph)
         self.assertIn("`shape gate: FAIL`", paragraph)
         self.assertIn('--note "refined; shape gate failed"', paragraph)
+
+    @staticmethod
+    def section(heading: str) -> str:
+        """One Part 2 section, from its heading to the next heading of its own level or above."""
+        text = LOOP_PART2.read_text(encoding="utf-8")
+        start = text.index(f"\n{heading}\n") + 1
+        ends = [text.find(f"\n{mark} ", start) for mark in ("##", "###") if len(mark) <= len(heading.split(" ")[0])]
+        return text[start:min(end for end in ends if end != -1)]
+
+    def test_part_2_holds_a_built_item_for_its_user_check(self):
+        hold = self.section("### Hold for a user check")
+        for needle in (
+            "`pending_checks`",
+            "--mark --outcome AWAITING_CHECK --run {run-id}",
+            "Do not run `update_backlog.py --status=COMPLETE`",
+            "never runs the line and never reports it as passed",
+            "Its question names the step",
+            # A refused hold must still record an outcome, or `--boundary` stops the run.
+            '--mark --outcome SKIPPED --note "{short reason}"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, hold)
+        # The only status call the section names is the one it bans.
+        self.assertEqual(hold.count("--status"), 1)
+
+    def test_a_failed_user_check_never_closes_the_item(self):
+        # The script counts any answer as recorded, so only the handler tells a pass from a failure.
+        hold = self.section("### Hold for a user check")
+        self.assertIn("only when it states the pass plainly", hold)
+        self.assertIn("run § Refine step in the same iteration", hold)
+        self.assertIn("`ALREADY_MET` sheet in § Refine step, never close the item", hold)
+        # Without an UNMET line the sheet reads ALREADY_MET, and no planner ever sees the failure.
+        self.assertIn("one more criterion that reads `UNMET`", hold)
+        proof = self.section("## Prove and close")
+        self.assertIn("When one reports a failure, run § Refine step in the same iteration", proof)
+        self.assertLess(proof.index("When one reports a failure"), proof.index("\n1. "))
+
+    def test_a_recorded_check_is_read_against_the_current_text_and_never_refined_away(self):
+        self.assertIn("Ignore a block for a check that was reworded or removed", self.section("### Hold for a user check"))
+        self.assertIn("disposition `close`, run § Prove and close instead", self.section("## Resume model"))
+        answers = (LOOP_PART2.parent / "backlog-Part-3-Answers.md").read_text(encoding="utf-8")
+        self.assertIn("Do not refine it, because the refine step removes the recorded result", answers)
+
+    def test_every_close_path_takes_the_hold(self):
+        loop = LOOP_PART2.read_text(encoding="utf-8")
+        already_met = next(line for line in loop.splitlines() if line.startswith("| `ALREADY_MET` |"))
+        gates_pass = next(line for line in loop.splitlines() if line.startswith("| Phase 5 gates pass |"))
+        for name, text in (
+            ("unattended close", self.section("### Unattended close")),
+            ("prove and close", self.section("## Prove and close")),
+            ("refine step", already_met),
+            ("no questions table", gates_pass),
+        ):
+            with self.subTest(path=name):
+                self.assertIn("§ Hold for a user check", text)
+        # The outcome table names the hold before the row that closes the item.
+        contract = self.section("## Per-iteration contract")
+        self.assertLess(contract.index("| `AWAITING_CHECK` ("), contract.index("| Every gate passed, or task list done |"))
+        # Both Phase 5 spots and the Phase 6 sentence of the handler.
+        self.assertEqual(BACKLOG_HANDLER.read_text(encoding="utf-8").count("Part 2 § Hold for a user check"), 3)
 
     def test_a_design_behind_an_open_blocker_is_not_built(self):
         text = LOOP_PART2.read_text(encoding="utf-8")

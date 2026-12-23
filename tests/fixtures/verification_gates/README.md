@@ -29,7 +29,7 @@ not intended.
 | `shape_06b_substring_no_verdict_marker/` | 6 | 1 | WARNING |
 | `shape_07_contradicted_before_baseline/` | 7 | 2 | ERROR |
 | `shape_08_grep_tool_escaped_pipe/` | 8 | 3 | WARNING |
-| `shape_09_dollar_anchor_crlf/` | 9 | 1 | WARNING (the absent-target arm; the CRLF ERROR and LF silent arms are built in a temp directory by the suite) |
+| `shape_09_dollar_anchor_crlf/` | 9 | 1 | WARNING off Windows, **0** findings on Windows (the absent-target arm of a shell `grep`; the suite patches the host and builds the CRLF and LF arms in a temp directory) |
 | `shape_10_single_term_coverage/` | 10 | 1 | WARNING |
 | `shape_11_verdict_emphasis_dropped/` | 11, plus 66 | 1 + 1 | ERROR + ERROR (the Before gate expects 1 and measures 0) |
 | `shape_12_heading_substring/` | 12, plus 66 | 1 + 1 | WARNING + ERROR (the Before gate expects 0 and measures 2) |
@@ -85,7 +85,7 @@ those pre-edit values equals the live measured value, except shape_13's.
 | `shape_06b_substring_no_verdict_marker` | The same gate and legend as `shape_06`, over a report that carries no `**Verdict:**` marker (its last line reads `Verdict line: PASS`). The report still measures **3** — the legend (line 3), the column header (line 9) and criterion row 3 (line 13). Check 6 fires on the expect-0 gate over the legend and header lines, so the marker is not what decides. |
 | `shape_07_contradicted_before_baseline` | Two Before-block baselines that disagree with the live tree: stated `5` vs measured **2**, and stated `21 lines` vs measured **19**. Check 7 **executes**, so the disagreement is real, not merely asserted. |
 | `shape_08_grep_tool_escaped_pipe` | Three native `Grep` calls whose patterns write alternation as `a\|b`: one in a table row (line 12), one in a fenced block (line 19), and one in a row whose output cell carries `{...}` template slots (line 28). Check 8 reads markdown lines, so no call needs to be an extracted command. The line-12 call is the real gate that first showed the defect, and the line-28 row is verbatim from a finished plan. |
-| `shape_09_dollar_anchor_crlf` | A `$`-anchored exact-sentence gate whose target `Outputs/deliverable.md` does not exist yet, so its line endings are unknown: WARNING. No checked-in file carries the CRLF bytes, because a checkout under `core.autocrlf` rewrites them; the suite builds the CRLF (ERROR) and LF (silent) targets in a temp directory. |
+| `shape_09_dollar_anchor_crlf` | A `$`-anchored exact-sentence gate whose target `Outputs/deliverable.md` does not exist yet, so its line endings are unknown: WARNING off Windows. On Windows, Git Bash `grep` strips the carriage return, so the gate is silent. No checked-in file carries the CRLF bytes, because a checkout under `core.autocrlf` rewrites them; the suite builds the CRLF (ERROR) and LF (silent) targets in a temp directory. |
 | `shape_10_single_term_coverage` | `grep -ci 'intersection' design.md` against `expect >= 2`, where `design.md` covers every clause in one paragraph. Check 1 executes and measures **1**, which does not satisfy the threshold, so only Check 10 fires. |
 | `shape_11_verdict_emphasis_dropped` | A Before gate `grep -c 'Gate: PASS' Outputs/snapshot.md` where the snapshot writes `**Gate:** PASS`. The target carries the bold form, so the literal is absent and Check 11 is ERROR. The gate expects 1, so Check 6 stays silent. The gate measures **0** against that expectation, so Check 66 also fires at ERROR. |
 | `shape_12_heading_substring` | A pre-write Before gate `grep -c '## Index Notes' plan.md # expect 0` where `plan.md` quotes the heading twice in prose and carries no heading. The substring count measures **2**; Check 12 fires on the missing `^`. The measured 2 contradicts the gate's own `expect 0`, so Check 66 also fires at ERROR. The After gate is marked `invariant:` so Check 1 stays silent. |
@@ -125,7 +125,7 @@ WRONG. Each is correct or exempt for the native `Grep` tool, so the suite assert
 correct form of each flagged shape: a heading anchored with `^`, a two-word phrase
 rather than a single term, the skeleton's bold bytes `**Gate:** PASS` (the snapshot
 reads HALT, so Check 1 cannot fire), digit boundaries guarded with `(^|[^0-9])…([^0-9]|$)`,
-a count with no threshold, and a `\r\?` guard before a `$` anchor. The suite asserts
+a count with no threshold, and a `grep -P` pattern whose `\r?` guards a `$` anchor. The suite asserts
 **zero** findings with the executor on.
 
 `scoped_suite_ok/` is the guard for Checks 14 and 16: a context window read by eye and

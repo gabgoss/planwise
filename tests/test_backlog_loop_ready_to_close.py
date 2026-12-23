@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""The backlog loop leaves a decomposed parent whose sub-items all closed to the user.
+"""The backlog loop queues a decomposed parent whose sub-items all closed as `close`.
 
 A parent is an unrefined item whose numbered `## Resolution` steps name the
 sub-items that block it. Once every row that blocks it is COMPLETE or CLOSED,
-`--init` excludes it with the reason `ready to close (every sub-item closed)`.
-`--next` skips a queued parent whose last sub-item closed during the run.
-`--mode specific` drops it with a warning. A parent with an open sub-item
-behaves as before. Every fixture index is rendered by the real producer,
-`generate_backlog_index.py --write`.
+`--init` queues it with disposition `close`, and the handler proves its own
+criteria. `--next` pops a queued parent as `close` when its last sub-item closed
+during the run, and skips one that is no longer ready. An unanswered question
+still excludes the parent, and an answered one queues it as `refine`. A parent
+with an open sub-item behaves as before. Every fixture index is rendered by the
+real producer, `generate_backlog_index.py --write`.
 
 Run with:  python -m pytest tests/test_backlog_loop_ready_to_close.py
 """
@@ -15,7 +16,6 @@ Run with:  python -m pytest tests/test_backlog_loop_ready_to_close.py
 import contextlib
 import io
 import json
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -30,7 +30,10 @@ PARENT = "100"
 FIRST_SUB = "101"
 SECOND_SUB = "102"
 FREE = "103"
-REASON = "ready to close (every sub-item closed)"
+RULE_PATH = ".claude/rules/new-topic.md"
+LOOP_PART2 = (
+    Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "handlers" / "backlog-Part-2-LoopMode.md"
+)
 
 # Two numbered steps and enough lines to keep an item out of the short branch.
 BODY = "\n## Steps\n\n1. First step.\n2. Second step.\n" + ("\nfiller\n" * 30)
@@ -38,18 +41,29 @@ PARENT_BODY = (
     BODY + "\n## Resolution\n\n"
     + "1. Item 101 covers the first part.\n2. Item 102 covers the second part.\n"
 )
+# A body line that gives an item the scoped-rule verdict `placement`.
+NEW_RULE_LINE = f"\n## Files Touched\n\n| Path | Role |\n|---|---|\n| `{RULE_PATH}` | CREATE |\n"
+USER_RUN_VERIFICATION = "\n## Verification\n\n```\n# user-run: look at the screen\n```\n"
+
+
+def question(answer: str = "") -> str:
+    """An `## Open Questions` section with one question, answered when `answer` has text."""
+    return f"\n## Open Questions\n\n### Q1. Close it?\n\nAnswer: {answer}\n"
 
 
 class _ReadyToCloseBase(_GeneratorFixtureBase):
-    def build(self, first_status: str, second_status: str, *, parent_extra: str = "") -> None:
+    def build(
+        self, first_status: str, second_status: str, *, parent_extra: str = "",
+        parent_tail: str = "", free_tail: str = "",
+    ) -> None:
         """The parent, its two sub-items (a closed one lives in Archive) and a free item."""
-        self.write_item(PARENT, title="Parent", body=PARENT_BODY, extra_frontmatter=parent_extra)
+        self.write_item(PARENT, title="Parent", body=PARENT_BODY + parent_tail, extra_frontmatter=parent_extra)
         self.write_item(FIRST_SUB, title="First sub", status=first_status, blocks=[PARENT], body=BODY)
         self.write_item(
             SECOND_SUB, title="Second sub", status=second_status, blocks=[PARENT],
             archived=second_status in ("COMPLETE", "CLOSED"), body=BODY,
         )
-        self.write_item(FREE, title="Free", body=BODY)
+        self.write_item(FREE, title="Free", body=BODY + free_tail)
         code, _out, err = self.run_main("--write")
         self.assertEqual(code, 0, err)
 
@@ -71,31 +85,80 @@ class _ReadyToCloseBase(_GeneratorFixtureBase):
     def excluded_reasons(self, payload: dict) -> dict:
         return {entry["id"]: entry["reason"] for entry in payload["excluded"]}
 
+    def dispositions(self, payload: dict) -> dict:
+        return {entry["id"]: entry["disposition"] for entry in payload["queue"]}
 
-class TestInitExcludesAReadyParent(_ReadyToCloseBase):
-    def test_the_parent_is_listed_as_excluded_and_never_queued(self):
+    def read_run(self, payload: dict) -> dict:
+        return json.loads(Path(payload["state"]).read_text(encoding="utf-8"))
+
+
+class TestInitQueuesAReadyParentAsClose(_ReadyToCloseBase):
+    def test_the_parent_is_queued_as_close_and_never_excluded(self):
         self.build("COMPLETE", "CLOSED")
 
         text, payload = self.init("--mode", "all")
 
-        self.assertEqual([entry["id"] for entry in payload["queue"]], [FREE])
-        self.assertEqual(self.excluded_reasons(payload).get(PARENT), REASON)
-        self.assertRegex(text, rf"(?m)^  {PARENT}  route \S+  {re.escape(REASON)}$")
+        self.assertEqual(self.dispositions(payload), {PARENT: "close", FREE: "run"})
+        self.assertNotIn(PARENT, self.excluded_reasons(payload))
+        self.assertRegex(text, rf"(?m)^  \d+\. {PARENT}  score \d+  route \S+  close  Parent$")
 
-    def test_the_reason_is_recorded_in_the_run_file(self):
+    def test_the_disposition_is_recorded_in_the_run_file(self):
         self.build("COMPLETE", "COMPLETE")
 
         _text, payload = self.init("--mode", "all")
 
-        run = json.loads(Path(payload["state"]).read_text(encoding="utf-8"))
-        self.assertEqual({entry["id"]: entry["reason"] for entry in run["excluded"]}[PARENT], REASON)
+        self.assertEqual(self.read_run(payload)["queue_meta"][PARENT]["disposition_at_init"], "close")
 
-    def test_a_refined_parent_is_not_excluded_for_this_reason(self):
+    def test_the_refine_cap_never_turns_the_parent_into_refine(self):
+        self.build("COMPLETE", "COMPLETE")
+
+        _text, payload = self.init("--mode", "all", "--refine-max", "5")
+
+        self.assertEqual(self.dispositions(payload), {PARENT: "close", FREE: "refine"})
+
+    def test_a_refined_parent_is_not_queued_as_close(self):
         self.build("COMPLETE", "COMPLETE", parent_extra="refined: true\n")
 
         _text, payload = self.init("--mode", "all")
 
-        self.assertNotEqual(self.excluded_reasons(payload).get(PARENT), REASON)
+        self.assertNotEqual(self.dispositions(payload).get(PARENT), "close")
+
+    def test_an_unanswered_question_excludes_the_parent(self):
+        self.build("COMPLETE", "COMPLETE", parent_tail=question())
+
+        _text, payload = self.init("--mode", "all")
+
+        self.assertEqual(self.dispositions(payload), {FREE: "run"})
+        self.assertEqual(self.excluded_reasons(payload), {PARENT: "open questions unanswered"})
+
+    def test_an_answered_question_queues_the_parent_as_refine(self):
+        self.build("COMPLETE", "COMPLETE", parent_tail=question("close"))
+
+        _text, payload = self.init("--mode", "all")
+
+        self.assertEqual(self.dispositions(payload), {PARENT: "refine", FREE: "run"})
+
+    def test_a_pending_user_check_does_not_exclude_the_parent(self):
+        # The handler proves the criteria, then holds the parent for the check.
+        self.build("COMPLETE", "COMPLETE", parent_tail=USER_RUN_VERIFICATION)
+
+        _text, payload = self.init("--mode", "all")
+
+        self.assertEqual(self.dispositions(payload), {PARENT: "close", FREE: "run"})
+        self.assertEqual(self.excluded_reasons(payload), {})
+
+    def test_a_placement_verdict_does_not_hold_a_parent_that_builds_nothing(self):
+        # The free item carries the same line and is held, so the line does give the verdict.
+        for tail, expected in (("", "close"), (question("close"), "refine")):
+            with self.subTest(expected=expected):
+                self.build(
+                    "COMPLETE", "COMPLETE", parent_tail=NEW_RULE_LINE + tail, free_tail=NEW_RULE_LINE,
+                )
+
+                _text, payload = self.init("--mode", "all")
+
+                self.assertEqual(self.dispositions(payload), {PARENT: expected})
+                self.assertEqual(self.excluded_reasons(payload), {FREE: "placement"})
 
     def test_an_open_prerequisite_that_no_step_names_keeps_the_parent_queued(self):
         # Step 1 names 101, which is closed. Row 102 blocks the parent, no step names it, and it is open.
@@ -110,7 +173,7 @@ class TestInitExcludesAReadyParent(_ReadyToCloseBase):
 
         queued = [entry["id"] for entry in payload["queue"]]
         self.assertLess(queued.index(SECOND_SUB), queued.index(PARENT))
-        self.assertNotEqual(self.excluded_reasons(payload).get(PARENT), REASON)
+        self.assertNotEqual(self.dispositions(payload)[PARENT], "close")
 
 
 class TestAnOpenSubItemBehavesAsBefore(_ReadyToCloseBase):
@@ -123,11 +186,11 @@ class TestAnOpenSubItemBehavesAsBefore(_ReadyToCloseBase):
         self.assertIn(FIRST_SUB, queued)
         self.assertIn(PARENT, queued)
         self.assertLess(queued.index(FIRST_SUB), queued.index(PARENT))
-        self.assertNotEqual(self.excluded_reasons(payload).get(PARENT), REASON)
+        self.assertNotEqual(self.dispositions(payload)[PARENT], "close")
 
 
-class TestNextSkipsAParentWhoseLastSubItemClosed(_ReadyToCloseBase):
-    def test_the_parent_is_skipped_with_the_reason_as_its_note(self):
+class TestNextReadsTheParentAgain(_ReadyToCloseBase):
+    def test_a_parent_whose_last_sub_item_closed_is_popped_as_close(self):
         self.build("NOT_STARTED", "COMPLETE")
         _text, payload = self.init("--mode", "specific", "--items", f"{FIRST_SUB},{PARENT}")
         run_id = payload["run"]
@@ -141,12 +204,56 @@ class TestNextSkipsAParentWhoseLastSubItemClosed(_ReadyToCloseBase):
         code, text, after = self.loop("--next", "--run", run_id)
 
         self.assertEqual(code, 0)
-        self.assertEqual(after["skipped"], [PARENT])
-        self.assertIsNone(after["next"])
-        self.assertIn(f"Skipped {PARENT}: {REASON}", text)
-        run = json.loads(Path(payload["state"]).read_text(encoding="utf-8"))
-        self.assertEqual(run["items"][PARENT]["outcome"], "SKIPPED")
-        self.assertEqual(run["items"][PARENT]["note"], REASON)
+        self.assertEqual((after["next"], after["disposition"], after["skipped"]), (PARENT, "close", []))
+        self.assertRegex(text, rf"(?m)^Next: {PARENT} .*, close\); 0 remaining$")
+
+    def pop(self) -> tuple[dict, dict, str]:
+        """Run `--next`. Returns its JSON line, the parent's run record and the text."""
+        code, text, after = self.loop("--next", "--run", self.payload["run"])
+        self.assertEqual(code, 0)
+        return after, self.read_run(self.payload)["items"][PARENT], text
+
+    def test_a_parent_whose_sub_item_reopened_after_init_is_skipped(self):
+        self.build("COMPLETE", "COMPLETE")
+        _text, self.payload = self.init("--mode", "specific", "--items", PARENT)
+        self.assertEqual(self.dispositions(self.payload), {PARENT: "close"})
+        self.write_item(FIRST_SUB, title="First sub", status="NOT_STARTED", blocks=[PARENT], body=BODY)
+        code, _out, err = self.run_main("--write")
+        self.assertEqual(code, 0, err)
+
+        after, record, text = self.pop()
+
+        self.assertEqual((after["next"], after["skipped"]), (None, [PARENT]))
+        self.assertIn(f"Skipped {PARENT}: blocker-open", text)
+        self.assertEqual((record["outcome"], record["blocked_by"]), ("SKIPPED", [FIRST_SUB]))
+
+    def test_a_parent_refined_after_init_is_no_longer_ready(self):
+        self.build("COMPLETE", "COMPLETE")
+        _text, self.payload = self.init("--mode", "specific", "--items", PARENT)
+        self.write_item(PARENT, title="Parent", body=PARENT_BODY, extra_frontmatter="refined: true\n")
+
+        after, record, _text = self.pop()
+
+        self.assertEqual((after["next"], after["skipped"]), (None, [PARENT]))
+        self.assertEqual((record["outcome"], record["note"]), ("SKIPPED", "no-longer-selectable"))
+
+    def test_a_user_check_written_after_init_keeps_the_parent_as_close(self):
+        self.build("COMPLETE", "COMPLETE")
+        _text, self.payload = self.init("--mode", "specific", "--items", PARENT)
+        self.write_item(PARENT, title="Parent", body=PARENT_BODY + USER_RUN_VERIFICATION)
+
+        after, _record, _text = self.pop()
+
+        self.assertEqual((after["next"], after["disposition"]), (PARENT, "close"))
+
+    def test_a_question_answered_after_init_turns_close_into_refine(self):
+        self.build("COMPLETE", "COMPLETE")
+        _text, self.payload = self.init("--mode", "specific", "--items", PARENT)
+        self.write_item(PARENT, title="Parent", body=PARENT_BODY + question("close"))
+
+        after, _record, _text = self.pop()
+
+        self.assertEqual((after["next"], after["disposition"]), (PARENT, "refine"))
 
     def test_the_parent_waits_while_the_sub_item_file_stays_open(self):
         self.build("NOT_STARTED", "COMPLETE")
@@ -158,21 +265,72 @@ class TestNextSkipsAParentWhoseLastSubItemClosed(_ReadyToCloseBase):
 
         code, text, after = self.loop("--next", "--run", run_id)
 
-        # The parent is not ready, so the ready-to-close skip never fires. The open blocker holds it.
+        # The parent is not ready, so it is not popped as `close`. The open blocker holds it.
         self.assertEqual(code, 0)
         self.assertEqual(after["skipped"], [PARENT])
         self.assertIn(f"Skipped {PARENT}: blocker-open", text)
-        self.assertNotIn(REASON, text)
 
 
-class TestModeSpecificDropsAReadyParent(_ReadyToCloseBase):
-    def test_a_named_ready_parent_is_dropped_with_a_warning(self):
+class TestModeSpecificQueuesAReadyParent(_ReadyToCloseBase):
+    def test_a_named_ready_parent_is_queued_as_close_with_no_warning(self):
         self.build("COMPLETE", "COMPLETE")
 
         _text, payload = self.init("--mode", "specific", "--items", f"{PARENT},{FREE}")
 
-        self.assertEqual([entry["id"] for entry in payload["queue"]], [FREE])
-        self.assertEqual(payload["warnings"], [f"warning: item {PARENT} dropped: {REASON}"])
+        self.assertEqual(self.dispositions(payload), {PARENT: "close", FREE: "refine"})
+        self.assertEqual(payload["warnings"], [])
+
+
+class TestTheCloseIsRecordedAsUnattended(_ReadyToCloseBase):
+    def test_a_complete_mark_with_the_record_reads_unattended(self):
+        self.build("COMPLETE", "COMPLETE")
+        _text, payload = self.init("--mode", "specific", "--items", PARENT)
+        run_id = payload["run"]
+        self.loop("--next", "--run", run_id)
+        self.loop("--mark", "--phase", "selected", "--run", run_id, "--id", PARENT)
+        record = self.tmp / "resolution.md"
+        record.write_text("Closed 2026-12-23: every acceptance criterion was already met.\n", encoding="utf-8")
+
+        code, _text, marked = self.loop(
+            "--mark", "--outcome=COMPLETE", "--run", run_id, "--id", PARENT, "--resolution-file", str(record)
+        )
+
+        self.assertEqual(code, 0)
+        self.assertTrue(marked["resolution_written"])
+        self.assertTrue(self.read_run(payload)["items"][PARENT]["unattended_close"])
+
+
+class TestPart2HoldsTheProofProcedure(unittest.TestCase):
+    def section(self) -> str:
+        text = LOOP_PART2.read_text(encoding="utf-8")
+        start = text.index("\n## Prove and close\n")
+        return text[start:text.index("\n## ", start + 1)]
+
+    def test_the_section_decides_on_the_criteria_lines(self):
+        section = self.section()
+        for needle in (
+            "`planwise:backlog-preflight`", "`refine` mode", "`CRITERIA`", "never on `DISPOSITION`",
+            "§ Unattended close", "§ Documented skip",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, section)
+
+    def test_the_section_reads_the_questions_before_the_dispatch(self):
+        # A Retry runs Phase 3 again, where the gate fires with no look at the answer.
+        section = self.section()
+        self.assertLess(section.index("For an answered question, run § Refine step instead"), section.index("\n1. "))
+
+    def test_keeping_the_item_open_is_an_empty_answer_not_an_option(self):
+        # Every filled answer queues the item as `refine`, so an option would get it built.
+        section = self.section()
+        self.assertIn("leave the answer empty to keep the item open", section)
+        self.assertNotIn("(C)", section)
+
+    def test_every_step_that_meets_a_ready_parent_points_at_the_section(self):
+        text = LOOP_PART2.read_text(encoding="utf-8")
+        rest = text.replace(self.section(), "")
+        self.assertGreaterEqual(rest.count("§ Prove and close"), 4)
+        self.assertNotIn("ready to close (every sub-item closed)", text)
 
 
 if __name__ == "__main__":

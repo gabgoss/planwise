@@ -839,7 +839,8 @@ def coverage_line(context: LintContext) -> str:
 # Checks 9-16 are static shape checks over a gate's command text and, where a
 # check needs it, the bytes of the file the gate targets. They read a piped
 # command stage by stage, which the executor refuses whole. Each mechanises a
-# rule one of the gate references states in prose.
+# rule one of the gate references states in prose. Check 9 also reads the host,
+# because Git Bash ``grep`` strips a carriage return and other engines keep it.
 # ---------------------------------------------------------------------------
 
 # The canonical spelling is ``pre-edit: {value}``. A parenthesised note between
@@ -941,6 +942,15 @@ def _has_extended_flag(argv) -> bool:
 # grep short options that consume the rest of their token (or the next token)
 # as an argument. Letters after one of these are data, never more flags.
 _SHORT_OPTIONS_WITH_ARGUMENT = frozenset("efmABCdD")
+# The same set for ``rg``, where ``-E`` names an encoding and ``-g`` a glob.
+_RG_SHORT_OPTIONS_WITH_ARGUMENT = frozenset("efmABCdgtTrjME")
+
+
+def _short_options_with_argument(argv) -> frozenset:
+    """The argument-taking short options of the tool this command runs."""
+    if argv and argv[0] == "rg":
+        return _RG_SHORT_OPTIONS_WITH_ARGUMENT
+    return _SHORT_OPTIONS_WITH_ARGUMENT
 
 
 def _has_fixed_flag(argv) -> bool:
@@ -959,7 +969,7 @@ def _has_fixed_flag(argv) -> bool:
             for ch in token[1:]:
                 if ch == "F":
                     return True
-                if ch in _SHORT_OPTIONS_WITH_ARGUMENT:
+                if ch in _short_options_with_argument(argv):
                     break
     return False
 
@@ -1100,7 +1110,7 @@ def _has_perl_flag(argv) -> bool:
             for ch in token[1:]:
                 if ch == "P":
                     return True
-                if ch in _SHORT_OPTIONS_WITH_ARGUMENT:
+                if ch in _short_options_with_argument(argv):
                     break
     return False
 
@@ -1730,7 +1740,7 @@ def _has_ignore_case_flag(argv) -> bool:
             for ch in token[1:]:
                 if ch in "iy":
                     return True
-                if ch in _SHORT_OPTIONS_WITH_ARGUMENT:
+                if ch in _short_options_with_argument(argv):
                     break
     return False
 
@@ -2557,39 +2567,108 @@ def _target_bytes(target: Path):
         return None
 
 
+# An unescaped ``\r`` in a pattern. Only a Perl pattern reads it as a carriage return.
+_BACKSLASH_R_RE = re.compile(r"(?<!\\)(?:\\\\)*\\r")
+# The same escape right before the end anchor, with no ``?`` or ``*`` after it,
+# so the pattern matches only a line that still holds its carriage return.
+_REQUIRED_CR_RE = re.compile(_BACKSLASH_R_RE.pattern + r"\$\Z")
+
+
+def _shell_grep_strips_cr(stage) -> bool:
+    """True when this shell ``grep`` stage drops the carriage return of a CRLF
+    line before it matches. Only a Windows build does so, and ``-U`` or
+    ``--binary`` turns it off. Reads option letters only, the way
+    ``_has_fixed_flag`` does. It runs nothing, so the answer is the same with
+    the executor off.
+    """
+    if not _on_windows():
+        return False
+    for token in stage[1:]:
+        if token == "--":
+            break
+        if token == "--binary":
+            return False
+        if token.startswith("-") and not token.startswith("--"):
+            for ch in token[1:]:
+                if ch == "U":
+                    return False
+                if ch in _SHORT_OPTIONS_WITH_ARGUMENT:
+                    break
+    return True
+
+
 def _check9_dollar_anchor_over_crlf_target(context: LintContext) -> list:
-    """Check 9 -- a pattern anchored on ``$`` with no ``\\r?`` guard. On a CRLF
-    file the carriage return sits between the last character and the line
-    break, so ``$`` never matches and the gate returns a zero that reads like a
-    real absence. ERROR when the target is a readable file with CRLF endings,
-    WARNING when the target does not exist yet (its endings are unknown), and
-    silent on an LF-only file, a directory target, an escaped ``\\$``, or a
-    pattern that already carries a ``\\r`` guard.
+    """Check 9 -- a pattern anchored on ``$``, read by engine. On a CRLF file
+    the carriage return sits between the last character and the line break.
+    ``rg`` keeps it, and so does ``grep`` outside Windows or with ``-U``, so
+    ``$`` never matches there and the gate returns a zero that reads like a
+    real absence. Git Bash ``grep`` strips it first, so a plain ``$`` is
+    correct there and stays silent.
+
+    Where the engine keeps it: ERROR when the target is a readable file with
+    CRLF endings, WARNING when the target does not exist yet (its endings are
+    unknown), and silent on an LF-only file, a directory target or an escaped
+    ``\\$``. An ``rg`` stage is also silent with ``--crlf`` or a ``\\r`` guard.
+
+    A shell ``grep`` pattern that writes ``\\r`` before the anchor is a WARNING
+    on every host and target, because ``grep`` reads it as the letter ``r``.
+    Under ``-P`` or ``$'...'`` quoting it is a real carriage return and stays
+    silent, unless the pattern requires it on a host whose ``grep`` strips it:
+    that gate can never match, so it is an ERROR. ``-F`` has no anchor.
+    A native ``Grep`` call is not read here.
     """
     findings = []
     for command in context.commands:
         if command.is_placeholder or not command.is_gate:
             continue
         stage, _ = _first_grep_stage(command)
-        if stage is None:
+        if stage is None or _has_fixed_flag(stage):
             continue
         pattern, target = _grep_pattern_and_target(stage, context.plan_root)
         if pattern is None or not pattern.endswith("$") or pattern.endswith("\\$"):
             continue
-        if "\\r" in pattern:
-            continue
-        if target is not None and target.is_dir():
-            continue
+        shell_grep = stage[0] == "grep"
         severity = SEVERITY_WARNING
-        detail = "the target cannot be read here, so its line endings are unknown"
-        if target is not None and target.is_file():
-            data = _target_bytes(target)
-            if data is None or b"\r\n" not in data:
+        if _BACKSLASH_R_RE.search(pattern):
+            # ``$'...'`` quoting hands grep a real carriage return, and
+            # tokenising it leaves the ``$`` at the front of the pattern.
+            if not shell_grep:
                 continue
-            severity = SEVERITY_ERROR
-            detail = (
-                f"{target.name} carries CRLF line endings, so `$` never matches "
-                "before the carriage return and the gate returns 0 on a correct file"
+            if _has_perl_flag(stage) or pattern.startswith("$"):
+                if not (_REQUIRED_CR_RE.search(pattern) and _shell_grep_strips_cr(stage)):
+                    continue
+                severity = SEVERITY_ERROR
+                message = (
+                    "This pattern requires a carriage return before `$`, and Git Bash "
+                    "`grep` strips it before it matches, so the gate returns 0 on every "
+                    "file. Write `grep -P` with `\\r?$`, or add `-U` to keep the "
+                    "carriage return"
+                )
+            else:
+                message = (
+                    "`grep` reads `\\r` as the letter `r`, not as a carriage return, so "
+                    "this guard can also match a line that ends in that letter. Write a "
+                    "plain `$` for Git Bash `grep`, or `grep -P` with `\\r?$` for every host"
+                )
+        else:
+            if _shell_grep_strips_cr(stage) if shell_grep else "--crlf" in stage:
+                continue
+            if target is not None and target.is_dir():
+                continue
+            detail = "the target cannot be read here, so its line endings are unknown"
+            if target is not None and target.is_file():
+                data = _target_bytes(target)
+                if data is None or b"\r\n" not in data:
+                    continue
+                severity = SEVERITY_ERROR
+                detail = (
+                    f"{target.name} carries CRLF line endings, so `$` never matches "
+                    "before the carriage return and the gate returns 0 on a correct file"
+                )
+            guard = "`grep -P` with `\\r?$`" if shell_grep else "`\\r?$` or `--crlf`"
+            message = (
+                f"This pattern anchors on `$`, and `{stage[0]}` keeps the carriage "
+                f"return here; {detail}. Write {guard}, or anchor on `^` alone"
             )
         findings.append(
             make_finding(
@@ -2598,11 +2677,7 @@ def _check9_dollar_anchor_over_crlf_target(context: LintContext) -> list:
                 file=command.file,
                 line=command.line,
                 command=command.command,
-                message=(
-                    "This pattern anchors on `$` with no `\\r?` guard; "
-                    f"{detail}. Anchor on `^` only, write `\\r\\?$`, or "
-                    "normalise with `tr -d '\\r'` first"
-                ),
+                message=message,
             )
         )
     return findings

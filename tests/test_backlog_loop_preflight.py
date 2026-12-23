@@ -18,6 +18,7 @@ Run with:  python -m pytest tests/test_backlog_loop_preflight.py -q
 
 import contextlib
 import io
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -27,15 +28,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import backlog_loop
+import backlog_questions
 import scoped_rules
 import update_backlog
 from backlog_loop import (
+    AWAITING_CHECK_REASON,
+    CLOSE_DISPOSITION,
     DECISION_PENDING_REASON,
     MARKER_FORMAT,
     NEEDS_PLAN_REASON,
     PLACEMENT_HINT,
     PLACEMENT_REASON,
-    USER_RUN_REASON,
 )
 from item_shape import compute_item_shape
 from test_backlog_loop import _LoopFixtureBase, item_filename, item_text
@@ -51,6 +54,12 @@ PLACEMENT_LINE = "Add `.claude/rules/fixture-new-rule.md` to hold the new conven
 UNANSWERED = ["## Open Questions", "", "### Q1. Which helper owns the change?", "", "Answer:"]
 ANSWERED = ["## Open Questions", "", "### Q1. Which helper owns the change?", "", "Answer: the loader helper."]
 PLACEMENT_PATH = ".claude/rules/fixture-new-rule.md"
+CLEARING_HEADING = "To clear an exclusion:"
+
+
+def report_lines(text: str) -> list[str]:
+    """The printed lines without their indent, so an indented action still compares equal."""
+    return [line.strip() for line in text.splitlines()]
 
 
 class _PreflightBase(_LoopFixtureBase):
@@ -137,7 +146,7 @@ class TestPlacementHint(_PreflightBase):
     def dry_run(self, *argv: str) -> tuple[list[str], dict]:
         code, text, payload = self.loop("--init", *argv, "--dry-run")
         self.assertEqual(code, 0, payload)
-        return text.splitlines(), payload
+        return report_lines(text), payload
 
     def test_each_mode_prints_the_hint_once(self):
         self.add_item("011", [PLACEMENT_LINE])
@@ -148,7 +157,7 @@ class TestPlacementHint(_PreflightBase):
         self.assertEqual(lines.count(PLACEMENT_HINT), 1)
         lines, payload = self.dry_run("--mode", "specific", "--items", "001,011,012")
         self.assertEqual(lines.count(PLACEMENT_HINT), 1)
-        self.assertIn(PLACEMENT_HINT, payload["warnings"])
+        self.assertNotIn(PLACEMENT_HINT, payload["warnings"])
 
     def test_the_hint_names_both_ways_out_and_the_dead_end(self):
         for part in (
@@ -185,49 +194,226 @@ class TestPlacementHint(_PreflightBase):
         self.assertNotIn(PLACEMENT_HINT, lines)
 
 
-USER_RUN_LINE = "# user-run: open the live probe -> the probe prints PASS"
+class TestClearingActions(_PreflightBase):
+    """Each exclusion reason has the action that clears it, and mode `specific` lists only the named items."""
+
+    def clearing_block(self, lines: list[str]) -> list[str]:
+        """The indented lines under the clearing heading, which must print once."""
+        self.assertEqual(lines.count(CLEARING_HEADING), 1)
+        block = []
+        for line in lines[lines.index(CLEARING_HEADING) + 1:]:
+            if not line.startswith("  "):
+                break
+            block.append(line.strip())
+        return block
+
+    def test_every_reason_constant_has_an_action_that_opens_with_the_reason(self):
+        # Scanned from the module, so a new reason with no action fails here.
+        reasons = {name: value for name, value in vars(backlog_loop).items() if name.endswith("_REASON")}
+        self.assertIn("PLACEMENT_REASON", reasons, "the scan must see a known reason constant")
+        for name, reason in reasons.items():
+            with self.subTest(reason=name):
+                action = backlog_loop.CLEARING_ACTIONS.get(reason, "")
+                self.assertTrue(action.startswith(f"{reason}: "), action)
+                self.assertGreater(len(action), len(f"{reason}: "))
+        self.assertEqual(set(backlog_loop.CLEARING_ACTIONS), set(reasons.values()), "an action with no reason constant")
+
+    def test_specific_mode_lists_only_the_named_items(self):
+        self.add_both()
+        everything = self.reasons(self.init("--mode", "all"))
+        self.assertTrue({"008", "009", "010", "011"} <= set(everything), "the control: mode all lists them")
+
+        code, text, payload = self.loop("--init", "--mode", "specific", "--items", "001,010")
+
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.reasons(payload), {"010": DECISION_PENDING_REASON})
+        self.assertIn("excluded=1", text.splitlines()[0])
+        for unnamed in ("008", "009", "011"):
+            with self.subTest(item=unnamed):
+                self.assertNotIn(f"  {unnamed}  route", text)
+        self.assertEqual(self.read_run(payload)["excluded"], payload["excluded"])
+        self.assertEqual(
+            self.clearing_block(text.splitlines()), [backlog_loop.CLEARING_ACTIONS[DECISION_PENDING_REASON]]
+        )
+
+    def test_each_listed_reason_has_its_action_and_each_action_prints_once(self):
+        self.add_both()
+        self.add_item("012", [PLACEMENT_LINE])
+        code, text, payload = self.loop("--init", "--mode", "all", "--dry-run")
+
+        self.assertEqual(code, 0, payload)
+        actions = payload["clearing_actions"]
+        self.assertEqual(set(actions), set(self.reasons(payload).values()))
+        for reason, action in actions.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(action, backlog_loop.CLEARING_ACTIONS[reason])
+        self.assertEqual(self.clearing_block(text.splitlines()), list(actions.values()))
+        self.assertGreater(len(payload["excluded"]), len(actions), "two items must share one action")
+        # The JSON line is what the handler reads, so a shared action is not repeated in it.
+        self.assertEqual(json.dumps(payload).count(PLACEMENT_HINT), 1)
+
+    def test_no_exclusion_prints_no_clearing_heading(self):
+        code, text, payload = self.loop("--init", "--mode", "specific", "--items", "001", "--dry-run")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["excluded"], [])
+        self.assertNotIn(CLEARING_HEADING, text)
+
+    def test_the_empty_queue_error_carries_the_named_exclusions(self):
+        self.add_both()
+        code, _text, payload = self.loop("--init", "--mode", "specific", "--items", "010")
+
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["error"], backlog_loop.NO_ELIGIBLE)
+        self.assertEqual(self.reasons(payload), {"010": DECISION_PENDING_REASON})
+        self.assertEqual(
+            payload["clearing_actions"],
+            {DECISION_PENDING_REASON: backlog_loop.CLEARING_ACTIONS[DECISION_PENDING_REASON]},
+        )
+        self.assertFalse(self.runs_dir.exists())
+
+    def test_the_end_summary_prints_the_action_once_per_reason_group(self):
+        self.add_both()
+        self.add_item("012", [PLACEMENT_LINE])
+        payload = self.init("--mode", "all")
+        code, text, _out = self.loop("--end", "--run", payload["run"])
+
+        self.assertEqual(code, 0)
+        lines = text.splitlines()
+        at = lines.index(f"Excluded ({PLACEMENT_REASON}):")
+        self.assertTrue(lines[at + 1].startswith("  011 "))
+        self.assertTrue(lines[at + 2].startswith("  012 "))
+        self.assertEqual(lines[at + 3], f"  To clear: {PLACEMENT_HINT}")
+        self.assertEqual(
+            sum(line.startswith("  To clear: ") for line in lines),
+            sum(line.startswith("Excluded (") for line in lines),
+        )
+
+    def test_the_end_summary_reads_an_old_run_file_without_actions(self):
+        self.add_both()
+        payload = self.init("--mode", "all")
+        run = self.read_run(payload)
+        del run["clearing_actions"]
+        self.run_path(payload).write_text(json.dumps(run), encoding="utf-8")
+
+        code, text, _out = self.loop("--end", "--run", payload["run"])
+
+        self.assertEqual(code, 0)
+        self.assertIn(f"Excluded ({PLACEMENT_REASON}):", text.splitlines())
+        self.assertNotIn("To clear:", text)
+
+
+USER_CHECK = "open the live probe -> the probe prints PASS"
+USER_RUN_LINE = f"# user-run: {USER_CHECK}"
 EXPECT_BLOCK = "python -m pytest -q\n# expect: all pass\n"
 
 
 class TestUserRunVerification(_PreflightBase):
-    """A refined item whose Verification fence holds a `# user-run:` line never queues."""
+    """A `# user-run:` line does not hold an item. A check that waits for its result does."""
 
-    def add_refined(self, item_id: str, marker: str | None) -> None:
+    def add_refined(self, item_id: str, marker: str | None) -> Path:
         """Write one refined, shape-passing item. A marker replaces the fenced command pair."""
         text = item_text(item_id, "NOT_STARTED", "refined")
         self.assertIn(EXPECT_BLOCK, text)
         if marker is not None:
             text = text.replace(EXPECT_BLOCK, marker + "\n")
-        (self.backlog_dir / item_filename(item_id)).write_text(text, encoding="utf-8", newline="\n")
+        path = self.backlog_dir / item_filename(item_id)
+        path.write_text(text, encoding="utf-8", newline="\n")
         index = self.backlog_dir / "00-Index-Backlog.md"
         row = (
             f"| {item_id} | Fixture {item_id} | Low | NOT_STARTED | INFRA | 2026-10-01 | "
             f" | 0 | [01]({item_filename(item_id)}) |\n"
         )
         index.write_text(index.read_text(encoding="utf-8") + row, encoding="utf-8")
+        return path
 
-    def test_all_mode_excludes_the_marked_item_and_queues_the_unmarked_one(self):
+    def hold(self, path: Path) -> None:
+        """Write the item's check as a question, as an `AWAITING_CHECK` mark does."""
+        outcome = backlog_questions.append_question(path, "20261223-120000", f"Check: {USER_CHECK}", check=True)
+        self.assertEqual(outcome, "appended")
+
+    def record(self, item_id: str, result: str) -> None:
+        """Answer the held check through the real `--answer` writer."""
+        answer = self.tmp / "answer.txt"
+        answer.write_text(result, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = backlog_questions.main([
+                "--config", str(self.config_path), "--answer", "--id", item_id, "--q", "1", "--text-file", str(answer),
+            ])
+        self.assertEqual(code, 0)
+
+    def queued(self, payload: dict) -> dict:
+        return {entry["id"]: entry["disposition"] for entry in payload["queue"]}
+
+    def test_a_marked_item_queues_as_run_in_both_modes(self):
         self.add_refined("020", USER_RUN_LINE)
         self.add_refined("021", None)
-        payload = self.init("--mode", "all")
+        for argv in (("--mode", "all"), ("--mode", "specific", "--items", "020,021")):
+            with self.subTest(argv=argv):
+                code, _text, payload = self.loop("--init", *argv, "--dry-run")
+                self.assertEqual(code, 0, payload)
+                queued = self.queued(payload)
+                self.assertEqual((queued.get("020"), queued.get("021")), ("run", "run"))
+                self.assertEqual(payload["warnings"], [])
 
-        by_id = {entry["id"]: entry for entry in payload["excluded"]}
-        self.assertEqual(by_id["020"]["reason"], USER_RUN_REASON)
-        self.assertTrue(by_id["020"]["refined"])
-        self.assertIsNotNone(by_id["020"]["route"])
-        queued = {q["id"] for q in payload["queue"]}
-        self.assertIn("021", queued, "the no-marker control must queue")
-        self.assertNotIn("020", queued)
-
-    def test_specific_mode_drops_the_marked_item_with_a_warning(self):
-        self.add_refined("020", USER_RUN_LINE)
+    def test_a_held_item_is_excluded_with_its_action(self):
+        self.hold(self.add_refined("020", USER_RUN_LINE))
         self.add_refined("021", None)
-        code, text, payload = self.loop("--init", "--mode", "specific", "--items", "020,021")
 
+        code, text, payload = self.loop("--init", "--mode", "all", "--dry-run")
         self.assertEqual(code, 0, payload)
-        self.assertEqual([q["id"] for q in payload["queue"]], ["021"])
-        self.assertIn(f"warning: item 020 dropped: {USER_RUN_REASON}", payload["warnings"])
-        self.assertIn(f"warning: item 020 dropped: {USER_RUN_REASON}", text)
+        self.assertEqual(self.reasons(payload)["020"], AWAITING_CHECK_REASON)
+        self.assertEqual(AWAITING_CHECK_REASON, "built, waiting for your check")
+        self.assertNotIn("020", self.queued(payload))
+        action = payload["clearing_actions"][AWAITING_CHECK_REASON]
+        self.assertIn("User check question", action)
+        self.assertIn("/planwise backlog --answer <id>", action)
+        self.assertEqual(report_lines(text).count(action), 1)
+
+        code, _text, payload = self.loop("--init", "--mode", "specific", "--items", "020,021", "--dry-run")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.queued(payload), {"021": "run"})
+        self.assertIn(f"warning: item 020 dropped: {AWAITING_CHECK_REASON}", payload["warnings"])
+
+    def test_a_second_check_added_after_the_hold_keeps_the_reason(self):
+        path = self.add_refined("020", USER_RUN_LINE)
+        self.hold(path)
+        text = path.read_text(encoding="utf-8")
+        both = f"{USER_RUN_LINE}\n# user-run: open the log -> it is empty\n"
+        path.write_text(text.replace(f"{USER_RUN_LINE}\n", both), encoding="utf-8", newline="\n")
+        self.assertEqual(compute_item_shape(backlog_loop.read_item_frontmatter(path))["user_check"], "pending")
+
+        self.assertEqual(self.reasons(self.init("--mode", "all"))["020"], AWAITING_CHECK_REASON)
+
+    def test_a_halted_close_names_its_disposition(self):
+        self.hold(self.add_refined("020", USER_RUN_LINE))
+        self.record("020", "passed")
+        payload = self.init("--mode", "specific", "--items", "020")
+        code, _text, popped = self.loop("--next", "--run", payload["run"])
+        self.assertEqual((code, popped["disposition"]), (0, CLOSE_DISPOSITION))
+
+        code, _text, halted = self.loop("--next", "--run", payload["run"])
+
+        self.assertEqual((code, halted["halt"], halted["disposition"]), (3, True, CLOSE_DISPOSITION))
+
+    def test_a_recorded_check_queues_the_item_as_close(self):
+        # The result is not judged here: the handler reads the answer.
+        for item_id, result in (("020", "passed"), ("022", "failed, the probe printed FAIL")):
+            with self.subTest(result=result):
+                self.hold(self.add_refined(item_id, USER_RUN_LINE))
+                self.record(item_id, result)
+                payload = self.init("--mode", "all")
+                self.assertEqual(self.queued(payload)[item_id], CLOSE_DISPOSITION)
+                self.assertNotIn(item_id, self.reasons(payload))
+
+    def test_a_placement_verdict_stops_only_an_item_that_is_not_built(self):
+        path = self.add_refined("020", USER_RUN_LINE)
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("## Resolution\n", f"{PLACEMENT_LINE}\n\n## Resolution\n"), encoding="utf-8", newline="\n")
+        self.assertEqual(self.reasons(self.init("--mode", "all"))["020"], PLACEMENT_REASON)
+        self.hold(path)
+        self.assertEqual(self.reasons(self.init("--mode", "all"))["020"], AWAITING_CHECK_REASON)
+        self.record("020", "passed")
+        self.assertEqual(self.queued(self.init("--mode", "all"))["020"], CLOSE_DISPOSITION)
 
     def test_shape_field_reads_a_fenced_line_in_any_case_and_ignores_prose(self):
         def shape(verification: list[str]) -> dict:
@@ -289,10 +475,10 @@ class TestDryRun(_PreflightBase):
         hint = "decision pending: run scripts/backlog_questions.py --fold, then --answer each question"
         self.add_both()
         _code, text, _payload = self.loop("--init", "--mode", "all", "--dry-run")
-        self.assertEqual(text.splitlines().count(hint), 1)
+        self.assertEqual(report_lines(text).count(hint), 1)
         _code, text, payload = self.loop("--init", "--mode", "specific", "--items", "001,010", "--dry-run")
-        self.assertEqual(text.splitlines().count(hint), 1)
-        self.assertIn(hint, payload["warnings"])
+        self.assertEqual(report_lines(text).count(hint), 1)
+        self.assertNotIn(hint, payload["warnings"])
 
     def test_init_without_decision_pending_prints_no_hint(self):
         self.add_item("011", [PLACEMENT_LINE])

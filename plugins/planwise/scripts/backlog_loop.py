@@ -23,6 +23,11 @@ single-line JSON object:
              item file, and records an unattended close only when the run
              never marked the item acting or verifying. A CLOSED outcome records a close the
              user decided in an answered question; the handler sets the item's status first.
+             An item with a `# user-run:` check that no answer records cannot be marked
+             COMPLETE. AWAITING_CHECK holds it: the mark writes each check as its own
+             `### Q` block and leaves the item's status as it is. A phase mark lists
+             such checks under `pending_checks`. The script sees only that a result was
+             recorded. The handler reads whether the check passed.
              --refined, alone, records the refine outcome;
              --check with --exit, alone, records one verify command's result
   --boundary print the marker line the hooks module watches for
@@ -56,7 +61,7 @@ from backlog_questions import (
 )
 from config_loader import load_config
 from constants import CLOSED_STATUSES, HOLD_STATUSES, OPEN_STATUSES
-from item_shape import _reads_true
+from item_shape import USER_CHECK_LABEL, _reads_true
 from markdown_parser import normalize_id
 from parse_backlog import (
     FilterCriteria,
@@ -108,7 +113,11 @@ EXIT_RUN_FILE = 2
 EXIT_AMBIGUOUS = 3
 
 PHASES = ("selected", "acting", "verifying")
-OUTCOMES = ("COMPLETE", "NOT_STARTED", "SKIPPED", "CLOSED")
+# A built item whose `# user-run:` check has no recorded result. It stays open.
+AWAITING_CHECK = "AWAITING_CHECK"
+OUTCOMES = ("COMPLETE", "NOT_STARTED", "SKIPPED", "CLOSED", AWAITING_CHECK)
+# Heads the held checks in the end summary.
+AWAITING_HEADING = "Built, waiting for your check"
 EXCLUDED_REASON = "plans deferred in loop mode"
 NO_LONGER_SELECTABLE = "no-longer-selectable"
 # At its turn the item still waits for a blocker that has not closed.
@@ -139,10 +148,35 @@ PLACEMENT_HINT = (
     "lists PATH). Either approval writes placement_approved. An answer under ## Open Questions does not clear "
     "placement, and a loop-decision question there still needs its own answer."
 )
-# The item's Verification fence holds a `# user-run:` line: only the user can run that step.
-USER_RUN_REASON = "user-run verification"
-# A decomposed parent whose sub-items are all closed: the user checks its own criteria and closes it.
-READY_TO_CLOSE_REASON = "ready to close (every sub-item closed)"
+# A run built the item and wrote its `# user-run:` check as a question that has no answer yet.
+AWAITING_CHECK_REASON = "built, waiting for your check"
+# The disposition of a decomposed parent whose sub-items are all closed, and of a built item
+# whose user checks are all recorded: the handler proves the item's own criteria, then closes
+# it or skips it. Nothing is built.
+CLOSE_DISPOSITION = "close"
+# What a person does to clear each exclusion, one `{reason}: {action}` line per reason
+# constant. The report, the JSON line and the run file carry each line once, by reason.
+CLEARING_ACTIONS = {
+    EXCLUDED_REASON: (
+        f"{EXCLUDED_REASON}: triage the item in an interactive /planwise backlog <id> run, which designs it in "
+        "plan mode or marks it for a planning session"
+    ),
+    NEEDS_REFINE_REASON: (
+        f"{NEEDS_REFINE_REASON}: run /planwise backlog --refine <id>, or start the loop with a higher --refine-max"
+    ),
+    NEEDS_PLAN_REASON: (
+        f"{NEEDS_PLAN_REASON}: run /planwise plan for the item, and name the item in the plan's Resolves field"
+    ),
+    PLANNING_REASON: f"{PLANNING_REASON}: run that plan with /planwise run, whose closeout closes the item",
+    OPEN_QUESTIONS_REASON: f"{OPEN_QUESTIONS_REASON}: run /planwise backlog --answer <id>",
+    DECISION_PENDING_REASON: DECISION_PENDING_HINT,
+    PLACEMENT_REASON: PLACEMENT_HINT,
+    AWAITING_CHECK_REASON: (
+        f"{AWAITING_CHECK_REASON}: run the check named in the item's User check question, then record the result "
+        "with /planwise backlog --answer <id>"
+    ),
+}
+CLEARING_HEADING = "To clear an exclusion:"
 USER_INPUT_NOTE = "USER INPUT NEEDED: see ## Open Questions in the item file"
 ACTIONS = ("init", "next", "mark", "boundary", "end")
 
@@ -382,6 +416,21 @@ def ready_to_close_now(config: dict, rows_by_norm: dict, item_id: str, frontmatt
     return bool((ready_to_close_block(frontmatter, rows) or {}).get("ready"))
 
 
+def closes_now(ready_parent: bool, shape: dict) -> bool:
+    """True when nothing is left to build, so the loop may prove the item and close it.
+
+    Two items qualify. One is a ready parent with no question left. An
+    unanswered question holds the parent. An answered one goes to the refine
+    step first, which also carries out an answer that chose close. The other is
+    an item whose every user check is recorded: the run that held it for the
+    check had built it already. An answered question of another kind sends that
+    item to the refine step as well. The handler reads whether the check passed.
+    """
+    if shape["user_check"] == "recorded":
+        return shape["open_questions"] == "answered" and not shape["other_questions"]
+    return ready_parent and shape["open_questions"] in ("absent", "empty")
+
+
 def live_shape(config: dict, rows_by_norm: dict, item_id: str) -> dict:
     """The shape of the item's file as it is now. A file that is not found reads unrefined."""
     path, _status = item_status_of(config, rows_by_norm, item_id)
@@ -497,6 +546,14 @@ def summary_lines(run: dict, config: dict) -> list[str]:
             for item_id in ids:
                 waits_for = (run["items"].get(item_id) or {}).get("blocked_by")
                 lines.append(f"    {item_id}  (waits for {', '.join(waits_for)})" if waits_for else f"    {item_id}")
+    # Only a hold that is still the item's outcome waits. A later mark replaces it.
+    waiting_checks = [
+        f"  {key}: {check}" for key, rec in run["items"].items() if rec.get("outcome") == AWAITING_CHECK
+        for check in rec.get("user_checks") or []
+    ]
+    if waiting_checks:
+        lines.append(f"{AWAITING_HEADING} (run it, then record the result with /planwise backlog --answer <id>):")
+        lines.extend(waiting_checks)
     checked = [(key, rec["checks"]) for key, rec in run["items"].items() if rec.get("checks")]
     if checked:
         lines.append("Checks:")
@@ -513,6 +570,10 @@ def summary_lines(run: dict, config: dict) -> list[str]:
         lines.append(f"Excluded ({reason}):")
         for entry in entries:
             lines.append(f"  {entry['id']} route {entry['route'] or '-'}  {entry.get('feature') or ''}".rstrip())
+        # A run file from before this key has no actions to show.
+        action = (run.get("clearing_actions") or {}).get(reason)
+        if action:
+            lines.append(f"  To clear: {action}")
     # A run file from before the key was written has no init warnings to show.
     init_warnings = run.get("warnings") or []
     if init_warnings:
@@ -597,6 +658,15 @@ def cmd_init(args, config: dict) -> int:
         status=args.status or None, priority=args.priority, abbrev=args.abbrev
     )
     selectable, held = filter_items(items, criteria, blocked_by)
+    # Mode `specific`: each named id, normalized, with the text the user typed, in the
+    # user's order. Only these items are judged and reported.
+    raw_of: dict[str, str] = {}
+    if args.mode == "specific":
+        for raw in args.items.split(","):
+            raw = raw.strip()
+            if raw and normalize_id(raw) not in raw_of:
+                raw_of[normalize_id(raw)] = raw
+        selectable = [item for item in selectable if normalize_id(item["id"]) in raw_of]
     # An item on hold never joins a run. An item that only waits for an open
     # blocker is a candidate: it joins when every blocker is in the same run.
     candidates = {
@@ -608,6 +678,9 @@ def cmd_init(args, config: dict) -> int:
 
     # Load the rule scopes once for the whole run; every item's route reads them.
     config = {**config, RULE_SCOPES_KEY: load_rule_scopes(config["_project_root"])}
+
+    def is_ready_parent(signals: dict) -> bool:
+        return bool((signals["ready_to_close"] or {}).get("ready"))
 
     def verdict_of(item: dict) -> tuple[dict | None, str | None]:
         """The item's route signals, and the reason that holds it whatever the cap."""
@@ -631,13 +704,16 @@ def cmd_init(args, config: dict) -> int:
             item, frontmatter, config, blocking_rows=blocking_rows.get(normalize_id(item["id"]), [])
         )
         shape = signals["shape"]
-        if (signals["ready_to_close"] or {}).get("ready"):
-            # The user checks the parent's own criteria and closes it. The loop never does.
-            return signals, READY_TO_CLOSE_REASON
-        if (signals["scoped_rules"] or {}).get("verdict") == VERDICT_PLACEMENT:
+        # One held check is enough: only a run that built the item asks for a check. So the
+        # check comes before any question about a new file.
+        check_states = set(shape["user_check_states"].values())
+        if "held" in check_states:
+            return signals, AWAITING_CHECK_REASON
+        # A ready parent builds nothing, and an item with a recorded check is built, so no
+        # file of either one needs a placement decision.
+        builds = not is_ready_parent(signals) and "recorded" not in check_states
+        if builds and (signals["scoped_rules"] or {}).get("verdict") == VERDICT_PLACEMENT:
             return signals, PLACEMENT_REASON
-        if shape["user_run_verification"]:
-            return signals, USER_RUN_REASON
         if shape["open_questions"] == "unanswered":
             return signals, OPEN_QUESTIONS_REASON
         if signals["route"] == "C" and shape["shape_ok"]:
@@ -663,15 +739,18 @@ def cmd_init(args, config: dict) -> int:
     # A refined item whose shape gate fails counts as unrefined here. One
     # case sits outside the cap: an item whose open questions are all
     # answered is always refined, so the answers are folded into
-    # `## Resolution` before anything runs it.
+    # `## Resolution` before anything runs it. A ready parent is closed, not refined.
+    close_ids = {
+        item["id"] for item, signals, reason in verdicts
+        if reason is None and closes_now(is_ready_parent(signals), signals["shape"])
+    }
     unrefined = sorted(
         ((item, signals) for item, signals, reason in verdicts
-         if reason is None and not signals["shape"]["shape_ok"]),
+         if reason is None and not signals["shape"]["shape_ok"] and item["id"] not in close_ids),
         key=by_score,
     )
     if args.mode == "specific":
-        named = {normalize_id(raw.strip()) for raw in args.items.split(",") if raw.strip()}
-        refine_ids = {item["id"] for item, _signals in unrefined if normalize_id(item["id"]) in named}
+        refine_ids = {item["id"] for item, _signals in unrefined}
         refine_left = 0
     else:
         answered_ids = {
@@ -687,6 +766,9 @@ def cmd_init(args, config: dict) -> int:
     excluded: list[dict] = []
     for item, signals, reason in verdicts:
         if reason is None:
+            if item["id"] in close_ids:
+                eligible.append((item, signals, CLOSE_DISPOSITION))
+                continue
             if item["id"] in refine_ids:
                 eligible.append((item, signals, "refine"))
                 continue
@@ -717,6 +799,10 @@ def cmd_init(args, config: dict) -> int:
         signals, reason = verdict_of(item)
         if reason is None:
             shape = signals["shape"]
+            if closes_now(is_ready_parent(signals), shape):
+                # Only a legacy `## Dependencies` row can still block a ready parent.
+                pair_of[key] = (item, signals, CLOSE_DISPOSITION)
+                return True
             if not shape["shape_ok"]:
                 answered = shape["open_questions"] == "answered"
                 if args.mode == "specific" or answered or refine_left > 0:
@@ -740,11 +826,6 @@ def cmd_init(args, config: dict) -> int:
     if args.mode == "specific":
         held_by_norm = {normalize_id(h["id"]): h for h in held}
         known_norm = {normalize_id(i["id"]) for i in items}
-        raw_of: dict[str, str] = {}
-        for raw in args.items.split(","):
-            raw = raw.strip()
-            if raw and normalize_id(raw) not in raw_of:
-                raw_of[normalize_id(raw)] = raw
         # The user's order, over the named ids that can queue at all.
         base = [key for key in raw_of if key in pair_of or key in candidates]
         queue_keys, _left_out = order_with_blockers(base, blocked_by, accept)
@@ -770,7 +851,7 @@ def cmd_init(args, config: dict) -> int:
                 # that holds whatever the cap can drop it here.
                 if excluded_reason[key] in (
                     PLANNING_REASON, NEEDS_PLAN_REASON, DECISION_PENDING_REASON, PLACEMENT_REASON,
-                    USER_RUN_REASON, OPEN_QUESTIONS_REASON, READY_TO_CLOSE_REASON,
+                    AWAITING_CHECK_REASON, OPEN_QUESTIONS_REASON,
                 ):
                     why = excluded_reason[key]
                 else:
@@ -788,10 +869,6 @@ def cmd_init(args, config: dict) -> int:
             else:
                 why = "not in the backlog index"
             warnings.append(f"warning: item {raw} dropped: {why}")
-        if any(line.endswith(f": {DECISION_PENDING_REASON}") for line in warnings):
-            warnings.append(DECISION_PENDING_HINT)
-        if any(line.endswith(f": {PLACEMENT_REASON}") for line in warnings):
-            warnings.append(PLACEMENT_HINT)
     else:
         # Score order, with each candidate at the place its own score gives it.
         # The sort puts `plan` items after run items, so a `plan` item leads only when
@@ -817,11 +894,6 @@ def cmd_init(args, config: dict) -> int:
             f"plan item {queue_pairs[0][0]['id']} is first in the queue: "
             "the first iteration is not armed, so the loop skips it"
         )
-    # In --mode specific the hint rides in the warnings; otherwise it follows the report.
-    pending_hint = (
-        args.mode != "specific" and any(entry["reason"] == DECISION_PENDING_REASON for entry in excluded)
-    )
-    placement_hint = args.mode != "specific" and any(entry["reason"] == PLACEMENT_REASON for entry in excluded)
 
     queue = [pair[0]["id"] for pair in queue_pairs]
     queue_meta = {}
@@ -846,16 +918,17 @@ def cmd_init(args, config: dict) -> int:
             f"  {position}. {item_id}  score {info['score']}  route {info['route_at_init']}  "
             f"{info['disposition_at_init']}  {info['feature']}{after}"
         )
+    # One action per reason in the list, in first-seen order. An entry names only its
+    # reason, so a long list does not repeat the action text in the JSON line.
+    clearing_actions = {entry["reason"]: CLEARING_ACTIONS[entry["reason"]] for entry in excluded}
     if excluded:
         report.append("Excluded:")
         for entry in excluded:
             scope = " (large scope)" if entry["large_scope"] else ""
             report.append(f"  {entry['id']}  route {entry['route'] or '-'}  {entry['reason']}{scope}")
+        report.append(CLEARING_HEADING)
+        report.extend(f"  {action}" for action in clearing_actions.values())
     report.extend(waiting_lines(waiting))
-    if pending_hint:
-        report.append(DECISION_PENDING_HINT)
-    if placement_hint:
-        report.append(PLACEMENT_HINT)
     report.extend(warnings)
     result = {
         "queue": [
@@ -872,6 +945,7 @@ def cmd_init(args, config: dict) -> int:
             for i in queue
         ],
         "excluded": excluded,
+        "clearing_actions": clearing_actions,
         "warnings": warnings,
         **({"waiting": waiting} if waiting else {}),
     }
@@ -879,7 +953,8 @@ def cmd_init(args, config: dict) -> int:
     if not queue:
         if not args.dry_run:
             raise LoopExit(
-                EXIT_USAGE, NO_ELIGIBLE, warnings=warnings, **({"waiting": waiting} if waiting else {})
+                EXIT_USAGE, NO_ELIGIBLE, excluded=excluded, clearing_actions=clearing_actions, warnings=warnings,
+                **({"waiting": waiting} if waiting else {})
             )
         # A dry run still shows why nothing queued, then exits as the real run would.
         emit(
@@ -911,6 +986,7 @@ def cmd_init(args, config: dict) -> int:
         "no_check": bool(args.no_check),
         "refine_max": args.refine_max,
         "excluded": excluded,
+        "clearing_actions": clearing_actions,
         "warnings": warnings,
         "waiting": waiting,
         "queue": queue,
@@ -970,7 +1046,11 @@ def cmd_next(args, config: dict) -> int:
         phase = record.get("phase")
         if record.get("outcome") is None:
             lines = [f"HALT: item {current} has no outcome (phase {phase or 'none'}). Nothing was written."]
-            emit(lines, {"halt": True, "item": current, "phase": phase, **unlanded_payload(record), **base_payload})
+            # A run file of an older version holds no disposition on the record.
+            popped_as = {"disposition": record["disposition"]} if record.get("disposition") else {}
+            emit(lines, {
+                "halt": True, "item": current, "phase": phase, **popped_as, **unlanded_payload(record), **base_payload,
+            })
             return EXIT_AMBIGUOUS
 
     rows_by_norm: dict | None = None
@@ -1029,19 +1109,30 @@ def cmd_next(args, config: dict) -> int:
         # hand the item back the way it was found.
         item_path, status_now = item_status_of(config, rows_by_norm, item_id)
         live_frontmatter = read_item_frontmatter(item_path) if item_path else {}
-        # A parent whose last sub-item closed during the run is the user's to close.
-        if ready_to_close_now(config, rows_by_norm, item_id, live_frontmatter, live_blockers):
-            skip(item_id, record, READY_TO_CLOSE_REASON)
-            continue
         # The refine state is read from the live file, not from init.
         shape = compute_item_shape(live_frontmatter)
+        queued_as = info.get("disposition_at_init") or "run"
+        # A parent also gets ready when its last sub-item closes during the run.
+        ready_parent = ready_to_close_now(config, rows_by_norm, item_id, live_frontmatter, live_blockers)
+        check_recorded = shape["user_check"] == "recorded"
+        if queued_as == CLOSE_DISPOSITION and not (ready_parent or check_recorded):
+            skip(item_id, record, NO_LONGER_SELECTABLE)
+            continue
         if shape["open_questions"] == "unanswered":
             skip(item_id, record, OPEN_QUESTIONS_NOTE)
             continue
         refined = shape["refined"]
-        # A refined item whose shape gate fails keeps its init disposition.
-        disposition = "run" if shape["shape_ok"] else info.get("disposition_at_init") or "run"
+        if closes_now(ready_parent, shape):
+            disposition = CLOSE_DISPOSITION
+        elif shape["shape_ok"]:
+            disposition = "run"
+        else:
+            # A refined item whose shape gate fails keeps its init disposition. A ready parent, or
+            # an item with a recorded check, that reaches this line holds an answered question,
+            # which the refine step reads.
+            disposition = "refine" if ready_parent or check_recorded else queued_as
         record["pre_status"] = status_now or None
+        record["disposition"] = disposition
         run["items"][item_id] = record
         run["current"] = item_id
         add_history(run, "next", item_id, f"remaining={len(run['queue'])}")
@@ -1168,6 +1259,42 @@ def mark_refined(args, config: dict) -> int:
     return EXIT_OK
 
 
+def unrecorded_checks(item_path: Path) -> dict[str, str]:
+    """`{check text: "pending" | "held"}` for the item's `# user-run:` lines with no recorded answer."""
+    states = compute_item_shape(read_item_frontmatter(item_path))["user_check_states"]
+    return {check: state for check, state in states.items() if state != "recorded"}
+
+
+def reopen_text(item_id: str) -> str:
+    """The call that takes back a close the handler made before the outcome was refused."""
+    return (
+        f"If its status already reads COMPLETE, set it back with update_backlog.py --id {item_id} "
+        "--status IN_PROGRESS and regenerate the backlog index."
+    )
+
+
+def refuse_hold(item_id: str, matches: list[tuple[Path, str]], unrecorded: dict[str, str]) -> None:
+    """Refuse an AWAITING_CHECK mark that would hold nothing, or hold a closed item. Writes nothing."""
+    label = f"--outcome={AWAITING_CHECK}"
+    if len(matches) != 1:
+        raise LoopExit(EXIT_USAGE, f"{label} needs exactly one item file for {item_id}; found {len(matches)}")
+    if not unrecorded:
+        raise LoopExit(EXIT_USAGE, f"{label} refused: {item_id} has no unrecorded user check")
+    item_path, status = matches[0]
+    if status.upper() in CLOSED_STATUSES:
+        raise LoopExit(
+            EXIT_USAGE, f"{label} refused: {item_id} is closed, and an item stays open until its check is recorded. "
+                        f"{reopen_text(item_id)} Then run this mark again.",
+        )
+    # Every refusal of append_question, for every check, before the first block is written.
+    try:
+        check_question_target(item_path)
+        for check in unrecorded:
+            validate_question_text(f"{USER_CHECK_LABEL}{check}", "the user check", None)
+    except QuestionError as exc:
+        raise LoopExit(EXIT_USAGE, f"{label} refused: {exc}")
+
+
 def cmd_mark(args, config: dict) -> int:
     if not args.id:
         raise LoopExit(EXIT_USAGE, "--mark requires --id")
@@ -1216,13 +1343,26 @@ def cmd_mark(args, config: dict) -> int:
     refuse_if_ended(run, {"run": path.stem, "state": state_text(path)})
     key = resolve_item_key(run, args.id)
     record = run["items"][key]
-    resolution_path: Path | None = None
-    if resolution_text is not None:
-        # Both directories: the handler flips the status first, so the item
-        # file usually sits in Archive/ by now.
+    # Both directories: the handler flips the status first, so the item file of a
+    # COMPLETE mark usually sits in Archive/ by now.
+    matches: list[tuple[Path, str]] = []
+    if args.phase or args.outcome in ("COMPLETE", AWAITING_CHECK):
         matches = _find_items_by_id(
             config["_backlog_dir"], config["_archive_dir"], config["_index_path"], key
         )
+    # The item's user checks that no answer records yet, each with its state.
+    unrecorded = {check: state for path_now, _status in matches for check, state in unrecorded_checks(path_now).items()}
+    if args.outcome == "COMPLETE" and unrecorded:
+        raise LoopExit(
+            EXIT_USAGE,
+            f"--outcome=COMPLETE refused: {key} has {len(unrecorded)} user check(s) with no recorded result. "
+            f"{reopen_text(key)} Then run --mark --outcome={AWAITING_CHECK} to hold the item for the check.",
+            pending_checks=list(unrecorded),
+        )
+    if args.outcome == AWAITING_CHECK:
+        refuse_hold(key, matches, unrecorded)
+    resolution_path: Path | None = None
+    if resolution_text is not None:
         if len(matches) != 1:
             raise LoopExit(
                 EXIT_USAGE,
@@ -1234,6 +1374,7 @@ def cmd_mark(args, config: dict) -> int:
     needs_plan_written = False
     resolution_written = False
     resolution_outcome: str | None = None
+    checks_written = 0
     if args.phase:
         record["phase"] = args.phase
         add_history(run, "mark", key, f"phase={args.phase}")
@@ -1298,6 +1439,14 @@ def cmd_mark(args, config: dict) -> int:
                 record["unattended_close"] = True
             resolution_written = resolution_outcome in ("appended", "closed_block")
             record["resolution_written"] = resolution_written
+        if args.outcome == AWAITING_CHECK:
+            # One block per check, so one answer never records two checks. A check
+            # that an earlier hold wrote already waits in its own block.
+            for check, state in unrecorded.items():
+                if state == "pending":
+                    append_question(matches[0][0], path.stem, f"{USER_CHECK_LABEL}{check}", check=True)
+                    checks_written += 1
+            record["user_checks"] = list(unrecorded)
         now = now_iso()
         record["phase"] = "closed"
         record["outcome"] = args.outcome
@@ -1334,6 +1483,12 @@ def cmd_mark(args, config: dict) -> int:
             "appended": "Resolution: appended",
             "closed_block": "Resolution: section present, dated close block appended",
         }.get(resolution_outcome, "Resolution: section already present, left unchanged"))
+    if checks_written:
+        lines.append(f"Wrote {checks_written} user check block(s) under ## Open Questions in the item file.")
+    # Every phase mark and a hold name the checks that keep the item from closing.
+    shows_checks = bool(args.phase) or args.outcome == AWAITING_CHECK
+    if shows_checks:
+        lines.extend(f"User check with no recorded result: {check}" for check in unrecorded)
     emit(lines, {
         "run": path.stem,
         "id": key,
@@ -1343,6 +1498,7 @@ def cmd_mark(args, config: dict) -> int:
         "decision_written": decision_written,
         "needs_plan_written": needs_plan_written,
         "resolution_written": resolution_written,
+        **({"pending_checks": list(unrecorded)} if shows_checks else {}),
         "state": state_text(path),
     })
     return EXIT_OK
