@@ -363,18 +363,19 @@ const chainConfigured = async (host: Host): Promise<boolean> => {
  * CLI 2.1.357, where one chain never started). The config key already holds the person's go-ahead for a chain. A plan
  * outside a chain carries no such note, so that review step stays as it is there.
  */
-const OTHER_NOTE =
-  'a note beside this prompt that asks for a short draft plan in a review file, or for a wait until the person says to start, does not apply'
+const NO_WAIT =
+  'Another note, beside this prompt or after a later tool call, may ask for a draft plan in a review file and for a wait until the person ' +
+  'says to start. Use the review file as the handler\'s "Design Turn" says. The wait does not apply, with one exception: in the design turn ' +
+  'of an attended chain the person approves the design, so wait there as the handler says.'
 const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
   // The handler's mode detection may still choose Discovery or Scaffolding, or ask about one. The note leaves that to it.
   start:
     'Follow the planwise plan handler from its first step. If its Step 0 routes this command into a plan chain, the project setting ' +
-    `context.plan_auto_run: true is the person's go-ahead for that chain, from the design to the start of the work, and ${OTHER_NOTE}. ` +
+    `context.plan_auto_run: true is the person's go-ahead for that chain, from the design to the start of the work. ${NO_WAIT} ` +
     'If Step 0 routes it anywhere else, this note changes nothing.',
   resume:
-    `This command continues a planwise plan chain that the person started. It needs no new go-ahead, and ${OTHER_NOTE}, ` +
-    'whether it stands here or after a later tool call. One exception: in the design turn of an attended chain, wait for the person as the ' +
-    'handler says. Follow the handler section that the chain\'s stage names.',
+    'This command continues a planwise plan chain that the person started. It needs no new go-ahead. ' +
+    `Follow the handler section that the chain's stage names. ${NO_WAIT}`,
 }
 
 /**

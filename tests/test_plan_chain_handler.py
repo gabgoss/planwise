@@ -261,7 +261,10 @@ class ChainProcedureTests(unittest.TestCase):
         self.assertIn("go on in the same turn", unattended)
         # The person approves an attended chain's design, so that chain still waits for them.
         self.assertIn("end the turn", attended)
-        self.assertIn("go-ahead", attended)
+        self.assertIn("`/planwise plan --auto-resume <chain id>` approves the design", attended)
+        self.assertIn("exception to rule 2", attended)
+        # A re-entry keeps the file the person may have edited.
+        self.assertIn("never write a new design over it", clause)
         self.assertLess(start, design.index("Run `plan_build.py register`"))
 
     def test_unattended_design_turn_enters_the_worktree_before_plan_mode(self):

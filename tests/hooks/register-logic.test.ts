@@ -2067,6 +2067,7 @@ test('chain 49: a prompt that enters a chain carries the chain note after the no
     assert.equal(context.length, 2, label)
     assert.equal(context[0], BUILTIN_NOTE, 'the other note is left as it came')
     assert.ok(context[1]?.includes(words), label)
+    assert.ok(context[1]?.includes('Use the review file') && context[1].includes('design turn of an attended chain'), `${label}: shares the file, and keeps the attended approval`)
     assert.equal(context[1]?.includes('plan_auto_run'), o.config !== 'false', `${label}: a resume makes no claim about the config key`)
   }
 })

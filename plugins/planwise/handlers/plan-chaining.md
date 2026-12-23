@@ -67,7 +67,9 @@ The design turn writes the design source, registers the plan, and ends on the de
 1. Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`.
 2. Explore, then write the design to the review file the note names. Its first line is the chain line of item 3 above. Give the design the content that the author turn needs, even where the note asks for a short plan. The person can read it in the sidebar. When no note names a file, write the design as Branch 3 does.
 3. In an unattended chain, go on in the same turn: the file is the design source of the `register` step below. The note's wait for the person does not apply, as rule 5 of heading "Rules of Every Chain Turn" says.
-4. In an attended chain, end the turn and let the person comment in the sidebar. Their go-ahead takes the place of the plan-mode dialog. Then go on with the `register` step below.
+4. In an attended chain, end the turn and let the person comment in the sidebar. This turn end has no marker, the one exception to rule 2. Name the review file's path, and say that `/planwise plan --auto-resume <chain id>` approves the design and continues the chain. That command takes the place of the plan-mode dialog. A message that says to start counts as the same go-ahead: run `plan_chain.py --status --run <chain id>` first, then go on with the `register` step below.
+
+**When the design already waits in a review file.** On a re-entry with `registration: not run`, search `~/.claude/plans` for a `plan-for-review.md` whose first line names this chain id. When one exists, never write a new design over it. Read it again, because the person may have changed it, and go on with the `register` step below. The re-entry is the go-ahead.
 
 **Branch 2: a design given.** The input class is `design-file` or `design-text`. Do not enter plan mode. For `design-text`, write the inline text to a scratch file outside `{plans_dir}`, under the chain line of Branch 1. A `design-file` is the design source as is.
 
