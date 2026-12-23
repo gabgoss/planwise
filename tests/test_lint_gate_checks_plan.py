@@ -225,8 +225,12 @@ def test_check28_git_C_dot_does_not_cover_an_output_outside_the_repo(tmp_path):
     assert _found(tmp_path, 28) == []
 
 
+# A frozen copy of a session-sweep gate as existing plans hold it. It follows no live rule text.
 _BATTERY_3B = [
-    "#    3b. SESSION SWEEP (a closing task that legitimately owns the whole session's diff):",
+    (
+        "#    3b. SESSION SWEEP "
+        "(a closing task that legitimately owns the whole session's diff):"
+    ),
     (
         "git -C cloned-repos/planwise diff --name-only plugins/planwise/ | wc -l"
         "                       # MUST equal the SESSION's edited-file count"
