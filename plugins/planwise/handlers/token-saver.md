@@ -34,7 +34,9 @@ Resolve `config.yaml` by checking, in order:
 
 1. `planwise/config.yaml` (default planwise root)
 2. `*/config.yaml` one level down from project root
-3. If NOT found: announce, resolve `{plugin_root}` from this handler's location, invoke `init_project.py` with `--auto-from "token-saver"`, RE-RESOLVE, and fail loud if still missing.
+3. If NOT found, the subcommand decides:
+   - **`status`, or an empty subcommand with no `--plan`:** report that no planwise `config.yaml` was found in this directory, tell the user to run `/planwise init`, and **STOP**. Never initialize from `status`. It is read-only, and creating a project structure is a write the user did not ask for.
+   - **Any other form:** announce, resolve `{plugin_root}` from this handler's location, invoke `init_project.py` with `--auto-from "token-saver"`, RE-RESOLVE, and fail loud if still missing.
 
 Resolution is exactly these two locations, checked from the invocation directory, and is never inferred from a path string. A `config.yaml` anywhere else belongs to another project and is never read.
 
