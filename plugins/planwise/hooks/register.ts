@@ -115,11 +115,13 @@ type Session = {
    */
   chainLaunch: ChainLaunch['kind'] | null
   /**
-   * True when the launch prompt of a session with no person at the dialog carries `--plan-mode`. The flag approves
-   * one plan, so an ExitPlanMode that ran clears it, and a failed one keeps it for the retry. It outlives an answer
-   * end, for a turn that a background notice wakes. Any other prompt clears it, and so does whatever clears `chainLaunch`.
+   * Set when the launch prompt of a session with no person at the dialog carries `--plan-mode`, or null. The flag
+   * approves one plan: `armed` answers its plan dialogs, and an ExitPlanMode that ran turns it to `used`. A failed one
+   * keeps it for the retry. In both states a build_plan call that needs permission is refused at once, not asked, so
+   * the plan files take the script's Bash form. It outlives an answer end, for a turn that a background notice wakes.
+   * Any other prompt clears it, and so does whatever clears `chainLaunch`.
    */
-  planLaunch: boolean
+  planLaunch: 'armed' | 'used' | null
   /**
    * The engine's own list of running background work, read from the last main-loop `classic.Stop`, or null
    * when no such event came since the last main-loop turn end. The engine fires it just before `turn.complete`.
@@ -378,17 +380,16 @@ const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
     `Follow the handler section that the chain's stage names. ${NO_WAIT}`,
 }
 
-const OTHER_NOTE =
-  'a note beside this prompt that asks for a short draft plan in a review file, or for a wait until the person says to start, does not apply'
-
 /**
  * The note a `--plan-mode` launch prompt carries when no person is at the dialog. The flag is the go-ahead for the one
  * plan, so a built-in request for a draft and a wait would stop the session with no one to answer it.
  */
 const PLAN_LAUNCH_NOTE =
   'Follow the planwise plan handler from its first step. If its Step 0 runs the plan-mode design pass, the --plan-mode flag is the person\'s ' +
-  `go-ahead to design this one plan and to write its plan files with no one present, and ${OTHER_NOTE}. ` +
-  'It is no go-ahead for the work the plan describes. If Step 0 ignores the flag, this note changes nothing.'
+  'go-ahead to design this one plan and to write its plan files with no one present. Another note, beside this prompt or after a later tool ' +
+  'call, may ask for a draft plan in a review file and for a wait until the person says to start. Write the design to that file, as the ' +
+  'handler\'s "Plan-Mode Design Pass" says, and go on to the plan files in the same turn: the wait does not apply. ' +
+  'The flag is no go-ahead for the work the plan describes. If Step 0 ignores the flag, this note changes nothing.'
 
 /** The origins that carry the person's own words: the terminal, a `claude --bg` launch included, and Remote Control. */
 const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
@@ -647,7 +648,7 @@ export function register(on: On, options: PluginOptions) {
     launchUntil: 0,
     launchCheck: null,
     chainLaunch: null,
-    planLaunch: false,
+    planLaunch: null,
     lastStop: null,
     noticeSinceStop: false,
     reentryQueued: false,
@@ -669,7 +670,13 @@ export function register(on: On, options: PluginOptions) {
   }
 
   /** Hands the unattended state to the build_plan permission step. */
-  const syncUnattended = (): void => setUnattended(session.autoTurn !== null || unattendedTurn() !== null)
+  const syncUnattended = (): void => setUnattended(session.autoTurn !== null || unattendedTurn() !== null || session.planLaunch !== null)
+
+  /** Sets or clears the plan-mode launch, and hands the unattended state to the build_plan permission step. */
+  const setPlanLaunch = (state: Session['planLaunch']): void => {
+    session.planLaunch = state
+    syncUnattended()
+  }
 
   /** Sets or clears the auto-turn flag, and hands it to the build_plan permission step. */
   const setAutoTurn = (run: AutoTurn | null): void => {
@@ -693,8 +700,7 @@ export function register(on: On, options: PluginOptions) {
   const clearChainLaunch = (): void => {
     session.launchCheck = null
     session.chainLaunch = null
-    session.planLaunch = false
-    syncUnattended()
+    setPlanLaunch(null)
   }
 
   /**
@@ -711,8 +717,9 @@ export function register(on: On, options: PluginOptions) {
       if (session.launchCheck !== check) return
       session.launchCheck = null
       if (!unattended || launch === null) {
-        session.planLaunch = planMode && (background || !session.interactive)
-        if (session.planLaunch) host.uiLog(PLAN_LAUNCH_ARMED, 'debug')
+        if (!planMode || (!background && session.interactive)) return
+        setPlanLaunch('armed')
+        host.uiLog(PLAN_LAUNCH_ARMED, 'debug')
         return
       }
       session.chainLaunch = launch.kind
@@ -1100,7 +1107,7 @@ export function register(on: On, options: PluginOptions) {
     session.launchUntil = 0
     if (kind === 'composer') clearChainLaunch()
     // The flag approved the plan of its own launch prompt. Only a completion notice carries that work on.
-    if (kind !== 'task-notification') session.planLaunch = false
+    if (kind !== 'task-notification') setPlanLaunch(null)
     if (launch !== null || planMode) checkLaunch(hostOf($), launch, planMode)
     if (kind === 'composer') {
       const held = session.heldResume
@@ -1275,7 +1282,7 @@ export function register(on: On, options: PluginOptions) {
     // A subagent's ask is never answered here.
     // A resume launch may run the design turn, whose plan dialogs the design boundary would have armed.
     // A `--plan-mode` launch with no person at the dialog approved its one plan in the prompt.
-    const launched = session.chainLaunch === 'resume' || session.planLaunch
+    const launched = session.chainLaunch === 'resume' || session.planLaunch === 'armed'
     const armed = session.planContext === 'none' && launched ? 'plan-session' : session.planContext
     const context = e.agent_id === undefined ? armed : 'none'
     const answer = decidePlanExit({ tool: e.tool_name, context })
@@ -1301,7 +1308,8 @@ export function register(on: On, options: PluginOptions) {
 
   // This event fires only for a call that succeeded. Leaving plan mode uses up the one plan the flag approved.
   on('classic.PostToolUse', { tool_name: 'ExitPlanMode' }, ($, e, next) => {
-    if (fieldOf(e, 'agent_id') === undefined || fieldOf(e, 'agent_id') === null) session.planLaunch = false
+    const agent = fieldOf(e, 'agent_id')
+    if ((agent === undefined || agent === null) && session.planLaunch === 'armed') setPlanLaunch('used')
     return next(e)
   }).catch(($, e, next) => {
     failed(hostOf($), 'classic.PostToolUse hook', failureText(next.error))
