@@ -249,6 +249,21 @@ class ChainProcedureTests(unittest.TestCase):
             with self.subTest(row=row[:60]):
                 self.assertTrue("row of references/auto-mode-policy.md" in row or "heading " in row, row)
 
+    def test_the_design_turn_shares_the_review_file_when_the_host_refuses_plan_mode(self):
+        design = _section(_read(CHAIN), "Design Turn")
+        start = design.index("**When the host shows plans in a sidebar.**")
+        clause = design[start:design.index("**Branch 2:", start)]
+        self.assertIn("write the design to the review file the note names", clause)
+        self.assertIn("Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`", clause)
+        rows = clause.splitlines()
+        unattended = next(row for row in rows if "In an unattended chain" in row)
+        attended = next(row for row in rows if "In an attended chain" in row)
+        self.assertIn("go on in the same turn", unattended)
+        # The person approves an attended chain's design, so that chain still waits for them.
+        self.assertIn("end the turn", attended)
+        self.assertIn("go-ahead", attended)
+        self.assertLess(start, design.index("Run `plan_build.py register`"))
+
     def test_unattended_design_turn_enters_the_worktree_before_plan_mode(self):
         design = _section(_read(CHAIN), "Design Turn")
         self.assertLess(design.index("call `EnterWorktree`"), design.index("Call `EnterPlanMode`"))

@@ -372,8 +372,9 @@ const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
     `context.plan_auto_run: true is the person's go-ahead for that chain, from the design to the start of the work, and ${OTHER_NOTE}. ` +
     'If Step 0 routes it anywhere else, this note changes nothing.',
   resume:
-    `This command continues a planwise plan chain that the person started. It needs no new go-ahead, and ${OTHER_NOTE}. ` +
-    'Follow the handler section that the chain\'s stage names.',
+    `This command continues a planwise plan chain that the person started. It needs no new go-ahead, and ${OTHER_NOTE}, ` +
+    'whether it stands here or after a later tool call. One exception: in the design turn of an attended chain, wait for the person as the ' +
+    'handler says. Follow the handler section that the chain\'s stage names.',
 }
 
 /**
