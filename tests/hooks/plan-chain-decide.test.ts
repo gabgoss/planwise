@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chainKeyOf, chainLaunchOf, checkChainState, decideChain, gateDecision } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
+import { chainKeyOf, chainLaunchOf, checkChainState, decideChain, gateDecision, planModeLaunchOf } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
 import type { ChainGate } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
 import type { ChainMarker } from '../../plugins/planwise/hooks/plan-chain/parse-marker.ts'
 
@@ -196,4 +196,30 @@ test('chainLaunchOf: the prompts that enter a chain, and those that do not', () 
     [undefined, null],
   ]
   for (const [text, want] of cases) assert.deepEqual(chainLaunchOf(text), want, String(text))
+})
+
+test('planModeLaunchOf: the flag counts as a whole word of a Standard plan prompt', () => {
+  const cases: [unknown, boolean][] = [
+    ['/planwise:planwise plan --plan-mode Add a helper', true],
+    ['/planwise plan Add a helper --plan-mode', true],
+    ['/planwise plan MyPlan --plan-mode', true],
+    ['/planwise plan --plan-mode', true],
+    ['/planwise plan Add a helper', false],
+    ['/planwise plan --plan-modes Add a helper', false],
+    ['/planwise plan --plan-mode --meta Consolidate the docs', false],
+    ['/planwise plan --scaffold ABC --plan-mode', false],
+    ['/planwise plan --plan-mode Add a scaffold command', true],
+    ['/planwise plan --auto-resume C1 --plan-mode', false],
+    ['/planwise run --plan-mode', false],
+    ['please use --plan-mode', false],
+    [undefined, false],
+  ]
+  // Twice: a global pattern that kept its position would answer the second pass differently.
+  for (const [text, want] of [...cases, ...cases]) assert.equal(planModeLaunchOf(text), want, String(text))
+})
+
+test('chainLaunchOf: the plan-mode flag is no part of the input', () => {
+  assert.deepEqual(chainLaunchOf('/planwise plan --plan-mode Add a helper'), { kind: 'start', file: null })
+  assert.deepEqual(chainLaunchOf('/planwise plan MyPlan --plan-mode'), { kind: 'start', file: 'MyPlan' })
+  assert.equal(chainLaunchOf('/planwise plan --plan-mode'), null)
 })

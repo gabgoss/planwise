@@ -138,7 +138,7 @@ This status is the **execution gate**. The `/planwise run` command checks this b
 
 Before gathering information, check the user's prompt for **Discovery Mode** and **Scaffolding Mode** indicators. Check Discovery first — it is upstream of Scaffolding.
 
-**Input class.** Classify the argument once, before mode detection. An `--auto-resume <chain id>` argument is no input and is never classified. An argument that names an existing file is a design file. Inline text with a markdown heading line, or over 200 words, is an inline design. A single token with no spaces is a plan name, and goes straight to Step 1 as before. Any other text is a bare prompt.
+**Input class.** Classify the argument once, before mode detection. Take the `--plan-mode` flag out first. An `--auto-resume <chain id>` argument is no input and is never classified. An argument that names an existing file is a design file. Inline text with a markdown heading line, or over 200 words, is an inline design. A single token with no spaces is a plan name, and goes straight to Step 1 as before. Any other text is a bare prompt.
 
 **Plan chain.** Read `context.plan_auto_run` from `config.yaml`, and read an absent key as false.
 - With the argument `--auto-resume <chain id>`, read [`plan-chaining.md`](plan-chaining.md) and run the section that the chain's stage names. Check this first, and start no new chain.
@@ -150,8 +150,9 @@ Before gathering information, check the user's prompt for **Discovery Mode** and
 
 | Indicator | Action |
 |-----------|--------|
-| `--plan-mode` flag, and the mode detection below, phrases and implicit indicators included, resolves to Standard, in an interactive session with Auto Mode not active | Run the two-turn flow below |
-| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs an interactive Standard plan`, then continue |
+| `--plan-mode` flag, and the mode detection below, phrases and implicit indicators included, resolves to Standard, in an interactive session with Auto Mode not active that is no background session | Run the two-turn flow below |
+| `--plan-mode` flag, a Standard result, in a background session (`claude --bg`) or a non-interactive one (`claude -p`), Auto Mode active or not, and the tool list holds both `EnterPlanMode` and `ExitPlanMode` (a name in the deferred-tools list counts as present) | Do turn 2 of the flow below now, in this turn, and print no marker line. In a background session whose working directory is no git worktree yet (`git rev-parse --git-dir` and `--git-common-dir` print the same folder), call `EnterWorktree` first. The hooks module answers both dialogs of this launch prompt |
+| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs a Standard plan and a session that offers plan mode`, then continue |
 | No `--plan-mode` flag, `context.plan_auto_run` false, a bare prompt by Step 0's input class (a multi-word prompt, never a single-token plan name), and mode detection resolves to Standard in an interactive session with Auto Mode not active | Plan mode is the default entry. When the tool list holds `EnterPlanMode` (a name in the deferred-tools list counts as present), call it in this turn, design, write the plan-mode file and call `ExitPlanMode`. The person answers its dialog. Then continue with Steps 1-9 as turn 2 does |
 
 The flag runs ahead of mode detection only to be noticed. Turn 1 first finishes the rest of Step 0's mode detection. It runs the flow only when the result is Standard. Any other mode prints the ignored line and continues.

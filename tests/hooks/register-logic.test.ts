@@ -2098,3 +2098,109 @@ test('chain 51: a chain command that the person did not send never carries the c
     }
   }
 })
+
+// A `--plan-mode` launch prompt with no person at the dialog. Measured 2026-12-23 on CLI 2.1.357: under `claude -p` with a
+// permission prompt tool, an allow with `updatedInput: {}` leaves plan mode, and a bare allow does not.
+const PLAN_LAUNCH = '/planwise:planwise plan --plan-mode Add a helper'
+
+test('plan launch 1: a background launch with the flag answers one plan, then leaves the next dialog alone', async () => {
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertAnswered(h, 'EnterPlanMode')
+  await assertAnswered(h)
+  assert.ok(h.logs.includes('plan exit: answered ExitPlanMode (context=plan-session, mode=previous)'))
+  await assertAnswered(h) // The first call failed after the allow, so no PostToolUse came: the retry is answered too.
+  h.run('classic.PostToolUse', { tool_name: 'ExitPlanMode', agent_id: 'a1' })
+  await assertAnswered(h)
+  h.run('classic.PostToolUse', { tool_name: 'ExitPlanMode' })
+  await assertLeftToUser(h, 'EnterPlanMode')
+  await assertLeftToUser(h)
+})
+
+test('plan launch 2: the arming outlives an answer end, for a turn that a background notice wakes', async () => {
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertAnswered(h, 'EnterPlanMode')
+  h.complete('Waiting for the exploration agents.')
+  submit(h, WORKFLOW_NOTICE)
+  h.run('turn.start', {})
+  await assertAnswered(h)
+})
+
+test('plan launch 3: a session that is not interactive answers too, and its turn end clears the arming', async () => {
+  const start = async () => {
+    const h = autoHarness(configOf('false'), { env: async () => undefined, usage: usageOf(10), configRoot: '/proj' })
+    await h.run('session.start', { isInteractive: false })
+    submit(h, { text: PLAN_LAUNCH, wait: false, origin: { kind: 'sdk' } })
+    h.run('turn.start', {})
+    return h
+  }
+  await assertAnswered(await start())
+  const ended = await start()
+  await assertAnswered(ended, 'EnterPlanMode')
+  ended.complete('The plan is written.')
+  await assertLeftToUser(ended)
+})
+
+test('plan launch 4: no flag, a terminal session, a later prompt, a Discovery call and a subagent leave the dialog to the person', async () => {
+  const cases: [string, LaunchCase][] = [
+    ['no flag', { prompt: START }],
+    ['a terminal session', { prompt: PLAN_LAUNCH, env: async () => undefined }],
+    ['a plan prompt typed after another prompt', { prompt: PLAN_LAUNCH, before: (h) => submit(h, typed('hello')) }],
+    ['a session that holds a prompt already', { prompt: PLAN_LAUNCH, turns: 1 }],
+    ['a Discovery call', { prompt: '/planwise plan --plan-mode --meta Consolidate the docs' }],
+  ]
+  for (const [, o] of cases) await assertLeftToUser(await launch({ config: 'false', ...o }))
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertLeftToUser(h, 'ExitPlanMode', { agent_id: 'a1' })
+  await assertAnswered(h)
+})
+
+test('plan launch 5: any prompt but a notice, an error end and a session end each clear the arming', async () => {
+  const ends: ((h: Harness) => unknown)[] = [
+    (h) => submit(h, typed('use a table')),
+    (h) => submit(h, { text: 'another plugin speaks', origin: { kind: 'plugin', name: 'other' } }),
+    (h) => h.run('turn.complete', { reason: 'error', answer: '' }),
+    (h) => h.run('classic.SessionEnd', {}),
+  ]
+  for (const end of ends) {
+    const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+    await assertAnswered(h, 'EnterPlanMode')
+    end(h)
+    await assertLeftToUser(h)
+  }
+})
+
+test('plan launch 6: questions and other permission prompts stay with a person who may attach', async () => {
+  await assertCleared(await launch({ prompt: PLAN_LAUNCH, config: 'false' }), 'a plan-mode launch')
+})
+
+test('plan launch 7: with plan_auto_run on, a prompt starts the chain and a plan name keeps the flag', async () => {
+  await assertChainDenies(await launch({ prompt: PLAN_LAUNCH }), 'the chain start turn')
+  await assertAnswered(await launch({ prompt: '/planwise plan MyPlan --plan-mode' }))
+})
+
+test('plan launch 8: the launch carries its own note beside the built-in one, only with no person at the dialog', async () => {
+  const cases: [string, Record<string, unknown>, LaunchCase & { interactive?: boolean }, string | null][] = [
+    ['a background launch', typed(PLAN_LAUNCH), { config: 'false' }, 'the --plan-mode flag is the person\'s go-ahead'],
+    ['a claude -p launch', { ...typed(PLAN_LAUNCH), origin: { kind: 'sdk' } }, { config: 'false', env: async () => undefined, interactive: false }, 'no go-ahead for the work'],
+    ['a chain launch, which keeps the chain note', typed(PLAN_LAUNCH), {}, 'context.plan_auto_run: true'],
+    ['a terminal session', typed(PLAN_LAUNCH), { config: 'false', env: async () => undefined }, null],
+    ['no flag', typed(START), { config: 'false' }, null],
+  ]
+  for (const [label, e, o, words] of cases) {
+    const h = autoHarness(configOf(o.config ?? 'true'), { configRoot: '/proj', env: o.env ?? BACKGROUND })
+    await h.run('session.start', { isInteractive: o.interactive ?? true })
+    const context = await contextOf(h, { ...e, context: [BUILTIN_NOTE] })
+    assert.equal(context[0], BUILTIN_NOTE, label)
+    assert.equal(context.length, words === null ? 1 : 2, label)
+    if (words !== null) assert.ok(context[1]?.includes(words), label)
+  }
+})
+
+test('plan launch 9: a flag the person did not send neither arms the dialogs nor carries the note', async () => {
+  for (const origin of [{ kind: 'peer' }, { kind: 'channel', server: 'slack' }, { kind: 'scheduled-trigger' }, { kind: 'unclassified' }, { kind: 'plugin', name: 'other' }, undefined]) {
+    const h = autoHarness(configOf('false'), { configRoot: '/proj', env: BACKGROUND })
+    await h.run('session.start', { isInteractive: true })
+    assert.deepEqual(await contextOf(h, { text: PLAN_LAUNCH, wait: false, origin, context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], JSON.stringify(origin))
+    await assertLeftToUser(h)
+  }
+})

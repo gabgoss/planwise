@@ -281,7 +281,24 @@ class KeyOffBlastRadiusTests(unittest.TestCase):
         lines = _lines(PLAN)
         row = next(line for line in lines if line.startswith("| `--plan-mode` flag, and the mode detection below"))
         self.assertIn("Run the two-turn flow below", row)
-        self.assertIn("| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs an interactive Standard plan`, then continue |", lines)
+        self.assertIn("| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs a Standard plan and a session that offers plan mode`, then continue |", lines)
+
+    def test_plan_mode_flag_runs_in_one_turn_with_no_person_at_the_dialog(self):
+        row = next(line for line in _lines(PLAN) if line.startswith("| `--plan-mode` flag, a Standard result, in a background session"))
+        self.assertIn("(`claude -p`)", row)
+        self.assertIn("the tool list holds both `EnterPlanMode` and `ExitPlanMode`", row)
+        action = row.split(" | ")[1]
+        self.assertIn("in this turn, and print no marker line", action)
+        self.assertIn("is no git worktree yet", action)
+        self.assertIn("call `EnterWorktree` first", action)
+
+    def test_a_background_session_matches_one_plan_mode_row(self):
+        two_turn = next(line for line in _lines(PLAN) if line.startswith("| `--plan-mode` flag, and the mode detection below"))
+        self.assertIn("that is no background session", two_turn)
+
+    def test_the_input_class_ignores_the_plan_mode_flag(self):
+        line = next(line for line in _lines(PLAN) if line.startswith("**Input class.**"))
+        self.assertIn("Take the `--plan-mode` flag out first.", line)
 
 
 # The review handler's chain text. Every line that names the chain carries this condition.
