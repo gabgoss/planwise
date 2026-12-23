@@ -378,6 +378,9 @@ const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
     `Follow the handler section that the chain's stage names. ${NO_WAIT}`,
 }
 
+const OTHER_NOTE =
+  'a note beside this prompt that asks for a short draft plan in a review file, or for a wait until the person says to start, does not apply'
+
 /**
  * The note a `--plan-mode` launch prompt carries when no person is at the dialog. The flag is the go-ahead for the one
  * plan, so a built-in request for a draft and a wait would stop the session with no one to answer it.
