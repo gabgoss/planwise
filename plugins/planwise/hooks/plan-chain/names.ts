@@ -32,7 +32,13 @@ export const CHAIN_MODES = ['attended', 'unattended'] as const
 export type ChainMode = (typeof CHAIN_MODES)[number]
 
 /** The top-level state keys the module reads, each as the script writes it. */
-export const CHAIN_STATE_KEYS = { runId: 'run_id', seq: 'seq', stage: 'stage', mode: 'mode', gate: 'gate', stop: 'stop' } as const
+export const CHAIN_STATE_KEYS = { runId: 'run_id', seq: 'seq', stage: 'stage', mode: 'mode', gate: 'gate', stop: 'stop', session: 'session' } as const
+
+/** The keys of a handed-off chain's `handoff` record that the module reads, as the script writes them. */
+export const CHAIN_HANDOFF_KEYS = { handoff: 'handoff', marker: 'marker' } as const
+
+/** The folder of chain state files under the plans dir, as `plan_chain.py` names it. */
+export const CHAINS_DIRNAME = 'Plan-Chains'
 
 /** The keys inside the state's `gate` record, each as the script writes it. */
 export const CHAIN_GATE_KEYS = { kind: 'kind', limit: 'limit' } as const

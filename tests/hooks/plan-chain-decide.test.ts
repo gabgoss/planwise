@@ -171,17 +171,17 @@ test('gateDecision: a missing gate and a tokens gate with no limit compact', () 
 })
 
 test('chainLaunchOf: the prompts that enter a chain, and those that do not', () => {
-  const start = (file: string | null = null) => ({ kind: 'start', file })
-  const resume = { kind: 'resume', file: null }
+  const start = (file: string | null = null) => ({ kind: 'start', file, chain: null })
+  const resume = (chain: string) => ({ kind: 'resume', file: null, chain })
   const cases: [unknown, unknown][] = [
     ['/planwise:planwise plan Add a word-count helper', start()],
     ['/planwise plan # Design\n\nA heading line.', start()],
     ['/planwise plan docs/design.md', start('docs/design.md')],
     ['/planwise plan @DESIGN', start('DESIGN')],
     ['/planwise plan MyPlan', start('MyPlan')],
-    ['/planwise plan --auto-resume 20261223-100000', resume],
-    ['/planwise review --chain 20261223-100000', resume],
-    ['/planwise:planwise review --chain C:/p/Plan-Chains/C1.json', resume],
+    ['/planwise plan --auto-resume 20261223-100000', resume('20261223-100000')],
+    ['/planwise review --chain 20261223-100000', resume('20261223-100000')],
+    ['/planwise:planwise review --chain C:/p/Plan-Chains/C1.json', resume('C:/p/Plan-Chains/C1.json')],
     ['/planwise review Plans/MyPlan', null],
     ['/planwise plan', null],
     ['/planwise plan --auto-resume', null],
@@ -219,7 +219,7 @@ test('planModeLaunchOf: the flag counts as a whole word of a Standard plan promp
 })
 
 test('chainLaunchOf: the plan-mode flag is no part of the input', () => {
-  assert.deepEqual(chainLaunchOf('/planwise plan --plan-mode Add a helper'), { kind: 'start', file: null })
-  assert.deepEqual(chainLaunchOf('/planwise plan MyPlan --plan-mode'), { kind: 'start', file: 'MyPlan' })
+  assert.deepEqual(chainLaunchOf('/planwise plan --plan-mode Add a helper'), { kind: 'start', file: null, chain: null })
+  assert.deepEqual(chainLaunchOf('/planwise plan MyPlan --plan-mode'), { kind: 'start', file: 'MyPlan', chain: null })
   assert.equal(chainLaunchOf('/planwise plan --plan-mode'), null)
 })
