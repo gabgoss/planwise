@@ -112,6 +112,35 @@ export const findConfig = async (fs: ConfigFs, root: string): Promise<{ text: st
 }
 
 /**
+ * Find the config as the Python loader does: from the start directory upward, up to and including the first
+ * directory that holds a `.git` file or folder.
+ *
+ * @param fs the file table
+ * @param start the absolute directory to start from
+ * @returns the config text and its directory, or null when the walk finds none
+ */
+export const findConfigUpward = async (fs: ConfigFs, start: string): Promise<{ text: string; dir: string } | null> => {
+  let dir = start.replaceAll('\\', '/').replace(/\/+$/, '')
+  for (;;) {
+    const found = await findConfig(fs, dir)
+    if (found !== null) return found
+    if (await fs.exists(dir + '/.git')) return null
+    const cut = dir.lastIndexOf('/')
+    // A drive or a root has no parent to look in.
+    if (cut <= 0 || !dir.slice(0, cut).includes('/')) return null
+    dir = dir.slice(0, cut)
+  }
+}
+
+/**
+ * Whether raw scalar text is a true boolean to the Python loader. A quoted word is a string there, never a boolean.
+ *
+ * @param raw the text `readRawScalar` returned, quotes kept
+ * @returns true for an unquoted true spelling
+ */
+export const isYamlTrue = (raw: string | undefined): boolean => raw !== undefined && YAML_TRUE.has(raw.trim())
+
+/**
  * Resolve the drafts directory as the Python config loader does. The base is the directory that
  * holds the config file. The relative name is `project.feedback_dir`, or `Feedback/Feedback-Drafts`
  * when it is absent or blank. An absolute value is kept as given. Backslashes become forward slashes.

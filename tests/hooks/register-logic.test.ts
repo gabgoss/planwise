@@ -90,6 +90,14 @@ const harness = (
     configRoot?: string
     /** The `$.session.usage()` script. Absent, the read throws, as on a build without the call. */
     usage?: () => Promise<unknown>
+    /** The `$.env.get` script. Absent, every variable reads '1'. */
+    env?: (name: string) => Promise<string | undefined>
+    /** The prompts the session already holds. */
+    turns?: number
+    /** Paths that exist beside the config. */
+    paths?: string[]
+    /** The session root, when it is not the config root. */
+    root?: string
   } = {},
 ) => {
   const hooks = new Map<string, { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown }>()
@@ -127,17 +135,18 @@ const harness = (
     },
     session: {
       compact: (o?: unknown) => (calls.compact++, steers.push(o), (opts.compact ?? (async () => ({})))()),
-      root: async () => opts.configRoot ?? Promise.reject(new Error('no root')),
+      root: async () => opts.root ?? opts.configRoot ?? Promise.reject(new Error('no root')),
+      turns: async () => opts.turns ?? 0,
       usage: () => (opts.usage ?? (async () => Promise.reject(new Error('no usage'))))(),
     },
     command: { run: (o?: unknown) => (calls.runCommand++, issued.push(o), (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
     fs: {
       read: (path: string) => (reads.push(path), (opts.read ?? (async () => runFile('plan')))(path)),
-      exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml'),
+      exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml' || (opts.paths ?? []).includes(path)),
       list: async () => [],
     },
     ui: { log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')) },
-    env: { get: async () => '1' },
+    env: { get: opts.env ?? (async () => '1') },
   }
   register(on, {})
   const run = (name: string, e: Record<string, unknown>, next: (e: unknown) => unknown = (x) => x) =>
@@ -1896,4 +1905,141 @@ test('chain 19: the design arming expires when no turn starts in time', async ()
   const { answer, nexts } = await h.ask('ExitPlanMode')
   assert.equal(answer, 'NEXT')
   assert.equal(nexts.length, 1)
+})
+
+// The launch prompt of a background session. No marker precedes its turn, so no boundary sets the chain turn. Under
+// `claude --bg` a question asked there waited with no end (measured 2026-12-23 on CLI 2.1.357: the session read `waiting`,
+// `input needed`). The launch prompt reads `composer`, as a typed one does, and comes just after the session start.
+const BACKGROUND = async (name: string) => (name === 'CLAUDE_JOB_DIR' ? 'C:/Users/x/.claude/jobs/186e7527' : undefined)
+const START = '/planwise:planwise plan Add a helper. Ask me one question first.'
+const RESUME = '/planwise:planwise plan --auto-resume C1'
+const configOf = (value: string) => ({ '/proj/planwise/config.yaml': `project:\n  name: "x"\ncontext:\n  skip_review: true\n  plan_auto_run: ${value}  # run the chain\n` })
+type LaunchCase = Pick<NonNullable<Parameters<typeof harness>[0]>, 'env' | 'turns' | 'paths' | 'root' | 'commands' | 'list'> & { prompt?: string; config?: string; files?: Record<string, string>; before?: (h: Harness) => unknown }
+/** Runs a session start and its launch prompt, up to the first tool call of the turn. */
+const launch = async (o: LaunchCase = {}) => {
+  const h = autoHarness({ ...configOf(o.config ?? 'true'), ...o.files }, { usage: usageOf(10), configRoot: '/proj', ...o, env: o.env ?? BACKGROUND })
+  try {
+    await h.run('session.start', { isInteractive: true })
+  } catch (error) {
+    h.caught('session.start', error, false)
+  }
+  await o.before?.(h)
+  submit(h, typed(o.prompt ?? START))
+  h.run('turn.start', {})
+  return h
+}
+const denyText = async (h: Harness) => String(((await askQuestion(h)).answer as { deny?: unknown }).deny)
+
+test('chain 41: from the first tool call of a background launch, a question, a permission prompt and a plan dialog are refused', async () => {
+  const h = await launch()
+  assert.ok((await denyText(h)).includes('the start turn asks nothing'), 'the first call waits for the launch check')
+  await assertChainDenies(h, 'start turn')
+  assert.equal(((await h.ask('ExitPlanMode')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
+  assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of a chain this session launched'))
+  const prompt = await launch()
+  assert.equal(((await prompt.ask('Bash')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny', 'a permission prompt waits for the check too')
+})
+
+test('chain 42: a launch that starts no unattended chain keeps its questions', async () => {
+  let skew = 0
+  const cases: [string, LaunchCase][] = [
+    ['a terminal session', { env: async () => undefined }],
+    ['a failed environment read', { env: async () => Promise.reject(new Error('no env')) }],
+    ['plan_auto_run off', { config: 'false' }],
+    ['a quoted true, which the loader reads as off', { config: '"true"' }],
+    ['a Discovery call', { prompt: '/planwise plan --meta Consolidate the docs' }],
+    ['a session that holds a prompt already, as after a reload', { turns: 1 }],
+    ['a plan name', { prompt: '/planwise plan MyPlan' }],
+    ['another command', { prompt: '/planwise backlog 12 13' }],
+    ['a plan prompt typed after another prompt', { before: (h) => submit(h, typed('hello')) }],
+    ['a plan prompt typed after the launch window', { before: () => void (skew = 10_001) }],
+  ]
+  const now = Date.now
+  Date.now = () => now() + skew
+  try {
+    for (const [label, o] of cases) await assertCleared(await launch(o), label)
+  } finally {
+    Date.now = now
+  }
+  assert.equal(skew, 10_001, 'the last case moved the clock')
+})
+
+test('chain 47: a launch is guarded with a design file, a yes in the config, a session root below it, and a failed start step', async () => {
+  const cases: [string, LaunchCase][] = [
+    ['a design file', { prompt: '/planwise plan docs/design.md', paths: ['/proj/docs/design.md'] }],
+    ['a design file with an at sign and no extension', { prompt: '/planwise plan @DESIGN', paths: ['/proj/DESIGN'] }],
+    ['a yes', { config: 'yes' }],
+    ['a session started in a subfolder', { root: '/proj/src/lib' }],
+    ['a review resume', { prompt: '/planwise review --chain C1', config: 'false' }],
+  ]
+  for (const [label, o] of cases) await assertChainDenies(await launch(o), label)
+  const below = await launch({ root: '/proj/sub/repo', paths: ['/proj/sub/repo/.git'] })
+  await assertCleared(below, 'the walk stops at a checkout root')
+})
+
+test('chain 48: a start hook that takes long, or fails, still leaves the launch prompt its window', async () => {
+  const h = autoHarness(configOf('true'), { env: BACKGROUND, usage: usageOf(10), configRoot: '/proj' })
+  const now = Date.now
+  let skew = 0
+  Date.now = () => now() + skew
+  try {
+    await h.run('session.start', { isInteractive: true }, async (x) => (skew += 60_000, x))
+    submit(h, typed(START))
+    await assertChainDenies(h, 'a slow start hook')
+  } finally {
+    Date.now = now
+  }
+  const f = autoHarness(configOf('true'), { env: BACKGROUND, usage: usageOf(10), configRoot: '/proj' })
+  const error = new Error('start failed')
+  await assert.rejects(async () => f.run('session.start', { isInteractive: true }, () => { throw error }))
+  f.caught('session.start', error, true)
+  submit(f, typed(START))
+  await assertChainDenies(f, 'a failed start hook')
+})
+
+test('chain 43: a typed prompt, an error end, a session end and a marker each clear the launch flag', async () => {
+  const taken = await launch()
+  submit(taken, typed('use a table'))
+  await assertCleared(taken, 'a typed prompt, while the check still runs')
+  const later = await launch()
+  await assertChainDenies(later, 'control')
+  submit(later, typed(START))
+  await assertCleared(later, 'a person who attached and typed a plan prompt')
+  const failed = await launch()
+  await assertChainDenies(failed, 'control')
+  failed.run('turn.complete', { reason: 'error', answer: '' })
+  await assertCleared(failed, 'an error end')
+  const closed = await launch()
+  closed.run('classic.SessionEnd', {})
+  await assertCleared(closed, 'a session end')
+  const stopped = await launch()
+  await assertChainDenies(stopped, 'control')
+  stopped.complete('Stopped.\n' + chainMarker('stopped', 2))
+  await assertCleared(stopped, 'an ended chain marker')
+})
+
+test('chain 44: the start marker hands the guard to the chain turn of its boundary', async () => {
+  const h = await launch({ files: { [CHAIN_STATE]: chainState('design', 1) } })
+  await assertChainDenies(h, 'start turn')
+  h.complete('Chain started.\n' + chainMarker('design', 1))
+  await h.fire()
+  assert.ok((await denyText(h)).includes('stop the chain'), 'the design turn has a chain to stop')
+  assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of chain C1'))
+})
+
+test('chain 45: a resume launch needs no config key, keeps the guard across a background wait, and names the stop route', async () => {
+  const h = await launch({ prompt: RESUME, config: 'false' })
+  assert.ok((await denyText(h)).includes('stop the chain'))
+  endTurn(h, 'Waiting for the workflow\'s completion notice.', [WORKFLOW_TASK])
+  submit(h, WORKFLOW_NOTICE)
+  h.run('turn.start', {})
+  await assertChainDenies(h, 'woken turn')
+})
+
+test('chain 46: a resume launch answers the plan dialogs of a design turn, and leaves a subagent\'s denied', async () => {
+  const h = await launch({ prompt: RESUME })
+  for (const tool of ['EnterPlanMode', 'ExitPlanMode']) {
+    assert.equal(((await h.ask(tool)).answer as { decision?: { behavior?: string } }).decision?.behavior, 'allow', tool)
+  }
+  assert.equal(((await h.ask('ExitPlanMode', { agent_id: 'a1' })).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
 })
