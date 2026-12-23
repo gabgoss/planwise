@@ -156,6 +156,6 @@ ARGUMENTS: $ARGUMENTS
 - [Native tool use](../../references/native-tool-use.md) — dedicated file tools (Read/Grep/Glob/Edit/Write) over shell equivalents for file-tree reads, searches, and edits; scoped, not a blanket shell prohibition
 - [Feedback drafting](../../references/feedback-drafting.md) — draft a local, never-sent planwise feedback file at a high-signal moment; honour feedback.drafts; never announce
 
-**Loaded on demand, NOT pre-injected** — every other reference is pulled in by the handler that needs it (see that handler's *Required References* list for the trigger), or auto-injected as a path-scoped rule on matching `.claude/**` edits. To find the one that governs the work in front of you, Read the index of every on-demand reference, one row per family:
+**Loaded on demand, NOT pre-injected** — every other reference is pulled in by the handler that needs it (see that handler's *Required References* list, or the step that cites it, for the trigger), or auto-injected as a path-scoped rule on matching `.claude/**` edits. To find the one that governs the work in front of you, Read the index of every on-demand reference, one row per family:
 
 [Reference library](../../references/00-Reference-Library.md)

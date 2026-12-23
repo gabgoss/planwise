@@ -145,6 +145,7 @@ MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     ("token_saver_session_checkpoint", "{window: 400000, turns: 194}"),
     ("run_layer_stop", "off"),
     ("plan_authoring", "workflow"),
+    ("plan_inline_max_sessions", "1"),
     # The unattended plan chain: both keys default to false.
     ("plan_auto_run", "false"),
     ("skip_review", "false"),

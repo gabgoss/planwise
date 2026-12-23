@@ -61,7 +61,7 @@ Before proceeding, read:
   of the above.
 
 **Base references** (`markdown-conventions.md`, `callout-conventions.md`,
-`agent-orchestration.md`, `do-the-hard-things.md`, `native-tool-use.md`, `feedback-drafting.md`) are pre-injected by SKILL.md.
+`agent-orchestration.md`, `do-the-hard-things.md`, `native-tool-use.md`, `feedback-drafting.md`) are linked from SKILL.md, not loaded by it. Read one only when a step below cites it.
 
 ---
 

@@ -314,6 +314,7 @@ class TestGetTokenSaverExtensionConfigDefaults(unittest.TestCase):
         )
         self.assertEqual(result["run_layer_stop"], "off")
         self.assertEqual(result["plan_authoring"], "workflow")
+        self.assertEqual(result["plan_inline_max_sessions"], 1)
 
     def test_absent_keys_within_a_present_context_block_use_defaults(self):
         config = {"context": {"plan_tier": "pro"}}
@@ -355,6 +356,23 @@ class TestGetTokenSaverExtensionConfigCoercion(unittest.TestCase):
         config = {"context": {"token_saver_injection_ceiling": True}}
         result = config_loader.get_token_saver_extension_config(config)
         self.assertEqual(result["token_saver_injection_ceiling"], 40000)
+
+    def test_injection_ceiling_non_finite_float_falls_back(self):
+        # YAML reads `.inf`, `-.inf` and `.nan` as floats; int() of one raises,
+        # which would crash every caller of the accessor.
+        for value in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value):
+                config = {"context": {"token_saver_injection_ceiling": value}}
+                result = config_loader.get_token_saver_extension_config(config)
+                self.assertEqual(result["token_saver_injection_ceiling"], 40000)
+
+    def test_non_finite_yaml_scalars_round_trip_to_defaults(self):
+        import yaml
+
+        text = "context:\n  token_saver_injection_ceiling: .inf\n  plan_inline_max_sessions: .nan\n"
+        result = config_loader.get_token_saver_extension_config(yaml.safe_load(text))
+        self.assertEqual(result["token_saver_injection_ceiling"], 40000)
+        self.assertEqual(result["plan_inline_max_sessions"], 1)
 
     def test_injection_ceiling_float_truncates_to_int(self):
         config = {"context": {"token_saver_injection_ceiling": 45000.7}}
@@ -515,6 +533,34 @@ class TestGetTokenSaverExtensionConfigCoercion(unittest.TestCase):
         result = config_loader.get_token_saver_extension_config(config)
         self.assertEqual(result["plan_authoring"], "delegated")
 
+    def test_plan_inline_max_sessions_absent_key_defaults_to_one(self):
+        config = {"context": {"plan_tier": "pro"}}
+        result = config_loader.get_token_saver_extension_config(config)
+        self.assertEqual(result["plan_inline_max_sessions"], 1)
+
+    def test_plan_inline_max_sessions_accepts_an_override(self):
+        for value, expected in ((3, 3), (0, 0), ("2", 2)):
+            with self.subTest(value=value):
+                config = {"context": {"plan_inline_max_sessions": value}}
+                result = config_loader.get_token_saver_extension_config(config)
+                self.assertEqual(result["plan_inline_max_sessions"], expected)
+
+    def test_plan_inline_max_sessions_malformed_value_falls_back_to_one(self):
+        # 0 is a legal value (the gate is off), so only a negative count, a
+        # bool or a non-numeric value reads as the default.
+        for value in (-1, -0.5, float("inf"), float("-inf"), float("nan"), True, False, "many", None, [2], {"n": 2}):
+            with self.subTest(value=value):
+                config = {"context": {"plan_inline_max_sessions": value}}
+                result = config_loader.get_token_saver_extension_config(config)
+                self.assertEqual(result["plan_inline_max_sessions"], 1)
+
+    def test_plan_inline_max_sessions_bare_yaml_scalar_round_trips(self):
+        import yaml
+
+        config = yaml.safe_load("context:\n  plan_inline_max_sessions: 2\n")
+        result = config_loader.get_token_saver_extension_config(config)
+        self.assertEqual(result["plan_inline_max_sessions"], 2)
+
 
 # ---------------------------------------------------------------------------
 # Migration — the five new sub-keys reach a PRE-EXISTING context: block via
@@ -583,6 +629,20 @@ class TestMergeContextSubkeysAddsSprint08Keys(unittest.TestCase):
         # must not have been re-added alongside it.
         self.assertIn("  plan_authoring: delegated\n", result)
         self.assertEqual(result.count("plan_authoring"), 1)
+
+    def test_plan_inline_max_sessions_lands_on_a_pre_existing_context_block(self):
+        text = "context:\n  plan_tier: pro\n  plan_authoring: delegated\n"
+        result = ip.merge_context_subkeys(text)
+        lines = result.split("\n")
+        self.assertEqual(lines.count("  plan_inline_max_sessions: 1"), 1)
+        self.assertGreater(lines.index("  plan_inline_max_sessions: 1"), lines.index("context:"))
+        self.assertIn("  plan_authoring: delegated\n", result)
+
+    def test_already_present_plan_inline_max_sessions_is_skipped_not_replaced(self):
+        text = "context:\n  token_saver: true\n  plan_inline_max_sessions: 0\n"
+        result = ip.merge_context_subkeys(text)
+        self.assertIn("  plan_inline_max_sessions: 0\n", result)
+        self.assertEqual(result.count("plan_inline_max_sessions"), 1)
 
 
 if __name__ == "__main__":

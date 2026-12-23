@@ -134,6 +134,7 @@ context:
   token_saver_session_checkpoint: {window: 400000, turns: 194}
   run_layer_stop: off
   plan_authoring: inline
+  plan_inline_max_sessions: 1
   plan_auto_run: false
   skip_review: false
   launch_model: opus
