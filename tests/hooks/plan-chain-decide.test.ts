@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chainKeyOf, checkChainState, decideChain, gateDecision } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
+import { chainKeyOf, chainLaunchOf, checkChainState, decideChain, gateDecision } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
 import type { ChainGate } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
 import type { ChainMarker } from '../../plugins/planwise/hooks/plan-chain/parse-marker.ts'
 
@@ -168,4 +168,32 @@ test('gateDecision: an always gate compacts whatever the reading', () => {
 test('gateDecision: a missing gate and a tokens gate with no limit compact', () => {
   assert.deepEqual(gateDecision(null, 10), { compact: true, reason: 'no-gate' })
   assert.deepEqual(gateDecision({ kind: 'tokens', limit: null }, 10), { compact: true, reason: 'no-limit' })
+})
+
+test('chainLaunchOf: the prompts that enter a chain, and those that do not', () => {
+  const start = (file: string | null = null) => ({ kind: 'start', file })
+  const resume = { kind: 'resume', file: null }
+  const cases: [unknown, unknown][] = [
+    ['/planwise:planwise plan Add a word-count helper', start()],
+    ['/planwise plan # Design\n\nA heading line.', start()],
+    ['/planwise plan docs/design.md', start('docs/design.md')],
+    ['/planwise plan @DESIGN', start('DESIGN')],
+    ['/planwise plan MyPlan', start('MyPlan')],
+    ['/planwise plan --auto-resume 20261223-100000', resume],
+    ['/planwise review --chain 20261223-100000', resume],
+    ['/planwise:planwise review --chain C:/p/Plan-Chains/C1.json', resume],
+    ['/planwise review Plans/MyPlan', null],
+    ['/planwise plan', null],
+    ['/planwise plan --auto-resume', null],
+    ['/planwise plan --scaffold ABC', null],
+    ['/planwise plan --scaffold-per-sprint ABC', null],
+    ['/planwise plan --meta Consolidate the API docs', null],
+    ['/planwise plan Write a meta-plan for the API docs', null],
+    ['/planwise plan Build it From Discovery outputs', null],
+    ['/planwise planner Add a helper', null],
+    ['/planwise backlog 12 13', null],
+    ['run /planwise plan Add a helper', null],
+    [undefined, null],
+  ]
+  for (const [text, want] of cases) assert.deepEqual(chainLaunchOf(text), want, String(text))
 })

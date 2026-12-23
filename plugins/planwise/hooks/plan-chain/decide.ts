@@ -121,3 +121,34 @@ export const gateDecision = (gate: ChainGate | null, usageTokens: number | null)
   if (usageTokens >= gate.limit) return { compact: true, reason: 'at-limit' }
   return { compact: false, reason: 'below-limit' }
 }
+
+/** A `/planwise plan` prompt, with the plugin prefix or without it. The group holds its arguments. */
+const PLAN_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+plan(?:\s+([\s\S]*))?$/
+
+/** The two prompts that pick a chain up again: `plan --auto-resume <id>` and `review --chain <id or state path>`. */
+const RESUME_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+(?:plan\s+--auto-resume|review\s+--chain)\s+\S/
+
+/** The flags and phrases that the plan handler's Step 0 routes to Discovery or Scaffolding, which start no chain. */
+const OTHER_MODE_RE = /(?:^|\s)--(?:meta|scaffold(?:-per-sprint)?)(?=\s|$)|meta-plan|discovery phase|consolidated context|\bscaffold|from discovery/i
+
+/** A prompt that enters a plan chain: a new chain's start turn, or a chain picked up again. */
+export type ChainLaunch = {
+  kind: 'start' | 'resume'
+  /** The one token of the arguments, which starts a chain only when it names an existing file. Null otherwise. */
+  file: string | null
+}
+
+/**
+ * How a launch prompt enters a plan chain, by the mode detection and the input class rule of the plan handler's Step 0.
+ *
+ * @param text the prompt text of a `prompt.submit` event
+ * @returns the launch; null for any other prompt, no arguments, and a Discovery or Scaffolding call
+ */
+export const chainLaunchOf = (text: unknown): ChainLaunch | null => {
+  if (typeof text !== 'string') return null
+  if (RESUME_PROMPT_RE.test(text)) return { kind: 'resume', file: null }
+  const args = PLAN_PROMPT_RE.exec(text)?.[1]?.trim() ?? ''
+  if (args === '' || args.startsWith('--auto-resume') || OTHER_MODE_RE.test(args)) return null
+  // A single token is a design file when the file exists, and a plan name otherwise.
+  return { kind: 'start', file: /\s/.test(args) ? null : args.replace(/^@/, '') }
+}

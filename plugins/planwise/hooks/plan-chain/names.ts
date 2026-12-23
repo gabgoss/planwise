@@ -37,5 +37,12 @@ export const CHAIN_STATE_KEYS = { runId: 'run_id', seq: 'seq', stage: 'stage', m
 /** The keys inside the state's `gate` record, each as the script writes it. */
 export const CHAIN_GATE_KEYS = { kind: 'kind', limit: 'limit' } as const
 
+/**
+ * How long after a session start its first prompt still counts as the launch prompt. The engine submitted the
+ * launch prompt of `claude --bg` 126 and 131 ms after the start in two logged runs on CLI 2.1.346. A later first
+ * prompt may come from a person who attached to a restarted session.
+ */
+export const LAUNCH_WINDOW_MS = 10_000
+
 /** The prefix of every log line the plan-chain module writes. */
 export const CHAIN_LOG_PREFIX = 'plan chain:'

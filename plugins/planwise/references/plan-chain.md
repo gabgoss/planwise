@@ -194,7 +194,7 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 
 An unattended chain turn never waits on a person:
 
-- **A question.** A convenience question takes its default from the Inference Defaults table of [auto-mode-policy.md](auto-mode-policy.md). A critical question stops the chain with `critical-question` through `--stop`.
+- **A question.** A convenience question takes its default from the Inference Defaults table of [auto-mode-policy.md](auto-mode-policy.md). A critical question stops the chain with `critical-question` through `--stop`. The hooks module refuses a question the model still asks, from the launch prompt of a background session on.
 - **A permission prompt.** Auto mode approves the work. The hooks module answers each prompt that still opens, including the plan-mode exit dialog. A `build_plan` refusal takes the build's Bash form.
 - **The hand-off.** `auto_run.py --init` warns that the user settings file does not set the deny key. The chain passes no `--prompts-denied`, because the session offers plan-mode tools. The warning stops nothing.
 - **A worktree.** Under `claude --bg` the session works in a git worktree. The marker's absolute `state=` path stays readable there.
