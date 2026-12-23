@@ -55,6 +55,34 @@ class TestSelect:
         deps = {"tests/test_b.py": _entry(dirs={"plugins/planwise/references"})}
         assert suite.select(["tests/test_b.py"], deps, {"plugins/planwise/references/one.md"}, set()) == []
 
+    # git reports the case the index holds (SKILL.md), and a test file or an older dependency
+    # map may hold another spelling. On a file system that folds case the two must still meet.
+
+    def test_a_mixed_case_edit_selects_a_folded_reader(self, monkeypatch):
+        monkeypatch.setattr(suite, "FOLD_CASE", True, raising=False)
+        deps = {"tests/test_s.py": _entry(files={"plugins/planwise/skills/planwise/skill.md"})}
+        changed = {"plugins/planwise/skills/planwise/SKILL.md"}
+        assert suite.select(["tests/test_s.py"], deps, changed, set()) == ["tests/test_s.py"]
+
+    def test_a_mixed_case_add_selects_a_folded_folder_lister(self, monkeypatch):
+        monkeypatch.setattr(suite, "FOLD_CASE", True, raising=False)
+        deps = {"tests/test_s.py": _entry(dirs={"plugins/planwise/skills/planwise"})}
+        added = "plugins/planwise/Skills/planwise/NEW.md"
+        assert suite.select(["tests/test_s.py"], deps, {added}, {added}) == ["tests/test_s.py"]
+
+    def test_a_case_sensitive_tree_keeps_exact_matching(self, monkeypatch):
+        monkeypatch.setattr(suite, "FOLD_CASE", False, raising=False)
+        deps = {"tests/test_s.py": _entry(files={"plugins/planwise/skills/planwise/skill.md"})}
+        changed = {"plugins/planwise/skills/planwise/SKILL.md"}
+        assert suite.select(["tests/test_s.py"], deps, changed, set()) == []
+
+
+def test_rel_keeps_the_on_disk_case():
+    # The dependency map records the case the caller used, so it matches the case git reports.
+    import suite_deps
+
+    assert suite_deps._rel(REPO / "plugins/planwise/skills/planwise/SKILL.md") == "plugins/planwise/skills/planwise/SKILL.md"
+
 
 # ------------------------------------------------------- import closure
 
@@ -187,9 +215,251 @@ def test_a_full_result_answers_a_changed_run_by_its_own_files(fake_run, monkeypa
     monkeypatch.setattr(suite, "plan_changed", lambda since: (["tests/test_b.py"], "1 changed path(s)"))
     suite.store_result("f" * 64 + "-full", {
         "returncode": 1, "summary": "1 failed in 0.01s", "failed": ["tests/test_a.py::t"],
-        "duration_s": 0.0, "log": "x"})
+        "unattributed": 0, "duration_s": 0.0, "log": "x"})
     assert suite.main([]) == 0
     assert fake_run["runs"] == 0
+
+
+# ------------------------------------------------- failures the parser cannot name
+
+# The real run_pytest, held before fake_run replaces suite.run_pytest on the module.
+_REAL_RUN_PYTEST = suite.run_pytest
+
+# Each planted file below is a real producer of one pytest 9 summary-line shape. The unittest
+# subTest key holds spaces and ".py" on purpose, so a pattern that ends its id at the first
+# space or the first ".py" fails here.
+_SUBTEST_BREACH = '''\
+import unittest
+
+
+class Ratchet(unittest.TestCase):
+    def test_loop(self):
+        for key in ("a", "a b.py x"):
+            with self.subTest(key=key):
+                self.assertNotEqual(key, "a b.py x")
+'''
+
+# A parametrized id may hold spaces, " - " and "]". The failing message ends in "]" on purpose.
+_PARAM_BREACH = '''\
+import pytest
+
+
+@pytest.mark.parametrize("state", ["NOT COMPLETE", "a - b", "x]y"])
+def test_param(state):
+    assert False, "bad [1]"
+'''
+
+# A subTest label is free text. These labels hold a file name followed by " - ", a closing
+# bracket and parenthesis, both quote marks, and a node-id shape that names no real file.
+_LABEL_BREACH = '''\
+import unittest
+
+
+class Labels(unittest.TestCase):
+    def test_labels(self):
+        for note in ("see b.py - x", "a) ] ' \\" tests/x.py::y z", "{n} [1] - tests/x.py"):
+            with self.subTest(note=note):
+                self.fail("breach")
+'''
+
+# The label holds a real test file followed by " - ", so two places in the line could start the id.
+_AMBIGUOUS_LABEL = '''\
+import unittest
+
+
+class Amb(unittest.TestCase):
+    def test_amb(self):
+        with self.subTest(note=" tests/{name}.py - x"):
+            self.fail("breach")
+'''
+
+# Captured output of a failing test: failure-shaped lines and a copy of the summary header.
+_CAPTURED_OUTPUT = '''\
+def test_prints():
+    print("=" * 27 + " short test summary info " + "=" * 27)
+    print("FAILED tests/test_cap.py::test_ghost - boom")
+    print("ERROR tests/test_cap.py::test_ghost2")
+    assert False, "prints"
+'''
+
+_EVERY_SHAPE = "import pytest\n" + _SUBTEST_BREACH + '''
+
+class Labels(unittest.TestCase):
+    def test_labels(self):
+        for note in ("see b.py - x", "a) ] ' \\" tests/x.py::y z"):
+            with self.subTest(note=note):
+                self.fail("breach")
+
+
+@pytest.mark.parametrize("state", ["NOT COMPLETE", "a - b", "x]y"])
+def test_param(state):
+    assert False, "bad [1]"
+
+
+def test_fixture_breach(subtests):
+    with subtests.test(msg="row", i=1):
+        assert False, "row breach"
+
+
+def test_plain():
+    assert False, "plain"
+
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("setup")
+
+
+def test_setup_error(broken):
+    pass
+
+
+def test_passes():
+    pass
+'''
+
+
+@pytest.fixture
+def probe_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.setattr(suite, "REPO", repo)
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+    return repo
+
+
+def _real_run(repo, name, source):
+    target = repo / "tests" / name
+    target.write_text(source, encoding="utf-8")
+    return _REAL_RUN_PYTEST([str(target)], workers=1, record_deps=False, label="probe")
+
+
+def test_run_pytest_names_every_failed_subtest_from_a_real_pytest_run(probe_repo):
+    result = _real_run(probe_repo, "test_shapes.py", _EVERY_SHAPE)
+    log = Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert result["returncode"] == 1, log
+    assert {n.replace("\\", "/") for n in result["failed"]} == {
+        "tests/test_shapes.py::Ratchet::test_loop",
+        "tests/test_shapes.py::Labels::test_labels",
+        "tests/test_shapes.py::test_param[NOT COMPLETE]",
+        "tests/test_shapes.py::test_param[a - b]",
+        "tests/test_shapes.py::test_param[x]y]",
+        "tests/test_shapes.py::test_fixture_breach",
+        "tests/test_shapes.py::test_plain",
+        "tests/test_shapes.py::test_setup_error",
+    }, log
+    assert result["unattributed"] == 0, log
+
+
+def _changed_run(fake_run, monkeypatch, result, target):
+    """main() --changed over a stored full result: (exit code, pytest runs it started)."""
+    suite.store_result("f" * 64 + "-full", result)
+    monkeypatch.setattr(suite, "plan_changed", lambda since: ([target], "1 changed path(s)"))
+    return suite.main([]), fake_run["runs"]
+
+
+def test_a_parametrized_id_that_holds_spaces_is_named(fake_run, probe_repo, monkeypatch):
+    result = _real_run(probe_repo, "test_param.py", _PARAM_BREACH)
+    log = Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert {n.replace("\\", "/") for n in result["failed"]} == {
+        "tests/test_param.py::test_param[NOT COMPLETE]",
+        "tests/test_param.py::test_param[a - b]",
+        "tests/test_param.py::test_param[x]y]",
+    }, log
+    assert result["unattributed"] == 0, log
+    assert _changed_run(fake_run, monkeypatch, result, "tests/test_param.py") == (1, 0)
+
+
+def test_a_subtest_label_never_supplies_the_id(fake_run, probe_repo, monkeypatch):
+    result = _real_run(probe_repo, "test_labels.py", _LABEL_BREACH)
+    log = Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert [n.replace("\\", "/") for n in result["failed"]] == ["tests/test_labels.py::Labels::test_labels"], log
+    assert result["unattributed"] == 0, log
+    assert _changed_run(fake_run, monkeypatch, result, "tests/test_labels.py") == (1, 0)
+
+
+def test_a_label_that_could_start_the_id_is_counted_unattributed(fake_run, probe_repo, monkeypatch):
+    # The label names a real test file followed by " - ", so the id could start at either place.
+    # The line is counted, not guessed, and the stored result answers no subset.
+    result = _real_run(probe_repo, "test_amb.py", _AMBIGUOUS_LABEL.format(name="test_amb"))
+    log = Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert result["returncode"] == 1, log
+    assert result["failed"] == [], log
+    assert result["unattributed"] == 1, log
+    _code, runs = _changed_run(fake_run, monkeypatch, result, "tests/test_amb.py")
+    assert runs == 1
+
+
+def test_failure_shaped_captured_output_cancels_no_unnamed_failure(fake_run, probe_repo, monkeypatch):
+    # The ambiguous subtest is one failure no line names. The failing test beside it prints
+    # lines shaped like summary lines, after a copy of the summary header.
+    source = _AMBIGUOUS_LABEL.format(name="test_cap") + "\n\n" + _CAPTURED_OUTPUT
+    result = _real_run(probe_repo, "test_cap.py", source)
+    log = Path(result["log"]).read_text(encoding="utf-8", errors="replace")
+    assert "FAILED tests/test_cap.py::test_ghost - boom" in log
+    assert [n.replace("\\", "/") for n in result["failed"]] == ["tests/test_cap.py::test_prints"], log
+    assert result["unattributed"] == 1, log
+    _code, runs = _changed_run(fake_run, monkeypatch, result, "tests/test_cap.py")
+    assert runs == 1
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("FAILED tests/test_a.py::test_x[a b] - assert [1] == [2]", "tests/test_a.py::test_x[a b]"),
+    ("FAILED tests/test_a.py::test_x[a b]", "tests/test_a.py::test_x[a b]"),
+    ("ERROR tests/test_a.py - ImportError: no module", "tests/test_a.py"),
+    ("FAILED tests/test_a.py::test_x unexpected tail", None),
+    ("SUBFAILED(key='k') tests/test_a.py::test_x[a b] - msg", "tests/test_a.py::test_x[a b]"),
+    ("SUBFAILED[row] (i=1) tests/test_a.py::test_x", "tests/test_a.py::test_x"),
+    # The label repeats the id, so either start gives the same id.
+    ("SUBFAILED(note=' tests/test_a.py::test_x - z') tests/test_a.py::test_x - e", "tests/test_a.py::test_x"),
+    # The label holds another real file, so two ids could start the line.
+    ("SUBFAILED(note=' tests/test_a.py - z') tests/test_a.py::test_x - e", None),
+    ("SUBFAILED(note='b.py - z') tests/test_a.py::test_x - e", "tests/test_a.py::test_x"),
+    ("SUBFAILED(key='k') b.py - e", None),
+    ("PASSED tests/test_a.py::test_x", None),
+])
+def test_failed_id_reads_one_summary_line(probe_repo, line, expected):
+    (probe_repo / "tests" / "test_a.py").write_text("", encoding="utf-8")
+    assert suite._failed_id(line) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "FAILED tests/test_a.py::test_x - assert 0\n1 failed in 0.10s\n",
+    "1 failed in 0.10s\n",
+    "boom\n",
+])
+def test_a_failing_run_with_no_summary_header_is_never_green(tmp_path, monkeypatch, text):
+    # Lines of failure shape with no "short test summary info" header above them are not read
+    # as a summary, and a failing run that names nothing keeps a non-zero count.
+    monkeypatch.setattr(suite, "CACHE", tmp_path / "cache")
+
+    def fake_subprocess_run(cmd, **kwargs):
+        kwargs["stdout"].write(text.encode())
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(suite.subprocess, "run", fake_subprocess_run)
+    result = _REAL_RUN_PYTEST([str(tmp_path / "test_a.py")], workers=1, record_deps=False, label="probe")
+    assert result["failed"] == []
+    assert result["unattributed"] >= 1
+
+
+def test_a_full_result_with_only_a_wrapped_breach_answers_a_changed_run_red(fake_run, probe_repo, monkeypatch):
+    result = _real_run(probe_repo, "test_wrapped.py", _SUBTEST_BREACH + "\n\ndef test_passes():\n    pass\n")
+    assert result["returncode"] == 1
+    suite.store_result("f" * 64 + "-full", result)
+    monkeypatch.setattr(suite, "plan_changed", lambda since: (["tests/test_wrapped.py"], "1 changed path(s)"))
+    assert suite.main([]) == 1
+    assert fake_run["runs"] == 0
+
+
+def test_a_full_result_with_unattributed_failures_does_not_answer_a_changed_run(fake_run, monkeypatch):
+    monkeypatch.setattr(suite, "plan_changed", lambda since: (["tests/test_b.py"], "1 changed path(s)"))
+    suite.store_result("f" * 64 + "-full", {
+        "returncode": 1, "summary": "1 failed in 0.01s", "failed": [], "unattributed": 1,
+        "duration_s": 0.0, "log": "x"})
+    assert suite.main([]) == 0
+    assert fake_run["runs"] == 1
 
 
 @pytest.mark.parametrize(("have_xdist", "expect_n"), [(True, True), (False, False)])

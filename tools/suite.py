@@ -76,6 +76,11 @@ OUTER = REPO.parent.parent if REPO.parent.name == "cloned-repos" else None
 # A change to any of these changes how every test runs, so --changed runs everything.
 HARNESS = frozenset({"conftest.py", "tests/conftest.py", "pytest.ini", "tools/suite.py", "tools/suite_deps.py"})
 
+# True where the file system folds case (Windows): git's index case, a test's own spelling and a
+# dependency map written in another case then all name the same file, so select() compares
+# lower-cased paths there. On a case-sensitive file system the compare stays exact.
+FOLD_CASE = os.path.normcase("A") == "a"
+
 DEFAULT_WORKERS = 4
 DEFAULT_WAIT = 300
 DEPS_MAX_AGE_S = 12 * 3600
@@ -86,7 +91,19 @@ KEEP_RESULTS = 200
 ARGV_NOTICE_CHARS = 30000
 
 _SUMMARY = re.compile(r"\b(passed|failed|error|errors|skipped|deselected|no tests ran)\b.* in [\d.]+s")
-_FAILED = re.compile(r"^(FAILED|ERROR) (\S+)")
+# The word that opens a failure line of pytest's short test summary. Under pytest 9 a failing
+# unittest subTest prints only SUBFAILED(key='...') <id>, and a subtests-fixture breach prints
+# SUBFAILED[row] (...) <id>. Group 1 is FAILED or ERROR, whose id follows at once. Group 2 is
+# SUBFAILED, whose free-text label comes first.
+_FAILED = re.compile(r"^(?:(FAILED|ERROR) |(SUBFAILED))")
+# The id of a test: "<path>.py", then optional "::<name>" parts up to a "[". A parametrized part
+# "[<params>]" can hold spaces, " - " and "]", so _node_id reads it apart from this head.
+_ID_HEAD = re.compile(r"[^\s\[]+?\.py(?:::[^\s\[]+)?")
+# The header above the failure lines, which pytest prints once. Captured test output can hold it too.
+_SUMMARY_HEADER = re.compile(r"^=+ short test summary info =+$")
+# The summary line counts the failures the failure lines must account for.
+_FAILED_COUNT = re.compile(r"\b(\d+) failed\b")
+_ERROR_COUNT = re.compile(r"\b(\d+) errors?\b")
 
 
 # --------------------------------------------------------------------- git
@@ -285,18 +302,26 @@ def _ancestors(path):
 
 
 def select(test_files, deps, changed, structural):
-    """The test files a change affects. `deps` is the merged map from a full run."""
+    """The test files a change affects. `deps` is the merged map from a full run.
+
+    Where FOLD_CASE is true every side is compared lower-cased. The fold is str.lower and runs
+    after _ancestors, because os.path.normcase also turns '/' into '\\'. The returned names are
+    the originals.
+    """
+    fold = str.lower if FOLD_CASE else (lambda text: text)
+    changed_key = {fold(path) for path in changed}
     walked_targets = set()
     for path in structural:
-        walked_targets |= _ancestors(path)
+        walked_targets |= {fold(folder) for folder in _ancestors(path)}
+    deps_key = {fold(test): entry for test, entry in deps.items()}
     selected = []
     for test in test_files:
-        entry = deps.get(test)
+        entry = deps_key.get(fold(test))
         if (
-            test in changed
+            fold(test) in changed_key
             or entry is None
-            or changed.intersection(entry["files"])
-            or walked_targets.intersection(entry["dirs"])
+            or changed_key.intersection(fold(path) for path in entry["files"])
+            or walked_targets.intersection(fold(path) for path in entry["dirs"])
         ):
             selected.append(test)
     return selected
@@ -389,6 +414,68 @@ def split_targets(targets):
     return lines, direct
 
 
+def _node_id(rest):
+    """The test id that `rest` starts with and that the line fixes, or None.
+
+    The id ends at the end of the line or before " - <message>". A parametrized part
+    "[<params>]" may hold spaces and " - ", so it closes at the first "]" that ends the line
+    or comes before " - ". A param that holds "] - " is cut short there, which leaves the file
+    part, the only part a subset selection reads, intact.
+    """
+    head = _ID_HEAD.match(rest)
+    if head is None:
+        return None
+    tail = rest[head.end():]
+    if not tail.startswith("["):
+        return head.group() if tail == "" or tail.startswith(" - ") else None
+    for at, char in enumerate(tail):
+        if char == "]" and (at + 1 == len(tail) or tail.startswith(" - ", at + 1)):
+            return rest[:head.end() + at + 1]
+    return None
+
+
+def _failed_id(line):
+    """The test id a short-summary failure line names, or None when it does not fix one.
+
+    FAILED and ERROR put the id right after the word. SUBFAILED puts a free-text label first,
+    and the label can hold any of ")", "]", quotes, " - " and node-id shapes. So the id is
+    taken only when the line holds one candidate for it: a place after a space where an id
+    starts and whose file exists under REPO. Two candidates with different ids, or none, give
+    None, and the caller counts the line as unattributed rather than guess.
+    """
+    word = _FAILED.match(line)
+    if word is None:
+        return None
+    if word.group(1):
+        return _node_id(line[word.end():])
+    candidates = set()
+    for space in re.finditer(" ", line[word.end():]):
+        found = _node_id(line[word.end() + space.end():])
+        if found is None:
+            continue
+        try:
+            exists = (REPO / found.split("::")[0]).is_file()
+        except (OSError, ValueError):
+            exists = False
+        if exists:
+            candidates.add(found)
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def _named_failures(lines):
+    """The test ids named by the failure lines under the last "short test summary info" header.
+
+    Only that block is read. Failure-shaped lines in captured test output sit above it, and a
+    copy of the header printed by a test sits above the real one, which comes last. A run with
+    no header names nothing. The result keeps one entry per line, so a test named twice
+    (SUBFAILED and FAILED) counts twice, as the summary line counts it.
+    """
+    headers = [at for at, line in enumerate(lines) if _SUMMARY_HEADER.match(line)]
+    if not headers:
+        return []
+    return [name for name in map(_failed_id, lines[headers[-1] + 1:]) if name]
+
+
 def run_pytest(targets, workers, record_deps, label):
     CACHE.mkdir(parents=True, exist_ok=True)
     log = CACHE / f"last-{label}.log"
@@ -431,14 +518,28 @@ def run_pytest(targets, workers, record_deps, label):
     duration = round(time.monotonic() - start, 1)
     text = log.read_text(encoding="utf-8", errors="replace")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    summary = next((line.strip("= ") for line in reversed(lines) if _SUMMARY.search(line)), f"pytest exit {code}, no summary line")
-    failed = sorted({m.group(2) for m in map(_FAILED.match, lines) if m})
+    found = next((line.strip("= ") for line in reversed(lines) if _SUMMARY.search(line)), None)
+    summary = found or f"pytest exit {code}, no summary line"
+    matched = _named_failures(lines)
+    failed = sorted(set(matched))
+    # Failures the summary counts that no line named. The matched ids stay undeduplicated: a
+    # subtests-fixture breach prints a SUBFAILED line and a FAILED line, and the summary counts both.
+    if found is not None:
+        expected = sum(int(n) for pattern in (_FAILED_COUNT, _ERROR_COUNT) for n in pattern.findall(found))
+        unattributed = max(0, expected - len(matched))
+    else:
+        unattributed = 1 if code == 1 else 0
+    # A failing run that names no test (no header, or counts the lines do not show) keeps a
+    # non-zero count, so no stored result of it answers a subset as green.
+    if code == 1 and not matched:
+        unattributed = max(unattributed, 1)
     if record_deps and code in (0, 1):
         merged = merge_deps(parts_dir)
         if merged:
             payload = {t: {"files": sorted(e["files"]), "dirs": sorted(e["dirs"])} for t, e in sorted(merged.items())}
             DEPS.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-    return {"returncode": code, "summary": summary, "failed": failed, "duration_s": duration, "log": str(log)}
+    return {"returncode": code, "summary": summary, "failed": failed, "unattributed": unattributed,
+            "duration_s": duration, "log": str(log)}
 
 
 def _report(mode, fp, result, note):
@@ -446,6 +547,8 @@ def _report(mode, fp, result, note):
     print(f"  tree {fp[:12]} | {note} | {result['duration_s']} s | log {result['log']}")
     for node in result["failed"]:
         print(f"  FAILED {node}")
+    if result.get("unattributed"):
+        print(f"  {result['unattributed']} failure(s) not matched to a test id; read the log")
 
 
 # -------------------------------------------------------------------- main
@@ -504,8 +607,11 @@ def main(argv=None):
         hit = load_result(key)
         if hit is None and not full:
             whole = load_result(key_full)
-            if whole is not None:
-                # A full result for this tree answers any subset of it.
+            # A full result for this tree answers any subset of it, when its failure list is
+            # complete. A result with failures no line named (or no count at all, as a result
+            # stored before the count existed) cannot say which subset they belong to, so the
+            # subset runs.
+            if whole is not None and not (whole["returncode"] in (0, 1) and whole.get("unattributed") != 0):
                 mine = [n for n in whole["failed"] if n.split("::")[0] in targets]
                 hit = dict(whole, failed=mine, returncode=1 if mine else 0 if whole["returncode"] in (0, 1) else whole["returncode"])
         return hit
