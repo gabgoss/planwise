@@ -358,7 +358,7 @@ Three cases decide it:
 
 - A top-level handler with an always-load reference carries the section.
 - A continuation inherits its parent's section: a `-Part-N-` file, `init-fallback.md`, `plan-discovery.md`, `plan-scaffolding.md` or `plan-chaining.md`.
-- Any other handler or continuation cites each reference inline, at the step that reads it. No section lists a base-context reference.
+- A handler with no always-load reference needs no section, and cites each reference at the step that reads it. No section lists a base-context reference as loaded.
 
 ### Agent Assignment
 
