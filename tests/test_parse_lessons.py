@@ -37,6 +37,7 @@ from parse_lessons import (
     parse_index,
     parse_legacy_master_table,
 )
+from temp_tree import remove_tree
 
 MASTER_TABLE_HEADER = (
     b"| ID | Title | Category | Severity | Language | Technology | Domain | Source | Status |\n"
@@ -70,7 +71,7 @@ class _ParseLessonsFixtureBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="parse_lessons_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
 
         self.planwise_dir = self.tmp / "planwise"
         self.lessons_dir = self.planwise_dir / "LessonsLearned"

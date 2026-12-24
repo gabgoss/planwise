@@ -9,7 +9,6 @@ is physically present, and the relocation-redirect warning.
 import contextlib
 import io
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +20,7 @@ sys.path.insert(
 )
 
 import resolve_anchor
+from temp_tree import remove_tree
 
 TOPLEVEL_DOC = """# A Reference
 
@@ -71,7 +71,7 @@ def _git(cwd: Path, *args: str) -> None:
 class _ResolveAnchorFixtureBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="resolve_anchor_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
         self.ledger = self.tmp / ".anchor-claims.json"
 
     def write_doc(self, name: str, body: str) -> Path:

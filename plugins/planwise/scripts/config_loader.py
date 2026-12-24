@@ -10,6 +10,7 @@ Pass --config <path> to specify the config file explicitly (overrides search).
 
 import argparse
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -130,16 +131,20 @@ def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | 
         candidate = current / "config.yaml"
         if _is_config_here(candidate):
             return candidate
-        # One level down (e.g., planwise/config.yaml)
+        # One level down (e.g., planwise/config.yaml). Test for the config file and not for the
+        # folder: a parent such as the system temp folder can hold tens of thousands of entries,
+        # and each file system call is paid once per entry. The sort then covers only the hits.
+        # `os.path.isfile` answers False for a folder this user may not enter.
         try:
-            children = sorted(
-                p for p in current.iterdir()
-                if p.is_dir() and not p.name.startswith(".")
-            )
+            with os.scandir(current) as entries:
+                hits = [
+                    current / entry.name / "config.yaml" for entry in entries
+                    if not entry.name.startswith(".")
+                    and os.path.isfile(os.path.join(entry.path, "config.yaml"))
+                ]
         except OSError:
-            children = []
-        for subdir in children:
-            candidate = subdir / "config.yaml"
+            hits = []
+        for candidate in sorted(hits):
             if _is_config_here(candidate):
                 return candidate
         if current == stop or (current / ".git").exists() or current == current.parent:

@@ -20,7 +20,6 @@ import contextlib
 import io
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +39,7 @@ import parse_lessons
 import reconcile_lessons
 import update_backlog
 import worktree_scan
+from temp_tree import remove_tree
 
 CONFIG_YAML_FIXTURE = """project:
   name: "WorktreeScanFixtureProject"
@@ -72,26 +72,13 @@ GIT_LOCATION_VARS = (
 )
 
 
-def _force_remove(func, path, _exc):
-    """Clear a read-only bit that blocks a delete on Windows, then retry."""
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
-
-
-def _rmtree(path: Path) -> None:
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(path, onexc=_force_remove)
-    else:
-        shutil.rmtree(path, onerror=_force_remove)
-
-
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
 class TestWorktreeScan(unittest.TestCase):
     """A real repository, one real linked worktree, and a hub per tree."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="worktree_scan_test_"))
-        self.addCleanup(_rmtree, self.tmp)
+        self.addCleanup(remove_tree, self.tmp)
         saved_argv = sys.argv
         self.addCleanup(lambda: setattr(sys, "argv", saved_argv))
         environ = mock.patch.dict(os.environ)
@@ -190,7 +177,7 @@ class TestWorktreeScan(unittest.TestCase):
         self.build_tree(sibling, SIBLING_ID)
         # Positive control: the sibling is visible before its folder is deleted.
         self.assertEqual(len(worktree_scan.sibling_dirs(repo / "planwise" / "Backlog")), 1)
-        _rmtree(sibling)  # git still lists the worktree: no `git worktree prune`
+        remove_tree(sibling)  # git still lists the worktree: no `git worktree prune`
         self.assertEqual(worktree_scan.sibling_dirs(repo / "planwise" / "Backlog"), [])
         self.assertEqual(self.next_id(config_path), f"{CURRENT_ID + 1:03d}")
 

@@ -28,10 +28,11 @@ Modes:
                          --record-deps is given. Recording costs about 18% of
                          a full run (258 s against 219 s, 4 workers, 2026-10-22)
 
-Workers: 4 by default. Measured 2026-10-22 on a 12-core, 7.8 GB machine, a full
-run took 219-258 s at 4 workers with a peak of 530-600 MiB for the whole process
-tree, and 220 s at 6 workers with 860 MiB. The default keeps memory low for a
-machine that runs several sessions at once.
+Workers: half the logical cores by default, at least 4 and at most 16. Measured
+2026-12-24 on a 32-core machine, 232 test files took 324 s at 4 workers, 210 s at
+8 and 157 s at 16. Measured 2026-10-22 on a 12-core, 7.8 GB machine, a full run
+peaked at 530-600 MiB for the whole process tree at 4 workers and 860 MiB at 6.
+Half the cores leaves room for the other sessions of the machine. Pass -n to change it.
 
 --changed selects a test file when it changed, when the map has no entry for it
 (a new file), when it depends on a changed file, or when it listed a folder in
@@ -81,7 +82,13 @@ HARNESS = frozenset({"conftest.py", "tests/conftest.py", "pytest.ini", "tools/su
 # lower-cased paths there. On a case-sensitive file system the compare stays exact.
 FOLD_CASE = os.path.normcase("A") == "a"
 
-DEFAULT_WORKERS = 4
+
+def default_workers(cores):
+    """Half the logical cores, at least 4 and at most 16. An unknown count reads as 4 workers."""
+    return min(16, max(4, (cores or 0) // 2))
+
+
+DEFAULT_WORKERS = default_workers(os.cpu_count())
 DEFAULT_WAIT = 300
 DEPS_MAX_AGE_S = 12 * 3600
 EXIT_BUSY = 75

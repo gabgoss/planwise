@@ -17,7 +17,6 @@ Run with:  python -m pytest tests/test_parse_backlog.py -q
 import contextlib
 import io
 import json
-import shutil
 import sys
 import tempfile
 import unittest
@@ -47,6 +46,7 @@ from parse_backlog_fixture import (
     _row,
     _row9,
 )
+from temp_tree import remove_tree
 
 
 class TestNextIdAllocatorMatrix(_ParseBacklogFixtureBase):
@@ -455,7 +455,7 @@ class TestHubShardResolution(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="parse_backlog_shard_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
         self.backlog_dir = self.tmp / "Backlog"
         self.archive_dir = self.backlog_dir / "Archive"
         self.archive_dir.mkdir(parents=True, exist_ok=True)
@@ -572,7 +572,7 @@ class TestHubFamilyUnionAndShardIdLookup(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="parse_backlog_hubfamily_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
         self.planwise_dir = self.tmp / "planwise"
         self.backlog_dir = self.planwise_dir / "Backlog"
         self.archive_dir = self.backlog_dir / "Archive"

@@ -28,6 +28,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import config_loader
+from temp_tree import remove_tree
 
 PLANWISE_CONFIG = (
     "project:\n"
@@ -43,7 +44,7 @@ FOREIGN_CONFIG = "tool: something-else\nverbose: true\n"
 class _ResolutionFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="cfg_resolution_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
 
     def write(self, rel: str, text: str) -> Path:
         path = self.tmp / rel
@@ -71,8 +72,12 @@ class TestFindConfigUpward(_ResolutionFixture):
         # Linux raises PermissionError for a file inside a folder like /root.
         expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
         start = self.tmp / "src"
-        (self.tmp / "locked").mkdir()
+        locked = self.tmp / "locked"
+        locked.mkdir()
         start.mkdir()
+        # A real locked folder, where the system has one: Windows ignores the mode, and so does root.
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
         real = Path.is_file
 
         def guarded(path, *args, **kwargs):
@@ -100,6 +105,29 @@ class TestFindConfigUpward(_ResolutionFixture):
         self.write("other-tool/config.yaml", FOREIGN_CONFIG)
         expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
         self.assertEqual(config_loader.find_config_upward(self.tmp, stop_at=self.tmp), expected)
+
+    def test_first_sibling_by_name_wins_whatever_order_the_disk_lists(self):
+        for name in ("zeta", "alpha", "mid"):
+            self.write(f"{name}/config.yaml", PLANWISE_CONFIG)
+        found = config_loader.find_config_upward(self.tmp, stop_at=self.tmp)
+        self.assertEqual(found, self.tmp.resolve() / "alpha" / "config.yaml")
+
+    def test_dot_folder_and_a_folder_named_config_yaml_are_no_candidates(self):
+        self.write(".hidden/config.yaml", PLANWISE_CONFIG)
+        (self.tmp / "tool" / "config.yaml").mkdir(parents=True)
+        self.write("plain-file", "x\n")
+        self.assertIsNone(config_loader.find_config_upward(self.tmp, stop_at=self.tmp))
+
+    def test_a_crowded_parent_costs_one_file_test_per_entry(self):
+        """A parent such as the system temp folder can hold tens of thousands of entries."""
+        for number in range(40):
+            (self.tmp / f"crowd-{number}").mkdir()
+        real = os.path.isfile
+        with mock.patch.object(config_loader.os.path, "isfile", side_effect=real) as isfile, \
+             mock.patch.object(Path, "is_dir", side_effect=AssertionError("a folder test per entry")):
+            self.assertIsNone(config_loader.find_config_upward(self.tmp, stop_at=self.tmp))
+        crowd = [call for call in isfile.call_args_list if "crowd-" in str(call.args[0])]
+        self.assertEqual(len(crowd), 40)
 
     def test_marker_accepts_bom_and_trailing_comment(self):
         bom = self.write("a/config.yaml", "﻿project:  # the project block\n  name: X\n")

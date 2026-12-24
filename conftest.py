@@ -7,29 +7,32 @@
 # a git install copies committed files only, so .gitignore does not keep the
 # directory out of a local-folder install. Disabling bytecode writes closes
 # that regeneration path.
-import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
 
 sys.dont_write_bytecode = True
 
-# Resolve the temp folder once, before any test builds a path under it.
+# Give this run its own temp folder, before any test builds a path under it, and remove
+# it when the run ends. See tests/temp_tree.py for what a shared temp folder cost. An
+# xdist worker or a child pytest inherits the folder, and only its creator removes it.
 #
-# On Windows, TEMP can be an 8.3 short path such as C:\Users\RUNNER~1\... (the
-# GitHub Windows runner sets exactly that, and any account with a long user
-# name gets one). The scripts resolve every path they return, which expands it
-# to C:\Users\runneradmin\.... A test that builds its expected path from the
+# The folder's path is resolved. On Windows, TEMP can be an 8.3 short path such as
+# C:\Users\RUNNER~1\... (the GitHub Windows runner sets exactly that, and any account
+# with a long user name gets one). The scripts resolve every path they return, which
+# expands it to C:\Users\runneradmin\.... A test that builds its expected path from an
 # unresolved temp folder then compares two spellings of one folder and fails.
-# Resolving here gives tempfile, pytest's tmp_path and child processes the
-# long form, so expected and actual paths agree.
-_TEMP = str(Path(tempfile.gettempdir()).resolve())
-tempfile.tempdir = _TEMP
-for _var in ("TMPDIR", "TEMP", "TMP"):
-    if _var in os.environ:
-        os.environ[_var] = _TEMP
+sys.path.insert(0, str(Path(__file__).resolve().parent / "tests"))
+
+import temp_tree
+
+_RUN_ROOT = temp_tree.start_run()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Remove this run's temp folder, when this process created it."""
+    temp_tree.end_run(_RUN_ROOT)
 
 
 @pytest.fixture(autouse=True)
