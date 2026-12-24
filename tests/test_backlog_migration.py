@@ -316,12 +316,12 @@ def test_unrecognized_shape_is_reported_and_untouched(tmp_path):
     assert _snapshot(tmp_path) == before
 
 
-def test_failed_backup_writes_nothing(tmp_path, monkeypatch):
+def test_failed_backup_writes_nothing(tmp_path, monkeypatch, simulated):
     cfg, _backlog = _project(tmp_path)
     before = _snapshot(tmp_path)
 
     def refuse_copy(src, dst):
-        raise OSError("simulated full disk")
+        raise simulated.error(OSError("simulated full disk"))
     monkeypatch.setattr(upgrade_io, "_copy_bytes_exact", refuse_copy)
     report = _migrate(cfg)
     assert report.state == "backup_failed" and "simulated full disk" in report.detail
@@ -403,14 +403,14 @@ def test_over_budget_changelog_is_resplit_with_backups(tmp_path):
     assert _migrate(cfg, ("1.2", "1.3")).state == "generated" and _snapshot(tmp_path) == after
 
 
-def test_failed_resplit_write_is_reported_after_the_backup(tmp_path, monkeypatch):
+def test_failed_resplit_write_is_reported_after_the_backup(tmp_path, monkeypatch, simulated):
     cfg, backlog = _project(tmp_path, MIGRATED_HUB)
     body = "\n\n".join(f"Paragraph {i}: " + "growth of the changelog after migration. " * 9 for i in range(320))
     _write(backlog / "00-Changelog-Backlog.md", f"{HEADER_ONLY}\n## Entry 1\n\n{body}\n\n")
     before = _snapshot(backlog)
 
     def fail(*args):
-        raise OSError("simulated staging failure")
+        raise simulated.error(OSError("simulated staging failure"))
     monkeypatch.setattr(mig, "execute_outputs", fail)
     report = _migrate(cfg)
     assert report.state == "write_failed" and "simulated staging failure" in report.detail
@@ -438,11 +438,11 @@ def test_restore_rewrites_changed_deletes_created_and_skips_unchanged(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["changed.md", "same.md"]
 
 
-def test_restore_never_truncates_the_live_file_when_the_replace_fails(tmp_path, monkeypatch):
+def test_restore_never_truncates_the_live_file_when_the_replace_fails(tmp_path, monkeypatch, simulated):
     changed, created, _same, pre, report = _restore_case(tmp_path)
 
     def refuse(src, dst):
-        raise OSError("simulated kill before the replace")
+        raise simulated.error(OSError("simulated kill before the replace"))
     monkeypatch.setattr(os, "replace", refuse)
     bm._write_failed(report, pre, "fix it")
     assert changed.read_bytes() == b"half written\r\n"
@@ -452,7 +452,7 @@ def test_restore_never_truncates_the_live_file_when_the_replace_fails(tmp_path, 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["changed.md", "same.md"]
 
 
-def test_one_failed_restore_does_not_stop_the_rest(tmp_path, monkeypatch):
+def test_one_failed_restore_does_not_stop_the_rest(tmp_path, monkeypatch, simulated):
     changed, created, _same, pre, report = _restore_case(tmp_path)
     other = tmp_path / "other.md"
     other.write_bytes(b"half written too\n")
@@ -461,7 +461,7 @@ def test_one_failed_restore_does_not_stop_the_rest(tmp_path, monkeypatch):
 
     def fail_first(path, data):
         if path == changed:
-            raise OSError("simulated failure on the first file")
+            raise simulated.error(OSError("simulated failure on the first file"))
         real(path, data)
     monkeypatch.setattr(bm, "_write_atomic", fail_first)
     bm._write_failed(report, pre, "fix it")
@@ -471,13 +471,13 @@ def test_one_failed_restore_does_not_stop_the_rest(tmp_path, monkeypatch):
     assert str(report.backup_dir) in report.detail and str(report.backup_dir) in report.fix
 
 
-def test_failed_replace_removes_the_temp_file_of_a_read_only_target(tmp_path, monkeypatch):
+def test_failed_replace_removes_the_temp_file_of_a_read_only_target(tmp_path, monkeypatch, simulated):
     target = tmp_path / "ro.md"
     target.write_bytes(b"live")
     os.chmod(target, stat.S_IREAD)  # copymode makes the temp file read-only too
 
     def refuse(src, dst):
-        raise OSError("simulated replace failure")
+        raise simulated.error(OSError("simulated replace failure"))
     monkeypatch.setattr(os, "replace", refuse)
     try:
         with pytest.raises(OSError):
@@ -487,7 +487,7 @@ def test_failed_replace_removes_the_temp_file_of_a_read_only_target(tmp_path, mo
         os.chmod(target, stat.S_IWRITE)
 
 
-def test_replace_is_retried_on_permission_error_then_succeeds(tmp_path, monkeypatch):
+def test_replace_is_retried_on_permission_error_then_succeeds(tmp_path, monkeypatch, simulated):
     target = tmp_path / "held.md"
     target.write_bytes(b"live")
     real, calls, pauses = os.replace, [], []
@@ -495,7 +495,7 @@ def test_replace_is_retried_on_permission_error_then_succeeds(tmp_path, monkeypa
     def flaky(src, dst):
         calls.append(dst)
         if len(calls) < 3:
-            raise PermissionError("simulated: another process holds the target open")
+            raise simulated.error(PermissionError("simulated: another process holds the target open"))
         real(src, dst)
     monkeypatch.setattr(os, "replace", flaky)
     monkeypatch.setattr(bm.time, "sleep", pauses.append)
@@ -504,14 +504,14 @@ def test_replace_is_retried_on_permission_error_then_succeeds(tmp_path, monkeypa
     assert [p.name for p in tmp_path.iterdir()] == ["held.md"]
 
 
-def test_replace_retry_is_bounded_and_never_writes_in_place(tmp_path, monkeypatch):
+def test_replace_retry_is_bounded_and_never_writes_in_place(tmp_path, monkeypatch, simulated):
     target = tmp_path / "held.md"
     target.write_bytes(b"live")
     calls, pauses = [], []
 
     def always(src, dst):
         calls.append(dst)
-        raise PermissionError("simulated: another process holds the target open")
+        raise simulated.error(PermissionError("simulated: another process holds the target open"))
     monkeypatch.setattr(os, "replace", always)
     monkeypatch.setattr(bm.time, "sleep", pauses.append)
     with pytest.raises(PermissionError):
@@ -520,7 +520,7 @@ def test_replace_retry_is_bounded_and_never_writes_in_place(tmp_path, monkeypatc
     assert target.read_bytes() == b"live" and [p.name for p in tmp_path.iterdir()] == ["held.md"]
 
 
-def test_write_atomic_fsyncs_the_file_and_tolerates_an_unsyncable_directory(tmp_path, monkeypatch):
+def test_write_atomic_fsyncs_the_file_and_tolerates_an_unsyncable_directory(tmp_path, monkeypatch, simulated):
     target = tmp_path / "f.md"
     target.write_bytes(b"live")
     synced = []
@@ -533,7 +533,7 @@ def test_write_atomic_fsyncs_the_file_and_tolerates_an_unsyncable_directory(tmp_
 
     def no_directory_open(path, flags, *args, **kwargs):
         if os.path.isdir(path):
-            raise PermissionError("simulated: a directory cannot be opened")
+            raise simulated.error(PermissionError("simulated: a directory cannot be opened"))
         return real_open(path, flags, *args, **kwargs)
     monkeypatch.setattr(os, "open", no_directory_open)
     bm._write_atomic(target, b"restored again")

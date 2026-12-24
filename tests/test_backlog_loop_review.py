@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import backlog_loop
+from simulated_error import simulated_errors
 from test_backlog_loop import RUN_ID, _LoopFixtureBase
 
 
@@ -124,9 +125,10 @@ class TestReviewFixes(_LoopFixtureBase):
         self.assertEqual(len(self.read_run(inner)["queue"]), 1)
 
     def test_failed_init_write_leaves_no_placeholder(self):
+        sim = self.enterContext(simulated_errors())
         with (
             patch.object(backlog_loop, "run_id_now", return_value=RUN_ID),
-            patch.object(backlog_loop, "save_run", side_effect=OSError("disk full")),
+            patch.object(backlog_loop, "save_run", side_effect=sim.side_effect(OSError("disk full"))),
             self.assertRaises(OSError),
         ):
             self.loop("--init", "--mode", "all")

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import doctor_sweeps
 import init_project as ip
+from simulated_error import simulated_errors
 
 from conftest import _snapshot_tree, _verdict
 
@@ -350,10 +351,11 @@ class TestOrphanedAgentMirrorPrune(_AgentMirrorFixtureBase):
         self.pin_version_gate_ok()
 
         original_unlink = Path.unlink
+        sim = self.enterContext(simulated_errors())
 
         def _raising_unlink(self_path, *args, **kwargs):
             if self_path == installed:
-                raise OSError("mock: cannot remove")
+                raise sim.error(OSError("mock: cannot remove"))
             return original_unlink(self_path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", _raising_unlink):

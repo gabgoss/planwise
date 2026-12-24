@@ -108,10 +108,11 @@ def _git_commit(config_path):
                     "commit", "-q", "-m", "init"], cwd=str(root), check=True)
     return root
 
-def _after_replace(name, action):
+def _after_replace(name, action, sim=None):
+    # A "crash" action needs the test's SimulatedErrors counter as `sim`.
     def replace(src, dst):
         if Path(dst).name == name and action == "crash":
-            raise OSError("simulated crash")
+            raise sim.error(OSError("simulated crash"))
         os.replace(src, dst)
         if Path(dst).name == name and action != "crash":
             Path(dst).write_bytes(action)
@@ -302,21 +303,21 @@ def test_already_migrated_state_is_clean_and_rerun_appends_nothing(tmp_path):
     assert _run(config_path, NO_GIT, "--write").returncode == 0
     assert _snapshot(tmp_path) == after_first
 
-def test_staging_failure_changes_nothing_on_disk(tmp_path, monkeypatch):
+def test_staging_failure_changes_nothing_on_disk(tmp_path, monkeypatch, simulated):
     config_path, _ = _make_project(tmp_path, LEGACY_INDEX)
     before, calls = _snapshot(tmp_path), []
     def failing_mkstemp(*args, **kwargs):
         calls.append(1)
         if len(calls) == 2:
-            raise OSError("simulated disk full")
+            raise simulated.error(OSError("simulated disk full"))
         return tempfile.mkstemp(*args, **kwargs)
     monkeypatch.setattr(sup, "_mkstemp", failing_mkstemp)
     assert _run_inproc(monkeypatch, config_path, NO_GIT, "--write") == 1
     assert _snapshot(tmp_path) == before
 
-def test_interrupted_replace_resumes_and_ledger_names_prior_run(tmp_path, monkeypatch):
+def test_interrupted_replace_resumes_and_ledger_names_prior_run(tmp_path, monkeypatch, simulated):
     config_path, index_path = _make_project(tmp_path, LEGACY_INDEX)
-    monkeypatch.setattr(sup, "_replace", _after_replace(index_path.name, "crash"))
+    monkeypatch.setattr(sup, "_replace", _after_replace(index_path.name, "crash", simulated))
     assert _run_inproc(monkeypatch, config_path, NO_GIT, "--write") == 1
     assert _changelog(index_path).exists() and "Prior entry:" in index_path.read_text(encoding="utf-8")
     monkeypatch.undo()
@@ -372,11 +373,11 @@ def test_dirty_working_tree_is_refused_without_force(tmp_path):
     assert _run(config_path, "--force").returncode == 1
 
 @pytest.mark.parametrize("crash_target", ["index", "changelog"])
-def test_interrupted_migration_resumes_on_real_git_repo_without_force(tmp_path, monkeypatch, crash_target):
+def test_interrupted_migration_resumes_on_real_git_repo_without_force(tmp_path, monkeypatch, crash_target, simulated):
     config_path, index_path = _make_project(tmp_path, LEGACY_INDEX)
     root = _git_commit(config_path)
     name = index_path.name if crash_target == "index" else _changelog(index_path).name
-    monkeypatch.setattr(sup, "_replace", _after_replace(name, "crash"))
+    monkeypatch.setattr(sup, "_replace", _after_replace(name, "crash", simulated))
     assert _run_inproc(monkeypatch, config_path, "--write") == 1
     monkeypatch.undo()
     unrelated = root / "planwise" / "unrelated.md"

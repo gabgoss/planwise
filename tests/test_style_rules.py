@@ -46,6 +46,7 @@ import read_limits
 import rule_divergence as rd
 import style_rules as sr
 import upgrade_io
+from simulated_error import simulated_errors
 
 try:
     import yaml
@@ -360,7 +361,9 @@ class TestInstallDefaultsAndSwitches(_StyleFixtureBase):
                 self.assertEqual((self.project_rules_dir / filename).read_bytes(), _shipped_bytes(filename))
 
     def _open_failing_for(self, filename: str, error: OSError, partial: bytes = b""):
-        """A stand-in for `open` that fails for one rule, after writing `partial` bytes if given."""
+        """A stand-in for `open` that fails for one rule, after writing `partial` bytes if given.
+        The calling test fails when the error never fires."""
+        sim = self.enterContext(simulated_errors())
         real_open = open
 
         def fake_open(path, mode="r", *args, **kwargs):
@@ -369,7 +372,7 @@ class TestInstallDefaultsAndSwitches(_StyleFixtureBase):
             if partial:
                 with real_open(path, mode) as f:
                     f.write(partial)
-            raise error
+            raise sim.error(error)
 
         return mock.patch.object(sr, "open", fake_open, create=True)
 
@@ -402,9 +405,11 @@ class TestInstallDefaultsAndSwitches(_StyleFixtureBase):
         self.assertIn("No space left on device", stderr.getvalue())
 
     def test_an_error_creating_the_directory_warns_and_skips_every_rule_without_raising(self):
+        sim = self.enterContext(simulated_errors())
         stderr = io.StringIO()
         cfg = self.make_cfg("user")
-        failing_mkdir = mock.patch.object(Path, "mkdir", side_effect=PermissionError(13, "Permission denied"))
+        failing_mkdir = mock.patch.object(
+            Path, "mkdir", side_effect=sim.side_effect(PermissionError(13, "Permission denied")))
         with failing_mkdir, contextlib.redirect_stderr(stderr):
             installed, reports = sr.install_style_rules(cfg)
 
@@ -498,6 +503,7 @@ class TestInstallScope(_StyleFixtureBase):
 
     def test_user_scope_reports_no_project_copy_when_nothing_was_written(self):
         # The warning text says "installed", so a rule that failed to install must not carry it.
+        sim = self.enterContext(simulated_errors())
         self.write_top_level_copy(self.project_root, LANGUAGE, _shipped_bytes(LANGUAGE))
         cfg = self.make_cfg("user")
         shipped = REFERENCES / LANGUAGE
@@ -505,7 +511,7 @@ class TestInstallScope(_StyleFixtureBase):
 
         def fake_read_bytes(path):
             if path == shipped:
-                raise FileNotFoundError(path)
+                raise sim.error(FileNotFoundError(path))
             return real_read_bytes(path)
 
         with mock.patch.object(Path, "read_bytes", fake_read_bytes), contextlib.redirect_stderr(io.StringIO()):
@@ -1037,11 +1043,12 @@ class TestInitSeam(_StyleFixtureBase):
         self.assertEqual(project_copy.read_bytes(), _customized_bytes(LANGUAGE))
 
     def test_a_style_rule_write_error_leaves_the_four_path_scoped_names_returned(self):
+        sim = self.enterContext(simulated_errors())
         real_open = open
 
         def fake_open(path, mode="r", *args, **kwargs):
             if Path(path).name == LANGUAGE:
-                raise PermissionError(13, "Permission denied")
+                raise sim.error(PermissionError(13, "Permission denied"))
             return real_open(path, mode, *args, **kwargs)
 
         stderr = io.StringIO()
@@ -1356,10 +1363,11 @@ class TestUpgradeSwitches(_UpgradeFixtureBase):
         (self.project_rules_dir / PRESENTATION).unlink()
         self.write_style_config(plain_language="off", plain_presentation="on")
         real_unlink = Path.unlink
+        sim = self.enterContext(simulated_errors())
 
         def failing_unlink(path, *args, **kwargs):
             if path.name == LANGUAGE:
-                raise PermissionError(13, "Permission denied")
+                raise sim.error(PermissionError(13, "Permission denied"))
             return real_unlink(path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", failing_unlink):

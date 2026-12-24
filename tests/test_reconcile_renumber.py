@@ -38,6 +38,7 @@ from reconcile_common import (
     prose_mentions,
     regenerate_index,
 )
+from simulated_error import simulated_errors
 
 CONFIG_YAML = """project:
   name: "RenumberFixtureProject"
@@ -141,11 +142,12 @@ class TestAnchoredWriteHelper(_TmpBase):
         before = _snapshot(self.tmp)
         real = reconcile_common.write_text_preserving_newlines
         calls = []
+        sim = self.enterContext(simulated_errors())
 
         def flaky(path, content):
             calls.append(path)
             if len(calls) == 2:
-                raise OSError("injected write failure")
+                raise sim.error(OSError("injected write failure"))
             real(path, content)
 
         with patch.object(reconcile_common, "write_text_preserving_newlines", flaky), self.assertRaises(OSError):
@@ -161,7 +163,10 @@ class TestAnchoredWriteHelper(_TmpBase):
         path = self.write("a.md", "one\n")
         src = self.write("b.md", "two\n")
         before = _snapshot(self.tmp)
-        rename_fails = patch.object(reconcile_common.os, "rename", side_effect=OSError("injected rename failure"))
+        sim = self.enterContext(simulated_errors())
+        rename_fails = patch.object(
+            reconcile_common.os, "rename", side_effect=sim.side_effect(OSError("injected rename failure"))
+        )
         with rename_fails, self.assertRaises(OSError):
             apply_anchored_edits([AnchoredEdit(path, "one", "1")], [Rename(src, self.tmp / "x.md")])
         self.assertEqual(_snapshot(self.tmp), before)

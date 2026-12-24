@@ -26,6 +26,7 @@ from lint_verification_gates import (
     lint_plan,
     resolve_argv,
 )
+from simulated_error import simulated_errors
 
 GIT = shutil.which("git")
 
@@ -375,7 +376,8 @@ class TestDirectoryInsideGit(unittest.TestCase):
         self.assertIsNone(git_refusal(["git", "-C", "d", "rev-parse", "--is-inside-work-tree"]))
 
     def test_git_that_cannot_start_refuses_instead_of_walking_ignored_files(self):
-        with patch.object(grep_tool.subprocess, "run", side_effect=OSError("no git")):
+        sim = self.enterContext(simulated_errors())
+        with patch.object(grep_tool.subprocess, "run", side_effect=sim.side_effect(OSError("no git"))):
             result, refusal = run_grep_call(_params("pattern=needle", f"path={self.repo.as_posix()}"))
         self.assertIsNone(result)
         self.assertIn(".gitignore could not be honoured", refusal)

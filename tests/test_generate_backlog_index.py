@@ -81,6 +81,7 @@ import migrate_backlog_support as sup
 from generate_backlog_index_fixtures import (
     _GeneratorFixtureBase,
 )
+from simulated_error import simulated_errors
 
 
 class TestAtomicWriteRollsBackOnMidFailure(unittest.TestCase):
@@ -108,11 +109,12 @@ class TestAtomicWriteRollsBackOnMidFailure(unittest.TestCase):
 
         real_replace = gbi.os.replace
         call_count = {"n": 0}
+        sim = self.enterContext(simulated_errors())
 
         def flaky_replace(src, dst):
             call_count["n"] += 1
             if call_count["n"] == 2:
-                raise OSError("simulated mid-write failure")
+                raise sim.error(OSError("simulated mid-write failure"))
             return real_replace(src, dst)
 
         with patch.object(gbi.os, "replace", side_effect=flaky_replace), self.assertRaises(OSError):
@@ -378,9 +380,10 @@ class TestFailedWriteExitsRefusedNotDrift(_GeneratorFixtureBase):
 
         hub_path = self.backlog_dir / "00-Index-Backlog.md"
         before_hash = hashlib.sha256(hub_path.read_bytes()).hexdigest()
+        sim = self.enterContext(simulated_errors())
 
         def flaky_replace(src, dst):
-            raise OSError(13, "simulated locked file", str(dst))
+            raise sim.error(OSError(13, "simulated locked file", str(dst)))
 
         with patch.object(gbi.os, "replace", side_effect=flaky_replace):
             code, _out, err = self.run_main("--write")

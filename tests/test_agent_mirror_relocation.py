@@ -29,6 +29,7 @@ import init_project as ip
 import transfer_review
 import upgrade_io
 import upgrade_mirror_report
+from simulated_error import simulated_errors
 
 from conftest import _verdict
 
@@ -224,8 +225,9 @@ class TestRelocatePreservedAgentMirrors(_RelocationFixture):
         self.set_handoff("report+relocate")
         dst = self.install(CUSTOM_BODY)
         findings = self.customized_sweep()
+        sim = self.enterContext(simulated_errors())
 
-        with mock.patch.object(Path, "unlink", side_effect=OSError("locked")):
+        with mock.patch.object(Path, "unlink", side_effect=sim.side_effect(OSError("locked"))):
             row = self.only(self.relocate(findings))
 
         self.assertEqual(row["verdict"], "PRESERVE")

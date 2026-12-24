@@ -39,6 +39,7 @@ import parse_lessons
 import reconcile_lessons
 import update_backlog
 import worktree_scan
+from simulated_error import simulated_errors
 from temp_tree import remove_tree
 
 CONFIG_YAML_FIXTURE = """project:
@@ -241,13 +242,14 @@ class TestWorktreeScan(unittest.TestCase):
         self.assertEqual(self.next_id(config_path), f"{SIBLING_ID + 1:03d}")
 
     def test_unlistable_sibling_folder_is_named_on_stderr(self):
+        sim = self.enterContext(simulated_errors())
         repo, sibling, _config_path = self.unindexed_pair()
         backlog = repo / "planwise" / "Backlog"
         real = Path.iterdir
 
         def deny(path):
             if path.resolve().is_relative_to(sibling.resolve()):
-                raise PermissionError(13, "Access is denied", str(path))
+                raise sim.error(PermissionError(13, "Access is denied", str(path)))
             return real(path)
 
         err = io.StringIO()
@@ -451,10 +453,11 @@ class TestNoGitBinary(unittest.TestCase):
     run_script = TestLessonIdsAcrossWorktrees.run_script
 
     def test_launch_failure_returns_empty(self):
+        sim = self.enterContext(simulated_errors())
         for error in (FileNotFoundError(2, "git"), subprocess.TimeoutExpired("git", 10)):
             with (
                 self.subTest(error=type(error).__name__),
-                mock.patch.object(worktree_scan.subprocess, "run", side_effect=error) as run,
+                mock.patch.object(worktree_scan.subprocess, "run", side_effect=sim.side_effect(error)) as run,
             ):
                 self.assertEqual(worktree_scan.sibling_dirs(self.tmp / "plain"), [])
                 self.assertEqual(run.call_count, 1)
@@ -463,8 +466,9 @@ class TestNoGitBinary(unittest.TestCase):
         backlog_config = self.build_tree(self.tmp / "backlog", CURRENT_ID)
         lessons_config = self.build_lessons(self.tmp / "lessons", CURRENT_ID)
         expected = f"LL-{CURRENT_ID + 1:03d}"
+        sim = self.enterContext(simulated_errors())
         error = FileNotFoundError(2, "git")
-        with mock.patch.object(worktree_scan.subprocess, "run", side_effect=error) as run:
+        with mock.patch.object(worktree_scan.subprocess, "run", side_effect=sim.side_effect(error)) as run:
             self.assertEqual(self.next_id(backlog_config), f"{CURRENT_ID + 1:03d}")
             self.assertGreater(run.call_count, 0)
             for module in (parse_lessons, reconcile_lessons):

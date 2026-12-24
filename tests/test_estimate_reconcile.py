@@ -1213,14 +1213,14 @@ def test_a_task_table_without_a_role_column_is_silent(priced):
 
 
 # -- a crash is one line and exit 2 ---------------------------------------------------------------------
-def test_an_error_inside_the_check_is_one_error_line_and_exit_2(tmp_path, capsys, monkeypatch):
+def test_an_error_inside_the_check_is_one_error_line_and_exit_2(tmp_path, capsys, monkeypatch, simulated):
     exec_dir = _tree(tmp_path, task1=_task("DM-S01-01-01", f"~{'9' * 40}K", "~10K", reads="~4K"))
     code, lines = _check(exec_dir, capsys)
     assert code == 2
     assert lines == ["ERROR: InvalidOperation: [<class 'decimal.InvalidOperation'>]"]
 
     def locked(*_args):
-        raise PermissionError("locked\nsecond line")
+        raise simulated.error(PermissionError("locked\nsecond line"))
 
     monkeypatch.setattr(er, "reconcile", locked)
     assert _check(exec_dir, capsys) == (2, ["ERROR: PermissionError: locked"])

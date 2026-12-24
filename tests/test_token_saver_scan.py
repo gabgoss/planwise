@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import token_saver
 import token_saver_scan as tss
 import token_saver_writeback as tsw
+from simulated_error import simulated_errors
 
 # The current template's column set and the one earlier plans emit. A parser
 # that reads by POSITION passes on one and silently reads the wrong cell on the
@@ -1653,13 +1654,14 @@ class TestWriteBackRealShapes(unittest.TestCase):
 
     # -- finding 5: all-or-nothing writes, one decoding policy --------------
     def test_failed_temp_write_replaces_no_file(self):
+        sim = self.enterContext(simulated_errors())
         before = self._snapshot()
         real, calls = tsw.tempfile.mkstemp, []
 
         def flaky(*args, **kwargs):
             calls.append(1)
             if len(calls) == 2:
-                raise OSError("disk full")
+                raise sim.error(OSError("disk full"))
             return real(*args, **kwargs)
 
         tsw.tempfile.mkstemp = flaky
@@ -1778,13 +1780,14 @@ class TestWriteBackRealShapes(unittest.TestCase):
 
     # -- atomic commit: a failed replace restores every replaced file -------
     def test_failed_second_replace_restores_every_file(self):
+        sim = self.enterContext(simulated_errors())
         before = self._snapshot()
         real, calls = tsw.os.replace, []
 
         def flaky(src, dst):
             calls.append(dst)
             if len(calls) == 2:
-                raise OSError("locked")
+                raise sim.error(OSError("locked"))
             return real(src, dst)
 
         tsw.os.replace = flaky
@@ -1797,10 +1800,11 @@ class TestWriteBackRealShapes(unittest.TestCase):
 
     # -- read errors are reported, never a traceback -------------------------
     def test_row_read_error_is_reported_and_the_row_left(self):
+        sim = self.enterContext(simulated_errors())
         real = tsw.os.path.getsize
 
         def broken(path):
-            raise PermissionError(13, "denied", str(path))
+            raise sim.error(PermissionError(13, "denied", str(path)))
 
         tsw.os.path.getsize = broken
         self.addCleanup(setattr, tsw.os.path, "getsize", real)

@@ -170,12 +170,12 @@ def test_banner_value_follows_the_loader_normalization(tmp_path):
     assert "feedback.drafts: off (default, no answer given)" in lines[0]
 
 
-def test_a_write_the_filesystem_rejects_warns_and_returns_no_lines(tmp_path, capsys, monkeypatch):
+def test_a_write_the_filesystem_rejects_warns_and_returns_no_lines(tmp_path, capsys, monkeypatch, simulated):
     path = _write(tmp_path, HEAD + BLOCK_ABSENT + TAIL)
     before = path.read_bytes()
 
     def locked(config_path, text):
-        raise PermissionError(f"{config_path} is locked")
+        raise simulated.error(PermissionError(f"{config_path} is locked"))
 
     monkeypatch.setattr(config_gen, "write_config_checked", locked)
     assert _run(path) == []

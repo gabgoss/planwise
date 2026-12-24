@@ -690,11 +690,8 @@ def test_unattended_line_with_no_high_confidence_candidate_skips_the_step(tmp_pa
     assert writer_line(card).endswith("--command '<accepted command>'")
 
 
-def test_detector_fault_keeps_the_card(tmp_path, capsys, monkeypatch):
-    def broken(root):
-        raise OSError("unreadable")
-
-    monkeypatch.setattr(detect_verify_commands, "detect", broken)
+def test_detector_fault_keeps_the_card(tmp_path, capsys, monkeypatch, simulated):
+    monkeypatch.setattr(detect_verify_commands, "detect", simulated.side_effect(OSError("unreadable")))
     card = run_card(capsys, verify_project(tmp_path, token_saver=True))
     assert upgrade_preflight.FALLBACK not in card and card.startswith(BEGIN)
     assert "verify candidates: 0" in card and "Verify question:" not in card

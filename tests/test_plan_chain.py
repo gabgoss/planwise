@@ -31,6 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import auto_run
 import plan_chain
+from simulated_error import simulated_errors
 
 CONFIG_YAML = """project:
   name: "PlanChainFixtureProject"
@@ -601,7 +602,8 @@ class TestReviewFixes(_ChainBase):
                 self.assertEqual(path.read_bytes(), before)
 
     def test_a_failed_first_save_leaves_no_run_file(self):
-        with mock.patch.object(plan_chain, "save_state", side_effect=OSError("disk full")):
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(plan_chain, "save_state", side_effect=sim.side_effect(OSError("disk full"))):
             code, _, payload = self.call("--init", "--input", "prompt", "--mode", "unattended")
         self.assertEqual(code, 1, payload)
         self.assertIn("disk full", payload["error"])
