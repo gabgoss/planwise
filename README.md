@@ -158,6 +158,7 @@ For detailed documentation on every command, agents, configuration options, and 
 | `/planwise upgrade` | Refresh installed rules + config after a plugin update |
 | `/planwise plan [name]` | Create a new session plan (with `context.plan_auto_run`, the chain continues into review and the auto run) |
 | `/planwise plan --scaffold [abbrev]` | Build a plan from a Discovery phase |
+| `/planwise plan --plan-mode <prompt>` | Design first, then write the plan files. Under `claude --bg` it needs no one present |
 | `/planwise review` | AI-review a plan before running it |
 | `/planwise run` | Execute a planned session (`--auto-run` works through the plan session after session) |
 | `/planwise doctor` | Audit install health — version gate, stale/diverged rules, orphaned agent mirrors, index drift, backlog/lessons/plans index shape audits, backlog item body status lines, feedback capability, Token Saver staleness, upgrade leftovers (`--prune-stale` and `--prune-upgrade-leftovers` clean up, `--create-feedback-dir` creates the missing drafts directory, each opt-in) |

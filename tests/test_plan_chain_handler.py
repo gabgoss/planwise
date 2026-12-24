@@ -249,6 +249,31 @@ class ChainProcedureTests(unittest.TestCase):
             with self.subTest(row=row[:60]):
                 self.assertTrue("row of references/auto-mode-policy.md" in row or "heading " in row, row)
 
+    def test_the_marker_rule_tells_the_model_to_copy_the_line_into_its_message(self):
+        rule = next(line for line in _read(CHAIN).splitlines() if line.startswith("2. **The marker"))
+        for words in ("last line of your final message", "verbatim", "The tool output is not enough", "One stage is one turn"):
+            self.assertIn(words, rule)
+        # "Never type the marker" beside "end the turn on its marker" let a model end on a paraphrase.
+        self.assertNotIn("Never type the marker", _read(CHAIN))
+
+    def test_the_design_turn_shares_the_review_file_when_the_host_refuses_plan_mode(self):
+        design = _section(_read(CHAIN), "Design Turn")
+        start = design.index("**When the host shows plans in a sidebar.**")
+        clause = design[start:design.index("**Branch 2:", start)]
+        self.assertIn("write the design to the review file the note names", clause)
+        self.assertIn("Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`", clause)
+        rows = clause.splitlines()
+        unattended = next(row for row in rows if "In an unattended chain" in row)
+        attended = next(row for row in rows if "In an attended chain" in row)
+        self.assertIn("go on in the same turn", unattended)
+        # The person approves an attended chain's design, so that chain still waits for them.
+        self.assertIn("end the turn", attended)
+        self.assertIn("`/planwise plan --auto-resume <chain id>` approves the design", attended)
+        self.assertIn("exception to rule 2", attended)
+        # A re-entry keeps the file the person may have edited.
+        self.assertIn("never write a new design over it", clause)
+        self.assertLess(start, design.index("Run `plan_build.py register`"))
+
     def test_unattended_design_turn_enters_the_worktree_before_plan_mode(self):
         design = _section(_read(CHAIN), "Design Turn")
         self.assertLess(design.index("call `EnterWorktree`"), design.index("Call `EnterPlanMode`"))
@@ -281,7 +306,38 @@ class KeyOffBlastRadiusTests(unittest.TestCase):
         lines = _lines(PLAN)
         row = next(line for line in lines if line.startswith("| `--plan-mode` flag, and the mode detection below"))
         self.assertIn("Run the two-turn flow below", row)
-        self.assertIn("| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs an interactive Standard plan`, then continue |", lines)
+        self.assertIn("| `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs a Standard plan and a session that offers plan mode`, then continue |", lines)
+
+    def test_plan_mode_flag_runs_in_one_turn_with_no_person_at_the_dialog(self):
+        row = next(line for line in _lines(PLAN) if line.startswith("| `--plan-mode` flag, a Standard result, in a background session"))
+        self.assertIn("(`claude -p`)", row)
+        self.assertIn("the tool list holds both `EnterPlanMode` and `ExitPlanMode`", row)
+        action = row.split(" | ")[1]
+        self.assertIn("in this turn, and print no marker line", action)
+        self.assertIn("is no git worktree yet", action)
+        self.assertIn("call `EnterWorktree` first", action)
+
+    def test_a_background_session_matches_one_plan_mode_row(self):
+        two_turn = next(line for line in _lines(PLAN) if line.startswith("| `--plan-mode` flag, and the mode detection below"))
+        self.assertIn("that is no background session", two_turn)
+
+    def test_a_refused_plan_mode_writes_the_review_file_and_only_an_attended_session_waits(self):
+        lines = _lines(PLAN)
+        start = next(i for i, line in enumerate(lines) if line.startswith("**When the host shows plans in a sidebar.**"))
+        self.assertIn("write the full design to that review file", lines[start])
+        self.assertIn("Do not call `EnterPlanMode` again, and do not call `ExitPlanMode`", lines[start])
+        self.assertIn("Name the path of the file you wrote: it is the plan-mode file that the Design Document Step adopts", lines[start])
+        unattended, attended = lines[start + 2], lines[start + 3]
+        self.assertTrue(unattended.startswith("- **One turn, with no person at the dialog:**"), unattended)
+        self.assertIn("in the same turn", unattended)
+        self.assertTrue(attended.startswith("- **Any attended session:**"), attended)
+        self.assertIn("end the turn", attended)
+        # The person may have edited the file in the sidebar.
+        self.assertIn("Read the file again", attended)
+
+    def test_the_input_class_ignores_the_plan_mode_flag(self):
+        line = next(line for line in _lines(PLAN) if line.startswith("**Input class.**"))
+        self.assertIn("Take the `--plan-mode` flag out first.", line)
 
 
 # The review handler's chain text. Every line that names the chain carries this condition.

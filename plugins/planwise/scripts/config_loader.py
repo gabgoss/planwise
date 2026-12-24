@@ -9,6 +9,7 @@ Pass --config <path> to specify the config file explicitly (overrides search).
 """
 
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
@@ -895,8 +896,9 @@ _PLAN_AUTHORING_VALUES = frozenset({"inline", "delegated", "workflow"})
 def _as_int_default(value, default: int) -> int:
     """Coerce a config numeric field to int, falling back to `default`.
 
-    Accepts int/float/numeric-string; None, a malformed string, or any
-    other type (dict, list, bool) falls back rather than raising. `bool` is
+    Accepts int/float/numeric-string; None, a malformed string, a
+    non-finite float (YAML `.inf`, `-.inf`, `.nan`), or any other type
+    (dict, list, bool) falls back rather than raising. `bool` is
     excluded even though it is an `int` subclass -- a stray `true`/`false`
     here is a type mismatch, not a numeric value.
     """
@@ -905,7 +907,7 @@ def _as_int_default(value, default: int) -> int:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value)
+        return int(value) if math.isfinite(value) else default
     if isinstance(value, str):
         try:
             return int(value.strip())
@@ -929,8 +931,9 @@ def _as_int_subkey_dict(value, default: dict, keys: tuple) -> dict:
 def get_token_saver_extension_config(config: dict) -> dict:
     """Extract the Token Saver extension keys, with defaults.
 
-    These seven `context:` keys (five `token_saver_*` keys plus
-    `run_layer_stop` and `plan_authoring`) are additive to the six
+    These eight `context:` keys (five `token_saver_*` keys plus
+    `run_layer_stop`, `plan_authoring` and `plan_inline_max_sessions`)
+    are additive to the six
     `get_token_saver_config` already reads. They live in their own accessor
     rather than being folded into that function, because that function's
     docstring and existing callers assume exactly the original six-key
@@ -970,6 +973,12 @@ def get_token_saver_extension_config(config: dict) -> dict:
         workflow with no opt-in question; delegated = the plan handler
         dispatches planwise:plan-author once per session to write the
         bodies; inline = the plan handler writes every task body itself)
+      * plan_inline_max_sessions            -> 1
+        (a non-negative int: a plan spec with at most this many sessions
+        authors its bodies inline, whatever plan_authoring says; 0 turns
+        the size gate off. Read through _as_int_default, so a float or a
+        numeric string is coerced; a negative value, a bool or a
+        non-numeric value falls back to 1)
     """
     context = config.get("context", {})
     if not isinstance(context, dict):
@@ -998,6 +1007,13 @@ def get_token_saver_extension_config(config: dict) -> dict:
     else:
         plan_authoring = "workflow"
 
+    # Check the raw sign first: truncation would turn -0.5 into 0, the "gate off" value.
+    raw_inline_max = context.get("plan_inline_max_sessions")
+    plan_inline_max_sessions = _as_int_default(raw_inline_max, 1)
+    raw_is_negative = isinstance(raw_inline_max, (int, float)) and not isinstance(raw_inline_max, bool) and raw_inline_max < 0
+    if raw_is_negative or plan_inline_max_sessions < 0:
+        plan_inline_max_sessions = 1
+
     return {
         "token_saver_injection_ceiling": _as_int_default(
             context.get("token_saver_injection_ceiling"), 40000
@@ -1018,6 +1034,7 @@ def get_token_saver_extension_config(config: dict) -> dict:
         ),
         "run_layer_stop": run_layer_stop,
         "plan_authoring": plan_authoring,
+        "plan_inline_max_sessions": plan_inline_max_sessions,
     }
 
 

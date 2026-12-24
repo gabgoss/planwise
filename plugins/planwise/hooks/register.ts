@@ -15,7 +15,7 @@ import { hostOf as buildPlanHostOf, onSessionStart as buildPlanStart, register a
 import { currentDraftsDir, draftsDirOf, hostOf as draftFeedbackHostOf, offerQueuedDraft, onSessionStart as draftFeedbackStart, register as registerDraftFeedback } from './draft-feedback.ts'
 import { blockedHostOf, register as registerBlockedCard } from './blocked-card.tsx'
 import type { ConfigFs } from './feedback/config-read.ts'
-import { findConfig, readScalar, resolvePlansDir } from './feedback/config-read.ts'
+import { findConfig, findConfigUpward, isYamlTrue, readRawScalar, readScalar, resolvePlansDir } from './feedback/config-read.ts'
 import { recountBlocked } from './feedback/blocked.ts'
 import { register as registerFeedbackCard } from './feedback-card.tsx'
 import { register as registerUpdateBanner } from './update-banner.tsx'
@@ -31,12 +31,12 @@ import { steerText } from './loop/steer-text.ts'
 import { decide as decidePlanExit, nextIsPlanItem } from './plan-exit/decide.ts'
 import type { PlanContext } from './plan-exit/decide.ts'
 import { endsOnLoopMarker, isPlanModeMarker } from './plan-exit/marker.ts'
-import { AUTO_RUN_CONTEXT, LEFT_TO_USER, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
+import { AUTO_RUN_CONTEXT, LEFT_TO_USER, PLAN_LAUNCH_ARMED, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
 import { decide as decideWorkflow } from './workflow-approval/decide.ts'
 import { LEFT_AS_DECIDED, answeredLine as workflowAnsweredLine } from './workflow-approval/names.ts'
-import { chainKeyOf, checkChainState, decideChain, gateDecision } from './plan-chain/decide.ts'
-import type { ChainStateView } from './plan-chain/decide.ts'
-import { CHAIN_LOG_PREFIX, ENDED_CHAIN_STAGES, GATE_TOKENS } from './plan-chain/names.ts'
+import { chainKeyOf, chainLaunchOf, chainNextOf, chainStampOf, checkChainState, decideChain, gateDecision, planModeLaunchOf } from './plan-chain/decide.ts'
+import type { ChainLaunch, ChainStateView } from './plan-chain/decide.ts'
+import { CHAIN_LOG_PREFIX, CHAINS_DIRNAME, ENDED_CHAIN_STAGES, GATE_TOKENS, LAUNCH_WINDOW_MS } from './plan-chain/names.ts'
 import type { ChainMode } from './plan-chain/names.ts'
 import type { ChainMarker } from './plan-chain/parse-marker.ts'
 import { parseChainMarker } from './plan-chain/parse-marker.ts'
@@ -55,6 +55,12 @@ type Host = {
   list: ConfigFs['list']
   root: () => Promise<string>
   uiLog: (text: string, to?: 'debug' | 'transcript') => void
+  /** Whether this is a background session. A failed read counts as no. */
+  background: () => Promise<boolean>
+  /** How many prompts this session already holds. A failed read counts as none. */
+  turns: () => Promise<number>
+  /** This session's id, or null when the read fails. */
+  sessionId: () => Promise<string | null>
 }
 
 /** One record of module memory. Every field resets with the process. */
@@ -99,6 +105,31 @@ type Session = {
    * an ended chain marker, an auto marker, any other end reason, a session that is not interactive, and session end.
    */
   chainTurn: ChainTurn | null
+  /** The time until which the first prompt of the session still counts as its launch prompt, or 0. */
+  launchUntil: number
+  /** The running check of a launch prompt, or null. The question and permission hooks wait for it. */
+  launchCheck: Promise<void> | null
+  /**
+   * How the launch prompt of a background session entered a plan chain, or null. No boundary set `chainTurn` for
+   * that turn, and no one is present to answer. It holds across an answer end with no marker, so a turn that a
+   * background notice wakes stays unattended. A marker, a typed prompt, any other end reason, a session that is
+   * not interactive, and session end clear it.
+   */
+  chainLaunch: ChainLaunch['kind'] | null
+  /** When the person's prompt for a new chain arrived, until its start turn is settled. Its chain id is not older. */
+  launchedAt: Date | null
+  /** The chain that a background launch resumed, as its state file stood at the launch, or null. */
+  launchChain: ChainTurn | null
+  /** How many prompts arrived. A chain step that waits on a file read is dropped when this count moved. */
+  prompts: number
+  /**
+   * Set when the launch prompt of a session with no person at the dialog carries `--plan-mode`, or null. The flag
+   * approves one plan: `armed` answers its plan dialogs, and an ExitPlanMode that ran turns it to `used`. A failed one
+   * keeps it for the retry. In both states a build_plan call that needs permission is refused at once, not asked, so
+   * the plan files take the script's Bash form. It outlives an answer end, for a turn that a background notice wakes.
+   * Any other prompt clears it, and so does whatever clears `chainLaunch`.
+   */
+  planLaunch: 'armed' | 'used' | null
   /**
    * The engine's own list of running background work, read from the last main-loop `classic.Stop`, or null
    * when no such event came since the last main-loop turn end. The engine fires it just before `turn.complete`.
@@ -144,7 +175,7 @@ const countOf = (value: unknown): number => (Array.isArray(value) ? value.length
 export const CHAIN_SETTLE_MS = 750
 
 /** The plan chain one turn belongs to, with the mode its state file gave. A null mode counts as attended. */
-type ChainTurn = { runId: string; statePath: string; mode: ChainMode | null }
+type ChainTurn = { runId: string; statePath: string; mode: ChainMode | null; /** The state's `seq` when the turn began. */ seq: number }
 
 /** The lines one boundary logs. Each marker kind keeps its own prefix. */
 type Say = {
@@ -237,6 +268,11 @@ const CHAIN_QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended plan chain: no one is present to answer. ' +
   'Take the default the handler names for this question, or stop the chain and give the question as the stop reason.'
 
+/** The refusal a question gets in the start turn of a background chain. No chain exists yet, so none can stop. */
+const CHAIN_START_QUESTION_DENIED =
+  'AskUserQuestion is refused in an unattended plan chain: no one is present to answer, and the start turn asks nothing. ' +
+  'Start the chain. A later turn takes the default for this question, or stops the chain with it.'
+
 /**
  * One boundary: the latch key, the run id, the steer text and the two checks around compaction.
  * The loop marker, the auto-run marker and the auto-run loop end each build one.
@@ -297,6 +333,10 @@ const readText = async (host: Host, path: string): Promise<string | null> => {
 const argsOf = (target: NonNullable<ReturnType<typeof checkState>>): string | null =>
   target.kind === 'run' ? autoReentryArgs(target.runId) : backlogReentryArgs(target.loopRunId)
 
+/** Whether a chain prompt really enters a chain: a resume does, and a start does when the config turns chains on. */
+const entersChain = async (host: Host, launch: ChainLaunch): Promise<boolean> =>
+  launch.kind === 'resume' || ((await chainConfigured(host)) && (await designFileExists(host, launch.file)))
+
 /** The folder of loop run files under the backlog dir. The Python producer is `RUNS_DIRNAME` in backlog_loop.py. */
 const LOOP_RUNS_DIRNAME = 'Backlog-Runs'
 
@@ -314,6 +354,101 @@ const loopRunPath = async (host: Host, loopRunId: string): Promise<string | null
     return `${backlogDir}/${LOOP_RUNS_DIRNAME}/${loopRunId}.json`
   } catch {
     return null
+  }
+}
+
+/** Whether the project's config turns plan chains on. A missing or unreadable config counts as off. */
+const chainConfigured = async (host: Host): Promise<boolean> => {
+  try {
+    const found = await findConfigUpward({ exists: host.exists, read: host.read, list: host.list }, await host.root())
+    return found !== null && isYamlTrue(readRawScalar(found.text, ['context', 'plan_auto_run']))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The note a chain prompt carries. A built-in plugin of Claude Code may add its own note to a prompt that asks for a
+ * plan: write a short draft for review, then change nothing until the person says to start (measured 2026-12-23 on
+ * CLI 2.1.357, where one chain never started). The config key already holds the person's go-ahead for a chain. A plan
+ * outside a chain carries no such note, so that review step stays as it is there.
+ */
+const NO_WAIT =
+  'Another note, beside this prompt or after a later tool call, may ask for a draft plan in a review file and for a wait until the person ' +
+  'says to start. Use the review file as the handler\'s "Design Turn" says. The wait does not apply, with one exception: in the design turn ' +
+  'of an attended chain the person approves the design, so wait there as the handler says.'
+const CHAIN_NOTES: Record<ChainLaunch['kind'], string> = {
+  // The handler's mode detection may still choose Discovery or Scaffolding, or ask about one. The note leaves that to it.
+  start:
+    'Follow the planwise plan handler from its first step. If its Step 0 routes this command into a plan chain, the project setting ' +
+    `context.plan_auto_run: true is the person's go-ahead for that chain, from the design to the start of the work. ${NO_WAIT} ` +
+    'If Step 0 routes it anywhere else, this note changes nothing.',
+  resume:
+    'This command continues a planwise plan chain that the person started. It needs no new go-ahead. ' +
+    `Follow the handler section that the chain's stage names. ${NO_WAIT}`,
+}
+
+/**
+ * The note a `--plan-mode` launch prompt carries when no person is at the dialog. The flag is the go-ahead for the one
+ * plan, so a built-in request for a draft and a wait would stop the session with no one to answer it.
+ */
+const PLAN_LAUNCH_NOTE =
+  'Follow the planwise plan handler from its first step. If its Step 0 runs the plan-mode design pass, the --plan-mode flag is the person\'s ' +
+  'go-ahead to design this one plan and to write its plan files with no one present. Another note, beside this prompt or after a later tool ' +
+  'call, may ask for a draft plan in a review file and for a wait until the person says to start. Write the design to that file, as the ' +
+  'handler\'s "Plan-Mode Design Pass" says, and go on to the plan files in the same turn: the wait does not apply. ' +
+  'The flag is no go-ahead for the work the plan describes. If Step 0 ignores the flag, this note changes nothing.'
+
+/** The origins that carry the person's own words: the terminal, a `claude --bg` launch included, and Remote Control. */
+const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
+
+/** The origins whose `--plan-mode` flag counts: the person's own, and the prompt argument of `claude -p`. */
+const PLAN_LAUNCH_ORIGINS: readonly unknown[] = [...PERSON_ORIGINS, 'sdk']
+
+/** The folder of this project's chain state files, or null with no config. The session root follows the session into its worktree. */
+const chainsDirOf = async (host: Host): Promise<string | null> => {
+  const found = await findConfigUpward({ exists: host.exists, read: host.read, list: host.list }, await host.root())
+  if (found === null) return null
+  const raw = readScalar(found.text, ['project', 'plans_dir'])
+  return `${resolvePlansDir(found.dir, raw === undefined || raw.trim() === '' ? 'Plans' : raw)}/${CHAINS_DIRNAME}`
+}
+
+/** The state file of the chain that this session started: no older than its prompt, with this session's id in it. */
+const startedChainPath = async (host: Host, since: Date): Promise<string | null> => {
+  try {
+    const [dir, own] = [await chainsDirOf(host), await host.sessionId()]
+    if (dir === null || own === null) return null
+    const stamp = chainStampOf(since)
+    const names = (await host.list(dir)).map((entry) => entry.name).filter((name) => /^\d{8}-\d{6}.*\.json$/.test(name) && name.slice(0, stamp.length) >= stamp)
+    for (const name of names.sort().reverse()) {
+      const path = `${dir}/${name}`
+      if (chainNextOf((await readText(host, path)) ?? '', path)?.session === own) return path
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** The chain a resume prompt names, with its state file's `seq` as it stands now, or null when the file is not here. */
+const resumedChain = async (host: Host, chain: string): Promise<ChainTurn | null> => {
+  try {
+    const dir = /[\\/]/.test(chain) ? null : await chainsDirOf(host)
+    const statePath = dir === null ? chain : `${dir}/${chain}.json`
+    const next = chainNextOf((await readText(host, statePath)) ?? '', statePath)
+    return next !== null && 'marker' in next ? { runId: next.marker.runId, statePath, mode: 'unattended', seq: next.seq } : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a launch's single token names an existing file. A launch with no such token passes. */
+const designFileExists = async (host: Host, file: string | null): Promise<boolean> => {
+  if (file === null) return true
+  try {
+    return await host.exists(/^(?:[A-Za-z]:)?[\\/]/.test(file) ? file : `${await host.root()}/${file}`)
+  } catch {
+    return false
   }
 }
 
@@ -409,7 +544,7 @@ const usageTokensOf = (usage: unknown): number | null => {
  * stage, run id and state path, so the review stage re-enters by the state path.
  */
 const chainDescriptor = (marker: ChainMarker): Descriptor => {
-  const run: ChainTurn = { runId: marker.runId, statePath: marker.statePath, mode: null }
+  const run: ChainTurn = { runId: marker.runId, statePath: marker.statePath, mode: null, seq: marker.seq }
   const check = async (host: Host): Promise<{ view: ChainStateView; args: string } | null> => {
     const view = checkChainState((await readText(host, marker.statePath)) ?? '', marker)
     const args = view === null ? null : chainReentryArgs(marker.stage, marker.runId, marker.statePath)
@@ -451,7 +586,7 @@ const chainDescriptor = (marker: ChainMarker): Descriptor => {
         host.uiLog(chainResumeLine(`the state file changed during compaction for run ${marker.runId} at seq ${marker.seq}; nothing re-entered`, run))
         return null
       }
-      const chain: ChainTurn = { runId: marker.runId, statePath: marker.statePath, mode: checked.view.mode }
+      const chain: ChainTurn = { runId: marker.runId, statePath: marker.statePath, mode: checked.view.mode, seq: marker.seq }
       return { args: checked.args, arm: false, planSession: marker.stage === 'design', chain }
     },
     say: chainSay(run),
@@ -511,6 +646,28 @@ function hostOf($: EngineInterface): Host {
     list: (path: string) => $.fs.list(path),
     root: () => $.session.root(),
     uiLog: (text: string, to?: 'debug' | 'transcript') => (to === undefined ? $.ui.log(text) : $.ui.log(text, { to })),
+    background: async () => {
+      try {
+        // Claude Code sets this variable in a background session. The validator takes a literal name only.
+        return Boolean(await $.env.get('CLAUDE_JOB_DIR'))
+      } catch {
+        return false
+      }
+    },
+    sessionId: async () => {
+      try {
+        return await $.session.id()
+      } catch {
+        return null
+      }
+    },
+    turns: async () => {
+      try {
+        return await $.session.turns()
+      } catch {
+        return 0
+      }
+    },
   }
 }
 
@@ -540,6 +697,13 @@ export function register(on: On, options: PluginOptions) {
     liveAgents: new Set(),
     pendingAgents: new Set(),
     chainTurn: null,
+    launchUntil: 0,
+    launchCheck: null,
+    chainLaunch: null,
+    launchedAt: null,
+    launchChain: null,
+    prompts: 0,
+    planLaunch: null,
     lastStop: null,
     noticeSinceStop: false,
     reentryQueued: false,
@@ -553,17 +717,74 @@ export function register(on: On, options: PluginOptions) {
   /** The chain turn when it is unattended, or null. Only an unattended chain refuses questions and prompts. */
   const unattendedChain = (): ChainTurn | null => (session.chainTurn !== null && session.chainTurn.mode === 'unattended' ? session.chainTurn : null)
 
+  /** Names the unattended chain turn that runs now, for a log line, or null. */
+  const unattendedTurn = (): string | null => {
+    const chain = unattendedChain()
+    if (chain !== null) return `chain ${chain.runId}`
+    return session.chainLaunch === null ? null : 'a chain this session launched'
+  }
+
+  /** Hands the unattended state to the build_plan permission step. */
+  const syncUnattended = (): void => setUnattended(session.autoTurn !== null || unattendedTurn() !== null || session.planLaunch !== null)
+
+  /** Sets or clears the plan-mode launch, and hands the unattended state to the build_plan permission step. */
+  const setPlanLaunch = (state: Session['planLaunch']): void => {
+    session.planLaunch = state
+    syncUnattended()
+  }
+
   /** Sets or clears the auto-turn flag, and hands it to the build_plan permission step. */
   const setAutoTurn = (run: AutoTurn | null): void => {
     session.autoTurn = run
-    setUnattended(run !== null || unattendedChain() !== null)
+    syncUnattended()
   }
 
   /** Sets or clears the chain turn, and hands the unattended flag to the build_plan permission step. */
   const setChainTurn = (run: ChainTurn | null): void => {
     session.chainTurn = run
     session.unknownOriginLogged = false
-    setUnattended(session.autoTurn !== null || unattendedChain() !== null)
+    syncUnattended()
+  }
+
+  /** Gives the launch prompt its wait from now on. The engine submits it just after the session start. */
+  const closeLaunchWindow = (): void => {
+    if (session.launchUntil > 0) session.launchUntil = Date.now() + LAUNCH_WINDOW_MS
+  }
+
+  /** Clears the launch flags of a chain and of a plan-mode plan, and drops a check that still runs. */
+  const clearChainLaunch = (): void => {
+    session.launchCheck = null
+    session.launchChain = null
+    session.chainLaunch = null
+    setPlanLaunch(null)
+  }
+
+  /**
+   * Checks one launch prompt and sets the flag when a plan chain starts with no person present. A resume names its
+   * chain, so it needs no config key. A prompt or an end that arrives first drops the check. A prompt that starts no
+   * chain and carries `--plan-mode` arms the plan dialogs of that plan, in a background session and in one that is
+   * not interactive (`claude -p`).
+   */
+  const checkLaunch = (host: Host, launch: ChainLaunch | null, planMode: boolean): void => {
+    let check: Promise<void> | null = null
+    check = (async () => {
+      const background = await host.background()
+      const unattended = background && launch !== null && (await entersChain(host, launch))
+      const resumed = unattended && launch !== null && launch.chain !== null ? await resumedChain(host, launch.chain) : null
+      if (session.launchCheck !== check) return
+      session.launchCheck = null
+      if (!unattended || launch === null) {
+        if (!planMode || (!background && session.interactive)) return
+        setPlanLaunch('armed')
+        host.uiLog(PLAN_LAUNCH_ARMED, 'debug')
+        return
+      }
+      session.chainLaunch = launch.kind
+      session.launchChain = resumed
+      syncUnattended()
+      host.uiLog(`${CHAIN_LOG_PREFIX} the launch prompt of a background session runs unattended`, 'debug')
+    })()
+    session.launchCheck = check
   }
 
   /** Cancels the settle wait of a held resume line. The held line itself stays. */
@@ -581,9 +802,10 @@ export function register(on: On, options: PluginOptions) {
 
   /** Prints the no-marker resume line of one chain, drops it, and records the print, so the run prints it once. */
   const printResume = (host: Host, run: ChainTurn): void => {
+    const again = session.printedResume === run
     dropHeld()
     session.printedResume = run
-    host.uiLog(chainResumeLine('the turn ended with no marker', run))
+    if (!again) host.uiLog(chainResumeLine('the turn ended with no marker', run))
   }
 
   /**
@@ -596,6 +818,52 @@ export function register(on: On, options: PluginOptions) {
     (command === undefined || (session.skillName !== null && fieldOf(command, 'name') === session.skillName))
 
   /**
+   * Goes on with a chain whose turn ended with no marker, when its state file moved on in that turn. The script
+   * writes that file before it prints the marker, so the file is the record. The boundary checks it again.
+   * A prompt that arrives during the reads wins: `prompts` is the count when the wait ended.
+   *
+   * @returns true when a boundary started
+   */
+  const recoverChain = async (host: Host, statePath: string, seenSeq: number, prompts: number): Promise<boolean> => {
+    const token = session.token
+    const next = chainNextOf((await readText(host, statePath)) ?? '', statePath)
+    if (next === null || next.seq <= seenSeq) return false
+    if (session.prompts !== prompts || !isCurrent(token, session.token) || session.turnRunning || session.pendingQuestion) return false
+    const auto = 'autoMarker' in next ? parseAutoMarker(next.autoMarker) : null
+    if ('autoMarker' in next && auto === null) return false
+    host.uiLog(`${CHAIN_LOG_PREFIX} the turn ended with no marker; its state file moved on to seq ${next.seq}, so the chain goes on (state file ${statePath})`)
+    clearChainLaunch()
+    session.launchedAt = null
+    dropHeld()
+    if ('marker' in next) onChainMarker(host, next.marker)
+    else if (auto !== null) {
+      setChainTurn(null)
+      onAutoMarker(host, auto)
+    }
+    return true
+  }
+
+  /** The end of a no-marker turn: the chain goes on from its state file, or its resume line prints. */
+  const settleChain = (host: Host, run: ChainTurn): void => {
+    const prompts = session.prompts
+    void recoverChain(host, run.statePath, run.seq, prompts).then((went) => {
+      if (!went && session.prompts === prompts && session.heldResume === run) printResume(host, run)
+    })
+  }
+
+  /** The same wait for the start turn of a new chain, which the module has not seen a marker of. */
+  const settleStart = (host: Host, since: Date): void => {
+    cancelSettle()
+    const timer = host.after(CHAIN_SETTLE_MS, () => {
+      if (session.settleTimer !== timer || session.launchedAt !== since) return
+      session.settleTimer = null
+      const prompts = session.prompts
+      void startedChainPath(host, since).then((path) => (path === null ? false : recoverChain(host, path, 0, prompts)))
+    })
+    session.settleTimer = timer
+  }
+
+  /**
    * Decides the no-marker resume line of a chain at a main-loop turn end, from the engine's background list.
    * Work in flight, or a notice already queued, holds the line: a later turn end decides. An empty list
    * prints it after the settle wait, unless a notice arrives first. With no `classic.Stop` for this turn end
@@ -606,14 +874,14 @@ export function register(on: On, options: PluginOptions) {
     cancelSettle()
     session.heldResume = run
     if (stop === null) {
-      if (session.liveAgents.size + session.pendingAgents.size === 0) return printResume(host, run)
+      if (session.liveAgents.size + session.pendingAgents.size === 0) return settleChain(host, run)
       host.uiLog(`${CHAIN_LOG_PREFIX} no stop event at this turn end and an agent still runs; a later turn end decides the resume line`, 'debug')
       return
     }
     // A cron alone does not hold the line: its next fire starts a turn, and that turn's prompt or start cancels the wait.
     if (stop.tasks > 0 || noticed) return
     const timer = host.after(CHAIN_SETTLE_MS, () => {
-      if (session.settleTimer === timer && session.heldResume === run) printResume(host, run)
+      if (session.settleTimer === timer && session.heldResume === run) settleChain(host, run)
     })
     session.settleTimer = timer
   }
@@ -844,6 +1112,10 @@ export function register(on: On, options: PluginOptions) {
 
   on('session.start', async ($, e, next) => {
     disarm()
+    clearChainLaunch()
+    // The window stays open until every start hook has run. A session that holds a prompt already was reloaded or restarted.
+    session.launchUntil = Number.POSITIVE_INFINITY
+    if ((await hostOf($).turns()) > 0) session.launchUntil = 0
     const draftHost = draftFeedbackHostOf($)
     const blockedHost = blockedHostOf($)
     // Resolves the config and registers the tool. It offers no card: see the callback below.
@@ -859,9 +1131,12 @@ export function register(on: On, options: PluginOptions) {
     await buildPlanStart(buildPlanHostOf($))
     session.interactive = e.isInteractive !== false
     await resolveSkill(hostOf($))
-    return next(e)
+    const started = await next(e)
+    closeLaunchWindow()
+    return started
   }).catch(($, e, next) => {
     failed(hostOf($), 'session.start hook', failureText(next.error))
+    closeLaunchWindow()
     return next(e)
   })
 
@@ -912,9 +1187,36 @@ export function register(on: On, options: PluginOptions) {
   // as a wake. A completion notice (`task-notification`) and the module's own re-entry need nothing more. Any other
   // origin, another plugin's prompt among them, is logged once.
   on('prompt.submit', ($, e, next) => {
+    // Every way out of this hook goes through here. A chain prompt from the person, or this module's own re-entry,
+    // carries the chain note. A `--plan-mode` launch with no person at the dialog carries its own. Text from any other
+    // sender, such as another session or a channel, never does: the note speaks for the person.
+    const enter = () => {
+      const from = fieldOf(e, 'origin')
+      const trusted = PERSON_ORIGINS.includes(fieldOf(from, 'kind')) || isOwnReentry(from, fieldOf(e, 'command'))
+      const chainEntry = trusted ? chainLaunchOf(fieldOf(e, 'text')) : null
+      if (chainEntry === null && !planMode) return next(e)
+      const host = hostOf($)
+      const noteOf = async (): Promise<string | null> => {
+        if (chainEntry !== null && (await entersChain(host, chainEntry))) return CHAIN_NOTES[chainEntry.kind]
+        return planMode && (!session.interactive || (await host.background())) ? PLAN_LAUNCH_NOTE : null
+      }
+      return noteOf().then((note) => next(note === null ? e : { ...e, context: [...(e.context ?? []), note] }))
+    }
     const origin = fieldOf(e, 'origin')
     const kind = fieldOf(origin, 'kind')
     const chain = unattendedChain()
+    session.prompts += 1
+    // The person's own prompt may start a chain, in a terminal or in the background. Any other of their prompts ends the wait for one.
+    if (PERSON_ORIGINS.includes(kind)) session.launchedAt = chainLaunchOf(fieldOf(e, 'text'))?.kind === 'start' ? new Date() : null
+    // The launch prompt of `claude --bg` reads `composer`, as a typed one does. Only its place in the session tells them apart.
+    const first = Date.now() < session.launchUntil
+    const launch = first ? chainLaunchOf(fieldOf(e, 'text')) : null
+    const planMode = first && PLAN_LAUNCH_ORIGINS.includes(kind) && planModeLaunchOf(fieldOf(e, 'text'))
+    session.launchUntil = 0
+    if (kind === 'composer') clearChainLaunch()
+    // The flag approved the plan of its own launch prompt. Only a completion notice carries that work on.
+    if (kind !== 'task-notification') setPlanLaunch(null)
+    if (launch !== null || planMode) checkLaunch(hostOf($), launch, planMode)
     if (kind === 'composer') {
       const held = session.heldResume
       if (chain !== null) {
@@ -925,21 +1227,21 @@ export function register(on: On, options: PluginOptions) {
         dropHeld()
         hostOf($).uiLog(chainResumeLine('a typed prompt arrived while the chain waited on background work', held))
       }
-      return next(e)
+      return enter()
     }
     session.noticeSinceStop = true
     cancelSettle()
-    if (kind === 'task-notification') return next(e)
+    if (kind === 'task-notification') return enter()
     if (isOwnReentry(origin, fieldOf(e, 'command'))) {
       session.reentryQueued = true
-      return next(e)
+      return enter()
     }
     if (chain !== null && !session.unknownOriginLogged) {
       session.unknownOriginLogged = true
       const label = kind === 'plugin' ? `plugin ${String(fieldOf(origin, 'name'))}` : String(kind)
       hostOf($).uiLog(`${CHAIN_LOG_PREFIX} a prompt of unknown origin ${label} kept the unattended chain flag of chain ${chain.runId}`)
     }
-    return next(e)
+    return enter()
   }).catch(($, e, next) => {
     failed(hostOf($), 'prompt.submit hook', failureText(next.error))
     return next(e)
@@ -954,11 +1256,17 @@ export function register(on: On, options: PluginOptions) {
       hostOf($).uiLog(`${AUTO_LOG_PREFIX} refused AskUserQuestion in an unattended turn of run ${session.autoTurn.runId}`)
       return { deny: QUESTION_DENIED }
     }
+    if (session.launchCheck !== null) await session.launchCheck
     // An unattended chain turn has no one to answer either. An attended chain's question reaches the person.
     const chain = unattendedChain()
     if (chain !== null) {
       hostOf($).uiLog(`${CHAIN_LOG_PREFIX} refused AskUserQuestion in an unattended turn of chain ${chain.runId}`)
       return { deny: CHAIN_QUESTION_DENIED }
+    }
+    // No boundary set a chain turn for the launch prompt. Its question would wait with no end.
+    if (session.chainLaunch !== null) {
+      hostOf($).uiLog(`${CHAIN_LOG_PREFIX} refused AskUserQuestion in an unattended turn of ${unattendedTurn()}`)
+      return { deny: session.chainLaunch === 'start' ? CHAIN_START_QUESTION_DENIED : CHAIN_QUESTION_DENIED }
     }
     session.pendingQuestion = true
     try {
@@ -995,6 +1303,11 @@ export function register(on: On, options: PluginOptions) {
     session.lastStop = null
     session.noticeSinceStop = false
     if (chainTurn !== null && (unattendedChain() === null || e.reason !== 'answer' || !session.interactive)) setChainTurn(null)
+    // The launch flag follows the same rule: an answer end keeps it, for a turn that a background notice wakes.
+    if (e.reason !== 'answer' || !session.interactive) {
+      clearChainLaunch()
+      session.launchedAt = null
+    }
     // A turn that ends on another reason, or in a session that is not interactive, logs the resume line of its chain
     // turn below, or else of a line still held from an earlier turn end, and drops the held line.
     const stopped = chainTurn ?? session.heldResume
@@ -1014,13 +1327,19 @@ export function register(on: On, options: PluginOptions) {
     const auto = parseAutoMarker(e.answer)
     if (auto !== null) {
       setChainTurn(null)
+      clearChainLaunch()
+      session.launchedAt = null
       dropHeld()
       onAutoMarker(hostOf($), auto)
       return next(e)
     }
     // Then the chain marker, also on the final line only, before the loop marker.
+    // Only the final line counts: another session may quote a chain's marker. A lost marker goes to the state file below.
     const chainMarker = parseChainMarker(e.answer)
     if (chainMarker !== null) {
+      // The marker's boundary sets the chain turn of the next turn, by the mode its state file gives.
+      clearChainLaunch()
+      session.launchedAt = null
       dropHeld()
       onChainMarker(hostOf($), chainMarker)
       return next(e)
@@ -1031,9 +1350,14 @@ export function register(on: On, options: PluginOptions) {
     // A turn end with no marker decides the resume line of this chain turn, or of a chain whose line is still
     // held from an earlier turn end, attended or unattended alike. The unattended flag stays. A line printed for
     // this chain run is not decided again. A loop marker stops the chain: it clears the flag and drops any held line.
-    const resumeRun = chainTurn ?? session.heldResume
-    if (resumeRun !== null && marker === null && resumeRun !== session.printedResume) decideResume(hostOf($), resumeRun, stop, noticed)
+    // A run whose line printed is still decided: its state file may move on later, and the line prints once.
+    const resumeRun = chainTurn ?? session.heldResume ?? session.launchChain
+    const idle = !noticed && (stop === null ? session.liveAgents.size + session.pendingAgents.size === 0 : stop.tasks === 0)
+    if (resumeRun !== null && marker === null) decideResume(hostOf($), resumeRun, stop, noticed)
+    else if (marker === null && session.launchedAt !== null && idle) settleStart(hostOf($), session.launchedAt)
     if (marker !== null) {
+      clearChainLaunch()
+      session.launchedAt = null
       if (chainTurn !== null) setChainTurn(null)
       dropHeld()
     }
@@ -1061,28 +1385,33 @@ export function register(on: On, options: PluginOptions) {
   // answer is denied, for the main loop and for a subagent alike. Outside one, every such prompt is left alone.
   on('classic.PermissionRequest', async ($, e, next) => {
     const host = hostOf($)
+    if (session.launchCheck !== null) await session.launchCheck
     if (!PLAN_TOOLS.includes(e.tool_name)) {
       if (session.autoTurn === null) {
         // An attended chain, and a session with no chain, leave the prompt to the person.
-        const chain = unattendedChain()
-        if (chain === null) return next(e)
-        host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of chain ${chain.runId}`)
+        const turn = unattendedTurn()
+        if (turn === null) return next(e)
+        host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of ${turn}`)
         return { decision: { behavior: 'deny', message: chainPermissionDenied(e.tool_name) } }
       }
       host.uiLog(`${AUTO_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of run ${session.autoTurn.runId}`)
       return { decision: { behavior: 'deny', message: permissionDenied(e.tool_name) } }
     }
     // A subagent's ask is never answered here.
-    const context = e.agent_id === undefined ? session.planContext : 'none'
+    // A resume launch may run the design turn, whose plan dialogs the design boundary would have armed.
+    // A `--plan-mode` launch with no person at the dialog approved its one plan in the prompt.
+    const launched = session.chainLaunch === 'resume' || session.planLaunch === 'armed'
+    const armed = session.planContext === 'none' && launched ? 'plan-session' : session.planContext
+    const context = e.agent_id === undefined ? armed : 'none'
     const answer = decidePlanExit({ tool: e.tool_name, context })
     if (answer.action === 'next') {
       if (session.autoTurn !== null) {
         host.uiLog(`${AUTO_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of run ${session.autoTurn.runId}`)
         return { decision: { behavior: 'deny', message: planDialogDenied(e.tool_name) } }
       }
-      const chain = unattendedChain()
-      if (chain !== null) {
-        host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of chain ${chain.runId}`)
+      const turn = unattendedTurn()
+      if (turn !== null) {
+        host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of ${turn}`)
         return { decision: { behavior: 'deny', message: chainPlanDialogDenied(e.tool_name) } }
       }
       host.uiLog(LEFT_TO_USER, 'debug')
@@ -1092,6 +1421,16 @@ export function register(on: On, options: PluginOptions) {
     return { decision: answer.decision }
   }).catch(($, e, next) => {
     failed(hostOf($), 'classic.PermissionRequest hook', failureText(next.error))
+    return next(e)
+  })
+
+  // This event fires only for a call that succeeded. Leaving plan mode uses up the one plan the flag approved.
+  on('classic.PostToolUse', { tool_name: 'ExitPlanMode' }, ($, e, next) => {
+    const agent = fieldOf(e, 'agent_id')
+    if ((agent === undefined || agent === null) && session.planLaunch === 'armed') setPlanLaunch('used')
+    return next(e)
+  }).catch(($, e, next) => {
+    failed(hostOf($), 'classic.PostToolUse hook', failureText(next.error))
     return next(e)
   })
 
@@ -1118,6 +1457,8 @@ export function register(on: On, options: PluginOptions) {
     disarm()
     session.armKey = null
     setChainTurn(null)
+    session.launchUntil = 0
+    clearChainLaunch()
     dropHeld()
     session.reentryQueued = false
     setAutoTurn(null)

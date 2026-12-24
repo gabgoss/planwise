@@ -78,6 +78,9 @@ const flush = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve))
 }
 
+/** The id that the fake `$.session.id()` returns. */
+const OWN_SESSION = 'ea56bc2c-25a8-41c2-9c38-bb33b8c8ef4b'
+
 /** Registers the module against a fake engine: captured hooks, a manual clock, recorded calls. */
 const harness = (
   opts: {
@@ -90,6 +93,16 @@ const harness = (
     configRoot?: string
     /** The `$.session.usage()` script. Absent, the read throws, as on a build without the call. */
     usage?: () => Promise<unknown>
+    /** The `$.env.get` script. Absent, every variable reads '1'. */
+    env?: (name: string) => Promise<string | undefined>
+    /** The prompts the session already holds. */
+    turns?: number
+    /** The file names of each folder that `$.fs.list` knows. */
+    dirs?: Record<string, string[]>
+    /** Paths that exist beside the config. */
+    paths?: string[]
+    /** The session root, when it is not the config root. */
+    root?: string
   } = {},
 ) => {
   const hooks = new Map<string, { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown }>()
@@ -109,6 +122,8 @@ const harness = (
   }
   const logs: string[] = []
   const channels: string[] = []
+  // Every question a build_plan call put to the person.
+  const questions: string[] = []
   const calls = { compact: 0, runCommand: 0 }
   const reads: string[] = []
   // Every `{ command, args }` the module ran, and every compaction request, in order.
@@ -127,17 +142,24 @@ const harness = (
     },
     session: {
       compact: (o?: unknown) => (calls.compact++, steers.push(o), (opts.compact ?? (async () => ({})))()),
-      root: async () => opts.configRoot ?? Promise.reject(new Error('no root')),
+      root: async () => opts.root ?? opts.configRoot ?? Promise.reject(new Error('no root')),
+      turns: async () => opts.turns ?? 0,
+      id: async () => OWN_SESSION,
       usage: () => (opts.usage ?? (async () => Promise.reject(new Error('no usage'))))(),
     },
     command: { run: (o?: unknown) => (calls.runCommand++, issued.push(o), (opts.runCommand ?? (async () => ({})))()), list: opts.list ?? (async () => opts.commands ?? COMMANDS) },
     fs: {
       read: (path: string) => (reads.push(path), (opts.read ?? (async () => runFile('plan')))(path)),
-      exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml'),
-      list: async () => [],
+      exists: async (path: string) => (existsCalls.push(path), path === opts.configRoot + '/planwise/config.yaml' || (opts.paths ?? []).includes(path)),
+      list: async (path: string) => (opts.dirs?.[path] ?? []).map((name) => ({ name, kind: 'file' })),
     },
-    ui: { log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')) },
-    env: { get: async () => '1' },
+    ui: {
+      log: (text: string, o?: { to?: string }) => void (logs.push(text), channels.push(o?.to ?? 'transcript')),
+      // The person answers Deny, so an asked build_plan call writes and runs nothing.
+      ask: async (question: string) => (questions.push(question), 'Deny'),
+    },
+    tool: { check: async () => ({ decision: 'ask' }) },
+    env: { get: opts.env ?? (async () => '1') },
   }
   register(on, {})
   const run = (name: string, e: Record<string, unknown>, next: (e: unknown) => unknown = (x) => x) =>
@@ -161,7 +183,7 @@ const harness = (
     const answer = await hooks.get('classic.PermissionRequest')!.run($, { tool_name: tool, ...extra }, (x: unknown) => (nexts.push(x), 'NEXT'))
     return { answer, nexts }
   }
-  return { run, caught, complete, fire, ask, logs, channels, calls, reads, existsCalls, timers, registrations, issued, steers }
+  return { run, caught, complete, fire, ask, logs, channels, questions, calls, reads, existsCalls, timers, registrations, issued, steers }
 }
 
 test('load: no event has more than one unmatched registration across the composed module', () => {
@@ -1550,11 +1572,13 @@ test('chain 18: a chain turn that ends with no marker logs the chain resume line
   const { h } = await intoChain('author', 2, { mode: 'attended', usage: usageOf(10) })
   h.run('turn.start', {})
   h.complete('Summary, and no marker.')
+  await flush()
   assert.ok(h.logs.includes(line))
   const { h: w } = await intoChain('author', 2, { usage: usageOf(10) })
   w.run('turn.start', {})
   w.run('turn.start', { agentId: 'w1' })
   w.complete('The workflow runs in the background.')
+  await flush()
   assert.ok(!w.logs.includes(line))
 })
 
@@ -1747,10 +1771,11 @@ test('chain 29: a loop marker clears the flag and drops a held resume line', asy
   assert.equal(resumeLines(h), 0)
 })
 
-test('chain 30: with no stop event at a turn end the resume line prints at once and the flag stays', async () => {
+test('chain 30: with no stop event at a turn end the resume line prints with no settle wait and the flag stays', async () => {
   const { h } = await intoChain('author', 2, { usage: usageOf(10) })
   h.run('turn.start', {})
   h.complete('Summary, and no marker.')
+  await flush()
   assert.equal(resumeLines(h), 1)
   await assertChainDenies(h, 'the flag stays')
 })
@@ -1806,7 +1831,8 @@ test('chain 34: a stop that arrives after the turn end prints nothing more', asy
   const { h } = await intoChain('author', 2, { usage: usageOf(10) })
   h.run('turn.start', {})
   h.complete('Summary, and no marker.')
-  assert.equal(resumeLines(h), 1, 'no stop event: the line prints at once')
+  await flush()
+  assert.equal(resumeLines(h), 1, 'no stop event: the line prints with no settle wait')
   h.run('classic.Stop', stopEvent([]))
   await settle(h)
   submit(h, SHELL_NOTICE)
@@ -1835,7 +1861,8 @@ test('chain 36: a stop that carries an agent id is not read as the main loop\'s 
   h.run('turn.start', {})
   h.run('classic.Stop', { ...stopEvent([SHELL_TASK]), agent_id: 'a6d4f0c1e2b3a4958' })
   h.complete('Summary, and no marker.')
-  assert.equal(resumeLines(h), 1, 'no main-loop stop: the line prints at once')
+  await flush()
+  assert.equal(resumeLines(h), 1, 'no main-loop stop: the line prints with no settle wait')
 })
 
 test('chain 37: a plugin prompt that is not this plugin\'s re-entry counts as an unknown origin', async () => {
@@ -1896,4 +1923,486 @@ test('chain 19: the design arming expires when no turn starts in time', async ()
   const { answer, nexts } = await h.ask('ExitPlanMode')
   assert.equal(answer, 'NEXT')
   assert.equal(nexts.length, 1)
+})
+
+// The launch prompt of a background session. No marker precedes its turn, so no boundary sets the chain turn. Under
+// `claude --bg` a question asked there waited with no end (measured 2026-12-23 on CLI 2.1.357: the session read `waiting`,
+// `input needed`). The launch prompt reads `composer`, as a typed one does, and comes just after the session start.
+const BACKGROUND = async (name: string) => (name === 'CLAUDE_JOB_DIR' ? 'C:/Users/x/.claude/jobs/186e7527' : undefined)
+const START = '/planwise:planwise plan Add a helper. Ask me one question first.'
+const RESUME = '/planwise:planwise plan --auto-resume C1'
+const configOf = (value: string) => ({ '/proj/planwise/config.yaml': `project:\n  name: "x"\ncontext:\n  skip_review: true\n  plan_auto_run: ${value}  # run the chain\n` })
+type LaunchCase = Pick<NonNullable<Parameters<typeof harness>[0]>, 'dirs' | 'env' | 'turns' | 'paths' | 'root' | 'commands' | 'list'> & { prompt?: string; config?: string; files?: Record<string, string>; before?: (h: Harness) => unknown }
+/** Runs a session start and its launch prompt, up to the first tool call of the turn. */
+const launch = async (o: LaunchCase = {}) => {
+  const files: Record<string, string> = { ...configOf(o.config ?? 'true'), ...o.files }
+  const h = autoHarness(files, { usage: usageOf(10), configRoot: '/proj', ...o, env: o.env ?? BACKGROUND })
+  try {
+    await h.run('session.start', { isInteractive: true })
+  } catch (error) {
+    h.caught('session.start', error, false)
+  }
+  await o.before?.(h)
+  submit(h, typed(o.prompt ?? START))
+  h.run('turn.start', {})
+  return Object.assign(h, { files })
+}
+const denyText = async (h: Harness) => String(((await askQuestion(h)).answer as { deny?: unknown }).deny)
+
+test('chain 41: from the first tool call of a background launch, a question, a permission prompt and a plan dialog are refused', async () => {
+  const h = await launch()
+  assert.ok((await denyText(h)).includes('the start turn asks nothing'), 'the first call waits for the launch check')
+  await assertChainDenies(h, 'start turn')
+  assert.equal(((await h.ask('ExitPlanMode')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
+  assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of a chain this session launched'))
+  const prompt = await launch()
+  assert.equal(((await prompt.ask('Bash')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny', 'a permission prompt waits for the check too')
+})
+
+test('chain 42: a launch that starts no unattended chain keeps its questions', async () => {
+  let skew = 0
+  const cases: [string, LaunchCase][] = [
+    ['a terminal session', { env: async () => undefined }],
+    ['a failed environment read', { env: async () => Promise.reject(new Error('no env')) }],
+    ['plan_auto_run off', { config: 'false' }],
+    ['a quoted true, which the loader reads as off', { config: '"true"' }],
+    ['a Discovery call', { prompt: '/planwise plan --meta Consolidate the docs' }],
+    ['a session that holds a prompt already, as after a reload', { turns: 1 }],
+    ['a plan name', { prompt: '/planwise plan MyPlan' }],
+    ['another command', { prompt: '/planwise backlog 12 13' }],
+    ['a plan prompt typed after another prompt', { before: (h) => submit(h, typed('hello')) }],
+    ['a plan prompt typed after the launch window', { before: () => void (skew = 10_001) }],
+  ]
+  const now = Date.now
+  Date.now = () => now() + skew
+  try {
+    for (const [label, o] of cases) await assertCleared(await launch(o), label)
+  } finally {
+    Date.now = now
+  }
+  assert.equal(skew, 10_001, 'the last case moved the clock')
+})
+
+test('chain 47: a launch is guarded with a design file, a yes in the config, a session root below it, and a failed start step', async () => {
+  const cases: [string, LaunchCase][] = [
+    ['a design file', { prompt: '/planwise plan docs/design.md', paths: ['/proj/docs/design.md'] }],
+    ['a design file with an at sign and no extension', { prompt: '/planwise plan @DESIGN', paths: ['/proj/DESIGN'] }],
+    ['a yes', { config: 'yes' }],
+    ['a session started in a subfolder', { root: '/proj/src/lib' }],
+    ['a review resume', { prompt: '/planwise review --chain C1', config: 'false' }],
+  ]
+  for (const [label, o] of cases) await assertChainDenies(await launch(o), label)
+  const below = await launch({ root: '/proj/sub/repo', paths: ['/proj/sub/repo/.git'] })
+  await assertCleared(below, 'the walk stops at a checkout root')
+})
+
+test('chain 48: a start hook that takes long, or fails, still leaves the launch prompt its window', async () => {
+  const h = autoHarness(configOf('true'), { env: BACKGROUND, usage: usageOf(10), configRoot: '/proj' })
+  const now = Date.now
+  let skew = 0
+  Date.now = () => now() + skew
+  try {
+    await h.run('session.start', { isInteractive: true }, async (x) => (skew += 60_000, x))
+    submit(h, typed(START))
+    await assertChainDenies(h, 'a slow start hook')
+  } finally {
+    Date.now = now
+  }
+  const f = autoHarness(configOf('true'), { env: BACKGROUND, usage: usageOf(10), configRoot: '/proj' })
+  const error = new Error('start failed')
+  await assert.rejects(async () => f.run('session.start', { isInteractive: true }, () => { throw error }))
+  f.caught('session.start', error, true)
+  submit(f, typed(START))
+  await assertChainDenies(f, 'a failed start hook')
+})
+
+test('chain 43: a typed prompt, an error end, a session end and a marker each clear the launch flag', async () => {
+  const taken = await launch()
+  submit(taken, typed('use a table'))
+  await assertCleared(taken, 'a typed prompt, while the check still runs')
+  const later = await launch()
+  await assertChainDenies(later, 'control')
+  submit(later, typed(START))
+  await assertCleared(later, 'a person who attached and typed a plan prompt')
+  const failed = await launch()
+  await assertChainDenies(failed, 'control')
+  failed.run('turn.complete', { reason: 'error', answer: '' })
+  await assertCleared(failed, 'an error end')
+  const closed = await launch()
+  closed.run('classic.SessionEnd', {})
+  await assertCleared(closed, 'a session end')
+  const stopped = await launch()
+  await assertChainDenies(stopped, 'control')
+  stopped.complete('Stopped.\n' + chainMarker('stopped', 2))
+  await assertCleared(stopped, 'an ended chain marker')
+})
+
+test('chain 44: the start marker hands the guard to the chain turn of its boundary', async () => {
+  const h = await launch({ files: { [CHAIN_STATE]: chainState('design', 1) } })
+  await assertChainDenies(h, 'start turn')
+  h.complete('Chain started.\n' + chainMarker('design', 1))
+  await h.fire()
+  assert.ok((await denyText(h)).includes('stop the chain'), 'the design turn has a chain to stop')
+  assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of chain C1'))
+})
+
+test('chain 45: a resume launch needs no config key, keeps the guard across a background wait, and names the stop route', async () => {
+  const h = await launch({ prompt: RESUME, config: 'false' })
+  assert.ok((await denyText(h)).includes('stop the chain'))
+  endTurn(h, 'Waiting for the workflow\'s completion notice.', [WORKFLOW_TASK])
+  submit(h, WORKFLOW_NOTICE)
+  h.run('turn.start', {})
+  await assertChainDenies(h, 'woken turn')
+})
+
+test('chain 46: a resume launch answers the plan dialogs of a design turn, and leaves a subagent\'s denied', async () => {
+  const h = await launch({ prompt: RESUME })
+  for (const tool of ['EnterPlanMode', 'ExitPlanMode']) {
+    assert.equal(((await h.ask(tool)).answer as { decision?: { behavior?: string } }).decision?.behavior, 'allow', tool)
+  }
+  assert.equal(((await h.ask('ExitPlanMode', { agent_id: 'a1' })).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
+})
+
+// The chain note. On CLI 2.1.357 the built-in plugin `cc-plugin-plan` added a note to every `/planwise plan` launch
+// (4 of 4): write a draft in `plan-for-review.md` and change nothing until the person says to start.
+const BUILTIN_NOTE = 'If the user is asking for a plan of the work, put the plan in plan-for-review.md and change nothing else until they tell you to start.'
+/** Submits one prompt and returns the context entries that go down to the engine. */
+const contextOf = async (h: Harness, e: Record<string, unknown>) =>
+  ((await h.run('prompt.submit', e)) as { context?: string[] }).context ?? []
+
+test('chain 49: a prompt that enters a chain carries the chain note after the notes it came with', async () => {
+  const cases: [string, Record<string, unknown>, LaunchCase, string][] = [
+    ['a launch', typed(START), {}, 'If its Step 0 routes this command into a plan chain'],
+    ['a chain a person starts in a terminal', typed(START), { env: async () => undefined }, 'context.plan_auto_run: true'],
+    ['a prompt that may still route to Discovery', typed('/planwise plan Consolidate the docs'), {}, 'If Step 0 routes it anywhere else, this note changes nothing'],
+    ['a Remote Control prompt', { ...typed(START), origin: { kind: 'bridge' } }, {}, 'context.plan_auto_run: true'],
+    ['the module\'s own re-entry, with the config key off', reentryPrompt, { config: 'false' }, 'continues a planwise plan chain'],
+    ['a review resume', typed('/planwise review --chain C1'), { config: 'false' }, 'continues a planwise plan chain'],
+  ]
+  for (const [label, e, o, words] of cases) {
+    const h = autoHarness(configOf(o.config ?? 'true'), { configRoot: '/proj', env: o.env ?? BACKGROUND })
+    await h.run('session.start', { isInteractive: true })
+    const context = await contextOf(h, { ...e, context: [BUILTIN_NOTE] })
+    assert.equal(context.length, 2, label)
+    assert.equal(context[0], BUILTIN_NOTE, 'the other note is left as it came')
+    assert.ok(context[1]?.includes(words), label)
+    assert.ok(context[1]?.includes('Use the review file') && context[1].includes('design turn of an attended chain'), `${label}: shares the file, and keeps the attended approval`)
+    assert.equal(context[1]?.includes('plan_auto_run'), o.config !== 'false', `${label}: a resume makes no claim about the config key`)
+  }
+})
+
+test('chain 50: a plan outside a chain keeps the built-in review step, and no other prompt gets the note', async () => {
+  const cases: [string, string, string][] = [
+    ['plan_auto_run off', START, 'false'],
+    ['a plan name', '/planwise plan MyPlan', 'true'],
+    ['a Discovery call', '/planwise plan --meta Consolidate the docs', 'true'],
+    ['another command', '/planwise backlog 12 13', 'true'],
+    ['a plain request for a plan', 'Plan a word-count helper for me.', 'true'],
+  ]
+  for (const [label, text, config] of cases) {
+    const h = autoHarness(configOf(config), { configRoot: '/proj', env: BACKGROUND })
+    assert.deepEqual(await contextOf(h, { ...typed(text), context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], label)
+  }
+})
+
+test('chain 51: a chain command that the person did not send never carries the chain note', async () => {
+  const origins: unknown[] = [
+    { kind: 'peer' }, { kind: 'peer-send-message' }, { kind: 'channel', server: 'slack' }, { kind: 'coordinator' },
+    { kind: 'scheduled-trigger' }, { kind: 'unclassified' }, { kind: 'plugin', name: 'other' }, undefined,
+  ]
+  for (const origin of origins) {
+    for (const text of [START, RESUME]) {
+      const h = autoHarness(configOf('true'), { configRoot: '/proj', env: BACKGROUND })
+      await h.run('session.start', { isInteractive: true })
+      assert.deepEqual(await contextOf(h, { text, wait: false, origin, context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], JSON.stringify(origin))
+    }
+  }
+})
+
+// A `--plan-mode` launch prompt with no person at the dialog. Measured 2026-12-23 on CLI 2.1.357: under `claude -p` with a
+// permission prompt tool, an allow with `updatedInput: {}` leaves plan mode, and a bare allow does not.
+const PLAN_LAUNCH = '/planwise:planwise plan --plan-mode Add a helper'
+
+test('plan launch 1: a background launch with the flag answers one plan, then leaves the next dialog alone', async () => {
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertAnswered(h, 'EnterPlanMode')
+  await assertAnswered(h)
+  assert.ok(h.logs.includes('plan exit: answered ExitPlanMode (context=plan-session, mode=previous)'))
+  await assertAnswered(h) // The first call failed after the allow, so no PostToolUse came: the retry is answered too.
+  h.run('classic.PostToolUse', { tool_name: 'ExitPlanMode', agent_id: 'a1' })
+  await assertAnswered(h)
+  h.run('classic.PostToolUse', { tool_name: 'ExitPlanMode' })
+  await assertLeftToUser(h, 'EnterPlanMode')
+  await assertLeftToUser(h)
+})
+
+test('plan launch 2: the arming outlives an answer end, for a turn that a background notice wakes', async () => {
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertAnswered(h, 'EnterPlanMode')
+  h.complete('Waiting for the exploration agents.')
+  submit(h, WORKFLOW_NOTICE)
+  h.run('turn.start', {})
+  await assertAnswered(h)
+})
+
+test('plan launch 3: a session that is not interactive answers too, and its turn end clears the arming', async () => {
+  const start = async () => {
+    const h = autoHarness(configOf('false'), { env: async () => undefined, usage: usageOf(10), configRoot: '/proj' })
+    await h.run('session.start', { isInteractive: false })
+    submit(h, { text: PLAN_LAUNCH, wait: false, origin: { kind: 'sdk' } })
+    h.run('turn.start', {})
+    return h
+  }
+  await assertAnswered(await start())
+  const ended = await start()
+  await assertAnswered(ended, 'EnterPlanMode')
+  ended.complete('The plan is written.')
+  await assertLeftToUser(ended)
+})
+
+test('plan launch 4: no flag, a terminal session, a later prompt, a Discovery call and a subagent leave the dialog to the person', async () => {
+  const cases: [string, LaunchCase][] = [
+    ['no flag', { prompt: START }],
+    ['a terminal session', { prompt: PLAN_LAUNCH, env: async () => undefined }],
+    ['a plan prompt typed after another prompt', { prompt: PLAN_LAUNCH, before: (h) => submit(h, typed('hello')) }],
+    ['a session that holds a prompt already', { prompt: PLAN_LAUNCH, turns: 1 }],
+    ['a Discovery call', { prompt: '/planwise plan --plan-mode --meta Consolidate the docs' }],
+  ]
+  for (const [, o] of cases) await assertLeftToUser(await launch({ config: 'false', ...o }))
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertLeftToUser(h, 'ExitPlanMode', { agent_id: 'a1' })
+  await assertAnswered(h)
+})
+
+test('plan launch 5: any prompt but a notice, an error end and a session end each clear the arming', async () => {
+  const ends: ((h: Harness) => unknown)[] = [
+    (h) => submit(h, typed('use a table')),
+    (h) => submit(h, { text: 'another plugin speaks', origin: { kind: 'plugin', name: 'other' } }),
+    (h) => h.run('turn.complete', { reason: 'error', answer: '' }),
+    (h) => h.run('classic.SessionEnd', {}),
+  ]
+  for (const end of ends) {
+    const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+    await assertAnswered(h, 'EnterPlanMode')
+    end(h)
+    await assertLeftToUser(h)
+  }
+})
+
+test('plan launch 6: questions and other permission prompts stay with a person who may attach', async () => {
+  await assertCleared(await launch({ prompt: PLAN_LAUNCH, config: 'false' }), 'a plan-mode launch')
+})
+
+test('plan launch 7: with plan_auto_run on, a prompt starts the chain and a plan name keeps the flag', async () => {
+  await assertChainDenies(await launch({ prompt: PLAN_LAUNCH }), 'the chain start turn')
+  await assertAnswered(await launch({ prompt: '/planwise plan MyPlan --plan-mode' }))
+})
+
+test('plan launch 8: the launch carries its own note beside the built-in one, only with no person at the dialog', async () => {
+  const cases: [string, Record<string, unknown>, LaunchCase & { interactive?: boolean }, string | null][] = [
+    ['a background launch', typed(PLAN_LAUNCH), { config: 'false' }, 'the --plan-mode flag is the person\'s go-ahead'],
+    // Measured 2026-12-23 on CLI 2.1.357: the built-in note that follows a refused EnterPlanMode stopped a launch.
+    ['a launch whose later tool call brings the built-in note', typed(PLAN_LAUNCH), { config: 'false' }, 'after a later tool call'],
+    ['a launch with a review file', typed(PLAN_LAUNCH), { config: 'false' }, 'in the same turn: the wait does not apply'],
+    ['a claude -p launch', { ...typed(PLAN_LAUNCH), origin: { kind: 'sdk' } }, { config: 'false', env: async () => undefined, interactive: false }, 'no go-ahead for the work'],
+    ['a chain launch, which keeps the chain note', typed(PLAN_LAUNCH), {}, 'context.plan_auto_run: true'],
+    ['a terminal session', typed(PLAN_LAUNCH), { config: 'false', env: async () => undefined }, null],
+    ['no flag', typed(START), { config: 'false' }, null],
+  ]
+  for (const [label, e, o, words] of cases) {
+    const h = autoHarness(configOf(o.config ?? 'true'), { configRoot: '/proj', env: o.env ?? BACKGROUND })
+    await h.run('session.start', { isInteractive: o.interactive ?? true })
+    const context = await contextOf(h, { ...e, context: [BUILTIN_NOTE] })
+    assert.equal(context[0], BUILTIN_NOTE, label)
+    assert.equal(context.length, words === null ? 1 : 2, label)
+    if (words !== null) assert.ok(context[1]?.includes(words), label)
+  }
+})
+
+test('plan launch 9: a flag the person did not send neither arms the dialogs nor carries the note', async () => {
+  for (const origin of [{ kind: 'peer' }, { kind: 'channel', server: 'slack' }, { kind: 'scheduled-trigger' }, { kind: 'unclassified' }, { kind: 'plugin', name: 'other' }, undefined]) {
+    const h = autoHarness(configOf('false'), { configRoot: '/proj', env: BACKGROUND })
+    await h.run('session.start', { isInteractive: true })
+    assert.deepEqual(await contextOf(h, { text: PLAN_LAUNCH, wait: false, origin, context: [BUILTIN_NOTE] }), [BUILTIN_NOTE], JSON.stringify(origin))
+    await assertLeftToUser(h)
+  }
+})
+
+test('plan launch 10: a build_plan call that needs permission is refused, not asked, from the launch to its last turn', async () => {
+  // Measured 2026-12-23 on CLI 2.1.357: in auto mode the question of a background launch waited with no end.
+  const build = async (h: Harness) =>
+    String(((await h.run('tool.call', { tool: 'mcp__planwise__build_plan', action: 'keys', spec: { abbrev: 'QZX', plan_name: 'Demo' }, out: 'planwise/Plans/Demo' })) as { deny?: unknown }).deny)
+  const h = await launch({ prompt: PLAN_LAUNCH, config: 'false' })
+  await assertAnswered(h, 'EnterPlanMode')
+  assert.ok((await build(h)).includes('an unattended run asks no one'), 'a host that refuses plan mode leaves the launch armed')
+  await assertAnswered(h)
+  h.run('classic.PostToolUse', { tool_name: 'ExitPlanMode' })
+  await assertLeftToUser(h)
+  assert.ok((await build(h)).includes('an unattended run asks no one'), 'after the plan is approved')
+  assert.deepEqual(h.questions, [])
+  submit(h, typed('go on'))
+  assert.ok((await build(h)).includes('the user did not allow this call'), 'a person who typed is asked again')
+  assert.equal(h.questions.length, 1)
+  const attended = await launch({ prompt: PLAN_LAUNCH, config: 'false', env: async () => undefined })
+  await build(attended)
+  assert.equal(attended.questions.length, 1, 'a terminal session asks')
+})
+
+// A turn whose answer paraphrases the marker. On 2026-12-23 (CLI 2.1.357) a chain registered its design, its script
+// printed the marker, and the answer ended on the sentence below. The chain then stood idle.
+const PARAPHRASE = 'The design is registered as `planwise/Plans/P/P-Design-Document.md`, and the chain is now at stage `author`.'
+const GOES_ON = 'plan chain: the turn ended with no marker; its state file moved on to seq'
+const goesOn = (h: Harness) => h.logs.filter((l) => l.startsWith(GOES_ON)).length
+
+test('chain 52: a turn that paraphrases its marker goes on from the state file', async () => {
+  for (const mode of ['unattended', 'attended']) {
+    const { h, files } = await intoChain('design', 1, { mode, usage: usageOf(10) })
+    h.run('turn.start', {})
+    files[CHAIN_STATE] = chainState('author', 2, mode)
+    endTurn(h, PARAPHRASE, [])
+    assert.equal(h.issued.length, 1, 'nothing starts before the settle wait')
+    await settle(h)
+    await h.fire()
+    assert.deepEqual(h.issued[1], { command: 'planwise:planwise', args: 'plan --auto-resume C1' }, mode)
+    assert.equal(goesOn(h), 1, mode)
+    assert.equal(resumeLines(h), 0, 'the resume line is for a chain that did not move on')
+  }
+})
+
+test('chain 53: a state file that did not move on, a stopped chain and a running task start nothing', async () => {
+  // An attended design turn waits for the person in the sidebar, so its state file stays where it was.
+  const still = await intoChain('design', 1, { mode: 'attended', usage: usageOf(10) })
+  still.h.run('turn.start', {})
+  endTurn(still.h, 'The design waits for your comments.', [])
+  await settle(still.h)
+  assert.equal(still.h.issued.length, 1)
+  assert.equal(resumeLines(still.h), 1)
+
+  const stopped = await intoChain('author', 2, { usage: usageOf(10) })
+  stopped.h.run('turn.start', {})
+  stopped.files[CHAIN_STATE] = chainState('stopped', 3)
+  endTurn(stopped.h, 'The chain stopped.', [])
+  await settle(stopped.h)
+  assert.equal(stopped.h.issued.length, 1)
+
+  const busy = await intoChain('author', 2, { usage: usageOf(10) })
+  busy.h.run('turn.start', {})
+  busy.files[CHAIN_STATE] = chainState('review', 3)
+  endTurn(busy.h, 'Waiting for the workflow.', [WORKFLOW_TASK])
+  await settle(busy.h)
+  assert.equal(busy.h.issued.length, 1, 'a running task holds the chain')
+})
+
+test('chain 54: a hand-off whose answer lost the auto-run marker starts the run from the state file', async () => {
+  const { h, files } = await intoChain('author', 2, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  files[STATE] = autoState('run', 3)
+  files[CHAIN_STATE] = JSON.stringify({ ...JSON.parse(chainState('done', 3)), handoff: { run: 'A1', state: STATE, marker: autoMarker('run', 3), at: '2026-12-23T13:58:12-06:00' } })
+  endTurn(h, 'The plan is ready and the auto run starts.', [])
+  await settle(h)
+  await h.fire()
+  assert.deepEqual(h.issued[1], { command: 'planwise:planwise', args: 'run --auto-resume A1' })
+})
+
+const CHAINS = '/proj/planwise/Plans/Plan-Chains'
+const LATER = '29991231-235959'
+/** A state file as `plan_chain.py` writes it, with the session that ran `--init`. */
+const owned = (id: string, owner: string | null, stage = 'author', seq = 2, mode = 'unattended') =>
+  JSON.stringify({ ...JSON.parse(chainState(stage, seq, mode)), run_id: id, session: owner })
+
+test('chain 55: a start turn that lost its marker goes on with its own chain only', async () => {
+  const cases: [string, string, string | null, LaunchCase, boolean][] = [
+    ['a background launch', LATER, OWN_SESSION, {}, true],
+    ['a terminal session', LATER, OWN_SESSION, { env: async () => undefined }, true],
+    ['another session\'s chain in the same folder', LATER, 'another-session', {}, false],
+    ['a state file with no owner', LATER, null, {}, false],
+    ['a chain older than the prompt', '20200101-000000', OWN_SESSION, {}, false],
+  ]
+  for (const [label, id, owner, o, goes] of cases) {
+    const h = await launch({ dirs: { [CHAINS]: [`${id}.json`, 'notes.txt'] }, files: { [`${CHAINS}/${id}.json`]: owned(id, owner) }, ...o })
+    await askQuestion(h)
+    endTurn(h, PARAPHRASE, [])
+    await settle(h)
+    await h.fire()
+    assert.deepEqual(h.issued, goes ? [{ command: 'planwise:planwise', args: `plan --auto-resume ${id}` }] : [], label)
+  }
+})
+
+test('chain 56: an answer that quotes a chain marker starts nothing, and never hides a loop marker', async () => {
+  const quote = 'Its last marker reads:\n```\n' + chainMarker('design', 1) + '\n```\nThat chain is idle.'
+  const h = autoHarness({ [CHAIN_STATE]: chainState('design', 1) }, { usage: usageOf(10) })
+  await h.run('session.start', { isInteractive: true })
+  submit(h, typed('why is chain C1 idle?'))
+  endTurn(h, quote, [])
+  await h.fire()
+  assert.deepEqual(h.issued, [])
+  const loop = harness()
+  await loop.run('session.start', { isInteractive: true })
+  loop.complete(quote + '\n' + MARKER)
+  await loop.fire()
+  assert.deepEqual(loop.issued.length, 1, 'the loop goes on')
+})
+
+test('chain 57: a background resume that lost its marker goes on, and prints the resume line when nothing moved', async () => {
+  const path = `${CHAINS}/C1.json`
+  for (const moved of [true, false]) {
+    const files: Record<string, string> = { [path]: owned('C1', 'the-first-session', 'author', 2) }
+    const h = await launch({ prompt: RESUME, config: 'false', files })
+    await assertChainDenies(h, 'control')
+    h.files[path] = owned('C1', 'the-first-session', moved ? 'review' : 'author', moved ? 3 : 2)
+    endTurn(h, 'Sprint 1 is authored.', [])
+    await settle(h)
+    await h.fire()
+    assert.equal(h.issued.length, moved ? 1 : 0)
+    assert.equal(h.logs.filter((l) => l.includes('the turn ended with no marker; resume with')).length, moved ? 0 : 1)
+  }
+})
+
+test('chain 58: a typed prompt that arrives during the state read keeps the chain from starting its next turn', async () => {
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let hold = false
+  const files: Record<string, string> = { [CHAIN_STATE]: chainState('design', 1) }
+  const h = autoHarness({}, { usage: usageOf(10), read: async (path) => (hold && path === CHAIN_STATE ? await gate : undefined, files[path] ?? Promise.reject(new Error('ENOENT'))) })
+  await h.run('session.start', { isInteractive: true })
+  h.complete(chainMarker('design', 1))
+  await h.fire()
+  assert.equal(h.issued.length, 1)
+  h.run('turn.start', {})
+  files[CHAIN_STATE] = chainState('author', 2)
+  endTurn(h, PARAPHRASE, [])
+  hold = true
+  await settle(h)
+  submit(h, typed('stop, I will take it from here'))
+  release()
+  await flush()
+  await h.fire()
+  assert.equal(h.issued.length, 1, 'the person took the chain over')
+  assert.equal(goesOn(h), 0)
+})
+
+test('chain 59: a chain goes on after its resume line printed, and with no stop event', async () => {
+  const { h, files } = await intoChain('design', 1, { usage: usageOf(10) })
+  h.run('turn.start', {})
+  endTurn(h, 'Nothing done yet.', [])
+  await settle(h)
+  assert.equal(resumeLines(h), 1)
+  submit(h, SHELL_NOTICE)
+  h.run('turn.start', { text: SHELL_NOTICE.text })
+  files[CHAIN_STATE] = chainState('author', 2)
+  h.complete(PARAPHRASE)
+  await flush()
+  await h.fire()
+  assert.equal(h.issued.length, 2, 'no classic.Stop came for this turn end')
+  assert.equal(goesOn(h), 1)
+})
+
+test('chain 60: a start turn whose agent still runs waits, also with no stop event', async () => {
+  const h = await launch({ dirs: { [CHAINS]: [`${LATER}.json`] }, files: { [`${CHAINS}/${LATER}.json`]: owned(LATER, OWN_SESSION) } })
+  await askQuestion(h)
+  h.run('turn.start', { agentId: 'a1' })
+  h.complete(PARAPHRASE)
+  await settle(h)
+  await h.fire()
+  assert.deepEqual(h.issued, [])
 })

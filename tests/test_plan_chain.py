@@ -236,6 +236,19 @@ class TestInit(_ChainBase):
         run = self.init()
         self.assertEqual(self.state(run)["chain"], {"run": False, "review": False})
 
+    def test_init_records_the_session_that_owns_the_chain(self):
+        for value, want in (("ea56bc2c-25a8-41c2-9c38-bb33b8c8ef4b",) * 2, ("", None)):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": value}):
+                self.assertEqual(self.state(self.init())["session"], want)
+
+    def test_a_state_file_without_the_session_key_still_loads(self):
+        run = self.init()
+        state = self.state(run)
+        del state["session"]
+        (self.chains_dir / f"{run}.json").write_text(json.dumps(state), encoding="utf-8")
+        code, _, payload = self.call("--status", "--run", run)
+        self.assertEqual(code, 0, payload)
+
     def test_init_without_input_or_mode_is_a_usage_refusal(self):
         code, _, payload = self.call("--init", "--mode", "attended")
         self.assertEqual(code, 1, payload)

@@ -41,23 +41,24 @@ python {plugin_root}/scripts/backlog_loop.py --config {planwise_root}/config.yam
 | Item state at `--init` | In the loop set? | Reason recorded |
 |---|---|---|
 | Selectable, `refined: false`, or refined with a failing shape gate, inside the refine cap or named by `--mode specific` | Yes, disposition `refine` | none |
-| Selectable, with every question under `## Open Questions` answered, whatever the refine cap | Yes, disposition `refine` | none |
+| Selectable, with every question under `## Open Questions` answered, whatever the refine cap, and not covered by the recorded-check row | Yes, disposition `refine` | none |
 | Selectable, provisional route A or B, `refined: true` or past the refine cap | Yes, disposition `run` | none |
 | Selectable, `refined: false`, route C by the conservative default (`LARGE_SCOPE` false), past the refine cap, and `--init` ran without `--plan-exit` | No, listed as excluded | `needs refine` |
 | Selectable, route C with `LARGE_SCOPE` false, past the refine cap, and `--init` ran with `--plan-exit` | Yes, disposition `plan` | none |
 | Selectable, route C by a strong signal (`LARGE_SCOPE` true), or `refined: true` with a passing shape gate and route C | No, listed as excluded | `plans deferred in loop mode` |
 | Selectable, status PLANNING (a ready plan names it in **Resolves:**) | No, listed as excluded. A queued item that turns PLANNING is skipped at `--next` | `owned by a plan (status PLANNING)` |
 | Selectable, marked `needs_plan: true` in its frontmatter | No, listed as excluded | `marked for a planning session` |
-| Selectable, a decomposed parent (`refined: false`, with a numbered `## Resolution` step that names each sub-item) whose every blocking row is COMPLETE or CLOSED | No, listed as excluded. A queued parent whose last sub-item closes during the run is skipped at `--next` with the same note. The user checks its acceptance criteria and closes it | `ready to close (every sub-item closed)` |
+| Selectable, a decomposed parent (`refined: false`, with a numbered `## Resolution` step that names each sub-item) whose every blocking row is COMPLETE or CLOSED, with no question under `## Open Questions` | Yes, disposition `close` (§ Prove and close). A queued parent whose last sub-item closes during the run gets it at `--next`. A `placement` verdict does not hold it, because it builds nothing. A pending `# user-run:` check does not hold it either. The question rows still apply | none |
+| Selectable, built, with a recorded result for every `# user-run:` check and no other `### Q` block (the recorded-check row) | Yes, disposition `close` (§ Prove and close). A `placement` verdict does not hold it, because it is built | none |
+| Selectable, built, with a `### Q{n}. User check` block that has no answer yet for a `# user-run:` check | No, listed as excluded | `built, waiting for your check` |
 | Selectable, still carrying a legacy `## Loop Decision Needed` section | No, listed as excluded | `decision pending` |
 | Selectable, with the scoped-rule verdict `placement` (a new file that needs a placement decision and that its `placement_approved` list omits; see the verdict table in `handlers/backlog.md` step 7) | No, listed as excluded | `placement` |
-| Selectable, with a `# user-run:` line inside its `## Verification` fence | No, listed as excluded | `user-run verification` |
 | Selectable, with an unanswered question under `## Open Questions` | No, listed as excluded | `open questions unanswered` |
 | Blocked by an open dependency, and every open blocker is queued in this run | Yes, behind its blockers, with the disposition its own state gives | none. `--mode specific` adds a `note:` line when a blocker was named after it |
 | Blocked by an open dependency, and a blocker is not queued in this run | No | `blocked by <ids> (open)` in `--mode specific`. Modes `all` and `n` list the item, with the ids it waits for, under `Waiting (a blocker is not in this run):` in the `--init` report. An item that only the `--n` limit passes over gets no line |
 | Held (`BLOCKED`) or closed | No | held: `on hold (status BLOCKED)`. Closed: not selectable |
 
-Queue order is highest score first, then item id, and an unblocked `plan` item comes after every other item. Mode `specific` keeps the user's order and drops an ineligible id with a warning line. In every mode a blocker moves ahead of the item that waits for it, and every other item keeps its place. Mode `n` takes the first N of that order. It takes an item together with its blockers, or it passes the item over.
+Queue order is highest score first, then item id, and an unblocked `plan` item comes after every other item. Mode `specific` judges and lists only the named items, keeps the user's order and drops an ineligible id with a warning line. In every mode a blocker moves ahead of the item that waits for it, and every other item keeps its place. Mode `n` takes the first N of that order. It takes an item together with its blockers, or it passes the item over.
 
 A queued item that waits for a blocker runs only when every blocker is closed at its turn. Otherwise `--next` skips it with the note `blocker-open`, records the open blockers, and leaves the item untouched for a later run.
 
@@ -67,15 +68,17 @@ One kind of blocked item is designed ahead of its blockers instead. It was queue
 
 An item that runs behind its blocker works on the blocker's changes in the same working tree, before anyone reviewed them. Items in a `blocks:` cycle are never queued.
 
-Refining is opt-in. `--init --refine-max N` (default 0) queues up to N unrefined items for the refine step, highest score first. The cap goes to unblocked items first, and an item that waits for a blocker takes a slot only from what is left. `--mode specific` refines every named unrefined item. One exception sits outside the cap: an item whose questions are all answered is always queued as `refine`, so the answers are folded into `## Resolution` before anything runs it.
+Refining is opt-in. `--init --refine-max N` (default 0) queues up to N unrefined items for the refine step, highest score first. The cap goes to unblocked items first, and an item that waits for a blocker takes a slot only from what is left. `--mode specific` refines every named unrefined item. One exception sits outside the cap: an item whose questions are all answered is always queued as `refine`, so the answers are folded into `## Resolution` before anything runs it. An item whose only questions are recorded user checks is queued as `close` instead.
+
+A `# user-run:` line inside the `## Verification` fence never excludes an item by itself. While no block asks for the check, the item is queued by its own state, and § Hold for a user check applies after the build.
 
 An open question is unanswered while its `Answer:` line is empty. It is answered once an `Answer:` line with text follows its `### Q` heading.
 
-An item is excluded with the first reason that holds, in this order: `owned by a plan (status PLANNING)`, `marked for a planning session`, `decision pending`, `placement`, `user-run verification`, then the others. A `decision pending` exclusion adds one hint line: fold the legacy sections with `backlog_questions.py --fold`, then answer each question. A `placement` exclusion adds one hint line: confirm the destination in an interactive `/planwise backlog <id>` run, or record it with `update_backlog.py --id <id> --approve-placement PATH`. `score_backlog.py --route --id <id>` lists the path. Either approval writes `placement_approved`. Under Auto Mode that run asks nothing and approves nothing: it escalates the item to Route C. An answer under `## Open Questions` does not clear `placement`, and a loop-decision question there still needs its own answer. These checks only read the item.
+An item is excluded with the first reason that holds, in this order: `owned by a plan (status PLANNING)`, `marked for a planning session`, `decision pending`, `built, waiting for your check`, `placement`, then the others. The report prints the action that clears each reason, once, under `To clear an exclusion:`. For `decision pending`, fold the legacy sections with `backlog_questions.py --fold`, then answer each question. For `built, waiting for your check`, run the check that the `User check` question names, then record the result with `/planwise backlog --answer <id>`. For `placement`, confirm the destination in an interactive `/planwise backlog <id>` run, or record it with `update_backlog.py --id <id> --approve-placement PATH`. `score_backlog.py --route --id <id>` lists the path. Either approval writes `placement_approved`. Under Auto Mode that run asks nothing and approves nothing: it escalates the item to Route C. An answer under `## Open Questions` does not clear `placement`, and a loop-decision question there still needs its own answer. These checks only read the item.
 
 `--init --dry-run` prints the same report and writes no run file.
 
-An empty queue is an error. `--init` exits 1, prints a JSON line with an `error` key, and writes no run file. A dry run with an empty queue also exits 1. Tell the user and continue as a normal single-item run with Q1 not asked.
+An empty queue is an error. `--init` exits 1, prints a JSON line with an `error` key and the `excluded` list, and writes no run file. A dry run with an empty queue also exits 1. Tell the user and continue as a normal single-item run with Q1 not asked.
 
 `--status` alone is the status subcommand. Combined with `--init`, `--status` is a status filter for the queue.
 
@@ -91,7 +94,7 @@ Each session handles exactly one item. The numbered steps run in order.
 4. `{"next": null, ...}` means the queue is empty. Run `--boundary` and finish at Phase 9.
 5. Set only the popped item IN_PROGRESS, regenerate the index, then run `--mark --phase selected --run {run-id} --id {item-id}`.
 
-   5a. When `--next` reported disposition `refine`, run § Refine step before Phase 3. An item with disposition `run` skips it. A refine result of `REFINED` continues to Phase 3 in the same iteration, with no stop for design approval, unless § Refine step skips it for an open blocker or a failed check. Every other refine result ends the iteration through the Phase 6 table.
+   5a. When `--next` reported disposition `refine`, run § Refine step before Phase 3. An item with disposition `run` skips it. A refine result of `REFINED` continues to Phase 3 in the same iteration, with no stop for design approval, unless § Refine step skips it for an open blocker or a failed check. Every other refine result ends the iteration through the Phase 6 table. When `--next` reported disposition `close`, run § Prove and close instead of Phases 3 to 5.
 6. Phase 3 RESOLVE. Re-run `score_backlog.py --route --id {item-id}` and note any divergence from `route_at_init` in `Reason:`.
 7. Phase 4 ACT. Ask nothing. Take the recommended route when it is A or B. A Route C result is a documented skip (see § No questions after setup), except for an item with disposition `plan`, which follows § Route C in a loop run. Run `--mark --phase acting --run {run-id} --id {item-id}` before the Route A or B dispatch.
 8. Phase 5 VERIFY. Run `--mark --phase verifying --run {run-id} --id {item-id}` before the gates. Ask nothing. After the gates, run the `build_commands.verify` list (§ Verification is in scope). Apply the Phase 5 default in § No questions after setup.
@@ -99,11 +102,12 @@ Each session handles exactly one item. The numbered steps run in order.
 
    | Phase 5 or Phase 4 result | Outcome |
    |---|---|
+   | Every gate passed or every criterion already met, and `pending_checks` is not empty | `AWAITING_CHECK` (§ Hold for a user check). This row comes before each `COMPLETE` row |
    | Every gate passed, or task list done | `COMPLETE`, with no `--resolution-file`; a worked item is never an unattended close |
    | Every acceptance criterion already met (Phase 3 step 5) | `COMPLETE`, with `--resolution-file` (§ Unattended close); Phases 4 and 5 are skipped for the item |
-   | A decision is needed, or a gate failed | `SKIPPED`, with `--decision` |
+   | A decision is needed, a gate failed, or a `## Resolution` step is one only the user can run | `SKIPPED`, with `--decision` |
    | Phase 3 open-blocker gate names a blocker | `SKIPPED`, with `--note "blocker-open: {ids}"` |
-   | Phase 3 ready-to-close gate fires | `SKIPPED`, with `--note "ready to close (every sub-item closed)"` |
+   | Disposition `close`, or the Phase 3 ready-to-close gate fires | § Prove and close: `COMPLETE` with `--resolution-file`, `AWAITING_CHECK`, or `SKIPPED` with `--decision` |
    | Route C re-assessed in Phase 4, for an item without disposition `plan` | `SKIPPED`, with `--needs-plan` and `--decision` |
    | Halted item skipped at the HALT question | `SKIPPED`, with `--note halted-mid-item` |
    | Refine step returned `QUESTIONS` (§ Refine step) | `SKIPPED`, with `--note "open questions"` |
@@ -150,7 +154,7 @@ Then map the result to the loop action:
 |---|---|
 | `REFINED` | `--mark --refined REFINED`. Regenerate the index. Run the checks on a new design below this table. Then continue to Phase 3 in the same iteration, with no stop for design approval. The item now carries `refined: true` and takes the route Phase 3 gives it. A Route C result is the documented skip with `--needs-plan`. An item with `unlanded_blockers` takes the paragraph above this table instead |
 | `QUESTIONS` | `--mark --refined QUESTIONS`. Run `--mark --outcome SKIPPED --note "open questions"`. Regenerate the index. Continue to Phase 7 |
-| `ALREADY_MET` | The author writes the close record. Run `update_backlog.py --status=COMPLETE`, then regenerate the index. Run `--mark --refined ALREADY_MET`, then `--mark --outcome=COMPLETE --note "already met"` |
+| `ALREADY_MET` | Apply § Hold for a user check before the author dispatch. To hold the item, dispatch no author, run `--mark --refined ALREADY_MET`, then the hold's two calls. Otherwise the author writes the close record. Tell it to leave each `User check` block as it is, because a removed answer reopens the check. Run `update_backlog.py --status=COMPLETE`, then regenerate the index. Run `--mark --refined ALREADY_MET`, then `--mark --outcome=COMPLETE --note "already met"` |
 | `DECOMPOSE` | The author files the sub-items with `blocks: [{parent}]` and adds each ordered dependent's id to its prerequisite sibling's `blocks:`. Run `--mark --refined DECOMPOSE --sub-items {ids}`, then `--mark --outcome SKIPPED --note "decomposed: {ids}"`. Regenerate the index |
 | `NEEDS_PLAN` | The author writes `needs_plan: true`. Run `--mark --refined NEEDS_PLAN`, then `--mark --outcome SKIPPED --note "needs plan"`. Regenerate the index |
 | `RESOLVED` or `DUPLICATE` (refine path) | The author writes one `### Q` block that proposes CLOSED, with the evidence. Run `--mark --refined QUESTIONS`, then skip as for `QUESTIONS`. The loop never sets CLOSED unattended |
@@ -159,9 +163,26 @@ Then map the result to the loop action:
 | Any of the three agents returns `BLOCKED` or `PARTIAL` | Resume the same agent once, naming the missing piece. On a second `BLOCKED` or `PARTIAL`, record no refine outcome. Run `--mark --outcome SKIPPED --note "refine blocked: {agent}: {reason}"`. The item stays `refined: false` and is eligible on the next run |
 | `--next` reported `disposition: run` | No refine step. Continue at Phase 3. The item carries no `refine` record, and the end summary's `Refine` column shows `-` |
 
-**Checks on a new design.** `--init` never saw a design written this iteration, so check it before Phase 3, and again on a Retry. A `# user-run:` line inside the item's `## Verification` fence means only the user can run that step: run `--mark --outcome SKIPPED --note "user-run verification"`. A `shape gate: FAIL` line from `score_backlog.py --route --id {item-id}` means the design cannot run as written: run `--mark --outcome SKIPPED --note "refined; shape gate failed"`. After either skip, regenerate the index and continue to Phase 7.
+**Checks on a new design.** `--init` never saw a design written this iteration, so check it before Phase 3, and again on a Retry. A `# user-run:` line inside the item's `## Verification` fence is no reason to skip: build the item, then apply § Hold for a user check. A `## Resolution` step that only the user can run is a documented skip, as that section says. A `shape gate: FAIL` line from `score_backlog.py --route --id {item-id}` means the design cannot run as written: run `--mark --outcome SKIPPED --note "refined; shape gate failed"`. After either skip, regenerate the index and continue to Phase 7.
 
-A refine skip uses `--note`, never `--decision`. The `QUESTIONS` skip needs no `## Loop Decision Needed` section, because the question already sits in the item's `## Open Questions`.
+A refine skip uses `--note`, never `--decision`. The two skips of § Hold for a user check are documented skips and do use `--decision`. The `QUESTIONS` skip needs no `## Loop Decision Needed` section, because the question already sits in the item's `## Open Questions`.
+
+---
+
+## Prove and close
+
+**Purpose:** Close a decomposed parent whose sub-items are all closed, or a built item whose user checks all carry a recorded answer. The loop builds nothing for either one. It proves the item's own acceptance criteria, because closed sub-items and a recorded check do not prove them.
+
+Read the item's `## Open Questions` first, because a Retry can reach this section with a question in the item. For an answered question, run § Refine step instead, which reads the answer. An answered `### Q{n}. User check` block is the exception. When every such answer states a pass, the answers prove the checks: leave the blocks as they are and continue with step 1. When one reports a failure, run § Refine step in the same iteration, as § Hold for a user check says. For an unanswered question of any kind, run `--mark --outcome SKIPPED --note "open questions"`.
+
+1. Dispatch `planwise:backlog-preflight` once, in `refine` mode, with the item id and the hand-over directory of § Refine step. When it returns `BLOCKED` or `PARTIAL`, take that row of the § Refine step table.
+2. Decide on the `CRITERIA` lines of its fact sheet, never on `DISPOSITION`. Match them against the item's `## Acceptance Criteria`. A criterion is proved only when its line reads `MET` with a command and an output excerpt, or when a recorded pass of a user check proves it. A criterion with no line is unproved. A criterion that only a pending user check can prove waits for the hold, and step 4 does not apply to it.
+3. **Every criterion is proved or waits for a pending check:** apply § Hold for a user check. With no pending check, write the record from those lines and run the three calls of § Unattended close. Run no `--mark --phase acting` or `--mark --phase verifying` first, because either one makes the run file record a fix instead of an unattended close.
+4. **A criterion is `UNMET` or unproved, or the item has no criterion:** take the documented skip (§ Documented skip). The question names the criterion, or says that the item has none. The options are (A) refine the item, which a later run then builds, and (B) close it as CLOSED. End the question with: leave the answer empty to keep the item open. The evidence quotes the criterion's line.
+
+Dispatch no planner and no author, and record no refine outcome. After either result, continue to Phase 7.
+
+While the answer is empty, `--init` leaves the item out. Any answer queues it as `refine` in a later run, so keeping it open is never offered as an option. The `Answered close` row of § Refine step then carries out a close answer.
 
 ---
 
@@ -216,11 +237,13 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Phase 3 `gate_scope:` finding | Proceed. Before Route B, rewrite the named gate over the item's own files, or mark its folder reading as printed. For an empty reading with no positive control, add its control beside the gate. Name each rewrite in `Reason:` and in the close record |
 | Phase 3 acceptance criteria already met | Unattended close (§ Unattended close): every criterion's proving command is run, the record is written under `## Resolution`, and the item is closed `COMPLETE`; the refine step closes an item whose preflight proved every criterion MET the same way, with the close record under `## Resolution` |
 | Phase 3 conditional check resolves to close | Documented skip. The evidence is the item's `Conditional:` lines. Never an unattended close: a resolved conditional is not a met criterion |
+| Disposition `close`, or the Phase 3 ready-to-close gate | § Prove and close: an unattended close when every criterion is proved MET, else a documented skip that names the criterion |
 | Refine step returns `QUESTIONS` | Written into `## Open Questions`; skip with the short note; no `--decision` |
 | Refine step returns `REFINED` | Continue to Phase 3 in the same iteration; no skip note and no `--decision`. There is no stop for design approval. An item with `unlanded_blockers` is skipped as `blocker-open` (§ Refine step) |
 | Phase 4 route | Take the recommended route when it is A or B. A `plan` item that still routes to C follows § Route C in a loop run. Any other Route C result is a documented skip that also writes `needs_plan: true` (`--needs-plan`) |
 | Route A fix-agent returns `BLOCKED` | Documented skip. The evidence is the agent's blocker |
-| Phase 5 gates pass | Mark `COMPLETE` |
+| Phase 4 a `## Resolution` step only the user can run | Documented skip before the build. The question names the step (§ Hold for a user check) |
+| Phase 5 gates pass | Mark `COMPLETE`. While a user check is pending, hold the item instead (§ Hold for a user check) |
 | Phase 5 a gate fails | Documented skip. Revert nothing. The changes stay in the working tree, and the evidence names the failing gate and the changed files |
 | Phase 5 a `build_commands.verify` command fails | Fix it once. Route A returns the command's output to the same fix-agent. Route B fixes it in the main session. A second failure is a documented skip whose evidence names the command |
 | Phase 5 `/code-review` findings | Fix, verify and review again while `review_again: yes`, by `references/backlog-review-tier.md` heading "4. Loop mode", then close |
@@ -285,7 +308,7 @@ Regenerate the backlog index after the call. Then continue to Phase 7.
 
 ### Unattended close
 
-Phase 3 step 5 found every acceptance criterion already met. The loop closes the item without asking. Write the record to a scratch file in this shape:
+Phase 3 step 5 or § Prove and close found every acceptance criterion already met. The loop closes the item without asking. Write the record to a scratch file in this shape:
 
 ```markdown
 Closed {YYYY-MM-DD}: every acceptance criterion was already met.
@@ -294,7 +317,7 @@ Closed {YYYY-MM-DD}: every acceptance criterion was already met.
 2. {criterion} -- MET -- `{command}` -> {output excerpt}
 ```
 
-Every criterion gets one line with the command that proved it and an excerpt of that command's output. A criterion with no runnable proof is not met, and the item is not closed this way. Then run, in this order:
+Every criterion gets one line with the command that proved it and an excerpt of that command's output. A criterion with no runnable proof is not met, and the item is not closed this way. The one exception is a criterion that a user check proves: its line quotes the check and the recorded pass instead of a command. Apply § Hold for a user check before the first call. A held item gets no record and none of these calls. Then run, in this order:
 
 ```bash
 python {plugin_root}/scripts/update_backlog.py --config {planwise_root}/config.yaml --id {item-id} --status=COMPLETE --resolution-file {scratch}/{item-id}-resolution.md
@@ -303,6 +326,27 @@ python {plugin_root}/scripts/backlog_loop.py --config {planwise_root}/config.yam
 ```
 
 The first call flips the status, moves the file to the archive and appends the record under `## Resolution`. The third records the unattended close in the run file; its own append is a no-op because the section now holds the record, and the script says so. When the item already carries a `## Resolution` section, the first call appends a dated `### Closed {date}` block holding the record below the section's text, and the third call finds that same record and writes nothing. The end summary lists unattended closes under `Closed unattended`. The script takes that label from the run file, not from the flag: an item this run marked `acting` or `verifying` was fixed, so `--resolution-file` on it appends the record but never counts it as an unattended close. The item is now closed, so skip Phases 4 and 5 for it: regenerate the backlog index, then continue to Phase 7, exactly as after a documented skip. Nothing is committed; the user reviews the archive move and the record in the working tree.
+
+### Hold for a user check
+
+A `# user-run:` line inside the item's `## Verification` fence is a check only the user can run. It does not stop the build. The loop never runs the line and never reports it as passed. The item closes only on a pass that the user recorded. Take these steps before every `COMPLETE`, whether the loop built the item or found it already met:
+
+1. Read `pending_checks` from the JSON of the item's last `--mark --phase` call. When the item's text changed after that call, repeat the call with the same phase and read the new list.
+2. Read the `Answer:` line of each answered `### Q{n}. User check` block whose `Check:` text is still a `# user-run:` line of the item. Ignore a block for a check that was reworded or removed. The script counts any text there as a recorded result, so only this step tells a pass from a failure. An answer is a pass only when it states the pass plainly. Any other answer is a failed check. The item is not done, so run § Refine step in the same iteration. Quote the check and its answer in the preflight and planner prompts. Tell the preflight to record the failed check as one more criterion that reads `UNMET`, so the sheet reads `HOLDS` and the planner designs the fix.
+3. When every gate passed and `pending_checks` is not empty, hold the item. Do not run `update_backlog.py --status=COMPLETE`. Run these two calls, then continue to Phase 7:
+
+```bash
+python {plugin_root}/scripts/backlog_loop.py --config {planwise_root}/config.yaml --mark --outcome AWAITING_CHECK --run {run-id} --id {item-id}
+python {plugin_root}/scripts/generate_backlog_index.py --config {planwise_root}/config.yaml --write
+```
+
+The first call writes each check as its own `### Q{n}. User check (run {run-id})` block with an empty `Answer:` line, and leaves the item's status as it is. An item behind it stays blocked. The end summary lists the check under `Built, waiting for your check`.
+
+A failed gate is still a documented skip, never a hold. A criterion that only a pending check can prove is not a failed gate: it waits with the hold. When `--outcome=COMPLETE` exits 1 and names a pending check, follow the message, then hold the item. When the `AWAITING_CHECK` call itself exits 1, follow a message that names a closed item, then run the call again. For any other refusal, run `--mark --outcome SKIPPED --note "{short reason}"`, so the run continues.
+
+When a failed check still meets an `ALREADY_MET` sheet in § Refine step, never close the item. Resume the preflight once and name the missing `UNMET` line. On a second such sheet, take the documented skip, and quote the check and the answer as its evidence.
+
+A numbered `## Resolution` step that only the user can run is different, because the loop cannot finish the build. Read the steps before Phase 4. For such a step, build nothing and take the documented skip. Its question names the step.
 
 ### Verification is in scope
 
@@ -354,7 +398,7 @@ Then run `--init` with the answers:
 python {plugin_root}/scripts/backlog_loop.py --config {planwise_root}/config.yaml --init --mode {all|specific|n} [--n {N}] [--items {004,009}] [--no-check] [--refine-max {N}] [--plan-exit]
 ```
 
-Pass the Phase 1 filters (`--priority`, `--abbrev`, `--status`) through. Pass `--no-check` when the run was started with it. Pass `--refine-max {N}` when the run was started with it, so the cap in § Eligibility is the one the user typed. Pass `--plan-exit` only when the session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`, which the hooks module registers. A name in the deferred-tools list counts as present. When neither is listed, or you are unsure, leave the flag out. Print the init report to the user: the queue with each score and provisional route, then the excluded list with reasons.
+Pass the Phase 1 filters (`--priority`, `--abbrev`, `--status`) through. Pass `--no-check` when the run was started with it. Pass `--refine-max {N}` when the run was started with it, so the cap in § Eligibility is the one the user typed. Pass `--plan-exit` only when the session's tool list holds `mcp__planwise__build_plan` or `mcp__planwise__draft_feedback`, which the hooks module registers. A name in the deferred-tools list counts as present. When neither is listed, or you are unsure, leave the flag out. Print the init report to the user: the queue with each score and provisional route, then the excluded list with reasons, then the action that clears each reason. In mode `specific` the list holds only named items.
 
 ---
 
@@ -372,7 +416,7 @@ The run file is the record. `--next` reads it and decides.
 <!-- AUTO-MODE: critical -->
 **HALT question.** Use `AskUserQuestion`: "Item {item-id} stopped in phase {phase} with no outcome. What now?"
 - Skip: mark it `SKIPPED` with the note `halted-mid-item` and continue
-- Retry: run Phases 3-9 again on the same item. When the HALT line carries `unlanded_blockers`, first run the Refine step again with that list
+- Retry: run Phases 3-9 again on the same item. When the HALT line carries `unlanded_blockers`, first run the Refine step again with that list. When it carries the disposition `close`, run § Prove and close instead of Phases 3 to 5
 - Abort: run `--end --run {run-id}` and stop the loop
 
 In an auto run, ask nothing: take the default Skip, with the note `halted-mid-item`, and continue.
@@ -385,7 +429,7 @@ The exit codes are 0 ok, 1 usage or config error, 2 run file missing or unparsea
 
 The loop ends in one of three ways:
 
-- The queue is empty. `--boundary` applies `--end` and prints the cross-run summary table above the marker. The summary groups excluded items by reason and lists items marked for a planning session and items closed unattended under their own headings. Below the table, `Skipped (by reason):` groups the skipped items by their note, and a `blocker-open` item shows the blockers it waits for. `Warnings at init:` repeats the warning and note lines of `--init`. `Waiting (a blocker is not in this run):` repeats the items that `--init` left out because a blocker was not in the run. `Checks:` prints `{item-id}: {passed}/{run} passed` per item with checks, then each failing command.
+- The queue is empty. `--boundary` applies `--end` and prints the cross-run summary table above the marker. The summary groups excluded items by reason, with a `To clear:` line per group, and lists items marked for a planning session and items closed unattended under their own headings. Below the table, `Skipped (by reason):` groups the skipped items by their note, and a `blocker-open` item shows the blockers it waits for. `Warnings at init:` repeats the warning and note lines of `--init`. `Waiting (a blocker is not in this run):` repeats the items that `--init` left out because a blocker was not in the run. `Checks:` prints `{item-id}: {passed}/{run} passed` per item with checks, then each failing command.
 - The user chooses Abort at the HALT question. `--end` prints the same summary.
 - The run file is missing. Exit 2 ends the loop, as in the Resume model.
 

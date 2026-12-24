@@ -133,7 +133,7 @@ flowchart LR
 
 Claude asks for an abbreviation (like `APP` or `BUG`), the sprints, and the tasks in each session. It writes one metadata spec, then `plan_build.py keys` lists the sections that need prose. Claude writes those bodies, and `plan_build.py build` renders every plan file and prints a gate report. Claude edits the bodies or the spec until the plan is built: the report shows `fill_remaining=0` with `exit=0`, or with exit 1 from a recorded large-file scan finding alone. When `mcp__planwise__build_plan` is listed, Claude calls that tool instead and falls back to the Bash form if it is not listed or refuses the call. By default (`workflow` mode), Claude runs the plan-bodies workflow through the Workflow tool with no opt-in question, after it puts any open questions to you. The workflow checks the spec first and then writes the session bodies in parallel at a higher token cost. If the Workflow tool is missing or refused, Claude dispatches the plan-author agent once per session. In `delegated` mode Claude asks before it runs the workflow, and in `inline` mode Claude writes every body itself. If the script is missing or `build` keeps failing, Claude writes the files from the per-template steps.
 
-If you approved a design in plan mode, Claude copies that plan file into the plan folder as `{Abbrev}-Design-Document.md`, and the Master Plan cites it. Claude uses only a path the conversation names, never the newest file in `~/.claude/plans/`.
+If you approved a design in plan mode or in the plan sidebar, Claude copies that plan file into the plan folder as `{Abbrev}-Design-Document.md`, and the Master Plan cites it. Claude uses only a path the conversation names, never the newest file in `~/.claude/plans/`.
 
 > **What's a sprint?** A group of related work sessions. If your feature is small, one sprint with one session is enough. Bigger features might need multiple sprints.
 
@@ -145,9 +145,32 @@ If you approved a design in plan mode, Claude copies that plan file into the pla
 
 This takes a Discovery plan you've already written and automatically builds out all the sprints and tasks from it.
 
+#### Plan mode
+
+Add `--plan-mode` to have Claude explore the code and write a design before it writes the plan files:
+
+```
+/planwise plan --plan-mode add a word-count helper
+```
+
+Passing the flag approves that one design, so planwise's hooks module answers Claude Code's plan-mode dialogs for you. What happens next depends on how you started the session:
+
+- **At the terminal:** Claude asks you to send any message within 5 minutes, and that message starts the design. With Auto Mode on, Claude ignores the flag and says so.
+- **In the background, with no one present:** Claude writes the design and the plan files in one turn, in a git worktree. It does not start the work that the plan describes.
+
+  ```
+  claude --bg --permission-mode auto "/planwise:planwise plan --plan-mode add a word-count helper"
+  ```
+
+- **With `claude -p`:** the session offers plan mode only when you also pass `--permission-prompt-tool`. Without it, Claude ignores the flag and says so.
+
+Some Claude Code versions show plans in a sidebar and refuse plan mode. Claude then writes the design to the sidebar's review file. At the terminal it stops there, so you can comment on the design or edit it, and it continues when you tell it to start. In the background it continues on its own.
+
+With `context.plan_auto_run` set to `true`, a prompt of more than one word starts the full [plan chain](#plan-chain) instead, with or without the flag.
+
 #### Plan chain
 
-Set `context.plan_auto_run` to `true` and one `/planwise plan <prompt>` carries the whole chain. A bare prompt enters plan mode first, and the design is registered at once. Claude then authors the plan sprint by sprint, compacts the session at the token limit (`context.token_saver_session_checkpoint.window`), reviews the plan or skips the review, and starts the [auto run](#auto-run). The chain runs in a terminal or under `claude --bg`. A stop needs you: `plan --auto-resume <chain id>` re-enters it. With the key `false`, the default, no chain starts. A bare prompt of more than one word, in an interactive session, still opens plan mode first, and you answer its dialog. A one-word plan name goes straight to the questions. With the key true, a one-word plan name starts no chain and goes to Step 1, the plan questions. After that, `plan` runs as described above.
+Set `context.plan_auto_run` to `true` and one `/planwise plan <prompt>` carries the whole chain. A bare prompt enters plan mode first, and the design is registered at once. Claude then authors the plan sprint by sprint, compacts the session at the token limit (`context.token_saver_session_checkpoint.window`), reviews the plan or skips the review, and starts the [auto run](#auto-run). The chain runs in a terminal or under `claude --bg`. A stop needs you: `plan --auto-resume <chain id>` re-enters it. With the key `false`, the default, no chain starts. A bare prompt of more than one word, in an interactive session, still opens [plan mode](#plan-mode) first, and you approve the design yourself. A one-word plan name goes straight to the questions. With the key true, a one-word plan name starts no chain and goes to Step 1, the plan questions. After that, `plan` runs as described above.
 
 #### How `plan` works
 
@@ -623,6 +646,7 @@ flowchart LR
 | `/planwise init` | Set up planwise in your project (once) |
 | `/planwise plan [name]` | Create a new session plan (with `context.plan_auto_run`, the chain continues into review and the auto run) |
 | `/planwise plan --scaffold [abbrev]` | Build a plan from a Discovery phase |
+| `/planwise plan --plan-mode <prompt>` | Design first, then write the plan files. Under `claude --bg` it needs no one present |
 | `/planwise review` | AI-review a plan before running it |
 | `/planwise run` | Execute a planned session |
 | `/planwise backlog` | Triage and work on backlog items (optionally one per session, looping) |
@@ -683,6 +707,7 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `build_commands.test` | Test command a layer gate runs. An empty value means not configured, and the scaffolded gate keeps its marker for the author | `""` |
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |
+| `context.plan_inline_max_sessions` | The plan size gate: a plan spec with at most this many sessions authors its task bodies inline, whatever `context.plan_authoring` says. `0` turns the gate off, and a negative or non-numeric value falls back to `1` | `1` |
 | `context.plan_auto_run` | Whether one `/planwise plan` continues into review and the [auto run](#auto-run) (see [Plan chain](#plan-chain)). `true` turns the chain on. No command-line flag does | `false` |
 | `context.skip_review` | Whether `/planwise plan` skips the review, for every plan, chain or not. `true` skips it, a plan of 2 or more sprints included | `false` |
 | `context.launch_model`, `context.launch_effort` | Model and effort level in the [auto run](#auto-run) launch line. The effort is `low`, `medium`, `high`, `xhigh` or `max` | `opus`, `high` |

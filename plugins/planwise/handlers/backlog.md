@@ -64,7 +64,7 @@ The optional top-level `id_format` key (`prefixed` or `bare`) controls how a new
 
 Before proceeding, read these reference files from `{plugin_root}/references/`:
 
-**Base references** (`markdown-conventions.md`, `callout-conventions.md`, `agent-orchestration.md`, `do-the-hard-things.md`, `native-tool-use.md`, `feedback-drafting.md`) are pre-injected by SKILL.md.
+**Base references** (`markdown-conventions.md`, `callout-conventions.md`, `agent-orchestration.md`, `do-the-hard-things.md`, `native-tool-use.md`, `feedback-drafting.md`) are linked from SKILL.md, not loaded by it. Read one only when a step below cites it.
 
 **Conditional references:**
 - Loaded at Phase 3, step 3a (pivot check), for High-priority / top-scored / aged items or multi-item cohorts: Read `references/backlog-triage-pivot-detection.md`
@@ -188,7 +188,7 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
 
    **Open-blocker gate (before the refine offer and every later step).** Run step 6a's `--route --id` command. When its `open_blockers:` line names an id, the item is NOT ROUTABLE: stop for this item, name each blocker, restore the item's `status` from the Phase 1 JSON with `update_backlog.py --status`, regenerate the index, and tell the user to triage the blocker first. In loop mode, ask nothing and record the outcome from the open-blocker row of Part 2 § Per-iteration contract.
 
-   **Ready-to-close gate (after the open-blocker gate).** When step 6a's `--route --id` detail line `sub_items:` contains `READY TO CLOSE`, do not route the item. Name its closed sub-items. Ask the user whether to close it with `update_backlog.py --status=COMPLETE`, after the user checks its acceptance criteria. Otherwise restore the item's `status` from the Phase 1 JSON and regenerate the index. In loop mode, ask nothing and record the outcome from the ready-to-close row of Part 2 § Per-iteration contract. The loop normally skips such a parent at `--init` and `--next` first.
+   **Ready-to-close gate (after the open-blocker gate).** When step 6a's `--route --id` detail line `sub_items:` contains `READY TO CLOSE`, do not route the item. Name its closed sub-items. Ask the user whether to close it with `update_backlog.py --status=COMPLETE`, after the user checks its acceptance criteria. Otherwise restore the item's `status` from the Phase 1 JSON and regenerate the index. In loop mode, ask nothing and follow Part 2 § Prove and close.
 
    **Refine offer.** Skip this block in loop mode and on `--loop-resume`. Read the `Answer:` lines under the item's `## Open Questions`.
    - An empty `Answer:` line: make no offer. Print one hint line: run `/planwise backlog --answer {item_id}` first.
@@ -456,7 +456,7 @@ authors the plan.
 
 **Review tier (main session only):** run `review_tier.py --config {config_path} --repo . {changed paths}` as [`references/backlog-review-tier.md`](../references/backlog-review-tier.md) directs. Tier `none` keeps the gates above. Any other tier runs `/code-review {tier}`, and its findings are settled by its heading "Settling findings" before step 4.
 
-In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run {run-id} --id {item_id}`. Then skip step 4 and step 5: all gates passing means COMPLETE, and a failing gate is a documented skip that reverts nothing (Part 2 § No questions after setup). Verification commands are in scope, never a reason to skip (Part 2 § Verification is in scope).
+In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run {run-id} --id {item_id}`. Then skip step 4 and step 5: all gates passing means COMPLETE, or a hold when the mark lists `pending_checks` (Part 2 § Hold for a user check). A failing gate is a documented skip that reverts nothing (Part 2 § No questions after setup). Verification commands are in scope, never a reason to skip (Part 2 § Verification is in scope).
 
 <!-- AUTO-MODE: critical -->
 4. Use `AskUserQuestion`:
@@ -472,7 +472,7 @@ In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run 
 **After Route B (Task List):**
 1. Verify all tasks are marked completed
 2. Show summary of changes made
-   In loop mode, before step 3 run `backlog_loop.py --mark --phase verifying --run {run-id} --id {item_id}`. Then skip step 3: every task completed means COMPLETE, and any other state is a documented skip.
+   In loop mode, before step 3 run `backlog_loop.py --mark --phase verifying --run {run-id} --id {item_id}`. Then skip step 3: every task completed means COMPLETE, or a hold when the mark lists `pending_checks` (Part 2 § Hold for a user check). Any other state is a documented skip.
    **Review tier (main session only):** run `review_tier.py --config {config_path} --repo . {changed paths}` as [`references/backlog-review-tier.md`](../references/backlog-review-tier.md) directs. Tier `none` keeps the checks above. Any other tier runs `/code-review {tier}`, and its findings are settled by its heading "Settling findings" before step 3.
 <!-- AUTO-MODE: critical -->
 3. Use `AskUserQuestion`: Approve (COMPLETE) or Revert (NOT_STARTED)
@@ -500,7 +500,7 @@ In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run 
 python {plugin_root}/scripts/update_backlog.py --config {planwise_root}/config.yaml --id "{item_id}" --status="{new_status}"
 ```
 
-**In loop mode,** after the `update_backlog.py --status` call, record the outcome with `backlog_loop.py --mark --outcome={COMPLETE|NOT_STARTED|SKIPPED|CLOSED} --run {run-id} --id {item_id}`. Approved or task list done maps to COMPLETE, reverted to NOT_STARTED, skipped to SKIPPED, an answered close to CLOSED (see Part 2 § Per-iteration contract).
+**In loop mode,** after the `update_backlog.py --status` call, record the outcome with `backlog_loop.py --mark --outcome={COMPLETE|NOT_STARTED|SKIPPED|CLOSED} --run {run-id} --id {item_id}`. Approved or task list done maps to COMPLETE, reverted to NOT_STARTED, skipped to SKIPPED, an answered close to CLOSED (see Part 2 § Per-iteration contract). An item with a pending user check gets no `--status` call: record `--mark --outcome AWAITING_CHECK` as Part 2 § Hold for a user check says.
 
 **Regenerate the index once after status changes** (skip if outcome was "Skipped" — nothing changed):
 
@@ -706,7 +706,7 @@ Use this logic to determine the recommended route in Phase 3.
    because it is thoroughly documented still has a clear, surgical fix.
 
 Open-blocker gate, before step 0. IF open_blockers (from --route) -> NOT ROUTABLE: name each blocker. Do NOT route.
-Ready-to-close gate, after the open-blocker gate. IF sub_items (from --route) contains READY TO CLOSE -> name the closed sub-items and ask whether to close the item. Do NOT route.
+Ready-to-close gate, after the open-blocker gate. IF sub_items (from --route) contains READY TO CLOSE -> name the closed sub-items and ask whether to close the item (loop mode: Part 2 § Prove and close). Do NOT route.
 
 0.  Pivot check (High-priority / top-scoring / aged items only).
     IF pivot confirmed -> COHORT SWEEP: batch BLOCKED transition, shared rationale. Do NOT route.

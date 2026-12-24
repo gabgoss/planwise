@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chainKeyOf, checkChainState, decideChain, gateDecision } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
+import { chainKeyOf, chainLaunchOf, checkChainState, decideChain, gateDecision, planModeLaunchOf } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
 import type { ChainGate } from '../../plugins/planwise/hooks/plan-chain/decide.ts'
 import type { ChainMarker } from '../../plugins/planwise/hooks/plan-chain/parse-marker.ts'
 
@@ -168,4 +168,58 @@ test('gateDecision: an always gate compacts whatever the reading', () => {
 test('gateDecision: a missing gate and a tokens gate with no limit compact', () => {
   assert.deepEqual(gateDecision(null, 10), { compact: true, reason: 'no-gate' })
   assert.deepEqual(gateDecision({ kind: 'tokens', limit: null }, 10), { compact: true, reason: 'no-limit' })
+})
+
+test('chainLaunchOf: the prompts that enter a chain, and those that do not', () => {
+  const start = (file: string | null = null) => ({ kind: 'start', file, chain: null })
+  const resume = (chain: string) => ({ kind: 'resume', file: null, chain })
+  const cases: [unknown, unknown][] = [
+    ['/planwise:planwise plan Add a word-count helper', start()],
+    ['/planwise plan # Design\n\nA heading line.', start()],
+    ['/planwise plan docs/design.md', start('docs/design.md')],
+    ['/planwise plan @DESIGN', start('DESIGN')],
+    ['/planwise plan MyPlan', start('MyPlan')],
+    ['/planwise plan --auto-resume 20261223-100000', resume('20261223-100000')],
+    ['/planwise review --chain 20261223-100000', resume('20261223-100000')],
+    ['/planwise:planwise review --chain C:/p/Plan-Chains/C1.json', resume('C:/p/Plan-Chains/C1.json')],
+    ['/planwise review Plans/MyPlan', null],
+    ['/planwise plan', null],
+    ['/planwise plan --auto-resume', null],
+    ['/planwise plan --scaffold ABC', null],
+    ['/planwise plan --scaffold-per-sprint ABC', null],
+    ['/planwise plan --meta Consolidate the API docs', null],
+    ['/planwise plan Write a meta-plan for the API docs', null],
+    ['/planwise plan Build it From Discovery outputs', null],
+    ['/planwise planner Add a helper', null],
+    ['/planwise backlog 12 13', null],
+    ['run /planwise plan Add a helper', null],
+    [undefined, null],
+  ]
+  for (const [text, want] of cases) assert.deepEqual(chainLaunchOf(text), want, String(text))
+})
+
+test('planModeLaunchOf: the flag counts as a whole word of a Standard plan prompt', () => {
+  const cases: [unknown, boolean][] = [
+    ['/planwise:planwise plan --plan-mode Add a helper', true],
+    ['/planwise plan Add a helper --plan-mode', true],
+    ['/planwise plan MyPlan --plan-mode', true],
+    ['/planwise plan --plan-mode', true],
+    ['/planwise plan Add a helper', false],
+    ['/planwise plan --plan-modes Add a helper', false],
+    ['/planwise plan --plan-mode --meta Consolidate the docs', false],
+    ['/planwise plan --scaffold ABC --plan-mode', false],
+    ['/planwise plan --plan-mode Add a scaffold command', true],
+    ['/planwise plan --auto-resume C1 --plan-mode', false],
+    ['/planwise run --plan-mode', false],
+    ['please use --plan-mode', false],
+    [undefined, false],
+  ]
+  // Twice: a global pattern that kept its position would answer the second pass differently.
+  for (const [text, want] of [...cases, ...cases]) assert.equal(planModeLaunchOf(text), want, String(text))
+})
+
+test('chainLaunchOf: the plan-mode flag is no part of the input', () => {
+  assert.deepEqual(chainLaunchOf('/planwise plan --plan-mode Add a helper'), { kind: 'start', file: null, chain: null })
+  assert.deepEqual(chainLaunchOf('/planwise plan MyPlan --plan-mode'), { kind: 'start', file: 'MyPlan', chain: null })
+  assert.equal(chainLaunchOf('/planwise plan --plan-mode'), null)
 })

@@ -195,10 +195,10 @@ class TestInsertVerdicts(_InsertBase):
         code, _text, result = self.insert(payload, "--items", "010,011,012,013,014")
 
         self.assertEqual(code, 0, result)
-        self.assertEqual(result["queued"], [])
+        # A user check alone never keeps an item out: the loop builds it, then holds it for the check.
+        self.assertEqual(result["queued"], ["011"])
         reasons = {entry["id"]: entry["reason"] for entry in self.read_run(payload)["excluded"]}
         self.assertEqual(reasons["010"], backlog_loop.EXCLUDED_REASON)
-        self.assertEqual(reasons["011"], backlog_loop.USER_RUN_REASON)
         self.assertEqual(reasons["012"], backlog_loop.NEEDS_PLAN_REASON)
         self.assertEqual(reasons["013"], backlog_loop.OPEN_QUESTIONS_REASON)
         self.assertEqual(reasons["014"], backlog_loop.PLACEMENT_REASON)

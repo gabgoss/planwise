@@ -79,6 +79,10 @@ context:
   # workflow. inline = the handler writes every body itself in the calling
   # session. Read by the plan handler at Steps 4-7 ("Plan Authoring Mode").
   plan_authoring: workflow
+  # Plan size gate. A plan spec with at most this many sessions authors its
+  # task bodies inline, whatever plan_authoring says. 0 turns the gate off.
+  # A negative or non-numeric value falls back to 1.
+  plan_inline_max_sessions: 1
   # Unattended plan chain. plan_auto_run: true makes /planwise plan carry a
   # design through the plan, the build, the review and the hand-off to the run
   # with no prompt between the steps. false (the default) starts no chain: a

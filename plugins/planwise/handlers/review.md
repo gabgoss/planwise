@@ -32,7 +32,7 @@
    a. Check `planwise/config.yaml` (default planwise root)
    b. If not found, search one level down from project root for `*/config.yaml`
 
-2. If found → continue to Required References (extract `plugin_root`, `project.planwise_root`, `project.plans_dir`).
+2. If found → continue to Required References (extract `plugin_root`, `project.planwise_root`, `project.plans_dir`, `project.backlog_dir`).
 
 3. If NOT found:
    a. Announce: "Planwise not initialized in this project. Running /planwise init first…"
@@ -52,7 +52,7 @@ All directory paths resolve as `{planwise_root}/{dir_name}` (e.g., `planwise/Pla
 
 Before proceeding, read these reference files from `{plugin_root}/references/`:
 
-**Base references** (`markdown-conventions.md`, `callout-conventions.md`, `agent-orchestration.md`, `do-the-hard-things.md`, `native-tool-use.md`, `feedback-drafting.md`) are pre-injected by SKILL.md.
+**Base references** (`markdown-conventions.md`, `callout-conventions.md`, `agent-orchestration.md`, `do-the-hard-things.md`, `native-tool-use.md`, `feedback-drafting.md`) are linked from SKILL.md, not loaded by it. Read one only when a step below cites it.
 
 **Review-specific references (always load):**
 1. Read `references/session-planning-protocol.md`
@@ -108,6 +108,13 @@ Before proceeding, read these reference files from `{plugin_root}/references/`:
    - With the argument `--chain <chain id>`, run `plan_chain.py --status --run <chain id>` first. The `--chain` value is the chain id or the state file path, the `state=` value of the chain marker, and `--run` takes either form. Run it as [`plan-chaining.md`](plan-chaining.md) heading "Rules of Every Chain Turn" says for a re-entry. A `stage` line other than `review` takes no turn: print the status lines and end the turn. Otherwise bind `$1` to the Master Plan the status lines name, and ask nothing, by the "Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain)" row of `references/auto-mode-policy.md` and `references/plan-chain.md` heading "Dispositions".
 2. Locate plan in `{plans_dir}` (resolve `$1` as subfolder name or direct path)
 3. Read Master Plan -- extract abbreviation and plan type (Standard vs Meta-Plan)
+   - Resolves check: skip it when the plan reads COMPLETE or `**Resolves:**` reads `none`. When the field is absent, use the item that `## References` names. Read each item file in `{planwise_root}/{backlog_dir}` or its `Archive/` folder. Name the item and the evidence in each finding:
+     - BLOCKER: the item reads COMPLETE or CLOSED.
+     - BLOCKER: the item was split, and the field omits a part that is still open. Find the parts by the ids the item names and by a Grep of both folders for `blocks:` lines that hold its id. An item that is only a prerequisite is no part. Fix: add the part when the plan does its work. Otherwise remove the split item, because closeout closes every listed id.
+     - BLOCKER: a deliverable already exists on disk, and the task that creates it is not COMPLETE in its Recovery file. A file the plan edits is no case.
+     - ERROR: no file matches the id.
+
+     The review continues after a finding. The lead adds each one to the synthesis on the No-Team path and the Team path, and it counts in the verdict. In a plan chain, a closed item or an existing deliverable needs a user decision: record `needs-user`.
 4. Detect plan type:
    - Meta-Plan: has `Meta-{Abbrev}/` subfolder and `Exec-{Abbrev}/` subfolder. For Meta-Plan reviews, write the report to the top-level plan folder (`{PlanPath}/Reviews/`), not inside `Exec-{Abbrev}/`.
    - Standard: neither subfolder present

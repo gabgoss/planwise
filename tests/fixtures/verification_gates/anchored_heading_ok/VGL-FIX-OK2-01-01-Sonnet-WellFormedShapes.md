@@ -23,7 +23,7 @@ Six Before-block readings whose shapes are each the correct form of a shape Chec
 > grep -rnE '(^|[^0-9])40000([^0-9]|$)' config/   # 1 today — digit boundaries guarded
 > grep -c 'intersection' design.md   # 1 today — a count, not a coverage threshold
 > grep -cE '^\[(BLOCKER|ERROR)\]' report.md   # 2 today — a count, not a threshold
-> grep -c 'sentence\.\r\?$' notes.md   # 0 today — the carriage-return guard is present
+> grep -cP 'One harvested row\.\r?$' plan.md   # 1 today — the carriage-return guard, in the shell grep mode that reads it
 > ```
 > **After:** *(runner)*
 > ```bash

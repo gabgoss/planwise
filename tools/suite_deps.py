@@ -15,7 +15,8 @@ For each test file (tests/<name>.py) it records three kinds of dependency:
   `os.listdir`, which cover Path.rglob, glob and os.walk). Adding or deleting
   a file in such a folder selects the test file.
 
-Paths are stored relative to the plugin repo root with forward slashes. A path
+Paths are stored relative to the plugin repo root with forward slashes, in the
+case the caller used, so a stored path matches the case git reports. A path
 in the authoring project that contains this repo keeps its `../` prefix.
 Anything outside both roots (tmp dirs, site-packages) is dropped.
 
@@ -37,7 +38,6 @@ _ROOTS = [str(REPO)]
 if REPO.parent.name == "cloned-repos":
     _ROOTS.append(str(REPO.parent.parent))
 _ROOTS = [os.path.normcase(r) + os.sep for r in _ROOTS]
-_REPO_PREFIX = os.path.normcase(str(REPO))
 
 _OUT_DIR = os.environ.get("SUITE_DEPS_DIR")
 _EVENTS = frozenset({"open", "os.scandir", "os.listdir", "subprocess.Popen"})
@@ -66,11 +66,13 @@ def _rel(path):
         return hit
     result = None
     try:
-        absolute = os.path.normcase(os.path.abspath(raw))
+        absolute = os.path.abspath(raw)
     except (ValueError, OSError):
         absolute = ""
-    if absolute and any(absolute.startswith(r) or absolute + os.sep == r for r in _ROOTS):
-        result = os.path.relpath(absolute, _REPO_PREFIX).replace(os.sep, "/")
+    # normcase serves the root-prefix test only. The stored path keeps the caller's case.
+    folded = os.path.normcase(absolute)
+    if absolute and any(folded.startswith(r) or folded + os.sep == r for r in _ROOTS):
+        result = os.path.relpath(absolute, str(REPO)).replace(os.sep, "/")
         if "/.pytest_cache/" in "/" + result + "/" or "__pycache__" in result:
             result = None
     _rel_cache[raw] = result

@@ -1,7 +1,7 @@
 // Pure decisions of the plan-chain module: the latch key, the turn decision,
 // the state-file check and the token gate. Nothing here calls the engine, so node:test covers all of it.
 // Every state key is read through CHAIN_STATE_KEYS or CHAIN_GATE_KEYS, never through a literal of its own.
-import { CHAIN_GATE_KEYS, CHAIN_MODES, CHAIN_STATE_KEYS, ENDED_CHAIN_STAGES, GATE_ALWAYS, GATE_TOKENS } from './names.ts'
+import { CHAIN_GATE_KEYS, CHAIN_HANDOFF_KEYS, CHAIN_MODES, CHAIN_STAGES, CHAIN_STATE_KEYS, ENDED_CHAIN_STAGES, GATE_ALWAYS, GATE_TOKENS } from './names.ts'
 import type { ChainMode, ChainStage, GateKind } from './names.ts'
 import type { ChainMarker } from './parse-marker.ts'
 
@@ -120,4 +120,93 @@ export const gateDecision = (gate: ChainGate | null, usageTokens: number | null)
   if (gate.limit === null) return { compact: true, reason: 'no-limit' }
   if (usageTokens >= gate.limit) return { compact: true, reason: 'at-limit' }
   return { compact: false, reason: 'below-limit' }
+}
+
+/** A `/planwise plan` prompt, with the plugin prefix or without it. The group holds its arguments. */
+const PLAN_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+plan(?:\s+([\s\S]*))?$/
+
+/** The two prompts that pick a chain up again: `plan --auto-resume <id>` and `review --chain <id or state path>`. */
+const RESUME_PROMPT_RE = /^\s*\/planwise(?::planwise)?\s+(?:plan\s+--auto-resume|review\s+--chain)\s+(\S+)/
+
+/** The flags and phrases that the plan handler's Step 0 routes to Discovery or Scaffolding, which start no chain. */
+const OTHER_MODE_RE = /(?:^|\s)--(?:meta|scaffold(?:-per-sprint)?)(?=\s|$)|meta-plan|discovery phase|consolidated context|\bscaffold|from discovery/i
+
+/** The flags of a Discovery or Scaffolding call. A phrase alone may still resolve to a Standard plan. */
+const OTHER_MODE_FLAG_RE = /(?:^|\s)--(?:meta|scaffold(?:-per-sprint)?)(?=\s|$)/i
+
+/** The `--plan-mode` flag of the plan command, as one whole word. */
+const PLAN_MODE_FLAG_RE = /(^|\s)--plan-mode(?=\s|$)/g
+
+/** A prompt that enters a plan chain: a new chain's start turn, or a chain picked up again. */
+export type ChainLaunch = {
+  kind: 'start' | 'resume'
+  /** The one token of the arguments, which starts a chain only when it names an existing file. Null otherwise. */
+  file: string | null
+  /** The chain id or the state path that a resume names. Null for a start. */
+  chain: string | null
+}
+
+/**
+ * How a launch prompt enters a plan chain, by the mode detection and the input class rule of the plan handler's Step 0.
+ *
+ * @param text the prompt text of a `prompt.submit` event
+ * @returns the launch; null for any other prompt, no arguments, and a Discovery or Scaffolding call
+ */
+export const chainLaunchOf = (text: unknown): ChainLaunch | null => {
+  if (typeof text !== 'string') return null
+  const resumed = RESUME_PROMPT_RE.exec(text)?.[1]
+  if (resumed !== undefined) return { kind: 'resume', file: null, chain: resumed }
+  // The flag is no part of the input: a plan name beside it is still one token.
+  const args = (PLAN_PROMPT_RE.exec(text)?.[1] ?? '').replace(PLAN_MODE_FLAG_RE, '$1').trim()
+  if (args === '' || args.startsWith('--auto-resume') || OTHER_MODE_RE.test(args)) return null
+  // A single token is a design file when the file exists, and a plan name otherwise.
+  return { kind: 'start', file: /\s/.test(args) ? null : args.replace(/^@/, ''), chain: null }
+}
+
+/**
+ * Whether a launch prompt asks for one plan-mode plan: a `/planwise plan` prompt with the `--plan-mode` flag.
+ * A resume, and a call with a Discovery or Scaffolding flag, ignore it. A phrase such as "scaffold" does not decide
+ * here: the handler may still route such a prompt to Standard, and a dialog no one answers would then wait with no end.
+ *
+ * @param text the prompt text of a `prompt.submit` event
+ * @returns true when the flag approves the plan dialogs of this plan
+ */
+export const planModeLaunchOf = (text: unknown): boolean => {
+  if (typeof text !== 'string' || RESUME_PROMPT_RE.test(text)) return false
+  const args = PLAN_PROMPT_RE.exec(text)?.[1] ?? ''
+  return args.search(PLAN_MODE_FLAG_RE) !== -1 && !OTHER_MODE_FLAG_RE.test(args)
+}
+
+/** What a chain's state file says comes next: a live stage, or the auto-run marker of a hand-off. */
+export type ChainNext = { seq: number; session: string | null } & ({ marker: ChainMarker } | { autoMarker: string })
+
+/**
+ * Reads the next step of a chain from its state file, for a turn that ended with no marker.
+ *
+ * @param text the state file text
+ * @param statePath the file's path, which the marker carries
+ * @returns the live stage as a marker, or the hand-off's auto-run marker line; null for a stopped or closed chain,
+ *   and for a file that is not a chain state
+ */
+export const chainNextOf = (text: string, statePath: string): ChainNext | null => {
+  const state = parseRecord(text)
+  if (state === null) return null
+  const runId = state[CHAIN_STATE_KEYS.runId]
+  const seq = state[CHAIN_STATE_KEYS.seq]
+  const stage = CHAIN_STAGES.find((s) => s === state[CHAIN_STATE_KEYS.stage])
+  if (typeof runId !== 'string' || typeof seq !== 'number' || stage === undefined) return null
+  const owner = state[CHAIN_STATE_KEYS.session]
+  const session = typeof owner === 'string' && owner !== '' ? owner : null
+  if (stage === 'done') {
+    const handoff = state[CHAIN_HANDOFF_KEYS.handoff]
+    const line = typeof handoff === 'object' && handoff !== null ? (handoff as Record<string, unknown>)[CHAIN_HANDOFF_KEYS.marker] : undefined
+    return typeof line === 'string' ? { seq, session, autoMarker: line } : null
+  }
+  return ENDED_CHAIN_STAGES.includes(stage) ? null : { seq, session, marker: { runId, seq, stage, statePath } }
+}
+
+/** A chain id's leading time stamp, `YYYYMMDD-HHMMSS` in local time, as `plan_chain.py` writes it. */
+export const chainStampOf = (at: Date): string => {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`
 }
