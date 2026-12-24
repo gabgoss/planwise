@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import flip_plan_status
 from flip_plan_status import main, parse_map
 from parse_plans import normalize_status, read_master_plan_fields
+from simulated_error import simulated_errors
 
 CONFIG_YAML_FIXTURE = (
     b'project:\n'
@@ -619,11 +620,12 @@ class TestPerFileWriteDiscipline(FlipPlanStatusTestCase):
         bravo_before = paths["Bravo"].read_bytes()
         real_write = flip_plan_status.write_text_preserving_newlines
         calls = []
+        sim = self.enterContext(simulated_errors())
 
         def flaky(path, content):
             calls.append(path)
             if len(calls) == 2:
-                raise PermissionError("locked by another process")
+                raise sim.error(PermissionError("locked by another process"))
             real_write(path, content)
 
         with mock.patch.object(flip_plan_status, "write_text_preserving_newlines", flaky):
@@ -773,9 +775,10 @@ class TestPlanPathRefusal(FlipPlanStatusTestCase):
     def test_an_unreadable_entry_is_a_refusal_not_a_crash(self):
         self.write_plan("Alpha", "IN_PROGRESS")
         import flip_plan_status
+        sim = self.enterContext(simulated_errors())
 
         def broken(_p):
-            raise PermissionError("denied")
+            raise sim.error(PermissionError("denied"))
 
         with mock.patch.object(flip_plan_status.recovery_surfaces, "is_link", broken):
             self.assertIn("denied", self.refusal("Alpha/"))

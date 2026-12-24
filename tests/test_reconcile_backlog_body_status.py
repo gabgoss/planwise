@@ -43,6 +43,7 @@ from reconcile_backlog import (
     detect_body_status,
     reconcile_body_status,
 )
+from simulated_error import simulated_errors
 
 CONFIG_YAML_FIXTURE = """project:
   name: "BodyStatusFixtureProject"
@@ -541,10 +542,11 @@ class _FailingWriter:
     handle, so a non-atomic writer leaves a truncated target behind.
     """
 
-    def __init__(self, handle, select, partial):
+    def __init__(self, handle, select, partial, sim):
         self._handle = handle
         self._select = select
         self._partial = partial
+        self._sim = sim
 
     def __enter__(self):
         return self
@@ -558,7 +560,7 @@ class _FailingWriter:
             if self._partial:
                 self._handle.write(text[: len(text) // 2])
                 self._handle.flush()
-            raise OSError("simulated failure mid-write")
+            raise self._sim.error(OSError("simulated failure mid-write"))
         return self._handle.write(text)
 
 
@@ -571,14 +573,15 @@ def _inject_write_failure(select, partial):
     the failure fires inside the write itself. Read-mode opens pass through.
     """
 
-    def fake_open(file, mode="r", *args, **kwargs):
-        handle = _REAL_OPEN(file, mode, *args, **kwargs)
-        if "w" not in mode:
-            return handle
-        return _FailingWriter(handle, select, partial)
+    with simulated_errors() as sim:
+        def fake_open(file, mode="r", *args, **kwargs):
+            handle = _REAL_OPEN(file, mode, *args, **kwargs)
+            if "w" not in mode:
+                return handle
+            return _FailingWriter(handle, select, partial, sim)
 
-    with patch("reconcile_common.open", new=fake_open, create=True):
-        yield
+        with patch("reconcile_common.open", new=fake_open, create=True):
+            yield
 
 
 def _temp_leftovers(directory: Path) -> list:

@@ -19,6 +19,7 @@ import migrate_backlog_index as mig
 import migrate_backlog_support as sup
 import migration_answers
 from config_gen import InitConfig
+from simulated_error import simulated_errors
 
 NO_GIT = "--allow-untracked-tree"
 HEADER = "| ID | Feature | Priority | Status | Created | Blocks | Files |\n|---|---|---|---|---|---|---|\n"
@@ -379,13 +380,14 @@ def _crash_then_resume(monkeypatch, capsys, config_path, index_path, *flags):
     """A --write that dies replacing the index, after the item files, then the same --write again."""
     real = sup._replace
 
-    def replace(src, dst):
-        if Path(dst).name == index_path.name:
-            raise OSError("simulated crash")
-        return real(src, dst)
-    with monkeypatch.context() as m:
-        m.setattr(sup, "_replace", replace)
-        code, out, err = run(monkeypatch, capsys, config_path, *flags, "--write")
+    with simulated_errors() as sim:
+        def replace(src, dst):
+            if Path(dst).name == index_path.name:
+                raise sim.error(OSError("simulated crash"))
+            return real(src, dst)
+        with monkeypatch.context() as m:
+            m.setattr(sup, "_replace", replace)
+            code, out, err = run(monkeypatch, capsys, config_path, *flags, "--write")
     assert code == 1 and "replace stopped" in err, err + out
     return run(monkeypatch, capsys, config_path, *flags, "--write")
 
@@ -636,7 +638,7 @@ def test_a_refusal_names_the_answers_that_matched_nothing(tmp_path, monkeypatch,
     capsys.readouterr()
 
 
-def interrupt_before_index(monkeypatch):
+def interrupt_before_index(monkeypatch, sim):
     """Make the first replace stop after the journal and item files, before the changelog and index."""
     real = sup.replace_all
 
@@ -644,17 +646,17 @@ def interrupt_before_index(monkeypatch):
         if len(staged) > 2 and staged[0][1].name.endswith("Migration-Ledger.json"):
             real(staged[:-2])
             sup.discard(staged[-2:])
-            raise sup.ReplaceError(staged[-2][1], [], OSError("simulated crash"))
+            raise sim.error(sup.ReplaceError(staged[-2][1], [], OSError("simulated crash")))
         return real(staged)
     monkeypatch.setattr(sup, "replace_all", partial)
 
 
 @pytest.mark.parametrize("resume_drops", [[], ["002->001"]], ids=["without-answers", "with-answers"])
-def test_a_drop_survives_a_crash_after_the_item_files(tmp_path, monkeypatch, capsys, resume_drops):
+def test_a_drop_survives_a_crash_after_the_item_files(tmp_path, monkeypatch, capsys, resume_drops, simulated):
     config_path, index_path = project(tmp_path, PAIR_INDEX, PAIR_ITEMS)
     plan = plan_for(monkeypatch, config_path, index_path, ["002->001"])
     with monkeypatch.context() as m:
-        interrupt_before_index(m)
+        interrupt_before_index(m, simulated)
         assert mig.execute(plan, mig.artifact_paths(index_path), index_path, False) == 1
     cleared = PAIR_ITEMS["002"].replace("blocks: [001]", "blocks: []").encode()
     assert item_bytes(index_path, "002") == cleared
@@ -819,11 +821,11 @@ def test_drop_keeps_line_endings_and_bom(tmp_path, monkeypatch, capsys, transfor
     capsys.readouterr()
 
 
-def test_a_journaled_drop_is_bannered_as_an_interrupted_run(tmp_path, monkeypatch, capsys):
+def test_a_journaled_drop_is_bannered_as_an_interrupted_run(tmp_path, monkeypatch, capsys, simulated):
     config_path, index_path = a_pair(tmp_path)
     plan = plan_for(monkeypatch, config_path, index_path, ["002->001"])
     with monkeypatch.context() as m:
-        interrupt_before_index(m)
+        interrupt_before_index(m, simulated)
         assert mig.execute(plan, mig.artifact_paths(index_path), index_path, False) == 1
     cfg = InitConfig(project_name="test-project", project_root=tmp_path / "proj", plugin_root=SCRIPTS.parent)
     report = bm.migrate_backlog_if_legacy(cfg, "1.0", "1.1")

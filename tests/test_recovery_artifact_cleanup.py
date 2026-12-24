@@ -36,6 +36,7 @@ import doctor_cli
 import doctor_sweeps
 import init_project as ip
 import recovery_surfaces
+from simulated_error import simulated_errors
 
 from conftest import _MigrationFixtureBase
 
@@ -455,6 +456,7 @@ class TestPruneUpgradeLeftoversScope(_RecoveryArtifactFixtureMixin, _MigrationFi
         source files were gone AND their only copies were wiped. The copy is
         the sole record of whatever removal already destroyed; it must survive.
         """
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         backup = self.write_backup(self.PAIR)
         pair_dir = backup.parent
@@ -469,7 +471,7 @@ class TestPruneUpgradeLeftoversScope(_RecoveryArtifactFixtureMixin, _MigrationFi
                 for victim in sorted(p for p in path.rglob("*") if p.is_file()):
                     victim.unlink()
                     break
-                raise OSError("simulated locked file partway through removal")
+                raise sim.error(OSError("simulated locked file partway through removal"))
             return real_rmtree(path, *a, **kw)
 
         buf = io.StringIO()
@@ -610,12 +612,13 @@ class TestLeftoverSweepReportsBytes(_RecoveryArtifactFixtureMixin,
         # internals always pass `follow_symlinks` explicitly, so an empty
         # args/kwargs pair is diagnostic of the guarded call site, never of
         # is_file()'s internal one.
+        sim = self.enterContext(simulated_errors())
         self.write_backup(self.PAIR, content=b"x" * 100)
         real_stat = Path.stat
 
         def flaky_stat(self_path, *args, **kwargs):
             if self_path.name == "somefile.md" and not args and not kwargs:
-                raise OSError("simulated stat failure")
+                raise sim.error(OSError("simulated stat failure"))
             return real_stat(self_path, *args, **kwargs)
 
         with mock.patch.object(Path, "stat", flaky_stat):
@@ -989,13 +992,13 @@ class TestPruneNeverFollowsALink(_RecoveryArtifactFixtureMixin, _MigrationFixtur
         self.assertTrue((outside / "victim.md").exists())
 
 
-def _iterdir_denied(name: str):
-    """A `Path.iterdir` replacement that raises PermissionError for `name`."""
+def _iterdir_denied(sim, name: str):
+    """A `Path.iterdir` replacement that raises PermissionError for `name`, counted on `sim`."""
     real = Path.iterdir
 
     def fake(self):
         if self.name == name:
-            raise PermissionError(13, "denied", str(self))
+            raise sim.error(PermissionError(13, "denied", str(self)))
         return real(self)
 
     return mock.patch.object(Path, "iterdir", fake)
@@ -1016,9 +1019,10 @@ class TestUnreadableEntryIsSurfacedNotFatal(_RecoveryArtifactFixtureMixin, _Migr
         return self._planwise_root() / "upgrade-backups" / self.PAIR
 
     def test_classify_lists_the_unreadable_directory_and_does_not_raise(self):
+        sim = self.enterContext(simulated_errors())
         self.write_backup(self.PAIR, "x.md")
         self.write_backup(self.PAIR, "locked/inner.md")
-        with _iterdir_denied("locked"), contextlib.redirect_stderr(io.StringIO()):
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stderr(io.StringIO()):
             groups = recovery_surfaces.classify_backup_pair(self._pair())
             clearable = recovery_surfaces.pair_is_clearable(self._pair())
         self.assertEqual([p.name for p in groups["unreadable"]], ["locked"])
@@ -1026,30 +1030,34 @@ class TestUnreadableEntryIsSurfacedNotFatal(_RecoveryArtifactFixtureMixin, _Migr
         self.assertFalse(clearable, "a pair with an unreadable entry is never cleared whole")
 
     def test_unreadable_only_pair_is_not_promoted_to_residue(self):
+        sim = self.enterContext(simulated_errors())
         self.write_backup(self.PAIR, "locked/inner.md")
-        with _iterdir_denied("locked"), contextlib.redirect_stderr(io.StringIO()):
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stderr(io.StringIO()):
             groups = recovery_surfaces.classify_backup_pair(self._pair())
         self.assertEqual(groups["refresh"], [])
 
     def test_upgrade_scan_and_doctor_sweep_survive_an_unreadable_directory(self):
+        sim = self.enterContext(simulated_errors())
         self.write_backup(self.PAIR, "x.md")
         self.write_backup(self.PAIR, "locked/inner.md")
-        with _iterdir_denied("locked"), contextlib.redirect_stderr(io.StringIO()):
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stderr(io.StringIO()):
             surfaces = artifact_upgrade._scan_recovery_artifacts(self.cfg)
             findings = doctor_sweeps.sweep_upgrade_leftovers(self.cfg)
         self.assertEqual(sum(c for _p, c, _k in surfaces), 2)
         self.assertEqual(sum(f["count"] for f in findings), 2)
 
     def test_prune_with_an_unreadable_directory_keeps_it_and_finishes(self):
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         real = self.write_backup(self.PAIR, "x.md")
         inner = self.write_backup(self.PAIR, "locked/inner.md")
-        with _iterdir_denied("locked"), contextlib.redirect_stderr(io.StringIO()):
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stderr(io.StringIO()):
             self._prune()
         self.assertFalse(real.exists())
         self.assertTrue(inner.exists(), "nothing behind an unreadable directory is deleted")
 
     def test_lstat_failure_is_unreadable_never_a_plain_directory(self):
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         real = self.write_backup(self.PAIR, "x.md")
         inner = self.write_backup(self.PAIR, "locked/inner.md")
@@ -1057,7 +1065,7 @@ class TestUnreadableEntryIsSurfacedNotFatal(_RecoveryArtifactFixtureMixin, _Migr
 
         def fake(p, *a, **k):
             if Path(p).name == "locked":
-                raise PermissionError(13, "denied", str(p))
+                raise sim.error(PermissionError(13, "denied", str(p)))
             return real_lstat(p, *a, **k)
 
         with mock.patch.object(recovery_surfaces.os, "lstat", fake), \
@@ -1075,11 +1083,12 @@ class TestClearEmptyParentsNeverAbortsThePrune(_RecoveryArtifactFixtureMixin, _M
     PAIR = "1.0.0-to-1.1.0"
 
     def test_unreadable_untouched_pair_does_not_stop_the_log(self):
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         real = self.write_backup(self.PAIR, "x.md")
         self.write_conflict_sidecar("2.0.0-to-2.1.0", "locked/a.md.new")
         buf = io.StringIO()
-        with _iterdir_denied("2.0.0-to-2.1.0"), contextlib.redirect_stdout(buf), \
+        with _iterdir_denied(sim, "2.0.0-to-2.1.0"), contextlib.redirect_stdout(buf), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ip._run_prune_upgrade_leftovers(self.cfg), 0)
         self.assertFalse(real.exists())
@@ -1087,11 +1096,12 @@ class TestClearEmptyParentsNeverAbortsThePrune(_RecoveryArtifactFixtureMixin, _M
         self.assertEqual(len(logs), 1, "the log is written once anything was deleted")
 
     def test_glob_failure_is_swallowed_and_reported(self):
+        sim = self.enterContext(simulated_errors())
         top = self._planwise_root() / "upgrade-backups"
         (top / "1.0.0-to-1.1.0").mkdir(parents=True)
 
         def boom(self, pattern):
-            raise PermissionError(13, "denied", str(self))
+            raise sim.error(PermissionError(13, "denied", str(self)))
 
         buf = io.StringIO()
         with mock.patch.object(Path, "glob", boom), contextlib.redirect_stdout(buf):
@@ -1273,8 +1283,9 @@ class TestUnreadableEntriesReachTheSurfaces(_RecoveryArtifactFixtureMixin,
     PAIR = "1.0.0-to-1.1.0"
 
     def test_unreadable_only_pair_gets_a_review_finding(self):
+        sim = self.enterContext(simulated_errors())
         self.write_backup(self.PAIR, "locked/inner.md")
-        with _iterdir_denied("locked"), contextlib.redirect_stderr(io.StringIO()):
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stderr(io.StringIO()):
             findings = doctor_sweeps.sweep_upgrade_leftovers(self.cfg)
             surfaces = artifact_upgrade._scan_recovery_artifacts(self.cfg)
         self.assertEqual([(f["klass"], f["count"]) for f in findings],
@@ -1283,10 +1294,11 @@ class TestUnreadableEntriesReachTheSurfaces(_RecoveryArtifactFixtureMixin,
         self.assertEqual([(k, c) for _p, c, k in surfaces], [("review-then-discard", 1)])
 
     def test_doctor_report_prints_the_unreadable_finding(self):
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         self.write_backup(self.PAIR, "locked/inner.md")
         buf = io.StringIO()
-        with _iterdir_denied("locked"), contextlib.redirect_stdout(buf), \
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stdout(buf), \
                 contextlib.redirect_stderr(io.StringIO()):
             ip._run_doctor(self.cfg)
         self.assertIn("unreadable entries, not followed", buf.getvalue())
@@ -1296,9 +1308,10 @@ class TestUnreadableEntriesReachTheSurfaces(_RecoveryArtifactFixtureMixin,
         self.assertIn("link", recovery_surfaces.INDEX_BANNER_TEXT)
 
     def test_unreadable_pair_is_never_prunable(self):
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         inner = self.write_backup(self.PAIR, "locked/inner.md")
-        with _iterdir_denied("locked"), contextlib.redirect_stdout(io.StringIO()), \
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ip._run_prune_upgrade_leftovers(self.cfg), 0)
         self.assertTrue(inner.exists())
@@ -1331,11 +1344,12 @@ class TestPruneClassifiesEachPairOnce(_RecoveryArtifactFixtureMixin, _MigrationF
         self.assertEqual(len(calls), 2, "one sweep pass and one prune pass")
 
     def test_unreadable_line_prints_once_per_prune(self):
+        sim = self.enterContext(simulated_errors())
         self.write_gate_ok_config()
         self.write_backup(self.PAIR, "x.md")
         self.write_backup(self.PAIR, "locked/inner.md")
         err = io.StringIO()
-        with _iterdir_denied("locked"), contextlib.redirect_stdout(io.StringIO()), \
+        with _iterdir_denied(sim, "locked"), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(err):
             self.assertEqual(ip._run_prune_upgrade_leftovers(self.cfg), 0)
         self.assertEqual(err.getvalue().count("UNREADABLE"), 1)

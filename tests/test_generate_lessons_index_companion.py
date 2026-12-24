@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import config_loader
 import generate_lessons_index as gli
+from simulated_error import simulated_errors
 from test_generate_lessons_index import _GenerateLessonsIndexFixtureBase
 
 # --------------------------------------------------------------------------
@@ -709,8 +710,10 @@ class TestCompanionOverBudgetWriteWarns(_CompanionReviewFixtureBase):
         self.assertNotIn("Warning:", err)
 
     def test_rolled_back_write_prints_no_write_claim(self):
+        sim = self.enterContext(simulated_errors())
+
         def boom(*_a, **_k):
-            raise OSError("disk full")
+            raise sim.error(OSError("disk full"))
         with patch.object(gli, "READ_TOKEN_WARN", 10), patch.object(gli, "_atomic_write_files", boom):
             code, _out, err = self.run_companion("--write")
 

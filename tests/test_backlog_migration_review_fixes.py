@@ -29,8 +29,8 @@ def _over_budget(tmp_path, paragraphs=320, prefix=""):
     return cfg, backlog
 
 
-def _fail_replace(monkeypatch, n, then=None):
-    """Make the n-th staged replace raise; `then` runs just before it raises."""
+def _fail_replace(monkeypatch, sim, n, then=None):
+    """Make the n-th staged replace raise, counted on `sim`; `then` runs just before it raises."""
     real, calls = sup._replace, []
 
     def replace(src, dst):
@@ -38,7 +38,7 @@ def _fail_replace(monkeypatch, n, then=None):
         if len(calls) == n:
             if then:
                 then()
-            raise OSError(f"simulated failure on replace {n}")
+            raise sim.error(OSError(f"simulated failure on replace {n}"))
         return real(src, dst)
     monkeypatch.setattr(sup, "_replace", replace)
 
@@ -60,27 +60,27 @@ def _gen(config, mode, capsys):
 
 # --- a failed write restores the tree ---
 
-def test_failed_second_replace_of_a_resplit_restores_the_tree(tmp_path, monkeypatch):
+def test_failed_second_replace_of_a_resplit_restores_the_tree(tmp_path, monkeypatch, simulated):
     cfg, backlog = _over_budget(tmp_path)
     before = base._snapshot(backlog)
-    _fail_replace(monkeypatch, 2)
+    _fail_replace(monkeypatch, simulated, 2)
     report = base._migrate(cfg)
     assert report.state == "write_failed", report.detail
     assert "simulated failure on replace 2" in report.detail and "restored" in report.detail
     assert base._snapshot(backlog) == before
 
 
-def test_failed_last_replace_of_a_resplit_deletes_the_new_parts(tmp_path, monkeypatch):
+def test_failed_last_replace_of_a_resplit_deletes_the_new_parts(tmp_path, monkeypatch, simulated):
     cfg, backlog = _over_budget(tmp_path, paragraphs=700)
     n = len(sup.plan_changelog_resplit({}, backlog / base.INDEX)["outputs"])
     assert n >= 3
     before = base._snapshot(backlog)
-    _fail_replace(monkeypatch, n)
+    _fail_replace(monkeypatch, simulated, n)
     assert base._migrate(cfg).state == "write_failed"
     assert base._snapshot(backlog) == before
 
 
-def test_failed_restore_names_the_backup_directory(tmp_path, monkeypatch):
+def test_failed_restore_names_the_backup_directory(tmp_path, monkeypatch, simulated):
     cfg, _backlog = _over_budget(tmp_path)
 
     attempts = []
@@ -88,19 +88,19 @@ def test_failed_restore_names_the_backup_directory(tmp_path, monkeypatch):
     def refuse_restore():
         def boom(path, data):
             attempts.append(path)
-            raise OSError("simulated restore failure")
+            raise simulated.error(OSError("simulated restore failure"))
         monkeypatch.setattr(bm, "_write_atomic", boom)  # only the restore calls it; nothing process-wide changes
-    _fail_replace(monkeypatch, 2, then=refuse_restore)
+    _fail_replace(monkeypatch, simulated, 2, then=refuse_restore)
     report = base._migrate(cfg)
     assert attempts, "the restore never reached _write_atomic"
     assert report.state == "write_failed" and "restore failed" in report.detail and "simulated restore failure" in report.detail
     assert str(report.backup_dir) in report.detail and str(report.backup_dir) in report.fix
 
 
-def test_failed_migration_write_after_a_partial_replace_restores_the_tree(tmp_path, monkeypatch):
+def test_failed_migration_write_after_a_partial_replace_restores_the_tree(tmp_path, monkeypatch, simulated):
     cfg, backlog = base._project(tmp_path)
     before = base._snapshot(backlog)
-    _fail_replace(monkeypatch, 3)  # the journal and one item file are already replaced
+    _fail_replace(monkeypatch, simulated, 3)  # the journal and one item file are already replaced
     report = base._migrate(cfg)
     assert report.state == "write_failed" and "restored" in report.detail, report.detail
     assert base._snapshot(backlog) == before

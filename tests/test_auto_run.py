@@ -34,6 +34,7 @@ import backlog_questions
 import config_loader
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
+from simulated_error import simulated_errors
 from temp_tree import remove_tree
 
 CONFIG_YAML_FIXTURE = """project:
@@ -1066,7 +1067,8 @@ class UnansweredQuestionTests(_AutoRunBase):
     def test_assume_reports_a_write_failure_and_keeps_the_boundary_alive(self):
         run, item = self.prepare("  auto_run_questions: assume\n")
         before = item.read_bytes()
-        with mock.patch.object(auto_run, "answer_question", side_effect=PermissionError("locked")):
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(auto_run, "answer_question", side_effect=sim.side_effect(PermissionError("locked"))):
             code, _lines, payload = self.boundary(run)
         self.assertEqual(code, 0, payload)
         self.assertEqual(item.read_bytes(), before)

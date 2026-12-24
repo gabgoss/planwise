@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import generate_backlog_index as gbi
 import generate_lessons_index as gli
+from simulated_error import simulated_errors
 from test_generate_lessons_index import (
     _PURE_LESSONS_DIR,
     _GenerateLessonsIndexFixtureBase,
@@ -549,10 +550,12 @@ class TestLineEndingPreservation(_GenerateLessonsIndexFixtureBase):
 
 
 class TestAtomicWriteRollsBackOnMidFailure(_GenerateLessonsIndexFixtureBase):
-    """A simulated mid-write failure leaves the prior set intact -- no
+    """A simulated write failure leaves the prior set intact -- no
     partial shard set, no committed new file."""
 
-    def test_mid_write_failure_leaves_prior_state_intact(self):
+    def _write_with_failing_replace(self, failing_call):
+        """Write the index with `os.replace` failing on call number `failing_call`.
+        Returns (code, err, hub bytes before, shard bytes before, hub path, shard path)."""
         self.write_lesson(1, status="documented")
         self.write_lesson(2, status="rule", directory=self.archive_dir)
         self.run_main("--write")
@@ -568,13 +571,25 @@ class TestAtomicWriteRollsBackOnMidFailure(_GenerateLessonsIndexFixtureBase):
 
         def flaky_replace(src, dst):
             call_count["n"] += 1
-            if call_count["n"] == 1:
-                raise OSError("simulated mid-write failure")
+            if call_count["n"] == failing_call:
+                raise sim.error(OSError("simulated write failure"))
             return real_replace(src, dst)
 
-        with patch.object(gbi.os, "replace", side_effect=flaky_replace):
+        with simulated_errors() as sim, patch.object(gbi.os, "replace", side_effect=flaky_replace):
             code, _out, err = self.run_main("--write")
+        return code, err, hub_before, shard_before, hub_path, shard_path
 
+    def test_first_write_failure_leaves_prior_state_intact(self):
+        """The first replace fails, so nothing is committed yet."""
+        code, err, hub_before, shard_before, hub_path, shard_path = self._write_with_failing_replace(1)
+        self.assertEqual(code, 2)
+        self.assertIn("rolled back", err)
+        self.assertEqual(hub_path.read_bytes(), hub_before)
+        self.assertEqual(shard_path.read_bytes(), shard_before)
+
+    def test_mid_write_failure_leaves_prior_state_intact(self):
+        """The second replace fails after the first committed, so the rollback must restore it."""
+        code, err, hub_before, shard_before, hub_path, shard_path = self._write_with_failing_replace(2)
         self.assertEqual(code, 2)
         self.assertIn("rolled back", err)
         self.assertEqual(hub_path.read_bytes(), hub_before)

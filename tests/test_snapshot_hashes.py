@@ -124,13 +124,13 @@ def test_schema_defect_exits_two(tmp_path):
     assert _compare(good, bad) == 2
 
 
-def test_unreadable_file_exits_two_and_writes_no_snapshot(tmp_path, monkeypatch, capsys):
+def test_unreadable_file_exits_two_and_writes_no_snapshot(tmp_path, monkeypatch, capsys, simulated):
     tree = _tree(tmp_path)
     real_open = Path.open
 
     def locked_open(self, mode="r", *args, **kwargs):
         if self.name == "a.md" and "r" in mode:
-            raise PermissionError(13, "Permission denied")
+            raise simulated.error(PermissionError(13, "Permission denied"))
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", locked_open)

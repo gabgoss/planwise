@@ -417,9 +417,9 @@ def test_stage_17_counts_ten_or_more_queued_drafts(tmp_path):
     assert "model drafts queued: 10" in out
 
 
-def test_stage_17_a_failed_count_keeps_the_presence_lines(tmp_path):
+def test_stage_17_a_failed_count_keeps_the_presence_lines(tmp_path, simulated):
     config = _queue_fixture(tmp_path, 1)
-    with mock.patch.object(fd, "count_queued", side_effect=OSError("draft unreadable")):
+    with mock.patch.object(fd, "count_queued", side_effect=simulated.side_effect(OSError("draft unreadable"))):
         out = _run(dp._stage_17, config)
     assert "exists:               yes" in out
     assert "— present." in out
@@ -485,9 +485,9 @@ def test_stage_17_blocked_drafts_absent_directory_is_not_checked(tmp_path):
     assert "dismissed:" not in out
 
 
-def test_stage_17_a_failed_blocked_read_keeps_the_presence_lines(tmp_path):
+def test_stage_17_a_failed_blocked_read_keeps_the_presence_lines(tmp_path, simulated):
     config = _blocked_fixture(tmp_path)
-    with mock.patch.object(fd, "count_blocked", side_effect=OSError("sidecar unreadable")):
+    with mock.patch.object(fd, "count_blocked", side_effect=simulated.side_effect(OSError("sidecar unreadable"))):
         out = _run(dp._stage_17, config)
     assert "exists:               yes" in out
     assert "— present." in out
@@ -662,9 +662,9 @@ def test_stage_17_omits_the_posting_off_note_when_nothing_is_queued(tmp_path):
     assert _POSTING_OFF not in out
 
 
-def test_stage_17_omits_the_posting_off_note_when_the_count_failed(tmp_path):
+def test_stage_17_omits_the_posting_off_note_when_the_count_failed(tmp_path, simulated):
     config = _queue_fixture(tmp_path, 1, feedback=False)
-    with mock.patch.object(fd, "count_queued", side_effect=OSError("draft unreadable")):
+    with mock.patch.object(fd, "count_queued", side_effect=simulated.side_effect(OSError("draft unreadable"))):
         out = _run(dp._stage_17, config)
     assert _POSTING_OFF not in out
 

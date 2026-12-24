@@ -1,0 +1,5 @@
+# The test dependencies, pinned. CI, the Linux container of `tools/suite.py --linux` and a
+# local run all install from this file, so a version moves in one place.
+pytest==9.0.2
+pytest-xdist==3.8.0
+pyyaml==6.0.3

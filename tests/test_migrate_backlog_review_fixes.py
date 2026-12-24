@@ -89,10 +89,10 @@ def part_name(k):
     return schema._changelog_filename(naming) if k == 1 else sup.changelog_part_filename(naming, k)
 
 
-def crash_on(target):
+def crash_on(target, sim):
     def replace(src, dst):
         if Path(dst).name == target:
-            raise OSError("simulated crash")
+            raise sim.error(OSError("simulated crash"))
         os.replace(src, dst)
     return replace
 
@@ -220,11 +220,11 @@ def test_r6_header_only_part1_does_not_overwrite_a_hand_written_part2(tmp_path, 
 
 # --- R10: --report recognises an interrupted multi-part migration ----------
 
-def test_r10_report_calls_an_interrupted_multi_part_changelog_populated(tmp_path, monkeypatch, capsys):
+def test_r10_report_calls_an_interrupted_multi_part_changelog_populated(tmp_path, monkeypatch, capsys, simulated):
     filler = ("padding text for a large changelog entry " * 600)[:22000]
     footer = "*Last Updated: " + " Prior entry: ".join(f"2024-0{i + 1}-01 — {filler} #{i}" for i in range(3)) + "*\n"
     config_path, index_path = project(tmp_path, index(row("001"), footer=footer), {"001": item("001")})
-    monkeypatch.setattr(sup, "_replace", crash_on(INDEX))
+    monkeypatch.setattr(sup, "_replace", crash_on(INDEX, simulated))
     assert run(monkeypatch, capsys, config_path, NO_GIT, "--write")[0] == 1
     monkeypatch.undo()
     assert index_path.with_name(part_name(2)).exists()
@@ -235,11 +235,11 @@ def test_r10_report_calls_an_interrupted_multi_part_changelog_populated(tmp_path
 
 # --- R8: a rerun resumes after a replace interrupted mid-way ---------------
 
-def test_r8_rerun_resumes_after_an_item_file_was_already_replaced(tmp_path, monkeypatch, capsys):
+def test_r8_rerun_resumes_after_an_item_file_was_already_replaced(tmp_path, monkeypatch, capsys, simulated):
     items = {i: item(i, drop="created") for i in ("001", "002")}
     config_path, _index = project(tmp_path, index(row("001"), row("002")), items)
     git_commit(tmp_path / "proj")
-    monkeypatch.setattr(sup, "_replace", crash_on(name("002")))
+    monkeypatch.setattr(sup, "_replace", crash_on(name("002"), simulated))
     assert run(monkeypatch, capsys, config_path, "--write", "--backfill-frontmatter")[0] == 1
     monkeypatch.undo()
     code, out, err = run(monkeypatch, capsys, config_path, "--write", "--backfill-frontmatter")

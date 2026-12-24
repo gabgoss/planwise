@@ -325,12 +325,12 @@ def test_an_unaccounted_bytes_refusal_tells_the_user_to_keep_the_index_and_not_t
     assert plans_tree(tmp_path) == before
 
 
-def test_backup_failed_makes_zero_writes(tmp_path, monkeypatch):
+def test_backup_failed_makes_zero_writes(tmp_path, monkeypatch, simulated):
     fixture_a(tmp_path)
     before = plans_tree(tmp_path)
 
     def refuse_copy(_src, _dst):
-        raise OSError("simulated full disk")
+        raise simulated.error(OSError("simulated full disk"))
 
     monkeypatch.setattr(upgrade_io, "_copy_bytes_exact", refuse_copy)
     report = migrate(tmp_path)
@@ -338,7 +338,7 @@ def test_backup_failed_makes_zero_writes(tmp_path, monkeypatch):
     assert plans_tree(tmp_path) == before and disposition_rows(tmp_path) == []
 
 
-def test_one_failing_copy_out_of_several_still_writes_nothing(tmp_path, monkeypatch):
+def test_one_failing_copy_out_of_several_still_writes_nothing(tmp_path, monkeypatch, simulated):
     fixture_a(tmp_path)
     before = plans_tree(tmp_path)
     real = upgrade_io._copy_bytes_exact
@@ -347,7 +347,7 @@ def test_one_failing_copy_out_of_several_still_writes_nothing(tmp_path, monkeypa
     def fail_second(src, dst):
         calls.append(src)
         if len(calls) == 2:
-            raise OSError("simulated failure on the second copy")
+            raise simulated.error(OSError("simulated failure on the second copy"))
         real(src, dst)
 
     monkeypatch.setattr(upgrade_io, "_copy_bytes_exact", fail_second)

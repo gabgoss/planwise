@@ -282,11 +282,11 @@ def test_header_lines_take_the_source_line_ending(tmp_path, capsys, source, eol)
     assert data.count(b"\r\n") - source.count(b"\r\n") == (2 if eol == b"\r\n" else 0)
 
 
-def test_exit_3_before_any_file_write_says_nothing_was_written(tmp_path, capsys, monkeypatch):
+def test_exit_3_before_any_file_write_says_nothing_was_written(tmp_path, capsys, monkeypatch, simulated):
     tree = Tree(tmp_path, capsys)
 
     def refuse_mkdir(self, *a, **k):
-        raise PermissionError("denied")
+        raise simulated.error(PermissionError("denied"))
 
     monkeypatch.setattr(Path, "mkdir", refuse_mkdir)
     code, out = tree.run("--skip-index")
@@ -296,11 +296,11 @@ def test_exit_3_before_any_file_write_says_nothing_was_written(tmp_path, capsys,
     assert "after its first write" not in out and "remove the partial files" not in out
 
 
-def test_exit_3_after_a_file_write_says_so(tmp_path, capsys, monkeypatch):
+def test_exit_3_after_a_file_write_says_so(tmp_path, capsys, monkeypatch, simulated):
     tree = Tree(tmp_path, capsys)
 
     def refuse_manifest(*a, **k):
-        raise OSError("disk full")
+        raise simulated.error(OSError("disk full"))
 
     monkeypatch.setattr(pb, "store_manifest", refuse_manifest)
     code, out = tree.run("--skip-index")

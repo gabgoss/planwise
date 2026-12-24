@@ -24,6 +24,7 @@ import transfer_review
 import upgrade_apply
 import upgrade_card_project as ucp
 import upgrade_run
+from simulated_error import simulated_errors
 
 PAIR, OLD_PAIR = ucp.PAIR, ucp.EARLIER_PAIR
 THRIFTY, TODO = ucp.THRIFTY, ucp.TODO
@@ -307,11 +308,8 @@ def test_apply_interaction_matrix(tmp_path, capsys, monkeypatch):
         ucp.drop_env_key(settings(box), TODO)
         original = settings(box).read_bytes()
 
-        def boom(*args, **kwargs):
-            raise OSError("interrupted")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(upgrade_apply.os, "replace", boom)
+        with simulated_errors() as sim, monkeypatch.context() as patch:
+            patch.setattr(upgrade_apply.os, "replace", sim.side_effect(OSError("interrupted")))
             code, out = apply(capsys, box, "--task-tools", "add")
         assert code == 1, out
         assert settings(box).read_bytes() == original and not list(box.rglob("*.tmp"))
@@ -321,12 +319,12 @@ def test_apply_interaction_matrix(tmp_path, capsys, monkeypatch):
         ucp.drop_env_key(settings(unreadable), TODO)
         real_read = Path.read_bytes
 
-        def deny(self):
-            if self.name == "settings.json":
-                raise OSError("denied")
-            return real_read(self)
+        with simulated_errors() as sim, monkeypatch.context() as patch:
+            def deny(self):
+                if self.name == "settings.json":
+                    raise sim.error(OSError("denied"))
+                return real_read(self)
 
-        with monkeypatch.context() as patch:
             patch.setattr(Path, "read_bytes", deny)
             code, out = apply(capsys, unreadable, "--task-tools", "add")
         assert code == 1 and "write failed for" in out and "denied" in out, out
@@ -426,12 +424,13 @@ def test_transfer_delete_guards(tmp_path, capsys, monkeypatch):
     assert code == 0 and unique.is_file() and "still-unique" in out, out
     real_unlink = Path.unlink
 
-    def locked(self, *args, **kwargs):
-        if self == same:
-            raise OSError("locked")
-        return real_unlink(self, *args, **kwargs)
+    # the unlink fails: a named error, and no log row for a file still there
+    with simulated_errors() as sim, monkeypatch.context() as patch:
+        def locked(self, *args, **kwargs):
+            if self == same:
+                raise sim.error(OSError("locked"))
+            return real_unlink(self, *args, **kwargs)
 
-    with monkeypatch.context() as patch:  # the unlink fails: a named error, and no log row for a file still there
         patch.setattr(Path, "unlink", locked)
         code, out = apply(capsys, box, "--transfer-delete", str(same), "--pair", PAIR)
     assert code == 1 and same.is_file() and "could not remove" in out, out
@@ -455,12 +454,12 @@ def test_transfer_delete_guards(tmp_path, capsys, monkeypatch):
     late = ucp.seed_transfer(box, OLD_PAIR, "late.md", body)  # the log append fails after a confirmed delete
     real_open = Path.open
 
-    def no_log(self, *args, **kwargs):
-        if self.name == "TRANSFER-DELETES.md":
-            raise OSError("log locked")
-        return real_open(self, *args, **kwargs)
+    with simulated_errors() as sim, monkeypatch.context() as patch:
+        def no_log(self, *args, **kwargs):
+            if self.name == "TRANSFER-DELETES.md":
+                raise sim.error(OSError("log locked"))
+            return real_open(self, *args, **kwargs)
 
-    with monkeypatch.context() as patch:
         patch.setattr(Path, "open", no_log)
         code, out = apply(capsys, box, "--transfer-delete", str(late), "--pair", PAIR)
     assert code == 1 and not late.exists() and "log row could not be written" in out, out

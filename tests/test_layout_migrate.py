@@ -128,12 +128,12 @@ def test_plan_build_follows_a_custom_plans_dir(tmp_path):
     assert not (root / "Plans").exists()
 
 
-def test_a_failed_rename_falls_back_to_a_file_by_file_move(tmp_path, monkeypatch):
+def test_a_failed_rename_falls_back_to_a_file_by_file_move(tmp_path, monkeypatch, simulated):
     _cfg, root, _ = _project(tmp_path)
     _write(root / "plan-build" / "Demo", "a.md")
 
     def locked(src, dst):
-        raise PermissionError("folder is in use")
+        raise simulated.error(PermissionError("folder is in use"))
 
     monkeypatch.setattr(layout_migrate.os, "rename", locked)
     report = layout_migrate.migrate_plan_build(root, root / "Plans")
@@ -141,7 +141,7 @@ def test_a_failed_rename_falls_back_to_a_file_by_file_move(tmp_path, monkeypatch
     assert (root / "Plans" / "Plan-Build" / "Demo" / "a.md").is_file()
 
 
-def test_a_locked_file_stays_in_place_and_the_rest_move(tmp_path, monkeypatch):
+def test_a_locked_file_stays_in_place_and_the_rest_move(tmp_path, monkeypatch, simulated):
     _cfg, root, _ = _project(tmp_path)
     _write(root / "plan-build" / "Demo", "locked.md")
     _write(root / "plan-build" / "Demo", "free.md")
@@ -149,10 +149,10 @@ def test_a_locked_file_stays_in_place_and_the_rest_move(tmp_path, monkeypatch):
 
     def flaky(src, dst):
         if Path(src).name == "locked.md":
-            raise PermissionError("in use by another process")
+            raise simulated.error(PermissionError("in use by another process"))
         return real_move(src, dst)
 
-    monkeypatch.setattr(layout_migrate.os, "rename", lambda s, d: (_ for _ in ()).throw(OSError("no rename")))
+    monkeypatch.setattr(layout_migrate.os, "rename", simulated.side_effect(OSError("no rename")))
     monkeypatch.setattr(layout_migrate.shutil, "move", flaky)
     report = layout_migrate.migrate_plan_build(root, root / "Plans")
     assert report.moved == 1 and len(report.left) == 1 and "locked.md" in report.left[0]
