@@ -867,8 +867,12 @@ class BlockerPullIn(_BlockerFixture):
             payload["warnings"],
             [
                 "warning: item 052 dropped: blocked by 051 (decision pending)",
-                backlog_loop.DECISION_PENDING_HINT,
             ],
+        )
+        # The blocker is in no list, and its reason still has its action.
+        self.assertEqual(
+            payload["clearing_actions"],
+            {backlog_loop.DECISION_PENDING_REASON: backlog_loop.DECISION_PENDING_HINT},
         )
 
     def raise_priority(self, item_id: str) -> None:

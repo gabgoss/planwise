@@ -94,6 +94,16 @@ def _is_planwise_config(candidate: Path) -> bool:
     return _PLANWISE_CONFIG_MARKER.search(text) is not None
 
 
+def _is_config_here(candidate: Path) -> bool:
+    """True when `candidate` is a readable planwise config. A folder this user may not
+    enter, such as `/root` beside an ancestor, raises on the existence check before
+    Python 3.14, so it counts as holding none."""
+    try:
+        return candidate.is_file() and _is_planwise_config(candidate)
+    except OSError:
+        return False
+
+
 def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | None:
     """Walk upward from start_path to find this project's config.yaml.
 
@@ -118,7 +128,7 @@ def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | 
     while True:
         # Direct check
         candidate = current / "config.yaml"
-        if candidate.is_file() and _is_planwise_config(candidate):
+        if _is_config_here(candidate):
             return candidate
         # One level down (e.g., planwise/config.yaml)
         try:
@@ -130,7 +140,7 @@ def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | 
             children = []
         for subdir in children:
             candidate = subdir / "config.yaml"
-            if candidate.is_file() and _is_planwise_config(candidate):
+            if _is_config_here(candidate):
                 return candidate
         if current == stop or (current / ".git").exists() or current == current.parent:
             return None

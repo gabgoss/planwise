@@ -1017,11 +1017,11 @@ def cmd_init(args, config: dict) -> int:
             needed.update(blocked_by.get(key, []))
     queue_keys = kept[::-1]
 
+    reported: set[str] = set()
     if args.mode == "specific":
         listed = {key: index for index, key in enumerate(base)}
         queued = set(queue_keys)
         excluded_reason = {normalize_id(e["id"]): e["reason"] for e in excluded}
-        reported: set[str] = set()
         for key, raw in named.items():
             if key in queued:
                 later = sorted(
@@ -1104,13 +1104,20 @@ def cmd_init(args, config: dict) -> int:
             f"{info['disposition_at_init']}  {info['feature']}{after}"
         )
     # One action per reason in the list, in first-seen order. An entry names only its
-    # reason, so a long list does not repeat the action text in the JSON line.
-    clearing_actions = {entry["reason"]: CLEARING_ACTIONS[entry["reason"]] for entry in excluded}
+    # reason, so a long list does not repeat the action text in the JSON line. A blocker
+    # that no list shows still holds what waits for it, so its reason has its action too.
+    held_back = reported | {reason for entry in waiting for reason in entry["reasons"].values()}
+    clearing_actions = {
+        reason: CLEARING_ACTIONS[reason]
+        for reason in [*(entry["reason"] for entry in excluded), *sorted(held_back)]
+        if reason in CLEARING_ACTIONS
+    }
     if excluded:
         report.append("Excluded:")
         for entry in excluded:
             scope = " (large scope)" if entry["large_scope"] else ""
             report.append(f"  {entry['id']}  route {entry['route'] or '-'}  {entry['reason']}{scope}")
+    if clearing_actions:
         report.append(CLEARING_HEADING)
         report.extend(f"  {action}" for action in clearing_actions.values())
     report.extend(waiting_lines(waiting))
