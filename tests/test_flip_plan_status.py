@@ -27,6 +27,7 @@ from unittest import mock
 # Allow imports whether pytest is launched from the repo root or scripts/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+import flip_plan_status
 from flip_plan_status import main, parse_map
 from parse_plans import normalize_status, read_master_plan_fields
 
@@ -42,7 +43,17 @@ CONFIG_YAML_FIXTURE = (
     b'- COMPLETE\n'
 )
 
-TODAY = datetime.datetime.now().astimezone().date().isoformat()
+# The date the script reads in every test here. It is fixed, because a date read once at
+# import differs from the script's own when midnight passes during the run.
+TODAY = "2026-02-03"
+
+
+class FixedDatetime(datetime.datetime):
+    """`datetime.datetime` with `now()` at noon on `TODAY`."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromisoformat(f"{TODAY}T12:00:00").replace(tzinfo=tz)
 
 
 class FlipPlanStatusTestCase(unittest.TestCase):
@@ -57,6 +68,9 @@ class FlipPlanStatusTestCase(unittest.TestCase):
         self.plans_dir.mkdir(parents=True)
         self.config_path = self.planwise_dir / "config.yaml"
         self.config_path.write_bytes(CONFIG_YAML_FIXTURE)
+        clock = mock.patch.object(flip_plan_status, "datetime", mock.Mock(datetime=FixedDatetime))
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def write_plan(
         self, name: str, status_value: str, *, crlf: bool = False, header: bool = True,
