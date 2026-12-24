@@ -125,19 +125,22 @@ PROBE_CASES = textwrap.dedent('''\
 ''')
 
 
-def test_the_probe_names_the_except_line_and_calls_a_cleanup_frame_cleanup():
+def test_the_probe_names_the_except_line_and_calls_a_cleanup_frame_cleanup(tmp_path):
     """A `finally` that holds its own try must not be read as that inner `except`."""
     import dis
+    import importlib.util
 
-    sys.path.insert(0, str(REPO / "tests"))
     import reach_probe
 
-    namespace = {}
-    exec(compile(PROBE_CASES, "cases.py", "exec"), namespace)
+    source = tmp_path / "probe_cases.py"
+    source.write_text(PROBE_CASES, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("probe_cases", source)
+    cases = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cases)
 
     def handler_of_raise(name, line):
         """What the probe reports for the innermost handler that covers the raise at `line`."""
-        code = namespace[name].__code__
+        code = getattr(cases, name).__code__
         raised = next(i for i in dis.get_instructions(code)
                       if i.opname == "RAISE_VARARGS" and i.positions.lineno == line)
         entries = [e for e in dis.Bytecode(code).exception_entries if e.start <= raised.offset < e.end]
