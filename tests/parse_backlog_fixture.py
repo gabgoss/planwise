@@ -9,7 +9,6 @@ prefix, so pytest does not collect it.
 
 import contextlib
 import io
-import shutil
 import sys
 import tempfile
 import unittest
@@ -19,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import parse_backlog
+from temp_tree import remove_tree
 
 HEADER = (
     "# Backlog Index\n\n"
@@ -73,7 +73,7 @@ class _ParseBacklogFixtureBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="parse_backlog_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
 
         self.planwise_dir = self.tmp / "planwise"
         self.backlog_dir = self.planwise_dir / "Backlog"

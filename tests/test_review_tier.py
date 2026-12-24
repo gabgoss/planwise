@@ -4,7 +4,6 @@ Every case builds its own git repository under `tempfile.mkdtemp()` and
 removes it in `tearDown`. Nothing is written under the plugin repo.
 """
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import config_gen
 import review_tier
+from temp_tree import remove_tree
 
 SCRIPT = SCRIPTS / "review_tier.py"
 TEMPLATE = SCRIPTS.parent / "config.yaml.template"
@@ -47,7 +47,7 @@ class ReviewTierTests(unittest.TestCase):
         _git(self.repo, "commit", "-q", "-m", "init")
 
     def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def write(self, name, text):
         path = self.repo / name

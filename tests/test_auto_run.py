@@ -19,7 +19,6 @@ import contextlib
 import io
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +34,7 @@ import backlog_questions
 import config_loader
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
+from temp_tree import remove_tree
 
 CONFIG_YAML_FIXTURE = """project:
   name: "AutoRunFixtureProject"
@@ -264,7 +264,7 @@ class _Project:
 class _AutoRunBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="auto_run_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
         self.home = self.tmp / "home"
         (self.home / ".claude").mkdir(parents=True)
         patcher = mock.patch.object(Path, "home", return_value=self.home)

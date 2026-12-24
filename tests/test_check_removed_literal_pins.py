@@ -20,6 +20,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from temp_tree import remove_tree
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "tools" / "check_removed_literal_pins.py"
 HOOK = REPO / ".githooks" / "pre-commit"
@@ -118,7 +120,7 @@ class ScratchRepo(unittest.TestCase):
         _git(self.repo, "commit", "-q", "--no-verify", "-m", "base")
 
     def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def write(self, rel, text):
         path = self.repo / rel

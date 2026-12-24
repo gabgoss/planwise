@@ -58,6 +58,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import check_prior_sprint_outputs
+from temp_tree import remove_tree
 
 CONFIG_YAML_FIXTURE = """project:
   name: "CheckPriorSprintOutputsFixtureProject"
@@ -129,7 +130,7 @@ class _GitFixtureBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="check_prior_sprint_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
 
         self.planwise_dir = self.tmp / "planwise"
         self.plans_dir = self.planwise_dir / "Plans"
@@ -534,7 +535,7 @@ class _NestedGitFixtureBase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="check_prior_sprint_nested_test_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
 
         self.repo_root = self.tmp  # git root sits ABOVE planwise_dir
         self.planwise_dir = self.tmp / "planwise"
@@ -643,7 +644,7 @@ class TestNoGitRepo(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="check_prior_sprint_test_nogit_"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(remove_tree, self.tmp)
         self.planwise_dir = self.tmp / "planwise"
         self.plans_dir = self.planwise_dir / "Plans"
         self.plans_dir.mkdir(parents=True, exist_ok=True)

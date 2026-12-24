@@ -700,3 +700,8 @@ def test_a_harness_change_escalates_to_the_full_suite(monkeypatch):
 def test_no_map_escalates_to_the_full_suite(monkeypatch):
     monkeypatch.setattr(suite, "load_deps", lambda: None)
     assert suite.plan_changed("HEAD") == (None, "no dependency map yet")
+
+
+@pytest.mark.parametrize(("cores", "workers"), [(None, 4), (2, 4), (4, 4), (12, 6), (32, 16), (128, 16)])
+def test_the_default_worker_count_follows_the_cores(cores, workers):
+    assert suite.default_workers(cores) == workers

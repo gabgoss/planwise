@@ -5,12 +5,13 @@ removed in `tearDown`; nothing is written under the plugin repo.
 """
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from temp_tree import remove_tree
 
 SCRIPT = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts" / "tree_pin.py"
 
@@ -36,7 +37,7 @@ class TreePinTests(unittest.TestCase):
         self.out = self.tmp / "pins" / "stamp.json"
 
     def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def run_pin(self, *args):
         proc = subprocess.run([sys.executable, "-B", str(SCRIPT), *args],

@@ -25,6 +25,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from temp_tree import remove_tree
+
 REPO = Path(__file__).resolve().parent.parent
 HOOK = REPO / ".githooks" / "pre-commit"
 
@@ -93,7 +95,7 @@ class PreCommitHookTests(unittest.TestCase):
         _git(self.repo, "commit", "-q", "--no-verify", "-m", "hook")
 
     def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def write(self, name, text):
         (self.repo / name).write_bytes(text.encode("utf-8"))
