@@ -39,6 +39,9 @@ SCAFFOLDER = AGENTS / "sprint-scaffolder.md"
 HARMONIZER = AGENTS / "scaffold-harmonizer.md"
 PLAN_AUTHOR = AGENTS / "plan-author.md"
 ALL_AGENTS = [EXTRACTOR, SCAFFOLDER, HARMONIZER]
+HANDLER = PLUGIN / "handlers" / "plan-scaffolding.md"
+# The fan-out path: its dispatch shapes and agent gates.
+FAN_OUT = PLUGIN / "handlers" / "plan-scaffolding-Part-2-FanOut.md"
 
 # agent file -> (model, effort)
 PINNED = {
@@ -88,6 +91,7 @@ AGENT_READS = (
     ("spec_path", SCAFFOLDER),
     ("source_map", EXTRACTOR),
     ("ei_sections", EXTRACTOR),
+    ("answers", EXTRACTOR),
     ("deferred_targets", EXTRACTOR),
     ("ei_paths", SCAFFOLDER),
     ("ei_section_map", SCAFFOLDER),
@@ -107,6 +111,7 @@ OWNED_LINT_RULES = {
     "cross-tier-note": (EXTRACTOR,),
     "cross-tier-propagation": (EXTRACTOR,),
     "retention-threshold": (EXTRACTOR,),
+    "header-counters": (EXTRACTOR,),
     "cross-sprint-touch": (SCAFFOLDER,),
 }
 RULE_OWNERS = {
@@ -250,11 +255,15 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
         for name in ("extractor", "template"):
             with self.subTest(source=name):
                 self.assertIn(line, sources[name].splitlines())
-        # the extractor writes the line in Step 3, after the measurement it reports
+        # Both paths have the line in place before they measure. A line added afterwards would
+        # leave the `Extracted:` figure short, and lint rule header-counters would warn.
+        literal = "`**Retention:** {RETENTION_PCT}%`"
         reconcile = _section(sources["extractor"], "## Step 3: RECONCILE")
-        self.assertIn("`**Retention:** {RETENTION_PCT}%`", reconcile)
-        # the inline path writes it after its own measurement
-        self.assertIn("`**Retention:** {RETENTION_PCT}%`", sources["inline path"])
+        self.assertIn(literal, reconcile)
+        self.assertLess(reconcile.index(literal), reconcile.index('/scripts/measure_files.py"'))
+        step = next(row for row in sources["inline path"].splitlines() if row.startswith("6a. "))
+        self.assertIn(literal, step)
+        self.assertLess(step.index(literal), step.index("compute"))
 
     def test_harmonizer_names_the_gate(self):
         text = _read(HARMONIZER)
@@ -268,8 +277,8 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
         self.assertIn("Fill at most 8 files per dispatch", agent)
         self.assertIn("skip a rendered file whose `<!-- FILL:` count is already 0", agent)
         self.assertNotIn("exceed `maxTurns`", agent)
-        handler = _read(PLUGIN / "handlers" / "plan-scaffolding.md")
-        gate = handler.split("**Scaffolder gate**", 1)[1].split("**Harmonizer gate**", 1)[0]
+        fan_out = _read(FAN_OUT)
+        gate = fan_out.split("**Scaffolder gate**", 1)[1].split("**Harmonizer gate**", 1)[0]
         self.assertIn("no status block", gate)
         self.assertIn("references/dispatch-boundary-evidence.md", gate)
 
@@ -288,23 +297,142 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
         tools_line = next(line for line in extractor.splitlines() if line.startswith("tools:"))
         self.assertRegex(tools_line, r"\bEdit\b")
         self.assertIn("as soon as the gate names it", harmonizer)
-        handler = _read(PLUGIN / "handlers" / "plan-scaffolding.md")
-        extractor_gate = handler.split("**Extractor gate**", 1)[1].split("**Scaffolder gate**", 1)[0]
-        scaffolder_gate = handler.split("**Scaffolder gate**", 1)[1].split("**Harmonizer gate**", 1)[0]
-        harmonizer_gate = handler.split("**Harmonizer gate**", 1)[1].split("**Stalled re-dispatch.**", 1)[0]
+        fan_out = _read(FAN_OUT)
+        extractor_gate = fan_out.split("**Extractor gate**", 1)[1].split("**Scaffolder gate**", 1)[0]
+        scaffolder_gate = fan_out.split("**Scaffolder gate**", 1)[1].split("**Harmonizer gate**", 1)[0]
+        harmonizer_gate = fan_out.split("**Harmonizer gate**", 1)[1].split("**Stalled re-dispatch.**", 1)[0]
         self.assertIn("no status block", extractor_gate)
         self.assertIn("EI-PENDING", extractor_gate)
         self.assertIn("no status block", harmonizer_gate)
         self.assertIn("scripts/scaffold_deviations.py", harmonizer_gate)
         self.assertNotIn("ei-extractor", scaffolder_gate)
-        self.assertNotIn("turn budget", handler)
+        for name, text in (("handler", _read(HANDLER)), ("fan-out", fan_out)):
+            with self.subTest(file=name):
+                self.assertNotIn("turn budget", text)
+
+    def test_each_fan_out_agent_is_held_to_the_practical_session_limit(self):
+        """An agent can fit its context window and still exceed the session limit that
+        triggered the fan-out. The handler holds each extractor to that limit before any
+        dispatch and records each dispatch's token figure. The extractor plans its part
+        split before the skeleton."""
+        handler = _read(HANDLER)
+        fan_out = _read(FAN_OUT)
+        fit = next((p for p in handler.split("\n\n") if p.startswith("**Per-agent fit.**")), "")
+        extractor_gate = fan_out.split("**Extractor gate**", 1)[1].split("**Scaffolder gate**", 1)[0]
+        scaffolder_gate = fan_out.split("**Scaffolder gate**", 1)[1].split("**Harmonizer gate**", 1)[0]
+        with self.subTest(check="fit bound"):
+            self.assertIn("practical_session_limit", fit)
+            self.assertNotIn("54,000 < context_window", fit)
+        with self.subTest(check="one AGENT_FIT line in the rule and one in the confirmation block"):
+            self.assertEqual(handler.count("AGENT_FIT: {sprint id} S_src="), 2)
+        for name, gate in (("extractor", extractor_gate), ("scaffolder", scaffolder_gate)):
+            with self.subTest(gate=name):
+                self.assertIn("token figure from its completion notice", gate)
+        with self.subTest(check="split planned before the skeleton"):
+            self.assertIn("write the skeleton as parts", _read(EXTRACTOR))
+
+    def test_the_scaffolder_dispatch_units_are_planned_up_front(self):
+        """A sprint with more files than one dispatch may fill stops `PARTIAL` and is
+        resumed. Step 3.5 groups whole sessions into units under the cap, the handler
+        dispatches every unit at once, and each agent checks its own unit's files only."""
+        agent = _read(SCAFFOLDER)
+        handler = _read(PLUGIN / "handlers" / "plan-scaffolding.md")
+        with self.subTest(check="the agent takes an optional unit"):
+            rows = _section(agent, "## Inputs").splitlines()
+            unit = next((line for line in rows if line.startswith("| `unit` |")), "")
+            self.assertIn("absent means the whole sprint", unit)
+        with self.subTest(check="the agent's counts cover its unit"):
+            self.assertIn("unit's files", _section(agent, "## Step 3: RECORD"))
+        with self.subTest(check="units are fixed at Step 3.5"):
+            step = handler.split("## Scaffolding Step 3.5", 1)[1].split("## Scaffolding Step 4:", 1)[0]
+            self.assertIn("scaffold_units", step)
+        with self.subTest(check="one dispatch per unit"):
+            fan_out = _read(FAN_OUT)
+            self.assertIn("Dispatch one `planwise:sprint-scaffolder` per `scaffold_units` row", fan_out)
+            self.assertIn("unit: {scaffold_units row}", fan_out)
+            self.assertIn("SCAFFOLD_UNITS: {sprint id}", handler)
+        with self.subTest(check="the requirements reference agrees"):
+            requirements = _read(PLUGIN / "references" / "session-plan-requirements.md")
+            self.assertIn("per planned unit", requirements)
+
+    def test_the_sprint_wide_files_wait_for_the_session_units(self):
+        """The Sprint Plan and the Sprint Signoff cite step numbers and gates from the
+        task files, so a unit that writes them beside the units writing those tasks has
+        to guess. A split sprint fills them in a close unit, after the other units."""
+        handler = _read(PLUGIN / "handlers" / "plan-scaffolding.md")
+        step = handler.split("## Scaffolding Step 3.5", 1)[1].split("## Scaffolding Step 4:", 1)[0]
+        agent = _read(SCAFFOLDER)
+        with self.subTest(check="Step 3.5 plans a close unit"):
+            self.assertIn("close unit", step)
+            self.assertNotIn("The Sprint Plan goes in `U1`", step)
+        with self.subTest(check="the close unit is dispatched after the session units"):
+            layer = _read(FAN_OUT).split("3. **Scaffolder layer.**", 1)[1].split("4. **Master Plan.**", 1)[0]
+            self.assertIn("after every session unit of that sprint", layer)
+        with self.subTest(check="the close unit reads the finished task files"):
+            self.assertIn("close unit", _section(agent, "## Step 2: FILL"))
+        with self.subTest(check="the harmonizer names the unit"):
+            self.assertNotIn("the sprint's scaffolder |", _read(HARMONIZER))
+
+    def test_the_fit_rule_has_an_exit_when_no_split_reaches_the_bound(self):
+        handler = _read(PLUGIN / "handlers" / "plan-scaffolding.md")
+        self.assertIn("-> fits | split | over", handler)
+
+    def test_step_7_holds_a_token_line_for_every_dispatch(self):
+        """The gates record each dispatch's token figure in the Step 7 block, so the block
+        has to hold a line for it, also for a dispatch that did not return `COMPLETE`."""
+        step = _read(PLUGIN / "handlers" / "plan-scaffolding.md").split("## Scaffolding Step 7", 1)[1]
+        self.assertIn("DISPATCH_TOKENS:", step)
+        self.assertIn("every dispatch of the pass", step)
+
+    def test_a_later_decision_amends_the_execution_input_on_both_paths(self):
+        """The extractor returns before any later decision exists, so the actor that
+        applies the decision amends the EI: this session, or an extractor dispatched
+        again with `answers`. The handler and the extractor both cite the one rule."""
+        extractor = _read(EXTRACTOR)
+        with self.subTest(check="the reference holds the rule"):
+            reference = _read(PLUGIN / "references" / "ei-fidelity.md")
+            self.assertRegex(reference, r"(?m)^## 4\.7 A Later Decision Amends the Execution Input")
+        with self.subTest(check="the handler states it for both paths"):
+            paragraph = next(
+                (p for p in _read(HANDLER).split("\n\n")
+                 if p.startswith("**A decision after an Execution Input is written")),
+                "",
+            )
+            self.assertIn("references/ei-fidelity.md` §4.7", paragraph)
+            self.assertIn("`answers`", paragraph)
+            self.assertIn("lint_execution_input.py", paragraph)
+        with self.subTest(check="the dispatch passes the field"):
+            self.assertRegex(_read(FAN_OUT), r"(?m)^\s+answers: ")
+        with self.subTest(check="the extractor takes the field"):
+            self.assertIn("| `answers` |", _section(extractor, "## Inputs"))
+            self.assertIn("references/ei-fidelity.md` §4.7", extractor)
+        with self.subTest(check="the field also carries a decision no BLOCKED return asked for"):
+            row = next(
+                line for line in _section(extractor, "## Inputs").splitlines()
+                if line.startswith("| `answers` |")
+            )
+            self.assertIn("decision", row)
+            self.assertIn("recorded", row)
+        with self.subTest(check="the reviewer runs the check the reference defines"):
+            self.assertIn(
+                "Check 143 — Superseded EI Sentence With No Extractor Note → references/ei-fidelity.md §4.7",
+                _read(AGENTS / "plan-reviewer.md"),
+            )
+        with self.subTest(check="the task rows that cite an amended file are measured again"):
+            reference = _read(PLUGIN / "references" / "ei-fidelity.md")
+            rule = reference.split("## 4.7 A Later Decision", 1)[1].split("### Reviewer Check 143", 1)[0]
+            self.assertIn("Required Context", rule)
+        with self.subTest(check="an amendment dispatch starts with no marker, so it cannot read as stalled"):
+            stalled = next(
+                p for p in _read(FAN_OUT).split("\n\n") if p.startswith("**Stalled re-dispatch.**")
+            )
+            self.assertIn("started with markers left", stalled)
 
     def test_fill_count_searches_the_marker_not_the_bare_word(self):
         """The Sprint Plan template prose names the word FILL ("CONSUMES FILL"), so a count
         of the bare word reads template prose as a remaining marker. Every file that counts
         markers names `<!-- FILL:` as the search pattern."""
-        handler = _read(PLUGIN / "handlers" / "plan-scaffolding.md")
-        files = {"harmonizer": _read(HARMONIZER), "scaffolder": _read(SCAFFOLDER), "handler": handler}
+        files = {"harmonizer": _read(HARMONIZER), "scaffolder": _read(SCAFFOLDER), "handler": _read(FAN_OUT)}
         for name, text in files.items():
             with self.subTest(file=name):
                 self.assertIn("`<!-- FILL:`", text)

@@ -73,7 +73,11 @@ This step decides whether Steps 4 and 5 run in this session (inline) or dispatch
 
 **The estimate is a floor.** `2 × S_src` omits the plan files the pass writes and the templates it reads. A pass just under the threshold can still exceed the limit, so record the floor, never a claim that the pass fits.
 
-**Per-agent fit.** Each extractor must also fit its own window: `2 × S_src(sprint) + 54,000 < context_window`, with `context_window` read from `config.yaml` as above. So one sprint's sources stay under `(context_window - 54,000) / 2` tokens: 473,000 on a 1M window, 73,000 on a 200K window. Split a sprint over that bound here, before any dispatch.
+**Per-agent fit.** Each extractor must also fit one session: `2 × S_src(sprint) + 54,000 < practical_session_limit`. `S_src(sprint)` is the measured sum of that sprint's primary and reference `source_map` rows. So one sprint's sources stay under `(practical_session_limit - 54,000) / 2` tokens: 173,000 on a 1M window, 23,000 on a 200K window. Split a sprint over that bound here, before any dispatch. A split cannot help when the reference rows alone reach the bound. Keep that sprint, print `over`, and let the user decide at Step 4's question. On a fan-out pass, require one line per sprint in Step 4's Scaffolding Write Confirmation block:
+
+```
+AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over
+```
 
 **Print the verdict.** Write this line into Step 4's Scaffolding Write Confirmation block. The gate is that block's user confirmation, which shows the line beside the file count:
 
@@ -89,6 +93,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 - Each sprint's `source_map` rows `Spec #{N} | {filename} | T{1,2,3} | {absolute path} | {scope}`. `{N}` is that file's Global Source Map number when the plan uses global numbering, never a per-sprint count. `{scope}` is `primary | reference`. Set `reference` when the part says `Scope: Cross-sprint reference` or the Global Source Map's Primary Sprint names another sprint. Set `primary` otherwise. Add its `deferred_targets` rows `{sprint id} | {sprint name}` for every other sprint.
 - Each sprint's `write_set` rows `Path | Task`, and the `cross_sprint_markers` rows `Path | Writers | Region | Disposition`. Step 5's write-set rules govern both. Also the `contract_keys` rows `Key | Kind | Literal | Defining Task | Consuming Tasks`, fixed once and written into the Master Plan's `## Contract Keys`.
 - The pass-level task-output `naming_scheme`, for example `task ordinal`.
+- Each sprint's `scaffold_units` rows `U{k} | session ids | sprint files | file count`. A sprint of at most 8 files is one unit. In a larger sprint, group whole sessions in order, so each session unit holds at most 8 files. A session counts its Orchestration, Recovery file and task files. A session over 8 files is its own unit, and it returns `PARTIAL` once. The Sprint Plan and the Sprint Signoff then form one close unit, because both cite steps and gates from the task files.
 
 ## Scaffolding Step 4: Create Execution Inputs
 
@@ -102,6 +107,8 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 > Per-sprint session count: Sprint-{XX}: K1 sessions, Sprint-{YY}: K2 sessions, ...
 > Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Sprint Plans)
 > FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | inline
+> AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over   (fan-out only, one line per sprint)
+> SCAFFOLD_UNITS: {sprint id} U{k} | {session ids, or close} | <n> files   (fan-out only, one line per unit)
 > Next Action: Write {first file path}
 > ```
 
@@ -121,7 +128,7 @@ Runs when Step 3.5 printed `inline`. For EACH sprint, produce an **Execution Inp
 4. From cross-sprint reference parts, extract ONLY the decisions/conventions this sprint needs
 5. Add Cross-References table tracing each section back to its source
 6. If at/over 22K measured tokens (`python "{plugin_root}/scripts/measure_files.py" {EI file}`), split into parts: `{Abbrev}-S{XX}-Execution-Input-Part-{N}-{Topic}.md`. State the target in bytes beside the token figure, and add a split index when the estimate is within 20% of the ceiling.
-6a. **Write the `Retention:` header line.** After the measurement, compute `(EI tokens + Deferred log tokens) / primary source tokens × 100` to one decimal. Sources from a cross-sprint reference part, or whose Global Source Map Primary Sprint names another sprint, are reference sources, and their tokens are reported, never graded. Write it into Part 1 as `**Retention:** {RETENTION_PCT}%`, directly under the `**Source lines:**` line. The lint rule `retention-threshold` reads that line and warns when it is absent.
+6a. **Write the `Retention:` line and the `Extracted:` figure.** Part 1 holds `**Retention:** {RETENTION_PCT}%` directly under the `**Source lines:**` line before you measure, so filling the figures adds no line. Measure the EI and the Deferred log, then compute `(EI tokens + Deferred log tokens) / primary source tokens × 100` to one decimal. Sources from a cross-sprint reference part, or whose Global Source Map Primary Sprint names another sprint, are reference sources, and their tokens are reported, never graded. Write it into that line. The lint rule `retention-threshold` reads the line and warns when it is absent. Write the `Extracted:` figure of the `**Source lines:**` line from the same measurement: the line count of the file or Part that carries it.
 7. **Before finalizing each section (binding):** (a) for any row citing a project-side backlog item or prior review as authority for a conclusion, read that authority's corrections/acceptance-criteria before compressing — a cited authority that has revised the claim is a HALT, not a footnote (`references/ei-source-promise-integrity.md` §10.4); (b) preserve hedge language verbatim, or record what was measured to resolve it (`references/ei-fidelity.md` §4.5); (c) for any row asserting a state (not just citing a path), re-run the assertion against the live artifact and record the measured value + date inline (`references/scaffolding-hygiene.md` §12.3). (d) for any executable check the EI carries (a query, shell command, `Grep` call or assertion snippet) that a later task or signoff runs verbatim, execute it once against the deployed object and stamp the date, object and value, or mark it UNVERIFIED and name the task that deploys the object (`references/ei-fidelity.md` §4.6).
 8. **Per-sprint consistency gate (binding).** Run it after this sprint's EI and its Deferred / Out-of-Scope Log are written, and before the next sprint's step 1. (a) Set-diff the `Extracted from:` sources against the Cross-References source cells in both directions. The `(informational-only)` exemption of `references/session-plan-requirements.md` applies. (b) Check every Deferred and Out-of-Scope row's redirect target against that file's Deferred/Out-of-Scope Log Requirement. On any finding, repair the file with a whole-file `Write` and re-run the gate. Never start the next sprint with an open finding.
 
@@ -133,89 +140,13 @@ Runs when Step 3.5 printed `inline`. For EACH sprint, produce an **Execution Inp
 - **Cross-sprint reference parts** (e.g., DesignDecisions with `Scope: Cross-sprint reference`): Extract relevant portions into each sprint's EI
 - **Sprint-scoped sources with cross-relevant sections**: If Sprint 02 needs content from a source primarily assigned to Sprint 01, list that source in the EI's `Extracted from:` header like any other source. The Global Source Map in the Master Plan tracks which sources are shared
 
-### Fan-Out Path: Dispatch the Scaffolding Agents
+### When Step 3.5 Printed `fan-out`
 
-Runs when Step 3.5 printed `fan-out`. Steps 4 and 5 then run in this order. This session makes every dispatch, because a spawned agent has no Agent tool.
+Read [plan-scaffolding-Part-2-FanOut.md](plan-scaffolding-Part-2-FanOut.md) now and follow it. It runs Steps 4 and 5 with scaffolding agents, and it holds their dispatch steps, dispatch shapes and gates.
 
-1. **Spec, lint, render.** Write the metadata spec with each task's EI citations as `kind` `"span"` rows: `path` is the sprint's `{Abbrev}-S{XX}-Execution-Input.md`, and `span` is the fixed id, for example `"§3"`. A task reading several sections carries one row per id, never a range. Run `lint-spec`, then `render`, as Step 5's spec paragraph describes. On this path the render comes before any Execution Input, because `render` refuses a non-empty `--out` and the extractors write into the rendered sprint folders.
-2. **Extractor layer.** Dispatch one `planwise:ei-extractor` per sprint, all in one message. Then apply the extractor gate below.
-3. **Scaffolder layer.** Dispatch one `planwise:sprint-scaffolder` per sprint, all in one message, after the WHOLE extractor layer passes its gate. An extractor can defer content to another sprint, so every deferral must be visible before any scaffolder cites a section. Then apply the scaffolder gate.
-4. **Master Plan.** Replace the rendered Master Plan with ONE whole-file `Write` from the scaffolding master plan template, as Step 5 states. Write the Sprint Dependencies ordering edges or `MUST NOT run concurrently` rows and the Computed Write-Set Intersection table into it. Then run `python -B "{plugin_root}/scripts/scaffold_plan.py" writeback --dir {the Exec folder}`. It writes each Sprint Plan's Deliverables total and copies its Master Plan Contract Keys rows. Confirm each Sprint Plan's Contract Keys rows equal the Master Plan rows that name its tasks. Exit 1 is a finding to repair before the harmonizer.
-5. **Harmonizer.** Dispatch one `planwise:scaffold-harmonizer` for the pass, after the Master Plan Write, so its gate grades the final `**Total Sessions:**` line. This dispatch is the fan-out path's Step 9b (see Step 7).
+### A Later Decision Amends an Execution Input
 
-The scaffolders fill the rendered Sprint Plans, Orchestrations, Recovery files and task files. The extractor body carries every inline-path rule above: verbatim extraction, the four binding checks, the split rule, the Cross-References table and the Deferred / Out-of-Scope Log.
-
-**Dispatch shape.** Every dispatch passes `run_in_background: false`. An omitted flag runs the agent in the background, where a prompt for its writes waits for an answer. Never set the flag to `true`. The `prompt` passes only the fields the agent's `## Inputs` table names: ids, absolute paths, the section-id map and the shared-file markers. It never passes a template heading or a rule, because the agent body carries both.
-
-```
-Agent(
-  subagent_type: "planwise:ei-extractor",
-  description: "Extract {Abbrev}-S{XX} Execution Input",
-  run_in_background: false,
-  prompt: "plugin_root: {plugin_root}
-           abbrev: {Abbrev}
-           sprint_id: S{XX}
-           sprint_folder: {abs path}
-           meta_root: {abs Meta-{Abbrev}/}
-           source_map: {rows}
-           ei_sections: {rows}
-           deferred_targets: {rows}
-           spec_path: {abs path}"
-)
-Agent(
-  subagent_type: "planwise:sprint-scaffolder",
-  description: "Fill {Abbrev}-S{XX} plan files",
-  run_in_background: false,
-  prompt: "plugin_root: {plugin_root}
-           planwise_root: {abs path}
-           abbrev: {Abbrev}
-           sprint_id: S{XX}
-           sprint_folder: {abs path}
-           spec_path: {abs path}
-           ei_paths: {extractor OUTPUT_FILES minus the Deferred log}
-           ei_section_map: {extractor EI_SECTION_MAP, verbatim}
-           write_set: {rows}
-           cross_sprint_markers: {rows}
-           contract_keys: {rows}
-           naming_scheme: {scheme}
-           lessons_dir: {abs path}"
-)
-Agent(
-  subagent_type: "planwise:scaffold-harmonizer",
-  description: "Harmonize {Abbrev} scaffold",
-  run_in_background: false,
-  prompt: "plugin_root: {plugin_root}
-           abbrev: {Abbrev}
-           plan_root: {abs Exec-{Abbrev}/}
-           sprint_ids: {S{XX} list}"
-)
-```
-
-Act on each status block by the field names its agent file defines. Never ask an agent for another block shape. A re-dispatch re-runs only that sprint's agent, and the layer barrier holds until it returns.
-
-**Extractor gate** (fields from `agents/ei-extractor.md`):
-
-- `COMPLETE`: diff the `EI_SECTION_MAP` ids against the sprint's `ei_sections`, and dispatch again on a missing or extra id. Record a `RETENTION_PCT` from 80 to 95 as a warning, and each `EMPTY_SECTIONS` id as a gap, for the Step 7 block. Decide for each gap whether its task still needs the section.
-- `PARTIAL`: `RETENTION_PCT` is below 80, or an `EI-PENDING` marker remains. Dispatch again for the same sprint.
-- A return with no status block: the dispatch returned with no `TASK_STATUS:` line, because the agent hit its turn limit before it reported. Count `EI-PENDING` over `sprint_folder` with `Grep` (`output_mode='count'`). At 0, resume the same agent and ask only for Step 3 and Step 4, because `EI_SECTION_MAP` and `RETENTION_PCT` come from them. Above 0, resume it and name the marked section ids, per `references/dispatch-boundary-evidence.md` §4. Dispatch fresh only when the agent cannot be resumed.
-- `BLOCKED`: a missing path or a missing Tier 1 row means restore the input or correct `source_map`, then dispatch again. A revised authority or a scope choice goes to the user through `AskUserQuestion`, and the answer goes into the next dispatch's prompt.
-
-**Scaffolder gate** (fields from `agents/sprint-scaffolder.md`):
-
-- `COMPLETE`: reject any block whose `FILL_REMAINING` or `STRAY_H2` is above 0, and dispatch that sprint again. Then confirm that each `cross_sprint_markers` row appears in every involved Sprint Plan. Check the `contract_keys` rows after the write-back of fan-out step 4, which copies them. Record `SPAN_ROWS_REPOINTED` for the Step 7 block.
-- `PARTIAL`: dispatch again for the same sprint. The scaffolder skips its filled files, so the next dispatch continues where this one stopped.
-- A return with no status block: the dispatch returned with no `TASK_STATUS:` line, because the agent hit its turn limit before it reported. Count `<!-- FILL:` over `sprint_folder` with `Grep` (`output_mode='count'`) and run `scripts/scaffold_plan.py check-headings` over the folder. When both read 0, accept from disk and do not resume. Otherwise resume the same agent with a message that names the files left, per `references/dispatch-boundary-evidence.md` §4. Dispatch fresh only when the agent cannot be resumed.
-- `BLOCKED`: restore a missing input, then dispatch again. Write an absent rendered file from its template, because `render` never writes into a non-empty folder. An `ei_section_map` id that does not resolve means re-dispatch that sprint's extractor first. A user-only choice goes to the user, and the answer goes into the next dispatch's prompt.
-
-**Harmonizer gate** (fields from `agents/scaffold-harmonizer.md`). The verdict comes from `scripts/scaffold_deviations.py`, so accept `COMPLETE` only when `DEVIATIONS_AFTER` reads `A=0 B=0 C=0`, `STRAY_H2` is 0 and `FILL_REMAINING` is 0.
-
-- `COMPLETE`: copy `DEVIATIONS_BEFORE`, `DEVIATIONS_AFTER` and `EDITS_APPLIED` into the Step 7 block.
-- `PARTIAL`: a deviation survived the harmonizer. Repair the content or re-dispatch that sprint's scaffolder, then dispatch the harmonizer again. A cut Recovery file has no `<!-- FILL:` marker, so the scaffolder skips it. Write that file again whole from `templates/recovery.md` and the session's task list.
-- A return with no status block: the dispatch returned with no `TASK_STATUS:` line, because the agent hit its turn limit before it reported. Run `scripts/scaffold_deviations.py`, run `scripts/scaffold_plan.py check-headings`, and count `<!-- FILL:` over `plan_root` with `Grep` (`output_mode='count'`). When they read `A=0 B=0 C=0`, 0 and 0, accept from disk and record `DEVIATIONS_BEFORE` and `EDITS_APPLIED` as `not reported` in the Step 7 block. Otherwise resume the agent, or dispatch fresh. A fresh dispatch restarts from the gate run.
-- `BLOCKED`: a missing `plan_root`, an absent gate script or a gate exit 2 means correct the path, the install or the template, then dispatch again. A `CLASS_C` line means create `Scaffold-{Abbrev}/` (Step 2 owns it), then dispatch again.
-- A mixed output-naming scheme in `ISSUES` is yours to decide. The harmonizer renames no file, so make the renames and their citation sweep yourself.
-
-**Stalled re-dispatch.** If the on-disk `<!-- FILL:` count over the sprint folder does not fall across a re-dispatch or a resume (for the extractor, the `EI-PENDING` count), whether or not a block came back, stop re-dispatching that agent. Finish its remaining work inline under the inline path's rules, and note it in the Step 7 block.
+**A decision after an Execution Input is written (binding, both paths).** A gap decision at the extractor gate, a user's answer to a `BLOCKED` return, or a later scaffold or review decision (Step 10 of `plan-Part-3-VerifyConfirmAndReview.md`) can supersede what a written EI states. On the fan-out path, pass the decision to a re-dispatched extractor as its `answers` field, with its date and where it is recorded. Otherwise this session edits the EI. Either way, apply `references/ei-fidelity.md` §4.7. Then run the inline path's step 8 consistency gate and `scripts/lint_execution_input.py` on that sprint.
 
 ## Scaffolding Step 4.5: Multi-Tier Discovery Extraction
 
@@ -333,7 +264,7 @@ See `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md` §13.4 f
 
 **Shared-context single measurement (mirrors the standard [Step 8c](plan-Part-2-GatherAndGenerate.md#step-8c-validate-token-estimates-bottom-up) pre-pass):** The measure-once/fan-out rule applies equally to scaffolded plans. A sprint's **Execution Input** is by construction cited in every task of the sprint — measure it (or each cited EI section) **ONCE** with `measure_files.py` on the live file, and write the **IDENTICAL** `KiB` / `~Tokens` into every citing task's Required Context row. The same applies to any cross-sprint shared doc (design pins, shared reference files). Never re-guess a shared file's size per task: one wrong guess otherwise replicates into every task subtotal, header, orchestration total, and the sprint total. If an EI or shared doc changes during scaffolding (e.g., a Multi-Part split), re-measure and re-fan the new value into all citing rows.
 
-**Live-tree figure census:** Every live-tree figure the scaffold measures and a task gate or step then asserts (a file count, a split point between parallel tasks, a scan-set size, an asserted line number, a floor figure, a config line, a line-ending tally) is one row of the session orchestration file's Session Start Census. Record the row's artifact, commit and date, and a runnable re-measure command. Mark it `substitute` (the dispatch takes the new value) or `halt` (the figure decides a task's Output paths or a layer's write-target intersection). Write each task gate with the `{census:<name>}` placeholder, never the bare literal. A figure two tasks share is one row, so a split point cannot be read two ways. A plugin cache path is never a figure: write `{plugin_root}`. See `references/verify-before-cite.md` §9.B.24 for the doctrine.
+**Live-tree figure census:** Every live-tree figure the scaffold measures and a task gate or step then asserts (a file count, a split point between parallel tasks, a scan-set size, an asserted line number, a floor figure, a config line, a line-ending tally) is one row of the session orchestration file's Session Start Census. Record the row's artifact, commit and date, and a runnable re-measure command. Mark it `substitute` (the dispatch takes the new value), `pinned` (the figure records the tree before an upstream change lands, such as a file's last commit at scaffold time, so the dispatch keeps the scaffold value) or `halt` (the figure decides a task's Output paths or a layer's write-target intersection). Write each task gate with the `{census:<name>}` placeholder, never the bare literal. A figure two tasks share is one row, so a split point cannot be read two ways. A plugin cache path is never a figure: write `{plugin_root}`. See `references/verify-before-cite.md` §9.B.24 for the doctrine.
 
 **Change-surface census:** For each task that adds a parameter, flag or field, or changes a shared function's side effect, run the four census searches against the live tree, never against the Execution Input's design. They find the definition site, the callers, the tests that reach it, and the documents and manifests that describe it. Write the task's Change-Surface Census section from them. Derive the `**Output:**` line from that section before computing the layer write-target intersection (§17.1 of `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md`). The Tests search also finds the pin tests that parse an edited artifact's shape. Put them on the `**Output:**` line, in Required Context and in the test gate, and record a run of them at the base commit before the first edit. When the task's new option, key or field has a default that differs from its no-op value, also fill the census's Default blast radius row: the existing test groups that need an explicit opt-out and the construction sites that ship the change. Never pair that default with an "existing tests pass unmodified" criterion. See `references/verify-caller-before-complete.md` §6 and §7 for the doctrine and Reviewer Checks 103, 116 and 130.
 
@@ -362,7 +293,7 @@ See `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md` §13.4 f
 >
 > When a file keeps an OPTIONAL section, name it in its template position too. For an Orchestration that is `## Pre-Known Cross-Task Coordination Flags` after `## Task Files`, `## Scaffold Findings` after `## Pre-Known Cross-Task Coordination Flags`, `## User-Action Gate` after `## Post-Session Checklist`, and `## Plan-Specific Sections` as the last H2, which holds unanticipated sections as H3s. For a Sprint Plan that is `## Positive-Control Ledger` after `## Consumes`, and `## Contract Keys` after `## Positive-Control Ledger`. `## Contract Keys` sits before `## Carried-Forward Coordination Flags` in a Master Plan, and before `## References` in a scaffolding Master Plan. `## Scaffold Findings` and `## Positive-Control Ledger` replace the ad-hoc H3s that scaffolders used to add.
 
-**Sprint Plan write-back (inline path).** After the Master Plan is written and every Sprint Plan is filled, run `python -B "{plugin_root}/scripts/scaffold_plan.py" writeback --dir {the Exec folder}`. It writes each Sprint Plan's Deliverables total and copies its Master Plan Contract Keys rows, so leave those lines as rendered. Confirm each Sprint Plan's Contract Keys rows equal the Master Plan rows that name its tasks. Exit 1 is a finding to repair before Step 6.
+**Sprint Plan write-back (inline path).** After the Master Plan is written and every Sprint Plan is filled, run `python -B "{plugin_root}/scripts/scaffold_plan.py" writeback --dir {the Exec folder}`. It writes each Sprint Plan's Deliverables total and copies its Master Plan Contract Keys rows. It also adds the Contract Keys and Consumes producers to the three `Depends On` layers. Leave every line it writes as rendered. Confirm each Sprint Plan's Contract Keys rows equal the Master Plan rows that name its tasks. Exit 1 is a finding to repair before Step 6.
 
 ## Scaffolding Step 6: Validation
 
@@ -381,6 +312,7 @@ Same checklist as standard mode, plus:
 [ ] Every `Extracted from:` source appears in a Cross-References row, and every row's source appears in the header
 [ ] Every Deferred / Out-of-Scope redirect target is a declared sprint or `Out of scope`, and every location a row cites resolves and holds the named content
 [ ] Every Deferred row targeting `Sprint-{YY}` is covered by a section of that sprint's EI
+[ ] Every Execution Input edited after it was written carries an Extractor note under each superseded sentence, and its header counters were re-stamped after the last edit
 [ ] Task file Required Context enumerates individual section numbers with purpose (no ranges)
 [ ] Cross-sprint task references use full Task ID format ({Abbrev}-S{XX}-{YY}-{##})
 [ ] If global numbering used, Global Source Map exists in Master Plan
@@ -410,8 +342,11 @@ Scaffolding path: {inline | fan-out} ({FAN_OUT line from Step 3.5})
 Retention warnings (80-95 %): {sprint and RETENTION_PCT list, or none}
 Empty EI sections: {sprint and §{n} list, or none}
 Span rows repointed: {count, or n/a on the inline path}
+DISPATCH_TOKENS: {agent} {sprint id, unit or pass} <n | not reported> limit=<practical_session_limit>   (fan-out only)
 Deviations: {fan-out: before A=<n> B=<n> C=<n> -> after A=<n> B=<n> C=<n> | inline: pending, Step 9b runs the gate}
 ```
+
+Write one `DISPATCH_TOKENS:` line for every dispatch of the pass, from its completion notice. That includes a `PARTIAL` return, a return with no status block, a re-dispatch, a resume and the harmonizer. A figure over the limit is a finding.
 
 On the fan-out path the harmonizer's `DEVIATIONS_BEFORE` and `DEVIATIONS_AFTER` exist before this block, so copy them. On the inline path the gate has not run yet, so print `pending` and never a total.
 

@@ -19,8 +19,9 @@ Two subcommands share one directory listing as their denominator.
       equal the file count. Exit 0 when every claim equals it, 1 when a claim
       differs (claims listed with both numbers).
 
-Separate the --tasks files with spaces. A --tasks token that holds a comma and
-is not an existing file exits 2.
+Separate the --tasks files and the --terminal names with spaces. A --tasks
+token that holds a comma and is not an existing file exits 2. A --terminal name
+that holds a comma and is not in the listing exits 2.
 
 The listing uses os.scandir and ignores dot-files such as .gitkeep. The listing
 count prints first, so an empty directory reads differently from a clean one.
@@ -117,6 +118,12 @@ def cmd_named(args: argparse.Namespace) -> int:
     names = list_outputs(args.outputs)
     print(f"listing: {len(names)} files in {args.outputs}; task files: {len(args.tasks)}")
     terminal = list(dict.fromkeys(args.terminal))
+    # a comma-joined list reaches argparse glued to one name; a real name may hold a comma
+    glued = [t for t in terminal if "," in t and t not in names]
+    if glued:
+        for t in glued:
+            print(f"error: --terminal name holds a comma: {t}. Separate names with spaces, not commas.")
+        return 2
     absent = [t for t in terminal if t not in names]
     if absent:
         for t in absent:
@@ -154,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="task files separated by spaces, not commas")
     p.add_argument("--side", choices=("producer", "receiver"), required=True)
     p.add_argument("--terminal", nargs="+", default=[], metavar="NAME",
-                   help="Outputs no later session consumes: listed, never counted as unnamed")
+                   help="Outputs no later session consumes, separated by spaces, not commas: "
+                        "listed, never counted as unnamed")
     p.set_defaults(func=cmd_named)
     c = sub.add_parser("count", help="count claims equal the file count")
     c.add_argument("--outputs", required=True)

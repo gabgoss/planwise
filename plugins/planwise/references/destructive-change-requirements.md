@@ -113,9 +113,11 @@ The run handler's Step 4.5 records one state per diff, every session. The diffs 
 
 Recording a state the runner cannot show evidence for is a false report. A local review recorded as `SATISFIED` is one.
 
+**The first live execution** of a destructive path is the first task whose Execution Steps deploy the build and run the host application, or otherwise run the path against real files or data. A task that only wires, builds or tests the path against fixtures is not one.
+
 Route a `DEFERRED` state in this order, before staging:
 
-1. Add a Recovery `Cross-Task Coordination Flags` row. Its Downstream Consumer is the session that owns the first live execution of the destructive path. Its Observation names the changed destructive paths and carries the §10.8 brief, the destructive surfaces by name.
+1. Add a Recovery `Cross-Task Coordination Flags` row. Its Downstream Consumer is the session that owns the first live execution of the destructive path. Its Observation names the changed destructive paths and carries the §10.8 brief, the destructive surfaces by name. Before you name the Downstream Consumer, Grep the downstream task files' Execution Steps for a deploy, launch or real-data run step. Read each hit, and name the session and task of the first live execution in the row. When the downstream session is not scaffolded, take the session from the sprint plan. Then write `first live execution unverified at send` in the Observation.
 2. Re-run the closeout writer, `closeout_session.py`, as a dry run and then with `--apply` (the run handler's Step 4.3 item 1 only), so it routes the new flag to that session's front door. A second run adds only the rows a block lacks.
 3. Run Step 4.4 items 5 and 6, so the Summary names the flag's destination.
 4. Write each diff's state into the Summary's Verification Results row, then stage.
@@ -126,8 +128,8 @@ The gate fires when the diff adds or widens the disposition, not when the path f
 
 The receiving session consumes the flag with no new field or section:
 
-1. Its normal flag routing (the run handler's Step 1.1a) carries the flag into the task that first runs the path. The flag's Observation names the paths and the brief. The receiver reads the commit from the upstream session's Recovery Session Commit Pin, as Step 1.1f already does.
-2. Before that task dispatches, Step 3.1 logs `GATE_PENDING` and stops until the user has run `/code-review ultra` on that upstream diff. It logs the run in the Change Log before dispatch. The same check stops a task that runs a destructive path its own session's diff added, so that session cannot defer.
+1. Its normal flag routing (the run handler's Step 1.1a) carries the flag into the task that first runs the path. The flag's Observation names the paths and the brief. The receiver reads the commit from the upstream session's Recovery Session Commit Pin, as Step 1.1f already does. When no task in the session holds the first live execution, the flag is misrouted. Step 1.1a reports it as a Step 1.2a structural finding. The coherent option forwards the flag to the session that runs the path. Add a new Recovery `Cross-Task Coordination Flags` row for that session, and this session's closeout routes it.
+2. Before the task that first runs the path dispatches, Step 3.1 logs `GATE_PENDING` and stops until the user has run `/code-review ultra` on that upstream diff. It logs the run in the Change Log before dispatch. The same check stops a task that runs a destructive path its own session's diff added, so that session cannot defer.
 3. That session's Step 4.5 records `SATISFIED` for the upstream diff the flag names, with the review's findings and the fix diff.
 
 ### 10.5 A lexical scorer's absent verdict is not evidence of absence: adjudicate before the writer runs

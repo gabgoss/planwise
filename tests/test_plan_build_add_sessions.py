@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import plan_add_sessions
 import plan_build as pb
+import scaffold_plan as sp
 from test_plan_build import (
     GATE_LINE_RE,
     META,
@@ -27,6 +28,7 @@ from test_plan_build import (
     meta_build,
     meta_spec,
 )
+from test_script_fill_session_docs import KEYS_HEAD, plan_bodies, two_sprint_spec
 
 MASTER = "QZX-Master-Plan.md"
 SPRINT = "Sprint-01-LedgerCore/QZX-S01-Sprint-Plan.md"
@@ -316,3 +318,106 @@ def test_a_folder_no_build_wrote_is_refused(grown, tmp_path):
     assert code == 2
     assert "holds no file that QZX-build-manifest.json lists. Fix: " in out
     assert list(empty.iterdir()) == []
+
+
+S02_SPRINT = "Sprint-02-LedgerTail/QZX-S02-Sprint-Plan.md"
+S02_HELD = "Sprint-02-LedgerTail/Session-01-ReadPath"
+S02_NEW = "Sprint-02-LedgerTail/Session-02-WritePath"
+NEW_CONSUMER_ROW = "| `alpha` | function | `alpha_fn` | QZX-S01-01-01 | QZX-S02-02-01 |"
+NEW_PRODUCER_ROW = "| `beta` | column | `beta_col` | QZX-S01-02-01 | QZX-S02-01-01 |"
+
+
+class GrownTwoSprints(Grown):
+    """A built two-sprint plan with one session per sprint, and a spec and bodies that hold two each.
+
+    `later` are the Contract Keys rows the author adds to the Master Plan after the build.
+    """
+
+    def __init__(self, tmp_path, capsys, later=(), built_sprints=2):
+        self.full, small = two_sprint_spec(), two_sprint_spec()
+        small["sprints"] = small["sprints"][:built_sprints]
+        for sprint in small["sprints"]:
+            sprint["sessions"] = sprint["sessions"][:1]
+        self.build = Build(tmp_path, capsys, self.bodies(small, [NEW_CONSUMER_ROW]), small)
+        code, out = self.build.run()
+        assert code in (0, 1), out
+        self.build.spec.write_text(json.dumps(self.full), encoding="utf-8")
+        self.write_bodies([NEW_CONSUMER_ROW, *later])
+
+    @staticmethod
+    def bodies(spec, rows):
+        keys = "\n".join(KEYS_HEAD + rows) + "\n"
+        return plan_bodies(spec, master_keys=False, sections={"MASTER": ("## Contract Keys", keys)})
+
+    def write_bodies(self, rows):
+        for name, body in self.bodies(self.full, rows).items():
+            (self.build.bodies / name).write_bytes(body.encode("utf-8"))
+
+    def read(self, rel):
+        return (self.build.out / rel).read_text(encoding="utf-8")
+
+
+def test_add_sessions_derives_cross_sprint_depends_on(tmp_path, capsys):
+    grown = GrownTwoSprints(tmp_path, capsys)
+    code, out = grown.run("S02-02")
+    assert code in (0, 1), out
+    entry = "cross-sprint: QZX-S01-01-01"
+    task = next((grown.build.out / S02_NEW).glob("QZX-S02-02-01-*.md"))
+    assert f"**Depends On:** {entry}" in task.read_text(encoding="utf-8")
+    rows = [line for line in grown.read(f"{S02_NEW}/QZX-S02-02-Orchestration.md").splitlines()
+            if line.startswith("| 1 |")]
+    assert any(entry in line for line in rows), rows
+    block = [line for line in out.splitlines() if line.startswith(f"BLOCK: {S02_SPRINT}: | 1 | WriteRows")]
+    assert len(block) == 1 and entry in block[0], out
+    assert "depends-on" not in out, out
+    written = {rel: data for rel, data in grown.tree().items() if rel.startswith(f"{S02_NEW}/")}
+    sp.main(["writeback", "--dir", str(grown.build.out)])  # a second derivation over the written tree
+    second = capsys.readouterr().out
+    assert "depends-on" not in second, second
+    assert {rel: data for rel, data in grown.tree().items() if rel.startswith(f"{S02_NEW}/")} == written
+
+
+def test_add_sessions_names_an_existing_task_that_an_added_task_produces_for(tmp_path, capsys):
+    grown = GrownTwoSprints(tmp_path, capsys, later=[NEW_PRODUCER_ROW])
+    stray = grown.build.out / S02_SPRINT.replace("/QZX-", "/Old-QZX-")  # a copy the author left beside the plan
+    stray.write_bytes((grown.build.out / S02_SPRINT).read_bytes())
+    before = grown.tree()
+    code, out = grown.run("S01-02")
+    assert code == 1, out
+    after = grown.tree()
+    assert {rel: after[rel] for rel in before} == before
+    entry = "cross-sprint: QZX-S01-02-01"
+    notes = [line for line in out.splitlines() if line.startswith("NOTE: ") and entry in line]
+    named = {line.split(": ", 2)[1] for line in notes}
+    held = next((grown.build.out / S02_HELD).glob("QZX-S02-01-01-*.md")).name
+    assert {f"{S02_HELD}/{held}", f"{S02_HELD}/QZX-S02-01-Orchestration.md", S02_SPRINT} <= named, out
+    assert all("scaffold_plan.py writeback --dir" in line for line in notes), notes
+
+
+def test_add_sessions_prints_no_task_row_as_a_plan_row_for_its_derived_entry(tmp_path, capsys):
+    both = "| `eta` | column | `eta_col` | QZX-S01-02-01 | QZX-S02-02-01 |"  # both tasks are added by one run
+    grown = GrownTwoSprints(tmp_path, capsys, later=[both])
+    code, out = grown.run("S01-02", "S02-02")
+    assert code in (0, 1), out
+    entry = "cross-sprint: QZX-S01-02-01"
+    assert [line for line in out.splitlines() if line.startswith(f"BLOCK: {S02_SPRINT}: ") and entry in line], out
+    rows = [line for line in out.splitlines() if line.startswith("ADD-ROW: ")]
+    assert not [line for line in rows if "cross-sprint:" in line or "cross-session:" in line], rows
+    for plan, session in ((SPRINT, "QZX-S01-02"), (S02_SPRINT, "QZX-S02-02")):  # the authored rows still print
+        assert [line for line in rows if line.startswith(f"ADD-ROW: {plan}: | 2 | {session} |")], rows
+
+
+def test_add_sessions_names_a_sprint_plan_the_author_added_by_hand(tmp_path, capsys):
+    grown = GrownTwoSprints(tmp_path, capsys, built_sprints=1)
+    code, out = grown.run("S02-01")
+    assert code in (0, 1), out
+    prefix = f"BLOCK: {S02_SPRINT}: "
+    block = [line.removeprefix(prefix) for line in out.splitlines() if line.startswith(prefix)]
+    assert block, out
+    (grown.build.out / S02_SPRINT).write_bytes(("\n".join(block) + "\n").encode("utf-8"))
+    grown.write_bodies([NEW_CONSUMER_ROW, NEW_PRODUCER_ROW])
+    code, out = grown.run("S01-02")
+    assert code == 1, out
+    entry = "cross-sprint: QZX-S01-02-01"
+    named = {line.split(": ", 2)[1] for line in out.splitlines() if line.startswith("NOTE: ") and entry in line}
+    assert S02_SPRINT in named, out

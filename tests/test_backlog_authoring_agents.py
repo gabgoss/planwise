@@ -137,6 +137,30 @@ class BacklogAuthoringAgentContractTests(unittest.TestCase):
             with self.subTest(file=path.name, literal=literal):
                 self.assertIn(literal, _section(_read(path), heading))
 
+    def test_confirmed_metadata_reaches_the_author(self):
+        # A title, priority and abbrev the user confirmed travel by field name:
+        # the caller's candidate block, the preflight's fact sheet, the author.
+        sheet = _section(_read(PREFLIGHT), "## 3. WRITE")
+        author = _read(AUTHOR)
+        for field in ("TITLE", "PRIORITY", "ABBREV"):
+            with self.subTest(field=field):
+                self.assertRegex(sheet, rf"(?m)^{field}: ")
+                self.assertIn(f"`{field}`", _section(author, "## 1. READ"))
+                self.assertIn(f"`{field}`", _section(author, "## 3. WRITE"))
+        self.assertIn(
+            "line for each value the user confirmed or the workflow fixes",
+            _section(_read(PLUGIN / PROCESS_REFERENCE), "## 3."),
+        )
+
+    def test_promote_batch_candidate_block_carries_the_fixed_domain(self):
+        # The workflow fixes the domain of a promotion item. Its candidate block
+        # must say so, or the author drafts a domain of its own.
+        path = PLUGIN / "references" / "lessons-promote-batch-workflow-Part-2-DraftAndWrite.md"
+        self.assertIn(
+            "candidate block carries the line `abbrev: DOC`",
+            _section(_read(path), "### 5.1a"),
+        )
+
     def test_no_agent_names_the_question_tool_or_plan_mode(self):
         for path in ALL_AGENTS:
             text = _read(path)

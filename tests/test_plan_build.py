@@ -583,6 +583,61 @@ def test_rebuild_with_all_bodies_flips_planning_back_to_ready(tmp_path, capsys, 
     assert _master_status(build) == "READY_TO_EXECUTE"
 
 
+# ---- the main-session marker against the authored steps
+
+MARKED_DOC = "S01-02-02"
+STEP_ONE = "<!-- fill: Step 1 - specific action -->\n\n"
+
+
+def _lint_marked(tmp_path, capsys, index, runs_in, step_one=None, skip=()):
+    """Lint a spec whose task MARKED_DOC holds `runs_in`, with `step_one` as the body of its step 1."""
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][1]["tasks"][1]["runs_in"] = runs_in
+    bodies = bodies_set(index, skip)
+    if step_one:
+        name = "QZX-bodies-S01-02.md"
+        head, marked = bodies[name].split(f"<!-- doc: {MARKED_DOC} -->", 1)
+        old = f"{STEP_ONE}Body for {MARKED_DOC}."
+        assert old in marked
+        bodies[name] = f"{head}<!-- doc: {MARKED_DOC} -->{marked.replace(old, STEP_ONE + step_one, 1)}"
+    args = ["lint", "--spec", str(_write_spec(tmp_path, spec)), "--bodies-dir", str(_write_bodies(tmp_path, bodies))]
+    code = pb.main(args)
+    return code, capsys.readouterr().out
+
+
+def test_lint_accepts_a_marker_whose_cited_step_shows_the_cause(tmp_path, capsys, index):
+    code, out = _lint_marked(tmp_path, capsys, index, "main session, because step 1 starts agents",
+                             "Dispatch one agent per row.")
+    assert code == 0, out
+    assert "key=runs_in" not in out
+
+
+@pytest.mark.parametrize("runs_in,fault", [
+    ("main session, because step 1 asks the user", "cites step 1, which names no user"),
+    ("main session, because step 9 starts agents", "cites step 9, which its Execution Steps do not hold"),
+])
+def test_lint_rejects_a_marker_the_authored_steps_do_not_support(tmp_path, capsys, index, runs_in, fault):
+    code, out = _lint_marked(tmp_path, capsys, index, runs_in, "Dispatch one agent per row.")
+    assert code == 2, out
+    assert f"LINT: doc={MARKED_DOC} key=runs_in: **Runs In:** {fault}" in out
+    assert summary(out)["S01-02"] == (0, 1)
+
+
+def test_lint_judges_the_marker_once_the_steps_are_written(tmp_path, capsys, index):
+    skip = {(MARKED_DOC, OBJECTIVE)}  # an unfilled marker outside Execution Steps
+    code, out = _lint_marked(tmp_path, capsys, index, "main session, because step 9 starts agents", skip=skip)
+    assert code == 2, out
+    assert "cites step 9, which its Execution Steps do not hold" in out
+    assert summary(out)["S01-02"] == (1, 1)
+
+
+def test_lint_leaves_the_marker_of_a_task_with_unwritten_steps_unjudged(tmp_path, capsys, index):
+    skip = {(MARKED_DOC, "Step 1 - specific action")}
+    code, out = _lint_marked(tmp_path, capsys, index, "main session, because step 1 asks the user", skip=skip)
+    assert code == 1, out
+    assert "key=runs_in" not in out
+
+
 def test_lint_a_marker_of_another_doc_is_unknown_here(tmp_path, capsys, index):
     other = "session-base value"
     assert any(m[0] == other for m in index[ORCH_DOC]["markers"])

@@ -197,7 +197,7 @@ Fix: Reconcile per references/session-plan-requirements.md §8 | Confidence: HIG
 
 **Scaffolding Session MUST Have:**
 - Orchestration listing which spec parts map to which sprints
-- Two dispatches per sprint to scaffold: one `planwise:ei-extractor` writes that sprint's Execution Input, then a `planwise:sprint-scaffolder` is dispatched for that sprint until `FILL_REMAINING` is 0, each dispatch filling at most 8 files, so a large sprint takes more than one scaffolder dispatch
+- Two layers of dispatches to scaffold: one `planwise:ei-extractor` per sprint writes that sprint's Execution Input, then one `planwise:sprint-scaffolder` per planned unit of at most 8 files fills the plan files. The units are fixed at Step 3.5 and dispatched together
 - One `planwise:scaffold-harmonizer` pass after every sprint is scaffolded, which runs `scripts/scaffold_deviations.py` over the `Exec-{Abbrev}/` folder and harmonizes the deviations it reports
 - Recovery file tracking which sprints have been scaffolded
 
@@ -254,6 +254,21 @@ The planner (`/planwise plan`) MUST evaluate Execution Strategy triggers and dec
 - Session is part of a META Discovery phase
 - Any single task estimates >50K token context load
 - Sequential tasks where one task's output is the next task's input (output-chaining)
+
+**Main-session tasks.** A dispatched task-runner cannot run a task that starts agents, runs a skill or asks the user. Such a task file declares it once, as `**Runs In:** main session, because step {n} {cause}`. `{n}` is a step of the task's Execution Steps, such as 3 or 5b. `{cause}` is `starts agents`, `runs a skill` or `asks the user`, and the step names the agent or dispatch, the slash command or Skill, or the user. The triggers that count, size or chain tasks skip a task with a valid marker. The META Discovery trigger belongs to the session, so no marker removes it. A DELEGATED orchestrator runs a marked task itself and reads only that task's Required Context. The context boundary still holds for every other task. A marked task still loads the main session, so it keeps its own reads small. `scripts/lint_plan_strategy.py` refuses a bad marker, and Check 010 judges the cited step.
+
+> [!constraint] The Marker Lives in the Task File
+> WRONG — the Orchestration claims the exemption, so no step shows the cause:
+> ```
+> **Mode:** DIRECT
+> **Reason:** task 02 must run in the main session.
+> ```
+> CORRECT — the task file carries the marker, and the cited step shows the cause:
+> ```
+> **Runs In:** main session, because step 3 asks the user
+> ## Execution Steps
+> 3. Ask the user which of the two rows to keep.
+> ```
 
 **Planning responsibility:** When the planner declares DELEGATED:
 1. Orchestration Required Context lists ONLY plan files

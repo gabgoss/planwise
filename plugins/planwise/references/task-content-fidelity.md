@@ -700,34 +700,36 @@ A task that asks a runner to copy, quote or transcribe recorded content has a se
 
 **Applies to** any task that quotes, copies or transcribes recorded content: READMEs, runbooks, reports and changelogs. §9.A.1 covers updating Required Context when a prior task changes file structure. This subsection covers the case where the structure is unchanged and the source was never listed.
 
-### 9.A.17 Every file the Execution Steps read has a Required Context row
+### 9.A.17 Every file a step or a Notes line reads has a Required Context row
 
-A task's Required Context table prices what the runner reads. A file that the Execution Steps read, Grep or Edit but the table omits has no cost in the subtotal or in `Estimated Tokens`. The estimate then runs low by that file's size. A prior task's or prior sprint's Recovery file is the usual miss. It costs about 1.3K to 1.8K tokens, and an author sees it as bookkeeping, not as a read.
+Each file that a step or a Notes for Agent line tells the runner to read, Grep or Edit needs a measured Required Context row. A rule section, a Master Plan span and a prior Recovery file are such reads. A block needs no row when the session Orchestration names it and the dispatch pastes it on the `Pinned blocks:` line ([agent-orchestration-delegated.md](agent-orchestration-delegated.md) §1.6.1).
 
-> [!constraint] Give every file the Execution Steps read a measured row
-> WRONG — an Execution Step reads a Recovery file, and the table has no row for it:
+> [!constraint] Give every such read a measured row
+> WRONG — a step reads a Recovery file that has no row:
 > ```markdown
-> 3. Read Key Findings in `{plan_path}/Sprint-{NN}-{Name}/Session-{NN}-{Name}/{ABBREV}-S{NN}-{NN}-Recovery.md` for the prerequisite marker.
+> 3. Read Key Findings in `{plan_path}/.../{ABBREV}-S{NN}-{NN}-Recovery.md` for the prerequisite marker.
 > | 1 | `{template}` | {K} | ~{X}K | {purpose} |
 > ```
-> CORRECT — the same task with a measured row, and the subtotal and `Estimated Tokens` re-derived:
+> CORRECT — a measured row, with subtotal and `Estimated Tokens` re-derived:
 > ```markdown
 > | 2 | `{plan_path}/Sprint-{NN}-{Name}/Session-{NN}-{Name}/{ABBREV}-S{NN}-{NN}-Recovery.md` Key Findings | {K} | ~{X}K | Prerequisite marker read in step 3 |
 > ```
 
-**A baseline pin is the exception.** A DELEGATED later task takes its sprint base from the `Base commit:` line of its spawn prompt. It never reads Recovery for `{ABBREV}_S{NN}_BASE`, so it needs no row. Fix such a read with the `Base commit:` literal, as [gate-diff-baseline-pinning.md](gate-diff-baseline-pinning.md) §8.1 directs. A prerequisite check, or a series-base adoption Grep over Recovery files per §8.4 of that file, is a real read. It needs a file row, or a command-corpus row per §9.A.14.
+**A baseline pin is the exception.** A DELEGATED later task takes its base from its spawn prompt's `Base commit:` line, so it needs no Recovery row for `{ABBREV}_S{NN}_BASE`. Write that literal, per [gate-diff-baseline-pinning.md](gate-diff-baseline-pinning.md) §8.1. A prerequisite check, or a series-base adoption Grep over Recovery files per §8.4 of that file, is a real read and needs a file row or a command-corpus row (§9.A.14).
 
-#### Reviewer Check 123 — Execution Steps Read With No Required Context Row
+Lint Check 54 sees code-span paths in steps, Notes paths a few words after a read verb, and code-span pinned-block names. It skips `_BASE` lines and negated reads. It cannot see a prose read, a placeholder path, or a Notes path after an unjoined code span.
+
+#### Reviewer Check 123 — Step or Notes Read With No Required Context Row
 
 - **Severity / Role / Type:** WARNING (ERROR when the omitted row's measured cost carries the task estimate past its dispatch ceiling) | Task Reviewer | NEW
-- **What:** A path that the Execution Steps Read, Grep or Edit has no row in the Required Context File column (lint Check 54).
-- **Detection:** List every path the Execution Steps Read, Grep or Edit. Leave out paths the task creates and values the spawn prompt injects. Compare the list with the File column. A Recovery read for a `_BASE` name in a DELEGATED later task is a finding whose fix is the `Base commit:` literal.
+- **What:** An unlisted step or Notes read, or a pinned block the dispatch cannot paste (lint Check 54).
+- **Detection:** List each file and pinned block that a step or a Notes line tells the runner to read, prose reads included. Leave out created paths and spawn-prompt values. Compare files with the File column, blocks with the Orchestration and the listed files. A `_BASE` Recovery read in a DELEGATED later task is a finding.
 - **Finding template:**
 ```
-[{WARNING|ERROR}] Execution Steps read a file with no Required Context row
-File: {task file path} | Location: Execution Steps, step {N}
-Issue: step {N} reads {path} (~{measured}K) and Required Context has no row for it | step {N} reads Recovery for {ABBREV}_S{NN}_BASE in a DELEGATED later task
-Fix: Add a measured row and re-derive the subtotal and Estimated Tokens | use the spawn prompt's Base commit: literal | Confidence: HIGH
+[{WARNING|ERROR}] Unlisted step or Notes read
+File: {task file path} | Location: {section}, line {L}
+Issue: reads {path} (~{measured}K) with no row | names pinned block {name}, held by neither | reads Recovery for {ABBREV}_S{NN}_BASE
+Fix: Add the row and re-derive the estimate | pin the block or list its file | use the Base commit: literal | Confidence: HIGH
 ```
 
 ### 9.A.18 Price table-shaped output by column count
@@ -797,7 +799,7 @@ The structural and content reviewers in `/planwise review` MUST surface BLOCKING
 | 10 | Required Context row not measured at row grain | A row disagrees with a live measurement of the span it cites while a sibling row is measured; or a `§` span row carries no resolution; or a command-corpus row was never dry-run; or a size adjective stands in place of a number; or the table has no dated `**Measured:**` footer | §9.A.14 |
 | 11 | Large-file scan hand-reproduced | `context.token_saver: true` AND a task carries a `⚠ PAGED` / `⚠ REFACTOR` annotation with no recorded scan run behind it; or the Step 8c checklist item is ticked with no exit code recorded | §9.A.15 |
 | 12 | Quote source outside Required Context | A task brief demands a verbatim copy or quote of recorded content, and a source file the brief names for any quote is absent from the task's Required Context | §9.A.16 |
-| 13 | Execution Steps read with no Required Context row | A path the Execution Steps Read, Grep or Edit has no row in the task's Required Context File column | §9.A.17 |
+| 13 | Step or Notes read with no Required Context row | An unlisted step or Notes read, or an unpastable pinned block | §9.A.17 |
 | 14 | Table-shaped output with no column term | Schema Pin recount of 20 or more columns, a column-enumerating deliverable, and no column term in Expected Output or the subtotal | §9.A.18 |
 | 15 | Plan-level id with no definition the runner can read | A task names a decision or table id that a Master Plan or plan design file defines, and neither defines it nor lists a file that defines it in Required Context | §9.A.19 |
 | 16 | Conclusion not re-derived from a corrected figure | A brief corrects a figure that a rule, gate or prohibition cites, and the conclusion is neither withdrawn nor kept by a superseding callout | [task-content-fidelity-Part-2-DerivedFigures.md](task-content-fidelity-Part-2-DerivedFigures.md) §9.A.20 |

@@ -650,6 +650,40 @@ class TestExtractHeadings(unittest.TestCase):
         )
 
 
+class TestSectionWordHeading(unittest.TestCase):
+    """`## Section 2: Title`, the form an Execution Input is written in, keys
+    as the bare number, so that a `§2` citation names it."""
+
+    def _read(self, line):
+        (heading,) = extract_headings(line + "\n")
+        return heading.number, heading.title
+
+    def test_word_form_keys_as_the_bare_number(self):
+        self.assertEqual(self._read("## Section 2: Topic (Tasks 1)"), ("2", "Topic (Tasks 1)"))
+        self.assertEqual(self._read("## Section 12: X"), ("12", "X"))
+
+    def test_the_word_without_a_number_stays_unnumbered(self):
+        for line in ("Section Map", "Sections 3", "Section N: Cross-Sprint Conventions"):
+            with self.subTest(line=line):
+                self.assertEqual(self._read(f"## {line}"), (None, line))
+
+    def test_prose_that_starts_with_the_word_stays_unnumbered(self):
+        for line in ("Section 1 of the old report", "Section 3 Changes",
+                     "Section 6 reference (see Part 1)", "Section 2.1 of the report"):
+            with self.subTest(line=line):
+                self.assertEqual(self._read(f"## {line}"), (None, line))
+
+    def test_word_form_number_ends_in_a_colon_a_period_or_the_line(self):
+        for line, number in (("Section 1.2: X", "1.2"), ("Section 2. X", "2"),
+                             ("Section 2.", "2"), ("Section 2", "2"),
+                             ("Section 2:X", "2")):
+            with self.subTest(line=line):
+                self.assertEqual(self._read(f"## {line}")[0], number)
+
+    def test_a_plain_number_reads_as_before(self):
+        self.assertEqual(self._read("## 4. Plain"), ("4", "Plain"))
+
+
 class TestNumberedHeadingIndex(unittest.TestCase):
     """The exact-token index the citation checker and the pair lint read."""
 

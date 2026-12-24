@@ -194,7 +194,7 @@ Each status applies in one case:
 | The gate script is absent | `BLOCKED`, naming the path | Supplies the script, then dispatches again |
 | The gate exits 2 | `BLOCKED`, the gate message in `ISSUES` | Fixes the path, template or plan-file error the message names, then dispatches again |
 | Class C is reported | `BLOCKED`, the `CLASS_C` line in `ISSUES`, Class A and B still repaired | Creates `Scaffold-{Abbrev}/`, then dispatches again |
-| A deviation survives three gate runs | `PARTIAL`, each deviation in `ISSUES` | Repairs the content, or re-dispatches the sprint's scaffolder |
+| A deviation survives three gate runs | `PARTIAL`, each deviation in `ISSUES` | Repairs the content, or re-dispatches the scaffolder of that unit |
 | A Recovery section is absent with its text | `PARTIAL`, the file in `ISSUES`, the file unedited | Writes that file again whole from the template, then dispatches again |
 | A mixed output-naming scheme appears | The scheme finding in `ISSUES`, no rename | Decides the scheme and handles the renames |
 

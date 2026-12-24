@@ -91,7 +91,9 @@ optional and takes the default shown. Any key not listed here is a lint error.
                numbers, or literal strings such as "cross-session: <id>"),
                outputs* (list of paths), required_context* (list of typed rows,
                below), token_budget (absent: the field line is dropped),
-               cross_sprint_refs (absent: dropped),
+               cross_sprint_refs (absent: dropped), runs_in (absent: dropped;
+               "main session, because step {n} {cause}" for a task whose step n
+               needs the main session, as lint_plan_strategy.RUNS_IN_RE reads it),
                optional_sections ([] - task-file OPTIONAL sections to keep)
 
     Required Context rows. The task-file template carries three row forms (a
@@ -170,6 +172,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from lint_plan_strategy import RUNS_IN_CAUSES, RUNS_IN_RE
 from markdown_parser import split_row_cells
 from parse_plans import EXEC_DIR_PREFIX, META_DIR_PREFIX
 from read_limits import estimate_tokens
@@ -178,7 +181,6 @@ from scaffold_render import (
     DEFAULT_TEMPLATES,
     DEFAULTS,
     DERIVED_FILL_NAMES,
-    FENCE_RE,
     FIELD_RE,
     FILL,
     KEEP_COMMENT,
@@ -190,6 +192,7 @@ from scaffold_render import (
     RUNTIME_NAME_RE,
     SELF_LABEL,
     SELF_ROW_RENDERS,
+    SEPARATOR,
     SPRINT,
     SPRINT_INNER,
     TASK,
@@ -209,6 +212,7 @@ from scaffold_render import (
     extract_body,
     fence_step,
     field_sub,
+    footer_separator,
     h_derived,
     h_field,
     header_cells,
@@ -299,7 +303,6 @@ __all__ = [
     "DEFAULTS",
     "DEFAULT_TEMPLATES",
     "DERIVED_FILL_NAMES",
-    "FENCE_RE",
     "FIELD_RE",
     "FILL",
     "KEEP_COMMENT",
@@ -311,6 +314,7 @@ __all__ = [
     "RUNTIME_NAME_RE",
     "SELF_LABEL",
     "SELF_ROW_RENDERS",
+    "SEPARATOR",
     "SPRINT",
     "SPRINT_INNER",
     "TASK",
@@ -334,6 +338,7 @@ __all__ = [
     "extract_body",
     "fence_step",
     "field_sub",
+    "footer_separator",
     "h_derived",
     "h_field",
     "header_cells",
@@ -432,7 +437,7 @@ SCHEMA = {
                 {"optional_sections"}),
     "task": ({"number", "name", "title", "agent", "estimate_k", "depends_on",
               "outputs", "required_context"},
-             {"token_budget", "cross_sprint_refs", "optional_sections"}),
+             {"token_budget", "cross_sprint_refs", "runs_in", "optional_sections"}),
     "rc:path": ({"priority", "path", "kib", "tokens_k", "purpose"}, {"kind"}),
     "rc:span": ({"kind", "priority", "path", "span", "kib", "tokens_k", "purpose"}, set()),
     "rc:command": ({"kind", "priority", "command", "lines", "bytes", "kib", "tokens_k", "purpose"}, set()),
@@ -590,6 +595,12 @@ def _lint_tasks(tasks, ew, opt, root, errors):
                 f"got {json.dumps(t['title'], ensure_ascii=False)}"
             )
         _optional(t, ("task",), opt, tw, errors)
+        runs_in = t.get("runs_in")
+        if runs_in is not None and not (isinstance(runs_in, str) and RUNS_IN_RE.match(runs_in)):
+            errors.append(
+                f"{tw}: 'runs_in' must read \"main session, because step {{n}} {{cause}}\" with a cause of "
+                f"{', '.join(RUNS_IN_CAUSES)}, got {json.dumps(runs_in, ensure_ascii=False)}"
+            )
         if t["agent"] not in AGENTS:
             errors.append(f"{tw}: 'agent' must be Opus, Sonnet or Haiku, got {json.dumps(t['agent'])}")
         if not is_number(t["estimate_k"]):
@@ -687,7 +698,9 @@ def load_name_caps(config_path):
         # and the build's own gates report the broken config.
         config = config_loader.load_config(config_path=Path(config_path))
     except (Exception, SystemExit) as exc:  # noqa: BLE001
-        return dict(DEFAULT_NAME_CAPS), f"cannot read plan_names from {config_path} ({type(exc).__name__}); the default caps apply"
+        # A ValueError's text says what to do, such as which command installs PyYAML.
+        detail = f": {exc}" if isinstance(exc, ValueError) else ""
+        return dict(DEFAULT_NAME_CAPS), f"cannot read plan_names from {config_path} ({type(exc).__name__}{detail}); the default caps apply"
     return config_loader.get_plan_names_config(config), None
 
 
@@ -1075,12 +1088,15 @@ def cmd_writeback(args):
     halves = {p.parent for p in found if PLAN_MASTER_RE.match(p.name)}  # the root and its own Exec- or Meta- half
     changed, notes, findings, sprints = {}, [], [], 0
     for half in sorted(halves):  # each Sprint Plan reads the register of the plan half that holds it
-        own = sorted(p for p in found if p.name.endswith("-Sprint-Plan.md")
-                     and next((f for f in (p.parent, *p.parents) if f in halves), None) == half)
+        held = [p for p in found if next((f for f in (p.parent, *p.parents) if f in halves), None) == half]
+        own = sorted(p for p in held if p.name.endswith("-Sprint-Plan.md"))
+        # The task files and Orchestrations take the derived Depends On entries.
+        sessions = sorted(p for p in held if p.name.endswith("-Orchestration.md") or TASK_FILE_RE.search(p.name))
         master = min(p for p in found if p.parent == half and PLAN_MASTER_RE.match(p.name))
         register = sorted((p for p in found if p.parent == half and "-Master-Plan" in p.name),
                           key=lambda p, m=master: (p != m, p.name))
-        files = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8") for p in [*register, *own]}
+        files = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8")
+                 for p in [*register, *own, *sessions]}
         new, half_notes, half_findings = sprint_writeback(files, re.sub(r"^Meta-|(?:-META)?-Master-Plan\.md$", "", master.name))
         changed.update({rel: text for rel, text in new.items() if text != files[rel]})
         notes, findings, sprints = notes + half_notes, findings + half_findings, sprints + len(own)
@@ -1116,7 +1132,8 @@ def main(argv=None):
     c.add_argument("--templates", default=str(DEFAULT_TEMPLATES))
     k = sub.add_parser("check-scope-line", help="report DELEGATED Orchestrations without exactly one Execute ONLY clause")
     k.add_argument("paths", nargs="+", metavar="PATH")
-    w = sub.add_parser("writeback", help="write the Sprint Plan Deliverables totals and Contract Keys rows of a filled plan")
+    w = sub.add_parser("writeback", help="write the Sprint Plan Deliverables totals and Contract Keys rows, and the "
+                   "cross-session and cross-sprint Depends On entries, of a filled plan")
     w.add_argument("--dir", required=True, help="the plan folder that holds the Master Plan")
     args = ap.parse_args(argv)
     if args.cmd == "writeback":

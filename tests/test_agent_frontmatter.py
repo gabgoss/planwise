@@ -9,18 +9,22 @@ named in the table, every table row matches the file's `effort`, and an agent
 the table lists as inherited sets no `effort`. Every `model`, `effort` and
 `permissionMode` value comes from the set the reference's quick-reference table
 lists, and a YAML boolean is lowercase. No agent names a tool in both its
-`tools` list and its `disallowedTools` list.
+`tools` list and its `disallowedTools` list. The task-runner has no `tools`
+list, its `disallowedTools` list holds every name of `RUNNER_DENIED_TOOLS`, and
+it denies no name of `RUNNER_BUILTIN_TOOLS` and no `mcp__` name.
 
 Input. The real agents folder and `references/agent-authoring.md`. The table
 and the value sets are parsed from the reference at run time, never copied
-into this file.
+into this file. The two task-runner tool sets are typed in this file and are
+never read from the agent file.
 
 The tool names are compared without their specifiers and in every list form:
 a comma list, a YAML block list, a flow list and a quoted value.
 
 Cannot see. The meaning of a pinned level (the table's Basis column), the
 agent body, and any key the reference does not list. It reads no plan and no
-agent outside the plugin.
+agent outside the plugin. It does not see a built-in tool that a later CLI build
+adds, so re-read `RUNNER_DENIED_TOOLS` against the tool list of a new build.
 
 Reference sections pinned. `agent-authoring.md §2` (Required Fields,
 Shipped Effort Levels, Validation Notes) and `agent-authoring.md §2b` (Common
@@ -29,7 +33,8 @@ Configuration Mistakes: a tool in both lists).
 Controls. The live tree passes (positive). A renamed `name`, a removed table
 row, a drifted `effort`, a stray `effort` on an inherited agent, a bad
 `model`, an uppercase boolean, and a tool both granted and denied each fail
-and name the item (mutation). A
+and name the item (mutation). So do a `tools` list on the task-runner, a name
+missing from its deny-list and a needed or `mcp__` tool on that list. A
 file with no frontmatter, and a reference with no table, fail loudly (parse).
 
 Run with:  python -m pytest tests/test_agent_frontmatter.py -q
@@ -61,6 +66,26 @@ DESCRIPTION_MAX = 1024
 BACKTICK_TOKEN_RE = re.compile(r"`([^`]+)`")
 BAD_BOOLEAN_RE = re.compile(r"^(True|TRUE|False|FALSE|Yes|YES|No|NO|On|ON|Off|OFF)$")
 VALUE_FIELDS = ("model", "effort", "permissionMode")
+
+# The task-runner carries no `tools` list, so it inherits the MCP tools of the
+# session. Its deny-list alone narrows the built-in tools.
+RUNNER_DENIED_TOOLS = frozenset({
+    "Agent", "Artifact", "ArtifactCheck", "ArtifactComments", "ArtifactData",
+    "CronCreate", "CronDelete", "CronList", "DesignSync", "EnterWorktree",
+    "ExitWorktree", "LSP", "ListAgents", "ListConnectors", "ListPlugins",
+    "ListSkills", "McpEvents", "Monitor", "PowerShell", "PushNotification",
+    "REPL", "RemoteTrigger", "ReportFindings", "SavePlugin",
+    "SearchMcpRegistry", "SearchPlugins", "SearchSkills", "SendFeedback",
+    "SendToProject", "SendToProjectContext", "SendUserFile",
+    "ShareOnboardingGuide", "Skill", "SuggestConnectors",
+    "SuggestPluginInstall", "SuggestSkills", "TaskCreate", "TaskGet",
+    "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TeamCreate",
+    "TeamDelete", "TodoWrite",
+})
+RUNNER_BUILTIN_TOOLS = frozenset({
+    "Read", "Write", "Edit", "Glob", "Grep", "Bash", "SendMessage",
+    "ToolSearch", "NotebookEdit", "WebFetch", "WebSearch",
+})
 
 
 def _unquote(value: str) -> str:
@@ -230,6 +255,22 @@ def check_tool_lists(agents: dict) -> list:
     return findings
 
 
+def check_runner_reach(agents: dict) -> list:
+    """Return findings where the task-runner's tool reach differs from the typed sets."""
+    fields = agents["task-runner"]
+    findings = []
+    if "tools" in fields:
+        findings.append("task-runner: has a `tools` list, which withholds every MCP tool it does not name")
+    denied = tool_set(fields.get("disallowedTools", ""))
+    for tool in sorted(RUNNER_DENIED_TOOLS - denied):
+        findings.append(f"task-runner: {tool} is missing from disallowedTools")
+    for tool in sorted(RUNNER_BUILTIN_TOOLS & denied):
+        findings.append(f"task-runner: {tool} is in disallowedTools, and the runner needs it")
+    for tool in sorted(name for name in denied if name.startswith("mcp__")):
+        findings.append(f"task-runner: {tool} is in disallowedTools, and a task file may need it")
+    return findings
+
+
 def _live_findings() -> list:
     agents = load_agents(AGENTS)
     text = REFERENCE.read_text(encoding="utf-8")
@@ -239,6 +280,7 @@ def _live_findings() -> list:
         + check_effort_table(agents, pinned, inherited)
         + check_values(agents, parse_value_sets(text))
         + check_tool_lists(agents)
+        + check_runner_reach(agents)
     )
 
 
@@ -289,6 +331,7 @@ class MutationControlTests(unittest.TestCase):
             + check_effort_table(agents, pinned, inherited)
             + check_values(agents, parse_value_sets(self.text))
             + check_tool_lists(agents)
+            + check_runner_reach(agents)
         )
 
     def test_renamed_name_fails(self):
@@ -334,6 +377,35 @@ class MutationControlTests(unittest.TestCase):
         self._edit("ei-extractor", "disallowedTools: NotebookEdit", "disallowedTools: Write, NotebookEdit")
         findings = self._all()
         self.assertTrue(any(f.startswith("ei-extractor:") and "Write" in f for f in findings), findings)
+
+    def test_runner_with_a_tools_list_fails(self):
+        # A `tools` list is an allow-list, so it withholds the MCP tools of the session.
+        self._edit("task-runner", "model: inherit", "tools: Read\nmodel: inherit")
+        self.assertEqual(
+            self._all(),
+            ["task-runner: has a `tools` list, which withholds every MCP tool it does not name"],
+        )
+
+    def test_runner_losing_a_denied_name_fails(self):
+        # Without a `tools` list, a name that leaves the deny-list reaches the runner.
+        self._edit("task-runner", ", TodoWrite", "")
+        self.assertEqual(self._all(), ["task-runner: TodoWrite is missing from disallowedTools"])
+
+    def test_runner_denying_an_mcp_tool_fails(self):
+        # An `mcp__` entry withholds a server from the runner just as a `tools` list did.
+        self._edit("task-runner", "disallowedTools: ", "disallowedTools: mcp__example, ")
+        self.assertEqual(
+            self._all(),
+            ["task-runner: mcp__example is in disallowedTools, and a task file may need it"],
+        )
+
+    def test_runner_denying_a_needed_tool_fails(self):
+        # A task file runs through the built-in tools, so none of them may be denied.
+        self._edit("task-runner", "disallowedTools: ", "disallowedTools: Read, ")
+        self.assertEqual(
+            self._all(),
+            ["task-runner: Read is in disallowedTools, and the runner needs it"],
+        )
 
     def test_overlong_description_fails(self):
         # Breaks agent-authoring.md §2 Required Fields: description is at most 1024 characters.

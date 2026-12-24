@@ -1547,5 +1547,599 @@ class TestCheck17GlobFolderLedPattern(unittest.TestCase):
         self.assertEqual(result.returncode, lint_module.EXIT_ADVISORY_ONLY)
 
 
+class TestCheck86VerdictGateAcceptsFail(unittest.TestCase):
+    """Check 86 reports a gate that expects a match and whose pattern accepts a
+    FAIL verdict line as well as a PASS one, while a criterion requires PASS.
+    Each tree is shaped like the task-file and sprint-plan templates."""
+
+    TASK = "Sprint-01-Alpha/Session-01-Do/Tasks/01-Sonnet-ReviewReport.md"
+    SPRINT_PLAN = "Sprint-01-Alpha/Demo-Sprint-01-Sprint-Plan.md"
+    MASTER_PLAN = "Demo-Master-Plan.md"
+
+    REQUIRES_PASS = "- The review verdict is PASS."
+    NOTE = "# pre-edit: 0; control (scratch copy with the line): 1 → expect 1"
+
+    def _task(self, command, criterion=REQUIRES_PASS, note=NOTE, siblings=(), before=()):
+        lines = []
+        if before:
+            lines += ["> **Before:**", "> ```", *(f"> {line}" for line in before), "> ```"]
+        return "\n".join(
+            [
+                "# Task: Sonnet-ReviewReport",
+                "",
+                "**Output:** `review-report.md`",
+                "",
+                "## Success Criteria",
+                "",
+                criterion,
+                "",
+                "## Verification Commands",
+                "",
+                "> [!verify] Before / After Commands",
+                *lines,
+                "> **After:**",
+                "> ```",
+                f"> {command}",
+                f"> {note}",
+                *(f"> {line}" for line in siblings),
+                "> ```",
+                "",
+            ]
+        )
+
+    def _sprint_plan(self, criterion, command=None):
+        lines = ["# Sprint 01: Alpha", "", "## Exit Criteria", "", criterion, ""]
+        if command is not None:
+            lines += ["```", command, "```", ""]
+        return "\n".join(lines)
+
+    def _findings(self, tree):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in tree.items():
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            findings = lint_plan(Path(tmp), execute=False)
+        return [f for f in findings if f["check"] == 86]
+
+    def _severities(self, tree):
+        return [f["severity"] for f in self._findings(tree)]
+
+    def _assert_task_gates(self, commands, expected):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(self._severities({self.TASK: self._task(command)}), expected)
+
+    def test_task_criterion_and_after_gate_is_error(self):
+        command = 'grep -cE "Verdict: (PASS|FAIL)" review-report.md'
+        findings = self._findings({self.TASK: self._task(command)})
+        self.assertEqual([f["severity"] for f in findings], ["ERROR"])
+        self.assertIn("'Verdict: FAIL'", findings[0]["message"])
+        self.assertIn("line 7 of this file", findings[0]["message"])
+        self.assertIn("references/gate-anchor-outcome-set.md §10.7", findings[0]["message"])
+
+    def test_sprint_plan_exit_criteria_fenced_gate_is_error(self):
+        plan = self._sprint_plan(
+            "- [ ] The review verdict is PASS.",
+            'grep -cE "Verdict: (PASS|FAIL)" review-report.md   # expect 1',
+        )
+        self.assertEqual(self._severities({self.SPRINT_PLAN: plan}), ["ERROR"])
+
+    def test_every_spelling_that_accepts_fail_is_error(self):
+        self._assert_task_gates(
+            [
+                "grep -c 'Verdict: \\(PASS\\|FAIL\\)' review-report.md",
+                'grep -c "Verdict: \\(FAIL\\|PASS\\)" review-report.md',
+                "grep -cE 'Verdict: [A-Z]+' review-report.md",
+                "grep -cE 'Verdict: [A-Z]*' review-report.md",
+                "grep -cE 'Verdict:[[:space:]]*(PASS|FAIL)' review-report.md",
+                "grep -cE '(PASS|FAIL)' review-report.md",
+                "grep -c 'PASS\\|FAIL' review-report.md",
+                "grep -cE '^\\*\\*Gate:\\*\\* (PASS|FAIL)\\r?$' review-report.md",
+                "grep -c -e 'Verdict: PASS' -e 'Verdict: FAIL' review-report.md",
+                "grep -E 'Verdict:' review-report.md | grep -cE 'PASS|FAIL'",
+                "rg -c 'Verdict: (PASS|FAIL)' review-report.md",
+                "Grep pattern='Verdict: (PASS|FAIL)' path='review-report.md' output_mode='count'",
+            ],
+            ["ERROR"],
+        )
+
+    def test_match_flags_are_honoured(self):
+        # -i makes a lower-case pattern match the report's upper-case verdict.
+        self._assert_task_gates(
+            [
+                "grep -ciE 'verdict: (pass|fail)' review-report.md",
+                "grep -cxE 'Verdict: (PASS|FAIL)' review-report.md",
+                "grep -cwE 'Verdict: (PASS|FAIL)' review-report.md",
+            ],
+            ["ERROR"],
+        )
+        # -x and -w each reject the FAIL line that the bare pattern accepts.
+        self._assert_task_gates(
+            ["grep -cE 'Verdict: (PASS|FAI)' review-report.md"], ["ERROR"]
+        )
+        self._assert_task_gates(
+            [
+                "grep -cxE 'Verdict: (PASS|FAI)' review-report.md",
+                "grep -cwE 'Verdict: (PASS|FAI)' review-report.md",
+                "grep -cE 'verdict: (pass|fail)' review-report.md",
+                "grep -cF 'Verdict: (PASS|FAIL)' review-report.md",
+            ],
+            [],
+        )
+
+    def test_success_criteria_row_gate_is_error(self):
+        row = "- [ ] `grep -cE 'Verdict: (PASS|FAIL)' review-report.md` → expect 1"
+        task = self._task("wc -l review-report.md", criterion=f"{self.REQUIRES_PASS}\n{row}",
+                          note="# pre-edit: 0 → expect >=3")
+        self.assertEqual(self._severities({self.TASK: task}), ["ERROR"])
+
+    def test_sprint_plan_criterion_alone_is_warning(self):
+        tree = {
+            self.TASK: self._task(
+                'grep -cE "Verdict: (PASS|FAIL)" review-report.md',
+                criterion="- A review report exists.",
+            ),
+            self.SPRINT_PLAN: self._sprint_plan("- [ ] The review verdict is PASS."),
+        }
+        findings = self._findings(tree)
+        self.assertEqual([f["severity"] for f in findings], ["WARNING"])
+        self.assertIn("Demo-Sprint-01-Sprint-Plan.md", findings[0]["message"])
+
+    def test_master_plan_part_criterion_alone_is_warning(self):
+        for name in (self.MASTER_PLAN, "Demo-Master-Plan-Part-2-Criteria.md"):
+            with self.subTest(name=name):
+                tree = {
+                    self.TASK: self._task(
+                        'grep -cE "Verdict: (PASS|FAIL)" review-report.md',
+                        criterion="- A review report exists.",
+                    ),
+                    name: "# Demo\n\n## Success Criteria\n\n- Every review verdict is PASS.\n",
+                }
+                self.assertEqual(self._severities(tree), ["WARNING"])
+
+    def test_plan_criterion_naming_another_label_is_silent(self):
+        tree = {
+            self.TASK: self._task(
+                'grep -cE "Gate: (PASS|FAIL)" review-report.md',
+                criterion="- A review report exists.",
+            ),
+            self.SPRINT_PLAN: self._sprint_plan("- [ ] The audit status is PASS."),
+        }
+        self.assertEqual(self._severities(tree), [])
+
+    def test_pinned_pass_value_is_silent(self):
+        self._assert_task_gates(['grep -c "Verdict: PASS" review-report.md'], [])
+
+    def test_criterion_that_accepts_both_is_silent(self):
+        task = self._task(
+            'grep -cE "Verdict: (PASS|FAIL)" review-report.md',
+            criterion="- A verdict line, PASS or FAIL, is recorded.",
+        )
+        self.assertEqual(self._severities({self.TASK: task}), [])
+
+    def test_absence_gate_is_silent(self):
+        task = self._task(
+            'grep -cE "Verdict: (PASS|FAIL)" review-report.md',
+            note="# pre-edit: 1; control: 1 → expect 0",
+        )
+        self.assertEqual(self._severities({self.TASK: task}), [])
+
+    def test_inverted_and_narrowed_pipelines_are_silent(self):
+        self._assert_task_gates(
+            [
+                'grep -vcE "Verdict: (PASS|FAIL)" review-report.md',
+                'grep -c --invert-match -E "Verdict: (PASS|FAIL)" review-report.md',
+                'grep -E "Verdict: (PASS|FAIL)" review-report.md | grep -c PASS',
+                'grep -E "Verdict: (PASS|FAIL)" review-report.md | grep -vc FAIL',
+            ],
+            [],
+        )
+
+    def test_pattern_that_reads_no_verdict_value_is_silent(self):
+        self._assert_task_gates(
+            [
+                "grep -c 'Verdict:' review-report.md",
+                "grep -c 'Status' review-report.md",
+                "grep -c '^\\*\\*Gate:\\*\\*' review-report.md",
+                "grep -c '.' review-report.md",
+                "grep -c '^' review-report.md",
+                "grep -cE '[A-Z]+' review-report.md",
+                "grep -c 'A' review-report.md",
+            ],
+            [],
+        )
+
+    def test_unreadable_patterns_are_silent_and_finish(self):
+        self._assert_task_gates(
+            [
+                "grep -cE 'Verdict: (PASS|FAIL' review-report.md",
+                "grep -cE 'Verdict: (PASS|FAIL){4294967296}' review-report.md",
+                "grep -cE '(((Verdict|[A-Z: *])+)+)+@' review-report.md",
+                "grep -cE '" + ".*" * 40 + "@|PASS|FAIL' review-report.md",
+                "grep -cE",
+                "grep -c -f patterns.txt review-report.md",
+                "Grep path='review-report.md' output_mode='count'",
+                "Grep pattern='(((PASS|FAIL|.)+)+)+@' path='review-report.md' output_mode='count'",
+            ],
+            [],
+        )
+
+    VERDICT_GATE = 'grep -cE "Verdict: (PASS|FAIL)" review-report.md'
+
+    def _assert_cases(self, cases):
+        for command, criterion, expected in cases:
+            with self.subTest(command=command, criterion=criterion):
+                task = self._task(command, criterion=criterion)
+                self.assertEqual(self._severities({self.TASK: task}), expected)
+
+    def test_severity_follows_the_verdict_the_criterion_names(self):
+        unrelated = "- All unit tests PASS."
+        status = "grep -cE '^\\*\\*Status:\\*\\* [A-Z]+' review-report.md"
+        gate = "grep -cE 'Gate: (PASS|FAIL)' review-report.md"
+        self._assert_cases(
+            [
+                (status, unrelated, []),
+                ("grep -cE '[A-Z]{3,}' review-report.md", unrelated, []),
+                ("grep -cE '[A-Z]{3,}' review-report.md", self.REQUIRES_PASS, []),
+                ("grep -cE '[A-Z]{4}' review-report.md", self.REQUIRES_PASS, []),
+                ("grep -cE 'Verdict: [A-Z]+' review-report.md", unrelated, []),
+                ("grep -cE 'Audit Verdict: (PASS|FAIL)' review-report.md", unrelated, ["WARNING"]),
+                (gate, unrelated, ["WARNING"]),
+                (gate, "- The gate reads PASS.", ["ERROR"]),
+                (gate, "- All Gates PASS.", ["ERROR"]),
+                (gate, "- The VERDICT is PASS.", ["ERROR"]),
+                (status, "- The status line reads PASS.", ["ERROR"]),
+            ]
+        )
+
+    def test_sibling_gate_that_pins_the_verdict_silences(self):
+        cases = {
+            "pass pin": ['grep -c "Verdict: PASS" review-report.md', "# expect 1"],
+            "fail forbidden": ['grep -c "Verdict: FAIL" ./review-report.md', "# expect 0"],
+            "native pin": [
+                "Grep pattern='Verdict: PASS' path='review-report.md' output_mode='count'",
+                "# expect 1",
+            ],
+            "piped pin": ["grep 'Verdict:' review-report.md | grep -c PASS", "# expect 1"],
+        }
+        for name, siblings in cases.items():
+            with self.subTest(name):
+                task = self._task(self.VERDICT_GATE, siblings=siblings)
+                self.assertEqual(self._severities({self.TASK: task}), [])
+
+    def test_sibling_gate_that_pins_nothing_does_not_silence(self):
+        cases = {
+            "another file": ['grep -c "Verdict: PASS" other.md', "# expect 1"],
+            "another label": ['grep -c "Gate: PASS" review-report.md', "# expect 1"],
+            "label only": ['grep -c "Verdict:" review-report.md', "# expect 1"],
+            "unrelated absence": ['grep -c "TODO" review-report.md', "# expect 0"],
+        }
+        for name, siblings in cases.items():
+            with self.subTest(name):
+                task = self._task(self.VERDICT_GATE, siblings=siblings)
+                self.assertEqual(self._severities({self.TASK: task}), ["ERROR"])
+        with self.subTest("a Before absence reads the tree before the work"):
+            task = self._task(
+                self.VERDICT_GATE, before=['grep -c "Verdict:" review-report.md', "# expect 0"]
+            )
+            self.assertEqual(self._severities({self.TASK: task}), ["ERROR"])
+        with self.subTest("a pin in another file of the plan"):
+            tree = {
+                self.TASK: self._task(self.VERDICT_GATE),
+                self.SPRINT_PLAN: self._sprint_plan(
+                    "- [ ] A report exists.",
+                    'grep -c "Verdict: PASS" review-report.md   # expect 1',
+                ),
+            }
+            self.assertEqual(self._severities(tree), ["ERROR"])
+
+    def test_every_verdict_line_shape_is_probed(self):
+        self._assert_task_gates(
+            [
+                f"grep -cE '{pattern}' review-report.md"
+                for pattern in (
+                    r"\*\*Verdict\*\*: (PASS|FAIL)",
+                    r"^## Verdict: (PASS|FAIL)",
+                    r"^- Verdict: (PASS|FAIL)",
+                    r"^Overall: (PASS|FAIL)",
+                    r"^Overall Verdict: (PASS|FAIL)",
+                    r"^Review verdict: (PASS|FAIL)",
+                    r"\| Verdict \| (PASS|FAIL) \|",
+                    r"^\| Outcome \| (PASS|FAIL) \|",
+                    r"VERDICT: (PASS|FAIL)",
+                    r"^\*\*Verdict:\*\* \*\*(PASS|FAIL)\*\*",
+                    r"^Final answer:[[:space:]]*(PASS|FAIL)",
+                )
+            ]
+            + ["grep -F '| Verdict | ' review-report.md | grep -cE 'PASS|FAIL'"],
+            ["ERROR"],
+        )
+        self._assert_cases(
+            [
+                (
+                    "grep -cE '^Overall: (PASS|FAIL)' review-report.md",
+                    "- The overall outcome is PASS.",
+                    ["ERROR"],
+                ),
+            ]
+        )
+
+    def test_exit_criteria_prose_row_gate_is_checked_once(self):
+        row = '- [ ] `grep -cE "Verdict: (PASS|FAIL)" review-report.md` -> expect 1'
+        for name, rows in {
+            "row": row,
+            "row with a pre-edit line below": f"{row}\n# pre-edit: 0",
+        }.items():
+            with self.subTest(name):
+                plan = self._sprint_plan(f"- [ ] The verdict is PASS.\n{rows}")
+                self.assertEqual(self._severities({self.SPRINT_PLAN: plan}), ["ERROR"])
+
+    def test_leading_stages_are_read_through(self):
+        verdict = "grep -cE 'Verdict: (PASS|FAIL)'"
+        self._assert_task_gates(
+            [
+                f"cat review-report.md | {verdict}",
+                f"head -n 50 review-report.md | {verdict}",
+                f"tail -5 review-report.md | {verdict}",
+                f"tr -d '\\r' < review-report.md | {verdict}",
+                f"grep -v '^#' review-report.md | {verdict}",
+            ],
+            ["ERROR"],
+        )
+        self._assert_task_gates(
+            [
+                f"grep -v 'FAIL' review-report.md | {verdict}",
+                "cat review-report.md | grep -v '^#' | wc -l",
+                f"sed 's/FAIL//' review-report.md | {verdict}",
+            ],
+            [],
+        )
+
+    def test_quiet_search_with_an_exit_expectation_is_a_presence_gate(self):
+        for command in (
+            "grep -qE 'Verdict: (PASS|FAIL)' review-report.md",
+            "rg -q 'Verdict: (PASS|FAIL)' review-report.md",
+            "cat review-report.md | grep --quiet -E 'Verdict: (PASS|FAIL)'",
+        ):
+            for note in ("# expect exit 0", "# expect exit code 0"):
+                with self.subTest(command=command, note=note):
+                    task = self._task(command, note=note)
+                    self.assertEqual(self._severities({self.TASK: task}), ["ERROR"])
+        with self.subTest("an exit of 1 is an absence"):
+            task = self._task(
+                "grep -qE 'Verdict: (PASS|FAIL)' review-report.md", note="# expect exit 1"
+            )
+            self.assertEqual(self._severities({self.TASK: task}), [])
+
+    def test_unspaced_pipe_keeps_its_stage(self):
+        self._assert_task_gates(
+            ['grep -E "Verdict: (PASS|FAIL)" review-report.md|grep -c PASS'], []
+        )
+        self._assert_task_gates(
+            [
+                "grep -c 'Verdict: \\(PASS\\|FAIL\\)' review-report.md|cat",
+                "grep -cE 'Verdict: (PASS|FAIL)' review-report.md||true",
+                "grep -E 'Verdict: (PASS|FAIL)' review-report.md|wc -l",
+            ],
+            ["ERROR"],
+        )
+
+    def test_rg_options_are_read_as_rg_reads_them(self):
+        self._assert_task_gates(
+            [
+                "rg -L -c 'Verdict: (PASS|FAIL)' review-report.md",
+                "rg -c --color never 'Verdict: (PASS|FAIL)' review-report.md",
+                "rg --colors 'match:fg:red' -c 'Verdict: (PASS|FAIL)' review-report.md",
+            ],
+            ["ERROR"],
+        )
+        self._assert_task_gates(
+            [
+                "rg --files-without-match 'Verdict: (PASS|FAIL)' review-report.md",
+                "grep -L -E 'Verdict: (PASS|FAIL)' review-report.md",
+            ],
+            [],
+        )
+
+    def test_hostile_patterns_finish_within_a_time_bound(self):
+        hostile = [
+            ".?" * 60,
+            "(.|)" * 45,
+            "(){300000000}",
+            "(.?){60}",
+            ".{0,90}" * 4,
+            ".*.*.*" + ".{0,3}" * 5,
+            ".*.*.*" + ".?" * 5,
+            "((){100}){100}",
+        ]
+        # Adjacent whitespace repeats are choice points, so many of them are refused.
+        hostile += [" *" * 60, "\\s*" * 60, "[[:space:]]*" * 60]
+        commands = [f"grep -cE '{body}@|PASS|FAIL' review-report.md" for body in hostile]
+        # As many as the bound allows are probed, so this gate is reported.
+        commands.append("grep -cE '" + " *" * 8 + "@|PASS|FAIL' review-report.md")
+        commands.append(
+            "Grep pattern='" + ".?" * 60 + "@|PASS|FAIL' path='review-report.md' output_mode='count'"
+        )
+        # A flat alternation of every verdict word is still probed.
+        commands.append(
+            "grep -cE 'Verdict: (PASS|FAIL|HALT|WRITTEN|COMPLETE|UNCERTAIN)' review-report.md"
+        )
+        siblings = [line for command in commands[1:] for line in (command, "# expect 1")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / self.TASK
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                self._task(commands[0], note="# expect 1", siblings=siblings), encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-B", str(Path(lint_module.__file__)), tmp, "--no-execute"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                timeout=90,
+            )
+        self.assertEqual(result.stdout.count("] Check 86:"), 2, result.stdout)
+
+    def test_criterion_that_offers_both_values_silences_the_own_file(self):
+        offers = [
+            "PASS or FAIL",
+            "PASS, or FAIL",
+            "PASS/FAIL",
+            "PASS|FAIL",
+            "PASS\\|FAIL",
+            "FAIL or PASS",
+            "`PASS` or `FAIL`",
+            "**PASS** / **FAIL**",
+        ]
+        self._assert_cases(
+            [
+                (self.VERDICT_GATE, f"- The verdict is {offer}.\n{self.REQUIRES_PASS}", [])
+                for offer in offers
+            ]
+        )
+        gate = "grep -cE 'Gate: (PASS|FAIL)' review-report.md"
+        self._assert_cases(
+            [
+                # The own-file WARNING stays silent too.
+                (gate, "- All unit tests PASS.\n- The gate reads PASS or FAIL.", []),
+                # A line that names no verdict of the gate offers nothing about it.
+                (
+                    self.VERDICT_GATE,
+                    f"- The log says PASS or FAIL.\n{self.REQUIRES_PASS}",
+                    ["ERROR"],
+                ),
+                # A search written in a criterion offers nothing either.
+                (
+                    self.VERDICT_GATE,
+                    (
+                        "- Grep pattern='Verdict: (PASS|FAIL)' finds the verdict line.\n"
+                        f"{self.REQUIRES_PASS}"
+                    ),
+                    ["ERROR"],
+                ),
+                (self.VERDICT_GATE, "- The verdict is PASS, not FAIL.", ["ERROR"]),
+                (self.VERDICT_GATE, "- The verdict is PASS and never `FAIL`.", ["ERROR"]),
+            ]
+        )
+
+    def test_offer_leaves_the_plan_level_warning(self):
+        tree = {
+            self.TASK: self._task(self.VERDICT_GATE, criterion="- The verdict is PASS or FAIL."),
+            self.SPRINT_PLAN: self._sprint_plan("- [ ] The verdict is PASS."),
+        }
+        self.assertEqual(self._severities(tree), ["WARNING"])
+
+    def test_plan_line_that_names_a_file_counts_only_for_a_gate_that_reads_it(self):
+        task = self._task(self.VERDICT_GATE, criterion="- A review report exists.")
+        cases = {
+            "The verdict in `review-report.md` is PASS.": ["WARNING"],
+            "The verdict in `Session-01/Outputs/review-report.md` is PASS.": ["WARNING"],
+            "`other.md` and `review-report.md` carry a PASS verdict.": ["WARNING"],
+            "The verdict in `{Abbrev}-report.md` is PASS.": ["WARNING"],
+            "The review verdict is PASS, e.g. at signoff.": ["WARNING"],
+            "The verdict in `other-report.md` is PASS.": [],
+            "`Demo-Verdict.md` carries one `VERDICT: GO`, backed by a grade of PASS.": [],
+        }
+        for plan_file in (self.SPRINT_PLAN, self.MASTER_PLAN):
+            for line, expected in cases.items():
+                with self.subTest(plan_file=plan_file, line=line):
+                    tree = {
+                        self.TASK: task,
+                        plan_file: f"# Demo\n\n## Success Criteria\n\n- [ ] {line}\n",
+                    }
+                    self.assertEqual(self._severities(tree), expected)
+        with self.subTest("the cited line is the one about the gate's file"):
+            plan = self._sprint_plan(
+                "- [ ] The verdict in `other.md` is PASS.\n"
+                "- [ ] The verdict in `review-report.md` is PASS."
+            )
+            findings = self._findings({self.TASK: task, self.SPRINT_PLAN: plan})
+            self.assertEqual(len(findings), 1)
+            self.assertIn("line 6 of ", findings[0]["message"])
+        with self.subTest("a gate over a file pattern reads the named file"):
+            tree = {
+                self.TASK: self._task(
+                    'grep -cE "Verdict: (PASS|FAIL)" Outputs/*.md',
+                    criterion="- A review report exists.",
+                ),
+                self.SPRINT_PLAN: self._sprint_plan(
+                    "- [ ] The verdict in `review-report.md` is PASS."
+                ),
+            }
+            self.assertEqual(self._severities(tree), ["WARNING"])
+        with self.subTest("the gate's own file is not filtered"):
+            own = self._task(
+                self.VERDICT_GATE, criterion="- The verdict in `other.md` is PASS."
+            )
+            self.assertEqual(self._severities({self.TASK: own}), ["ERROR"])
+
+    def test_pass_mention_that_requires_nothing_is_not_counted(self):
+        mentions = [
+            "- Recovery carries the verdict and, on PASS, one row.",
+            "- A verdict is never PASS by default.",
+            "- The verdict is not **PASS** yet.",
+            "- The verdict records no `PASS`.",
+            "- If PASS, record the verdict.",
+            "- Record the verdict when PASS.",
+            "- Hold the verdict unless `PASS`.",
+        ]
+        self._assert_cases([(self.VERDICT_GATE, mention, []) for mention in mentions])
+        self._assert_cases(
+            [
+                (self.VERDICT_GATE, "- On PASS, stop. The verdict is PASS.", ["ERROR"]),
+                (self.VERDICT_GATE, "- The sprint closes only when the verdict is PASS.", ["ERROR"]),
+            ]
+        )
+        tree = {
+            self.TASK: self._task(self.VERDICT_GATE, criterion="- A review report exists."),
+            self.SPRINT_PLAN: self._sprint_plan("- [ ] A verdict is never PASS by default."),
+        }
+        self.assertEqual(self._severities(tree), [])
+
+    def test_whitespace_repeats_do_not_hide_a_table_verdict(self):
+        self._assert_task_gates(
+            [
+                f"grep -cE '{pattern}' review-report.md"
+                for pattern in (
+                    r"^\| *Verdict *\| *(PASS|FAIL) *\|",
+                    r"^\|\s*Verdict\s*\|\s*(PASS|FAIL)\s*\|",
+                    r"^\|[[:space:]]*Verdict[[:space:]]+\|[[:blank:]]*(PASS|FAIL) *\|",
+                    "^\\|[ \\t]*Verdict[ \\t]*\\|[ \\t]*(PASS|FAIL)[ \\t]*\\|",
+                )
+            ],
+            ["ERROR"],
+        )
+
+    def test_no_probe_line_holds_two_whitespace_characters_in_a_row(self):
+        # The stall guard counts a whitespace repeat as bounded because of this.
+        filters = lint_module._read_gate(
+            "grep -cE 'Final  answer: |Overall review result\\s+\\|  (PASS|FAIL)' r.md"
+        )[0]
+        lines = list(lint_module._NEUTRAL_PROBES)
+        for prefix, suffix, _ in lint_module._verdict_shapes(lint_module._probe_labels(filters)):
+            lines += [f"{prefix}PASS{suffix}", f"{prefix}FAIL{suffix}"]
+        self.assertIn("Overall review result: PASS", lines)
+        self.assertEqual([line for line in lines if re.search(r"\s\s", line)], [])
+
+    def test_cli_run_reports_the_finding_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / self.TASK
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                self._task('grep -cE "Verdict: (PASS|FAIL)" review-report.md'), encoding="utf-8"
+            )
+            result = subprocess.run(
+                [sys.executable, "-B", str(Path(lint_module.__file__)), tmp, "--no-execute"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+        self.assertEqual(result.stdout.count("] Check 86:"), 1, result.stdout)
+        self.assertEqual(result.returncode, lint_module.EXIT_ERROR_PRESENT)
+
+
 if __name__ == "__main__":
     unittest.main()

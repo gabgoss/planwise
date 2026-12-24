@@ -64,7 +64,7 @@ Author the whole session into `{Abbrev}-bodies-S{XX}-{YY}.md` and its `-part{n}`
 
 Take every marker and heading from the `keys` output. The lint's `MISSING:` lines name the heading each missing marker sits under. Read no file under `{plugin_root}/templates/`, `{plugin_root}/scripts/` or `{plugin_root}/agents/`. Run the plugin's scripts, and never read their source.
 
-1. For each `doc` block, read the metadata spec's entry and the Execution Input sections it cites. Bodies files from an earlier dispatch may already exist. Read them and keep the bodies that still hold.
+1. For each `doc` block, read the metadata spec's entry and the Execution Input sections it cites. Bodies files from an earlier dispatch may already exist. Read them and keep the bodies that still hold. When a task's entry holds `runs_in`, the step it cites in that task's Execution Steps names the agent or dispatch, the Skill or the slash command in backticks, or the user. The lint refuses the task otherwise.
 2. Compose the document with the directives below. Each directive sits alone on one line outside a fence. Name a marker as `keys` prints it, without its braces, and copy a heading exactly as `keys` prints it:
    ```
    <!-- doc: {doc id} -->          opens a document block, once per doc id

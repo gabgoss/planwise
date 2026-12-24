@@ -459,6 +459,11 @@ _STAGE_STEP_RE = re.compile(rf"^(Stage|Step)[ \t]+({_NUMBER_TOKEN})\.?[ \t]*(?::
 # After the token: a closing '.' or ':' (the title may follow with or without a
 # space), or whitespace, or the end of the text.
 _NUMBERED_RE = re.compile(rf"^({_NUMBER_TOKEN})(?:[.:][ \t]*|[ \t]+|$)(.*)$")
+# The word form of an Execution Input heading. It is stricter than the bare
+# form: a ':', a '.' or the end of the text must follow the token, so prose such
+# as "Section 3 Changes" stays unnumbered.
+_SECTION_WORD_RE = re.compile(
+    rf"^Section[ \t]+({_NUMBER_TOKEN})(?::[ \t]*|\.(?:[ \t]+|$)|$)(.*)$")
 
 
 def extract_headings(content: str) -> list[Heading]:
@@ -473,7 +478,9 @@ def extract_headings(content: str) -> list[Heading]:
     LF input give equal results. A heading's number token is parsed from these
     forms: ``15. Title``, ``15: Title``, ``15.1 Title``, ``9.B Title``,
     ``9.B.12 Title``, ``3a. Title``, ``3a.2 Title``, ``3b.archive Title``,
-    ``Stage 8b: Title`` and ``Step 5: Title``. A word glued to a plain number
+    ``Stage 8b: Title``, ``Step 5: Title`` and ``Section 2: Title``. The
+    ``Section`` form keys as the bare number, because an Execution Input's
+    ``§N`` names its ``## Section N:`` heading. A word glued to a plain number
     (``1.Introduction``) is the title. Any other heading is unnumbered. A
     closing run of ``#`` preceded by whitespace is dropped before parsing.
     """
@@ -493,7 +500,7 @@ def extract_headings(content: str) -> list[Heading]:
         number: str | None = None
         title = body
         stage = _STAGE_STEP_RE.match(body)
-        numbered = _NUMBERED_RE.match(body)
+        numbered = _SECTION_WORD_RE.match(body) or _NUMBERED_RE.match(body)
         if stage:
             number = f"{stage.group(1)} {stage.group(2)}"
             title = stage.group(3) or ""
@@ -520,3 +527,71 @@ def numbered_heading_index(headings: list[Heading]) -> dict[str, list[Heading]]:
         if heading.number is not None:
             index.setdefault(heading.number, []).append(heading)
     return index
+
+
+# A fence line, then the section and table readers that skip fenced blocks.
+FENCE_RE = re.compile(r"^(`{3,})(.*)$")
+
+
+def fence_step(line, depth):
+    """Fence stack after `line`: a tuple of the open backtick-run lengths.
+
+    A run shorter than the innermost open run is content. An info-string run
+    opens a level. A bare run closes the innermost level, or opens one when
+    the stack is empty.
+    """
+    m = FENCE_RE.match(line)
+    if not m:
+        return depth
+    run = len(m.group(1))
+    if depth and run < depth[-1]:
+        return depth
+    if m.group(2).strip():
+        return depth + (run,)
+    return depth[:-1] if depth else (run,)
+
+
+def fenced_lines(lines):
+    """Indexes of the lines inside a fence that closes, the fence lines included.
+
+    An opener with no closer before the end of the text is not a fence, so a stray fence
+    hides nothing. Inside a fence that closes, a `## ` line is text.
+    """
+    inside, depth, start = set(), (), 0
+    for i, line in enumerate(lines):
+        new = fence_step(line, depth)
+        if not depth and new:
+            start = i
+        elif depth and not new:
+            inside.update(range(start, i + 1))
+        depth = new
+    return inside
+
+
+def section_span(lines, heading):
+    """(heading line, end) of the H2 section `heading`, or None when the text has no such section.
+
+    A heading line inside a fenced block neither opens nor ends a section (see `fenced_lines`).
+    """
+    fenced, start = fenced_lines(lines), None
+    for i, line in enumerate(lines):
+        if i in fenced:
+            continue
+        if start is None and line.split("<!--")[0].strip() == heading:
+            start = i
+        elif start is not None and re.match(r"#{1,2} ", line):
+            return start, i
+    return None if start is None else (start, len(lines))
+
+
+def data_rows(lines, span):
+    """(first, end) of the data rows of the first table outside a fence in `span`: the rows after the header and separator."""
+    start, end = span
+    fenced = fenced_lines(lines)
+    head = next((i for i in range(start + 1, end) if i not in fenced and lines[i].startswith("|")), None)
+    if head is None:
+        return None
+    stop = first = min(head + 2, end)
+    while stop < end and lines[stop].startswith("|"):
+        stop += 1
+    return first, stop

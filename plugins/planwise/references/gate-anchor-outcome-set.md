@@ -54,6 +54,24 @@ paths: {planwise_root}/{plans_dir}/**
 
 `scripts/lint_gate_checks_plan.py` Check 26 flags a Signoff anchor row that lists two or more outcomes with no matching branch count. §10.10 covers the same defect for a path-set gate's allowed set.
 
+`scripts/lint_verification_gates.py` Check 86 reports one case of Reviewer Check 095 step 4, an accepted set larger than the task's. The case is a gate that expects a match and whose pattern matches a FAIL verdict line as well as a PASS one. Such a gate passes on a failing report.
+
+A PASS-only criterion requires PASS and names no FAIL. A PASS directly after "on", "never", "not", "no", "if", "when" or "unless" requires nothing. A negated FAIL, as in "not FAIL", names no accepted outcome. A criterion names the verdict when it holds the label the gate reads, or the word "verdict".
+
+The finding depends on where the PASS-only criterion sits:
+
+- It is an ERROR when a PASS-only criterion of the gate's own file names the verdict.
+- It is a WARNING when the own-file criterion names no verdict and the pattern itself spells PASS or FAIL.
+- It is a WARNING when a PASS-only criterion of the Sprint Plan or the Master Plan names the verdict. Such a criterion that names files counts only for a gate that reads one of them.
+
+The check is silent in these cases:
+
+- A criterion of the own file names the verdict and offers "PASS or FAIL". This removes the own-file findings only.
+- The pattern stops at the label, or matches any capital word.
+- A sibling gate completes the gate. The sibling sits in the same file and reads the same files. It expects the PASS line and rejects the FAIL line, or it expects no FAIL line.
+- The pattern could backtrack for a long time.
+- No PASS-only criterion applies.
+
 #### Reviewer Check 095 — Anchor Enumerates Fewer Outcome Branches Than Its Task Produces
 
 - **Severity / Role / Type:** WARNING (HIGH confidence) | Verification-Gate Reviewer | NEW

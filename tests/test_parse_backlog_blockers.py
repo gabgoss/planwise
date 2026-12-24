@@ -625,5 +625,35 @@ class TestOrderWithBlockers(unittest.TestCase):
                 self.assert_blockers_first(order, FOURTEEN)
 
 
+class TestBlockerClosure(unittest.TestCase):
+    """`blocker_closure` and `cycle_members` read the same `blocked_by` map."""
+
+    def test_a_chain_is_followed_to_its_end(self):
+        closure = parse_backlog.blocker_closure(["c"], {"c": ["b"], "b": ["a"]})
+        self.assertEqual(closure, ["c", "b", "a"])
+
+    def test_a_diamond_lists_the_shared_blocker_once(self):
+        closure = parse_backlog.blocker_closure(["d"], {"d": ["b", "c"], "b": ["a"], "c": ["a"]})
+        self.assertEqual(closure, ["d", "b", "c", "a"])
+
+    def test_the_given_ids_stay_first_and_in_their_order(self):
+        closure = parse_backlog.blocker_closure(["b", "c"], {"c": ["b"], "b": ["a"]})
+        self.assertEqual(closure, ["b", "c", "a"])
+
+    def test_a_cycle_ends(self):
+        self.assertEqual(parse_backlog.blocker_closure(["a"], {"a": ["b"], "b": ["a"]}), ["a", "b"])
+
+    def test_a_closed_blocker_is_not_in_the_map_and_adds_nothing(self):
+        self.assertEqual(parse_backlog.blocker_closure(["b"], {}), ["b"])
+
+    def test_cycle_members_of_a_pair_leaves_out_the_item_behind_it(self):
+        blocked_by = {"a": ["b"], "b": ["a"], "c": ["a"]}
+        self.assertEqual(parse_backlog.cycle_members(["a", "b", "c"], blocked_by), {"a", "b"})
+
+    def test_cycle_members_of_a_three_cycle(self):
+        blocked_by = {"a": ["c"], "b": ["a"], "c": ["b"]}
+        self.assertEqual(parse_backlog.cycle_members(["a", "b", "c", "d"], blocked_by), {"a", "b", "c"})
+
+
 if __name__ == "__main__":
     unittest.main()

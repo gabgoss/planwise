@@ -178,7 +178,7 @@ Obligation A asks whether a gate can fail. An instrument can pass that test on i
 > 2. **Treat "no output" as a measured zero only when the stand-in proves it searched.** Report the file count on stderr.
 > 3. **Write test fixtures with raw bytes.** A text-mode write on Windows turns each LF into CRLF, so a `\n` pattern fails for the wrong reason.
 >
-> `scripts/lint_gate_grep_tool.py` applies this scan, and its tests pass each refused construct. Any other checker or test double that re-implements `Grep` or `Glob` needs the same scan.
+> `scripts/lint_gate_grep_tool.py` applies this scan, and its tests pass each refused construct. `scripts/lint_gate_glob_tool.py` decides `Glob` by the same method. It refuses a pattern whose anchoring differs between builds and a match list longer than the tool shows. Any other checker or test double that re-implements `Grep` or `Glob` needs the same scan.
 
 ### A syntax gate on an ES-module script
 

@@ -17,10 +17,15 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import closeout_session
 import plan_build
+import resolve_next_session
+import scaffold_plan
 from check_prior_sprint_outputs import resolve_complete_outputs_dirs
 from closeout_session import main
+from test_plan_build import make_spec
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "templates"
 TODAY = "2026-11-23"
@@ -144,7 +149,11 @@ class CloseoutFixture(unittest.TestCase):
         return {p: p.read_bytes() for p in sorted(self.plans.rglob("*")) if p.is_file()}
 
     def run_main(self, *args: str):
-        argv = ["closeout_session.py", "--config", str(self.config), "--session", SESSION, "--date", TODAY, *args]
+        return self.run_argv("--session", SESSION, *args)
+
+    def run_argv(self, *args: str):
+        """One run that names no session itself, so a case can pass `--orchestration` instead."""
+        argv = ["closeout_session.py", "--config", str(self.config), "--date", TODAY, *args]
         old_argv = sys.argv
         sys.argv = argv
         out = io.StringIO()
@@ -179,7 +188,7 @@ class TestHelp(CloseoutFixture):
             sys.argv = old_argv
         self.assertEqual(raised.exception.code, 0)
         text = " ".join(out.getvalue().split())
-        for flag in ("--config", "--session", "--apply"):
+        for flag in ("--config", "--session", "--orchestration PATH", "--apply"):
             self.assertIn(flag, text)
         self.assertIn("writes nothing", text)
 
@@ -507,6 +516,279 @@ class TestStaleAwaitingNoteDropped(CloseoutFixture):
         self.assertIn(b"**Status:** COMPLETE\r\n", raw)
         self.assertNotIn(b"awaiting the matrix sheet", raw)
         self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
+
+
+class TestPlanBuildStagingIgnored(CloseoutFixture):
+    """The plan builder leaves tracked copies under `Plans/Plan-Build/`. They are never plan files."""
+
+    def stage(self) -> dict[Path, bytes]:
+        staging = self.plans / "Plan-Build" / "Alpha-S01" / "staging"
+        shutil.copytree(self.session1, staging / self.session1.name)
+        shutil.copy2(self.orch2, staging / self.orch2.name)
+        shutil.copy2(self.sprint_plan2, staging / self.sprint_plan2.name)
+        # A staged session of a sprint that the plan has not scaffolded yet.
+        shutil.copy2(self.orch2, staging / "ALP-S02-01-Orchestration.md")
+        return {p: p.read_bytes() for p in sorted(staging.rglob("*")) if p.is_file()}
+
+    def test_staging_copies_are_neither_read_nor_written(self):
+        staged = self.stage()
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 1 | ALP-S01-01-02 |", self.text(self.orch2))
+        self.assertIn("| 2 | ALP-S01-01-03 |", self.text(self.sprint_plan2))
+        self.assertEqual({p: p.read_bytes() for p in staged}, staged)
+
+
+class TestOrchestrationOption(CloseoutFixture):
+    """A Meta plan and its Exec plan share one abbreviation, so both hold a session `ALP-S01-01`."""
+
+    def setUp(self):
+        super().setUp()
+        self.twin = self.plans / "AlphaExec"
+        shutil.copytree(self.plans / "Alpha", self.twin)
+
+    def test_the_bare_id_is_refused_and_the_refusal_names_the_option(self):
+        before = self.snapshot()
+        code, out = self.apply()
+        self.assertEqual(code, 1, out)
+        self.assertIn("pass --orchestration", out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_the_orchestration_file_scopes_every_write_to_its_plan(self):
+        before = self.snapshot()
+        code, out = self.run_argv("--orchestration", str(self.orch1), "--apply")
+        self.assertEqual(code, 0, out)
+        changed = [path for path, data in self.snapshot().items() if data != before[path]]
+        self.assertTrue(changed)
+        self.assertEqual([p for p in changed if not p.is_relative_to(self.plans / "Alpha")], [], out)
+        self.assertIn("| 1 | ALP-S01-01-02 |", self.text(self.orch2))
+        self.assertEqual(self.status(self.orch1), "COMPLETE")
+
+    def test_a_session_this_plan_has_not_scaffolded_never_resolves_to_the_twin_plan(self):
+        twin_session = self.twin / "Sprint-02-Later" / "Session-01-Core"
+        twin_session.mkdir(parents=True)
+        twin_orch = twin_session / "ALP-S02-01-Orchestration.md"
+        shutil.copy2(self.orch2, twin_orch)
+        before = twin_orch.read_bytes()
+        code, out = self.run_argv("--orchestration", str(self.orch1), "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 2 | ALP-S01-01-03 | ALP-S02-01 |", self.text(self.sprint_plan2))
+        self.assertEqual(twin_orch.read_bytes(), before)
+
+    def test_a_path_from_the_project_root_is_accepted(self):
+        relative = self.orch1.relative_to(self.root).as_posix()
+        code, out = self.run_argv("--orchestration", relative, "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status(self.orch1), "COMPLETE")
+
+    def test_a_file_that_is_no_session_orchestration_of_the_plans_folder_is_refused(self):
+        staging = self.plans / "Plan-Build" / "staging"
+        shutil.copytree(self.session1, staging)
+        outside = self.root / self.orch1.name
+        shutil.copy2(self.orch1, outside)
+        before = self.snapshot()
+        for path, words in (
+            (self.recovery, "is not a session orchestration file"),
+            (self.session1 / "ALP-S01-09-Orchestration.md", "no orchestration file at"),
+            (staging / self.orch1.name, "is not a plan file under"),
+            (outside, "is not a plan file under"),
+        ):
+            with self.subTest(path=path.name):
+                code, out = self.run_argv("--orchestration", str(path), "--apply")
+                self.assertEqual(code, 1, out)
+                self.assertIn(words, out)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_the_two_ways_to_name_a_session_exclude_each_other(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as both:
+            self.run_main("--orchestration", str(self.orch1))
+        self.assertEqual(both.exception.code, 2)
+
+
+class TestShortTrackingLabels(CloseoutFixture):
+    """A tracking table whose cells read `S01` and `S01-01`, the form `resolve_next_session` also reads."""
+
+    labels = ("S01", "S01-01", "S01-02")
+
+    def build_plan(self):
+        super().build_plan()
+        sprint, first, second = self.labels
+        master = self.text(self.master)
+        master = master.replace("| Sprint-01 | Session-01-Core |", f"| {sprint} | {first} |")
+        master = master.replace("| Sprint-01 | Session-02-Next |", f"| {sprint} | {second} |")
+        self.write_crlf(self.master, master)
+
+    def test_the_existing_row_is_completed_and_the_next_session_sees_it(self):
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        rows = [line for line in self.text(self.master).split("\n") if f"| {self.labels[1]} |" in line]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("✅ COMPLETE", rows[0])
+        lines = resolve_next_session.resolve(self.orch2, self.root)
+        self.assertEqual([line for line in lines if line.startswith("Unfinished earlier:")], [], lines)
+
+
+class TestSpacedTrackingLabels(TestShortTrackingLabels):
+    """Hand-written cells read `Sprint 01` and `Session 01`. The writer and the reader both match them."""
+
+    labels = ("Sprint 01", "Session 01", "Session 02")
+
+
+class TestSprintOverviewCount(CloseoutFixture):
+    def set_overview(self, sessions: str, status: str = "⏳ NOT STARTED", sprint: str = "01"):
+        master = self.text(self.master)
+        row = "| 01 | {SprintName} | {What this sprint delivers} | {count} | ⏳ NOT STARTED |"
+        self.assertEqual(master.count(row), 1)
+        new = f"| {sprint} | Build | Deliver it | {sessions} | {status} |"
+        self.write_crlf(self.master, master.replace(row, new))
+
+    def overview_row(self) -> str:
+        return next(line for line in self.text(self.master).split("\n") if "| Build |" in line)
+
+    def test_a_session_with_two_rows_counts_once(self):
+        row = "| Sprint-01 | Session-02-Next | ⏳ NOT STARTED | - | - |"
+        done = "| Sprint-01 | Session-02-Next | ✅ COMPLETE | - | - |"
+        self.write_crlf(self.master, self.text(self.master).replace(row, f"{done}\n{done}"))
+        self.set_overview("0 / 2")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 2 / 2 |", self.overview_row())
+
+    def test_a_count_is_never_lowered_and_the_report_says_why(self):
+        self.set_overview("3 / 4")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 3 / 4 |", self.overview_row())
+        self.assertIn("kept 3 / 4: the tracking table shows 1 complete", out)
+
+    def test_a_bold_sprint_cell_is_found(self):
+        self.set_overview("0 / 2", sprint="**Sprint-01**")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn("| 1 / 2 |", self.overview_row())
+
+    def test_a_counted_table_with_no_row_for_the_sprint_is_reported(self):
+        self.set_overview("0 / 2", sprint="Build phase")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertIn("no row for Sprint-01 -- count not updated", out)
+
+    def test_the_count_follows_the_complete_tracking_rows(self):
+        self.set_overview("0 / 2 sessions", "⚠️ 0 / 3 gates")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.overview_row(), "| 01 | Build | Deliver it | 1 / 2 sessions | ⚠️ 0 / 3 gates |")
+        again, out = self.apply()
+        self.assertEqual(again, 0, out)
+        self.assertIn("changed: 0 file(s)", out)
+
+    def test_a_plain_total_is_left_alone(self):
+        self.set_overview("2")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.overview_row(), "| 01 | Build | Deliver it | 2 | ⏳ NOT STARTED |")
+
+    def test_more_complete_rows_than_the_total_is_refused_with_nothing_written(self):
+        self.set_overview("0 / 0")
+        before = self.snapshot()
+        code, out = self.apply()
+        self.assertEqual(code, 1, out)
+        self.assertIn("exceed its total 0", out)
+        self.assertEqual(self.snapshot(), before)
+
+
+class TestFlagPathsRebased(CloseoutFixture):
+    flags = (
+        flag_row(1, "ALP-S01-01-02", "follow-up plan Beta", "see [the audit](../ALP-S01-Audit.md#gaps)."),
+        flag_row(2, "ALP-S01-01-03", "follow-up plan Beta", "see ../Missing.md."),
+        flag_row(3, "ALP-S01-01-01", "ALP-S01-02-01", "see `../ALP-S01-Audit.md`"),
+        flag_row(4, "ALP-S01-01-01", "follow-up plan Beta", "see ../ALP-S01-Audit.md:12-20"),
+    )
+
+    def test_a_path_is_rebased_to_the_destination_folder(self):
+        (self.sprint1 / "ALP-S01-Audit.md").write_text("audit\n", encoding="utf-8")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        master = self.text(self.master)
+        self.assertIn("see [the audit](./Sprint-01-Build/ALP-S01-Audit.md#gaps).", master)
+        self.assertIn("see ../Missing.md.", master)
+        self.assertIn("see ./Sprint-01-Build/ALP-S01-Audit.md:12-20", master)
+        # The sibling session folder sits at the same depth, so this path already resolves.
+        self.assertIn("see `../ALP-S01-Audit.md`", self.text(self.orch2))
+        self.assertIn(
+            "flag 1: rebased ../ALP-S01-Audit.md#gaps -> ./Sprint-01-Build/ALP-S01-Audit.md#gaps", out
+        )
+        self.assertIn("flag 2: ../Missing.md does not resolve", out)
+        self.assertNotIn("flag 3: rebased", out)
+        again, out = self.apply()
+        self.assertEqual(again, 0, out)
+        self.assertIn("changed: 0 file(s)", out)
+
+
+class TestFlagBlockKeepsTheFileFooter(unittest.TestCase):
+    """A rendered file ends with its footer. A flag section or row never lands below it."""
+
+    FOOTER = "---\n\n**Next Step:** Execute Task 1\n"
+
+    def setUp(self):
+        files = scaffold_plan.render_all(make_spec(), TEMPLATES)[0]
+        rel = next(key for key in files if key.endswith("-Orchestration.md"))
+        patterns = scaffold_plan.template_heading_sets(TEMPLATES)["orchestration"][0]
+        # the anchor heading is gone, as an orchestration built with `omit_sections` reads
+        self.text = plan_build.omit_section(files[rel], "Post-Session Checklist", patterns)
+        self.assertTrue(self.text.endswith(self.FOOTER), self.text[-200:])
+
+    def add(self, text, source, number):
+        heading, columns, before, intro = closeout_session._BLOCK_SHAPES["orchestration"]
+        row = [str(number), "ALP-S01-01-02", "ALP-S01-02-01", "Keep the order.", "Route it first.", "pending"]
+        return closeout_session.upsert_flag_block(
+            text, heading, columns, source, TODAY, [row], before=before, intro=intro,
+        )
+
+    def test_a_new_section_lands_above_the_footer(self):
+        out, added = self.add(self.text, SESSION, 1)
+        self.assertEqual(added, 1)
+        self.assertIn("## Pre-Known Cross-Task Coordination Flags", out)
+        self.assertTrue(out.endswith("| pending |\n\n" + self.FOOTER), out[-300:])
+        self.assertEqual(out.count("**Next Step:**"), 1)
+
+    def test_a_later_block_of_the_last_section_lands_above_the_footer(self):
+        first, _ = self.add(self.text, SESSION, 1)
+        out, added = self.add(first, "ALP-S01-02", 2)
+        self.assertEqual(added, 1)
+        self.assertLess(out.index(f"### From {SESSION} "), out.index("### From ALP-S01-02 "))
+        self.assertTrue(out.endswith("| pending |\n\n" + self.FOOTER), out[-300:])
+        self.assertEqual(out.count("**Next Step:**"), 1)
+
+    def test_a_row_already_there_leaves_the_text_unchanged(self):
+        first, _ = self.add(self.text, SESSION, 1)
+        self.assertEqual(self.add(first, SESSION, 1), (first, 0))
+
+    def _without_footer_and_divided(self, before_block):
+        """The flagged text with its footer gone and `before_block` written above the session's block."""
+        first, _ = self.add(self.text, SESSION, 1)
+        first = first.removesuffix(self.FOOTER)
+        return first.replace(f"### From {SESSION}", before_block + f"\n### From {SESSION}", 1)
+
+    def test_a_block_below_a_hand_written_separator_is_still_seen(self):
+        text = self._without_footer_and_divided("---\n")
+        self.assertEqual(self.add(text, SESSION, 1), (text, 0))
+
+    def test_a_footer_with_the_colon_outside_the_bold_is_still_a_footer(self):
+        footer = self.FOOTER.replace("**Next Step:**", "**Next Step**:")
+        out, _ = self.add(self.text.replace(self.FOOTER, footer), SESSION, 1)
+        self.assertTrue(out.endswith("| pending |\n\n" + footer), out[-300:])
+
+    def test_a_note_below_a_hand_written_separator_is_not_a_footer(self):
+        for note in ("* Note: keep this.", "**Note:** keep this."):
+            with self.subTest(note=note):
+                text = self.text.removesuffix(self.FOOTER) + f"---\n\n{note}\n"
+                out, _ = self.add(text, SESSION, 1)
+                self.assertLess(out.index(note), out.index("## Pre-Known"), out[-600:])
+
+    def test_a_block_below_a_stranded_footer_is_still_seen(self):
+        text = self._without_footer_and_divided(self.FOOTER)
+        self.assertEqual(self.add(text, SESSION, 1), (text, 0))
 
 
 if __name__ == "__main__":

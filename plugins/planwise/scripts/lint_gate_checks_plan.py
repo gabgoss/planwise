@@ -486,7 +486,7 @@ def _count_sources(command) -> list:
     the one that starts with ``}``."""
     counts: list = []
     group = None
-    for stages in _pipelines(_tokens(command.command) or []):
+    for stages in _pipelines(_tokens(command.executed_text) or []):
         if group is None and stages[0][0] == "{":
             group = []
         if group is not None:
@@ -910,6 +910,34 @@ def _verification_sections(lines: list) -> list:
     return sections
 
 
+def _declared_folder(declared: str, root: Path, repo):
+    """The folder a declared working directory names: ``.`` is the repository
+    root ``repo``, and any other value resolves as ``_resolve_dir`` reads it.
+    None when it does not resolve."""
+    return repo if declared == "." else _resolve_dir(declared, root)
+
+
+def _gate_bases(path: Path, root: Path) -> tuple:
+    """``(default, by_line)`` for the gates of a task file. ``by_line`` maps
+    each command line of a Verification Commands section to the folder that
+    section declares, and ``default`` is the first declared folder, for a
+    gate outside those sections. None stands for no folder: the file is no
+    task file, declares none, or declares one that does not resolve."""
+    if not _is_task_file(path):
+        return None, {}
+    default, by_line, declared_one = None, {}, False
+    repo = _repo_root(path)
+    for section in _verification_sections(_lines(path)):
+        base = None
+        if section["field"]:
+            base = _declared_folder(section["field"][0], root, repo)
+            if not declared_one:
+                default, declared_one = base, True
+        for number, _ in section["commands"]:
+            by_line[number] = base
+    return default, by_line
+
+
 def _section_paths(commands: list) -> list:
     """``(line, token, c_dir)`` for each relative path in a section's command
     lines. ``c_dir`` is the ``git -C`` directory of the command that holds the
@@ -927,15 +955,14 @@ def _section_paths(commands: list) -> list:
 
 def _declared_base_findings(path, rel, root, repo, field, tokens) -> list:
     declared, field_line = field
-    if not tokens:
-        return []
-    base = repo if declared == "." else _resolve_dir(declared, root)
+    base = _declared_folder(declared, root, repo)
     if base is None:
         return [_finding(
             check=34, severity=SEVERITY_UNCERTAIN, file=rel, line=field_line, command=declared,
             message=(
                 f"The Verification Commands block declares the working directory {declared!r}, "
-                "which does not resolve to a folder, so its paths were not checked"
+                "which does not resolve to a folder, so its gates run from the plan root and "
+                "its paths were not checked"
             ),
         )]
     findings = []

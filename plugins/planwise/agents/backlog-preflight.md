@@ -45,7 +45,7 @@ The spawn prompt supplies these fields:
 | `plugin_root` | Absolute path of the plugin root, for script calls |
 | `planwise_root` | Absolute path of the project's planwise directory, holding `config.yaml` |
 | `backlog_dir` | Absolute path of the backlog item directory |
-| candidates | `file` mode: one candidate block per candidate (label, claim, cited paths, criteria, source document). `refine` mode: the item ids |
+| candidates | `file` mode: one candidate block per candidate (label, claim, cited paths, criteria, source document, and any optional `title:`, `priority:` and `abbrev:` lines). `refine` mode: the item ids |
 | `unlanded_blockers` | Optional. Ids of open blockers that carry `refined: true` but are not closed. Their design is written, and their changes are not in the tree. Read each blocker's item file. Prove every criterion against the tree as it is. Name in `NOTES`, within its line cap, each anchor or criterion that a blocker's `## Resolution` steps would change |
 
 In `refine` mode the candidate is the item file itself. Locate it with `Glob pattern='**/BB-{id}-*.md' path='{backlog_dir}'`, then read it with `Read`. Its `## Acceptance Criteria`, its cited `file:line` anchors and its claims are the candidate. An id with no item file is a stop condition (see Failure Semantics).
@@ -141,6 +141,9 @@ Write one file, `{handover_dir}/preflight.md`, with the Write tool. It holds one
 ```
 ### {label or item id}
 DISPOSITION:   HOLDS | RESOLVED | DUPLICATE | ALREADY_MET | PREMISE_FAILS
+TITLE:         {the candidate block's title: line, copied unchanged, or none}
+PRIORITY:      {the candidate block's priority: line, copied unchanged, or none}
+ABBREV:        {the candidate block's abbrev: line, copied unchanged, or none}
 EVIDENCE:      {commit hash and date, duplicate id, or probe result; one line}
 ANCHORS:       {path}:{symbol} -> line {n}            (one per line, or "none")
 CRITERIA:      {n}. {criterion} -- MET|UNMET -- `{command}` -> {output excerpt}
@@ -149,6 +152,8 @@ NOTES:         {at most 3 lines}
 ```
 
 `SOURCE_PINS` carries one line per source file read for that candidate. Take the line count from `wc -l "{path}"`, never from the last line number a `Read` returned, because a read may stop early. Take the first and last line from `Read`. A pin lets the caller detect that a file changed between its own read and this one. Write `none` when the spawn prompt supplied the content directly.
+
+`TITLE`, `PRIORITY` and `ABBREV` carry metadata the caller confirmed or fixed. Copy each one from the candidate block's line of the same name, character for character. Never prove, draft or correct it. Write `none` when the block has no such line, and in `refine` mode.
 
 Write the file once, after every candidate is proved. A candidate that could not be proved still gets a block, with `NOTES` naming what was unreadable.
 

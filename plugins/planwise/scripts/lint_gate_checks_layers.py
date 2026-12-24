@@ -9,7 +9,8 @@ the lint context duck-typed -- it reads only ``plan_root`` and
 ``markdown_files()`` -- and builds its finding with the same six keys the
 linter's ``make_finding`` writes. The sibling modules ``lint_gate_checks_verify``,
 ``lint_gate_checks_dispatch`` and ``dispatch_preflight`` supply the task-file
-reader, the section and table readers and the path helpers.
+reader, the section and table readers and the path helpers, and ``scaffold_depends``
+supplies the one reading of a ``Depends On`` cell and of the register pairs.
 
 Every check here is advisory and reports at WARNING, except Check 57, which reports at
 ERROR because three layers that state one dependency set and disagree cannot all be
@@ -23,22 +24,32 @@ a suite gate, and a per-item native gate with no call budget. Each docstring sta
 predicate, the input and what the check cannot see.
 """
 
+import contextlib
+import functools
+import io
+import os
+import posixpath
 import re
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+import config_loader
 import lint_execution_input_plan
 from dispatch_preflight import (
+    _locator_folders,
+    _output_value,
     bare_path_tokens,
     looks_like_path,
     normalise_path,
     output_paths,
     paths_meet,
+    span_path,
 )
 from lint_gate_checks_commands import _norm
 from lint_gate_checks_dispatch import (
+    _orchestration_files,
     _required_context_rows,
     _section_lines,
     _walk_section,
@@ -58,7 +69,17 @@ from lint_gate_checks_verify import (
     _finding,
     _task_files,
 )
+from scaffold_depends import (
+    ENTRY_NUMBER_RE,
+    MASTER_FILE_RE,
+    _names_number,
+    register_pairs,
+)
+from scaffold_depends import dependency_set as _dependency_set
+from scaffold_depends import describe as _describe
+from scaffold_depends import stated_entries as _stated_entries
 from token_saver_derived import _section_bounds, _token_tables
+from token_saver_scan import config_project_root, resolve_context_path
 from token_saver_writeback import (
     _cells,
     _col,
@@ -67,7 +88,8 @@ from token_saver_writeback import (
     _table_rows,
 )
 
-# --- Check 54: an Execution Step reads a path with no Required Context row (task-content-fidelity.md §9.A.17) ---
+# --- Check 54: an Execution Step or a Notes for Agent line reads a path with no Required Context row
+# (task-content-fidelity.md §9.A.17), or names a pinned block the dispatch cannot reach ---
 _CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _PATH_ARG_RE = re.compile(r"\bpath\s*=\s*(['\"])(.*?)\1")
 _PATH_SUFFIX_RE = re.compile(r"(?:#.*|:\d[\d,\-–]*)\Z")
@@ -77,8 +99,84 @@ _FILE_EXTENSION_RE = re.compile(
 # A path with a placeholder, a glob, a regex operator or a URL scheme names no one file.
 _UNRESOLVED_RE = re.compile(r"[{}<>$*?\[\]()|^\\]|://")
 _NEGATION_RE = re.compile(r"\b(?:WRONG|never|do\s+not|does\s+not|must\s+not)\b", re.IGNORECASE)
+# A last path component made only of extensions names a file type and no file: ``.md``, ``.d.ts``,
+# ``handlers/.md``, and an escaped ``SKILL\.md``, which normalising reads as ``SKILL/.md``. A dot
+# file such as ``.mcp.json`` starts with a name that is no extension, so it stays a path.
+_SUFFIX_ONLY_RE = re.compile(
+    r"(?:\.(?:d|min|test|spec|md|py|json|ya?ml|toml|txt|csv|ini|cfg|sh|ps1|js|ts|template|html))+",
+    re.IGNORECASE,
+)
+_ROOT_PLACEHOLDER_RE = re.compile(r"\{(?:plugin|project|planwise)_root\}")
+_SCRIPT_RE = re.compile(r"\.(?:py|sh|ps1|js|ts)\Z", re.IGNORECASE)
+# The text before a code span that names its script as the thing to run. The run verb counts only
+# where it is clearly a verb: at the start of a clause, or in its ``-s`` form after a subject that
+# can run a script.
+# Anywhere else ``run`` may be a noun, and the script stays a read. After the verb come at most
+# one article (``both`` and ``each`` count as one) and one word.
+_CLAUSE_START = (
+    r"(?:\A[\s>]*(?:(?:[-+]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?|[.,;:!?]\s+|[(|—–]\s*|\s--\s+"
+    r"|\b(?:then|and|or|to|will|must|should|can|may|please)\s+)"
+    r"(?:(?:then|next|first|finally|now|also|again)\s+)*"
+)
+_RUN_BEFORE_RE = re.compile(
+    rf"(?:{_CLAUSE_START}(?:re-?)?(?:run|execute|invoke|call|launch)"
+    r"|\b(?P<subject>[\w-]+)\s+(?:re-?)?(?:runs|executes|invokes|calls|launches))"
+    r"\s+(?:(?:a|an|the|both|each)\s+)?(?:(?P<word>[\w-]+)\s+)?\Z",
+    re.IGNORECASE,
+)
+# The subjects an ``-s`` form counts after. After any other word it may be a plural noun, as in
+# ``git calls`` or ``earlier runs``.
+_RUNNERS = frozenset({
+    "it", "which", "that", "harness", "script", "step", "hook", "runner", "task", "agent", "module", "driver",
+    "workflow", "handler", "job", "gate", "suite", "skill", "command", "loop", "ci",
+})
+# A word between the verb and the span that makes the script something other than the thing run:
+# a preposition, a joining word or a verb that reads or writes it.
+_NOT_THE_SCRIPT = frozenset({
+    "on", "over", "against", "in", "into", "at", "through", "from", "to", "with", "for", "of", "after", "before",
+    "and", "or", "then", "read", "open", "check", "inspect", "see", "review", "view", "compare", "diff", "grep",
+    "edit", "write", "update", "fix", "site", "sites", "output", "results",
+})
 # A step that reads a sprint base marker takes it from the spawn prompt's ``Base commit:`` line.
 _BASE_NAME_RE = re.compile(r"_BASE\b")
+# A section qualifier such as ``§ 2`` or ``§ 3.1``, counted as one word.
+_SECTION_MARK = r"§\s*\w+(?:[.-]\w+)*"
+# A Notes for Agent line that tells the runner to read a file, with the path in a code span at
+# most a few words after the verb.
+_NOTES_READ_RE = re.compile(
+    r"\b(?P<verb>read|re-read|force-read|consult|load|grep|glob)\b\s+(?:(?:the|a|its|this|that)\s+)?"
+    rf"(?P<between>(?:(?:{_SECTION_MARK}|[\w-]+(?:[.'’][\w-]+)*)\s+){{0,3}}?(?:(?:at|in|from|of)\s+)?)"
+    r"`(?P<span>[^`]+)`",
+    re.IGNORECASE,
+)
+# Words between the verb and the span that make it something other than a file to read: its
+# producer after ``by``, or a second verb that runs it.
+_NOT_THE_READ_RE = re.compile(r"\bby\b|\b(?:and|then|or|to)\s+(?:run|execute|invoke|launch)\b", re.IGNORECASE)
+_SEARCH_FOR_RE = re.compile(r"\bfor\b", re.IGNORECASE)
+_SEARCH_PLACE_RE = re.compile(r"\b(?:at|in|from)\s*$", re.IGNORECASE)
+# A further code span joined to that one takes the same verb or the same ``pinned blocks``.
+_JOINED_SPAN_RE = re.compile(
+    rf"(?:\s*{_SECTION_MARK})?\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)`([^`]+)`", re.IGNORECASE
+)
+_NOTES_SKIP_RE = re.compile(
+    r"\b(?:don['’]t|shouldn['’]t|should\s+not|can['’]t|cannot|need\s+not|no\s+need\s+to)\b", re.IGNORECASE
+)
+# Where one clause ends, so that a negation in it says nothing about what follows.
+_CLAUSE_BREAK_RE = re.compile(r"[.;,:]\s|\s(?:—|–|--)\s|\bbut\b", re.IGNORECASE)
+# The capitalised label of a wrong example covers the rest of its line.
+_WRONG_LABEL_RE = re.compile(r"\bWRONG\b")
+# A pinned block is named after the words, between them, or before them unless a bare name
+# follows them.
+_BLOCK_AFTER_RE = re.compile(
+    r"pinned block(?P<plural>s)?(?P<colon>:)?\s+(?:(?:named|called)\s+)?(?P<paren>\()?`(?P<name>[^`]+)`",
+    re.IGNORECASE,
+)
+_BLOCK_INSIDE_RE = re.compile(r"\bpinned\s+`(?P<name>[^`]+)`\s+block\b", re.IGNORECASE)
+_BLOCK_BEFORE_RE = re.compile(
+    r"(?P<spans>(?:`[^`]+`\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+))*`[^`]+`)\s+"
+    r"(?P<words>pinned block(?P<plural>s)?)\b(?!\s+(?:(?:named|called)\s+)?`)",
+    re.IGNORECASE,
+)
 
 
 def _clean_path(token: str) -> str:
@@ -89,30 +187,124 @@ def _clean_path(token: str) -> str:
 def _is_file_path(token: str) -> bool:
     """A code span is a file path when it ends in a known file extension. A bare
     folder name such as ``Archive/`` is not read as a file."""
-    if not token or " " in token or token.startswith("-"):
+    if not token or " " in token or token.startswith("-") or _is_suffix_only(token):
         return False
     return bool(_FILE_EXTENSION_RE.search(token))
 
 
+def _is_suffix_only(token: str) -> bool:
+    return bool(_SUFFIX_ONLY_RE.fullmatch(token.rsplit("/", 1)[-1]))
+
+
 def _is_scope_path(token: str) -> bool:
     """A ``path=`` argument names a file or a folder, so a slash is enough."""
-    if not token or " " in token or token.startswith("-"):
+    if not token or " " in token or token.startswith("-") or _is_suffix_only(token):
         return False
     return "/" in token or bool(_FILE_EXTENSION_RE.search(token))
 
 
+def _names_a_run(before_span: str) -> bool:
+    """True when the text before a code span ends in a run verb that names the span as run."""
+    match = _RUN_BEFORE_RE.search(before_span.replace("*", ""))
+    return (match is not None and (match["subject"] is None or match["subject"].lower() in _RUNNERS)
+            and (match["word"] or "").lower() not in _NOT_THE_SCRIPT)
+
+
 def _step_reads(line: str) -> list:
     """The resolved paths one Execution Step line names, in order and without repeats:
-    each code span that is a file path, and each ``path=`` argument of a tool call."""
+    each code span that is a file path, and each ``path=`` argument of a tool call. A script
+    in a code span that a run verb directly before it names is run and not read, so it is
+    left out."""
     found = []
-    candidates = [(match.group(1), _is_file_path) for match in _CODE_SPAN_RE.finditer(line)]
-    candidates += [(match.group(2), _is_scope_path) for match in _PATH_ARG_RE.finditer(line)]
-    for token, accepts in candidates:
+    candidates = [(match.group(1), _is_file_path, match.start()) for match in _CODE_SPAN_RE.finditer(line)]
+    candidates += [(match.group(2), _is_scope_path, None) for match in _PATH_ARG_RE.finditer(line)]
+    for token, accepts, span_start in candidates:
         path = _clean_path(token)
         if not accepts(path) or _UNRESOLVED_RE.search(path) or path in found:
             continue
+        if span_start is not None and _SCRIPT_RE.search(path) and _names_a_run(line[:span_start]):
+            continue
         found.append(path)
     return found
+
+
+def _plain(line: str) -> str:
+    """``line`` without the bold and italic stars that stand outside its code spans."""
+    return "`".join(part if index % 2 else part.replace("*", "") for index, part in enumerate(line.split("`")))
+
+
+def _notes_prose(numbered):
+    """``(number, text)`` as a reader of the prose sees it: no HTML comment text, and no bold or
+    italic marker outside a code span."""
+    return ((number, _plain(line)) for number, line in _outside_comments(numbered))
+
+
+def _asks_no_read(match) -> bool:
+    """True when the words between a read verb and its span make the span something other than
+    a file to read, such as the term a ``grep for`` searches."""
+    between = match["between"]
+    if _NOT_THE_READ_RE.search(between):
+        return True
+    return (match["verb"].lower() in ("grep", "glob") and _SEARCH_FOR_RE.search(between) is not None
+            and _SEARCH_PLACE_RE.search(between) is None)
+
+
+def _notes_reads(line: str) -> list:
+    """The resolved paths one Notes for Agent line tells the runner to read, in order and
+    without repeats. A read its own clause negates is left out."""
+    found = []
+    for match in _NOTES_READ_RE.finditer(line):
+        if _negated(line, match.start()) or _asks_no_read(match):
+            continue
+        span, end = match["span"], match.end()
+        while span is not None:
+            path = _clean_path(span)
+            if _is_file_path(path) and not _UNRESOLVED_RE.search(path) and path not in found:
+                found.append(path)
+            joined = _JOINED_SPAN_RE.match(line, end)
+            span, end = (joined.group(1), joined.end()) if joined else (None, end)
+    return found
+
+
+def _named_blocks(line: str):
+    """Yield ``(start, name)`` for each pinned block the line names in a code span. The plural
+    ``pinned blocks`` carries every span of a joined list. A file name is not taken as a block
+    unless it is the one name written right after the words. A span after a colon or in
+    brackets is not the block when a name stands before the words."""
+    named_before = set()
+    for match in _BLOCK_BEFORE_RE.finditer(line):
+        names = _CODE_SPAN_RE.findall(match["spans"])
+        for name in names if match["plural"] else names[-1:]:
+            if not _is_file_path(_clean_path(name)):
+                named_before.add(match.start("words"))
+                yield match.start(), name
+    for match in _BLOCK_AFTER_RE.finditer(line):
+        if (match["colon"] or match["paren"]) and match.start() in named_before:
+            continue
+        if not (match["paren"] and _is_file_path(_clean_path(match["name"]))):
+            yield match.start(), match["name"]
+        joined = _JOINED_SPAN_RE.match(line, match.end()) if match["plural"] else None
+        while joined:
+            if not _is_file_path(_clean_path(joined.group(1))):
+                yield match.start(), joined.group(1)
+            joined = _JOINED_SPAN_RE.match(line, joined.end())
+    for match in _BLOCK_INSIDE_RE.finditer(line):
+        yield match.start(), match["name"]
+
+
+def _negated(line: str, start: int) -> bool:
+    """True when the clause that leads to ``start`` says not to do what follows, or the line
+    labels it as the wrong example."""
+    before = line[:start]
+    if _WRONG_LABEL_RE.search(before):
+        return True
+    clause = _CLAUSE_BREAK_RE.split(before)[-1]
+    return bool(_NEGATION_RE.search(clause) or _NOTES_SKIP_RE.search(clause))
+
+
+def _holds(text: str, block: str) -> bool:
+    """True when ``text`` names ``block`` as a whole word, in any letter case."""
+    return re.search(rf"(?<![\w-]){re.escape(block)}(?![\w-])", text, re.IGNORECASE) is not None
 
 
 def _row_paths(cells) -> list:
@@ -137,27 +329,143 @@ def _row_covers(row_path: str, read_path: str) -> bool:
     return row_path.endswith("/") and read_path.startswith(row_path)
 
 
+@functools.lru_cache(maxsize=16)
+def _lint_config(plan_root: Path):
+    """The config above ``plan_root``, or None. The walk lists every parent folder, so it runs
+    once for one plan."""
+    return config_loader.find_config_upward(plan_root)
+
+
+@functools.lru_cache(maxsize=16)
+def _lint_project_root(plan_root: Path) -> Path:
+    """The project root of the config above ``plan_root``, or ``plan_root`` when none reads."""
+    found = _lint_config(plan_root)
+    if found is not None:
+        # A config that cannot be read names no root, and the lint still runs.
+        with contextlib.suppress(Exception, SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            return config_project_root(config_loader.load_config(config_path=found))
+    return plan_root.resolve()
+
+
+def _file_place(token: str, task_path: Path, plan_root: Path):
+    """Where ``token`` points, as one comparable path, or None when its spelling differs from
+    the disk in letter case. A ``../`` token is read from the task's folder. Any other token is
+    resolved as a Required Context cell is, and from the project root when no file exists yet,
+    because a plan is linted before its outputs are written. Each part that exists must match
+    in exact letter case: a file system that ignores case resolves a spelling that fails on one
+    that does not."""
+    parts = Path(token).parts
+    if not parts or Path(token).is_absolute():
+        return None
+    project_root = _lint_project_root(plan_root)
+    if token.startswith("../"):
+        base = task_path.parent
+    else:
+        found = resolve_context_path(token, task_path, plan_root, project_root)
+        under = found is not None and len(found.parts) > len(parts)
+        base = found.parents[len(parts) - 1] if under else project_root
+    current = base.resolve()
+    for part in parts:
+        if part == "..":
+            current = current.parent
+            continue
+        try:
+            if (current / part).exists() and part not in os.listdir(current):
+                return None
+        except OSError:
+            return None
+        current = current / part
+    return os.path.normcase(os.path.realpath(current)) if current.is_file() else str(current)
+
+
+def _names_listed_file(path: str, listed, task_path: Path, plan_root: Path, places: dict) -> bool:
+    """True when ``path`` is another spelling of a file that a ``listed`` path names. ``places``
+    holds the task's resolved tokens, so each one is read from the disk once."""
+    def place(token):
+        if token not in places:
+            places[token] = _file_place(token, task_path, plan_root)
+        return places[token]
+
+    target = place(path)
+    return target is not None and any(place(other) == target for other in listed)
+
+
+def _listed_file_holds(block: str, listed, task_path: Path, plan_root: Path) -> bool:
+    """True when a Required Context path names a file other than the task file itself whose
+    text holds the block's name, or names a session Orchestration that cannot be opened."""
+    project_root = _lint_project_root(plan_root)
+    for token in listed:
+        # The resolver expands the root placeholders, so they do not make a path unresolved.
+        if not _is_file_path(token) or _UNRESOLVED_RE.search(_ROOT_PLACEHOLDER_RE.sub("", token)):
+            continue
+        found = resolve_context_path(token, task_path, plan_root, project_root)
+        if found is None or not found.is_file():
+            if token.lower().endswith(_ORCHESTRATION_SUFFIX.lower()):
+                return True
+            continue
+        if found.samefile(task_path):
+            continue
+        try:
+            text = found.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if _holds(text, block):
+            return True
+    return False
+
+
+# (section, its lines as the path reader takes them, the path reader, the opening of its message,
+# the lines that reader skips)
+_CHECK54_SECTIONS = (
+    ("execution steps", iter, _step_reads, "This Execution Step names {!r}", (_NEGATION_RE, _BASE_NAME_RE)),
+    ("notes for agent", _notes_prose, _notes_reads, "This Notes for Agent line tells the runner to read {!r}",
+     (_BASE_NAME_RE,)),
+)
+
+
 def _check54_step_reads_path_without_required_context_row(context) -> list:
     """Check 54 -- an Execution Step names a path that no Required Context row covers
     and that the task's ``**Output:**`` line does not name (task-content-fidelity.md
     §9.A.17, Reviewer Check 123). The token budget trusts Required Context, so a file
     a step reads with no row is unpriced and the estimate runs low by its size. Input:
     the unfenced lines of the Execution Steps section, reading each code span that is
-    a path and each ``path=`` argument of a tool call. A row covers a read when any
+    a path and each ``path=`` argument of a tool call. The unfenced lines of the Notes
+    for Agent section are read too, for each code-span path that follows a read verb
+    (read, consult, load, grep, glob) and each span joined to it. A row covers a read when any
     path the row names, in any cell, equals the read or meets it on a path-component
-    boundary, or when the row names a folder that holds it. A task file with a
+    boundary, or when the row names a folder that holds it. A read that points, in exact
+    letter case, at the same file as a row or Output path is covered too, whether or not
+    the file exists yet. A name made only of extensions, such as ``.md``, is no path,
+    and a script that a run verb directly before it names is not read. ``run`` counts as that
+    verb only where it is clearly one, so a noun such as ``the last run`` hides nothing. A task file with a
     Required Context heading and no table is read as having no rows. A task file
     with no Required Context heading is skipped, because it has nothing to compare
     with. A path with a placeholder, a
     glob, a regex operator or a URL, a line that negates (never, do not, WRONG), and a
     line that names a ``_BASE`` marker (read from the spawn prompt's ``Base commit:``
-    line) are skipped. Advisory, so WARNING, as Check 123 states; Check 123's ERROR
+    line) are skipped. In a Notes line a negation, ``don't`` included, silences only what
+    its own clause names, so ``Read `x`. Do not edit it.`` still reports the read.
+
+    Both sections are also read for a pinned block named in a code span. The finding
+    is reported when no Orchestration file in the task's own folder holds the block's
+    name as a whole word, no listed file holds it, and no Required Context row names a
+    session Orchestration that cannot be opened, so the dispatch has nothing to paste
+    (agent-orchestration-delegated.md section 1.6.1). Only a negation in the same clause,
+    before the block, silences it. An Orchestration has no fixed form for defining a block,
+    so a common one-word name can read as held by unrelated text.
+
+    Advisory, so WARNING, as Check 123 states; Check 123's ERROR
     tier needs a measured cost and is not applied here. It cannot see a read written
-    without a code span, a read inside a fenced block, a placeholder path, a row that
+    without a code span, a Notes read whose verb is more than a few words before the
+    path or that follows another code span, a read inside a fenced block, a placeholder path, a row that
     names a file the step does not read (a row is never reported), or whether a row
     that covers the path prices it at the right size.
     """
     findings = []
+    root = Path(context.plan_root)
+    orchestrations = {}
+    for rel, lines in _orchestration_files(context):
+        orchestrations.setdefault(Path(rel).parent.as_posix(), []).append("\n".join(lines))
     for rel, lines in _task_files(context):
         if not any(True for _hit in _walk_section(lines, ("required context",), first_only=True)):
             continue
@@ -166,28 +474,52 @@ def _check54_step_reads_path_without_required_context_row(context) -> list:
             path for _number, _line, cells, _header in _required_context_rows(lines)
             for path in _row_paths(cells)
         ]
-        seen = set()
-        for number, line in _section_lines(lines, ("execution steps",)):
-            if _NEGATION_RE.search(line) or _BASE_NAME_RE.search(line):
-                continue
-            for path in _step_reads(line):
-                if path in seen:
+        beside = orchestrations.get(Path(rel).parent.as_posix(), [])
+        seen, places, blocks = set(), {}, set()
+        for section, prepare, reads, opening, skips in _CHECK54_SECTIONS:
+            numbered = list(_section_lines(lines, (section,)))
+            for number, line in prepare(numbered):
+                if any(skip.search(line) for skip in skips):
                     continue
-                if any(paths_meet(path, declared) for declared in output):
-                    continue
-                if any(_row_covers(row, path) for row in covered):
-                    continue
-                seen.add(path)
-                findings.append(_finding(
-                    check=54, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
-                    message=(
-                        f"This Execution Step names {path!r}, and no Required Context row covers it "
-                        "or the Output field names it. The token budget trusts Required Context, so "
-                        "the file is unpriced and the estimate runs low by its size. Add a measured "
-                        "row and re-derive the subtotal and Estimated Tokens "
-                        "(task-content-fidelity.md, Reviewer Check 123)"
-                    ),
-                ))
+                for path in reads(line):
+                    if path in seen:
+                        continue
+                    if any(paths_meet(path, declared) for declared in output):
+                        continue
+                    if any(_row_covers(row, path) for row in covered):
+                        continue
+                    if _names_listed_file(path, [*covered, *output], root / rel, root, places):
+                        continue
+                    seen.add(path)
+                    findings.append(_finding(
+                        check=54, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                        message=(
+                            f"{opening.format(path)}, and no Required Context row covers it "
+                            "or the Output field names it. The token budget trusts Required Context, so "
+                            "the file is unpriced and the estimate runs low by its size. Add a measured "
+                            "row and re-derive the subtotal and Estimated Tokens "
+                            "(task-content-fidelity.md, Reviewer Check 123)"
+                        ),
+                    ))
+            for number, line in _notes_prose(numbered):
+                for start, block in _named_blocks(line):
+                    if block.casefold() in blocks or _negated(line, start):
+                        continue
+                    if any(_holds(held, block) for held in beside):
+                        continue
+                    if _listed_file_holds(block, covered, root / rel, root):
+                        continue
+                    blocks.add(block.casefold())
+                    findings.append(_finding(
+                        check=54, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                        message=(
+                            f"This line names the pinned block {block!r}. No Orchestration file in the "
+                            "task's folder holds that name, and no Required Context file does, so the "
+                            "dispatch has nothing to paste on the spawn prompt's `Pinned blocks:` line. "
+                            "Add the block to the session Orchestration, or add its file to Required "
+                            "Context (agent-orchestration-delegated.md section 1.6.1)"
+                        ),
+                    ))
     return findings
 
 
@@ -197,8 +529,6 @@ _DEPENDS_HEADER_RE = re.compile(r"^\*\*Depends On:\*\*(.*)$")
 _TASK_ID_HEADER_RE = re.compile(r"^\*\*Task ID:\*\*(.*)$")
 _CROSS_SPRINT_REFS_RE = re.compile(r"^\*\*Cross-Sprint Refs:\*\*")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
-_NO_DEPENDENCY = frozenset({"", "-", "–", "—", "∅", "none", "n/a"})
-_PREFIXED_RE = re.compile(r"(cross-sprint|cross-session)\s*:\s*(.+)", re.IGNORECASE)
 _SPRINT_FOLDER_RE = re.compile(r"(?:^|/)Sprint-(\d{2})(?=[-/])")
 _TASK_NUMBER_RE = re.compile(r"-(\d+)\s*$")
 _ORCHESTRATION_SUFFIX = "-Orchestration.md"
@@ -210,34 +540,6 @@ def _header_fields(lines):
         if line.startswith("## "):
             return
         yield number, line
-
-
-def _dependency_set(cell) -> frozenset:
-    """One ``Depends On`` cell as a set of comparable entries. Backticks, bold markers and
-    HTML comments are dropped, and the cell is split on commas. ``-``, ``None`` and an
-    empty cell are the empty set. A bare number compares as an integer, so ``01`` equals
-    ``1``. A ``cross-sprint:`` or ``cross-session:`` entry compares as the pair of its
-    prefix and its full Task ID."""
-    text = _HTML_COMMENT_RE.sub("", cell).replace("`", "").replace("**", "").strip()
-    entries = set()
-    for part in text.split(","):
-        part = part.strip()
-        if part.lower() in _NO_DEPENDENCY:
-            continue
-        prefixed = _PREFIXED_RE.fullmatch(part)
-        if prefixed:
-            entries.add((prefixed.group(1).lower(), prefixed.group(2).strip()))
-        elif part.isdigit():
-            entries.add(("", int(part)))
-        else:
-            entries.add(("", part))
-    return frozenset(entries)
-
-
-def _describe(entries) -> str:
-    """A dependency set as the text a reader would write in the cell."""
-    texts = sorted(f"{prefix}: {body}" if prefix else str(body) for prefix, body in entries)
-    return ", ".join(texts) or "-"
 
 
 def _read_lines(path):
@@ -567,7 +869,8 @@ def _outside_comments(numbered):
                 rest = rest[end + 3:]
                 inside = False
                 continue
-            start = rest.find("<!--")
+            # A marker inside a code span is text the line quotes, and opens no comment.
+            start = _CODE_SPAN_RE.sub(lambda span: "`" * len(span.group()), rest).find("<!--")
             if start < 0:
                 kept.append(rest)
                 break
@@ -682,7 +985,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     matched by the number that ends its Task ID. Two paths cover each other when they meet on a
     path-component boundary or one is a folder, shown by a trailing slash, that holds the
     other. Seven branches. ERROR: a path on the Output line outside a code span, one finding
-    for the line, because ``overlap`` reads code-span paths only. A bare token is a path when it
+    for the line, because the declared output set holds code-span paths only. A bare token is a path when it
     ends in a known file extension or in a slash. ERROR: a Write-Set path given to the task
     that no Output path covers, because ``overlap`` cannot see that write. WARNING: an Output
     path outside an ``Outputs/`` folder that no Write-Set row of the task covers, when the
@@ -699,7 +1002,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     compared with each other. The check reports the texts, and the reader decides whether one
     is narrower.
     WARNING: a path in the Expected Output section that is neither covered by
-    the Output line nor by a Required Context row, as Check 54 reads a step's paths, with HTML
+    the Output line nor by a Required Context row, as Check 54 reads and covers a step's paths, with HTML
     comment text left out because the task-file template carries guidance comments there; a task
     with no Required Context heading is not read for this branch. A task with no ``**Output:**``
     line is skipped, because there is no write set to compare. A path with a placeholder, a
@@ -755,8 +1058,8 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
             findings.append(_finding(
                 check=59, severity=SEVERITY_ERROR, file=rel, line=number, command=text.strip(),
                 message=(
-                    f"This task's **Output:** line names {sorted(bare)!r} outside a code span. The overlap "
-                    "check reads code-span paths only, so it cannot see these writes. Wrap each path in "
+                    f"This task's **Output:** line names {sorted(bare)!r} outside a code span. "
+                    "The declared output set holds code-span paths only, so the runner-return check cannot see these writes. Wrap each path in "
                     "backticks (templates/task-file.md, the Output comment)"
                 ),
             ))
@@ -850,7 +1153,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
             path for _n, _ln, cells, _header_cells in _required_context_rows(lines)
             for path in _row_paths(cells)
         ]
-        seen = set()
+        seen, places = set(), {}
         for line_number, line in _outside_comments(_expected_output_lines(lines)):
             if _NEGATION_RE.search(line):
                 continue
@@ -858,6 +1161,8 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
                 if path in seen or any(_path_covers(declared, path) for declared in stated_paths):
                     continue
                 if any(_row_covers(row, path) for row in covered):
+                    continue
+                if _names_listed_file(path, [*covered, *stated_paths], root / rel, root, places):
                     continue
                 seen.add(path)
                 findings.append(_finding(
@@ -1062,39 +1367,103 @@ def _parse_task_id(task_id: str):
     )
 
 
-def _has_folder(path: str) -> bool:
-    """A whole path holds at least one folder. A bare file name never names one file, so it is
-    never matched, as ``lint_layer_disjointness`` §1.31 reads a mate's Output."""
-    return "/" in path.strip("/")
+def _counts(path: str) -> bool:
+    """A path Check 60 compares: a folder, a path that holds at least one folder, or a bare file
+    name with a known extension, which names a file at the project root."""
+    return path.endswith("/") or "/" in path or _is_file_path(path)
 
 
-def _anchored_outputs(rel: str, output) -> list:
-    """The paths a producer's ``**Output:**`` line declares, as paths a reader can cite. A path
-    that starts with ``Outputs/`` is relative to the producer's own session folder, so that
-    folder is put in front of it. A bare file name, a placeholder, a glob and a URL are left out."""
-    folder = Path(rel).parent.as_posix()
-    found = []
-    for path in sorted(output):
-        if _UNRESOLVED_RE.search(path):
-            continue
-        if path.startswith("Outputs/") and folder not in ("", "."):
-            path = f"{folder}/{path}"
-        if _has_folder(path):
-            found.append(path)
-    return found
+def _covers(declared: str, path: str) -> bool:
+    """``_path_covers``, except for the two forms that name one place at the project root. A bare
+    file name covers only the identical bare name, never a longer path by suffix. A root folder
+    such as ``tests/`` holds only the paths that start with it."""
+    if "/" not in declared or "/" not in path:
+        return declared == path
+    for folder, other in ((declared, path), (path, declared)):
+        if folder.endswith("/") and folder.count("/") == 1:
+            return other.startswith(folder)
+    return _path_covers(declared, path)
 
 
-def _required_context_reads(lines) -> list:
+def _root_places(plan_root: Path) -> tuple:
+    """The plan folder and the planwise folder, each as a path under the project root. The plan
+    folder reads "" when it is the project root. With no config above the plan, the planwise
+    folder takes its default name."""
+    project = _lint_project_root(plan_root)
+    config = _lint_config(plan_root)
+
+    def under(folder: Path, default: str) -> str:
+        with contextlib.suppress(ValueError):
+            relative = folder.resolve().relative_to(project).as_posix()
+            return "" if relative == "." else relative
+        return default
+
+    return under(plan_root, ""), "planwise" if config is None else under(config.parent, "planwise")
+
+
+def _whole_path(path: str, folder: str, planwise: str):
+    """``path`` as one path under the project root. ``{project_root}`` is dropped,
+    ``{planwise_root}`` reads as ``planwise``, and an ``Outputs/`` or ``../`` path is read under
+    ``folder``, the task's own session folder. None when the path names no file that a task
+    writes: a ``{plugin_root}`` path is the installed plugin, a path above the project root is
+    outside it, and another placeholder, a glob or a URL names no one file."""
+    if "{plugin_root}" in path:
+        return None
+    rooted = path.replace("{planwise_root}", planwise).replace("{project_root}", "")
+    if rooted != path:
+        rooted = rooted.lstrip("/")
+    elif path.startswith(("Outputs/", "../")):
+        rooted = posixpath.normpath(posixpath.join(folder, path)) + ("/" if path.endswith("/") else "")
+    if rooted.rstrip("/") in ("", ".") or rooted.startswith("../") or _UNRESOLVED_RE.search(rooted):
+        return None
+    return rooted
+
+
+def _declared_outputs(place, text: str) -> list:
+    """The paths a task's ``**Output:**`` value declares, the list under an empty line included,
+    as paths another task can cite. ``place`` is the task's ``_whole_path``."""
+    declared = {
+        _clean_path(path) for value in _output_value(text) or () for span in _CODE_SPAN_RE.findall(value)
+        if (path := span_path(span)) is not None
+    }
+    # A root folder beside the files it holds, as in "`a.py` in `tests/`", only says where they go.
+    declared -= {folder for folder in _locator_folders(declared) if folder.count("/") == 1}
+    found = (place(path) for path in sorted(declared))
+    return [path for path in found if path is not None and _counts(path)]
+
+
+def _required_context_reads(place, lines) -> list:
     """The whole paths a task's Required Context rows name, in order and without repeats. A
-    folder, a bare file name, a placeholder, a glob and a URL name no one file and are left out."""
+    folder names no one file and is left out, as is a path that ``_whole_path`` refuses."""
     reads = []
     for _number, _line, cells, _header in _required_context_rows(lines):
-        for path in _row_paths(cells):
-            if path.endswith("/") or not _is_scope_path(path) or _UNRESOLVED_RE.search(path):
+        for token in _row_paths(cells):
+            if token.endswith("/") or not _is_scope_path(_ROOT_PLACEHOLDER_RE.sub("", token)):
                 continue
-            if _has_folder(path) and path not in reads:
+            path = place(token)
+            if path is not None and _counts(path) and path not in reads:
                 reads.append(path)
     return reads
+
+
+def _step_names(place, lines) -> list:
+    """Every path the Execution Steps and their step headings name, in a code span, a fenced
+    command or a ``path=`` argument: a file a step reads, a script it runs and the paths a command takes."""
+    steps = ("execution steps",)
+    prose = [(number, line) for number, line, _heading in _walk_section(lines, steps)]
+    numbers = {number for number, _line in prose}
+    code = [line for number, line, _heading in _walk_section(lines, steps, with_fenced=True) if number not in numbers]
+    texts = [(line, _CODE_SPAN_RE.findall(line)) for _number, line in _outside_comments(prose)]
+    found = []
+    for line, spans in texts + [(line, [line]) for line in code]:
+        words = [word for span in spans for word in re.split(r"[\s=]+", span)]
+        words += [match.group(2) for match in _PATH_ARG_RE.finditer(line)]
+        for word in words:
+            # A test node id such as ``tests/test_x.py::TestA`` names its file.
+            path = place(_clean_path(word.split("::", 1)[0].strip("'\",;()")))
+            if path is not None and _counts(path) and path not in found:
+                found.append(path)
+    return found
 
 
 def _dependency_class(reader, producer):
@@ -1113,16 +1482,21 @@ def _dependency_class(reader, producer):
 def _reads_a_product(reader_reads, producer_outputs):
     """The first path ``reader_reads`` names that a declared output of the producer covers."""
     return next(
-        (read for read in reader_reads if any(_path_covers(out, read) for out in producer_outputs)),
+        (read for read in reader_reads if any(_covers(out, read) for out in producer_outputs)),
         None,
     )
 
 
 def _mirror_tasks(context) -> list:
     """One record per task file that carries a parseable ``**Task ID:**``, with its Output
-    paths, Required Context reads and ``Depends On`` header."""
+    paths, Required Context reads, the paths its Execution Steps name and its ``Depends On``
+    header."""
     tasks = []
+    plan_folder, planwise = _root_places(Path(context.plan_root))
     for rel, lines in _task_files(context):
+        place = functools.partial(
+            _whole_path, folder=posixpath.join(plan_folder, posixpath.dirname(rel)), planwise=planwise
+        )
         header = list(_header_fields(lines))
         task_id = next((m.group(1) for _n, ln in header if (m := _TASK_ID_HEADER_RE.match(ln))), "")
         task_id = task_id.replace("`", "").replace("*", "").strip()
@@ -1130,93 +1504,151 @@ def _mirror_tasks(context) -> list:
         if key is None:
             continue
         depends = next(((n, m.group(1)) for n, ln in header if (m := _DEPENDS_HEADER_RE.match(ln))), None)
-        output = output_paths("\n".join(lines)) or set()
         tasks.append({
             "rel": rel, "id": task_id, "key": key, "depends": depends,
-            "outputs": _anchored_outputs(rel, output), "reads": _required_context_reads(lines),
+            "outputs": _declared_outputs(place, "\n".join(lines)),
+            "reads": _required_context_reads(place, lines), "steps": _step_names(place, lines),
         })
     return tasks
 
 
+def _register_producers(context) -> dict:
+    """``{consumer task id: {producer task id: the register row that names the pair}}``, from the
+    ``## Contract Keys`` rows of the Master Plan files and the ``## Consumes`` rows of the Sprint
+    Plan files."""
+    root = Path(context.plan_root)
+    files = {}
+    for path in context.markdown_files():
+        if MASTER_FILE_RE.search(path.name) or path.name.endswith(_SPRINT_PLAN_SUFFIX):
+            lines = _read_lines(path)
+            if lines is not None:
+                files[path.relative_to(root).as_posix()] = "\n".join(lines)
+    producers = {}
+    for producer, consumer, source in register_pairs(files):
+        producers.setdefault(consumer, {}).setdefault(producer, source)
+    return producers
+
+
+def _backed(reader, target, named) -> bool:
+    """True when something in the plan shows why ``reader`` lists ``target``: a register row names
+    the pair, or a file on the target's Output is one the reader's Required Context reads, one an
+    Execution Step names (a marker gate) or one the reader's own Output names (a shared file)."""
+    if target["id"] in named:
+        return True
+    used = [*reader["reads"], *reader["steps"], *reader["outputs"]]
+    return _reads_a_product(used, target["outputs"]) is not None
+
+
 def _check60_depends_on_mirrors_required_context_producers(context) -> list:
-    """Check 60 -- a task's ``Depends On`` does not mirror the producers of the files its Required
-    Context reads (Reviewer Checks 037 and 038, and the same-session row of the mirroring table in
+    """Check 60 -- a task's ``Depends On`` does not mirror its producers (Reviewer Checks 037 and
+    038, and the same-session row of the mirroring table in
     task-file-and-tracking-requirements.md). Input: every task file's ``**Task ID:**``,
-    ``**Depends On:**`` header and ``**Output:**`` line, and the whole paths named in every cell
-    of its Required Context rows. A task is a producer of a read when an earlier task's Output
-    path covers the path, as Check 59 reads a cover: the paths meet on a path-component
-    boundary, or one is a folder that holds the other. A path needs at least one folder, so a
-    bare file name is never matched, and an ``Outputs/`` path is read under its producer's own
-    session folder. Earlier means the Task ID's order: a lower task number in the same session,
-    an earlier session of the same sprint, or an earlier sprint. ERROR: a producer the reader
-    needs whose entry is missing, or is present under the wrong form. The form is the task
-    number for the same session, ``cross-session:`` and the full Task ID for an earlier
-    session of the same sprint, and ``cross-sprint:`` and the full Task ID for an earlier
+    ``**Depends On:**`` header and ``**Output:**`` line, the paths named in every cell of its
+    Required Context rows and in its Execution Steps, and the register rows: ``## Contract Keys``
+    in the Master Plan files and ``## Consumes`` in the Sprint Plan files.
+
+    A task needs another task as a producer when a register row names the pair, or when the other
+    task's Output path covers a path of the reader's Required Context, as Check 59 reads a cover:
+    the paths meet on a path-component boundary, or one is a folder that holds the other. A path
+    counts when it holds a folder or is a bare file name with a known extension. A bare name
+    covers only the identical bare name, so ``README.md`` never meets ``docs/README.md``, and a
+    root folder such as ``tests/`` holds only the paths that start with it. Paths are compared
+    from the project root: ``{project_root}`` is dropped, ``{planwise_root}`` is the planwise
+    folder, and an ``Outputs/`` or ``../`` path is read under its own task's session folder. A
+    ``{plugin_root}`` path is the installed plugin and names no product of the plan. An entry
+    may carry a note in brackets, such as ``01 (parser)``, and the note is no entry. Earlier
+    means the Task ID's order: a lower task number in the same session, an earlier session of the
+    same sprint, or an earlier sprint.
+
+    ERROR: a needed producer whose entry is missing, or is present under the wrong form. The form
+    is the task number for the same session, ``cross-session:`` and the full Task ID for an
+    earlier session of the same sprint, and ``cross-sprint:`` and the full Task ID for an earlier
     sprint. A ``Cross-Sprint Refs`` listing does not replace the entry (templates/task-file.md).
-    WARNING: a ``Depends On`` entry that names a task whose Output covers no file this task's
-    Required Context reads, because an ordering gate can be legitimate. A task with no
-    ``**Task ID:**`` or ``**Depends On:**`` header, or whose Required Context names no whole
-    path, is skipped. It cannot see a read written outside Required Context, a read of a file
-    the producer writes without declaring it on its Output line, a path with a placeholder, a
-    glob or a URL, a task that appears twice under one Task ID, or a producer in a plan
-    with another abbreviation.
+    WARNING: a ``Depends On`` entry that no register row names, and whose task declares no file
+    that this task's Required Context reads, that its Execution Steps name or that its own Output
+    line names. An ordering gate can be legitimate.
+
+    A task with no ``**Task ID:**`` or ``**Depends On:**`` header is skipped. A task whose
+    Required Context names no path is checked only when a register row names it, and then draws
+    no WARNING. It cannot see a read written outside Required Context, a read of a file the
+    producer writes without declaring it in a code span of its Output value, a path with a
+    placeholder other than a root one, a glob or a URL, a bare name with no known extension, a
+    register row whose producer does not come first (the build write-back reports that one), a
+    task that appears twice under one Task ID, or a read producer in a plan with another
+    abbreviation.
     """
     findings = []
     tasks = _mirror_tasks(context)
     by_key = {}
     for task in tasks:
         by_key.setdefault(task["key"], task)
+    registered = _register_producers(context)
     for reader in tasks:
-        if reader["depends"] is None or not reader["reads"]:
+        named = registered.get(reader["id"], {})
+        if reader["depends"] is None or not (reader["reads"] or named):
             continue
         line, cell = reader["depends"]
-        entries = _dependency_set(cell)
+        entries = _stated_entries(cell)
         command = f"**Depends On:**{cell}".strip()
+        needed = {
+            producer: f"{source[0].upper()}{source[1:]} names task {producer} as a producer for task {reader['id']}"
+            for producer, source in named.items()
+        }
         for producer in tasks:
-            if producer is reader:
-                continue
-            kind = _dependency_class(reader["key"], producer["key"])
-            if kind is None:
+            if producer is reader or producer["id"] in needed:
                 continue
             read = _reads_a_product(reader["reads"], producer["outputs"])
-            if read is None:
+            if read is not None:
+                needed[producer["id"]] = (f"Task {reader['id']} reads {read!r} in Required Context, and task "
+                                          f"{producer['id']} declares that file on its Output line")
+        for producer_id, reason in sorted(needed.items()):
+            key = _parse_task_id(producer_id)
+            kind = None if key is None else _dependency_class(reader["key"], key)
+            if kind is None:
                 continue
-            number = producer["id"].rsplit("-", 1)[-1]
-            needed = ("", producer["key"][3]) if kind == "same-session" else (kind, producer["id"])
-            if needed in entries:
+            number = producer_id.rsplit("-", 1)[-1]
+            if kind == "same-session":
+                # The build write-back reads an annotated number as the task, so this check does too.
+                if any(_names_number(entry, key[3]) for entry in entries):
+                    continue
+            elif (kind, producer_id) in entries:
                 continue
-            wanted = number if kind == "same-session" else f"{kind}: {producer['id']}"
+            wanted = number if kind == "same-session" else f"{kind}: {producer_id}"
             wrong = sorted(f"{prefix}: {body}" if prefix else str(body)
-                           for prefix, body in entries if body == producer["id"])
+                           for prefix, body in entries if body == producer_id)
             how = (f"names it as {wrong[0]!r}, and the {kind} form is {wanted!r}" if wrong
                    else f"has no {wanted!r} entry")
             findings.append(_finding(
                 check=60, severity=SEVERITY_ERROR, file=reader["rel"], line=line, command=command,
                 message=(
-                    f"Task {reader['id']} reads {read!r} in Required Context, and task {producer['id']} "
-                    f"declares that file on its Output line, but this Depends On {how}. A producer in "
-                    f"{kind.replace('-', ' ')} is mirrored in that form, and Cross-Sprint Refs does not "
-                    "replace it (task-file-and-tracking-requirements.md, Reviewer Checks 037 and 038)"
+                    f"{reason}, but this Depends On {how}. A producer in {kind.replace('-', ' ')} is "
+                    "mirrored in that form, and Cross-Sprint Refs does not replace it "
+                    "(task-file-and-tracking-requirements.md, Reviewer Checks 037 and 038)"
                 ),
             ))
+        if not reader["reads"]:
+            continue
         for prefix, body in sorted(entries, key=str):
-            if prefix == "" and isinstance(body, int):
-                key = (reader["key"][0], reader["key"][1], reader["key"][2], body)
+            number = None if prefix else ENTRY_NUMBER_RE.match(str(body))
+            if number:
+                key = (*reader["key"][:3], int(number.group(1)))
             elif prefix in _CROSS_PREFIXES and isinstance(body, str):
                 key = _parse_task_id(body)
             else:
                 continue
             target = by_key.get(key)
-            if target is None or target is reader or _reads_a_product(reader["reads"], target["outputs"]):
+            if target is None or target is reader or _backed(reader, target, named):
                 continue
-            shown = f"{prefix}: {body}" if prefix else f"{body:02d}"
+            shown = f"{prefix}: {body}" if prefix else f"{target['key'][3]:02d}"
             findings.append(_finding(
                 check=60, severity=SEVERITY_WARNING, file=reader["rel"], line=line, command=command,
                 message=(
-                    f"Task {reader['id']} lists {shown!r} in Depends On, and task {target['id']} declares "
-                    "no file on its Output line that this task's Required Context reads. An ordering "
-                    "gate can be legitimate. Remove the entry, or add the file it produces to Required "
-                    "Context (task-file-and-tracking-requirements.md, Reviewer Checks 037 and 038)"
+                    f"Task {reader['id']} lists {shown!r} in Depends On, and nothing shows why: task "
+                    f"{target['id']} declares no file that this task's Required Context reads, that an "
+                    "Execution Step names or that both Output lines name, and no register row names the "
+                    "pair. An ordering gate can be legitimate. Remove the entry, or add the file it "
+                    "produces to Required Context (task-file-and-tracking-requirements.md, Reviewer "
+                    "Checks 037 and 038)"
                 ),
             ))
     return findings

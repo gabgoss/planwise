@@ -98,6 +98,8 @@ bodies file, then rebuild.
 | `.md` (reference / rule edits) | `{md-lint-cmd} {path}` (if configured) | `python "{plugin_root}/scripts/measure_files.py" {path}` (must land OK — < 22K tokens / < 240 KiB / < 2,000 lines) | Per `references/session-context-budget.md` File Size Limits |
 | `.{ext}` (other) | `{lint-cmd} {path}` | `{exec-cmd}` | Consumer-project supplies the binding from `config.yaml.build_commands` |
 
+Write a lint command that takes no file path, such as a build, without `{path}`.
+
 A planner writes `{plugin_root}` into a task file as the literal token and never substitutes the configured path there. A planner resolves the token only for a command the planner itself runs while planning. A substituted path names one plugin version and keeps running that version after an upgrade.
 
 > [!constraint] Verification Commands MUST Be Populated, Not Templated
@@ -211,7 +213,7 @@ Sweep this pass's own output for all three classes, then harmonize what surfaces
 
 On the default path of [Steps 4-7](plan-Part-2-GatherAndGenerate.md#steps-4-7-generate-files), put each repair in the bodies files or the spec, then rebuild. Never edit a built file, and `--force` is not the route, for the reasons Step 9a gives. On the fallback path and on a scaffold pass, repair the files in place as the table says.
 
-**A script runs the Class B and Class C sweeps and the graded part of Class A, on every pass.** On the fan-out path, the orchestrator dispatches `planwise:scaffold-harmonizer` (`handlers/plan-scaffolding.md` Step 4, Fan-Out Path). The harmonizer runs the gate below and harmonizes what it reports. On the inline path, the orchestrator runs the same command itself:
+**A script runs the Class B and Class C sweeps and the graded part of Class A, on every pass.** On the fan-out path, the orchestrator dispatches `planwise:scaffold-harmonizer` (`handlers/plan-scaffolding-Part-2-FanOut.md`). The harmonizer runs the gate below and harmonizes what it reports. On the inline path, the orchestrator runs the same command itself:
 
 ```
 python -B "{plugin_root}/scripts/scaffold_deviations.py" check {exec_dir}
@@ -341,11 +343,11 @@ Before completing `/planwise plan`, verify:
 [ ] Session token estimates validated (< `practical_session_limit` per session — 100K on Pro, 400K on Max; see `references/session-context-budget.md` §5)
 [ ] Each task has a bottom-up estimate: (Required Context tokens) + (output tokens) <= task estimate
 [ ] The build or the write-back wrote the derived cells (Session Surface block, Write-Set sizes, master Write-Sets and total), none by hand, and Step 9b's `estimate_reconcile.py check` reports no `surface-*`, `writeset-*` or `master-*` MISMATCH, with each `UNREAD` line at those levels named in the Step 9 confirmation block
-[ ] Every file a task's Execution Steps read has a measured Required Context row, a prior Recovery.md read included (references/task-content-fidelity.md §9.A.17, Check 123)
+[ ] Every file a task's Execution Steps or Notes for Agent read has a measured Required Context row. A Grep, an Edit and a prerequisite Recovery.md read count. A pinned block and a DELEGATED later task's base take no row (references/task-content-fidelity.md §9.A.17, Check 123)
 [ ] Every plan-level id a task names (a D{n}, H{n} or similar that a Master Plan or a design file, `*-Design.md`, `*-Design-Document.md`, `*-Design-Spec.md`, `*-Design-Reference.md` or a `-Part-N-` file of one, defines) is defined in the task file, or its defining file's section is a Required Context row (references/task-content-fidelity.md §9.A.19, Check 136)
 [ ] If DELEGATED: each task estimate + 54K overhead < `context_window` (200K on Pro, 1M on Max)
 [ ] Execution Strategy declared in Orchestration (DIRECT or DELEGATED)
-[ ] If 2+ Opus tasks or META session -> Strategy is DELEGATED
+[ ] If any DELEGATED trigger fires, counting no task whose `**Runs In:**` line says main session -> Strategy is DELEGATED (references/session-plan-requirements.md § Execution Strategy (Set by Planner))
 [ ] If DELEGATED: Orchestration Required Context = plan files only
 [ ] If DELEGATED: the template's `> [!constraint] Mandatory Context Boundary` callout (Reviewer Check 012) lists what orchestrator never reads
 [ ] If effective Token Saver on (plan Master-Plan `Token Saver:` field over the project `context.token_saver` default) — the Step 8c large-file scan was **run, not reproduced by hand**, and its exit code recorded: `python "{plugin_root}/scripts/token_saver.py" --scan --plan {plan_path} --config {config}`. **Exit 0 ticks this box.** A non-zero exit names the Warn+ files: each needs a backlog item, a cost-reason Critical needs its task flagged `1M-exception`, and a read-reason finding is advice, never `1M-exception`. A file over one default Read page has three read routes: read it whole with `allow_large: true` (Claude Code v2.1.296 or later), read it in `offset`/`limit` pages, or Grep for the section you need. Name `allow_large` only when the project's `context.verified_cli_version` is v2.1.296 or later. Below that version, or with no recorded version, the routes are pages and Grep only. For a core or to-be-edited file, consider a split or refactor. That is advice, not a gate: an over-cap file stays readable and blocks no work. Re-run until it exits 0, or record per remaining file why it stands. Keep generated artifacts a runner reads under the line/byte/token read gates where you can. This item is the tool's exit code, not a judgement — a ticked box with no run behind it is the failure the scan exists to prevent

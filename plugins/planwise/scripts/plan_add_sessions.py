@@ -9,6 +9,9 @@ run, and they are why this is not a `build` with a filter:
 
 The Sprint Plan and the Master Plan are hand-edited prose, so the run prints their new
 lines and edits neither file.
+
+The derived Depends On entries go into the new files and the printed Session Details blocks.
+A built task that an added task produces for gets a NOTE per line it would gain, and exit 1.
 """
 
 import os
@@ -20,6 +23,7 @@ sys.dont_write_bytecode = True  # a direct import must not grow scripts/__pycach
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import plan_build as pb
+import scaffold_depends as sd
 import scaffold_plan as sp
 
 # The gates whose detail lines name the file they are about. A scan line names the cited file and never the
@@ -94,6 +98,32 @@ def writeback_master(plan_files, out, built):
         return None
     rel = next((rel for rel in built if pb.doc_id(rel) == "MASTER"), None)
     return (out / rel).read_text(encoding="utf-8") if rel and (out / rel).is_file() else None
+
+
+def _session_of_task(task_id):
+    """The session `SXX-YY` of a task id, after a plan abbreviation of any shape."""
+    return "-".join(task_id.rsplit("-", 3)[1:3])
+
+
+def late_consumers(register, plans, out, old, sessions, abbrev):
+    """(NOTE lines, finding NOTE lines) for the built tasks that an added task produces for.
+
+    `register` holds the plan documents as the current bodies render them. `plans` names the
+    plan documents under the names they have on disk, so a Sprint Plan added by hand is read
+    too. This command changes no existing file, so it prints each line the entry would change.
+    """
+    pairs = [(producer, consumer, source) for producer, consumer, source in sd.register_pairs(register, abbrev)
+             if _session_of_task(producer) in sessions and _session_of_task(consumer) not in sessions]
+    rels = [rel for rel in old if rel.endswith(".md") and (out / rel).is_file()]
+    rels += [rel for rel in plans if sp.file_kind(rel) == "sprint" and (out / rel).is_file()]
+    built = {rel: (out / rel).read_text(encoding="utf-8") for rel in rels}
+    after, _notes, findings = sd.depends_writeback(built, abbrev, pairs=pairs)
+    lines = [f"NOTE: {rel}: an added task produces for a task here, and this command changes no existing file. "
+             f"The derived line is: {new.strip()} Fix: add the row that names the producer to the plan, then "
+             f"run scaffold_plan.py writeback --dir {out}."
+             for rel in sorted(built)
+             for held, new in zip(built[rel].split("\n"), after[rel].split("\n")) if held != new]
+    return lines, findings
 
 
 _SLOT_RE = re.compile(r"\{([^{}\s][^{}]*)\}")
@@ -277,6 +307,11 @@ def cmd_add_sessions(args):
     plan_docs = {pb.doc_id(rel) for rel in plan_files}  # the plan documents this run re-renders
     plan_files, writeback_notes, writeback_findings = sp.sprint_writeback(plan_files, abbrev,
                                                                           writeback_master(plan_files, out, old))
+    authored = plan_files  # for ADD-ROW: a derived cell names a producer's session, and its row is no new row
+    derived, depends_notes, depends_findings = sd.depends_writeback({**files, **plan_files}, abbrev,
+                                                                    writeback_master(plan_files, out, old))
+    files, plan_files = ({rel: derived[rel] for rel in tree} for tree in (files, plan_files))
+    writeback_notes, writeback_findings = writeback_notes + depends_notes, writeback_findings + depends_findings
     others, _others_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # the other sprints' plans
                                             if sp.file_kind(rel) == "sprint" and rel not in plan_files},
                                            docs, args.templates)
@@ -285,14 +320,20 @@ def cmd_add_sessions(args):
     orchestrations, _orch_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # with their bodies, as built
                                                   if sp.file_kind(rel) == "orchestration" and rel not in files},
                                                  docs, args.templates)
+    register = {**others, **plan_files}
+    if not plan_master and (built_master := writeback_master({}, out, old)):
+        register[f"{abbrev}-Master-Plan.md"] = built_master
     fresh = {**orchestrations, **others, **plan_files}
     if pb.is_meta(spec):  # compare under the names the build wrote
         fresh = pb.meta_tree(fresh, abbrev)
     drift, migrate = drift_lines(fresh, out)
+    late, late_findings = late_consumers(register, fresh, out, old, sessions, abbrev)
+    drift, writeback_findings = drift + late, writeback_findings + late_findings
     if pb.is_meta(spec):
         plan_level = f"{pb.OUTPUTS_DIR}/.gitkeep"  # `meta_tree` adds it, and the built plan already holds it
-        skeleton_new, files, plan_files = ({rel: text for rel, text in pb.meta_tree(tree, abbrev).items()
-                                            if rel != plan_level} for tree in (skeleton_new, files, plan_files))
+        skeleton_new, files, plan_files, authored = (
+            {rel: text for rel, text in pb.meta_tree(tree, abbrev).items() if rel != plan_level}
+            for tree in (skeleton_new, files, plan_files, authored))
     over = sp.path_cap_lines(list(files), args.out, caps)
     if over:
         print("\n".join(over))
@@ -371,7 +412,7 @@ def cmd_add_sessions(args):
             print(f"NOTE: {rel} does not exist under {args.out}. This command writes no Sprint Plan, so add it by hand.")
     for line in writeback_notes + writeback_findings + drift + migrate:
         print(line)
-    printed = [*add_row_lines(plan_files, row_patterns(core, pairs)),
+    printed = [*add_row_lines(authored, row_patterns(core, pairs)),
                *block_lines(plan_files, core, pairs, out, args.templates)]
     for line in printed:
         print(line)

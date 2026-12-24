@@ -82,11 +82,11 @@ class _ReadyToCloseBase(_GeneratorFixtureBase):
         self.assertEqual(code, 0, payload)
         return text, payload
 
-    def excluded_reasons(self, payload: dict) -> dict:
-        return {entry["id"]: entry["reason"] for entry in payload["excluded"]}
-
     def dispositions(self, payload: dict) -> dict:
         return {entry["id"]: entry["disposition"] for entry in payload["queue"]}
+
+    def excluded_reasons(self, payload: dict) -> dict:
+        return {entry["id"]: entry["reason"] for entry in payload["excluded"]}
 
     def read_run(self, payload: dict) -> dict:
         return json.loads(Path(payload["state"]).read_text(encoding="utf-8"))
@@ -331,6 +331,56 @@ class TestPart2HoldsTheProofProcedure(unittest.TestCase):
         rest = text.replace(self.section(), "")
         self.assertGreaterEqual(rest.count("§ Prove and close"), 4)
         self.assertNotIn("ready to close (every sub-item closed)", text)
+
+
+class TestAStaleIndex(_ReadyToCloseBase):
+    def test_a_sub_item_closed_in_its_file_makes_the_parent_ready(self):
+        self.build("NOT_STARTED", "COMPLETE")
+        # The sub-item closes and the index is not regenerated.
+        self.write_item(FIRST_SUB, title="First sub", status="COMPLETE", blocks=[PARENT], body=BODY)
+
+        _text, payload = self.init("--mode", "all")
+
+        self.assertEqual(self.dispositions(payload).get(PARENT), "close")
+
+
+class TestASplitOnAGeneratedIndex(_ReadyToCloseBase):
+    """The split path read from an index the real producer renders."""
+
+    def test_the_sub_items_queue_next_and_the_parent_is_popped_to_close(self):
+        self.write_item(PARENT, title="Parent", body=BODY)
+        self.write_item(FREE, title="Free", body=BODY)
+        self.assertEqual(self.run_main("--write")[0], 0)
+        _text, payload = self.init("--mode", "specific", "--items", f"{PARENT},{FREE}")
+        run_id = payload["run"]
+        self.loop("--next", "--run", run_id)
+        # The split: two sub-items, a prerequisite of the first, and the parent's numbered steps.
+        self.write_item(PARENT, title="Parent", body=PARENT_BODY)
+        self.write_item(FIRST_SUB, title="First sub", blocks=[PARENT], body=BODY)
+        self.write_item(SECOND_SUB, title="Second sub", blocks=[PARENT], body=BODY)
+        self.write_item("104", title="Prerequisite", blocks=[FIRST_SUB], body=BODY)
+        self.assertEqual(self.run_main("--write")[0], 0)
+
+        _code, _text, marked = self.loop(
+            "--mark", "--run", run_id, "--id", PARENT, "--refined", "DECOMPOSE",
+            "--sub-items", f"{FIRST_SUB},{SECOND_SUB}",
+        )
+        self.loop("--mark", "--run", run_id, "--id", PARENT, "--outcome", "SKIPPED", "--note", "decomposed")
+
+        self.assertLess(marked["queued"].index("104"), marked["queued"].index(FIRST_SUB))
+        run = json.loads(Path(payload["state"]).read_text(encoding="utf-8"))
+        self.assertEqual(sorted(run["queue"][:3]), [FIRST_SUB, SECOND_SUB, "104"])
+        self.assertEqual(run["queue"][3:], [PARENT, FREE])
+        for _position in range(3):
+            _code, _text, popped = self.loop("--next", "--run", run_id)
+            item_id = popped["next"]
+            self.loop("--mark", "--run", run_id, "--id", item_id, "--outcome", "COMPLETE")
+            self.write_item(item_id, title="Done", status="COMPLETE",
+                            blocks=[FIRST_SUB] if item_id == "104" else [PARENT], body=BODY)
+
+        _code, _text, last = self.loop("--next", "--run", run_id)
+
+        self.assertEqual((last["next"], last["disposition"]), (PARENT, "close"))
 
 
 if __name__ == "__main__":

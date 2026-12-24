@@ -1,0 +1,112 @@
+# Sample project configuration for the fallback-reader parity test.
+# It holds the shapes a long-lived, hand-edited config holds.
+
+project:
+  name: sample-project
+  install_scope: project
+  planwise_root: planwise
+  plans_dir: Plans
+  backlog_dir: Backlog
+  feedback_dir: "Feedback/Feedback-Drafts"
+  index_files:
+    plans: 00-Index-Plans.md
+    backlog: 00-Index-Backlog.md
+context:
+  plan_tier: max
+  context_window: 1000000
+  token_saver: true
+  token_saver_context_breakdown: {system_prompt: 1900, system_tools: 6400, free_space: 930700}
+  token_saver_overhead_measured_on: "2026-01-02"
+  token_saver_session_start_range: {min: 36300, median: 36300, max: 36300}  # uncalibrated-range (single capture)
+  token_saver_session_checkpoint: {window: 400000, turns: 194}
+  run_layer_stop: off
+  verified_cli_version: "2.1.0"
+  auto_run_land: on
+abbreviations:
+  APP: Application features
+  BUG: Bug fixes
+  PROC: Process and workflow  # added later: items already carried it
+lesson_abbreviations:
+  TOOL: Tool usage patterns
+  # A comment block inside a section.
+  # It runs over two lines.
+  GATE: Gate integrity — what the check could never have inspected
+scoring:
+  priority_high: 30
+  planning_penalty: -5
+statuses:
+- NOT_STARTED
+- IN_PROGRESS
+- COMPLETE
+# A comment between two column-0 lists.
+plan_statuses:
+- NOT_STARTED
+- COMPLETE
+build_commands:
+  default: python -B tools/suite.py   # only the affected files (219-258 s, 4 workers)
+  lint: python -m ruff check
+  test: "python -B tools/suite.py"
+  verify:
+    - python -m ruff check src
+    - python -B tooling/sweep.py
+plugin_root: "/opt/claude/plugins/planwise/1.0.0"
+plugin_version: "1.0.0"
+categorization:
+  buckets:
+  - id: A
+    slug: database
+    name: Database / SQL
+    description: Lessons that touch the live database, schema, or DDL semantics.
+    triggers:
+      technology:
+      - sql
+      - sqlite
+      domain:
+      - DB
+  - id: B
+    slug: code
+    name: Application Code
+    description: Lessons about language-level patterns, type-checking, lint, runtime
+      behaviour.
+    # NOTE: a comment between two keys of a list entry.
+    triggers:
+      domain:
+      - APP
+  - id: C
+    slug: process
+    name: Planwise / Process
+    triggers:
+      domain:
+      - PROC
+    sub_buckets:
+    - id: C1
+      slug: gate-input
+      description: The check could not have inspected the thing — untracked files, filtered diffs.
+      triggers:
+        domain:
+        - GATE
+  decision_tree_order:
+  - A
+  - B
+  - C
+  default_bucket: C
+  edge_cases_section: true
+upgrade:
+  customization_handoff: report+relocate
+  github_issue: false
+
+feedback:
+  drafts: notify
+  enabled: true
+  repo: "owner/repo"
+
+style:
+  plain_language: on
+  plain_presentation: off
+
+lesson_check_kinds:
+  - hook
+  - test
+
+review_tier:
+  code_globs: []

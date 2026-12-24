@@ -44,6 +44,7 @@ The spawn prompt supplies these fields. It carries the sprint's facts only. This
 | `ei_sections` | rows `§{n} \| {Topic} \| {task ids} \| {Spec #N list}`, fixed by the caller |
 | `deferred_targets` | rows `{sprint id} \| {sprint name}` for every other sprint, the legal Target values of the Deferred log |
 | `spec_path` | absolute path of the metadata spec, read only |
+| `answers` | optional: the user's answers to an earlier `BLOCKED` return, one per `ISSUES` line, or a later decision that supersedes a sentence of a finished file, with its date and where it is recorded |
 
 ## Step 1: CHECK
 
@@ -81,7 +82,7 @@ Read every `source_map` file in full, Tier 1 included. Page a file with `Read` `
 ## Cross-References
 ```
 
-Repeat the `## Section {n}` line once per id. Separate sections with `---`. Under the H1, write these four header lines. Step 3 writes the `Retention:` line, because its figure needs the measurement:
+Repeat the `## Section {n}` line once per id. Separate sections with `---`. Under the H1, write these four header lines. Step 3 fills the `Retention:` figure, because it needs the measurement:
 
 ```
 **Sprint:** {ABBREV}-S{XX}
@@ -107,7 +108,9 @@ The `## Cross-References` table has the columns `| Section | Source | Source Sec
 *Source parts archived at `Meta-{ABBREV}/Outputs/` for reference if needed.*
 ```
 
-**The split rule.** Keep each file under 22,000 measured tokens. Measure the written file with `measure_files.py`. State the target in bytes beside the token figure: 22,000 times the bytes-per-token ratio the script reports. Add a split index when the estimate is within 20% of the ceiling. At or over 22,000 tokens, or over any other read gate the script reports, split the file into parts named `{Abbrev}-S{XX}-Execution-Input-Part-{N}-{Topic}.md`. Each id keeps its number in whichever part holds it. `EI_SECTION_MAP` records the part filename for each id.
+**The split rule.** Keep each file under 22,000 measured tokens. Plan the split before the skeleton. After Step 1's measurement, estimate each section from the source tokens of its `Spec #N` list. Count each source once, split evenly across the sections that cite it. When the sum reaches 80% of 22,000 tokens, write the skeleton as parts from the start. Each part takes whole sections in id order, with its estimate under 22,000 tokens. A section estimated at 22,000 tokens or more takes its own part.
+
+Measure each written file with `measure_files.py`. State the target in bytes beside the token figure: 22,000 times the bytes-per-token ratio the script reports. Add a split index when the estimate is within 20% of the ceiling. A file measured at or over 22,000 tokens, or over any other read gate the script reports, splits into parts. Name the parts `{Abbrev}-S{XX}-Execution-Input-Part-{N}-{Topic}.md`. Each id keeps its number in whichever part holds it, and `EI_SECTION_MAP` records that part filename.
 
 **The Deferred / Out-of-Scope Log.** Write `{Abbrev}-S{XX}-Deferred-OutOfScope-Log.md` in `sprint_folder`. List every piece of Tier 1, 2 or 3 content not extracted into this EI, with its rationale and target. A Target value comes from `deferred_targets`, or reads `Out of scope`. Use this skeleton:
 
@@ -130,11 +133,11 @@ The `## Cross-References` table has the columns `| Section | Source | Source Sec
 | {Spec #N (filename.md)} | T{1,2,3} | {1-line description} | {why excluded} |
 ```
 
-**Write as you go.** The agent cannot see its turn count, so it leaves resumable state on disk instead of counting. Write the Execution Input file first as a skeleton: every mandated header line, each `## Section {n}` heading with the body `<!-- EI-PENDING -->`, and `## Cross-References` with the same marker. Write the Deferred log skeleton too, with the same marker in the body of each of its two tables. Then replace each marker with one `Edit` as soon as that section is composed, in id order. Anchor the `Edit` on the section's heading line and its marker, because the marker text repeats.
+**Write as you go.** The agent cannot see its turn count, so it leaves resumable state on disk instead of counting. Write the Execution Input file, or each planned part, first as a skeleton: every mandated header line, each `## Section {n}` heading with the body `<!-- EI-PENDING -->`, and `## Cross-References` with the same marker. Write the Deferred log skeleton too, with the same marker in the body of each of its two tables. Then replace each marker with one `Edit` as soon as that section is composed, in id order. Anchor the `Edit` on the section's heading line and its marker, because the marker text repeats.
 
-**Skip rule.** A dispatch that finds the Execution Input file or the Deferred log already on disk writes no skeleton. It fills only the sections and tables that still hold the marker. A file with no marker left is finished, so leave it alone.
+**Skip rule.** A dispatch writes a skeleton only for sections and tables that no file on disk holds. It fills only the sections and tables that still hold the marker. A file with no marker left is finished, so leave it alone. A dispatch that carries `answers` also edits a finished file: apply each answer to the sections it changes per `references/ei-fidelity.md` §4.7, then run Step 3 again.
 
-A part split (see the split rule) stays a whole-file `Write` for each part. The pending marker holds no `FILL` text on purpose. The sprint scaffolder builds its work set by counting `<!-- FILL:` markers over `sprint_folder`, and a marker that contained that text would add this agent's pending sections to the count.
+In a part split (see the split rule), each part skeleton is one `Write`, and each section is filled by one `Edit`. A part that measures over a limit of the split rule splits again. Write each new part whole, in one `Write`, then rewrite the old part without the moved sections. The pending marker holds no `FILL` text on purpose. The sprint scaffolder builds its work set by counting `<!-- FILL:` markers over `sprint_folder`, and a marker that contained that text would add this agent's pending sections to the count.
 
 ## Step 3: RECONCILE
 
@@ -157,10 +160,11 @@ One exemption applies. A source used only for background, and the source of no e
 - `spec-citation-pair`: every `Spec #{N}` token is followed by `({filename.md})`, paired as the Global Source Map pairs it.
 - `repoint-cluster`: a repoint map holds a row for every line an audit table cites for each cluster.
 - `repair-covers-verify`: a repair section names every file a verification or sweep section names, and every audit-table file the EI cites.
+- `header-counters`: the first numeric `Extracted:` figure on a `Source lines:` line equals the measured line count of its Part, or of the whole EI.
 
 Any change this step forces is one `Edit` of the affected section, or a whole-file `Write` of an affected part. Before the measurement, count `EI-PENDING` over `sprint_folder` with `Grep` (`output_mode='count'`). The count must read 0. A marker that remains is a section not yet written, so write it first.
 
-Then compute the retention. Measure the final EI file or parts and the Deferred log in one call:
+Then compute the retention. Before you measure, Part 1 holds the line `**Retention:** {RETENTION_PCT}%` directly under the `**Source lines:**` line. Add it, still unfilled, when it is missing: a line added after the measurement makes the `Extracted:` figure wrong. Measure the final EI file or parts and the Deferred log in one call:
 
 ```
 python "{plugin_root}/scripts/measure_files.py" {EI files} {Deferred log}
@@ -170,7 +174,9 @@ python "{plugin_root}/scripts/measure_files.py" {EI files} {Deferred log}
 - `DEFERRED_TOKENS` is the Deferred log's token figure.
 - `RETENTION_PCT` = `(EI_TOKENS + DEFERRED_TOKENS) / SOURCE_TOKENS × 100`, to one decimal. `SOURCE_TOKENS` counts primary source tokens only. `REFERENCE_TOKENS` is reported and never graded.
 
-Write the figure into Part 1 as the header line `**Retention:** {RETENTION_PCT}%`, directly under the `**Source lines:**` line, with one `Edit`. The lint rule `retention-threshold` reads that line from Part 1 and warns when it is absent. Write the number and the percent sign, for example `**Retention:** 96.4%`. A file split into parts carries the line in Part 1 only. If an edit changes a measured file after this step, measure again and correct the line.
+Write the figure into that line of Part 1 with one `Edit`. The lint rule `retention-threshold` reads that line from Part 1 and warns when it is absent. Write the number and the percent sign, for example `**Retention:** 96.4%`. A file split into parts carries the line in Part 1 only. If an edit changes a measured file after this step, measure again and correct both figures.
+
+Write the `Extracted:` figure of the `**Source lines:**` line with the same `Edit`: the line count of the file or Part that carries it, from the same `measure_files.py` call.
 
 Below 80% the caller re-dispatches. From 80% to 95% the caller records a warning. At 95% or more it passes. A figure below 80% after every section is written means content was dropped. Re-read the sources for the shed content before you return `PARTIAL`.
 
@@ -232,8 +238,8 @@ Each status applies in one case:
 |---|---|---|
 | A `source_map` path or `sprint_folder` is missing | `BLOCKED`, naming the path, no file written | Restores the input or corrects the map, then dispatches again |
 | `source_map` holds no Tier 1 row | `BLOCKED`, naming the gap | Adds the Tier 1 rows, then dispatches again |
-| A cited authority revised the claim being extracted | `BLOCKED`, the claim and the authority in `ISSUES` | Asks the user, corrects the source or the section plan, then dispatches again |
-| A scope or architectural choice belongs to the user | `BLOCKED`, the question in `ISSUES` | Asks the user, then dispatches again with the answer in the spawn prompt |
+| A cited authority revised the claim being extracted | `BLOCKED`, the claim and the authority in `ISSUES` | Asks the user, corrects the source or the section plan, then dispatches again with the decision in `answers` |
+| A scope or architectural choice belongs to the user | `BLOCKED`, the question in `ISSUES` | Asks the user, then dispatches again with the answer in `answers` |
 | A planned section has no source content | `COMPLETE` or `PARTIAL`, the id in `EMPTY_SECTIONS` | Records the gap and decides whether the task still needs it |
 | `RETENTION_PCT` is below 80 | `PARTIAL`, the files written | Dispatches again for the same sprint |
 

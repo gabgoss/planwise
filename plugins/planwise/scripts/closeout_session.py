@@ -2,8 +2,16 @@
 """Close one session's plan files -- safely and idempotently.
 
 `/planwise run` Phase 4 closes a session by editing several plan files that
-must agree. This script is the guarded writer for those edits. It reads the
-session's Recovery file and writes four kinds of change:
+must agree. This script is the guarded writer for those edits.
+
+`--orchestration PATH` names the closing session's orchestration file. Its
+folder holds the Recovery file, and its name gives the session id. `--session`
+names the id alone, and then exactly one Recovery file of that id may exist.
+Every lookup skips the `Plan-Build` staging tree, whose copies are not plan
+files. Every lookup searches the closing plan's folder before the rest of the
+plans folder.
+
+The script reads the session's Recovery file and writes four kinds of change:
 
   * the status lines: the Recovery `**Session Status:**` and the orchestration
     `**Status:**` become COMPLETE. `--sprint-status` and `--master-status` set
@@ -13,7 +21,10 @@ session's Recovery file and writes four kinds of change:
     locator and the refusals. The one exception: an `awaiting` note is
     dropped when the token moves to COMPLETE, and the report names it.
   * the Master Plan `## Session Completion Tracking` row for this session:
-    status `✅ COMPLETE`, the summary path and the date.
+    status `✅ COMPLETE`, the summary path and the date. When the sprint's
+    `## Sprint Overview` row holds an `N / M` session count, `N` becomes the
+    number of its COMPLETE tracking rows. The row's Status cell records the
+    gate verdict, so the script never touches it.
   * the Recovery `## Cross-Task Coordination Flags` rows. Each flag goes to the
     one front door its Downstream Consumer resolves to:
       - a task or session whose orchestration file exists on disk: that
@@ -25,13 +36,20 @@ session's Recovery file and writes four kinds of change:
     Each flag becomes a row of one `### From {session} — recorded {date}`
     block, created when missing. A row already in the block is not added again.
     An existing block for the session with no table (an older list shape) is
-    refused, never duplicated.
+    refused, never duplicated. A `./` or `../` path in a flag's Observation or
+    Recommended Action is relative to the Recovery folder. A path that resolves
+    to a file is re-based to the destination file's folder. A path that does
+    not resolve is copied as written. The report names each case.
 
 Without `--apply` the run only reports: it writes nothing. A run refuses, and
 writes nothing even with `--apply`, when:
 
+  * the session id names no Recovery file or several, or `--orchestration`
+    names no session orchestration file of the plans folder;
   * a status is outside `plan_statuses`, or a Status line cannot be located;
-  * no tracking row matches the session's sprint and session numbers;
+  * no tracking row, or more than one, matches the session's sprint and
+    session numbers;
+  * a sprint has more COMPLETE tracking rows than its Sprint Overview total;
   * a flag id repeats, or a Downstream Consumer resolves to no front door, to
     several, or names a sprint whose sessions are already scaffolded;
   * a file has mixed line endings or is not UTF-8, or changed since it was read.
@@ -46,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import os
 import re
 import sys
 from pathlib import Path
@@ -53,10 +72,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from config_loader import load_config
+from constants import PLAN_BUILD_DIRNAME
 from flip_plan_status import locate_status_span, stale_note_span
 from markdown_parser import split_row_cells
 from parse_plans import META_MASTER_PLAN_SUFFIX
 from reconcile_common import write_text_preserving_newlines
+from resolve_next_session import is_complete, session_key
+from scaffold_render import fence_step, footer_separator
 
 _SESSION_ID_RE = re.compile(r"^(?P<abbrev>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*?)-S(?P<sprint>\d{2})-(?P<session>\d{2})$")
 _ID_IN_TEXT_RE = re.compile(
@@ -68,10 +90,19 @@ _FLAG_NUMBER_RE = re.compile(r"^F?(\d+)$")
 _STATUS_PREFIX = "**Status:** "
 _COMPLETE_ROW_STATUS = "✅ COMPLETE"
 
+_OVERVIEW_SPRINT_RE = re.compile(r"(?:Sprint[-\s]|S)?0*(\d+)(?!\d)")
+_SESSION_COUNT_RE = re.compile(r"(\d+)(\s*/\s*)(\d+)")
+# A `./` or `../` path token in a flag cell. It ends at whitespace or at markdown punctuation.
+_RELATIVE_PATH_RE = re.compile(r"(?<![\w./-])\.\.?/[^\s|()\[\]<>`'\"*]+")
+# The line reference a path may end in, such as `:12`, `:12-20` or `:L12`. It names no part of the file.
+_LINE_SUFFIX_RE = re.compile(r"(?::L?\d+(?:-L?\d+)?)+$")
+
 _TRACKING_HEADING = "Session Completion Tracking"
+_OVERVIEW_HEADING = "Sprint Overview"
 _FLAGS_HEADING = "Cross-Task Coordination Flags"
 _PRE_KNOWN_HEADING = "Pre-Known Cross-Task Coordination Flags"
 _CARRIED_HEADING = "Carried-Forward Coordination Flags"
+_FOOTER_LABEL_RE = re.compile(r"\*{1,2}(?:Next Step|Last Updated)\b")  # the footers the templates ship
 
 _PRE_KNOWN_INTRO = (
     "These flags were surfaced and reconciled by upstream session orchestrators. Treat each settled measurement "
@@ -122,20 +153,75 @@ class Workspace:
         return [p for p in self.text if self.final(p).encode("utf-8") != self.original[p]]
 
 
-def _glob_one(plans_dir: Path, name: str) -> Path:
-    hits = sorted(plans_dir.glob(f"**/{name}"))
+def _in_staging(path: Path, plans_dir: Path) -> bool:
+    """True for a file under `{plans_dir}/Plan-Build/`, the plan builder's staging tree."""
+    return path.relative_to(plans_dir).parts[0] == PLAN_BUILD_DIRNAME
+
+
+def _plan_hits(plans_dir: Path, bases: tuple[Path, ...], *names: str) -> list[Path]:
+    """The plan files named `names` under the first folder of `bases` that holds one. A staging copy is never a hit."""
+    for base in bases:
+        hits = sorted(
+            path for name in names for path in base.glob(f"**/{name}") if not _in_staging(path, plans_dir)
+        )
+        if hits:
+            return hits
+    return []
+
+
+def _sprint_plan_names(abbrev: str, sprint: str) -> tuple[str, str]:
+    """The plain and the Meta name of one sprint plan."""
+    return f"{abbrev}-S{sprint}-Sprint-Plan.md", f"{abbrev}-META-S{sprint}-Sprint-Plan.md"
+
+
+def _consumer_bases(plans_dir: Path, plan_dir: Path, abbrev: str, sprint: str) -> tuple[Path, ...]:
+    """Where to look for a consumer of sprint `sprint`: the closing plan alone when it holds that sprint.
+
+    A Meta plan and its Exec plan share an abbreviation. A session that the closing plan has not scaffolded yet
+    must not resolve to the twin plan's file of the same name."""
+    own = _plan_hits(
+        plans_dir,
+        (plan_dir,),
+        *_sprint_plan_names(abbrev, sprint),
+        f"{abbrev}-S{sprint}-[0-9][0-9]-Orchestration.md",
+    )
+    return (plan_dir,) if own else (plan_dir, plans_dir)
+
+
+def _find_recovery(plans_dir: Path, session_id: str) -> Path:
+    """The one Recovery file of `session_id` under the plans folder."""
+    name = f"{session_id}-Recovery.md"
+    hits = _plan_hits(plans_dir, (plans_dir,), name)
     if len(hits) == 1:
         return hits[0]
     if hits:
-        raise CloseoutRefusal(f"{len(hits)} files named {name} -- resolve by hand")
+        raise CloseoutRefusal(f"{len(hits)} files named {name} -- pass --orchestration to name the session's plan")
     raise CloseoutRefusal(f"no file named {name} under {plans_dir}")
 
 
-def _find_sprint_plan(plans_dir: Path, abbrev: str, sprint: str) -> Path:
+def _session_of_orchestration(plans_dir: Path, given: str, project_root: Path) -> tuple[str, Path]:
+    """`(session id, Recovery path)` for an `--orchestration` value. A relative path may start at the project root."""
+    path = Path(given)
+    if not path.is_absolute() and not path.exists():
+        path = project_root / path
+    path = path.resolve()
+    session_id = path.name.removesuffix("-Orchestration.md")
+    if session_id == path.name or _SESSION_ID_RE.match(session_id) is None:
+        raise CloseoutRefusal(f"{path.name} is not a session orchestration file, such as ABC-S01-02-Orchestration.md")
+    if not path.is_file():
+        raise CloseoutRefusal(f"no orchestration file at {path}")
+    if not path.is_relative_to(plans_dir) or _in_staging(path, plans_dir):
+        raise CloseoutRefusal(f"{path} is not a plan file under {plans_dir}")
+    recovery = path.parent / f"{session_id}-Recovery.md"
+    if not recovery.is_file():
+        raise CloseoutRefusal(f"no file named {recovery.name} beside {path.name}")
+    return session_id, recovery
+
+
+def _find_sprint_plan(plans_dir: Path, bases: tuple[Path, ...], abbrev: str, sprint: str) -> Path:
     """The one sprint plan of `abbrev` and `sprint`, under either the plain name or the Meta plan name."""
-    plain = f"{abbrev}-S{sprint}-Sprint-Plan.md"
-    meta = f"{abbrev}-META-S{sprint}-Sprint-Plan.md"
-    hits = sorted([*plans_dir.glob(f"**/{plain}"), *plans_dir.glob(f"**/{meta}")])
+    plain, meta = _sprint_plan_names(abbrev, sprint)
+    hits = _plan_hits(plans_dir, bases, plain, meta)
     if len(hits) == 1:
         return hits[0]
     if hits:
@@ -208,24 +294,32 @@ def _row_text(cells: list[str]) -> str:
     return "| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |"
 
 
+def _section_table(text: str, heading: str) -> tuple[list[str], tuple[int, int] | None]:
+    """`(lines, row span)` of the first table of `## heading`. The span is None without a section or a table."""
+    lines = text.split("\n")
+    span = _heading_span(text, heading)
+    if span is None:
+        return lines, None
+    rows = _table_rows(lines, text.count("\n", 0, span[0]) + 1)
+    if rows is None or rows[0] > text.count("\n", 0, span[1]) + 1:
+        return lines, None
+    return lines, rows
+
+
 def set_tracking_row(ws: Workspace, master: Path, sprint: int, session: int, summary: str, date: str) -> str:
     """Write the COMPLETE tracking row for this session. Returns `changed` or `unchanged`."""
     text = ws.load(master)
-    span = _heading_span(text, _TRACKING_HEADING)
     label = f"Sprint-{sprint:02d} Session-{session:02d}"
-    if span is None:
+    if _heading_span(text, _TRACKING_HEADING) is None:
         raise CloseoutRefusal(f"{master.name} has no ## {_TRACKING_HEADING} section")
-    lines = text.split("\n")
-    heading_line = text.count("\n", 0, span[0])
-    rows = _table_rows(lines, heading_line + 1)
-    if rows is None or rows[0] > text.count("\n", 0, span[1]) + 1:
+    lines, rows = _section_table(text, _TRACKING_HEADING)
+    if rows is None:
         raise CloseoutRefusal(f"{master.name} has no parseable ## {_TRACKING_HEADING} table")
     matches = []
     for index in range(*rows):
         cells = split_row_cells(lines[index])
-        sprint_cell = re.search(r"Sprint[-\s]0*(\d+)", cells[0]) if len(cells) > 0 else None
-        session_cell = re.search(r"Session[-\s]0*(\d+)", cells[1]) if len(cells) > 1 else None
-        if sprint_cell and session_cell and int(sprint_cell.group(1)) == sprint and int(session_cell.group(1)) == session:
+        # The same key the readers of this table use, so the writer and they see the same rows.
+        if len(cells) > 1 and session_key(cells[0], cells[1]) == (sprint, session):
             matches.append((index, cells))
     if not matches:
         raise CloseoutRefusal(f"no {_TRACKING_HEADING} row for {label} in {master.name} -- add the session's row")
@@ -239,6 +333,85 @@ def set_tracking_row(ws: Workspace, master: Path, sprint: int, session: int, sum
     lines[index] = _row_text([*done, date, *cells[5:]])
     ws.text[master] = "\n".join(lines)
     return "changed"
+
+
+def set_overview_count(ws: Workspace, master: Path, sprint: int) -> str:
+    """Set the `N` of an `N / M` count in the sprint row's Sessions cell of `## Sprint Overview`.
+
+    `N` is the number of the sprint's sessions with a COMPLETE tracking row. A plain total holds no count to keep.
+    Only the column whose header names sessions is read, never the Status verdict. The script never lowers `N`:
+    fewer rows than `N` means the tracking table misses a session, so the report says so. Returns `changed`,
+    `unchanged`, or a note that names why the count stays."""
+    text = ws.load(master)
+    lines, rows = _section_table(text, _OVERVIEW_HEADING)
+    tracking, tracked = _section_table(text, _TRACKING_HEADING)
+    if rows is None or tracked is None:
+        return "unchanged"
+    header = split_row_cells(lines[rows[0] - 2])
+    column = next((i for i, name in enumerate(header) if "session" in name.lower()), None)
+    if column is None:
+        return "unchanged"
+    complete: set[tuple[int, int]] = set()
+    for index in range(*tracked):
+        cells = split_row_cells(tracking[index])
+        key = session_key(cells[0], cells[1]) if len(cells) > 2 else None
+        if key is not None and key[0] == sprint and is_complete(cells[2]):
+            complete.add(key)
+    done = len(complete)
+    counted = False
+    for index in range(*rows):
+        cells = split_row_cells(lines[index])
+        if len(cells) <= column:
+            continue
+        cell = cells[column]
+        count = _SESSION_COUNT_RE.search(cell)
+        counted = counted or count is not None
+        number = _OVERVIEW_SPRINT_RE.match(cells[0].strip("*_` "))
+        if number is None or int(number.group(1)) != sprint:
+            continue
+        if count is None:
+            return "unchanged"
+        current, total = int(count.group(1)), int(count.group(3))
+        if done > total:
+            raise CloseoutRefusal(
+                f"{done} complete sessions for Sprint-{sprint:02d} exceed its total {total} -- resolve by hand"
+            )
+        if done == current:
+            return "unchanged"
+        if done < current:
+            return f"kept {current} / {total}: the tracking table shows {done} complete -- check its rows"
+        cells[column] = f"{cell[: count.start(1)]}{done}{cell[count.end(1) :]}"
+        lines[index] = _row_text(cells)
+        ws.text[master] = "\n".join(lines)
+        return "changed"
+    return f"no row for Sprint-{sprint:02d} -- count not updated" if counted else "unchanged"
+
+
+def rebase_paths(cell: str, source_dir: Path, dest_dir: Path) -> tuple[str, list[str]]:
+    """Re-base each `./` or `../` path of `cell` from `source_dir` to `dest_dir`. Returns `(cell, report notes)`."""
+    notes: list[str] = []
+
+    def rebase(match: re.Match) -> str:
+        token = match.group(0).rstrip(".,;:")
+        tail = match.group(0)[len(token):]
+        path, anchor, fragment = token.partition("#")
+        line = _LINE_SUFFIX_RE.search(path)
+        suffix = line.group(0) if line else ""
+        path = path.removesuffix(suffix)
+        target = Path(os.path.normpath(source_dir / path))
+        if not target.exists():
+            notes.append(f"{token} does not resolve from {source_dir.name} -- left as written")
+            return match.group(0)
+        moved = Path(os.path.relpath(target, dest_dir)).as_posix()
+        if not moved.startswith("."):
+            moved = f"./{moved}"
+        moved += "/" if path.endswith("/") else ""
+        moved += suffix + anchor + fragment
+        if moved != token:
+            notes.append(f"rebased {token} -> {moved}")
+        return moved + tail
+
+    return _RELATIVE_PATH_RE.sub(rebase, cell), notes
 
 
 def read_flags(text: str) -> list[dict[str, str]]:
@@ -278,7 +451,10 @@ class Destination:
 
 
 def resolve_consumer(plans_dir: Path, consumer: str, master: Path) -> Destination:
-    """Resolve a Downstream Consumer cell to exactly one front door, or raise `CloseoutRefusal`."""
+    """Resolve a Downstream Consumer cell to exactly one front door, or raise `CloseoutRefusal`.
+
+    `master` heads the closing plan, and its folder is searched first."""
+    plan_dir = master.parent
     found = {}
     for match in _ID_IN_TEXT_RE.finditer(consumer):
         found[match.group(0)] = match
@@ -290,25 +466,45 @@ def resolve_consumer(plans_dir: Path, consumer: str, master: Path) -> Destinatio
     if len(sessions) > 1:
         raise CloseoutRefusal(f"Downstream Consumer {consumer!r} names more than one session -- use one row for each")
     abbrev, sprint, session = next(iter(sessions))
+    bases = _consumer_bases(plans_dir, plan_dir, abbrev, sprint)
     if session is None:
-        scaffolded = sorted(plans_dir.glob(f"**/{abbrev}-S{sprint}-[0-9][0-9]-Orchestration.md"))
+        scaffolded = _plan_hits(plans_dir, bases, f"{abbrev}-S{sprint}-[0-9][0-9]-Orchestration.md")
         if scaffolded:
             raise CloseoutRefusal(
                 f"Downstream Consumer {consumer!r} names a sprint with scaffolded sessions -- name the session"
             )
-        return Destination("sprint", _find_sprint_plan(plans_dir, abbrev, sprint), f"{abbrev}-S{sprint}")
+        return Destination("sprint", _find_sprint_plan(plans_dir, bases, abbrev, sprint), f"{abbrev}-S{sprint}")
     session_id = f"{abbrev}-S{sprint}-{session}"
-    orchestrations = sorted(plans_dir.glob(f"**/{session_id}-Orchestration.md"))
+    orchestrations = _plan_hits(plans_dir, bases, f"{session_id}-Orchestration.md")
     if len(orchestrations) > 1:
         raise CloseoutRefusal(f"{len(orchestrations)} files named {session_id}-Orchestration.md -- resolve by hand")
     if orchestrations:
         tasks = sorted(m.group(0) for m in found.values() if m["task"])
         return Destination("orchestration", orchestrations[0], ", ".join(tasks) if tasks else "session")
-    return Destination("sprint", _find_sprint_plan(plans_dir, abbrev, sprint), session_id)
+    return Destination("sprint", _find_sprint_plan(plans_dir, bases, abbrev, sprint), session_id)
 
 
 def _table_lines(columns: tuple[str, ...]) -> list[str]:
     return [_row_text(list(columns)), "|" + "|".join("-" * (len(c) + 2) for c in columns) + "|"]
+
+
+def _footer_start(text: str) -> int:
+    """The offset of the file footer's `---`, or `len(text)` when the file has no footer.
+
+    The footer closes the last `## ` section, so only that section is read. These files are
+    edited by hand, so the text after the `---` is a footer only when a `Next Step` or
+    `Last Updated` line opens it and no heading follows."""
+    lines = text.split("\n")
+    depth, last_h2 = (), -1
+    for index, line in enumerate(lines):
+        if not depth and line.startswith("## "):
+            last_h2 = index
+        depth = fence_step(line, depth)
+    cut = footer_separator(lines, last_h2 + 1, len(lines))
+    tail = [line for line in lines[cut + 1:] if line.strip()]
+    if not tail or not _FOOTER_LABEL_RE.match(tail[0]) or any(line.startswith("#") for line in tail):
+        return len(text)
+    return sum(len(line) + 1 for line in lines[:cut])
 
 
 def upsert_flag_block(
@@ -317,7 +513,22 @@ def upsert_flag_block(
 ) -> tuple[str, int]:
     """Add the flag rows to the `### From {source}` block of `## heading`. Returns `(text, rows added)`.
 
-    The section and the block are created when missing. A row whose Flag # is already in the block is skipped."""
+    The section and the block are created when missing. A row whose Flag # is already in the block is skipped.
+    The file footer stays last."""
+    cut = _footer_start(text)
+    body, added = _upsert_above_footer(text[:cut], heading, columns, source, date, rows, before=before, intro=intro)
+    if not added:
+        return text, 0
+    if cut == len(text):
+        return body, added
+    return body.rstrip("\n") + "\n\n" + text[cut:], added
+
+
+def _upsert_above_footer(
+    text: str, heading: str, columns: tuple[str, ...], source: str, date: str, rows: list[list[str]], *, before: str,
+    intro: str,
+) -> tuple[str, int]:
+    """`upsert_flag_block` on the text above the file footer."""
     span = _heading_span(text, heading)
     block_heading = f"### From {source} — recorded {date}"
     if span is None:
@@ -351,9 +562,13 @@ def upsert_flag_block(
     return text[: start + block.end()] + "\n".join(lines) + section[block_end:] + text[end:], len(fresh)
 
 
-def _flag_row(kind: str, flag: dict[str, str], consuming: str) -> list[str]:
-    row = [flag["number"], flag["source"], consuming, flag["observation"], flag["action"]]
-    return [*row, "pending"] if kind == "orchestration" else row
+def _flag_row(destination: Destination, flag: dict[str, str], source_dir: Path) -> tuple[list[str], list[str]]:
+    """The destination row of one flag, its paths re-based from `source_dir`, and the report notes."""
+    observation, notes = rebase_paths(flag["observation"], source_dir, destination.path.parent)
+    action, more = rebase_paths(flag["action"], source_dir, destination.path.parent)
+    row = [flag["number"], flag["source"], destination.consuming, observation, action]
+    notes += more
+    return ([*row, "pending"] if destination.kind == "orchestration" else row), notes
 
 
 _BLOCK_SHAPES = {
@@ -376,7 +591,13 @@ def main() -> int:
         allow_abbrev=False,
     )
     parser.add_argument("--config", required=True, help="path to the project's config.yaml")
-    parser.add_argument("--session", required=True, help="the session id, for example ABC-S01-02")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--session", help="the session id, for example ABC-S01-02")
+    target.add_argument(
+        "--orchestration",
+        metavar="PATH",
+        help="the closing session's *-Orchestration.md file; scopes the run to that plan",
+    )
     parser.add_argument("--apply", action="store_true", help="write the changes (without it the run writes nothing)")
     parser.add_argument("--sprint-status", metavar="STATUS", help="set the sprint plan **Status:** to this value")
     parser.add_argument("--master-status", metavar="STATUS", help="set the Master Plan **Status:** to this value")
@@ -385,15 +606,32 @@ def main() -> int:
     args = parser.parse_args()
 
     config = load_config(Path(__file__))
-    plans_dir = Path(config["_plans_dir"])
+    plans_dir = Path(config["_plans_dir"]).resolve()
     valid = list(config["plan_statuses"])
     date = args.date or datetime.datetime.now().astimezone().date().isoformat()
 
-    own = _SESSION_ID_RE.match(args.session)
-    if own is None:
-        print(f"REFUSED: {args.session!r} is not a session id of the form ABC-S01-02")
+    try:
+        if args.orchestration:
+            session_id, recovery = _session_of_orchestration(plans_dir, args.orchestration, config["_project_root"])
+        else:
+            session_id, recovery = args.session, None
+        own = _SESSION_ID_RE.match(session_id)
+        if own is None:
+            raise CloseoutRefusal(f"{session_id!r} is not a session id of the form ABC-S01-02")
+        abbrev, sprint, session = own["abbrev"], own["sprint"], own["session"]
+        recovery = recovery or _find_recovery(plans_dir, session_id)
+        session_dir = recovery.parent
+        master_dir = session_dir.parent.parent
+        masters = sorted(master_dir.glob("*-Master-Plan.md"))
+        if len(masters) != 1:
+            raise CloseoutRefusal(f"{len(masters)} Master Plans in {master_dir} -- expected exactly one")
+    except CloseoutRefusal as refusal:
+        print(f"REFUSED: {refusal}")
         return 1
-    abbrev, sprint, session = own["abbrev"], own["sprint"], own["session"]
+    master = masters[0]
+    orchestration = session_dir / f"{session_id}-Orchestration.md"
+    meta = "-META" if master.name.endswith(META_MASTER_PLAN_SUFFIX) else ""
+    sprint_plan = session_dir.parent / f"{abbrev}{meta}-S{sprint}-Sprint-Plan.md"
 
     ws = Workspace()
     lines: list[str] = []
@@ -408,32 +646,18 @@ def main() -> int:
         lines.append(f"  {label}: {result}" if isinstance(result, str) else f"  {label}")
         return result
 
-    try:
-        recovery = _glob_one(plans_dir, f"{args.session}-Recovery.md")
-        session_dir = recovery.parent
-        master_dir = session_dir.parent.parent
-        masters = sorted(master_dir.glob("*-Master-Plan.md"))
-        if len(masters) != 1:
-            raise CloseoutRefusal(f"{len(masters)} Master Plans in {master_dir} -- expected exactly one")
-        master = masters[0]
-        orchestration = session_dir / f"{args.session}-Orchestration.md"
-        meta = "-META" if master.name.endswith(META_MASTER_PLAN_SUFFIX) else ""
-        sprint_plan = session_dir.parent / f"{abbrev}{meta}-S{sprint}-Sprint-Plan.md"
-    except CloseoutRefusal as refusal:
-        print(f"REFUSED: {refusal}")
-        return 1
-
     attempt(f"{recovery.name} Session Status", lambda: set_status(ws, recovery, "COMPLETE", valid, session_line=True))
     attempt(f"{orchestration.name} Status", lambda: set_status(ws, orchestration, "COMPLETE", valid))
     if args.sprint_status:
         attempt(f"{sprint_plan.name} Status", lambda: set_status(ws, sprint_plan, args.sprint_status, valid))
     if args.master_status:
         attempt(f"{master.name} Status", lambda: set_status(ws, master, args.master_status, valid))
-    summary = args.summary_path or (session_dir / "Outputs" / f"{args.session}-Summary.md").relative_to(master_dir).as_posix()
+    summary = args.summary_path or (session_dir / "Outputs" / f"{session_id}-Summary.md").relative_to(master_dir).as_posix()
     attempt(
         f"{master.name} tracking row",
         lambda: set_tracking_row(ws, master, int(sprint), int(session), summary, date),
     )
+    attempt(f"{master.name} Sprint Overview count", lambda: set_overview_count(ws, master, int(sprint)))
 
     flags: list[dict[str, str]] = []
     try:
@@ -449,16 +673,18 @@ def main() -> int:
             continue
         heading, columns, before, intro = _BLOCK_SHAPES[destination.kind]
 
-        def write_flag(flag=flag, destination=destination, heading=heading, columns=columns, before=before, intro=intro):
+        row, path_notes = _flag_row(destination, flag, session_dir)
+
+        def write_flag(row=row, destination=destination, heading=heading, columns=columns, before=before, intro=intro):
             text, added = upsert_flag_block(
-                ws.load(destination.path), heading, columns, args.session, date,
-                [_flag_row(destination.kind, flag, destination.consuming)], before=before, intro=intro,
+                ws.load(destination.path), heading, columns, session_id, date, [row], before=before, intro=intro,
             )
             ws.text[destination.path] = text
             return "changed" if added else "unchanged"
 
         attempt(f"flag {flag['number']} -> {destination.path.name}", write_flag)
         routes.append(f"flag {flag['number']} -> {destination.path.relative_to(plans_dir).as_posix()}")
+        routes.extend(f"flag {flag['number']}: {note}" for note in path_notes)
 
     if refusals:
         print("refused: nothing written")

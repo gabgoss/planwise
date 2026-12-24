@@ -33,7 +33,7 @@ This reference distinguishes four runtime contexts. Background mode, worktree is
 | Context | Created Via | Tool Set |
 |---------|-------------|----------|
 | **Main Session** | `claude` CLI / VS Code extension | 56 tools, loaded plus deferred (§2) |
-| **Subagent** | `Agent` tool, no `name` | `general-purpose`: 20 tools in the background, 31 in the foreground. A custom agent: its `tools:` list (§2) |
+| **Subagent** | `Agent` tool, no `name` | `general-purpose`: 20 tools in the background, 31 in the foreground. A custom agent: what its `tools:` and `disallowedTools:` allow (§2) |
 | **Named agent** | `Agent` tool with `name` | Not measured |
 | **Skill-Forked** | `Skill` tool with `context: fork` | 31 tools, including `Agent` (§2) |
 
@@ -67,7 +67,7 @@ The `Explore` and `Plan` rows were measured 2026-10-25 on Claude Code 2.1.310, o
 
 ## 2. Cross-Context Tool Comparison
 
-*Main session column: measured 2026-10-12 on Claude Code 2.1.296, loaded plus deferred tools. Subagent columns: measured 2026-10-25 on Claude Code 2.1.310, one run per column, self-reported by an unnamed spawn, with the test's own MCP tool left out of the totals. A custom agent's set follows its `tools:` frontmatter, so the task-runner column shows one definition, not a context property.*
+*Main session column: measured 2026-10-12 on Claude Code 2.1.296, loaded plus deferred tools. Subagent columns: measured 2026-10-25 on Claude Code 2.1.310, one run per column, self-reported by an unnamed spawn, with the test's own MCP tool left out of the totals. A custom agent's set follows its `tools:` and `disallowedTools:` frontmatter, so the task-runner column shows one definition, not a context property. That column predates the 2026-12-23 change to the definition, which now inherits the session's MCP tools (§10 row 7).*
 
 | Tool | Main session | `general-purpose`, background | `general-purpose`, foreground | `planwise:task-runner` |
 |------|-------------|-------------------------------|-------------------------------|------------------------|
@@ -130,7 +130,7 @@ Rows 6 to 8 (path rules) and row 3 (skill listing) are stated as constraints in 
 | 4 | Skill-Forked → anything | **Not used by planwise** | A forked skill lists `Agent` (measured 2026-10-25 on Claude Code 2.1.310). A nested spawn was not tested |
 
 > [!constraint] Spawn Only From the Main Conversation
-> Planwise spawns every agent from the main conversation. The planwise reviewer and task-runner agents omit `Agent` from `tools:`, and no planwise prompt asks a spawned agent to spawn another.
+> Planwise spawns every agent from the main conversation. The planwise reviewer agents omit `Agent` from `tools:`, the task-runner denies it in `disallowedTools:`, and no planwise prompt asks a spawned agent to spawn another.
 >
 > WRONG: Subagent A tries to spawn Subagent B
 > CORRECT: Orchestrate all subagents from the main conversation; chain them sequentially if needed
@@ -357,7 +357,12 @@ A team here means a group of named reviewers that the main conversation spawns. 
 > | How to trigger | The harness decides. On Claude Code 2.1.340 the `Agent` tool offered no `run_in_background` property, and no call could ask for the foreground | Omit `run_in_background` (the default for an unnamed spawn), set it to `true`, set `background: true` in frontmatter, or press Ctrl+B. On 2.1.340 every subagent ran in the background |
 
 > [!constraint] Never expect the foreground from the default
-> Measured 2026-10-25 on Claude Code 2.1.310: an unnamed `Agent` call that omitted `run_in_background` ran in the background in 15 of 15 spawns. That covered `general-purpose`, `Explore`, `Plan`, six planwise agents and two custom agents. The harness reported each with `is_backgrounded: true`. A background `general-purpose` subagent also listed a configured MCP server's tool, so background mode no longer withholds MCP. Re-measured 2026-11-13 on Claude Code 2.1.325, one run per agent: two background `general-purpose` subagents listed and called an MCP tool. A background `planwise:task-runner`, whose `tools:` list names no MCP tool, saw none and could not load one through `ToolSearch`. Measured on Claude Code 2.1.340: the `Agent` tool offered no `run_in_background` property, and every subagent ran in the background, including calls that passed `false`.
+> The default runs a spawn in the background, and background mode no longer withholds MCP. Each line is one measurement:
+>
+> - 2026-10-25, Claude Code 2.1.310: an unnamed `Agent` call that omitted `run_in_background` ran in the background in 15 of 15 spawns. That covered `general-purpose`, `Explore`, `Plan`, six planwise agents and two custom agents. The harness reported each with `is_backgrounded: true`. A background `general-purpose` subagent also listed a configured MCP server's tool.
+> - 2026-11-13, Claude Code 2.1.325, one run per agent: two background `general-purpose` subagents listed and called an MCP tool. A background `planwise:task-runner`, whose `tools:` list then named no MCP tool, saw none and could not load one through `ToolSearch`.
+> - Claude Code 2.1.340: the `Agent` tool offered no `run_in_background` property, and every subagent ran in the background, including calls that passed `false`.
+> - 2026-12-23, Claude Code 2.1.357: `planwise:task-runner`, which now carries no `tools:` list, loaded and called a stub server's tool with `CLAUDE_CODE_FORK_SUBAGENT` set to 0 and to 1.
 >
 > WRONG — rely on the default and expect a foreground run:
 > ```
@@ -388,7 +393,7 @@ Rows 1, 2, 4 and 5 were re-measured on Claude Code 2.1.296 on 2026-10-12, for th
 | 4 | No AskUserQuestion in spawned contexts | Tool restriction | Cannot interactively prompt user | Pre-gather requirements before spawning |
 | 5 | No EnterPlanMode/ExitPlanMode in spawned contexts | Tool restriction | Cannot enter plan mode | Plan in main session before delegating |
 | 6 | Path-specific rules are not inherited at spawn | Path rule loading requires OWN file activity | A spawned context starts with global rules only. A path rule loads after the context itself reads a matching file (one Read loaded it for `general-purpose` and `planwise:task-runner`). The parent's active path triggers never carry over, even for a file the parent read before spawning | Include rule content explicitly in the task prompt when the context needs it before its first matching read |
-| 7 | A `tools:` list decides MCP access | The definition's `tools:` allowlist. Background mode does not withhold MCP (§9) | Every measured planwise agent, each with a `tools:` list, had no MCP tool. `general-purpose`, `Explore` and `Plan` had the configured server's tool | Omit `tools:`, or add the server's tools to it (not measured) |
+| 7 | A `tools:` list decides MCP access | The definition's `tools:` allowlist. Background mode does not withhold MCP (§9) | Every planwise agent with a `tools:` list has no MCP tool. `planwise:task-runner` has no `tools:` list and denies the other tools in `disallowedTools:`, so it reaches every configured server. `general-purpose`, `Explore` and `Plan` had the configured server's tool | Omit `tools:` and deny the unwanted tools in `disallowedTools:`, or add the server's tools to `tools:`. Measured 2026-12-23 on Claude Code 2.1.357: both loaded and called a stub server's tool, in the foreground and the background |
 | 8 | The skill listing reaches only contexts with the `Skill` tool | The project skill descriptions arrive with the `Skill` tool | A custom agent whose `tools:` list omits `Skill` sees no project skills unless it searches `.claude/skills/` with `Glob`. A skill the parent invoked does not reach the child. Mid-session agents not discoverable as subagent_type ([agent-authoring.md](agent-authoring.md) §5) | Use `skills:` frontmatter to inject a skill's full body at startup. It does not restrict which skills the agent can find. Measured 2026-10-25 on Claude Code 2.1.310: the body arrived, a supporting file linked from it did not |
 | 9 | Do not branch on a spawned agent's self-reported identity | The harness sets the identity line at spawn time. Not re-measured across contexts on this build | A check written against one identity string fails silently when a build changes it | Branch on the tools in the agent's own tool list, never on its identity line |
 | 10 | A background agent's permission prompt waits | Under `claude --bg` on Claude Code 2.1.340, a background agent's call that needs approval opens a prompt and waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so | In an unattended session the agent waits with no answer, or loses the call | Launch write-producing agents in foreground; reserve background for read-only tasks. The plugin hook `hooks/agent-guard.ts` denies a `planwise:task-runner` Agent call that sets `run_in_background: true` |

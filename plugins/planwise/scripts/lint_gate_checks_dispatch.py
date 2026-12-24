@@ -115,14 +115,17 @@ def _strip_spans(line: str) -> str:
     return _CODE_SPAN_RE.sub("", line)
 
 
-def _walk_section(lines, names, first_only=False):
+def _walk_section(lines, names, first_only=False, with_fenced=False):
     """Yield ``(number, line, is_heading)`` for each unfenced line under a heading whose
     text starts with one of ``names`` (lower case), down to the next heading of the
     same or a higher level. The opening heading and any nested heading are yielded
-    with ``is_heading`` True. ``first_only`` stops after the first such section."""
+    with ``is_heading`` True. ``first_only`` stops after the first such section, and
+    ``with_fenced`` also yields the lines of a code fence inside it."""
     level = None
     for number, line, fenced in _fence_marked(lines):
         if fenced:
+            if with_fenced and level is not None:
+                yield number, line, False
             continue
         heading = _HEADING_RE.match(line)
         if heading:

@@ -80,7 +80,37 @@ def run(capsys, *paths):
 
 
 def test_the_output_parser_is_imported_not_rewritten():
-    assert lld.output_paths is dispatch_preflight.output_paths
+    assert lld.write_targets is dispatch_preflight.write_targets
+
+
+def test_member_with_unparsed_output_is_exit_two(tmp_path, capsys):
+    task3 = task_text(3, "the three consolidated files")
+    code, out = run(capsys, build(tmp_path, task3=task3))
+    assert code == 2, out
+    assert "no output path parsed" in out
+
+
+def test_member_declaring_none_is_clean(tmp_path, capsys):
+    task3 = task_text(3, "none (read-only gates)")
+    code, out = run(capsys, build(tmp_path, task3=task3))
+    assert code == 0, out
+
+
+def test_wrapped_split_span_meets_a_mate(tmp_path, capsys):
+    outputs = {
+        2: "`scripts/beta_a.py`",
+        3: "`scripts/beta.py (or, when split, beta_a.py plus beta_b.py)`",
+    }
+    code, out = run(capsys, build(tmp_path, outputs=outputs))
+    assert code == 1, out
+    assert "[§1.13 intersection] L2 members share scripts/beta_a.py" in out
+
+
+def test_a_folder_output_meets_a_mates_file_inside_it(tmp_path, capsys):
+    outputs = {2: "Modified files in scripts/", 3: "`scripts/beta.py`"}
+    code, out = run(capsys, build(tmp_path, outputs=outputs))
+    assert code == 1, out
+    assert "[§1.13 intersection] L2 members share scripts/" in out
 
 
 def test_positive_disjoint_parallel_layer(tmp_path, capsys):

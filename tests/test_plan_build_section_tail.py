@@ -5,7 +5,9 @@ dropped. The file footer, the text after the last `---` of a span that runs to e
 belongs to the file: the build, `omit_section` and the lint all leave it alone.
 
 Fixtures are real renders of the templates. The footer is the template's own closing text
-(`**Next Step:** Execute Task 1`), appended the way the orchestration template carries it.
+(`**Next Step:** Execute Task 1`). An orchestration render carries it. `_footed` appends it to a
+file of another kind, the way the orchestration template carries it, and `_unfooted` removes it
+for the controls.
 """
 
 import re
@@ -47,7 +49,14 @@ def _patterns(rel):
 
 def _footed(text):
     """The text with the template's closing footer after its last `---`."""
+    if text.rstrip("\n").endswith(FOOTER):
+        return text
     return text.rstrip("\n") + f"\n\n{FOOTER}\n"
+
+
+def _unfooted(text):
+    """The text without the closing footer, so its last `---` has no text after it."""
+    return text.rstrip("\n").removesuffix(FOOTER).rstrip("\n") + "\n"
 
 
 def _apply(rel, text, heading, body):
@@ -93,6 +102,7 @@ def test_b_the_last_h2_keeps_its_separator_and_the_footer(orch):
 
 def test_b_control_an_unfooted_file_ends_with_its_separator(orch):
     rel, text = orch
+    text = _unfooted(text)
     info = pb.doc_index({rel: text}, TEMPLATES)["S01-01-ORCH"]
     assert info["footers"] == []
     out = _apply(rel, text, LAST_ORCH, "new body")
@@ -102,7 +112,7 @@ def test_b_control_an_unfooted_file_ends_with_its_separator(orch):
 # ---- case C: an H3 that runs to end of file
 
 def _plan_specific(text, closing):
-    return text.rstrip("\n") + f"\n\n## Plan-Specific Sections\n\nIntro line.\n\n### Extra Note\n\nold note\n{closing}"
+    return _unfooted(text).rstrip("\n") + f"\n\n## Plan-Specific Sections\n\nIntro line.\n\n### Extra Note\n\nold note\n{closing}"
 
 
 def test_c_an_h3_that_runs_to_end_of_file_keeps_the_footer(orch):
@@ -141,7 +151,7 @@ def test_d_control_the_same_lines_outside_a_fence_are_a_footer(orch):
 
 def _lint(rendered, body_text, with_footer):
     rel, text = _file(rendered, TASK_DOC)
-    index = pb.doc_index({rel: _footed(text) if with_footer else text}, TEMPLATES)
+    index = pb.doc_index({rel: _footed(text) if with_footer else _unfooted(text)}, TEMPLATES)
     docs, errors = pb.parse_bodies(f"<!-- doc: {TASK_DOC} -->\n\n<!-- section: {LAST_TASK} -->\n\n{body_text}\n", "x.md")
     assert errors == []
     lines, _rows = pb.lint_bodies(index, docs)
@@ -157,6 +167,15 @@ def test_e_lint_names_a_body_that_restates_the_footer(rendered):
 def test_e_lint_passes_the_same_body_without_the_footer(rendered):
     assert _lint(rendered, "Read the spec first.", with_footer=True) == []
     assert _lint(rendered, "Read the spec first.\n\n---", with_footer=True) == []
+
+
+def test_e_lint_passes_a_separator_followed_by_other_text(rendered):
+    assert _lint(rendered, "First step.\n\n---\n\nSecond step.", with_footer=True) == []
+
+
+def test_e_lint_names_a_restated_footer_whatever_its_value(rendered):
+    body = "Read the spec first.\n\n---\n\n**Next Step:** Execute Task 2"
+    assert len(_lint(rendered, body, with_footer=True)) == 1
 
 
 def test_e_control_a_file_with_no_footer_never_reports_one(rendered):
@@ -180,10 +199,18 @@ def test_f_omitting_a_span_that_runs_to_end_of_file_keeps_the_footer(orch):
 # ---- case G: no text after the last separator
 
 def test_g_a_span_with_no_text_after_its_last_separator_has_no_footer_stop(rendered):
-    for doc in ("MASTER", "S01", "S01-01-ORCH", "S01-01-RECOVERY", TASK_DOC):
+    for doc in ("S01", "S01-01-RECOVERY", TASK_DOC):
         rel, text = _file(rendered, doc)
         info = pb.doc_index({rel: text}, TEMPLATES)[doc]
         assert info["footers"] == [], doc
+
+
+def test_g_a_rendered_footer_stops_the_last_h2(rendered):
+    for doc in ("MASTER", "S01-01-ORCH"):
+        rel, text = _file(rendered, doc)
+        info = pb.doc_index({rel: text}, TEMPLATES)[doc]
+        last_h2 = [h for h in info["headings"] if h.startswith("## ")][-1]
+        assert [h for h in info["footers"] if h.startswith("## ")] == [last_h2], doc
 
 
 @pytest.mark.parametrize("lines, expected", [
@@ -196,3 +223,41 @@ def test_g_a_span_with_no_text_after_its_last_separator_has_no_footer_stop(rende
 ])
 def test_g_footer_separator_picks_the_last_separator_outside_a_fence_with_text_after_it(lines, expected):
     assert pb.footer_separator(lines, 0, len(lines)) == expected
+
+
+# ---- case H: the render keeps the footer when the last OPTIONAL section is dropped
+
+OPTED = "Plan-Specific Sections"
+
+
+def _footed_kinds(files):
+    """(the Master Plan text, every Orchestration text) of a render."""
+    (master,) = [t for k, t in files.items() if k.endswith("-Master-Plan.md")]
+    orchs = [t for k, t in files.items() if k.endswith("-Orchestration.md")]
+    assert orchs
+    return master, orchs
+
+
+def test_h_a_dropped_last_section_keeps_the_footer(rendered):
+    day = make_spec()["created"]
+    master, orchs = _footed_kinds(rendered)
+    assert master.endswith(f"\n---\n\n*Last Updated: {day}*\n")
+    for text in orchs:
+        assert text.endswith(f"\n---\n\n{FOOTER}\n")
+    for text in (master, *orchs):
+        assert f"## {OPTED}" not in text
+        assert not DOUBLED.search(text)
+
+
+def test_h_control_an_opted_in_render_holds_one_footer_line():
+    spec = make_spec()
+    spec["optional_sections"] = [*spec.get("optional_sections", []), OPTED]
+    for sprint in spec["sprints"]:
+        for session in sprint["sessions"]:
+            session["optional_sections"] = [*session.get("optional_sections", []), OPTED]
+    master, orchs = _footed_kinds(sp.render_all(spec, TEMPLATES)[0])
+    assert master.count("\n*Last Updated: ") == 1
+    assert [text.count(f"\n{FOOTER}\n") for text in orchs] == [1] * len(orchs)
+    for text in (master, *orchs):
+        assert f"## {OPTED}" in text
+        assert not DOUBLED.search(text)

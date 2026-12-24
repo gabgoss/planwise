@@ -67,6 +67,22 @@ class TestFindConfigUpward(_ResolutionFixture):
         start.mkdir(parents=True)
         self.assertIsNone(config_loader.find_config_upward(start, stop_at=self.tmp))
 
+    def test_an_unreadable_folder_in_the_chain_is_passed_over(self):
+        # Linux raises PermissionError for a file inside a folder like /root.
+        expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
+        start = self.tmp / "src"
+        (self.tmp / "locked").mkdir()
+        start.mkdir()
+        real = Path.is_file
+
+        def guarded(path, *args, **kwargs):
+            if path.parent.name == "locked":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "is_file", guarded):
+            self.assertEqual(config_loader.find_config_upward(start, stop_at=self.tmp), expected)
+
     def test_planwise_config_one_level_down_is_found(self):
         expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
         found = config_loader.find_config_upward(self.tmp, stop_at=self.tmp)

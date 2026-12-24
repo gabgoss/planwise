@@ -336,7 +336,7 @@ Before starting ANY session, verify:
 > - [ ] Plan review completed (`/plan-review`) or consciously skipped
 > - [ ] Reviewed relevant past lessons (/lessons {domain} or /lessons {language})
 > - [ ] Execution Strategy declared in Orchestration (DIRECT or DELEGATED)
-> - [ ] If 2+ Opus tasks → Mode is DELEGATED
+> - [ ] If 2+ Opus tasks → Mode is DELEGATED, counting no task whose `**Runs In:**` line says main session
 > - [ ] If META Discovery session → Mode is DELEGATED
 > - [ ] If DELEGATED: Orchestration Required Context lists ONLY plan files
 > - [ ] If DELEGATED: Heavy context files appear ONLY in task file Required Context

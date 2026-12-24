@@ -47,7 +47,8 @@ replaced from a byte backup kept beside it.
 
 A `§X–§Y` span resolves through `markdown_parser.extract_headings` and
 `numbered_heading_index`, the same resolver the plugin's section-citation
-checker uses, so the two read an anchor the same way.
+checker uses, so the two read an anchor the same way. In an Execution Input the
+`## Section N:` headings bound the sections, not the copied headings in them.
 """
 
 import contextlib
@@ -323,19 +324,53 @@ def _line_span_bytes(path: Path, a: int, b: int, cache: _FileCache | None = None
     return sum(len(x) for x in lines[a - 1:b])
 
 
-def _pick(heads: list, index: dict, key: str, after: int = 0):
+def _word_form(head) -> bool:
+    """Whether a heading is an Execution Input's own `## Section {n}:` line."""
+    return (head.level == 2 and head.number is not None
+            and head.raw.lstrip("#").lstrip().startswith("Section"))
+
+
+def _input_end(heads: list, last):
+    """The heading that ends the Execution Input section `last`, or None for EOF.
+
+    The extractor copies source text at its own heading levels, so only the
+    file's own headings end a section: the next `## Section`, else the last
+    `## Cross-References`, taken with a caveats block that sits just before it.
+    A copied line in the `## Section {n}:` shape itself cannot be told apart.
+    """
+    later = [h for h in heads if h.line > last.line and h.level == 2]
+    sections = [h for h in later if _word_form(h)]
+    if sections:
+        return sections[0]
+    refs = [i for i, h in enumerate(later) if h.title.startswith("Cross-References")]
+    if not refs:
+        return None
+    end = refs[-1]
+    if end and later[end - 1].title.startswith("Data Quality Caveats"):
+        end -= 1
+    return later[end]
+
+
+def _pick(heads: list, index: dict, key: str, after: int = 0, inputs: bool = False):
     """The one heading §key names at or after line `after`, or the reason none is.
 
     Lookup is the citation checker's: the exact `numbered_heading_index` key,
     then, for a stage or step key, a heading whose text starts with it and no
-    letter or digit follows. Of several hits, the shallowest is taken; two at
-    that level are ambiguous and reported, never guessed.
+    letter or digit follows. In an Execution Input (`inputs`), §N names its own
+    `## Section N:` line, so a copied heading with that number is dropped, also
+    when another part holds the section. Of several hits, the shallowest is
+    taken. Two at that level are ambiguous and reported, never guessed.
     """
     hits = [h for h in index.get(key, []) if h.line >= after]
     if not hits and key.startswith(("Step ", "Stage ")):
         hits = [h for h in heads if h.line >= after
                 and (b := h.raw.lstrip("#").strip().lstrip("§ ")).startswith(key)
                 and not b[len(key):len(key) + 1].isalnum()]
+    if inputs:
+        own = [h for h in hits if _word_form(h)]
+        # A dotted key names a subsection, which no `## Section` line holds.
+        if own or (key.isdigit() and any(_word_form(h) for h in heads)):
+            hits = own
     if not hits:
         return f"§{key} heading not found"
     top = min(h.level for h in hits)
@@ -350,19 +385,25 @@ def _section_span(path: Path, x: str, y: str,
     Headings come from `markdown_parser.extract_headings`, with its fence rule
     (a line starting with three backticks toggles a fence). The span ends
     before the first heading after §Y at §Y's level or higher, or at EOF.
+    In an Execution Input, `_input_end` names the heading that ends it instead.
     Returns the reason when a heading is absent or ambiguous.
     """
     cache = cache if cache is not None else _FileCache()
     lines = cache.lines(path)
     heads, index = cache.index(path)
-    start = _pick(heads, index, x)
+    inputs = "Execution-Input" in path.name
+    start = _pick(heads, index, x, inputs=inputs)
     if isinstance(start, str):
         return start
-    end_h = _pick(heads, index, y, start.line)
+    end_h = _pick(heads, index, y, start.line, inputs)
     if isinstance(end_h, str):
         return end_h
-    stop = next((h.line - 1 for h in heads
-                 if h.line > end_h.line and h.level <= end_h.level), len(lines))
+    if inputs and _word_form(end_h):
+        below = _input_end(heads, end_h)
+    else:
+        below = next((h for h in heads
+                      if h.line > end_h.line and h.level <= end_h.level), None)
+    stop = len(lines) if below is None else below.line - 1
     return start.line, stop, sum(len(r) for r in lines[start.line - 1:stop])
 
 
@@ -923,7 +964,7 @@ def write_estimates(
     original: dict[Path, bytes] = {}
     for _ in range(_SELF_ROW_PASSES):
         report = {"plan": str(plan_root), "dry_run": dry_run, "tasks": [str(p) for p in task_paths],
-                  "changes": [], "left": [], "spans": [], "unreadable": [], "roles": [],
+                  "changes": [], "left": [], "spans": [], "shares": [], "unreadable": [], "roles": [],
                   "written": [], "errors": []}
         buf, cache = _Buffers(), _FileCache(held)
         _write_pass(buf, report, task_paths, plan_root, project_root, cache, stamp)
@@ -1028,6 +1069,14 @@ def format_write_report(report: dict) -> str:
             out.append(f"  {c['file']}:{c['line']}  {c['what']}: {c['old']} -> {c['new']}")
     else:
         out.append("Cell changes: none (every cell already matches)")
+    if report["shares"]:
+        out.append("")
+        out.append(f"Write-Set rows sized from their task's output share ({len(report['shares'])}):")
+        out.extend(f"  {s['file']} row {s['row']}: {s['path']}" for s in report["shares"])
+        out.append("  To pin a plan-time size, cite the path in the task's Required Context with the role "
+                   "CREATE (plan-time estimate) and a seed size in the KiB and ~Tokens cells. "
+                   "The Write-Set row then takes that figure, "
+                   "and the seed counts in that task's Context subtotal.")
     if report["spans"]:
         out.append("")
         out.append("Span rows priced on their span (Span resolved):")

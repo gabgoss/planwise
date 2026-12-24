@@ -86,7 +86,7 @@ paths: {planwise_root}/{plans_dir}/**
 - **Severity / Role / Type:** ERROR | Task Reviewer | NEW
 - **What:** Tasks producing/modifying code files MUST include `{lint-cmd}` AND `{format-cmd}` in Verification Commands per-file-type table.
 - **Detection:** Code-producing output + missing `{lint-cmd}` OR `{format-cmd}` in Verification Commands → ERROR.
-- **Script:** `scripts/lint_task_file_structure.py` rule `per-type-commands` reports `ERROR: [per-type-commands] Reviewer Check 035: …`. A section with concrete commands and no placeholder table owes a lint command only. Fix: name the lint command in the Before or After block, or fill the `.py` table cell with it. A `{run:...}` stock row does not count. When the linter runs with `--config`, the configured `build_commands.lint` command also counts.
+- **Script:** `scripts/lint_task_file_structure.py` rule `per-type-commands` reports `ERROR: [per-type-commands] Reviewer Check 035: …`. A section with concrete commands and no placeholder table owes a lint command only. Fix: name the lint command in the Before or After block, or fill the `.py` table cell with it. A `{run:...}` stock row does not count. A command that starts with the `build_commands.lint` value also counts, at the start of its line or after a shell separator. The linter reads the value from the config that `--config` names. Without `--config`, it reads the project config found above the first path. The value may be the build command when the build fails on warnings. `build_commands.default` never counts.
 
 ### Reviewer Check 036 — Verification Commands DB Pre-Check Position
 

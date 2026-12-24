@@ -23,8 +23,10 @@ Rules, each named after the reviewer check it mechanises (the checks live in
     Notebook output carries an execution command. Code output carries a lint
     command, and a format command too when the section carries an author
     placeholder. Database-write output carries a connectivity check in the
-    Before block, never only in the After block. With ``--config``, a command
-    that contains the config's ``build_commands.lint`` value is a lint command.
+    Before block, never only in the After block. A command that starts with the
+    ``build_commands.lint`` value is a lint command. The value comes from the
+    ``--config`` file, or without that flag from the project config above the
+    first path. ``build_commands.default`` never counts.
 
 ``verify-callout`` (Reviewer Check 015)
     A task whose output is runnable (code, a notebook or a migration) carries a
@@ -1021,15 +1023,16 @@ def _is_lint_command(command: str, lint_command) -> bool:
     """True for a known linter, or for the configured lint command as a whole-token prefix.
 
     The configured command matches at the start of the command line or after
-    a shell separator (``&&``, ``||``, ``;``, ``|``), and must end at a space
-    or the line end, so ``make lint`` does not match ``make lint-docs``.
+    a shell separator (``&&``, ``||``, ``;``, ``|``) or a subshell's ``(``, and
+    must end at a space, a shell operator, a ``)`` or the line end, so
+    ``make lint`` does not match ``make lint-docs``.
     """
     if _LINT_COMMAND_RE.search(command):
         return True
     configured = " ".join((lint_command or "").split())
     if not configured:
         return False
-    pattern = r"(?:^|(?:&&|\|\|?|;)\s*)" + re.escape(configured) + r"(?:\s|$)"
+    pattern = r"(?:^|(?:&&|\|\|?|;|\()\s*)" + re.escape(configured) + r"(?:[\s;|&<>)]|$)"
     return bool(re.search(pattern, " ".join(command.split())))
 
 
@@ -1062,10 +1065,16 @@ def _per_type_findings(name: str, section: Section, kinds: OutputKinds,
         if evidence.placeholders and not has_format:
             missing.append("format ({format-cmd})")
         if missing:
+            # `build_commands.default` stays out of the lint half: only the project
+            # knows whether its build fails on warnings. So the message names the key.
+            remedy = ("" if has_lint else
+                      ". A build that is the project's lint, such as one that fails on "
+                      "warnings, counts once build_commands.lint names it and a command "
+                      "here starts with that value. build_commands.default never counts.")
             findings.append(
                 Finding(name, anchor, SEVERITY_ERROR, RULE_PER_TYPE,
                         "Reviewer Check 035: code output but Verification Commands has "
-                        f"no {' or '.join(missing)} command")
+                        f"no {' or '.join(missing)} command{remedy}")
             )
     if kinds.db_write and not _connectivity_in_before(section):
         where = ("is in the After block only" if _CONNECTIVITY_COMMAND_RE.search(body)

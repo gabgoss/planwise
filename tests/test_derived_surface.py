@@ -512,6 +512,72 @@ def test_a_write_set_row_carries_the_measured_size_or_the_flagged_estimate(sprin
             assert row[4] != "~0.7K"
 
 
+SHARE_HEADER = "Write-Set rows sized from their task's output share (1):"
+PIN_LINE = "cite the path in the task's Required Context with the role CREATE (plan-time estimate) and a seed size"
+
+
+def test_the_report_names_each_row_the_output_share_replaced_and_how_to_pin_a_size(sprint):
+    tasks = (TASK_1, TASK_2, OTHER_TASK)
+    sprint.write_back(*tasks)
+    share = next(r for r in _write_set(sprint.text(PLAN)) if r[0] == NEW)
+    at = [r[:2] for r in _write_set(sprint.text(PLAN))].index(share[:2]) + 1
+    text = sprint.text(PLAN)
+    line = next(ln for ln in text.split("\n") if ln.startswith("|") and "er.py" in ln)
+    authored = line.replace(f"| {share[3]} | {share[4]} |", "| 45.0 | ~17.0K |")
+    assert authored != line
+    sprint.set(PLAN, text.replace(line, authored))
+    report = sprint.write_back(*tasks)
+    assert next(r for r in _write_set(sprint.text(PLAN)) if r[0] == NEW) == share
+    assert report["shares"] == [{"file": str(sprint.plan / PLAN), "row": f"Write-Set {at}", "path": NEW}]
+    printed = tsw.format_write_report(report)
+    assert SHARE_HEADER in printed and PIN_LINE in printed
+    assert f"row Write-Set {at}: {NEW}" in printed
+    assert "counts in that task's Context subtotal" in printed
+    # A row that already holds its share is not named again.
+    again = sprint.write_back(*tasks)
+    assert again["shares"] == []
+    assert "output share" not in tsw.format_write_report(again)
+
+
+def test_the_pin_the_report_prints_keeps_the_authored_size(sprint):
+    tasks = (TASK_1, TASK_2, OTHER_TASK)
+    sprint.write_back(*tasks)
+
+    def total():
+        line = next(ln for ln in sprint.text(TASK_1).split("\n") if ln.startswith("**Context subtotal:**"))
+        return Decimal(re.findall(r"~([0-9.]+)K", line.rsplit("=", 1)[1])[0])
+
+    unpinned = total()
+    head = "| Priority | File | KiB | ~Tokens | Role | Purpose |\n"
+    text = sprint.text(TASK_1)
+    rule = text.split(head, 1)[1].split("\n", 1)[0]
+    cell = NEW.replace("|", "\\|")
+    sprint.set(TASK_1, text.replace(f"{head}{rule}\n",
+                                    f"{head}{rule}\n| 1 | `{cell}` | 45.0 | ~17.0K | {CREATE} | seed |\n"))
+    report = sprint.write_back(*tasks)
+    assert next(r[2:] for r in _write_set(sprint.text(PLAN)) if r[0] == NEW) == [CREATE, "45.0", "~17.0K"]
+    # The folder row is now the only one left to share the addend, so it moves and is named.
+    assert [s["path"] for s in report["shares"]] == ["docs/"] and report["roles"] == []
+    # The pin row is a Required Context row, so its seed counts in the task's total, as the report says.
+    assert abs(total() - unpinned - 17) <= Decimal("0.1")
+
+
+def test_the_report_path_holds_no_backtick_when_the_cell_carries_a_qualifier(sprint):
+    tasks = (TASK_1, TASK_2, OTHER_TASK)
+    sprint.write_back(*tasks)
+    text = sprint.text(PLAN)
+    line = next(ln for ln in text.split("\n") if ln.startswith("|") and "er.py" in ln)
+    cell = sp.split_row_cells(line)[0].strip()
+    assert cell.startswith("`") and cell.endswith("`")  # the control: the render wraps the path
+    escaped = line.split("`")[1]
+    figures = next(r for r in _write_set(text) if r[0] == NEW)[3:]
+    authored = line.replace(f"`{escaped}`", f"`{escaped}` (new)").replace(
+        f"| {figures[0]} | {figures[1]} |", "| 45.0 | ~17.0K |")
+    sprint.set(PLAN, text.replace(line, authored))
+    report = sprint.write_back(*tasks)
+    assert [s["path"] for s in report["shares"] if "er.py" in s["path"]] == [f"{NEW} (new)"]
+
+
 def test_a_row_without_a_figure_prints_zero_and_one_without_an_addend_keeps_its_seed(sprint):
     sprint.set(TASK_1, sprint.text(TASK_1).replace("K (output", "K (written"))
     seeded = [r for r in _write_set(sprint.text(PLAN)) if r[0] == NEW]

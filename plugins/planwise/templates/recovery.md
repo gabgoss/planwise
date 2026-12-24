@@ -103,7 +103,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ## Premise Corrections
 
-*Populated when a measurement a plan file cites no longer holds when re-measured: a line count, a byte or token size, a file count, a symbol's line, a test count. Record the row at re-measure time, before acting on the moved value. See `references/verify-before-cite.md` §9.B.24 and §9.B.25.*
+*Populated when a measurement a plan file cites no longer holds when re-measured: a line count, a byte or token size, a file count, a symbol's line, a test count. Record the row at re-measure time, before acting on the moved value. A `pinned` census row takes no row here, because its scaffold value stays in force. See `references/verify-before-cite.md` §9.B.24 and §9.B.25.*
 
 | Step | Cited Claim | Cited In | Measured | Measure Command | Effect |
 |------|-------------|----------|----------|-----------------|--------|

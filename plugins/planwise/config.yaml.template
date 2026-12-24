@@ -323,6 +323,8 @@ plan_statuses:
 build_commands:
   # The build command run after changes. Empty means not configured, and the build step is skipped.
   default: ""
+  # A build that fails on warnings is your lint, so name it under `lint`. The task-file lint never reads `default`.
+  # A gate runs a lint command that takes no file path, such as a build, as written.
   # The lint command a gate runs on changed files. Empty leaves the marker for the author.
   lint: ""
   # The test command a layer gate runs. Empty leaves the marker for the author.
@@ -335,3 +337,6 @@ review_tier:
   # Extra globs that scripts/review_tier.py counts as code, beside its default
   # source and config suffixes, for example "agents/**" or "handlers/**".
   code_globs: []
+  # The most /code-review rounds one backlog loop item gets. scripts/review_findings.py reads it.
+  # An absent key or a value below 1 means 3.
+  max_reviews: 3

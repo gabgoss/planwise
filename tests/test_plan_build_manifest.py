@@ -235,6 +235,46 @@ def test_manifest_a_stale_edit_with_no_readd_stays_on_the_stale_list(tmp_path, c
     assert target.read_bytes().endswith(b"edited\n")
 
 
+# ---- line endings: a checkout under core.autocrlf rewrites every file, and that is no hand edit
+
+def to_crlf(*paths):
+    """Rewrite each file under `paths` the way a CRLF checkout does."""
+    for root in paths:
+        for path in [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]:
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+
+def checked_out_crlf(tmp_path, capsys, index):
+    """A plan built once, then rewritten to CRLF: the tree, the bodies, the spec and the manifest."""
+    build = Build(tmp_path, capsys, bodies_set(index))
+    assert build.run()[0] == 0
+    assert not any(b"\r" in p.read_bytes() for p in build.out.rglob("*") if p.is_file())  # the build writes LF
+    to_crlf(build.out, build.bodies, build.spec, build.manifest)
+    assert b"\r\n" in build.task_file().read_bytes()
+    return build
+
+
+def test_manifest_a_crlf_checkout_is_no_hand_edit(tmp_path, capsys, index):
+    build = checked_out_crlf(tmp_path, capsys, index)
+    listed = pb.read_manifest(build.manifest)
+    assert pb.guard_refusal(build.out, build.manifest, list(listed)) == []
+    code, out = build.run()
+    assert code == 0, out
+    assert "CHANGED:" not in out
+    assert pb.read_manifest(build.manifest) == listed
+
+
+def test_manifest_a_real_edit_in_a_crlf_tree_names_that_file_only(tmp_path, capsys, index):
+    build = checked_out_crlf(tmp_path, capsys, index)
+    target = build.task_file()
+    target.write_bytes(target.read_bytes() + b"edited\r\n")
+    edited = target.read_bytes()
+    code, out = build.run()
+    assert code == 2
+    assert [ln for ln in out.splitlines() if ln.startswith("CHANGED:")] == [f"CHANGED: {target.relative_to(build.out).as_posix()}"]
+    assert target.read_bytes() == edited
+
+
 # ---- a write that stops part-way
 
 def blocked_rel(rendered):

@@ -39,7 +39,7 @@ An agent definition is a Markdown file in `.claude/agents/` with YAML frontmatte
 | `mcpServers` | object | No | None | Reference existing servers or define inline. Not available in background. |
 | `hooks` | object | No | None | PreToolUse, PostToolUse, Stop lifecycle hooks. Scoped to this agent. |
 | `memory` | string | No | None | Persistent memory scope: `user`, `project`, or `local` |
-| `background` | boolean | No | `false` | `true` = always run as background task. No AskUserQuestion. MCP access follows the `tools:` list, not this field. |
+| `background` | boolean | No | `false` | `true` = always run as background task. No AskUserQuestion. MCP access follows the `tools:` and `disallowedTools:` lists, not this field. |
 | `isolation` | string | No | None | `worktree` = run in temporary git worktree |
 
 ### Required Fields
@@ -328,7 +328,7 @@ visual-fix-agent    # Workflow-based
 An agent definition file maps to runtime behavior in two modes:
 
 1. **`claude --agent <name>`** — Agent definition configures a **Main Session**: full context, all tools, can spawn subagents.
-2. **`subagent_type: "<name>"` in Agent tool** — Agent definition configures a **Subagent**: no parent conversation, and the tools its `tools:` list names. It still loads CLAUDE.md and global rules. Measured 2026-10-25 on Claude Code 2.1.310: every planwise agent, whose `tools:` lists omit `Agent`, had no Agent tool. `general-purpose`, which has no `tools:` list, had it. See [agent-orchestration.md](agent-orchestration.md) §2 and §3.
+2. **`subagent_type: "<name>"` in Agent tool** — Agent definition configures a **Subagent**: no parent conversation, and the tools its frontmatter allows. It still loads CLAUDE.md and global rules. Measured 2026-10-25 on Claude Code 2.1.310: every planwise agent, whose `tools:` lists then omitted `Agent`, had no Agent tool. `planwise:task-runner` now denies `Agent` in `disallowedTools:` instead. `general-purpose`, which has no `tools:` list, had it. See [agent-orchestration.md](agent-orchestration.md) §2 and §3.
 
 > [!practice] Empirically Verified: Agent Files Created or Edited Mid-Session
 > The Claude Code subagents documentation says a watcher on `.claude/agents/` picks up an added or edited agent file within a few seconds. Three measured cases did not show that. Each result holds only for its build and invocation:

@@ -52,6 +52,7 @@ If your own reading contradicts the sheet, say so explicitly: re-measure — `wc
 - Check 003 — EI Algorithm-Sprint Retention Band Calibration → references/ei-fidelity.md §3.1
 - Check 004 — EI UNCONFIRMED Four-Site Enforcement → references/ei-fidelity.md §4
 - Check 117 — Executable EI Check Never Executed → references/ei-fidelity.md §4.6
+- Check 143 — Superseded EI Sentence With No Extractor Note → references/ei-fidelity.md §4.7
 - Check 005 — EI Cross-Tier Duplicate Preservation → references/ei-citation-and-token-reconciliation.md §5
 - Check 006 — EI §-Citation Format Discipline → references/ei-citation-and-token-reconciliation.md §7
 - Check 007 — EI Token Reconciliation Gate → references/ei-citation-and-token-reconciliation.md §8
@@ -135,7 +136,7 @@ Fix: Re-measure once with measure_files.py, fan the identical value into every c
 - Check 032 — Task Env Var / Function Signature / Config Key Drift → references/verify-before-cite.md §9.B.7
 - Check 033 — Task MERGE/Upsert Field Mapping Subsection → references/verify-before-cite.md §9.B.8
 - Check 065 — Task Token Saver Large-File Ladder Applied → references/task-content-fidelity.md §9.A.8
-- Check 123 — Execution Steps Read With No Required Context Row → references/task-content-fidelity.md §9.A.17
+- Check 123 — Step or Notes Read With No Required Context Row → references/task-content-fidelity.md §9.A.17
 - Check 034 — Verification Commands Notebook Execution Present → references/gate-exit-verdict-and-smoke-reports.md §3
 - Check 035 — Verification Commands Lint/Format Present → references/gate-exit-verdict-and-smoke-reports.md §3
 - Check 036 — Verification Commands DB Pre-Check Position → references/gate-exit-verdict-and-smoke-reports.md §3

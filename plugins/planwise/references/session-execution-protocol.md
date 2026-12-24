@@ -463,14 +463,14 @@ Fix: Add the blast-radius gate matching the edit type per references/session-exe
 5. The peer has committed when `git status --porcelain -- <file>` prints nothing. Test that condition each time the orchestrator regains control. Do not start a background polling loop.
 6. If the session closes first, commit the rest by pathspec and report pass B as open work. Never commit, stage or revert the peer's hunks.
 
-**Route 2: a dormant draft holds hunks that avoid the target lines. Stage only this session's hunk.** A dormant draft belongs to an item that no session is executing.
+**Route 2: a dormant draft holds hunks that avoid the target lines. Stage only this session's hunk.** A dormant draft belongs to an item that no session is executing. A file this session regenerates at close, such as the plans index, also takes this route when the generator writes a row for a peer's uncommitted plan. That file enters at step 3, because it has no peer diff to pin at Phase 1.
 
 1. At Phase 1, pin the sha256 of the peer's diff for the file. List its hunks with `git diff -U0 -- <file>`. Confirm that none touches this session's target lines.
 2. The runner's gate accepts that one ` M <file>` line and re-checks the hash before its first edit.
-3. At close, write the file header and this session's hunk, and nothing else, to a patch file. Write it LF-only, because a text-mode write on Windows ends every line in a carriage return.
+3. At close, write the file header and this session's hunk, and nothing else, to a patch file. Write it LF-only, because a text-mode write on Windows ends every line in a carriage return. One hunk can also hold a peer's line, such as two adjacent new rows of a regenerated index. A patch of that hunk stages both lines. In that case, skip the patch and step 4, and stage the file's content. Write the `git show HEAD:<file>` text plus this session's lines to a scratch file. Run `git hash-object -w --path=<file> <scratch file>`. Then run `git update-index --cacheinfo <mode>,<sha>,<file>`, with the mode that `git ls-files -s -- <file>` prints.
 4. Run `git apply --cached --unidiff-zero --check <patch>`. Then run the same command without `--check`.
 5. Prove three facts. `git diff --cached -U0 -- <file>` shows only this session's hunk. `git diff -U0 -- <file>` still shows the peer's hunks. `git diff --cached --stat` shows nothing foreign.
-6. Commit the index with a bare `git commit -m <msg>` and no pathspec.
+6. Commit the index with a bare `git commit -m <msg>` and no pathspec. Never name the shared file after `--`. A pathspec commit reads the working file and undoes the stage.
 
 Never use `git stash` to separate the two sets of edits. A stash round-trip under `core.autocrlf` rewrites line endings.
 
