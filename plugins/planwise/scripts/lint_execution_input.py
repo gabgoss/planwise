@@ -58,6 +58,11 @@ Rules, by word id:
     count-claim           references/ei-citation-and-token-reconciliation.md §7.
                           A count-claim match in sprint markdown outside the EI
                           that cites no ``§``. ADVISORY.
+    header-counters       references/ei-fidelity.md §4.7. A numeric ``Extracted:``
+                          figure on a Part's ``Source lines:`` header line equals
+                          that Part's line count, or the line count of every Part
+                          together. A line is counted as measure_files.py counts
+                          it: by its newline. WARNING.
 
 Exit contract:
     0  clean, or advisory output only
@@ -124,6 +129,11 @@ SEPARATOR_CELL_RE = re.compile(r":?-+:?")
 SEVERITY_TAG_RE = re.compile(r"\[(?:BLOCKER|ERROR|WARNING|INFO|UNCONFIRMED)\]")
 SEVERITY_HEADING_RE = re.compile(r"##[ \t]+Severity[ \t]+Vocabulary\b")
 EXTRACTED_RE = re.compile(r"[*_ \t]*Extracted from:")
+SOURCE_LINES_RE = re.compile(r"[*_ \t]*Source lines:")
+# A figure followed by a unit letter, a decimal part, a percent sign or a range is no line count.
+EXTRACTED_FIGURE_RE = re.compile(
+    r"Extracted:[*_ \t]*(?P<value>[0-9][0-9,]*)(?![0-9,]*(?:\.[0-9]|%|[A-Za-z]|[ \t]*[-–—][ \t]*[0-9]))"
+)
 RETENTION_RE = re.compile(
     r"[*_ \t]*Retention:[*_ \t]*(?P<value>[0-9][0-9,]*(?:\.[0-9]+)?)[ \t]*(?P<unit>%|percent)?"
 )
@@ -204,6 +214,7 @@ class LintError(Exception):
 class Doc:
     path: Path
     lines: list[str]
+    newline_count: int = 0  # lines as measure_files.py counts them; len(lines) also splits on U+2028 and \f
 
 
 @dataclass
@@ -268,7 +279,8 @@ def read_doc(path: Path) -> Doc:
         text = path.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         raise LintError(f"cannot read {path}: {exc}") from exc
-    return Doc(path, text.splitlines())
+    unterminated = 1 if text and not text.endswith("\n") else 0
+    return Doc(path, text.splitlines(), text.count("\n") + unterminated)
 
 
 def discover_parts(sprint: Path) -> dict[str, list[tuple[int, Path]]]:
@@ -467,7 +479,7 @@ def check_severity_vocabulary(ctx: Context) -> RuleResult:
 
 
 def _header_block(doc: Doc) -> list[tuple[int, str]]:
-    """Part 1 lines before its first '## ' heading: the header the EI declares itself in."""
+    """A Part's lines before its first '## ' heading: in Part 1, the header the EI declares itself in."""
     block: list[tuple[int, str]] = []
     for index, line in enumerate(doc.lines):
         match = HEADING_RE.match(line)
@@ -976,6 +988,43 @@ def check_count_claim(ctx: Context) -> RuleResult:
     return result
 
 
+def check_header_counters(ctx: Context) -> RuleResult:
+    """A numeric 'Extracted:' figure matches the file that states it, or the whole EI.
+
+    The subject is a 'Source lines:' line above a Part's first '## ' heading.
+    Cannot see: the 'Source lines:' figure, because the EI does not record
+    which listed sources count toward it; a second figure after the first. An
+    estimate such as '~1,900', an abbreviation, a range or a percentage is
+    reported as no figure.
+    """
+    result = RuleResult()
+    for ei in ctx.eis:
+        whole = sum(part.newline_count for part in ei.parts)
+        for part in ei.parts:
+            for index, line in _header_block(part):
+                if not SOURCE_LINES_RE.match(line):
+                    continue
+                found = EXTRACTED_FIGURE_RE.search(line)
+                if found is None:
+                    result.notes.append(f"header-counters: {part.path}: 'Extracted:' states no figure")
+                    continue
+                result.subjects += 1
+                stated = int(found["value"].replace(",", ""))
+                if stated in (part.newline_count, whole):
+                    continue
+                result.findings.append(
+                    Finding(
+                        "header-counters",
+                        WARNING,
+                        part.path,
+                        index + 1,
+                        f"'Extracted:' states {stated}; this Part has {part.newline_count} lines "
+                        f"and the whole EI has {whole}",
+                    )
+                )
+    return result
+
+
 RULES: list[Rule] = [
     Rule("severity-vocabulary", check_severity_vocabulary),
     Rule("retention-band-class", check_retention_band_class),
@@ -985,6 +1034,7 @@ RULES: list[Rule] = [
     Rule("retention-threshold", check_retention_threshold),
     Rule("spec-citation-pair", check_spec_citation_pair),
     Rule("count-claim", check_count_claim),
+    Rule("header-counters", check_header_counters),
 ]
 try:  # the plan-file rules; a missing module makes the lint exit 3 when it runs
     RULES.extend(__import__("lint_execution_input_plan").rules(sys.modules[__name__]))

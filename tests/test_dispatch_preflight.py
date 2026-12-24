@@ -89,6 +89,119 @@ def test_overlap_running_none_beside_a_path_is_input_error(tmp_path, capsys):
     assert "cannot be combined" in capsys.readouterr().out
 
 
+# A conditional split written inside one code span, after the unsplit path.
+SPLIT_SPAN = (
+    "`Outputs/X.md (or, when its split step fires, Xa.md plus Xb.md in the same folder, "
+    "and no unsplit file)`"
+)
+
+
+def test_overlap_wrapped_split_span_reads_every_path(tmp_path, capsys):
+    cand = _task(tmp_path, "c.md", SPLIT_SPAN)
+    run = _task(tmp_path, "r.md", "`Outputs/Xa.md`")
+    assert dp.main(["overlap", "--candidate", str(cand), "--running", str(run)]) == 1
+    out = capsys.readouterr().out
+    assert "candidate output paths: 3" in out
+    assert "  Outputs/Xa.md" in out
+
+
+def test_overlap_prose_before_the_path_in_a_span(tmp_path, capsys):
+    cand = _task(tmp_path, "c.md", "`the file Outputs/X.md`")
+    run = _task(tmp_path, "r.md", "`the file Outputs/X.md`")
+    assert dp.main(["overlap", "--candidate", str(cand), "--running", str(run)]) == 1
+    assert "  Outputs/X.md" in capsys.readouterr().out
+
+
+def test_overlap_no_parsed_path_is_exit_two(tmp_path, capsys):
+    cand = _task(tmp_path, "c.md", "the three consolidated files")
+    run = _task(tmp_path, "r.md", "`docs/b.md`")
+    assert dp.main(["overlap", "--candidate", str(cand), "--running", str(run)]) == 2
+    out = capsys.readouterr().out
+    assert "error: no output path parsed in" in out
+    assert "disjoint" not in out
+
+
+@pytest.mark.parametrize("value", ["none (read-only gates)", "**None**", "N/A", "`n/a`"])
+def test_overlap_declared_none_is_the_empty_set(tmp_path, capsys, value):
+    cand = _task(tmp_path, "c.md", value)
+    run = _task(tmp_path, "r.md", "`docs/b.md`")
+    assert dp.main(["overlap", "--candidate", str(cand), "--running", str(run)]) == 0
+    assert "candidate output paths: 0" in capsys.readouterr().out
+
+
+def test_overlap_longer_spelling_of_the_same_path_is_shared(tmp_path, capsys):
+    cand = _task(tmp_path, "c.md", "`Outputs/X.md`")
+    run = _task(tmp_path, "r.md", "`planwise/Plans/P/s/Outputs/X.md`")
+    assert dp.main(["overlap", "--candidate", str(cand), "--running", str(run)]) == 1
+    assert "  Outputs/X.md" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("Outputs/X.md", {"Outputs/X.md"}),
+    ("Modified files in scripts/", {"scripts/"}),
+    ("MEMORY.md", {"MEMORY.md"}),
+    ("In-place edits to `a/b.md` and Outputs/C.md", {"a/b.md", "Outputs/C.md"}),
+    ("`a/b.md`; README.md stays as it is", {"a/b.md"}),
+    ("none (Outputs/X.md stays as it is)", set()),
+])
+def test_write_targets_reads_a_path_written_without_a_code_span(value, expected):
+    assert dp.write_targets(f"**Output:** {value}\n") == expected
+
+
+def test_write_targets_reads_the_list_under_an_empty_output_line():
+    text = "**Output:**\n- Scripts:\n  - `scripts/a.py`\n- Outputs/B.md\n\n## Objective\n- `not/this.md`\n"
+    assert dp.write_targets(text) == {"scripts/a.py", "Outputs/B.md"}
+
+
+def test_write_targets_reads_the_list_under_a_value_that_ends_in_a_colon():
+    text = "**Output:** Two files edited in place:\n1. `a/help.md`\n2. `a/SKILL.md`\n\n---\n"
+    assert dp.write_targets(text) == {"a/help.md", "a/SKILL.md"}
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("`a/b.md` (new / updated)", {"a/b.md"}),
+    ("**Outputs/A.md**.", {"Outputs/A.md"}),
+    ("`a/b.md`; *docs/c.md*:", {"a/b.md", "docs/c.md"}),
+    ("`python tools/gen.py --check` report in `Outputs/r.md`", {"Outputs/r.md"}),
+    ("none. Writes Outputs/x.md", {"Outputs/x.md"}),
+    ("None of the old files; writes Outputs/x.md", {"Outputs/x.md"}),
+    ("none - read only", set()),
+    ("`Outputs/X.md` in `Outputs/`", {"Outputs/X.md", "Outputs/"}),
+    ("`config.yaml.template` and `scripts/loader.py` in `plugins/planwise/`",
+     {"config.yaml.template", "scripts/loader.py"}),
+    ("`scripts/a.py` plus the new `tests/` tree", {"scripts/a.py", "tests/"}),
+])
+def test_write_targets_review_cases(value, expected):
+    assert dp.write_targets(f"**Output:** {value}\n") == expected
+
+
+def test_write_targets_reads_past_a_blank_line_and_a_continuation_line():
+    text = "**Output:** Two files:\n\n- `a/x.md`\n  and its copy `a/copy.md`\n\n- `a/y.md`\n\n## Objective\n- `not/this.md`\n"
+    assert dp.write_targets(text) == {"a/x.md", "a/copy.md", "a/y.md"}
+
+
+@pytest.mark.parametrize("folder,other,code", [
+    ("Modified files in scripts/", "`scripts/a.py`", 1),
+    ("`scripts/`", "`repo/scripts/a.py`", 1),
+    ("`scripts/`", "`tools/a.py`", 0),
+    ("`Outputs/`", "`Outputs/ABC-S01-01-02-Report.md`", 0),
+])
+def test_overlap_a_folder_output_covers_the_files_under_it(tmp_path, folder, other, code):
+    cand = _task(tmp_path, "c.md", folder)
+    run = _task(tmp_path, "r.md", other)
+    assert dp.main(["overlap", "--candidate", str(cand), "--running", str(run)]) == code
+    assert dp.main(["overlap", "--candidate", str(run), "--running", str(cand)]) == code
+
+
+def test_write_targets_skips_prose_slash_words():
+    assert dp.write_targets("**Output:** `a/b.md and/or c.md`") == {"a/b.md", "a/c.md"}
+
+
+def test_write_targets_skips_abbreviations_and_versions():
+    text = "**Output:** `a/b.md (new in 2.1, e.g. a table; i.e. one file).`"
+    assert dp.write_targets(text) == {"a/b.md"}
+
+
 # --- prereq -----------------------------------------------------------------
 
 
@@ -116,28 +229,56 @@ def test_prereq_repaired_is_equal(tmp_path, capsys):
     assert "not checked:" not in out
 
 
-def test_prereq_own_sprint_folder_is_not_run(tmp_path, capsys):
+_OLD_PIN_NOTE = "note: --sprint-folder names this plan's own Sprint-NN folder"
+_SCOPE_LINE = "scope: sprint-level prerequisite lines"
+
+
+def test_prereq_own_sprint_folder_reads_the_plan_folder(tmp_path, capsys):
     # The Orchestration once told the orchestrator to pass the sprint's own folder.
-    # That folder holds session folders and no Sprint-NN folder, so nothing was compared.
+    # Already scaffolded plans still hold that form, so it runs and says which folder it read.
     plan, _root = _plan_tree(tmp_path, "**Prerequisite:** Sprints 01-03, 05 and 08 ALL COMPLETE")
     (plan.parent / "Session-01-X").mkdir()
-    assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(plan.parent)]) == 2
+    assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(plan.parent)]) == 0
     out = capsys.readouterr().out
-    assert "sprint folders listed: 0" in out
-    assert "not run:" in out
-    assert "equal:" not in out
+    assert _OLD_PIN_NOTE in out
+    assert "sprint folders listed: 6" in out
+    assert "equal: every quantified enumeration matches its derived set" in out
 
 
-def test_prereq_own_sprint_folder_without_quantified_line_is_not_run(tmp_path, capsys):
-    # The reported run: zero folders listed and zero quantified lines. It printed equal and exited 0.
+def test_prereq_own_sprint_folder_without_quantified_line_is_not_checked(tmp_path, capsys):
     plan, _root = _plan_tree(tmp_path, "**Prerequisite:** Sprint 03")
     (plan.parent / "Session-01-X").mkdir()
-    assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(plan.parent)]) == 2
+    assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(plan.parent)]) == 0
     out = capsys.readouterr().out
-    assert "sprint folders listed: 0" in out
-    assert "not run:" in out
+    assert _OLD_PIN_NOTE in out
+    assert "sprint folders listed: 6" in out
+    assert "not checked:" in out
     assert "equal:" not in out
-    assert "not checked:" not in out
+
+
+def test_prereq_without_sprint_folder_derives_the_plan_folder(tmp_path, capsys):
+    plan, _root = _plan_tree(tmp_path, "**Prerequisite:** Sprints 01-03 ALL COMPLETE")
+    assert dp.main(["prereq", "--sprint-plan", str(plan)]) == 1
+    out = capsys.readouterr().out
+    assert "derived, not enumerated: [5, 8]" in out
+    assert "note:" not in out
+
+
+def test_prereq_without_sprint_folder_outside_a_sprint_folder_is_not_run(tmp_path, capsys):
+    plan = _w(tmp_path / "Exec" / "plan.md", "# Plan\n\n## Prerequisites\n\n**Prerequisite:** all of S01\n")
+    assert dp.main(["prereq", "--sprint-plan", str(plan)]) == 2
+    out = capsys.readouterr().out
+    assert "not run: the Sprint Plan is in no Sprint-NN folder" in out
+    assert "equal:" not in out
+
+
+def test_prereq_prints_the_scope_it_reads(tmp_path, capsys):
+    plan, root = _plan_tree(tmp_path, "**Prerequisite:** Sprints 01-03, 05 and 08 ALL COMPLETE")
+    assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(root)]) == 0
+    assert _SCOPE_LINE in capsys.readouterr().out
+    _w(plan, "# Plan\n")
+    assert dp.main(["prereq", "--sprint-plan", str(plan)]) == 2
+    assert _SCOPE_LINE in capsys.readouterr().out
 
 
 def test_prereq_folder_without_own_sprint_is_not_run(tmp_path, capsys):
@@ -491,6 +632,57 @@ def test_upstream_unreadable_input_is_exit_two(tmp_path, capsys):
     bare = _w(tmp_path / "bare.md", "# Task\n\n## Objective\n\n`Outputs/ABC-S04-02-09-X.md`\n")
     assert dp.main(["upstream", "--candidate", str(bare), "--plan-root", args[4]]) == 2
     assert "no Required Context section" in capsys.readouterr().out
+
+
+def _project_tree(tmp_path, live_names):
+    """A project with two plan folders; the task sits in ThisPlan and reads OtherPlan's Outputs."""
+    plans = tmp_path / "planwise" / "Plans"
+    folder = "planwise/Plans/OtherPlan/Sprint-01-A/Outputs"
+    for name in live_names:
+        _w(tmp_path / folder / name, "# produced\n")
+    rows = "\n".join(
+        f"| {n} | `{folder}/{name}` | 1 | ~1K | upstream |"
+        for n, name in enumerate(("OTH-S01-01-01-result.md", "summary.md"), start=1)
+    )
+    task = _w(
+        plans / "ThisPlan" / "s5" / "ABC-S04-05-06-Sonnet-Sweep.md",
+        "# Task\n\n## Required Context\n\n| Priority | File | KiB | ~Tokens | Purpose |\n"
+        f"|---|---|--:|--:|---|\n{rows}\n\n## Objective\n",
+    )
+    return ["upstream", "--candidate", str(task), "--plan-root", str(plans / "ThisPlan")]
+
+
+def test_upstream_project_rooted_row_is_resolved(tmp_path, capsys):
+    args = _project_tree(tmp_path, ("OTH-S01-01-01-result.md", "summary.md"))
+    assert dp.main(args) == 0
+    assert capsys.readouterr().out.count("resolved: ") == 2
+
+
+def test_upstream_project_rooted_absent_row_is_missing(tmp_path, capsys):
+    assert dp.main(_project_tree(tmp_path, ("summary.md",))) == 1
+    out = capsys.readouterr().out
+    assert "missing: planwise/Plans/OtherPlan/Sprint-01-A/Outputs/OTH-S01-01-01-result.md" in out
+    assert out.count("resolved: ") == 1
+
+
+def test_upstream_search_stops_at_the_project_root(tmp_path, capsys):
+    # a linked worktree has the main checkout above it: a copy there is not this tree's file
+    name = "OTH-S01-01-01-result.md"
+    row_path = f"planwise/Plans/OtherPlan/Sprint-01-A/Outputs/{name}"
+    _w(tmp_path / row_path, "# older copy above the project\n")
+    project = tmp_path / "wt"
+    _w(project / ".git", "gitdir: elsewhere\n")
+    args = _project_tree(project, ())
+    assert dp.main(args) == 1
+    assert f"missing: {row_path}" in capsys.readouterr().out
+
+
+def test_upstream_parent_relative_row_is_not_searched_up_the_tree(tmp_path, capsys):
+    # the row is relative to the task folder, so a same-shaped file higher up is not it
+    _w(tmp_path / "Outputs" / "ABC-S04-02-09-Elsewhere.md", "# produced\n")
+    row = "| 1 | `../Outputs/ABC-S04-02-09-Elsewhere.md` | 1 | ~1K | elsewhere |"
+    assert dp.main(_upstream_args(tmp_path, (), row=row)) == 1
+    assert "missing: ../Outputs/ABC-S04-02-09-Elsewhere.md" in capsys.readouterr().out
 
 
 # --- depends ----------------------------------------------------------------

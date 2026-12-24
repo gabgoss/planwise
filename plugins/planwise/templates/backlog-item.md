@@ -92,9 +92,12 @@ The three `route_*` fields are optional: an item without them is valid and score
 {command}
 # expect: {expected output}
 # user-run: {step} -> {expected}
+# user-run if {condition}: {step} -> {expected}
 ```
 
 The `# user-run:` line is optional. Write it for a step only the user can run, such as a live probe, an interactive slash command or a credentialed install. It carries the step and its expected result on one line, and it takes no `# expect:` line.
+
+The `# user-run if {condition}: {step} -> {expected}` line is a fallback, and it is optional. The session works the item and uses this step only when the condition holds, such as a denied launch. When the condition holds, the session does not close the item until the user has run the step. The condition holds no colon. The line takes no `# expect:` line, and the loop does not exclude the item for it. Use the plain `# user-run:` form only for a step no session can run.
 
 Write every path in a command relative to the project root, because the session runs each command from there. Name a plugin script by its project-relative path when it lies under the project root. Write the literal `{plugin_root}` token for a plugin script outside the project tree. Never write an absolute path or a versioned plugin-cache path.
 
@@ -156,7 +159,7 @@ List the primary target in the first row. `Role` is one of `READ` (context only)
 An item is executable when `refined: true` stands in its frontmatter. That value requires four things:
 
 - A `## Resolution` section: an approach paragraph naming the one chosen solution, then column-0 numbered steps. Each step names the file and the edit.
-- A `## Verification` section: fenced commands, each followed by an `# expect:` line. A step only the user can run is one `# user-run: {step} -> {expected}` line inside the fence, with no `# expect:` line.
+- A `## Verification` section: fenced commands, each followed by an `# expect:` line. A step only the user can run is one `# user-run: {step} -> {expected}` line inside the fence, with no `# expect:` line. A fallback that applies only when a session step fails is one `# user-run if {condition}: {step} -> {expected}` line.
 - No `## Open Questions` section, or one that reads `None.` or is blank. An answered `### Q` block still fails the gate (`shape gate: FAIL -- missing: ## Open Questions must be empty`). `backlog-author` folds each answer into `## Resolution` and removes the block before it sets `refined: true`.
 - No other open question anywhere in the item.
 

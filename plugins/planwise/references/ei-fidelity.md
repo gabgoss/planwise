@@ -1,6 +1,6 @@
 ---
 description: EI fidelity across scaffolding tiers — source preservation, threshold alignment, UNCONFIRMED caveat enforcement, and one execution of every executable check an EI carries (§1-§4; §5-§11 split to sibling files)
-consult-when: Checking EI fidelity across scaffolding tiers — source preservation, thresholds, UNCONFIRMED caveats, and whether each query or command an EI carries was executed once (anchor file)
+consult-when: Checking EI fidelity across scaffolding tiers — source preservation, thresholds, UNCONFIRMED caveats, and whether each query or command an EI carries was executed once, and how a later decision amends an EI (anchor file)
 ---
 
 # EI Fidelity (Cross-Tier Preservation)
@@ -19,6 +19,7 @@ consult-when: Checking EI fidelity across scaffolding tiers — source preservat
 - [4. UNCONFIRMED Caveats — Four-Site Redundant Enforcement](#4-unconfirmed-caveats--four-site-redundant-enforcement)
 - [4.5 Hedge Preservation — Compression Must Not Flatten a Qualifier Into a Fact](#45-hedge-preservation--compression-must-not-flatten-a-qualifier-into-a-fact)
 - [4.6 Executable Checks — Run Each One Before It Ships in an Execution Input](#46-executable-checks--run-each-one-before-it-ships-in-an-execution-input)
+- [4.7 A Later Decision Amends the Execution Input — Note, Re-Point, Re-Stamp](#47-a-later-decision-amends-the-execution-input--note-re-point-re-stamp)
 
 ### Segment Index — This File Was Split 4 Ways (2026-08-10)
 
@@ -26,7 +27,7 @@ consult-when: Checking EI fidelity across scaffolding tiers — source preservat
 
 | Segment | §-Range | Content | File |
 |---------|---------|---------|------|
-| A | §1-§4 (+3.1, 4.5, 4.6) | EI-as-archival, severity vocabulary preservation, threshold alignment (+3.1 retention-band calibration), UNCONFIRMED four-site enforcement, hedge preservation, executable-check execution | `ei-fidelity.md` (this file) |
+| A | §1-§4 (+3.1, 4.5, 4.6, 4.7) | EI-as-archival, severity vocabulary preservation, threshold alignment (+3.1 retention-band calibration), UNCONFIRMED four-site enforcement, hedge preservation, executable-check execution, amendment after a later decision | `ei-fidelity.md` (this file) |
 | B | §5-§8 (+7.1, 8.1-8.3) | Cross-tier duplicate preservation, citation propagation to implementation, §-citation discipline, token reconciliation gate, size-band derivation | [ei-citation-and-token-reconciliation.md](ei-citation-and-token-reconciliation.md) |
 | C | §9 (+9.1-9.3) | EI completeness — three-axis scope coverage | [ei-completeness.md](ei-completeness.md) |
 | D | §10-§12 (+10.1-10.4) | Source-promise integrity (body⇄citation presence, pre-extraction verification, fallback hierarchy, cited-authority currency), verbatim-block behavioral freshness, quoting a design pin with its fallback | [ei-source-promise-integrity.md](ei-source-promise-integrity.md) |
@@ -393,6 +394,42 @@ Fix: Restore the hedge or cite the resolving measurement, per references/ei-fide
 File: {EI file path} | Location: {section and check}
 Issue: The check "{quoted check text}" has no Executed stamp and no UNVERIFIED mark, or it raised before a changed retry returned 0
 Fix: Execute the check once, stamp the result or mark it UNVERIFIED with its deploying task, and correct the text at the source, per references/ei-fidelity.md §4.6 | Confidence: HIGH
+```
+
+---
+
+## 4.7 A Later Decision Amends the Execution Input — Note, Re-Point, Re-Stamp
+
+> [!constraint] A superseded sentence stays, gains a note, and the EI is reconciled again
+> A later decision can supersede a sentence that a written EI states. A scaffold decision that closes an extraction gap is one case. A user's answer to a blocked extraction is another. A task file that reads the stale sentence then patches it by hand. Amend the EI itself.
+>
+> 1. **Note.** Keep the superseded sentence verbatim (§1). Write one note directly beneath it, in this form: `**Extractor note ({date}):** Superseded by {decision}, recorded in {location}. {What now holds.}`
+> 2. **Re-point.** A decision can bring content of a Deferred or Out-of-Scope row into the EI. Remove that row from the log, and add a Cross-References row that maps the section to its source. When the decision changed a row's target, write the new target. Then run the four-step EI consistency procedure again (`agents/ei-extractor.md` Step 3).
+> 3. **Re-stamp.** After the last edit, take every counter from one `measure_files.py` call over the EI files and the Deferred log. The first `Extracted:` figure is the line count of the file or Part that carries it. A split EI may add the whole-EI total after it. The lint rule `header-counters` warns when the first figure matches neither count. Change `Source lines:` when the decision changed the source set. Recompute `Retention:`. When task files already cite the EI, measure again each Required Context row that names an edited file, and the totals that hold that row. Re-point each row whose section moved to another part.
+> 4. **Owner.** The actor that applies the decision amends the EI. That actor is the scaffolding session, or an extractor dispatched again with its `answers` field. A task file never carries the repair as a guard step.
+>
+> WRONG — the task file works around the stale sentence:
+> ```
+> EI:        The export writes one file per region.
+> Task file: The EI is out of date. Write one file in total.
+> ```
+> CORRECT — the EI keeps the sentence and states what superseded it:
+> ```
+> The export writes one file per region.
+> **Extractor note (2026-01-15):** Superseded by the single-file decision, recorded in the Master Plan's decision table. The export writes one file.
+> ```
+
+### Reviewer Check 143 — Superseded EI Sentence With No Extractor Note
+
+- **Severity / Role / Type:** WARNING | EI Reviewer | NEW
+- **What:** Every EI sentence that a decision recorded after the EI was written supersedes MUST carry an Extractor note directly beneath it. The Cross-References rows, the Deferred log and the header counters MUST reflect the decision.
+- **Detection:** List each decision recorded after the EI was written, such as a decision-table row, a scaffold gate answer or a review ruling. Search the EI for the claim each decision changed. A sentence that states the old claim with no note beneath it → WARNING. Compare the first `Extracted:` figure with the measured line count of its file and of the whole EI. A figure that matches neither → WARNING.
+- **Finding template:**
+```
+[WARNING] Superseded EI sentence with no Extractor note
+File: {EI file path} | Location: {section}
+Issue: "{quoted sentence}" was superseded by {decision} and carries no note, or the header counters predate the edit
+Fix: Add the note, re-point the rows and re-stamp the counters, per references/ei-fidelity.md §4.7 | Confidence: MEDIUM
 ```
 
 ---

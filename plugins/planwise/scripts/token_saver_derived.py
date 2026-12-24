@@ -478,7 +478,9 @@ def _write_writeset(buf: _Buffers, report: dict, sprint_plan: Path, plan_root: P
     from every task file of the sprint, so every row is priced, also a row of a
     session this run does not name. A row with no figure, or that names no path,
     keeps its cells. The Sprint Plan may be a row itself, so the pass repeats
-    until its size settles.
+    until its size settles. Each changed row that was sized from its task's
+    output share is also listed in `report["shares"]`, because the share
+    replaces an authored size that nothing pins.
     """
     what = "Write-Set"
     fail = None
@@ -508,6 +510,7 @@ def _write_writeset(buf: _Buffers, report: dict, sprint_plan: Path, plan_root: P
             # Any other file this run rewrites is priced from `cache`.
             return _text_bytes(lines) if _same_file(sprint_plan, path) else None
 
+        sources: dict[int, str | None] = {}
         for _ in range(writeback._SELF_ROW_PASSES):
             measured = _text_bytes(lines)
             figures = writeset_figures([(c[path_at], c[task_at]) for _, c in before.values()], tasks,
@@ -515,6 +518,7 @@ def _write_writeset(buf: _Buffers, report: dict, sprint_plan: Path, plan_root: P
             for (i, (_, cells)), (kib, tokens, source) in zip(before.items(), figures):
                 if source == "no path":
                     continue
+                sources[i] = source
                 if source is None:
                     known = _parse_token_cell(cells[tok_at]) is not None
                     kib = cells[kib_at].strip() if known else ""
@@ -536,11 +540,14 @@ def _write_writeset(buf: _Buffers, report: dict, sprint_plan: Path, plan_root: P
         return
     for i, (n, cells) in before.items():
         after = _cells(_split_eol(lines[i])[0], width)
-        report["changes"].extend(
-            {"file": str(sprint_plan), "line": i + 1, "what": f"{what} row {n} {label}",
-             "old": cells[at].strip(), "new": after[at].strip()}
-            for at, label in ((kib_at, "KiB"), (tok_at, "~Tokens"))
-            if cells[at].strip() != after[at].strip())
+        changed = [{"file": str(sprint_plan), "line": i + 1, "what": f"{what} row {n} {label}",
+                    "old": cells[at].strip(), "new": after[at].strip()}
+                   for at, label in ((kib_at, "KiB"), (tok_at, "~Tokens"))
+                   if cells[at].strip() != after[at].strip()]
+        report["changes"].extend(changed)
+        if changed and sources.get(i) == "share":
+            report["shares"].append({"file": str(sprint_plan), "row": f"{what} {n}",
+                                     "path": cells[path_at].replace("`", "").strip()})
 
 
 _MASTER_LABEL = "**Write-set total:**"

@@ -12,7 +12,8 @@ single-line JSON object:
 
   --init     build the queue from the open backlog and write a new run file;
              with --dry-run, print the same report and write nothing
-  --next     pop the next still-selectable item and make it `current`
+  --next     pop the next still-selectable item and make it `current`; a
+             decomposed parent whose sub-items all closed pops as `close`
   --mark     record a phase, or the closing outcome, for an item. A SKIPPED
              outcome restores the item's pre-loop status; with --decision it
              also writes one `### Q{n}.` block under `## Open Questions` in
@@ -23,10 +24,16 @@ single-line JSON object:
              item file, and records an unattended close only when the run
              never marked the item acting or verifying. A CLOSED outcome records a close the
              user decided in an answered question; the handler sets the item's status first.
-             --refined, alone, records the refine outcome;
+             --refined, alone, records the refine outcome, and DECOMPOSE also
+             queues the sub-items next with the parent behind them;
              --check with --exit, alone, records one verify command's result
   --boundary print the marker line the hooks module watches for
   --end      close the run and print the cross-run summary
+  --insert   put items filed during the run at the head of an open run's queue,
+             in blocker order, with each open blocker they need; --items names
+             them, or --decomposed takes every sub-item a DECOMPOSE record of
+             the run lists. With --dry-run,
+             print the same report and write nothing
   --status   print one run's record, or list every run
 
 Exit codes: 0 ok, 1 usage or config error, 2 run file missing or unparseable
@@ -63,8 +70,10 @@ from parse_backlog import (
     _enumerate_generated_files,
     _index_naming,
     _read_backlog_items,
+    blocker_closure,
     blocking_rows_map,
     collect_archived_closed_ids,
+    cycle_members,
     duplicate_row_ids,
     duplicate_row_ids_message,
     filter_items,
@@ -120,6 +129,7 @@ DECISION_HEADING = "## Loop Decision Needed"
 REFINE_OUTCOMES = ("REFINED", "QUESTIONS", "ALREADY_MET", "DECOMPOSE", "NEEDS_PLAN")
 # An unrefined default-branch Route C item past the --refine-max cap.
 NEEDS_REFINE_REASON = "needs refine"
+NOT_IN_INDEX_REASON = "not in the backlog index"
 NEEDS_PLAN_NOTE = "marked for a planning session"
 NEEDS_PLAN_REASON = NEEDS_PLAN_NOTE
 # A ready plan names the item in its Resolves field, and `/planwise run` closeout closes it.
@@ -127,6 +137,8 @@ PLANNING_STATUS = "PLANNING"
 PLANNING_REASON = "owned by a plan (status PLANNING)"
 OPEN_QUESTIONS_REASON = "open questions unanswered"
 OPEN_QUESTIONS_NOTE = "open-questions-unanswered"
+# A parent queued to be closed whose sub-items do not all read closed and linked to it.
+NOT_READY_NOTE = "not ready to close"
 # The item still carries a legacy `## Loop Decision Needed` section.
 DECISION_PENDING_REASON = "decision pending"
 DECISION_PENDING_HINT = "decision pending: run scripts/backlog_questions.py --fold, then --answer each question"
@@ -141,10 +153,8 @@ PLACEMENT_HINT = (
 )
 # The item's Verification fence holds a `# user-run:` line: only the user can run that step.
 USER_RUN_REASON = "user-run verification"
-# A decomposed parent whose sub-items are all closed: the user checks its own criteria and closes it.
-READY_TO_CLOSE_REASON = "ready to close (every sub-item closed)"
 USER_INPUT_NOTE = "USER INPUT NEEDED: see ## Open Questions in the item file"
-ACTIONS = ("init", "next", "mark", "boundary", "end")
+ACTIONS = ("init", "next", "mark", "boundary", "end", "insert")
 
 
 class LoopExit(Exception):
@@ -362,6 +372,18 @@ def open_blockers_now(config: dict, rows_by_norm: dict, item_id: str, cache: dic
     return still_open
 
 
+def live_rows(config: dict, rows_by_norm: dict, rows: list, cache: dict) -> list[tuple[str, str]]:
+    """Blocking rows with each status read from the item files.
+
+    The hub row may not be regenerated yet after a close, so `--init`,
+    `--insert` and `--next` all decide a ready parent from this.
+    """
+    return [
+        (row_id, "COMPLETE" if blocker_closed_now(config, rows_by_norm, normalize_id(row_id), cache) else "NOT_STARTED")
+        for row_id, _status in rows
+    ]
+
+
 def ready_to_close_now(config: dict, rows_by_norm: dict, item_id: str, frontmatter: dict, cache: dict) -> bool:
     """True when `item_id` is a decomposed parent whose every blocking row is closed now.
 
@@ -375,10 +397,7 @@ def ready_to_close_now(config: dict, rows_by_norm: dict, item_id: str, frontmatt
         return False
     if "blocking" not in cache:
         cache["blocking"] = blocking_rows_map(config)
-    rows = [
-        (row_id, "COMPLETE" if blocker_closed_now(config, rows_by_norm, normalize_id(row_id), cache) else "NOT_STARTED")
-        for row_id, _status in cache["blocking"].get(normalize_id(item_id), [])
-    ]
+    rows = live_rows(config, rows_by_norm, cache["blocking"].get(normalize_id(item_id), []), cache)
     return bool((ready_to_close_block(frontmatter, rows) or {}).get("ready"))
 
 
@@ -438,6 +457,91 @@ def score_of(scores: dict, item_id: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Eligibility shared by --init and --insert
+# ---------------------------------------------------------------------------
+
+
+def is_ready_parent(signals: dict) -> bool:
+    """A decomposed parent whose sub-items all closed. Only its close is left."""
+    return bool((signals["ready_to_close"] or {}).get("ready"))
+
+
+def verdict_of(config: dict, item: dict, frontmatter: dict, blocking: dict) -> tuple[dict | None, str | None]:
+    """The item's route signals, and the reason that holds it whatever the cap."""
+    # The item file's status first, then the hub row, as still_selectable reads it,
+    # so --init and --next agree when the index has not been regenerated yet.
+    status = str(frontmatter.get("status") or item["status"]).strip().upper()
+    if status == PLANNING_STATUS:
+        # A ready plan owns the item and /planwise run closeout closes it, so no
+        # route is computed and the loop never delivers it a second time.
+        return None, PLANNING_REASON
+    if marked_needs_plan(frontmatter):
+        # An item marked for a planning session is never queued, so the
+        # loop does not pick it up again on every run. No route is computed.
+        return None, NEEDS_PLAN_REASON
+    # Read-only pre-flight, in this order: a legacy decision section still
+    # waiting for an answer, then a placement verdict. Neither is written.
+    if loop_sections(frontmatter.get("_body") or ""):
+        return None, DECISION_PENDING_REASON
+    signals = compute_route_signals(
+        item, frontmatter, config, blocking_rows=blocking.get(normalize_id(item["id"]), [])
+    )
+    shape = signals["shape"]
+    # Nothing of a ready parent is built, so the placement and route gates do not
+    # hold it. Its close still waits for the user's answers and user-run steps.
+    ready = is_ready_parent(signals)
+    if not ready and (signals["scoped_rules"] or {}).get("verdict") == VERDICT_PLACEMENT:
+        return signals, PLACEMENT_REASON
+    if shape["user_run_verification"]:
+        return signals, USER_RUN_REASON
+    if shape["open_questions"] == "unanswered":
+        return signals, OPEN_QUESTIONS_REASON
+    if not ready and signals["route"] == "C" and shape["shape_ok"]:
+        # A refined item that fails the shape gate is refined again below.
+        return signals, EXCLUDED_REASON
+    return signals, None
+
+
+def disposition_of(signals: dict, wants_refine: bool, plan_exit: bool) -> tuple[str | None, str | None]:
+    """The disposition of an item no gate holds, or the reason it is left out.
+
+    A ready parent is queued to be closed, never refined. Past the refine cap, an unrefined Route C item keeps its old exclusion: a
+    strong scope signal defers it to a planning session, and the conservative
+    default branch means it needs refining first.
+    """
+    if is_ready_parent(signals):
+        return "close", None
+    if wants_refine:
+        return "refine", None
+    if signals["route"] in ("A", "B"):
+        return "run", None
+    if plan_exit and signals["route"] == "C" and not signals["large_scope"]:
+        return "plan", None
+    return None, EXCLUDED_REASON if signals["large_scope"] else NEEDS_REFINE_REASON
+
+
+def excluded_entry(item: dict, signals: dict | None, reason: str) -> dict:
+    return {
+        "id": item["id"],
+        "route": signals["route"] if signals else None,
+        "large_scope": bool(signals and signals["large_scope"]),
+        "reason": reason,
+        "feature": item["feature"],
+        "refined": bool(signals and signals["shape"]["refined"]),
+    }
+
+
+def queue_meta_entry(item: dict, signals: dict, disposition: str, score: int) -> dict:
+    return {
+        "route_at_init": signals["route"],
+        "score": score,
+        "feature": item["feature"],
+        "refined_at_init": signals["shape"]["refined"],
+        "disposition_at_init": disposition,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
@@ -445,10 +549,37 @@ def score_of(scores: dict, item_id: str) -> int:
 def filed_during_run(run: dict, config: dict) -> list[dict]:
     """Hub rows whose id was not known at init: items filed during the run."""
     known = {normalize_id(i) for i in run.get("known_ids_at_init", [])}
+    # An item --insert queued is part of the run, so it is not listed as left out.
+    known |= {normalize_id(i) for i in run.get("queue_meta", {})}
     return [
         row for row in _read_hub_family_items(config["_index_path"], config["_backlog_dir"])
         if normalize_id(row["id"]) not in known
     ]
+
+
+def passes_of(record: dict) -> list[dict]:
+    """Every record of one item, oldest first. `--next` keeps the earlier ones under `passes`."""
+    return [*record.get("passes", []), record]
+
+
+def refine_of(record: dict) -> dict | None:
+    """The refine outcome of the newest pass that has one."""
+    return next((one["refine"] for one in reversed(passes_of(record)) if one.get("refine")), None)
+
+
+def split_records(run: dict) -> list[tuple[str, str]]:
+    """`(sub-item, parent)` for every sub-item a DECOMPOSE record of the run lists."""
+    pairs: list[tuple[str, str]] = []
+    for parent, record in run["items"].items():
+        refine = refine_of(record) or {}
+        if refine.get("outcome") == "DECOMPOSE":
+            pairs.extend((sub_item, parent) for sub_item in refine.get("sub_items") or [])
+    return pairs
+
+
+def reason_text(reasons: dict[str, str]) -> str:
+    """`{blocker} ({reason}), ...` for the blockers that could not queue."""
+    return ", ".join(f"{blocker} ({reason})" for blocker, reason in reasons.items())
 
 
 def waiting_lines(waiting: list[dict]) -> list[str]:
@@ -456,16 +587,18 @@ def waiting_lines(waiting: list[dict]) -> list[str]:
     if not waiting:
         return []
     return [WAITING_HEADING] + [
-        f"  {entry['id']}  (waits for {', '.join(entry['blocked_by'])})" for entry in waiting
+        # An entry without `reasons` comes from `--insert` or an older run file.
+        f"  {entry['id']}  waits for {reason_text(entry['reasons'])}" if entry.get("reasons")
+        else f"  {entry['id']}  (waits for {', '.join(entry['blocked_by'])})"
+        for entry in waiting
     ]
 
 
 def summary_lines(run: dict, config: dict) -> list[str]:
     meta = run.get("queue_meta", {})
-    order = list(meta)
-    for key in run["items"]:
-        if key not in meta:
-            order.append(key)
+    # Popped items in the order they ran, then the queue, then any entry left.
+    # --insert queues ahead of items that were listed first.
+    order = list(dict.fromkeys([*run["items"], *run["queue"], *meta]))
     lines = [
         f"Loop summary for run {run.get('run_id')}",
         "| ID | Feature | Route | Outcome | Refine |",
@@ -475,7 +608,7 @@ def summary_lines(run: dict, config: dict) -> list[str]:
         rec = run["items"].get(item_id)
         info = meta.get(item_id, {})
         feature = info.get("feature") or ""
-        refine = ((rec or {}).get("refine") or {}).get("outcome") or "-"
+        refine = (refine_of(rec or {}) or {}).get("outcome") or "-"
         if rec is None:
             route, outcome = info.get("route_at_init") or "-", "NOT_REACHED"
         else:
@@ -497,7 +630,11 @@ def summary_lines(run: dict, config: dict) -> list[str]:
             for item_id in ids:
                 waits_for = (run["items"].get(item_id) or {}).get("blocked_by")
                 lines.append(f"    {item_id}  (waits for {', '.join(waits_for)})" if waits_for else f"    {item_id}")
-    checked = [(key, rec["checks"]) for key, rec in run["items"].items() if rec.get("checks")]
+    # A re-popped item keeps its checks and lessons on the earlier pass.
+    checked = [
+        (key, checks) for key, rec in run["items"].items()
+        if (checks := [check for one in passes_of(rec) for check in one.get("checks") or []])
+    ]
     if checked:
         lines.append("Checks:")
         for key, checks in checked:
@@ -530,8 +667,9 @@ def summary_lines(run: dict, config: dict) -> list[str]:
         lines.extend(f"  {key}" for key in unattended)
     refined: dict[str, list[str]] = {}
     for key, rec in run["items"].items():
-        if rec.get("refine"):
-            refined.setdefault(rec["refine"]["outcome"], []).append(key)
+        refine = refine_of(rec)
+        if refine:
+            refined.setdefault(refine["outcome"], []).append(key)
     if refined:
         lines.append("Refine outcomes:")
         lines.extend(
@@ -540,14 +678,23 @@ def summary_lines(run: dict, config: dict) -> list[str]:
     if refined.get("QUESTIONS"):
         lines.append("Open questions written (answer in each item's ## Open Questions):")
         lines.extend(f"  {key}" for key in refined["QUESTIONS"])
-    needs_input = [key for key, rec in run["items"].items() if rec.get("user_input_needed")]
+    needs_input = [
+        key for key, rec in run["items"].items() if any(one.get("user_input_needed") for one in passes_of(rec))
+    ]
     if needs_input:
         lines.append("User input needed (see the ### Q block under ## Open Questions in each item file):")
         lines.extend(f"  {key}" for key in needs_input)
-    lessons = [(key, rec["lessons"]) for key, rec in run["items"].items() if rec.get("lessons")]
+    lessons = [
+        (key, ids) for key, rec in run["items"].items()
+        if (ids := list(dict.fromkeys(i for one in passes_of(rec) for i in one.get("lessons") or [])))
+    ]
     if lessons:
         lines.append("Lessons filed during this run:")
         lines.extend(f"  {key}: {', '.join(ids)}" for key, ids in lessons)
+    inserted = [(key, info["enqueued_from"]) for key, info in meta.items() if "enqueued_from" in info]
+    if inserted:
+        lines.append("Queued during this run:")
+        lines.extend(f"  {key}  (from {source})" if source else f"  {key}" for key, source in inserted)
     filed = filed_during_run(run, config)
     if filed:
         lines.append("Filed during this run (not in the queue):")
@@ -589,14 +736,52 @@ def cmd_init(args, config: dict) -> int:
 
     # The scored rows carry no `blocks`, so the hub rows from parse_backlog's own
     # reader feed the shared open-blocker map.
-    blocked_by = open_blocker_map(config, rows=hub_rows)
+    # A blocker closed in its own file is not open, though a stale hub row may
+    # say so. `--next` and `--insert` read it the same way.
+    rows_by_norm = {
+        normalize_id(row["id"]): row
+        for row in _read_hub_family_items(config["_index_path"], config["_backlog_dir"])
+    }
+    cache: dict = {}
+    blocked_by = {
+        key: [b for b in blockers if not blocker_closed_now(config, rows_by_norm, b, cache)]
+        for key, blockers in open_blocker_map(config, rows=hub_rows).items()
+    }
     # Closed rows stay in this map, so a parent whose sub-items all closed is still seen.
-    blocking_rows = blocking_rows_map(config, rows=hub_rows)
+    blocking_rows = {
+        key: live_rows(config, rows_by_norm, rows, cache)
+        for key, rows in blocking_rows_map(config, rows=hub_rows).items()
+    }
 
     criteria = FilterCriteria(
         status=args.status or None, priority=args.priority, abbrev=args.abbrev
     )
     selectable, held = filter_items(items, criteria, blocked_by)
+
+    # The chosen items: the named ids in mode `specific`, else the filtered set.
+    # An item on hold is never chosen, so nothing is added for it.
+    named: dict[str, str] = {}
+    if args.mode == "specific":
+        for raw in args.items.split(","):
+            raw = raw.strip()
+            if raw and normalize_id(raw) not in named:
+                named[normalize_id(raw)] = raw
+    chosen = [
+        normalize_id(item["id"]) for item in [*selectable, *held]
+        if item["status"].upper() not in HOLD_STATUSES
+    ]
+    if args.mode == "specific":
+        filtered = set(chosen)
+        chosen = [key for key in named if key in filtered]
+    # Every open blocker up their chains joins the pool, whatever the filters
+    # say. `pulled` holds the ids the run adds.
+    pulled = blocker_closure(chosen, blocked_by)[len(chosen):]
+    in_pool = {normalize_id(item["id"]) for item in [*selectable, *held]}
+    every_selectable, every_held = filter_items(items, FilterCriteria(), blocked_by)
+    missing_keys = set(pulled) - in_pool
+    selectable += [item for item in every_selectable if normalize_id(item["id"]) in missing_keys]
+    held += [item for item in every_held if normalize_id(item["id"]) in missing_keys]
+
     # An item on hold never joins a run. An item that only waits for an open
     # blocker is a candidate: it joins when every blocker is in the same run.
     candidates = {
@@ -609,54 +794,15 @@ def cmd_init(args, config: dict) -> int:
     # Load the rule scopes once for the whole run; every item's route reads them.
     config = {**config, RULE_SCOPES_KEY: load_rule_scopes(config["_project_root"])}
 
-    def verdict_of(item: dict) -> tuple[dict | None, str | None]:
-        """The item's route signals, and the reason that holds it whatever the cap."""
-        frontmatter = frontmatters.get(item["id"], {})
-        # The item file's status first, then the hub row, as still_selectable reads it,
-        # so --init and --next agree when the index has not been regenerated yet.
-        status = str(frontmatter.get("status") or item["status"]).strip().upper()
-        if status == PLANNING_STATUS:
-            # A ready plan owns the item and /planwise run closeout closes it, so no
-            # route is computed and the loop never delivers it a second time.
-            return None, PLANNING_REASON
-        if marked_needs_plan(frontmatter):
-            # An item marked for a planning session is never queued, so the
-            # loop does not pick it up again on every run. No route is computed.
-            return None, NEEDS_PLAN_REASON
-        # Read-only pre-flight, in this order: a legacy decision section still
-        # waiting for an answer, then a placement verdict. Neither is written.
-        if loop_sections(frontmatter.get("_body") or ""):
-            return None, DECISION_PENDING_REASON
-        signals = compute_route_signals(
-            item, frontmatter, config, blocking_rows=blocking_rows.get(normalize_id(item["id"]), [])
-        )
-        shape = signals["shape"]
-        if (signals["ready_to_close"] or {}).get("ready"):
-            # The user checks the parent's own criteria and closes it. The loop never does.
-            return signals, READY_TO_CLOSE_REASON
-        if (signals["scoped_rules"] or {}).get("verdict") == VERDICT_PLACEMENT:
-            return signals, PLACEMENT_REASON
-        if shape["user_run_verification"]:
-            return signals, USER_RUN_REASON
-        if shape["open_questions"] == "unanswered":
-            return signals, OPEN_QUESTIONS_REASON
-        if signals["route"] == "C" and shape["shape_ok"]:
-            # A refined item that fails the shape gate is refined again below.
-            return signals, EXCLUDED_REASON
-        return signals, None
+    verdict_cache: dict[str, tuple[dict | None, str | None]] = {}
 
-    def excluded_entry(item: dict, signals: dict | None, reason: str) -> dict:
-        return {
-            "id": item["id"],
-            "route": signals["route"] if signals else None,
-            "large_scope": bool(signals and signals["large_scope"]),
-            "reason": reason,
-            "feature": item["feature"],
-            "refined": bool(signals and signals["shape"]["refined"]),
-        }
+    def verdict(item: dict) -> tuple[dict | None, str | None]:
+        if item["id"] not in verdict_cache:
+            verdict_cache[item["id"]] = verdict_of(config, item, frontmatters.get(item["id"], {}), blocking_rows)
+        return verdict_cache[item["id"]]
 
     # First pass, in index order: the reasons that hold whatever the cap.
-    verdicts: list[tuple[dict, dict | None, str | None]] = [(item, *verdict_of(item)) for item in selectable]
+    verdicts: list[tuple[dict, dict | None, str | None]] = [(item, *verdict(item)) for item in selectable]
 
     # Refining is opt-in: --mode specific refines every named unrefined item,
     # otherwise the --refine-max highest-scored unrefined items are refined.
@@ -666,20 +812,34 @@ def cmd_init(args, config: dict) -> int:
     # `## Resolution` before anything runs it.
     unrefined = sorted(
         ((item, signals) for item, signals, reason in verdicts
-         if reason is None and not signals["shape"]["shape_ok"]),
+         if reason is None and not signals["shape"]["shape_ok"] and not is_ready_parent(signals)),
         key=by_score,
     )
+    # An added blocker is used only when it sits up the chain of a chosen item
+    # that every gate lets queue. A spare one is dropped below, so it takes no
+    # refine slot.
+    pool = {normalize_id(i["id"]): i for i in [*selectable, *held]}
+    free = [
+        key for key in [*chosen, *pulled]
+        if key in pool and pool[key]["status"].upper() not in HOLD_STATUSES and verdict(pool[key])[1] is None
+    ]
+    able = set(order_with_blockers(free, blocked_by)[0])
+    used = set(blocker_closure([key for key in chosen if key in able], blocked_by))
+    spare = set(pulled) - used
+
     if args.mode == "specific":
-        named = {normalize_id(raw.strip()) for raw in args.items.split(",") if raw.strip()}
-        refine_ids = {item["id"] for item, _signals in unrefined if normalize_id(item["id"]) in named}
+        # A blocker the run adds is refined like a named item.
+        wanted = set(named) | set(pulled)
+        refine_ids = {item["id"] for item, _signals in unrefined if normalize_id(item["id"]) in wanted}
         refine_left = 0
     else:
         answered_ids = {
             item["id"] for item, signals in unrefined
             if signals["shape"]["open_questions"] == "answered"
         }
-        remaining = [item for item, _signals in unrefined if item["id"] not in answered_ids]
-        refine_ids = answered_ids | {item["id"] for item in remaining[: args.refine_max]}
+        spare_ids = {item["id"] for item, _signals in unrefined if normalize_id(item["id"]) in spare}
+        remaining = [item for item, _signals in unrefined if item["id"] not in answered_ids | spare_ids]
+        refine_ids = answered_ids | spare_ids | {item["id"] for item in remaining[: args.refine_max]}
         # The cap goes to unblocked items first. A candidate takes what is left.
         refine_left = max(0, args.refine_max - len(remaining))
 
@@ -687,19 +847,10 @@ def cmd_init(args, config: dict) -> int:
     excluded: list[dict] = []
     for item, signals, reason in verdicts:
         if reason is None:
-            if item["id"] in refine_ids:
-                eligible.append((item, signals, "refine"))
+            disposition, reason = disposition_of(signals, item["id"] in refine_ids, args.plan_exit)
+            if disposition:
+                eligible.append((item, signals, disposition))
                 continue
-            if signals["route"] in ("A", "B"):
-                eligible.append((item, signals, "run"))
-                continue
-            if args.plan_exit and signals["route"] == "C" and not signals["large_scope"]:
-                eligible.append((item, signals, "plan"))
-                continue
-            # Past the cap, an unrefined Route C item keeps its old exclusion:
-            # a strong scope signal defers it to a planning session, and the
-            # conservative default branch means it needs refining first.
-            reason = EXCLUDED_REASON if signals["large_scope"] else NEEDS_REFINE_REASON
         excluded.append(excluded_entry(item, signals, reason))
     eligible.sort(key=by_score)
 
@@ -714,47 +865,94 @@ def cmd_init(args, config: dict) -> int:
         """
         nonlocal refine_left
         item = candidates[key]
-        signals, reason = verdict_of(item)
+        signals, reason = verdict(item)
         if reason is None:
             shape = signals["shape"]
-            if not shape["shape_ok"]:
+            wants_refine = False
+            if not shape["shape_ok"] and not is_ready_parent(signals):
                 answered = shape["open_questions"] == "answered"
-                if args.mode == "specific" or answered or refine_left > 0:
-                    if args.mode != "specific" and not answered:
+                free_slot = args.mode == "specific" or answered or key in spare
+                if free_slot or refine_left > 0:
+                    if not free_slot:
                         refine_left -= 1
-                    pair_of[key] = (item, signals, "refine")
-                    return True
-            if signals["route"] in ("A", "B"):
-                pair_of[key] = (item, signals, "run")
+                    wants_refine = True
+            disposition, reason = disposition_of(signals, wants_refine, args.plan_exit)
+            if disposition:
+                pair_of[key] = (item, signals, disposition)
                 return True
-            if args.plan_exit and signals["route"] == "C" and not signals["large_scope"]:
-                pair_of[key] = (item, signals, "plan")
-                return True
-            reason = EXCLUDED_REASON if signals["large_scope"] else NEEDS_REFINE_REASON
         excluded.append(excluded_entry(item, signals, reason))
         return False
 
     warnings: list[str] = []
     # Mode `specific` names its dropped items in the warnings instead.
     waiting: list[dict] = []
+    held_by_norm = {normalize_id(h["id"]): h for h in held}
+    known_norm = {normalize_id(i["id"]) for i in items}
+
+    def why_not_queued(key: str, admitted: set[str]) -> str:
+        """Why one open blocker cannot join this run."""
+        if cycle_members([key], blocked_by):
+            return "in a blocks: cycle"
+        excluded_reason = {normalize_id(e["id"]): e["reason"] for e in excluded}
+        if key in excluded_reason:
+            return excluded_reason[key]
+        if key in held_by_norm and held_by_norm[key]["status"].upper() in HOLD_STATUSES:
+            return f"on hold, status {held_by_norm[key]['status']}"
+        if key not in known_norm:
+            return NOT_IN_INDEX_REASON
+        further = [shown_id.get(b, b) for b in blocked_by.get(key, []) if b not in admitted]
+        return f"waits for {', '.join(further)}" if further else "not queued"
+
+    def missing_blockers(key: str, admitted: set[str]) -> dict[str, str]:
+        """Every blocker up the chain of `key` that cannot join the run, with its reason."""
+        direct = blocked_by.get(key, [])
+        return {
+            shown_id.get(b, b): why_not_queued(b, admitted)
+            # An item that blocks itself names itself.
+            for b in blocker_closure(direct, blocked_by) if b not in admitted and (b != key or key in direct)
+        }
+
     if args.mode == "specific":
-        held_by_norm = {normalize_id(h["id"]): h for h in held}
-        known_norm = {normalize_id(i["id"]) for i in items}
-        raw_of: dict[str, str] = {}
-        for raw in args.items.split(","):
-            raw = raw.strip()
-            if raw and normalize_id(raw) not in raw_of:
-                raw_of[normalize_id(raw)] = raw
-        # The user's order, over the named ids that can queue at all.
-        base = [key for key in raw_of if key in pair_of or key in candidates]
-        queue_keys, _left_out = order_with_blockers(base, blocked_by, accept)
+        # The user's order, over the named ids that can queue at all, then the
+        # blockers the run adds.
+        base = [key for key in [*named, *pulled] if key in pair_of or key in candidates]
+        queue_keys, left_out = order_with_blockers(base, blocked_by, accept)
+    else:
+        # Score order, with each candidate at the place its own score gives it.
+        # An added blocker sorts last, so it is placed only where the item it
+        # blocks needs it.
+        # The sort puts `plan` items after run items, so a `plan` item leads only when
+        # nothing else queues before it or it blocks the first item. The warning below covers that.
+        added_keys = set(pulled)
+        ranked = sorted(
+            [*eligible, *((item, None, "") for item in candidates.values())],
+            key=lambda pair: (normalize_id(pair[0]["id"]) in added_keys, pair[2] == "plan", *by_score(pair)),
+        )
+        base = [normalize_id(pair[0]["id"]) for pair in ranked]
+        queue_keys, left_out = order_with_blockers(
+            base, blocked_by, accept, limit=args.n if args.mode == "n" else None
+        )
+    admitted = set(base) - set(left_out)
+
+    # An added blocker stays only while a queued item waits for it.
+    needed: set[str] = set()
+    kept: list[str] = []
+    for key in reversed(queue_keys):
+        if key not in pulled or key in needed:
+            kept.append(key)
+            needed.update(blocked_by.get(key, []))
+    queue_keys = kept[::-1]
+
+    if args.mode == "specific":
         listed = {key: index for index, key in enumerate(base)}
         queued = set(queue_keys)
         excluded_reason = {normalize_id(e["id"]): e["reason"] for e in excluded}
-        for key, raw in raw_of.items():
+        reported: set[str] = set()
+        for key, raw in named.items():
             if key in queued:
                 later = sorted(
-                    (b for b in set(blocked_by.get(key, [])) if listed[b] > listed[key]), key=listed.__getitem__
+                    (b for b in set(blocked_by.get(key, [])) if b not in pulled and listed[b] > listed[key]),
+                    key=listed.__getitem__,
                 )
                 if later:
                     # A blocker named after the item it blocks is the shape an inverted
@@ -768,49 +966,49 @@ def cmd_init(args, config: dict) -> int:
             if key in excluded_reason:
                 # A named unrefined item is always refined, so only a reason
                 # that holds whatever the cap can drop it here.
+                reported.add(excluded_reason[key])
                 if excluded_reason[key] in (
                     PLANNING_REASON, NEEDS_PLAN_REASON, DECISION_PENDING_REASON, PLACEMENT_REASON,
-                    USER_RUN_REASON, OPEN_QUESTIONS_REASON, READY_TO_CLOSE_REASON,
+                    USER_RUN_REASON, OPEN_QUESTIONS_REASON,
                 ):
                     why = excluded_reason[key]
                 else:
                     why = "route C is deferred in loop mode"
-            elif key in held_by_norm:
-                held_item = held_by_norm[key]
-                if held_item["status"].upper() in HOLD_STATUSES:
-                    why = f"on hold (status {held_item['status']})"
-                else:
-                    # A blocker is not in this run: it was not named, or it was dropped.
-                    blockers = [shown_id.get(b, b) for b in blocked_by.get(key, [])]
-                    why = f"blocked by {', '.join(blockers)} (open)"
+            elif key in held_by_norm and held_by_norm[key]["status"].upper() in HOLD_STATUSES:
+                why = f"on hold (status {held_by_norm[key]['status']})"
+            elif key in held_by_norm and key not in pulled:
+                reasons = missing_blockers(key, admitted)
+                reported.update(reasons.values())
+                why = f"blocked by {reason_text(reasons)}"
             elif key in known_norm:
                 why = "filtered out or not open"
             else:
-                why = "not in the backlog index"
+                why = NOT_IN_INDEX_REASON
             warnings.append(f"warning: item {raw} dropped: {why}")
-        if any(line.endswith(f": {DECISION_PENDING_REASON}") for line in warnings):
+        if DECISION_PENDING_REASON in reported:
             warnings.append(DECISION_PENDING_HINT)
-        if any(line.endswith(f": {PLACEMENT_REASON}") for line in warnings):
+        if PLACEMENT_REASON in reported:
             warnings.append(PLACEMENT_HINT)
     else:
-        # Score order, with each candidate at the place its own score gives it.
-        # The sort puts `plan` items after run items, so a `plan` item leads only when
-        # nothing else queues before it or it blocks the first item. The warning below covers that.
-        ranked = sorted(
-            [*eligible, *((item, None, "") for item in candidates.values())],
-            key=lambda pair: (pair[2] == "plan", *by_score(pair)),
-        )
-        base = [normalize_id(pair[0]["id"]) for pair in ranked]
-        queue_keys, left_out = order_with_blockers(
-            base, blocked_by, accept, limit=args.n if args.mode == "n" else None
-        )
         # An item its own gate refused is already listed under `Excluded:`.
         refused = {normalize_id(entry["id"]) for entry in excluded}
         waiting = [
-            {"id": shown_id.get(k, k), "blocked_by": [shown_id.get(b, b) for b in blocked_by.get(k, [])]}
+            {
+                "id": shown_id.get(k, k),
+                "blocked_by": [shown_id.get(b, b) for b in blocked_by.get(k, [])],
+                "reasons": missing_blockers(k, admitted),
+            }
             for k in left_out
             if k not in refused
         ]
+    # A blocker the filters hid is listed nowhere on its own. The line of the
+    # item that waits for it names it.
+    excluded = [entry for entry in excluded if normalize_id(entry["id"]) not in missing_keys]
+    waiting = [entry for entry in waiting if normalize_id(entry["id"]) not in missing_keys]
+    for key in queue_keys:
+        if key in pulled:
+            behind = [shown_id.get(k, k) for k in queue_keys if key in blocked_by.get(k, [])]
+            warnings.append(f"note: added blocker {shown_id.get(key, key)} ahead of {', '.join(behind)}.")
     queue_pairs = [pair_of[key] for key in queue_keys]
     if args.plan_exit and not args.auto_run and queue_pairs and queue_pairs[0][2] == "plan":
         warnings.append(
@@ -818,21 +1016,15 @@ def cmd_init(args, config: dict) -> int:
             "the first iteration is not armed, so the loop skips it"
         )
     # In --mode specific the hint rides in the warnings; otherwise it follows the report.
-    pending_hint = (
-        args.mode != "specific" and any(entry["reason"] == DECISION_PENDING_REASON for entry in excluded)
-    )
-    placement_hint = args.mode != "specific" and any(entry["reason"] == PLACEMENT_REASON for entry in excluded)
+    listed_reasons = {entry["reason"] for entry in excluded}
+    listed_reasons.update(reason for entry in waiting for reason in entry["reasons"].values())
+    pending_hint = args.mode != "specific" and DECISION_PENDING_REASON in listed_reasons
+    placement_hint = args.mode != "specific" and PLACEMENT_REASON in listed_reasons
 
     queue = [pair[0]["id"] for pair in queue_pairs]
     queue_meta = {}
     for pair in queue_pairs:
-        meta = {
-            "route_at_init": pair[1]["route"],
-            "score": score_of(scores, pair[0]["id"]),
-            "feature": pair[0]["feature"],
-            "refined_at_init": pair[1]["shape"]["refined"],
-            "disposition_at_init": pair[2],
-        }
+        meta = queue_meta_entry(pair[0], pair[1], pair[2], score_of(scores, pair[0]["id"]))
         # Only an item queued behind a blocker carries the key.
         waits_for = [shown_id.get(b, b) for b in blocked_by.get(normalize_id(pair[0]["id"]), [])]
         if waits_for:
@@ -910,6 +1102,7 @@ def cmd_init(args, config: dict) -> int:
         },
         "no_check": bool(args.no_check),
         "refine_max": args.refine_max,
+        "plan_exit": bool(args.plan_exit),
         "excluded": excluded,
         "warnings": warnings,
         "waiting": waiting,
@@ -934,6 +1127,265 @@ def cmd_init(args, config: dict) -> int:
         raise
 
     emit([f"Loop run {run_id}: {counts}", *report], {"run": run_id, "state": state_text(path), **result})
+    return EXIT_OK
+
+
+def insert_items(config: dict, run: dict, named: list[str], source: str | None) -> dict:
+    """Queue `named` at the head of the run, in blocker order, and record what stayed out.
+
+    Every open blocker up their chains that the run does not hold is added, as
+    `--init` adds it, and queues only while a named item waits for it. The
+    queued items keep their order behind the head. Only a queued blocker of an
+    added item moves ahead. An item is named, as in `--mode specific`, so an
+    unrefined one is refined whatever `--refine-max` said. Each id gets the
+    verdict `--init` would give it. Changes `run`; the caller saves it.
+    """
+    hub_rows = hub_family_rows(config)
+    refuse_repeated_row_ids(hub_rows)
+    items, frontmatters, scores, _open_ids = load_scored_items(config)
+    refuse_repeated_row_ids(items)
+    rows = _read_hub_family_items(config["_index_path"], config["_backlog_dir"])
+    rows_by_norm = {normalize_id(row["id"]): row for row in rows}
+    by_norm = {normalize_id(item["id"]): item for item in items}
+    blocked_by = open_blocker_map(config, rows=hub_rows)
+    cache: dict = {}
+    blocking_rows = {
+        key: live_rows(config, rows_by_norm, rows, cache)
+        for key, rows in blocking_rows_map(config, rows=hub_rows).items()
+    }
+    config = {**config, RULE_SCOPES_KEY: load_rule_scopes(config["_project_root"])}
+
+    queued = {normalize_id(item_id): item_id for item_id in run["queue"]}
+    # Every id the run ever popped is worked, and is not queued again from here.
+    worked = {normalize_id(key) for key in run["items"]}
+    parent_of = {normalize_id(sub_item): parent for sub_item, parent in split_records(run)}
+
+    def shown(key: str) -> str:
+        item = by_norm.get(key)
+        return item["id"] if item else key
+
+    def open_now(key: str) -> list[str]:
+        return [b for b in blocked_by.get(key, []) if not blocker_closed_now(config, rows_by_norm, b, cache)]
+
+    def status_of(key: str) -> str:
+        item = by_norm[key]
+        return str(frontmatters.get(item["id"], {}).get("status") or item["status"]).strip().upper()
+
+    admitted: dict[str, tuple[dict, dict, str]] = {}
+    refused: list[dict] = []
+    excluded: list[dict] = []
+
+    def judge(key: str) -> None:
+        item = by_norm[key]
+        signals, reason = verdict_of(config, item, frontmatters.get(item["id"], {}), blocking_rows)
+        if reason is None:
+            # A named item is refined whenever its shape gate fails, and a Route C
+            # item that passes it was excluded above, so `plan` has no case here.
+            disposition, reason = disposition_of(signals, not signals["shape"]["shape_ok"], plan_exit=False)
+            if disposition:
+                admitted[key] = (item, signals, disposition)
+                return
+        excluded.append(excluded_entry(item, signals, reason))
+
+    seen: set[str] = set()
+    chosen: list[str] = []
+    for raw in named:
+        key = normalize_id(raw)
+        if key in seen:
+            continue
+        seen.add(key)
+        item = by_norm.get(key)
+        status = status_of(key) if item else ""
+        why = None
+        if key in worked:
+            why = "already worked in this run"
+        elif key in queued:
+            why = "already queued"
+        elif status in CLOSED_STATUSES or (item is None and blocker_closed_now(config, rows_by_norm, key, cache)):
+            why = "closed"
+        elif item is None:
+            why = NOT_IN_INDEX_REASON
+        elif status in HOLD_STATUSES:
+            why = f"on hold (status {status})"
+        if why:
+            refused.append({"id": shown(key) if item else raw, "reason": why})
+            continue
+        chosen.append(key)
+
+    # An item joins only when each open blocker is queued, joins with it, or is
+    # the item being worked now. A blocker this run already closed out and left
+    # open will not be worked again, so nothing above it is added.
+    current = run.get("current")
+    if current and (run["items"].get(current) or {}).get("outcome") is None:
+        in_hand = {normalize_id(current)}
+    else:
+        in_hand = set()
+    live = {key: open_now(key) for key in blocked_by if key not in worked}
+    pulled = [
+        key for key in blocker_closure(chosen, live)[len(chosen):]
+        if key not in seen and key not in queued and key not in worked and key not in in_hand
+    ]
+    for key in chosen:
+        judge(key)
+    for key in pulled:
+        if key in by_norm and status_of(key) not in HOLD_STATUSES:
+            judge(key)
+
+    # Dropping one item can leave another waiting, so repeat until stable.
+    waiting: list[dict] = []
+    dropped = True
+    while dropped:
+        dropped = False
+        for key in list(admitted):
+            missing = [b for b in open_now(key) if b not in queued and b not in in_hand and b not in admitted]
+            if missing:
+                del admitted[key]
+                waiting.append({"id": shown(key), "blocked_by": [shown(b) for b in missing]})
+                dropped = True
+
+    # An added blocker stays only while a named item waits for it.
+    needed = set(blocker_closure([key for key in chosen if key in admitted], live))
+    for key in pulled:
+        if key not in needed:
+            admitted.pop(key, None)
+
+    # The head is the added items and every queued item they wait for. An item
+    # in a cycle never joins, so build the head again without it, or a queued
+    # item it named would move for nothing.
+    while True:
+        head = list(admitted)
+        for key in head:
+            head.extend(b for b in open_now(key) if b in queued and b not in head)
+        order, in_cycle = order_with_blockers(head, {k: [b for b in open_now(k) if b in head] for k in head})
+        stuck = [key for key in in_cycle if key in admitted]
+        if not stuck:
+            break
+        for key in stuck:
+            waiting.append({"id": shown(key), "blocked_by": [shown(b) for b in open_now(key)]})
+            del admitted[key]
+
+    queued_now: list[tuple[str, str, str | None]] = []
+    for key in order:
+        if key not in admitted:
+            continue
+        item, signals, disposition = admitted[key]
+        meta = queue_meta_entry(item, signals, disposition, score_of(scores, item["id"]))
+        waits_for = [shown(b) for b in open_now(key)]
+        if waits_for:
+            meta["blocked_by_at_init"] = waits_for
+        # An added blocker did not come from `source`.
+        origin = (source if key not in pulled else None) or parent_of.get(key)
+        meta["enqueued_from"] = origin
+        run.setdefault("queue_meta", {})[item["id"]] = meta
+        queued_now.append((item["id"], disposition, origin))
+
+    moved = set(order)
+    run["queue"] = [queued.get(key) or shown(key) for key in order] + [
+        item_id for item_id in run["queue"] if normalize_id(item_id) not in moved
+    ]
+    notes = []
+    for key in order:
+        if key in pulled and key in admitted:
+            behind = [item_id for item_id in run["queue"] if key in open_now(normalize_id(item_id))]
+            notes.append(f"note: added blocker {shown(key)} ahead of {', '.join(behind)}.")
+    # One entry per id: a later insert replaces what an earlier one recorded.
+    decided = {normalize_id(item_id) for item_id, _d, _s in queued_now}
+    decided |= {normalize_id(entry["id"]) for entry in excluded + waiting}
+    run["excluded"] = [e for e in run["excluded"] if normalize_id(e["id"]) not in decided] + excluded
+    run["waiting"] = [e for e in run.get("waiting") or [] if normalize_id(e["id"]) not in decided] + waiting
+    return {
+        "queued": queued_now,
+        "excluded": excluded,
+        "waiting": waiting,
+        "refused": refused,
+        "notes": notes,
+        "decided": bool(decided),
+    }
+
+
+def insert_lines(result: dict) -> list[str]:
+    lines = [
+        f"Queued {item_id} ({disposition})" + (f" from {source}" if source else "")
+        for item_id, disposition, source in result["queued"]
+    ]
+    lines.extend(f"Excluded {entry['id']}: {entry['reason']}" for entry in result["excluded"])
+    lines.extend(f"Waiting {entry['id']} (waits for {', '.join(entry['blocked_by'])})" for entry in result["waiting"])
+    lines.extend(f"Not queued {entry['id']}: {entry['reason']}" for entry in result["refused"])
+    return lines + result["notes"]
+
+
+def insert_payload(run: dict, result: dict) -> dict:
+    return {
+        "queued": [item_id for item_id, _d, _s in result["queued"]],
+        "excluded": [{"id": e["id"], "reason": e["reason"]} for e in result["excluded"]],
+        "waiting": result["waiting"],
+        "refused": result["refused"],
+        "remaining": len(run["queue"]),
+    }
+
+
+def add_insert_history(run: dict, item_id: str | None, result: dict) -> None:
+    ids = ",".join(queued for queued, _d, _s in result["queued"])
+    add_history(
+        run, "insert", item_id,
+        f"queued={ids or '-'} excluded={len(result['excluded'])} waiting={len(result['waiting'])}",
+    )
+
+
+def queue_split(config: dict, run: dict, parent: str, sub_items: list[str]) -> tuple[list[str], dict]:
+    """Queue a split item's sub-items next, and the parent behind them to be closed.
+
+    The parent goes directly behind the last of its sub-items in the queue. With
+    none there it goes to the head, where `--next` skips it as `blocker-open`
+    while a sub-item stays open.
+    """
+    # A repeated record places the parent again, never twice.
+    run["queue"] = [item_id for item_id in run["queue"] if normalize_id(item_id) != normalize_id(parent)]
+    result = insert_items(config, run, sub_items, parent)
+    lines = insert_lines(result)
+    unknown = {normalize_id(e["id"]) for e in result["refused"] if e["reason"] == NOT_IN_INDEX_REASON}
+    split = {normalize_id(sub_item) for sub_item in sub_items}
+    if split <= unknown:
+        lines.append(f"{parent} is not queued again: the backlog index holds none of its sub-items")
+    else:
+        at = max((i + 1 for i, item_id in enumerate(run["queue"]) if normalize_id(item_id) in split), default=0)
+        run["queue"].insert(at, parent)
+        run["queue_meta"][parent]["disposition_at_init"] = "close"
+        where = f"behind {run['queue'][at - 1]}" if at else "at the head"
+        lines.append(f"Queued {parent} (close) {where}")
+    if result["decided"]:
+        add_insert_history(run, parent, result)
+    return lines, insert_payload(run, result)
+
+
+def cmd_insert(args, config: dict) -> int:
+    """Put items filed during the run at the head of the queue, blockers first."""
+    named = [part.strip() for part in (args.items or "").split(",") if part.strip()]
+    if bool(named) == bool(args.decomposed):
+        raise LoopExit(EXIT_USAGE, "--insert needs exactly one of --items or --decomposed")
+    path = resolve_run_path(config, args.run)
+    run = load_run(path)
+    refuse_if_ended(run, {"run": path.stem, "state": state_text(path)})
+    if args.decomposed:
+        held = {normalize_id(item_id) for item_id in [*run["queue"], *run["items"]]}
+        named = [sub_item for sub_item, _parent in split_records(run) if normalize_id(sub_item) not in held]
+
+    result = insert_items(config, run, named, args.source)
+    lines = insert_lines(result)
+    lines.append(
+        f"Insert: queued={len(result['queued'])} excluded={len(result['excluded'])} "
+        f"waiting={len(result['waiting'])} refused={len(result['refused'])} queue={len(run['queue'])}"
+        + (" (dry run, nothing written)" if args.dry_run else "")
+    )
+    if not args.dry_run and result["decided"]:
+        add_insert_history(run, None, result)
+        save_run(path, run)
+    emit(lines, {
+        "run": path.stem,
+        **insert_payload(run, result),
+        "dry_run": args.dry_run,
+        "state": state_text(path),
+    })
     return EXIT_OK
 
 
@@ -982,9 +1434,16 @@ def cmd_next(args, config: dict) -> int:
     refined = False
     disposition = "run"
 
+    def store(item_id: str, record: dict) -> None:
+        # A parent popped again keeps each earlier record under `passes`.
+        earlier = run["items"].get(item_id)
+        if earlier is not None:
+            record["passes"] = [*earlier.pop("passes", []), earlier]
+        run["items"][item_id] = record
+
     def skip(item_id: str, record: dict, note: str) -> None:
         record.update(phase="closed", outcome="SKIPPED", started=None, closed=now_iso(), note=note)
-        run["items"][item_id] = record
+        store(item_id, record)
         # Keep `current` on a closed item, so `--boundary` can still end a
         # run whose queue was skipped to exhaustion.
         run["current"] = item_id
@@ -1029,20 +1488,31 @@ def cmd_next(args, config: dict) -> int:
         # hand the item back the way it was found.
         item_path, status_now = item_status_of(config, rows_by_norm, item_id)
         live_frontmatter = read_item_frontmatter(item_path) if item_path else {}
-        # A parent whose last sub-item closed during the run is the user's to close.
-        if ready_to_close_now(config, rows_by_norm, item_id, live_frontmatter, live_blockers):
-            skip(item_id, record, READY_TO_CLOSE_REASON)
-            continue
+        # A parent whose last sub-item closed, before the run or during it, is
+        # popped to be closed on its own criteria. No gate on a design applies.
+        ready = ready_to_close_now(config, rows_by_norm, item_id, live_frontmatter, live_blockers)
         # The refine state is read from the live file, not from init.
         shape = compute_item_shape(live_frontmatter)
         if shape["open_questions"] == "unanswered":
             skip(item_id, record, OPEN_QUESTIONS_NOTE)
             continue
+        if ready and shape["user_run_verification"]:
+            skip(item_id, record, USER_RUN_REASON)
+            continue
         refined = shape["refined"]
-        # A refined item whose shape gate fails keeps its init disposition.
-        disposition = "run" if shape["shape_ok"] else info.get("disposition_at_init") or "run"
+        if ready:
+            disposition = "close"
+        elif shape["shape_ok"]:
+            disposition = "run"
+        else:
+            # A refined item whose shape gate fails keeps its init disposition.
+            disposition = info.get("disposition_at_init") or "run"
+            if disposition == "close":
+                # A part of the split is open, or the parent does not name it.
+                skip(item_id, record, NOT_READY_NOTE)
+                continue
         record["pre_status"] = status_now or None
-        run["items"][item_id] = record
+        store(item_id, record)
         run["current"] = item_id
         add_history(run, "next", item_id, f"remaining={len(run['queue'])}")
         popped = item_id
@@ -1140,6 +1610,7 @@ def mark_check(args, config: dict) -> int:
 def mark_refined(args, config: dict) -> int:
     """Record the refine step's outcome for an item, with its sub-items for DECOMPOSE.
 
+    A DECOMPOSE record also queues the sub-items next and the item behind them.
     Written under its own history event, so it never changes which event
     `--boundary` reads as the newest mark for the item.
     """
@@ -1158,11 +1629,17 @@ def mark_refined(args, config: dict) -> int:
     record["refine"] = {"outcome": args.refined, "at": now_iso(), "sub_items": sub_items}
     detail = args.refined + (f" sub_items={','.join(sub_items)}" if sub_items else "")
     add_history(run, "refine", key, detail)
+    lines = [f"Recorded refine outcome for {key}: {detail}"]
+    queued_split: dict = {}
+    if args.refined == "DECOMPOSE":
+        split_lines, queued_split = queue_split(config, run, key, sub_items)
+        lines.extend(split_lines)
     save_run(path, run)
-    emit([f"Recorded refine outcome for {key}: {detail}"], {
+    emit(lines, {
         "run": path.stem,
         "id": key,
         "refine": record["refine"],
+        **queued_split,
         "state": state_text(path),
     })
     return EXIT_OK
@@ -1484,7 +1961,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run", default=None, help="Run id (file stem) or absolute path to the run file.")
     parser.add_argument("--mode", choices=["all", "specific", "n"], default=None)
     parser.add_argument("--n", type=int, default=None)
-    parser.add_argument("--items", default=None, help="Comma-separated ids for --mode specific.")
+    parser.add_argument("--items", default=None, help="Comma-separated ids for --mode specific or --insert.")
+    parser.add_argument(
+        "--decomposed", action="store_true",
+        help="With --insert: take every sub-item a DECOMPOSE record of the run lists and that is not queued or worked.",
+    )
+    parser.add_argument("--source", default=None, help="With --insert: the item that made the inserted ids.")
     parser.add_argument("--priority", default=None)
     parser.add_argument("--abbrev", default=None)
     parser.add_argument(
@@ -1542,7 +2024,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--dry-run", action="store_true", dest="dry_run",
-        help="With --init: print the queue and the exclusions; write no run file.",
+        help="With --init or --insert: print the queue and the exclusions; write no run file.",
     )
     parser.add_argument(
         "--auto-run", default=None, dest="auto_run",
@@ -1571,10 +2053,12 @@ def main(argv: list[str] | None = None) -> int:
         if len(actions) != 1:
             raise LoopExit(
                 EXIT_USAGE,
-                "give exactly one of --init, --next, --mark, --boundary, --end, --status",
+                "give exactly one of --init, --next, --mark, --boundary, --end, --insert, --status",
             )
-        if args.dry_run and actions[0] != "init":
-            raise LoopExit(EXIT_USAGE, "--dry-run applies to --init only")
+        if args.dry_run and actions[0] not in ("init", "insert"):
+            raise LoopExit(EXIT_USAGE, "--dry-run applies to --init and --insert only")
+        if (args.decomposed or args.source is not None) and not args.insert:
+            raise LoopExit(EXIT_USAGE, "--decomposed and --source apply to --insert only")
         if args.plan_exit and not args.init:
             raise LoopExit(EXIT_USAGE, "--plan-exit applies to --init only")
         if args.auto_run is not None and not args.init:
@@ -1585,7 +2069,7 @@ def main(argv: list[str] | None = None) -> int:
             raise LoopExit(EXIT_USAGE, str(exc))
         handler = {
             "init": cmd_init, "next": cmd_next, "mark": cmd_mark,
-            "boundary": cmd_boundary, "end": cmd_end, "status": cmd_status,
+            "boundary": cmd_boundary, "end": cmd_end, "insert": cmd_insert, "status": cmd_status,
         }[actions[0]]
         return handler(args, config)
     except LoopExit as exc:

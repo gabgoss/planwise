@@ -40,6 +40,8 @@ from backlog_loop import (
 from item_shape import compute_item_shape
 from test_backlog_loop import _LoopFixtureBase, item_filename, item_text
 
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
+
 LEGACY_SECTION = [
     "## Loop Decision Needed",
     "",
@@ -219,6 +221,13 @@ class TestUserRunVerification(_PreflightBase):
         self.assertIn("021", queued, "the no-marker control must queue")
         self.assertNotIn("020", queued)
 
+    def test_all_mode_queues_an_item_with_a_conditional_fallback_line(self):
+        self.add_refined("022", EXPECT_BLOCK + "# user-run if a launch was denied: run the sheet -> two records")
+        payload = self.init("--mode", "all")
+
+        self.assertIn("022", {q["id"] for q in payload["queue"]})
+        self.assertNotIn("022", {entry["id"] for entry in payload["excluded"]})
+
     def test_specific_mode_drops_the_marked_item_with_a_warning(self):
         self.add_refined("020", USER_RUN_LINE)
         self.add_refined("021", None)
@@ -239,11 +248,33 @@ class TestUserRunVerification(_PreflightBase):
             ("fenced, mixed case and indent", ["```", "  #  User-Run: step -> result", "```"], True),
             ("fenced, no marker", ["```", "python -m pytest -q", "# expect: all pass", "```"], False),
             ("prose outside the fence", ["The step is `# user-run: x -> y`.", "# user-run: x -> y", "```", "ls", "```"], False),
+            ("conditional fallback", ["```", "# user-run if a launch was denied: x -> y", "```"], False),
+            ("conditional fallback, mixed case", ["```", "  # User-Run If denied: x -> y", "```"], False),
+            ("plain marker whose text holds a condition", ["```", "# user-run: x, only if denied: y -> z", "```"], True),
         ]
         for name, verification, expected in cases:
             with self.subTest(case=name):
                 self.assertIs(shape(verification)["user_run_verification"], expected)
         self.assertFalse(compute_item_shape({"refined": True, "_body": "## Resolution\n\n1. x\n"})["user_run_verification"])
+
+    def test_the_templates_fallback_line_does_not_read_as_user_only(self):
+        """The reader takes the line the item template writes, not a copy typed here."""
+        template = (PLUGIN_ROOT / "templates" / "backlog-item.md").read_text(encoding="utf-8")
+        lines = [line for line in template.splitlines() if line.startswith("# user-run")]
+        fallback = [line for line in lines if line.startswith("# user-run if ")]
+        self.assertEqual(len(fallback), 1, lines)
+        for line in lines:
+            with self.subTest(line=line):
+                body = f"## Resolution\n\n1. x\n\n## Verification\n\n```\n{line}\n```\n"
+                shape = compute_item_shape({"refined": True, "_body": body})
+                self.assertIs(shape["user_run_verification"], line not in fallback)
+
+    def test_each_producer_of_a_fallback_names_the_same_form(self):
+        form = "user-run if {condition}: {step} -> {expected}"
+        for rel in ("templates/backlog-item.md", "agents/backlog-planner.md", "agents/backlog-author.md",
+                    "references/backlog-schema.md"):
+            with self.subTest(file=rel):
+                self.assertIn(form, (PLUGIN_ROOT / rel).read_text(encoding="utf-8"))
 
 
 class TestDryRun(_PreflightBase):

@@ -168,7 +168,9 @@ class DropWarningNamesBlockers(_SiblingFixture):
         self.add_item("021", ["022"])
         self.add_item("022", [])
         payload = self.run_named("020,022")
-        self.assertEqual(payload["warnings"], ["warning: item 022 dropped: blocked by 021 (open)"])
+        # 021 was not named. The run adds it, so no direction note is written.
+        self.assertEqual([q["id"] for q in payload["queue"]], ["020", "021", "022"])
+        self.assertEqual(payload["warnings"], ["note: added blocker 021 ahead of 022."])
 
     def test_a_held_item_says_on_hold_with_its_status(self):
         path = self.add_item("030", [])
@@ -196,16 +198,14 @@ def note_for(item_id: str, blockers: str) -> str:
     )
 
 
-class BlockerInTheSameRun(_SiblingFixture):
-    """`--init` queues a blocked item behind its blockers when every one is in the run."""
-
+class _BlockerFixture(_SiblingFixture):
     def dry(self, *argv: str) -> dict:
         code, _text, payload = self.loop("--init", *argv, "--dry-run")
         self.assertEqual(code, 0, payload)
         return payload
 
-    def named(self, items: str) -> dict:
-        return self.dry("--mode", "specific", "--items", items)
+    def named(self, items: str, *argv: str) -> dict:
+        return self.dry("--mode", "specific", "--items", items, *argv)
 
     def ask(self, item_id: str) -> None:
         """Give an item one unanswered question, which keeps it out of every queue."""
@@ -223,6 +223,10 @@ class BlockerInTheSameRun(_SiblingFixture):
         index.write_text(
             index.read_text(encoding="utf-8").replace(row + "NOT_STARTED", row + "BLOCKED"), encoding="utf-8"
         )
+
+
+class BlockerInTheSameRun(_BlockerFixture):
+    """`--init` queues a blocked item behind its blockers when every one is in the run."""
 
     def test_a_chain_named_backwards_is_written_to_the_run_file(self):
         self.add_item("041", ["042"])
@@ -264,7 +268,7 @@ class BlockerInTheSameRun(_SiblingFixture):
             payload["warnings"],
             [
                 "warning: item 051 dropped: open questions unanswered",
-                "warning: item 052 dropped: blocked by 051 (open)",
+                "warning: item 052 dropped: blocked by 051 (open questions unanswered)",
             ],
         )
 
@@ -280,7 +284,7 @@ class BlockerInTheSameRun(_SiblingFixture):
             payload["warnings"],
             [
                 "warning: item 061 dropped: on hold (status BLOCKED)",
-                "warning: item 062 dropped: blocked by 061 (open)",
+                "warning: item 062 dropped: blocked by 061 (on hold, status BLOCKED)",
             ],
         )
 
@@ -641,7 +645,8 @@ class RefineAheadAtNext(_SiblingFixture):
 
 WAITING_HEADING = "Waiting (a blocker is not in this run):"
 # In the base fixture 005 waits for 004, and 004 is on hold, so never in a run.
-WAITING_005 = [{"id": "005", "blocked_by": ["004"]}]
+WAITING_005 = [{"id": "005", "blocked_by": ["004"], "reasons": {"004": "on hold, status BLOCKED"}}]
+WAITING_005_LINE = "  005  waits for 004 (on hold, status BLOCKED)"
 
 
 class WaitingSection(_SiblingFixture):
@@ -657,7 +662,7 @@ class WaitingSection(_SiblingFixture):
 
         self.assertEqual(payload["waiting"], WAITING_005)
         self.assertIn(WAITING_HEADING, text)
-        self.assertIn("  005  (waits for 004)", text)
+        self.assertIn(WAITING_005_LINE, text)
 
     def test_mode_n_lists_the_same_items(self):
         # 072 waits for 071. Only the limit passes it over, so it gets no record.
@@ -678,7 +683,7 @@ class WaitingSection(_SiblingFixture):
     def test_mode_specific_has_no_waiting_key(self):
         text, payload = self.dry("--mode", "specific", "--items", "001,005")
 
-        self.assertEqual(payload["warnings"], ["warning: item 005 dropped: blocked by 004 (open)"])
+        self.assertEqual(payload["warnings"], ["warning: item 005 dropped: blocked by 004 (on hold, status BLOCKED)"])
         self.assertNotIn("waiting", payload)
         self.assertNotIn(WAITING_HEADING, text)
 
@@ -689,7 +694,7 @@ class WaitingSection(_SiblingFixture):
         code, text, _payload = self.loop("--end", "--run", payload["run"])
         self.assertEqual(code, 0)
         self.assertIn(WAITING_HEADING, text)
-        self.assertIn("  005  (waits for 004)", text)
+        self.assertIn(WAITING_005_LINE, text)
 
     def test_a_run_file_from_before_the_key_still_ends(self):
         payload = self.init("--mode", "all")
@@ -713,6 +718,253 @@ class WaitingSection(_SiblingFixture):
 
         self.assertIn("052", [entry["id"] for entry in payload["excluded"]])
         self.assertNotIn("052", [entry["id"] for entry in payload["waiting"]])
+
+
+def added(blocker: str, items: str) -> str:
+    return f"note: added blocker {blocker} ahead of {items}."
+
+
+class BlockerPullIn(_BlockerFixture):
+    """`--init` adds every open blocker up the chain of the chosen items."""
+
+    def chain(self) -> None:
+        """041 blocks 042 and 042 blocks 043."""
+        self.add_item("041", ["042"])
+        self.add_item("042", ["043"])
+        self.add_item("043", [])
+
+    def failed(self, *argv: str) -> dict:
+        """A dry run that queues nothing."""
+        code, _text, payload = self.loop("--init", *argv, "--dry-run")
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["queue"], [])
+        return payload
+
+    def test_an_unnamed_chain_is_queued_blocker_first(self):
+        self.chain()
+
+        payload = self.init("--mode", "specific", "--items", "043")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["041", "042", "043"])
+        notes = [added("041", "042"), added("042", "043")]
+        self.assertEqual(payload["warnings"], notes)
+        run = self.read_run(payload)
+        self.assertEqual(run["queue"], ["041", "042", "043"])
+        self.assertEqual(run["warnings"], notes)
+        self.assertEqual(run["queue_meta"]["043"]["blocked_by_at_init"], ["042"])
+
+    def test_a_pulled_in_unrefined_blocker_is_refined_in_mode_specific(self):
+        self.chain()
+
+        queue = self.named("043")["queue"]
+
+        self.assertEqual({q["id"]: q["disposition"] for q in queue}, dict.fromkeys(["041", "042", "043"], "refine"))
+
+    def test_a_filter_does_not_hide_a_blocker(self):
+        # 001 is High. Its blocker 071 is Low, so --priority High does not choose it.
+        self.add_item("071", ["001"])
+
+        payload = self.dry("--mode", "all", "--priority", "High")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["071", "001"])
+        self.assertEqual(payload["warnings"], [added("071", "001")])
+
+    def test_mode_n_takes_a_pulled_in_blocker_with_its_item_or_not_at_all(self):
+        self.add_item("071", ["001"])
+
+        both = self.dry("--mode", "n", "--n", "2", "--priority", "High")
+        none = self.failed("--mode", "n", "--n", "1", "--priority", "High")
+
+        self.assertEqual([q["id"] for q in both["queue"]], ["071", "001"])
+        self.assertEqual(none["warnings"], [])
+
+    def test_a_blocker_on_hold_is_named_in_the_drop_line(self):
+        self.add_item("061", ["062"])
+        self.add_item("062", [])
+        self.hold("061")
+
+        payload = self.named("062,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(payload["warnings"], ["warning: item 062 dropped: blocked by 061 (on hold, status BLOCKED)"])
+
+    def test_a_blocker_with_open_questions_is_named_in_the_drop_line(self):
+        self.add_item("051", ["052"])
+        self.add_item("052", [])
+        self.ask("051")
+
+        payload = self.named("052,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(payload["warnings"], ["warning: item 052 dropped: blocked by 051 (open questions unanswered)"])
+
+    def test_a_blocker_in_a_cycle_is_named_in_the_drop_line(self):
+        self.add_item("081", ["082"])
+        self.add_item("082", ["081"])
+
+        payload = self.named("081,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(payload["warnings"], ["warning: item 081 dropped: blocked by 082 (in a blocks: cycle)"])
+
+    def test_the_drop_line_names_the_reason_up_the_whole_chain(self):
+        self.chain()
+        self.hold("041")
+
+        payload = self.named("043,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(
+            payload["warnings"],
+            ["warning: item 043 dropped: blocked by 042 (waits for 041), 041 (on hold, status BLOCKED)"],
+        )
+
+    def test_no_blocker_is_added_for_an_item_that_cannot_queue(self):
+        # 043 waits for 041 and 061. 061 is on hold, so 041 would run for nothing.
+        self.add_item("041", ["043"])
+        self.add_item("061", ["043"])
+        self.add_item("043", [])
+        self.hold("061")
+
+        payload = self.named("043,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(payload["warnings"], ["warning: item 043 dropped: blocked by 061 (on hold, status BLOCKED)"])
+
+    def test_no_blocker_is_added_for_an_item_its_own_gate_holds(self):
+        self.add_item("041", ["043"])
+        self.add_item("043", [])
+        self.ask("043")
+
+        payload = self.named("043,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(payload["warnings"], ["warning: item 043 dropped: open questions unanswered"])
+
+    def test_a_named_item_on_hold_adds_no_blocker(self):
+        self.add_item("061", ["062"])
+        self.add_item("062", [])
+        self.hold("062")
+
+        payload = self.named("062,007")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["007"])
+        self.assertEqual(payload["warnings"], ["warning: item 062 dropped: on hold (status BLOCKED)"])
+
+    def test_a_blocker_behind_a_legacy_decision_section_brings_the_hint(self):
+        self.add_item("051", ["052"])
+        self.add_item("052", [])
+        path = self.backlog_dir / item_filename("051")
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n## Loop Decision Needed\n\nQuestion: A or B?\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        payload = self.named("052,007")
+
+        self.assertEqual(
+            payload["warnings"],
+            [
+                "warning: item 052 dropped: blocked by 051 (decision pending)",
+                backlog_loop.DECISION_PENDING_HINT,
+            ],
+        )
+
+    def raise_priority(self, item_id: str) -> None:
+        """Make an added item High, so `--priority High` chooses it."""
+        index = self.backlog_dir / "00-Index-Backlog.md"
+        row = f"| {item_id} | Fixture {item_id} | "
+        index.write_text(index.read_text(encoding="utf-8").replace(row + "Low", row + "High"), encoding="utf-8")
+
+    def test_a_blocker_that_will_be_dropped_takes_no_refine_slot(self):
+        # 082 has an open question, so its blocker 081 runs for nothing.
+        # Blocking three items scores 081 above 001.
+        self.add_item("081", ["082", "086", "087"])
+        for item_id in ("082", "086", "087"):
+            self.add_item(item_id, [])
+        self.raise_priority("082")
+        self.ask("082")
+
+        queue = self.dry("--mode", "all", "--priority", "High", "--refine-max", "1")["queue"]
+
+        self.assertEqual({q["id"]: q["disposition"] for q in queue}["001"], "refine")
+        self.assertNotIn("081", [q["id"] for q in queue])
+
+    def test_a_named_item_the_filter_hides_says_so_when_it_is_not_added(self):
+        # 082 is High. 083 is named and Low, and only 082 would bring it in.
+        self.add_item("061", ["082"])
+        self.add_item("084", ["083"])
+        self.add_item("083", ["082"])
+        self.add_item("082", [])
+        self.raise_priority("082")
+        self.hold("061")
+
+        payload = self.named("082,083,001", "--priority", "High")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["001"])
+        self.assertEqual(
+            payload["warnings"],
+            [
+                "warning: item 082 dropped: blocked by 061 (on hold, status BLOCKED)",
+                "warning: item 083 dropped: filtered out or not open",
+            ],
+        )
+
+    def test_an_item_that_blocks_itself_is_named_as_a_cycle(self):
+        self.add_item("081", ["081"])
+
+        payload = self.named("081,007")
+
+        self.assertEqual(payload["warnings"], ["warning: item 081 dropped: blocked by 081 (in a blocks: cycle)"])
+
+    def test_a_hidden_blocker_is_listed_only_in_the_line_of_the_item_that_waits(self):
+        self.add_item("061", ["082"])
+        self.add_item("082", ["083"])
+        self.add_item("083", [])
+        self.add_item("084", ["085"])
+        self.add_item("085", [])
+        self.raise_priority("083")
+        self.raise_priority("085")
+        self.hold("061")
+        self.ask("084")
+
+        payload = self.dry("--mode", "all", "--priority", "High")
+
+        self.assertEqual(
+            {entry["id"]: entry["reasons"] for entry in payload["waiting"]},
+            {
+                "083": {"082": "waits for 061", "061": "on hold, status BLOCKED"},
+                "085": {"084": "open questions unanswered"},
+            },
+        )
+        self.assertNotIn("084", [entry["id"] for entry in payload["excluded"]])
+
+    def test_a_blocker_whose_own_file_says_closed_is_not_added(self):
+        # The index is stale: 081's row still reads NOT_STARTED.
+        path = self.add_item("081", ["082"])
+        self.add_item("082", [])
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("NOT_STARTED", "COMPLETE"), encoding="utf-8", newline="\n"
+        )
+
+        payload = self.named("082")
+
+        self.assertEqual([q["id"] for q in payload["queue"]], ["082"])
+        self.assertEqual(payload["warnings"], [])
+
+    def test_a_waiting_entry_from_an_older_run_file_still_prints(self):
+        payload = self.init("--mode", "all")
+        path = self.run_path(payload)
+        run = json.loads(path.read_text(encoding="utf-8"))
+        for entry in run["waiting"]:
+            entry.pop("reasons")
+        path.write_text(json.dumps(run, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+        code, text, _payload = self.loop("--end", "--run", payload["run"])
+
+        self.assertEqual(code, 0)
+        self.assertIn("  005  (waits for 004)", text)
 
 
 class GeneratedIndexFeedsTheLoop(unittest.TestCase):

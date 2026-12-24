@@ -47,8 +47,8 @@ from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
 from config_loader import load_config
 
 _ORCH_RE = re.compile(r"-S(\d+)-(\d+)-Orchestration\.md$")
-_SPRINT_CELL_RE = re.compile(r"Sprint-(\d+)|\bS(\d+)\b")
-_SESSION_CELL_RE = re.compile(r"Session-(\d+)|\bS\d+-(\d+)\b")
+_SPRINT_CELL_RE = re.compile(r"Sprint[-\s](\d+)|\bS(\d+)\b")
+_SESSION_CELL_RE = re.compile(r"Session[-\s](\d+)|\bS\d+-(\d+)\b")
 _STATUS_LINE_RE = re.compile(r"^\**Status:?\**:?\s*([^\r\n][^\n]*?)(?=\r?$)", re.MULTILINE)
 
 RUN_PREFIX = "/planwise:planwise run @"

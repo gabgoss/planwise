@@ -615,6 +615,16 @@ def test_an_absolute_spelling_in_one_layer_is_not_disjoint(tmp_path):
     assert "NOT disjoint" in next(ln for ln in text.split("\n") if ln.startswith("| L1 | {1, 2} |"))
 
 
+def test_the_overhead_note_holds_no_unfilled_figure(rendered):
+    orchestrations = {rel: text for rel, text in rendered.items() if rel.endswith("-Orchestration.md")}
+    assert orchestrations
+    for rel, text in orchestrations.items():
+        with_note = [ln for ln in text.split("\n") if "Subagent overhead" in ln]
+        assert with_note, rel
+        assert "~{R}K" not in text, rel
+        assert "measured {YYYY-MM-DD}" not in text, rel
+
+
 def test_role_expands_the_root_placeholders(tmp_path):
     root = _project(tmp_path)
     (root / "planwise").mkdir()
@@ -856,6 +866,72 @@ def test_delegated_known_bad_unfiltered_table_fails_the_linter(tmp_path, rendere
     old = text.split("## Required Context Files", 1)[1].split("\n---", 1)[0]
     target.write_text(text.replace(old, table), encoding="utf-8", newline="\n")
     assert lps.main([str(target)]) == 1
+
+
+# ---- the main-session marker
+
+MARKER = "main session, because step 1 starts agents"
+
+
+def test_a_spec_with_no_runs_in_renders_no_runs_in_line(rendered):
+    tasks = [text for rel, text in rendered.items() if sp.file_kind(rel) == "task"]
+    assert len(tasks) == 4
+    assert not any("Runs In" in text for text in tasks)
+
+
+def test_a_runs_in_value_renders_and_the_strategy_lint_honours_it(tmp_path):
+    spec = make_spec()
+    tasks = spec["sprints"][0]["sessions"][1]["tasks"]
+    for task in tasks:
+        task["agent"] = "Opus"
+    tasks[1]["runs_in"] = MARKER
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    files, _ = sp.render_all(spec, TEMPLATES)
+    out = _write(tmp_path, files)
+    session = (out / ORCH_DIRECT).parent
+    marked = next(session.glob("*-Opus-VerifyRows.md"))
+    text = marked.read_text(encoding="utf-8")
+    assert text.count(f"\n**Runs In:** {MARKER}\n") == 1
+    # The author writes the cited step after the build.
+    text, count = re.subn(r"(?m)^1\. [^\r\n]*","1. Dispatch one agent per row.", text.split("## Execution Steps", 1)[1], count=1)
+    assert count == 1
+    head = marked.read_text(encoding="utf-8").split("## Execution Steps", 1)[0]
+    marked.write_text(f"{head}## Execution Steps{text}", encoding="utf-8", newline="\n")
+    findings, _count, honoured = lps.lint(out / ORCH_DIRECT)
+    assert findings == []
+    assert [line.split(": ", 1)[1] for line in honoured] == ["main-session task 2 (starts agents, step 1)"]
+    # Control: without the marker the same two Opus tasks require DELEGATED.
+    marked.write_text(marked.read_text(encoding="utf-8").replace(f"**Runs In:** {MARKER}\n", ""),
+                      encoding="utf-8", newline="\n")
+    findings, _count, honoured = lps.lint(out / ORCH_DIRECT)
+    assert honoured == []
+    assert len(findings) == 1
+    assert "require DELEGATED" in findings[0]
+
+
+@pytest.mark.parametrize("value", [
+    "main session",
+    "main session, because step 1 feels right",
+    "Main session, because step 1 asks the user",
+    "",
+    7,
+    ["main session, because step 1 asks the user"],
+])
+def test_a_malformed_runs_in_fails_lint(value):
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["runs_in"] = value
+    errors = sp.lint_spec(spec, TEMPLATES)
+    assert len(errors) == 1
+    assert "'runs_in' must read \"main session, because step {n} {cause}\"" in errors[0]
+    assert json.dumps(value) in errors[0]
+
+
+def test_a_null_runs_in_is_the_same_as_an_absent_one():
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["runs_in"] = None
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    files, _ = sp.render_all(spec, TEMPLATES)
+    assert not any("Runs In" in text for rel, text in files.items() if sp.file_kind(rel) == "task")
 
 
 # ---- file set

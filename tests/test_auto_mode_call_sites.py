@@ -63,7 +63,7 @@ CLASSIFIED = [
     ("plan-Part-2-GatherAndGenerate.md", "handler prompts with `AskUserQuestion` showing", NON_CALL),
     ("plan-Part-2-GatherAndGenerate.md", "use `AskUserQuestion` with the following", UNTAGGED_CALL),
     ("plan-Part-2-GatherAndGenerate.md", "ask the user once with `AskUserQuestion` whether", UNTAGGED_CALL),
-    ("plan-scaffolding.md", "goes to the user through `AskUserQuestion`", UNTAGGED_CALL),
+    ("plan-scaffolding-Part-2-FanOut.md", "goes to the user through `AskUserQuestion`", UNTAGGED_CALL),
     ("plan.md", "Use `AskUserQuestion` to collect project info", UNTAGGED_CALL),
     ("plan.md", "For Auto Mode behavior (how a step behaves when `AskUserQuestion`", NON_CALL),
     ("plan.md", "recommend Discovery via `AskUserQuestion`", UNTAGGED_CALL),

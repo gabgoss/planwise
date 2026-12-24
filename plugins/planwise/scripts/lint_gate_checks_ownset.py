@@ -85,6 +85,11 @@ class _Gate:
     comment: str = ""
     annotation: str = ""
 
+    @property
+    def executed_text(self) -> str:
+        """The command itself: these gates have no variables to substitute."""
+        return self.command
+
 
 def _is_asserted(command) -> bool:
     """True when the line beside the command states its expected output. A command with
@@ -271,7 +276,7 @@ def _wider_paths(command, names: dict, tree: _Tree, rows: dict) -> tuple:
     every = [row for owned in rows.values() for row in owned]
     wide: dict = {}
     unread: list = []
-    pipelines = _pipelines(_words(command.command))
+    pipelines = _pipelines(_words(command.executed_text))
     for at, stages in enumerate(pipelines):
         for index, stage in enumerate(stages):
             repo_dir, paths = _stage_paths(stage, _later_stages(pipelines, at, index))
@@ -413,7 +418,7 @@ def _control_findings(commands, noun: str) -> list:
     A control is a ``git diff`` or ``git status`` under the same ``-C`` directory whose
     pathspec holds every gate path and at least one more, and whose own note does not
     assert an empty reading."""
-    specs = [(command, _git_pathspecs(command.command)) for command in commands]
+    specs = [(command, _git_pathspecs(command.executed_text)) for command in commands]
     controls = [spec for command, found in specs if not _asserts_empty(command) for spec in found]
     findings = []
     for command, found in specs:

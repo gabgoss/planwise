@@ -656,6 +656,30 @@ def blocking_rows_map(
     return blocking
 
 
+def blocker_closure(ids: list[str], blocked_by: dict[str, list[str]]) -> list[str]:
+    """``ids`` in their order, then every open blocker up their chains not yet listed.
+
+    The blockers follow in discovery order. A cycle ends the walk where it
+    comes back to a listed id.
+    """
+    closure = list(dict.fromkeys(ids))
+    listed = set(closure)
+    for item_id in closure:  # the list grows while it is walked
+        for blocker in blocked_by.get(item_id, []):
+            if blocker not in listed:
+                listed.add(blocker)
+                closure.append(blocker)
+    return closure
+
+
+def cycle_members(ids: list[str], blocked_by: dict[str, list[str]]) -> set[str]:
+    """The ids among ``ids`` that reach themselves through ``blocked_by``."""
+    return {
+        item_id for item_id in ids
+        if item_id in blocker_closure(blocked_by.get(item_id, []), blocked_by)
+    }
+
+
 def order_with_blockers(
     base_order: list[str],
     blocked_by: dict[str, list[str]],

@@ -10,9 +10,10 @@ members is checked: a single-member layer has no layer-mate.
 §1.13 (Shared-Edit-Target Strategy Matrix). The predicate: per layer, the
 pairwise intersection of the members' ``**Output:**`` path sets is empty, or
 the layer's row in the Orchestration names Option A, B or C. Output paths come
-from ``dispatch_preflight.output_paths``; this script parses no Output line of
+from ``dispatch_preflight.write_targets``; this script parses no Output line of
 its own. Two paths meet when equal or when one ends with the other on a
-path-component boundary (``dispatch_preflight.intersect``).
+path-component boundary, or when one is a folder that holds the other
+(``dispatch_preflight.shared_writes``).
 
 The other three rules enforce the section "A Shared Precondition Belongs to
 the Orchestrator" (§1.31), held in the part of the delegated discipline that
@@ -39,7 +40,8 @@ Orchestration's Task Files table (``lint_plan_strategy.task_files``).
 Exit 0 when every layer is clean, 1 when any rule fires (each finding printed
 as ``file:line: [rule] message``), 2 on a usage error, an unreadable file, an
 Orchestration with no ``**Declared layers:**`` line, a layer member with no
-task file, or a member with no ``**Output:**`` line.
+task file, a member with no ``**Output:**`` line, or a member whose line yields
+no path and does not open with ``none`` or ``n/a``.
 
 Cannot see: two spellings of one path that differ other than by a leading
 prefix (``../y/x.md`` against ``z/x.md``) compare unequal, and two ``*`` patterns
@@ -60,7 +62,13 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from dispatch_preflight import intersect, normalise_path, output_paths, paths_meet
+from dispatch_preflight import (
+    declares_no_output,
+    normalise_path,
+    paths_meet,
+    shared_writes,
+    write_targets,
+)
 from lint_plan_strategy import (
     InputError,
     read_text,
@@ -121,7 +129,7 @@ def names_path(text: str, path: str) -> bool:
 def check_intersection(orch, line, layer, members, outputs, row) -> list[str]:
     shared: set[str] = set()
     for a, b in combinations(members, 2):
-        shared |= intersect(outputs[a], outputs[b])
+        shared |= shared_writes(outputs[a], outputs[b])
     if not shared or _STRATEGY_RE.search(row):
         return []
     return [(
@@ -176,9 +184,11 @@ def lint(orch: Path) -> tuple[list[str], int, int]:
             if member not in tasks:
                 raise InputError(f"{orch}: layer {layer} member {member} has no task file")
             bodies[member] = read_text(tasks[member])
-            paths = output_paths(bodies[member])
+            paths = write_targets(bodies[member])
             if paths is None:
                 raise InputError(f"{tasks[member]}: no **Output:** line")
+            if not paths and not declares_no_output(bodies[member]):
+                raise InputError(f"{tasks[member]}: no output path parsed on the **Output:** line")
             outputs[member] = paths
         findings += check_intersection(orch, line, layer, members, outputs, layer_row(text, layer))
         for member in members:

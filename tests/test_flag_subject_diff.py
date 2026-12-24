@@ -472,6 +472,67 @@ def test_unread_carried_table_beside_a_selected_row_warns(tmp_path, capsys):
     assert warning in capsys.readouterr().out
 
 
+def test_subject_column_is_never_the_source_or_consuming_column():
+    assert fsd.subject_index(["Flag", "Source", "Destination", "Content"]) == 3
+    assert fsd.subject_index(["Flag", "Source", "Destination", "Note"]) == 3
+
+
+def test_source_task_id_drops_the_note_and_the_trailing_clause():
+    assert fsd.source_task_id("AB-S00-01-02 (closeout), user decision 2026-11-30") == "AB-S00-01-02"
+    assert fsd.source_task_id("up-01") == "up-01"
+
+
+ORCH_FOUR_COLUMNS = """# Orchestration
+
+## Pre-Known Cross-Task Coordination Flags
+
+| Flag | Source | Destination | Content |
+|------|--------|-------------|---------|
+| 1 | ABC-S00-01-02 | the gate (Q15), and task 01 in a `more evidence` round | Re-check the key |
+"""
+
+
+def test_four_column_row_missing_from_its_task_file_is_unrouted(tmp_path, capsys):
+    """The task file names the source task alone, which routes nothing."""
+    task = TASK_WITHOUT_FLAGS + "\nDepends on ABC-S00-01-02.\n"
+    args = _task_run(tmp_path, ORCH_FOUR_COLUMNS, {TASK_NAME_01: task})
+    assert fsd.main(args) == 1
+    assert "unrouted task flags: 1" in capsys.readouterr().out
+
+
+def test_annotated_source_cell_is_routed_by_its_short_reference(tmp_path, capsys):
+    orch = ORCH_TASK_ROWS.replace("| up-01 |", "| ABC-S00-01-02 (closeout), user decision 2026-11-30 |")
+    task = _reworded_task("**Flag 1 from ABC-S00-01-02** (routed 2026-11-14): ")
+    args = _task_run(tmp_path, orch, {TASK_NAME_01: task})
+    assert fsd.main(args) == 0
+    out = capsys.readouterr().out
+    assert "task flags routed by reference, subject reworded (confirm by hand): 1" in out
+
+
+def test_unrouted_row_prints_the_reference_it_accepts(tmp_path, capsys):
+    args = _task_run(tmp_path, ORCH_TASK_ROWS, {TASK_NAME_01: TASK_WITHOUT_FLAGS})
+    assert fsd.main(args) == 1
+    line = '  ABC-S01-02-01: 1: The split part is OVER the page cap (reference: "Flag 1 from up-01")'
+    assert line in capsys.readouterr().out.splitlines()
+
+
+def test_two_senders_with_no_task_id_stay_apart(tmp_path, capsys):
+    """A reference to review round R1 never routes the flag that round R2 sent."""
+    orch = ORCH_TASK_ROWS.replace("| up-01 |", "| ABC-S00-01 review round (R2) |")
+    task = _reworded_task("**Flag 1 from ABC-S00-01 review round (R1)**: ")
+    args = _task_run(tmp_path, orch, {TASK_NAME_01: task})
+    assert fsd.main(args) == 1
+    assert '(reference: "Flag 1 from ABC-S00-01 review round (R2)")' in capsys.readouterr().out
+
+
+def test_source_wrapped_in_backticks_still_matches(tmp_path, capsys):
+    orch = ORCH_TASK_ROWS.replace("| up-01 |", "| `ABC-S00-01-02` |")
+    task = _reworded_task("**Flag 1 from `ABC-S00-01-02`** (routed 2026-11-14): ")
+    args = _task_run(tmp_path, orch, {TASK_NAME_01: task})
+    assert fsd.main(args) == 0
+    assert "unrouted task flags: 0" in capsys.readouterr().out
+
+
 def test_readable_tables_print_no_new_warning(tmp_path, capsys):
     first = _carried_table("Consuming session", [("ABC-S01-02", SUBJECT), ("S01-02", SUBJECT)])
     second = _carried_table("Consuming session", [("ABC-S01-02", SUBJECT)])
@@ -480,3 +541,148 @@ def test_readable_tables_print_no_new_warning(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "3 of 3 in tables with a consuming-session column" in out
     assert "warning:" not in out
+
+
+# -- the Master Plan as a second carried source ---------------------------------
+
+# The table shape of templates/master-plan.md, one H3 block per source session.
+MASTER_PLAN = """# ABC Master Plan
+
+## Carried-Forward Coordination Flags <!-- OPTIONAL -->
+
+### From ABC-S01-07 — recorded 2026-11-14
+
+| Flag # | Source Task | Destination | Observation | Recommended Action |
+|---|---|---|---|---|
+| 1 | ABC-S01-07-02 | ABC-S02-01-01 | The export step drops the header row | add the header |
+
+## Next Section
+"""
+
+ORCH_EMPTY_FLAGS = "# Orchestration\n\n## Pre-Known Cross-Task Coordination Flags\n\n"
+
+ORCH_WITH_MASTER_FLAG = ORCH_EMPTY_FLAGS + (
+    "| Flag # | Source Task | Consuming Task | Observation | Recommended Action |\n"
+    "|---|---|---|---|---|\n"
+    "| 1 | ABC-S01-07-02 | Task 01 | The export step drops the header row | add the header |\n"
+)
+
+
+def _master_run(tmp_path, master, orch, parts=None):
+    """A sprint plan with no carried section, a Master Plan and an orchestration."""
+    files = {"plan.md": NO_CARRIED_PLAN, "ABC-S02-01-Orchestration.md": orch, "ABC-Master-Plan.md": master}
+    files.update(parts or {})
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    return [
+        "--sprint-plan", str(tmp_path / "plan.md"),
+        "--master-plan", str(tmp_path / "ABC-Master-Plan.md"),
+        "--orchestration", str(tmp_path / "ABC-S02-01-Orchestration.md"),
+        "--session", "ABC-S02-01",
+    ]
+
+
+def test_master_plan_row_naming_a_session_task_is_diffed(tmp_path, capsys):
+    assert fsd.main(_master_run(tmp_path, MASTER_PLAN, ORCH_EMPTY_FLAGS)) == 1
+    out = capsys.readouterr().out
+    assert "carried rows for session ABC-S02-01: 1 of 1 in tables with a consuming-session column" in out
+    assert "carried rows from the Master Plan: 1 of 1" in out
+    assert "unmatched carried rows: 1" in out
+    assert "  1: The export step drops the header row" in out
+    assert fsd.main(_master_run(tmp_path, MASTER_PLAN, ORCH_WITH_MASTER_FLAG)) == 0
+    assert "unmatched carried rows" not in capsys.readouterr().out
+
+
+def test_master_plan_part_file_section_is_read(tmp_path, capsys):
+    part = {"ABC-Master-Plan-Part-1-Flags.md": MASTER_PLAN}
+    args = _master_run(tmp_path, "# ABC Master Plan\n", ORCH_EMPTY_FLAGS, part)
+    assert fsd.main(args) == 1
+    out = capsys.readouterr().out
+    assert "carried rows from the Master Plan: 1 of 1" in out
+    assert "no '## Carried-Forward Coordination Flags' heading in " + str(tmp_path / "ABC-Master-Plan.md") not in out
+
+
+def test_master_plan_without_the_section_prints_one_note(tmp_path, capsys):
+    part = {"ABC-Master-Plan-Part-1-Flags.md": "# Part\n"}
+    assert fsd.main(_master_run(tmp_path, "# ABC Master Plan\n", ORCH_EMPTY_FLAGS, part)) == 0
+    out = capsys.readouterr().out
+    master = tmp_path / "ABC-Master-Plan.md"
+    note = f"note: no '## Carried-Forward Coordination Flags' heading in {master} or its Part files"
+    assert out.count(note) == 1
+    assert "carried rows from the Master Plan: 0 of 0" in out
+
+
+def test_master_plan_rows_for_another_session_warn(tmp_path, capsys):
+    master = MASTER_PLAN.replace("| ABC-S02-01-01 |", "| ABC-S03-01 |")
+    assert fsd.main(_master_run(tmp_path, master, ORCH_EMPTY_FLAGS)) == 0
+    out = capsys.readouterr().out
+    assert "carried rows from the Master Plan: 0 of 1" in out
+    assert "warning: 0 of 1 carried rows name session ABC-S02-01" in out
+
+
+def test_missing_master_plan_argument_prints_a_note(tmp_path, capsys):
+    assert fsd.main(_write(tmp_path, PLAN, ORCH_REPAIRED)) == 0
+    out = capsys.readouterr().out
+    assert "note: no --master-plan given; the Master Plan's Carried-Forward flags were not read" in out
+    assert "carried rows from the Master Plan" not in out
+
+
+def test_unreadable_master_plan_exits_2(tmp_path, capsys):
+    args = _master_run(tmp_path, MASTER_PLAN, ORCH_EMPTY_FLAGS)
+    args[args.index("--master-plan") + 1] = str(tmp_path / "absent-Master-Plan.md")
+    assert fsd.main(args) == 2
+    assert capsys.readouterr().out.startswith("error:")
+
+
+def test_sprint_row_naming_a_session_task_is_selected(tmp_path, capsys):
+    table = _carried_table("Destination", [("ABC-S01-02-01", "A subject the orchestration lacks")])
+    assert fsd.main(_hop_run(tmp_path, _carried_plan(table))) == 1
+    assert "carried rows for session ABC-S01-02: 1 of 1" in capsys.readouterr().out
+
+
+def test_session_or_task_matches_the_session_and_its_task_ids_only():
+    assert fsd.names_session_or_task("ABC-S02-01", "ABC-S02-01")
+    assert fsd.names_session_or_task("ABC-S02-01-01", "ABC-S02-01")
+    assert fsd.names_session_or_task("S02-01-01", "ABC-S02-01")
+    assert fsd.names_session_or_task("tasks ABC-S02-01-03, later", "abc-s02-01")
+    for other in ("XYZ-S02-01-01", "ABC-S02-01-011", "ABC-S02-01-01-02", "S02-01-0", "ABC-S02-02-01"):
+        assert not fsd.names_session_or_task(other, "ABC-S02-01"), other
+    assert not fsd.names_session_or_task("ABC-02-01", "ABC-02")
+
+
+def test_short_task_id_consumer_names_that_task(tmp_path, capsys):
+    """The second hop reads the short form S{XX}-{YY}-{##}, as the first hop does."""
+    orch = ORCH_TASK_ROWS.replace("| Task 01 |", "| S01-02-01 |")
+    args = _task_run(tmp_path, orch, {TASK_NAME_01: TASK_WITHOUT_FLAGS})
+    assert fsd.main(args) == 1
+    out = capsys.readouterr().out
+    assert "rows naming no task (route by hand): 0" in out
+    assert "  ABC-S01-02-01: 1:" in out
+    for other in ("XYZ-S01-02-01", "S01-02-011", "S01-02-03", "S01-02-01-02"):
+        assert not fsd.names_task(other, "ABC-S01-02-01", 1), other
+
+
+def _two_notes(tmp_path, carried_source, destination_source):
+    """One reworded carried row whose two Source cells are written as given."""
+    plan = PLAN_WITH_SOURCE.replace("| up-01 |", f"| {carried_source} |")
+    orch = ORCH_REWORDED_SUBJECT.replace("| 4 | up-01 |", f"| 4 | {destination_source} |")
+    return fsd.main(_write(tmp_path, plan, orch))
+
+
+def test_reworded_row_from_another_round_of_one_task_is_no_hit(tmp_path, capsys):
+    """Two different notes under one task id are two senders, so the flag stays missing."""
+    assert _two_notes(tmp_path, "ABC-S01-01-02 (review R2)", "ABC-S01-01-02 (review R1)") == 1
+    assert "unmatched carried rows: 1" in capsys.readouterr().out
+    assert _two_notes(tmp_path, "ABC-S01-01-02, ABC-S01-01-03", "ABC-S01-01-02, ABC-S01-01-04") == 1
+
+
+def test_a_bare_or_equal_note_still_counts_as_reworded(tmp_path, capsys):
+    pairs = (
+        ("ABC-S01-01-02 (closeout), user decision 2026-11-30", "ABC-S01-01-02"),
+        ("ABC-S01-01-02", "ABC-S01-01-02 (closeout)"),
+        ("ABC-S01-01-02 (review R1)", "`ABC-S01-01-02` (review R1)"),
+        ("[ABC-S01-01-02](../a.md) (closeout)", "[ABC-S01-01-02](../../b/a.md) (closeout)"),
+    )
+    for carried_source, destination_source in pairs:
+        assert _two_notes(tmp_path, carried_source, destination_source) == 0, carried_source
+        assert "subject reworded (confirm by hand): 1" in capsys.readouterr().out

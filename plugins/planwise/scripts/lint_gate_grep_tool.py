@@ -284,8 +284,19 @@ def _brace_alternatives(glob, start):
     raise ValueError("an unclosed { group")
 
 
+_MAX_WILDCARDS = 3
+
+
 def _translate_glob(glob):
     """Translate gitignore-style glob text into regular expression text."""
+    # Each wildcard multiplies the backtracking of one match, and no timeout
+    # interrupts a match, so a glob that could stall is not decided.
+    segments = glob.split("/")
+    if (
+        sum(segment == "**" for segment in segments) > _MAX_WILDCARDS
+        or any(segment != "**" and segment.count("*") > _MAX_WILDCARDS for segment in segments)
+    ):
+        raise ValueError("too many wildcards")
     out = []
     index, length = 0, len(glob)
     while index < length:

@@ -24,7 +24,9 @@ sys.path.insert(0, str(TESTS.parent / "plugins" / "planwise" / "scripts"))
 sys.path.insert(0, str(TESTS))
 
 import constants
+import scaffold_depends as sd
 import scaffold_plan as sp
+from lint_verification_gates import lint_plan
 from test_scaffold_plan import make_spec
 
 ORCH_TEMPLATE = sp.DEFAULT_TEMPLATES / "orchestration.md"
@@ -199,15 +201,8 @@ def test_census_sprint_plan(built):
     """Kind: {census_sprint_plan}"""
     spec, docs, rec = built
     expected = plan_root_path(sp.sprint_plan_path(spec, spec["sprints"][0]))
-    assert f"--sprint-plan {expected} " in only_line(docs["orch1"], PREFLIGHT)
+    assert f"--sprint-plan {expected}`" in only_line(docs["orch1"], PREFLIGHT)
     assert_derived(rec, "orchestration", "census_sprint_plan")
-
-
-def test_plan_folder_stays_literal(built):
-    """Kind: {run:plan_folder}"""
-    _spec, docs, rec = built
-    assert_run_time(docs["orch1"], orch_template(), PREFLIGHT, "run:plan_folder", rec, "orchestration",
-                    whole_line=False)
 
 
 def test_census_scaffold_date(built):
@@ -258,6 +253,7 @@ def test_layer_lint_cmd_from_config(built, bare):
     _spec, docs, rec = built
     line = only_line(docs["orch1"], LINT_ITEM)
     assert f"run `{LINT}` on that file" in line
+    assert "A command that takes no file path, such as a build, runs as written." in line
     assert "layer_lint_cmd" not in line
     assert_derived(rec, "orchestration", "layer_lint_cmd")
     _spec, plain, plain_rec = bare
@@ -930,7 +926,8 @@ def test_writeback_function_reads_a_passed_master_text(wb, raw):
     raw_build, _spec, _raw_out = raw
     rel = sp.sprint_plan_path(spec, spec["sprints"][1])
     master = (raw_build.out / "QZX-Master-Plan.md").read_text(encoding="utf-8")
-    tree = {rel: (raw_build.out / rel).read_text(encoding="utf-8")}
+    tree = {path.relative_to(raw_build.out).as_posix(): path.read_text(encoding="utf-8")  # no Master Plan
+            for path in raw_build.out.rglob("*.md") if "-Master-Plan" not in path.name}
     files, notes, findings = sp.sprint_writeback(tree, "QZX", master=master)
     assert files[rel] == sprint_text(build, spec, 2)
     assert notes == findings == []
@@ -1340,3 +1337,206 @@ def test_writeback_add_sessions_a_bodies_override_of_the_coverage_section_is_no_
     _code, out, _sprint_rel, orch_rel = add_second_sprint(tmp_path, capsys, early_reader=True, reader=False,
                                                           sections={"S01-01-ORCH": (heading, custom)})
     assert not [line for line in out.splitlines() if line.startswith(f"NOTE: {orch_rel}: ")], out
+
+
+# ---- derived cross-session and cross-sprint Depends On entries
+
+CONSUMES = "## Consumes"
+DEPENDS = "**Depends On:**"
+CROSS_EDGES = {  # task id -> the Depends On value each of its three layers holds after the write-back
+    "QZX-S01-02-01": "cross-session: QZX-S01-01-02",
+    "QZX-S02-01-01": "cross-sprint: QZX-S01-01-01, cross-sprint: QZX-S01-02-01",
+    "QZX-S02-01-02": "01",
+    "QZX-S02-02-01": "cross-session: QZX-S02-01-01",
+    "QZX-S02-02-02": "01",
+}
+
+
+def consumes_row(producer, consumer):
+    """The template's first `## Consumes` data row, with its two task ids and its read command filled."""
+    template = template_body(sp.DEFAULT_TEMPLATES / "sprint-plan.md")
+    row = next(line for line in template.split("\n") if line.startswith("| `{ProducerCommit}`"))
+    return (row.replace("{Abbrev}-S{XX_prior}-{YY}-{##}", producer).replace("{Abbrev}-S{XX}-{YY}-{##}", consumer)
+            .replace("{path/to/file.ext}", "src/orchard/parse.py | head"))  # a pipe inside the code span
+
+
+def edit_lines(path, edit):
+    """Rewrite `path` through `edit`, which takes and returns the lines without their carriage returns."""
+    data = path.read_bytes()
+    eol = "\r\n" if b"\r\n" in data else "\n"
+    path.write_bytes(eol.join(edit(data.decode("utf-8").split(eol))).encode("utf-8"))
+
+
+def heading_at(lines, heading):
+    return next(i for i, line in enumerate(lines) if line.split("<!--")[0].strip() == heading)
+
+
+def table_span(lines, heading):
+    """(first, end) of the data rows of the first table under `heading`."""
+    first = next(i for i in range(heading_at(lines, heading) + 1, len(lines)) if lines[i].startswith("|")) + 2
+    end = first
+    while end < len(lines) and lines[end].startswith("|"):
+        end += 1
+    return first, end
+
+
+def depends_places(folder, tid):
+    """(task file, Orchestration, Sprint Plan, the Sprint Plan subsection heading) of task `tid`."""
+    task = next(folder.rglob(f"{tid}-*.md"))
+    session = tid.rsplit("-", 1)[0]
+    sprint = next(task.parent.parent.glob("*-Sprint-Plan.md"))
+    head = next(line for line in sprint.read_text(encoding="utf-8").split("\n")
+                if line.startswith("### ") and f"({session})" in line)
+    return task, task.parent / f"{session}-Orchestration.md", sprint, head.strip()
+
+
+def depends_layers(folder, tid):
+    """The Depends On value of task `tid` in its header, its Orchestration row and its Sprint Plan row."""
+    task, orch, sprint, head = depends_places(folder, tid)
+    header = next(line for line in task.read_text(encoding="utf-8").split("\n") if line.startswith(DEPENDS))
+    values = [header[len(DEPENDS):].strip()]
+    for path, heading in ((orch, "## Session Task List"), (sprint, head)):
+        rows = [split_row_cells(row) for row in table_rows(path.read_text(encoding="utf-8"), heading)]
+        values.append(next(cells[-1] for cells in rows if cells[0] == str(int(tid[-2:]))))
+    return tuple(values)
+
+
+def set_depends(folder, tid, value, header_only=False):
+    """Put `value` in the three Depends On layers of task `tid`, or in its header alone."""
+    task, orch, sprint, head = depends_places(folder, tid)
+    edit_lines(task, lambda lines: [f"{DEPENDS} {value}" if line.startswith(DEPENDS) else line for line in lines])
+    if header_only:
+        return
+    for path, heading in ((orch, "## Session Task List"), (sprint, head)):
+        def edit(lines, heading=heading):
+            first, end = table_span(lines, heading)
+            for i in range(first, end):
+                if split_row_cells(lines[i])[0] == str(int(tid[-2:])):
+                    lines[i] = lines[i].rstrip()[:-1].rsplit("|", 1)[0] + f"| {value} |"
+            return lines
+        edit_lines(path, edit)
+
+
+@pytest.fixture
+def unwritten(raw, tmp_path):
+    """The two-sprint plan as built without the write-back, with one Consumes row in the Sprint 2 Plan."""
+    build, spec, _out = raw
+    folder = tmp_path / "Exec-QZX"
+    shutil.copytree(build.out, folder)
+
+    def edit(lines):
+        first, end = table_span(lines, CONSUMES)
+        return lines[:first] + [consumes_row("QZX-S01-02-01", "QZX-S02-01-01")] + lines[end:]
+
+    edit_lines(folder / sp.sprint_plan_path(spec, spec["sprints"][1]), edit)
+    return folder, spec
+
+
+def depends_refusal(folder, capsys):
+    """The Depends On finding lines of a `writeback` that writes no file."""
+    before = tree_bytes(folder)
+    capsys.readouterr()
+    assert sp.main(["writeback", "--dir", str(folder)]) == 1
+    assert tree_bytes(folder) == before
+    return [line for line in capsys.readouterr().out.splitlines() if " key=depends-on: " in line]
+
+
+def test_writeback_derives_cross_edges_from_contract_keys_and_consumes(unwritten, capsys):
+    folder, _spec = unwritten
+    assert sp.main(["writeback", "--dir", str(folder)]) == 0
+    assert {tid: depends_layers(folder, tid) for tid in CROSS_EDGES} == {tid: (v,) * 3 for tid, v in CROSS_EDGES.items()}
+    capsys.readouterr()
+    before = tree_bytes(folder)
+    assert sp.main(["writeback", "--dir", str(folder)]) == 0
+    assert tree_bytes(folder) == before
+    assert "NOTE:" not in capsys.readouterr().out
+    assert [f for f in lint_plan(folder, execute=False) if f["check"] == 57] == []
+    set_depends(folder, "QZX-S02-02-01", "-", header_only=True)  # control: Check 57 sees this tree
+    assert len([f for f in lint_plan(folder, execute=False) if f["check"] == 57]) == 1
+
+
+def test_writeback_a_task_with_no_session_details_row_gets_the_other_layers_and_a_note(unwritten, capsys):
+    folder, _spec = unwritten
+    _task, _orch, sprint, head = depends_places(folder, "QZX-S02-02-01")
+
+    def edit(lines):
+        first, _end = table_span(lines, head)
+        return lines[:first] + lines[first + 1:]
+
+    edit_lines(sprint, edit)
+    capsys.readouterr()
+    assert sp.main(["writeback", "--dir", str(folder)]) == 0
+    notes = [line for line in capsys.readouterr().out.splitlines() if " key=depends-on: " in line]
+    assert len(notes) == 1 and notes[0].startswith("NOTE: doc=S02-02-01 ") and "Session Details has no row" in notes[0]
+    task = next(folder.rglob("QZX-S02-02-01-*.md")).read_text(encoding="utf-8")
+    assert f"{DEPENDS} cross-session: QZX-S02-01-01" in task
+
+
+def test_register_pairs_reads_any_plan_abbreviation_and_skips_a_cell_with_no_task_id():
+    keys = "\n".join(["## Contract Keys", "", *KEYS_HEAD,
+                      "| `eps` | column | `eps_col` | QZX-S01-01-01 | external |",
+                      "| `zeta` | column | `zeta_col` | QZX-S01-01-01 | QZX-S01-02-01, ABQZX-S01-02-02 |"])
+    files = {"QZX-Master-Plan.md": keys}
+    assert [pair[:2] for pair in sd.register_pairs(files, "QZX")] == [("QZX-S01-01-01", "QZX-S01-02-01")]
+    assert [pair[:2] for pair in sd.register_pairs(files)] == [
+        ("QZX-S01-01-01", "QZX-S01-02-01"), ("QZX-S01-01-01", "ABQZX-S01-02-02")]
+
+
+def test_an_entry_without_the_abbreviation_names_the_task_of_a_hyphenated_plan():
+    assert sd._names_id("S01-01-01", "AB-CD-S01-01-01") and sd._names_id("AB-CD-S01-01-01", "AB-CD-S01-01-01")
+    assert not sd._names_id("XY-S01-01-01", "AB-CD-S01-01-01")
+
+
+def test_writeback_same_session_pair_missing_from_spec_is_a_finding(unwritten, capsys):
+    folder, _spec = unwritten
+    set_depends(folder, "QZX-S02-01-02", "-")  # the Contract Keys row `beta` still names it as a consumer of task 01
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc=S02-01-02 key=depends-on: ") and "QZX-S02-01-01" in lines[0]
+
+
+@pytest.mark.parametrize("written", ["QZX-S01-01-01", "cross-session: QZX-S01-01-01", "`QZX-S01-01-01`",
+                                     "cross-sprint: S01-01-01"])
+def test_writeback_wrong_form_entry_is_a_finding(unwritten, capsys, written):
+    folder, _spec = unwritten
+    set_depends(folder, "QZX-S02-01-01", written)
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc=S02-01-01 key=depends-on: ") and "cross-sprint: QZX-S01-01-01" in lines[0]
+
+
+def test_writeback_accepts_the_task_word_form_of_a_same_session_entry(unwritten, capsys):
+    folder, _spec = unwritten
+    set_depends(folder, "QZX-S02-01-02", "Task 01")
+    assert sp.main(["writeback", "--dir", str(folder)]) == 0, capsys.readouterr().out
+    assert depends_layers(folder, "QZX-S02-01-02") == ("Task 01",) * 3
+
+
+def test_writeback_two_task_files_with_one_consumer_id_are_a_finding(unwritten, capsys):
+    folder, _spec = unwritten
+    task = next(folder.rglob("QZX-S02-02-01-*.md"))
+    task.with_name("QZX-S02-02-01-Sonnet-Copy.md").write_bytes(task.read_bytes())
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc=S02-02-01 ") and "QZX-S02-02-01-Sonnet-Copy.md" in lines[0]
+
+
+def test_writeback_a_producer_that_does_not_come_first_is_a_finding(unwritten, capsys):
+    folder, spec = unwritten
+
+    def edit(lines):
+        _first, end = table_span(lines, CONSUMES)
+        return lines[:end] + [consumes_row("QZX-S02-02-02", "QZX-S02-01-01")] + lines[end:]
+
+    edit_lines(folder / sp.sprint_plan_path(spec, spec["sprints"][1]), edit)
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert "QZX-S02-02-02" in lines[0] and "not earlier" in lines[0]
+
+
+def test_writeback_layers_that_disagree_are_a_finding(unwritten, capsys):
+    folder, _spec = unwritten
+    set_depends(folder, "QZX-S02-02-01", "cross-sprint: QZX-S01-01-01", header_only=True)
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc=S02-02-01 key=depends-on: ") and "disagree" in lines[0]

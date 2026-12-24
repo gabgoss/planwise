@@ -38,7 +38,12 @@ rules are absolute:
   interpreted on the author's behalf.
 * A command carrying an unquoted metacharacter -- a pipeline, a redirection, a
   chain, a substitution, an expansion, a wildcard -- is refused whole. It is
-  never decomposed and partly run, and never rewritten into something runnable.
+  never decomposed and partly run. One rewrite happens before this scan: a
+  variable the gate's own task file declares with a literal value is
+  substituted (``lint_gate_variables``). The substituted command then meets the
+  scan and the allowlist like any other. No environment variable is read.
+* A native ``Grep`` or ``Glob`` tool call is decided in-process and reaches no
+  interpreter and no process, so those characters are data in it.
 * No bypass. No argument, no attribute, and no environment variable re-enables
   a refused command.
 * A refused command is UNCERTAIN, never a pass. Reporting "no finding" for a
@@ -63,6 +68,8 @@ import sys
 import traceback
 import warnings
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
+from itertools import pairwise
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,7 +82,10 @@ from lint_gate_checks_commands import (
     _is_absence_gate,
     _parse_expectation,
 )
+from lint_gate_checks_plan import _gate_bases
 from lint_gate_git_policy import git_refusal, hardened_git_argv_env
+from lint_gate_glob_tool import measured_value as glob_tool_measured_value
+from lint_gate_glob_tool import parse_glob_call, run_glob_call
 from lint_gate_grep_tool import measured_value as grep_tool_measured_value
 from lint_gate_grep_tool import parse_grep_call, run_grep_call, translate_posix_classes
 from lint_gate_tool_calls import (
@@ -87,6 +97,8 @@ from lint_gate_tool_calls import (
     grep_alternation_call,
     iter_tool_calls,
 )
+from lint_gate_variables import METACHARACTERS as _METACHARACTERS
+from lint_gate_variables import declared_variables, substitute
 from markdown_parser import is_section_boundary
 
 # The whole allowlist. Five bare names, each of which only ever reads. Four of
@@ -120,11 +132,13 @@ BLOCK_EXIT_CRITERION = "exit-criterion"
 _SECTION_VERIFICATION = "verification-commands"
 _SECTION_EXIT_CRITERIA = "exit-criteria"
 
-# Characters that would change a command's meaning if an interpreter ever saw
-# them. Their presence outside quotes refuses the command whole.
-_METACHARACTERS = frozenset("|&;<>()$`*?[]{}~!\n")
+# Native tool calls, decided in-process. None is an executable.
+_NATIVE_TOOLS = frozenset({"Grep", "Glob"})
 
-# Substitution stays live inside double quotes, so it is refused there too.
+# ``_METACHARACTERS``, imported above, holds the characters that would change a
+# command's meaning if an interpreter ever saw them. Their presence outside
+# quotes refuses the command whole. Substitution stays live inside double
+# quotes, so it is refused there too.
 _INTERPOLATING = frozenset("$`")
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+\S")
@@ -134,8 +148,21 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 
 # An unresolved template slot is not a command. Recognising one keeps a
 # template's illustrative Before/After block from being linted as though an
-# author had written a real gate there.
-_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}|<[^<>\s][^<>]*>")
+# author had written a real gate there. ``${NAME}`` is a shell variable, not a
+# slot.
+_PLACEHOLDER_RE = re.compile(r"(?<!\$)\{[^{}]*\}|<[^<>\s][^<>]*>")
+
+# A brace group that belongs to a pattern and is no slot: a regex quantifier
+# (``{2}``, ``{1,3}``) or a comma list with no space (``{py,md}``).
+_PATTERN_BRACE_RE = re.compile(r"\{(?:\d+(?:,\d*)?|,\d+|[^{}\s]*,[^{}\s]*)\}")
+
+
+def _holds_slot(text: str) -> bool:
+    """True when the text holds an unresolved template slot."""
+    return any(
+        not _PATTERN_BRACE_RE.fullmatch(found.group())
+        for found in _PLACEHOLDER_RE.finditer(text)
+    )
 
 # The one template slot the linter can resolve: a task file keeps the literal
 # token in its gates, and the dispatcher fills it with the root of the plugin
@@ -222,6 +249,11 @@ class ExtractedCommand:
     The one exception is the ``{plugin_root}`` token, which is replaced with
     the plugin root. Nothing else changes. ``raw`` keeps the whole source line,
     comment and token included.
+
+    The executor's reading lives apart from that text. ``resolved`` is the
+    command with the task file's declared variables substituted, and is empty
+    when nothing was substituted. ``resolve_refusal`` says why a variable the
+    command reads has no static value.
     """
 
     file: str
@@ -234,6 +266,16 @@ class ExtractedCommand:
     raw: str = ""
     is_placeholder: bool = False
     result: dict | None = None
+    resolved: str = ""
+    resolve_refusal: str = ""
+
+    @property
+    def executed_text(self) -> str:
+        """The text the executor reads, and the one that names a gate's target.
+
+        A check that reasons about the variables themselves reads ``command``.
+        """
+        return self.resolved or self.command
 
     @property
     def is_gate(self) -> bool:
@@ -299,7 +341,7 @@ def _build_command(line: str, rel: str, path: Path, number: int, block: str):
         # placeholder to live, invisible to this check. `{plugin_root}` is
         # resolved above first; any other {...} or <...> slot still marks the
         # gate as a placeholder.
-        is_placeholder=bool(_PLACEHOLDER_RE.search(head)),
+        is_placeholder=_holds_slot(head),
     )
 
 
@@ -502,8 +544,33 @@ def extract_commands(plan_root) -> list:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        commands.extend(_extract_from_file(path, plan_root, text))
+        found = _extract_from_file(path, plan_root, text)
+        _substitute_variables(found, text)
+        commands.extend(found)
     return commands
+
+
+def _is_native_call(command_text: str) -> bool:
+    """True when the first word of the text is literally a native tool name."""
+    return command_text.split(None, 1)[:1] in [[name] for name in _NATIVE_TOOLS]
+
+
+def _substitute_variables(commands: list, text: str) -> None:
+    """Fill ``resolved`` or ``resolve_refusal`` on the shell commands of one file.
+
+    A native tool call is left alone, because the tool expands nothing.
+    """
+    variables = declared_variables(text, _PLUGIN_ROOT)
+    if not variables:
+        return
+    for command in commands:
+        if _is_native_call(command.command):
+            continue
+        resolved, refusal = substitute(command.command, variables)
+        if refusal is not None:
+            command.resolve_refusal = refusal
+        elif resolved != command.command:
+            command.resolved = resolved
 
 
 def _refused(detail: str) -> dict:
@@ -522,11 +589,16 @@ def resolve_argv(command_text: str):
     ``(None, reason)`` otherwise. Quotes are resolved here because an argument
     vector is what gets run; the extracted text itself is left verbatim for the
     checks to read.
+
+    A native tool call reaches no interpreter and no process, so its
+    metacharacters are data. One exception stays refused: an unquoted backslash
+    beside them, which tokenising would drop from the pattern.
     """
     scan = _scan(command_text)
     if scan.unterminated:
         return None, "the command has an unterminated quote"
-    if scan.metacharacters:
+    data_only = _is_native_call(command_text) and "\\" not in scan.masked
+    if scan.metacharacters and not data_only:
         offenders = "".join(sorted(set(scan.metacharacters)))
         return None, (
             f"the command carries unquoted metacharacters ({offenders}) that "
@@ -662,9 +734,19 @@ def run_command(argv, *, cwd=None, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> di
 def execute_command(command: ExtractedCommand, *, plan_root=None,
                     timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict:
     """Resolve one extracted command and run it, or report why it was refused."""
-    argv, refusal = resolve_argv(command.command)
+    if command.resolve_refusal:
+        return _refused(command.resolve_refusal)
+    argv, refusal = resolve_argv(command.executed_text)
     if argv is None:
         return _refused(refusal)
+    if command.resolved and argv[0] in _NATIVE_TOOLS:
+        return _refused("a variable names a native tool, which no shell can run")
+    if argv[0] == "Glob":
+        params, refusal = parse_glob_call(argv)
+        if params is None:
+            return _refused(refusal)
+        result, refusal = run_glob_call(params, cwd=plan_root, timeout=timeout)
+        return result if result is not None else _refused(refusal)
     if argv[0] == "Grep":
         # A native tool call, not an executable: it is decided in-process and
         # never reaches the allowlist or a subprocess of its own.
@@ -683,6 +765,16 @@ class LintContext:
     plan_root: Path
     execute: bool
     commands: list = field(default_factory=list)
+    bases: dict = field(default_factory=dict)
+
+    def base_of(self, command) -> Path:
+        """The folder ``command`` runs from, and the folder a check reads its
+        target from: the one Check 34 resolves for the command's Verification
+        Commands section, else the plan root."""
+        if command.path not in self.bases:
+            self.bases[command.path] = _gate_bases(command.path, self.plan_root)
+        default, by_line = self.bases[command.path]
+        return by_line.get(command.line, default) or self.plan_root
 
     def markdown_files(self) -> list:
         """Every markdown file in the plan tree, for checks that read siblings."""
@@ -728,7 +820,7 @@ def _run_gates(context: LintContext) -> list:
     for command in context.commands:
         if command.is_placeholder or not command.is_gate:
             continue
-        result = execute_command(command, plan_root=context.plan_root)
+        result = execute_command(command, plan_root=context.base_of(command))
         command.result = result
         if not result["executed"]:
             findings.append(
@@ -826,9 +918,9 @@ def coverage_line(context: LintContext) -> str:
 # needs cross-file reasoning, sibling file content) and never run anything.
 # Check 8 is static too, but reads markdown lines directly, because a native
 # tool call in a table row never becomes an extracted command. The extractor
-# reads only fenced blocks and lowercase shell verbs. A ``Grep`` call on its own
-# line in a fenced gate block is extracted, and the executor decides it
-# in-process (``lint_gate_grep_tool``).
+# reads only fenced blocks and lowercase shell verbs. A ``Grep`` or ``Glob``
+# call on its own line in a fenced gate block is extracted, and the executor
+# decides it in-process (``lint_gate_grep_tool``, ``lint_gate_glob_tool``).
 # Checks 1, 7 and 66 read the ``result`` the executor already stored on a
 # command in ``_run_gates`` -- they never execute a command themselves, so a
 # refused command they cannot reason about is simply skipped, and its own
@@ -901,7 +993,7 @@ def _positional_tokens(argv) -> list:
     return [token for token in argv[1:] if not token.startswith("-")]
 
 
-def _grep_pattern_and_target(argv, plan_root: Path):
+def _grep_pattern_and_target(argv, base: Path):
     """Split a grep-shaped argv into its search pattern and its file/dir
     target. The target is None when the command carries only one positional
     token -- a pattern with no explicit target is not a shape any of these
@@ -914,7 +1006,7 @@ def _grep_pattern_and_target(argv, plan_root: Path):
     if len(positionals) < 2:
         return pattern, None
     candidate = positionals[-1]
-    target = plan_root if candidate in (".", "./") else plan_root / candidate
+    target = base if candidate in (".", "./") else base / candidate
     return pattern, target
 
 
@@ -991,12 +1083,16 @@ def _measured_value(command: ExtractedCommand):
     result = command.result
     if not result or not result.get("executed"):
         return None
-    argv = _static_argv(command.command)
+    argv = _static_argv(command.executed_text)
     if not argv:
         return None
     executable = argv[0]
     stdout = result.get("stdout", "")
     lines = stdout.splitlines()
+
+    if executable == "Glob":
+        params, _ = parse_glob_call(argv)
+        return glob_tool_measured_value(params, stdout)
 
     if executable == "Grep":
         params, _ = parse_grep_call(argv)
@@ -1379,21 +1475,13 @@ def _native_call_text(stripped: str):
     return (arguments or call).group(0).strip()
 
 
-def _criteria_rows(path: Path):
-    """Yield ``(subject, line_number, call_text, note)`` for each row of one
-    markdown file that states a command or a native tool call under a criteria
-    heading.
-
-    A Success Criteria row is read outside a fence, as a native ``Grep`` or
-    ``Glob`` call or as a code span that is a command. An Exit Criteria
-    section already yields its shell commands as extracted commands, so only a
-    native call is read there, inside a fence or out of one. A section opens at
-    its heading and closes at the next heading of the same level or higher, so
-    a deeper heading keeps it open and a sibling heading such as an Execution
-    Steps section closes it. A line holding WRONG is skipped, and so is a call
-    that holds a template slot. The note is the row plus the next line when
-    that line is a ``#`` comment, so a pre-edit value may sit on the line below.
-    """
+def _criteria_lines(path: Path):
+    """Yield ``(kind, index, stripped, fenced, lines)`` for each line of one
+    markdown file that sits under a criteria heading. A section opens at its
+    heading and closes at the next heading of the same level or higher, so a
+    deeper heading keeps it open and a sibling heading such as an Execution
+    Steps section closes it. Headings, boundaries and fence marks are not
+    yielded."""
     try:
         lines = path.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError):
@@ -1401,10 +1489,7 @@ def _criteria_rows(path: Path):
     kind = None
     section_level = 0
     fence = None
-    consumed = -1
     for index, raw in enumerate(lines):
-        if index == consumed:
-            continue
         stripped = _strip_blockquote(raw).strip()
         fence_match = _FENCE_RE.match(stripped)
         if fence is not None:
@@ -1428,9 +1513,29 @@ def _criteria_rows(path: Path):
             if is_section_boundary(stripped):
                 kind = None
                 continue
-        if kind is None or "WRONG" in stripped:
+        if kind is not None:
+            yield kind, index, stripped, fence is not None, lines
+
+
+def _criteria_rows(path: Path):
+    """Yield ``(subject, line_number, call_text, note)`` for each row of one
+    markdown file that states a command or a native tool call under a criteria
+    heading.
+
+    A Success Criteria row is read outside a fence, as a native ``Grep`` or
+    ``Glob`` call or as a code span that is a command. An Exit Criteria
+    section already yields its shell commands as extracted commands, so only a
+    native call is read there, inside a fence or out of one.
+    ``_criteria_lines`` decides where a section opens and closes. A line
+    holding WRONG is skipped, and so is a call that holds a template slot. The
+    note is the row plus the next line when that line is a ``#`` comment, so a
+    pre-edit value may sit on the line below.
+    """
+    consumed = -1
+    for kind, index, stripped, fenced, lines in _criteria_lines(path):
+        if index == consumed or "WRONG" in stripped:
             continue
-        if fence is not None and kind != _KIND_EXIT:
+        if fenced and kind != _KIND_EXIT:
             continue
         call_text = _native_call_text(stripped)
         if call_text is None and kind == _KIND_SUCCESS:
@@ -1442,7 +1547,7 @@ def _criteria_rows(path: Path):
                 ),
                 None,
             )
-        if call_text is None or _PLACEHOLDER_RE.search(call_text):
+        if call_text is None or _holds_slot(call_text):
             continue
         note = stripped
         if index + 1 < len(lines):
@@ -1452,6 +1557,25 @@ def _criteria_rows(path: Path):
                 consumed = index + 1
         subject = _SUCCESS_CRITERIA_SUBJECT if kind == _KIND_SUCCESS else _CHECK2_SUBJECTS[BLOCK_EXIT_CRITERION]
         yield subject, index + 1, call_text, note
+
+
+# A PASS directly after one of these words requires nothing, and a FAIL directly
+# after a negation names no accepted outcome.
+_UNREQUIRED_PASS_RE = re.compile(r"\b(?i:on|never|not|no|if|when|unless)[\s`*]+PASS\b")
+_NEGATED_FAIL_RE = re.compile(r"\b(?i:never|not|no)[\s`*]+FAIL\b")
+
+
+def _pass_only_criteria(path: Path) -> list:
+    """``(line_number, text)`` for each unfenced criteria line of one file that
+    requires PASS and names no FAIL."""
+    return [
+        (index + 1, stripped)
+        for _, index, stripped, fenced, _ in _criteria_lines(path)
+        if not fenced
+        and "WRONG" not in stripped
+        and re.search(r"\bPASS\b", _UNREQUIRED_PASS_RE.sub(" ", stripped))
+        and not re.search(r"\bFAIL\b", _NEGATED_FAIL_RE.sub(" ", stripped))
+    ]
 
 
 def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
@@ -1536,10 +1660,10 @@ def _check3_bre_ere_and_line_count_absorption(context: LintContext) -> list:
     for command in context.commands:
         if command.is_placeholder or not command.is_gate:
             continue
-        argv = _static_argv(command.command)
+        argv = _static_argv(command.executed_text)
         if not argv or argv[0] != "grep":
             continue
-        pattern, target = _grep_pattern_and_target(argv, context.plan_root)
+        pattern, target = _grep_pattern_and_target(argv, context.base_of(command))
         if pattern is None:
             continue
 
@@ -1602,11 +1726,27 @@ def _check3_bre_ere_and_line_count_absorption(context: LintContext) -> list:
     return findings
 
 
+def _sweeps_an_output(target: Path, spans: list, base: Path, task_folder: Path) -> bool:
+    """True when a path an Output field names lies under ``target``, or is a
+    folder that holds it. An ``Outputs/`` or ``../`` path is read from the
+    task's folder, and any other from the gate's base. The path need not
+    exist yet."""
+    folder = Path(os.path.abspath(target))
+    for span in spans:
+        start = task_folder if span.startswith(("Outputs/", "../")) else base
+        named = Path(os.path.abspath(start / span.replace(_PLUGIN_ROOT_TOKEN, _PLUGIN_ROOT)))
+        if named.is_relative_to(folder) or (span.endswith("/") and folder.is_relative_to(named)):
+            return True
+    return False
+
+
 def _check4_self_matching_sweep(context: LintContext) -> list:
     """Check 4 -- an expect-0 sweep that recurses over a tree containing the
     very files this task's own Output field names, with no exclusion filter
     for that family, matches the task's own correct output and halts a
-    chain that succeeded.
+    chain that succeeded. A gate that runs from the plan root sweeps the
+    plan's own folders, so any Output path counts. A gate with a declared
+    base reaches the whole repository, so its target must hold an output.
     """
     findings = []
     for command in context.commands:
@@ -1615,10 +1755,10 @@ def _check4_self_matching_sweep(context: LintContext) -> list:
         expectation = _parse_expectation(_note_for(command))
         if expectation is None or expectation.value != 0 or expectation.comparator not in (None, "=="):
             continue
-        argv = _static_argv(command.command)
+        argv = _static_argv(command.executed_text)
         if not argv or argv[0] != "grep" or not _has_recursive_flag(argv):
             continue
-        _, target = _grep_pattern_and_target(argv, context.plan_root)
+        _, target = _grep_pattern_and_target(argv, context.base_of(command))
         if target is None or not target.is_dir():
             continue
         if "--exclude" in command.command:
@@ -1630,7 +1770,9 @@ def _check4_self_matching_sweep(context: LintContext) -> list:
         output_match = _OUTPUT_FIELD_RE.search(text)
         if not output_match or "new" not in output_match.group(1).lower():
             continue
-        if not _BACKTICK_SPAN_RE.search(output_match.group(1)):
+        base = context.base_of(command)
+        spans = _BACKTICK_SPAN_RE.findall(output_match.group(1))
+        if base != context.plan_root and not _sweeps_an_output(target, spans, base, command.path.parent):
             continue
         findings.append(
             make_finding(
@@ -1668,10 +1810,10 @@ def _check5_stale_ownership(context: LintContext) -> list:
         if not anchor:
             continue
         major = anchor.group(1)
-        argv = _static_argv(command.command)
+        argv = _static_argv(command.executed_text)
         if not argv or argv[0] != "grep":
             continue
-        _, target = _grep_pattern_and_target(argv, context.plan_root)
+        _, target = _grep_pattern_and_target(argv, context.base_of(command))
         if target is None or not target.is_file():
             continue
         target_name = target.name
@@ -1790,10 +1932,10 @@ def _check6_substring_over_own_vocabulary(context: LintContext) -> list:
         expectation = _parse_expectation(_note_for(command))
         if expectation is None or expectation.value != 0 or expectation.comparator not in (None, "=="):
             continue
-        argv = _static_argv(command.command)
+        argv = _static_argv(command.executed_text)
         if not argv or argv[0] != "grep":
             continue
-        pattern, target = _grep_pattern_and_target(argv, context.plan_root)
+        pattern, target = _grep_pattern_and_target(argv, context.base_of(command))
         if pattern is None or target is None or not target.is_file():
             continue
         if pattern.startswith("^") or "\\|" in pattern or "Verdict" in pattern:
@@ -2502,8 +2644,9 @@ _HEADING_PATTERN_RE = re.compile(r"^#{1,6} ")
 # A verdict, gate, result or status label followed by its value, as a report
 # skeleton prescribes it. The group spans label, colon and value so a caller can
 # test whether any emphasis marker sits between them.
+_VERDICT_LABELS = ("Verdict", "Gate", "Result", "Status")
 _VERDICT_LABEL_RE = re.compile(
-    r"(Verdict|Gate|Result|Status):\s*(PASS|FAIL|HALT|WRITTEN|COMPLETE|UNCERTAIN)\b"
+    r"(" + "|".join(_VERDICT_LABELS) + r"):\s*(PASS|FAIL|HALT|WRITTEN|COMPLETE|UNCERTAIN)\b"
 )
 # A grep context flag: ``-B1``, ``-A2``, ``-C1``, a combined ``-nB1``, or the
 # bare letter whose count follows as the next token.
@@ -2541,7 +2684,7 @@ def _pipeline_stages(argv) -> list:
 def _first_grep_stage(command: ExtractedCommand):
     """Return ``(stage, stages)`` when the command's first stage is a grep, else
     ``(None, stages)``. ``stages`` is None when the text does not tokenise."""
-    argv = _static_argv(command.command)
+    argv = _static_argv(command.executed_text)
     if not argv:
         return None, None
     stages = _pipeline_stages(argv)
@@ -2573,7 +2716,7 @@ def _check9_dollar_anchor_over_crlf_target(context: LintContext) -> list:
         stage, _ = _first_grep_stage(command)
         if stage is None:
             continue
-        pattern, target = _grep_pattern_and_target(stage, context.plan_root)
+        pattern, target = _grep_pattern_and_target(stage, context.base_of(command))
         if pattern is None or not pattern.endswith("$") or pattern.endswith("\\$"):
             continue
         if "\\r" in pattern:
@@ -2625,7 +2768,7 @@ def _check10_single_term_coverage_count(context: LintContext) -> list:
             continue
         if not _has_count_flag(stage):
             continue
-        pattern, target = _grep_pattern_and_target(stage, context.plan_root)
+        pattern, target = _grep_pattern_and_target(stage, context.base_of(command))
         if pattern is None or target is None or not _SINGLE_WORD_RE.match(pattern):
             continue
         if target.suffix.lower() != ".md":
@@ -2669,7 +2812,7 @@ def _check11_verdict_pattern_drops_emphasis(context: LintContext) -> list:
         stage, _ = _first_grep_stage(command)
         if stage is None:
             continue
-        pattern, target = _grep_pattern_and_target(stage, context.plan_root)
+        pattern, target = _grep_pattern_and_target(stage, context.base_of(command))
         if pattern is None:
             continue
         match = _VERDICT_LABEL_RE.search(pattern)
@@ -2704,6 +2847,579 @@ def _check11_verdict_pattern_drops_emphasis(context: LintContext) -> list:
                     f"emphasis between label and value; {detail}. Use "
                     f"`grep -cF '**{label}:** …'` or `\\*\\*{label}:\\*\\* …`, "
                     "and dry-run it on a passing and a failing copy"
+                ),
+            )
+        )
+    return findings
+
+
+# Check 86 asks the engine, not the spelling, whether a gate accepts a failing
+# verdict: it compiles the gate's pattern and runs it over probe lines.
+
+# Lines with no label and no verdict. A pattern that keeps one reads any line.
+_NEUTRAL_PROBES = ("Xx0", "QZKW")
+# Stages that keep or reorder lines without rewriting them.
+_LINE_KEEPING_STAGES = frozenset({"cat", "head", "tail", "sort", "uniq"})
+_SPRINT_FOLDER_RE = re.compile(r"^Sprint-\d+-")
+# Python's ``re`` has no timeout, so a pattern that could backtrack for minutes
+# is not probed. The bounds count the points where a match can choose.
+_BRACE_RE = re.compile(r"\{(\d*)(,?)(\d*)\}")
+_MAX_CHOICES = 8
+_MAX_UNBOUNDED = 3
+_MAX_BRACE = 100
+# The product of the ways each choice can go. An open-ended repeat counts 32.
+_MAX_PATHS = 100_000
+# Label words a pattern holds before a colon or a table pipe (``\0`` here).
+_PATTERN_LABEL_RE = re.compile(r"([A-Za-z][A-Za-z0-9_-]*(?: [A-Za-z0-9_-]+)*)[*+? ]*(?::|\0)")
+# A bracket expression that holds whitespace only, and the escapes that do. No
+# probe line holds two whitespace characters in a row, so a repeat over one of
+# these can take at most one character.
+_SPACE_CLASS_RE = re.compile(r"\[(?:\\[strnfv ]|[ \t\r\n\f\v])+\]")
+_SPACE_ESCAPES = frozenset("strnfv ")
+_SPACE_CHARS = frozenset(" \t\r\n\f\v")
+# Under this flag a space in a pattern is layout, so the rule above fails.
+_VERBOSE_FLAG_RE = re.compile(r"\(\?[a-zA-Z]*x")
+_EXIT_STATUS_RE = re.compile(
+    r"(?i)\bexpect\s*:?\s*exits?(?:\s+(?:code|status))?\s*:?\s*(\d+)"
+)
+_PROBE_LONG_FLAGS = {
+    "--invert-match": "v", "--ignore-case": "i", "--word-regexp": "w",
+    "--line-regexp": "x", "--extended-regexp": "E", "--fixed-strings": "F",
+    "--perl-regexp": "P", "--count": "c", "--files-with-matches": "l",
+    "--files-without-match": "files-without", "--quiet": "q", "--silent": "q",
+}
+# Option letters and long options that take a value, so the value is no pattern.
+_PROBE_VALUE_LETTERS = {"grep": frozenset("efmABCdD"), "rg": frozenset("efmABCEdgjMrtT")}
+_PROBE_VALUE_OPTIONS = frozenset(
+    {
+        "--regexp", "--file", "--max-count", "--after-context", "--before-context",
+        "--context", "--directories", "--devices", "--label", "--binary-files",
+        "--include", "--exclude", "--exclude-dir", "--glob", "--type",
+        "--type-not", "--replace", "--max-columns", "--threads", "--encoding",
+        "--max-depth",
+    }
+)
+# Long options that take a value for rg only. grep reads ``--color`` alone.
+_PROBE_RG_VALUE_OPTIONS = frozenset(
+    {
+        "--color", "--colors", "--sort", "--sortr", "--engine", "--iglob",
+        "--type-add", "--ignore-file", "--max-filesize", "--pre", "--pre-glob",
+        "--context-separator", "--path-separator",
+    }
+)
+
+
+def _may_stall(source: str) -> bool:
+    """True when a compiled pattern could backtrack for a long time. That is a
+    repeated group that holds a choice, a brace number over ``_MAX_BRACE``, or
+    more choice points, open-ended repeats or paths than the bounds allow. A
+    choice point is a repeat, a ``?`` or a group that holds an alternation. A
+    repeat over whitespace only is a choice point and never open-ended."""
+    if _VERBOSE_FLAG_RE.match(source):
+        return True
+    choices = unbounded = index = 0
+    paths = 1
+    groups = [[False, 0]]  # per open group: holds a choice, count of ``|``
+    closed_choice = space_atom = False
+    while index < len(source):
+        char = source[index]
+        brace = _BRACE_RE.match(source, index) if char == "{" else None
+        if char in "*+?" or (brace and (brace.group(1) or brace.group(3))):
+            repeats, open_ended, ways, end = char != "?", char != "?", 2, index + 1
+            if brace:
+                low = int(brace.group(1) or 0)
+                high = int(brace.group(3)) if brace.group(3) else None
+                if not brace.group(2):
+                    high = low
+                if max(low, high or 0) > _MAX_BRACE:
+                    return True
+                open_ended = high is None or high - low > 3
+                repeats = high is None or high > 1
+                ways, end = 1 if open_ended else high - low + 1, brace.end()
+            if repeats and closed_choice:
+                return True
+            if space_atom:
+                open_ended, ways = False, min(ways, 2)
+            choices += 1
+            unbounded += open_ended
+            paths *= 32 if open_ended else max(ways, 1)
+            groups[-1][0] = True
+            closed_choice = space_atom = False
+            # A following ``?`` or ``+`` only makes the repeat lazy or possessive.
+            index = end + 1 if source[end:end + 1] in ("?", "+") else end
+            continue
+        closed_choice = False
+        space_class = _SPACE_CLASS_RE.match(source, index) if char == "[" else None
+        space_atom = (
+            space_class is not None
+            or char in _SPACE_CHARS
+            or (char == "\\" and source[index + 1:index + 2] in _SPACE_ESCAPES)
+        )
+        if space_class:
+            index = space_class.end()
+            continue
+        if char == "\\":
+            index += 1
+        elif char == "[":
+            index += 2 if source[index + 1:index + 2] == "^" else 1
+            index += 1 if source[index:index + 1] == "]" else 0
+            while index < len(source) and source[index] != "]":
+                index += 2 if source[index] == "\\" else 1
+        elif char == "(":
+            groups.append([False, 0])
+            # The ``?`` of ``(?:``, ``(?i)`` or a lookahead is no quantifier.
+            index += 1 if source[index + 1:index + 2] == "?" else 0
+        elif char == ")" and len(groups) > 1:
+            holds, bars = groups.pop()
+            if bars:
+                choices += 1
+                paths *= bars + 1
+                holds = True
+            closed_choice = holds
+            groups[-1][0] = groups[-1][0] or holds
+        elif char == "|":
+            groups[-1][1] += 1
+        index += 1
+    return choices > _MAX_CHOICES or unbounded > _MAX_UNBOUNDED or paths > _MAX_PATHS
+
+
+def _input_files(tokens: list) -> list:
+    """The file operands among ``tokens``, with output redirections dropped."""
+    files: list = []
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+        elif ">" in token:
+            skip = token.endswith(">")
+        elif token != "<":
+            files.append(token.replace("\\", "/").removeprefix("./"))
+    return files
+
+
+def _feeding_files(stage: list) -> list:
+    """The files a ``cat``, ``head``, ``tail`` or ``tr`` stage reads."""
+    if stage[0] == "tr":
+        return _input_files(stage[stage.index("<") + 1:]) if "<" in stage else []
+    operands = [
+        token
+        for before, token in pairwise(stage)
+        if not token.startswith("-") and before not in ("-n", "-c")
+    ]
+    return _input_files(operands)
+
+
+def _grep_stage_patterns(stage: list):
+    """Return ``(flags, patterns, files)`` for one grep or rg stage, or None when
+    the stage's patterns cannot be read, such as patterns that come from a file."""
+    value_letters = _PROBE_VALUE_LETTERS[stage[0]]
+    value_options = _PROBE_VALUE_OPTIONS
+    if stage[0] == "rg":
+        value_options = value_options | _PROBE_RG_VALUE_OPTIONS
+    flags: set = set()
+    explicit: list = []
+    positionals: list = []
+    tokens = iter(stage[1:])
+    for token in tokens:
+        if token == "--":
+            positionals.extend(tokens)
+        elif token.startswith("--"):
+            name, separator, value = token.partition("=")
+            flags.add(_PROBE_LONG_FLAGS.get(name, name))
+            if name in value_options and not separator:
+                value = next(tokens, None)
+            if name == "--file":
+                return None
+            if name == "--regexp":
+                explicit.append(value)
+        elif token.startswith("-") and len(token) > 1:
+            for at, letter in enumerate(token[1:], start=1):
+                if letter not in value_letters:
+                    flags.add(letter)
+                    continue
+                value = token[at + 1:] or next(tokens, None)
+                if letter == "f":
+                    return None
+                if letter == "e":
+                    explicit.append(value)
+                break
+        else:
+            positionals.append(token)
+    patterns = explicit or positionals[:1]
+    if not patterns or None in patterns:
+        return None
+    return flags, patterns, _input_files(positionals if explicit else positionals[1:])
+
+
+def _probe_regex(pattern: str, flags: set, ripgrep: bool):
+    """Compile one pattern the way its stage matches it, with ``-i``, ``-w`` and
+    ``-x`` applied, or None when it cannot be probed."""
+    fixed = "F" in flags
+    if not fixed:
+        pattern, reason = translate_posix_classes(pattern, bare_term_is_error=not ripgrep)
+        if reason is not None:
+            return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            regex = _compile_grep_pattern(pattern, "E" in flags, fixed, ripgrep or "P" in flags)
+            if regex is None or _may_stall(regex.pattern):
+                return None
+            source = regex.pattern
+            if "w" in flags:
+                source = rf"(?<!\w)(?:{source})(?!\w)"
+            if "x" in flags:
+                source = rf"\A(?:{source})\Z"
+            return re.compile(source, re.IGNORECASE if flags & {"i", "y"} else 0)
+    except (re.error, OverflowError, RecursionError):
+        return None
+
+
+def _shell_stages(text: str):
+    """Tokenise one command line into its pipeline stages, or None. Only an
+    unquoted, unescaped pipe splits, so ``a.md|grep`` splits and ``'x\\|y'``
+    does not. The pipeline ends at ``||``, ``&&`` or ``;``."""
+    masked = _scan(text).masked
+    pieces: list = []
+    start = index = 0
+    end = len(text)
+    while index < len(masked):
+        if masked[index] == "\\":
+            index += 2
+            continue
+        if masked[index] == ";" or masked[index:index + 2] in ("||", "&&"):
+            end = index
+            break
+        if masked[index] == "|":
+            pieces.append(text[start:index])
+            start = index + 1
+        index += 1
+    pieces.append(text[start:end])
+    stages = [_static_argv(piece) for piece in pieces]
+    if None in stages:
+        return None
+    return [stage for stage in stages if stage]
+
+
+def _read_gate(text: str):
+    """Return ``(filters, targets, quiet)`` for a search gate that can be probed,
+    else None. ``filters`` holds ``(inverted, regexes)`` for each line filter, at
+    least one of them not inverted. ``targets`` is the set of files searched, and
+    ``quiet`` says that the gate answers by exit status."""
+    argv = _static_argv(text)
+    if not argv:
+        return None
+    if argv[0] == "Grep":
+        params, _ = parse_grep_call(argv)
+        if params is None or _may_stall(params["regex"].pattern):
+            return None
+        targets = _input_files([params["path"]] if params["path"] else [])
+        return [(False, [params["regex"]])], frozenset(targets), False
+    filters: list = []
+    targets: list = []
+    quiet = False
+    for stage in _shell_stages(text) or []:
+        name = stage[0]
+        if name == "wc":
+            quiet = False
+            break
+        if name in _LINE_KEEPING_STAGES or (name == "tr" and "-d" in stage):
+            if not filters:
+                targets += _feeding_files(stage)
+            quiet = False
+            continue
+        if name not in ("grep", "rg"):
+            return None
+        parsed = _grep_stage_patterns(stage)
+        if parsed is None:
+            return None
+        flags, patterns, files = parsed
+        if not filters:
+            targets += files
+        # rg reads ``-L`` as "follow links", so only grep inverts on it.
+        inverting = {"v", "files-without"} | ({"L"} if name == "grep" else set())
+        regexes = [_probe_regex(p, flags, name == "rg") for p in patterns]
+        if None in regexes:
+            return None
+        filters.append((bool(flags & inverting), regexes))
+        quiet = "q" in flags
+        if flags & ({"c", "l", "q"} | inverting - {"v"}):
+            break  # a later stage reads a count or a name, not the lines
+    if all(inverted for inverted, _ in filters):
+        return None
+    return filters, frozenset(targets), quiet
+
+
+def _keeps(filters: list, line: str) -> bool:
+    """True when every filter of a gate lets ``line`` through."""
+    return all(
+        any(regex.search(line) for regex in regexes) != inverted
+        for inverted, regexes in filters
+    )
+
+
+def _spells_verdict(filters: list) -> bool:
+    """True when the gate's own pattern writes PASS or FAIL."""
+    return any(
+        re.search("PASS|FAIL", regex.pattern, regex.flags & re.IGNORECASE)
+        for inverted, regexes in filters
+        if not inverted
+        for regex in regexes
+    )
+
+
+def _probe_labels(filters: list) -> list:
+    """The shared verdict labels plus the label words the gate's patterns hold."""
+    labels = list(_VERDICT_LABELS)
+    for inverted, regexes in filters:
+        if inverted:
+            continue
+        for regex in regexes:
+            text = regex.pattern.replace(r"\|", "\0")  # an escaped pipe is a table cell
+            text = re.sub(r"\\s|\\ ", " ", _SPACE_CLASS_RE.sub(" ", text))
+            text = re.sub(r"\\[A-Za-z]", "^", text).replace("\\", "")
+            labels += [
+                label
+                for label in _PATTERN_LABEL_RE.findall(text)[:3]
+                if label not in ("PASS", "FAIL") and len(label) <= 40
+            ]
+    return list(dict.fromkeys(labels))
+
+
+def _verdict_shapes(labels: list) -> list:
+    """``(prefix, suffix, label)`` for each way a report writes a verdict line,
+    plus the bare value with no label."""
+    shapes: list = []
+    for label in labels:
+        for name in dict.fromkeys((label, label.upper())):
+            shapes += [
+                (lead + form, "", label)
+                for lead in ("", "## ", "- ")
+                for form in (f"{name}: ", f"**{name}:** ", f"**{name}**: ")
+            ]
+            shapes.append((f"| {name} | ", " |", label))
+            shapes.append((f"**{name}:** **", "**", label))
+    shapes.append(("", "", None))
+    return shapes
+
+
+def _accepted_fail_probe(filters: list):
+    """Return the ``(prefix, suffix, label)`` shapes whose PASS line and FAIL
+    line the filters both keep, or None when there is none.
+
+    A match must take in the start of the verdict value: a pattern that stops at
+    the label, such as ``Verdict:`` or ``Status``, only asks whether the line
+    exists. A pattern that keeps a neutral line reads any line. The bare value
+    counts only for a pattern that writes PASS or FAIL."""
+
+    def reads(line, value_at):
+        return any(
+            match.start() <= value_at < match.end()
+            for inverted, regexes in filters
+            if not inverted
+            for regex in regexes
+            for match in regex.finditer(line)
+        )
+
+    if any(_keeps(filters, probe) for probe in _NEUTRAL_PROBES):
+        return None
+    hits = []
+    for prefix, suffix, label in _verdict_shapes(_probe_labels(filters)):
+        if label is None and not _spells_verdict(filters):
+            continue
+        passing, failing = f"{prefix}PASS{suffix}", f"{prefix}FAIL{suffix}"
+        if (
+            _keeps(filters, passing)
+            and _keeps(filters, failing)
+            and (reads(passing, len(prefix)) or reads(failing, len(prefix)))
+        ):
+            hits.append((prefix, suffix, label))
+    return hits or None
+
+
+def _gate_polarity(note: str, quiet: bool):
+    """True for a gate that expects a match, False for one that expects none,
+    None when the note states neither. A quiet search states it as an exit
+    status."""
+    status = _EXIT_STATUS_RE.search(note) if quiet else None
+    if status:
+        return {"0": True, "1": False}.get(status.group(1))
+    if _is_presence_gate(note):
+        return True
+    return False if _is_absence_gate(note) else None
+
+
+def _pinned_by_sibling(hits: list, targets: frozenset, siblings: list) -> bool:
+    """True when another gate of the same file, over the same files, completes
+    the verdict check. That is a gate expecting a match that keeps the PASS line
+    and rejects the FAIL one, or a gate expecting none that keeps the FAIL one."""
+    for wanted, filters, other_targets in siblings:
+        if not targets or other_targets != targets:
+            continue
+        for prefix, suffix, _ in hits:
+            failing = _keeps(filters, f"{prefix}FAIL{suffix}")
+            if wanted and not failing and _keeps(filters, f"{prefix}PASS{suffix}"):
+                return True
+            if not wanted and failing:
+                return True
+    return False
+
+
+def _names_verdict(criterion: str, labels: set) -> bool:
+    """True when a criterion names a label the gate reads, or the word verdict."""
+    words = "|".join(re.escape(label) for label in ("verdict", *sorted(labels)))
+    return re.search(rf"\b(?:{words})s?\b", criterion, re.IGNORECASE) is not None
+
+
+# The two values written as alternatives, such as ``PASS or FAIL``.
+_VALUE_SEPARATOR = r"[`*]*(?:\s*,?\s+or\s+|\s*\\?[/|]\s*)[`*]*"
+_BOTH_VALUES_RE = re.compile(
+    rf"\bPASS\b{_VALUE_SEPARATOR}FAIL\b|\bFAIL\b{_VALUE_SEPARATOR}PASS\b"
+)
+
+
+def _offers_both_values(path: Path, labels: set) -> bool:
+    """True when an unfenced criteria line of the file names the gate's verdict
+    and offers PASS or FAIL. A search written on the line is not an offer."""
+    for _, _, stripped, fenced, _ in _criteria_lines(path):
+        if fenced or "WRONG" in stripped:
+            continue
+        prose = _INLINE_CODE_RE.sub(
+            lambda span: " " if _looks_like_command(span[1].strip()) else span[0], stripped
+        )
+        prose = _NATIVE_CALL_ARGS_RE.sub(" ", prose)
+        if _BOTH_VALUES_RE.search(prose) and _names_verdict(prose, labels):
+            return True
+    return False
+
+
+# A file name as a criterion writes it. A ``{slot}`` or ``*`` stands for any text.
+_NAMED_FILE_RE = re.compile(
+    r"[\w*{}.-]*[\w*}]"
+    r"\.(?:md|txt|json|jsonl|log|csv|yaml|yml|toml|xml|html|py|ts|tsx|js|sh|ps1|diff|patch)\b",
+    re.IGNORECASE,
+)
+
+
+def _reads_named_file(criterion: str, targets: frozenset) -> bool:
+    """True when a criterion names no file, or names one that the gate reads.
+    Files are compared by name, and either side may hold a ``*``."""
+    named = [
+        re.sub(r"\{[^{}]*\}", "*", name).casefold()
+        for name in _NAMED_FILE_RE.findall(criterion)
+    ]
+    read = [target.rsplit("/", 1)[-1].casefold() for target in targets]
+    return not named or any(
+        fnmatchcase(target, name) or fnmatchcase(name, target)
+        for name in named
+        for target in read
+    )
+
+
+def _plan_level_files(gate_path: Path, plan_root: Path) -> list:
+    """The Sprint Plan files of the gate's ``Sprint-NN-*`` folder, then the plan
+    root's Master Plan files. A ``-Part-N-`` file of either counts."""
+    master, sprint = (suffix.removesuffix(".md") for suffix in _PLAN_LEVEL_SUFFIXES)
+    found: list = []
+    for folder in gate_path.parents:
+        if _SPRINT_FOLDER_RE.match(folder.name):
+            found = sorted(folder.glob(f"*-{sprint}*.md"))
+            break
+        if folder == plan_root:
+            break
+    return found + sorted(plan_root.glob(f"*-{master}*.md"))
+
+
+def _check86_verdict_gate_accepts_fail(context: LintContext) -> list:
+    """Check 86 -- a gate that expects a match and whose pattern accepts a FAIL
+    verdict line as well as a PASS one, so it passes on a failing report.
+
+    ERROR when a criterion of the gate's own file requires PASS, names no FAIL
+    and names the verdict the gate reads. WARNING when such a criterion of its
+    own file does not name it and the pattern writes PASS or FAIL, or when one
+    that names it sits in the Sprint Plan or the Master Plan. A plan-level
+    criterion that names files counts only when the gate reads one of them. The
+    own file raises neither when it offers both values for that verdict. Silent
+    otherwise, and when a sibling gate completes the check.
+    """
+    # (path, file, line, command, executed text, note, is a Before gate)
+    gates: list = []
+    lines: dict = {}
+    for c in context.commands:
+        exit_row = c.block == BLOCK_EXIT_CRITERION
+        if c.is_placeholder or not (c.is_gate or exit_row):
+            continue
+        note = _note_for(c)
+        if exit_row:
+            # A prose row states its expectation beside the command span.
+            if c.path not in lines:
+                lines[c.path] = c.path.read_text(encoding="utf-8").split("\n")
+            note = f"{note} {lines[c.path][c.line - 1].strip()}"
+        gates.append(
+            (c.path, c.file, c.line, c.command, c.executed_text, note, c.block == BLOCK_BEFORE)
+        )
+    for path in context.markdown_files():
+        rel = _relative_name(path, context.plan_root)
+        gates.extend(
+            (path, rel, number, call, call, note, False)
+            for _, number, call, note in _criteria_rows(path)
+        )
+
+    presence: list = []
+    siblings: dict = {}
+    for path, rel, number, command, text, note, before in gates:
+        read = _read_gate(text)
+        if read is None:
+            continue
+        filters, targets, quiet = read
+        wanted = _gate_polarity(note, quiet)
+        if wanted is None:
+            continue
+        if wanted:
+            presence.append((path, rel, number, command, filters, targets))
+        if not before:  # a Before gate reads the tree the work has not touched
+            siblings.setdefault(path, []).append((wanted, filters, targets))
+
+    findings = []
+    for path, rel, number, command, filters, targets in presence:
+        hits = _accepted_fail_probe(filters)
+        if not hits or _pinned_by_sibling(hits, targets, siblings.get(path, [])):
+            continue
+        labels = {label for _, _, label in hits if label}
+        # A file that offers both values for this verdict accepts the FAIL line.
+        own = [] if _offers_both_values(path, labels) else _pass_only_criteria(path)
+        named = next((line for line, text in own if _names_verdict(text, labels)), None)
+        severity = SEVERITY_WARNING
+        if named is not None:
+            severity, where = SEVERITY_ERROR, f"line {named} of this file requires PASS"
+        elif own and _spells_verdict(filters):
+            where = f"line {own[0][0]} of this file requires PASS and names no verdict of this gate"
+        else:
+            found = next(
+                (
+                    (plan_file, line)
+                    for plan_file in _plan_level_files(path, context.plan_root)
+                    for line, text in _pass_only_criteria(plan_file)
+                    if _names_verdict(text, labels) and _reads_named_file(text, targets)
+                ),
+                None,
+            )
+            if found is None:
+                continue
+            where = f"line {found[1]} of {_relative_name(found[0], context.plan_root)} requires PASS"
+        prefix, suffix, _ = hits[0]
+        findings.append(
+            make_finding(
+                check=86,
+                severity=severity,
+                file=rel,
+                line=number,
+                command=command,
+                message=(
+                    "This gate expects a match, and its pattern also matches the "
+                    f"failing line {prefix + 'FAIL' + suffix!r}, so it passes on a "
+                    f"failing report, while {where}. Pin the PASS value in the "
+                    "pattern. See references/gate-anchor-outcome-set.md §10.7"
                 ),
             )
         )
@@ -2791,7 +3507,7 @@ def _check14_context_window_counted(context: LintContext) -> list:
     for command in context.commands:
         if command.is_placeholder or not command.is_gate:
             continue
-        argv = _static_argv(command.command)
+        argv = _static_argv(command.executed_text)
         if not argv:
             continue
         stages = _pipeline_stages(argv)
@@ -2918,7 +3634,7 @@ def _check16_unscoped_suite_gate(context: LintContext) -> list:
             continue
         if command.file.endswith(_PLAN_LEVEL_SUFFIXES):
             continue
-        argv = _static_argv(command.command)
+        argv = _static_argv(command.executed_text)
         if not argv:
             continue
         stages = _pipeline_stages(argv)
@@ -2967,6 +3683,7 @@ CHECK_REGISTRY.extend(
         _check15_anchored_aggregate_threshold,
         _check16_unscoped_suite_gate,
         _check17_glob_folder_led_pattern_with_path,
+        _check86_verdict_gate_accepts_fail,
     ]
 )
 

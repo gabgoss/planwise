@@ -223,7 +223,7 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Phase 5 gates pass | Mark `COMPLETE` |
 | Phase 5 a gate fails | Documented skip. Revert nothing. The changes stay in the working tree, and the evidence names the failing gate and the changed files |
 | Phase 5 a `build_commands.verify` command fails | Fix it once. Route A returns the command's output to the same fix-agent. Route B fixes it in the main session. A second failure is a documented skip whose evidence names the command |
-| Phase 5 `/code-review` findings | Fix each confirmed finding, re-run the item's verification, then close. A failing verification is a documented skip whose evidence names the finding and the failing command |
+| Phase 5 `/code-review` findings | Fix, verify and review again while `review_again: yes`, by `references/backlog-review-tier.md` heading "4. Loop mode", then close |
 | Phase 7 follow-up candidates | File none. Print each candidate in the iteration summary. In an auto run, also record each candidate with `auto_run.py --loop-candidate`, and still file none |
 | Phase 8 lessons | Auto-capture (see § Phase 8 in loop mode) |
 | A feedback draft or post | Ask nothing. With `feedback.enabled: true`, post behind `prepare-post` through the engine's unattended post path. Otherwise keep the draft. A block or a failure keeps the draft and the iteration continues |

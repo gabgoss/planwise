@@ -169,8 +169,9 @@ While reading, watch for structural findings beyond the literal task scope -- la
 >   - [ ] The Master Plan's `## Carried-Forward Coordination Flags` section (if present)
 > - [ ] Diff the union of those four against what actually appears in the task files. A flag with no task-file hit is unrouted, however many plan files mention it
 > - [ ] **Check every destination, not only the session.** For each flag, list every task whose deliverable the flag's text names, plus every task its front-door entry names. Each listed task file must carry the flag itself. A hit in a sibling task file does not count
+> - [ ] **Route a deferred destructive review to the first live execution.** This item covers a flag that carries a `DEFERRED (user action required)` destructive-diff review. Find the task in this session whose Execution Steps make the first live execution of the path. See destructive-change-requirements.md §10.4 for the definition. Route the flag into that task file. When no task holds one, surface a Step 1.2a structural finding. Do not route the flag to a task that only wires or builds the path
 > - [ ] **Match on the flag's SUBJECT, never on its id alone**, at every step of that diff. Ids are sender-scoped and collide freely, so a destination already carrying that id makes a missing flag look present — and a sender's own "delivered" record is written in the same pass that performs or fails the write, so it is never evidence. Recover a zero-hit flag, renumber it if its id is occupied rather than overwriting the occupant, and record the propagation gap as a finding rather than a silent patch. See [dispatch-boundary-evidence.md §5](../references/dispatch-boundary-evidence.md#5-a-flag-the-sender-says-it-delivered-is-a-claim-only-the-destination-file-is-evidence)
-> - [ ] Run `python -B "{plugin_root}/scripts/flag_subject_diff.py" --sprint-plan {sprint plan} --orchestration {orchestration} --session {session id}`. It checks both hops by subject, not only by id: carried rows against the orchestration, then each orchestration row against every task file it names. An absent optional section prints a `note:` line and counts as empty, and exit 2 means a file cannot be read. A destination whose subject is reworded but which carries the flag's `Flag {n} from {source-task-id}` reference is listed as a reworded hit and counts as routed. Check its content by hand. Rows naming no task still need the per-deliverable routing above.
+> - [ ] Run `python -B "{plugin_root}/scripts/flag_subject_diff.py" --sprint-plan {sprint plan} --master-plan {master plan} --orchestration {orchestration} --session {session id}`. It checks both hops by subject, not only by id: carried rows (from the sprint plan and from the Master Plan and its Part files) against the orchestration, then each orchestration row against every task file it names. An absent optional section prints a `note:` line and counts as empty, and exit 2 means a file cannot be read. A destination whose subject is reworded but which carries the flag's `Flag {n} from {source-task-id}` reference is listed as a reworded hit and counts as routed. Check its content by hand. `{source-task-id}` is the task id in the row's Source cell, and a cell with no task id is used whole. Each unrouted task row prints the reference it accepts. A row with an empty Source cell has none. Rows naming no task still need the per-deliverable routing above.
 > - [ ] Route each missing flag: write it into the affected task file(s) under `## Pre-Known Cross-Task Coordination Flags`, and carry it into that task's spawn prompt at dispatch
 > - [ ] **Re-derive every value the flag supplies before acting on it** — its counts, its scope forecast, its classification, and its prescribed remedy. The location is usually still good; the values are expired. A flag's own supplied verify gate is the most dangerous artifact it carries, because a stale gate fails correct work and reads as "your fix is broken". See [read-confirm-act-protocol.md §1.4.C–§1.4.D](../references/read-confirm-act-protocol.md#14-reconciling-an-inherited-flag-receiver-side)
 > - [ ] **Count every absence check against the whole target before routing it.** A routed flag or an orchestrator-authored delta may carry a check such as "this pattern MUST match 0 times". Record the before-count in the delta. Map each hit to an in-scope edit, a recorded Scope-Expansion Decisions row, or a check narrowed to the in-scope region. A hit outside the scope is a sibling finding. See [gate-satisfiability.md §6](../references/gate-satisfiability.md#6-an-absence-check-must-match-the-edit-scope-of-its-own-brief)
@@ -212,7 +213,11 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 ### Step 1.1d: SESSION START CENSUS
 
 > [!binding] Re-measure every census row at the session base before CONFIRM
-> When the orchestration file holds a Session Start Census, re-run each row's command at the session base. Write `CENSUS {name} = {value} (scaffold {value}; {artifact} at {commit}; {date})` to Recovery Key Findings for each row. A `halt` row whose value moved is a structural finding (Step 1.2a). A `substitute` row's session-base value goes into the `Census:` line of each spawn prompt whose task gate names it, and a runner never reads Recovery. Under DIRECT or INLINE execution the session keeps the values in context and reads Recovery only on a resume. See `references/verify-before-cite.md` §9.B.24.
+> When the orchestration file holds a Session Start Census, re-run each row's command at the session base. Write `CENSUS {name} = {value} (scaffold {value}; {artifact} at {commit}; {date})` to Recovery Key Findings for each row.
+>
+> A `halt` row whose value moved is a structural finding (Step 1.2a). A `substitute` row's session-base value goes into the `Census:` line of each spawn prompt whose task gate names it, and a runner never reads Recovery. A `pinned` row's scaffold value goes there instead. Its Recovery line carries that value after the `=` and reads `pinned; re-measure` in place of `scaffold`. A moved `pinned` value is no finding.
+>
+> Under DIRECT or INLINE execution the session keeps the values in context and reads Recovery only on a resume. See `references/verify-before-cite.md` §9.B.24.
 
 ### Step 1.1e: CONSUMES FILL
 
@@ -353,7 +358,7 @@ Read the orchestration's `## Execution Strategy` section.
 > | Declared Mode | Behavior |
 > |---------------|----------|
 > | **DIRECT** | Execute the task yourself. Read all Required Context listed in the task file. Follow the task's Execution Steps. |
-> | **DELEGATED** | You are the ORCHESTRATOR. Launch `planwise:task-runner` agent. Do NOT read task Required Context yourself. |
+> | **DELEGATED** | You are the ORCHESTRATOR. Launch `planwise:task-runner` agent. Do NOT read task Required Context yourself, except a task whose `**Runs In:**` line says main session: Execute that task yourself, as in DIRECT Mode. |
 > | **Missing** | Treat as DIRECT. Warn user: "Execution Strategy not declared -- defaulting to DIRECT mode." |
 
 #### DIRECT Mode
@@ -366,6 +371,8 @@ Read the orchestration's `## Execution Strategy` section.
 #### DELEGATED Mode
 
 You are the ORCHESTRATOR. Choose dispatch mode for the current dependency layer (tasks whose `Depends On` are all COMPLETE): **Sequential** for 1-2 tasks, or when any task in the layer targets a file another layer task also targets (output-file collision); **Parallel** for 3+ tasks with no inter-dependencies and disjoint output files.
+
+A task whose `**Runs In:**` line says main session is never dispatched: you run it, after the other tasks of its layer return (`references/session-plan-requirements.md` § Execution Strategy (Set by Planner)). Dispatch every other task to `planwise:task-runner`. The choice between Sequential and Parallel counts only the dispatched tasks.
 
 Before dispatching, read the DELEGATED dispatch discipline for the sections each part holds:
 
@@ -635,7 +642,7 @@ Read recovery file and orchestration file. Generate the summary document using [
 Resolve the next session once, here, before Step 4.3 marks this one COMPLETE. The script reads the Master Plan tracking table, crosses sprint boundaries, and never writes:
 
 ```bash
-python {plugin_root}/scripts/resolve_next_session.py --config {planwise_root}/config.yaml --orchestration {orchestration path}
+python {plugin_root}/scripts/resolve_next_session.py --config {planwise_root}/config.yaml --orchestration "{orchestration path}"
 ```
 
 It prints `NEXT: /planwise:planwise run @{path}`, `NEXT_UNSCAFFOLDED: {Sprint} {Session}`, or `NEXT: none`. Copy the value after the colon into the Summary's `**Next run:**` line. When an `Unfinished earlier:` line follows, copy it below that line and add it to the Step 4.6 completion block.
@@ -674,10 +681,10 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 1. Run the closeout writer as a dry run, read its report, then run it again with `--apply`. Take `--master-status` from item 4. Pass `--sprint-status` with `COMPLETE` when this was the sprint's last session and `IN_PROGRESS` otherwise. Omit it when no sprint plan exists.
 
    ```bash
-   python {plugin_root}/scripts/closeout_session.py --config {planwise_root}/config.yaml --session {session-id} --sprint-status {value} --master-status {value}
+   python {plugin_root}/scripts/closeout_session.py --config {planwise_root}/config.yaml --orchestration "{orchestration path}" --sprint-status {value} --master-status {value}
    ```
 
-2. The writer sets the Recovery `Session Status` and the orchestration `Status` to COMPLETE. It sets the sprint plan and Master Plan `Status` tokens to the given values. It writes this session's Master Plan `## Session Completion Tracking` row. A second `--apply` changes nothing.
+2. The writer sets the Recovery `Session Status` and the orchestration `Status` to COMPLETE. It sets the sprint plan and Master Plan `Status` tokens to the given values. It writes this session's Master Plan `## Session Completion Tracking` row. It updates a Sprint Overview `N / M` count from those rows, and re-bases each `../` path in a routed flag to the destination file. A second `--apply` changes nothing.
 3. Exit 1 means the writer refused and wrote nothing. Read each `REFUSED` line, fix the file it names by hand, and run the writer again.
 4. Decide the Master Plan status for `--master-status`. When the writer sets COMPLETE, it drops an `awaiting` note from the Status line and names the dropped text in its report. For any other value the writer flips the token only, so append ` — awaiting {user action}` to the Status line by hand when a gate is pending. Decide the Step 4.5 destructive-diff state first. A `DEFERRED (user action required)` state is a pending user-action gate (` — awaiting /code-review ultra`), so step 6 leaves the Resolves items PLANNING:
    - If all sprints COMPLETE AND no user-action gates pending → `Status: COMPLETE`
@@ -740,23 +747,26 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 
 Route a DEFERRED state in this order:
 
-1. Add a Recovery `Cross-Task Coordination Flags` row whose Downstream Consumer is the session that owns the first live execution of the destructive path. Its Observation names the changed destructive paths and carries the review brief (destructive-change-requirements.md §10.8).
+1. Add a Recovery `Cross-Task Coordination Flags` row whose Downstream Consumer is the session that owns the first live execution of the destructive path. Find that session from the downstream task steps, as destructive-change-requirements.md §10.4 defines the first live execution. The row's Observation names the changed destructive paths and carries the review brief (destructive-change-requirements.md §10.8).
 2. Re-run Step 4.3 item 1 only: `closeout_session.py` as a dry run, then `--apply`, so the writer routes the new flag. A second run adds only the rows a block lacks.
 3. Run Step 4.4 items 5 and 6.
 
 Write each diff's state into the Summary's Verification Results row, then stage. Step 3.1 item 4 blocks a live run of an unreviewed destructive path.
 
 ```bash
-git add -- {this session's paths}
+git add -- {this session's whole-owned paths}
+git diff --name-only -- {this session's paths}              # lists the partly staged paths: empty -> pathspec commit
 git commit -m "{type}: {description}" -- {the same paths}   # only the named paths enter the commit
 git show --stat HEAD                                         # zero foreign paths: verify, do not assume
 git push
 ```
 
+**A partly staged file.** A path in this session's list can also hold a hunk this session did not write, such as the regenerated plans index row of a peer's plan. Stage only this session's lines, per `references/session-execution-protocol.md` §7.1 Route 2 steps 3 to 5. The `git diff --name-only` line then lists that path. Replace the pathspec commit with a bare `git commit -m "{type}: {description}"`, which commits the index. Never name a partly staged file after `--`: a pathspec commit reads the working file, so it commits the foreign hunk and undoes the stage. Before the bare commit, `git diff --cached --name-only` must list only this session's paths. A foreign path there stops the commit. The runner reports it, because a bare commit would take it too.
+
 **Rules:**
 - Stage specific files -- never use `git add .` or `git add -A`
 - After the push, record SHA and push state in the Session Commit Pin, before any user gate
-- `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one
+- `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
 - Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, **any downstream plan files that received propagated coordination flags in Step 4.4**
 - In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"

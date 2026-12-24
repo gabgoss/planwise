@@ -454,7 +454,7 @@ authors the plan.
 
    If a hit needs repointing, return it to the fix-agent (Route A) or open a follow-up task (Route B) requesting the shell command be repointed. Do NOT proceed to step 4 with unrepointed hits outstanding.
 
-**Review tier (main session only):** run `review_tier.py --config {config_path} --repo . {changed paths}` as [`references/backlog-review-tier.md`](../references/backlog-review-tier.md) directs. Tier `none` keeps the gates above. Any other tier runs `/code-review {tier}`, and the findings print before step 4.
+**Review tier (main session only):** run `review_tier.py --config {config_path} --repo . {changed paths}` as [`references/backlog-review-tier.md`](../references/backlog-review-tier.md) directs. Tier `none` keeps the gates above. Any other tier runs `/code-review {tier}`, and its findings are settled by its heading "Settling findings" before step 4.
 
 In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run {run-id} --id {item_id}`. Then skip step 4 and step 5: all gates passing means COMPLETE, and a failing gate is a documented skip that reverts nothing (Part 2 § No questions after setup). Verification commands are in scope, never a reason to skip (Part 2 § Verification is in scope).
 
@@ -473,7 +473,7 @@ In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run 
 1. Verify all tasks are marked completed
 2. Show summary of changes made
    In loop mode, before step 3 run `backlog_loop.py --mark --phase verifying --run {run-id} --id {item_id}`. Then skip step 3: every task completed means COMPLETE, and any other state is a documented skip.
-   **Review tier (main session only):** run `review_tier.py --config {config_path} --repo . {changed paths}` as [`references/backlog-review-tier.md`](../references/backlog-review-tier.md) directs. Tier `none` keeps the checks above. Any other tier runs `/code-review {tier}`, and the findings print before step 3.
+   **Review tier (main session only):** run `review_tier.py --config {config_path} --repo . {changed paths}` as [`references/backlog-review-tier.md`](../references/backlog-review-tier.md) directs. Tier `none` keeps the checks above. Any other tier runs `/code-review {tier}`, and its findings are settled by its heading "Settling findings" before step 3.
 <!-- AUTO-MODE: critical -->
 3. Use `AskUserQuestion`: Approve (COMPLETE) or Revert (NOT_STARTED)
 
@@ -556,6 +556,8 @@ output_mode: content
 
 Identify candidate recommendations. Also check task files of recently-closed items for inline `> [!followup]` callouts (per `references/task-file-and-tracking-requirements.md` Declarative Follow-Up Block Convention).
 
+Each `file` and `design` review finding of Phase 5 is a candidate too (`references/backlog-review-tier.md`, heading "Settling findings").
+
 **Field extraction:** Each `> [!followup]` body line has the form `- {Recommendation}: {description} (target: {file_path}; severity: {high|medium|low})`. Read the `target:` value (up to the next whitespace, `;` or `)`) into Target file, and the `severity:` value (case-insensitive) into Severity. When `target:` is absent or malformed, default Target file to the session's source file path. When `severity:` is absent or malformed, default Severity to `medium`.
 
 ### Step 7.2: Surface Candidates to User
@@ -598,7 +600,7 @@ For the accepted candidate set — the gate below applies per candidate, the han
 
 1. Dispatch `backlog-preflight` once in `file` mode, one block per candidate. It runs the pre-filing re-verification gate above, so a candidate that no longer holds returns as a retirement.
 2. Dispatch `backlog-planner` once per `HOLDS` block, named `planner-{id-or-label}`.
-3. On a `QUESTIONS` return, brief the user and ask each question per the Question briefing of `references/backlog-creation-process.md` §5, using the candidate's title, problem and preflight `EVIDENCE` line as context. Then send the answers with `SendMessage` to the planner's dispatch name (`references/backlog-creation-process.md` §5).
+3. On a `QUESTIONS` return, brief the user and ask each question per the Question briefing of `references/backlog-creation-process.md` §5, with the context that its File row names. Then send the answers with `SendMessage` to the planner's dispatch name (`references/backlog-creation-process.md` §5).
 4. Dispatch `backlog-author` once in `file` mode after the last planner returns. It files the batch and regenerates the index. It sets no status: a status change runs through `update_backlog.py --status` here. Then run the post-author index check, `generate_backlog_index.py --check`, per `references/backlog-creation-process.md` § 7 Constraints.
 
 > [!constraint] At most 8 per dispatch

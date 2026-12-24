@@ -10,10 +10,11 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 **Task ID:** {Abbrev}-S{XX}-{YY}-{##}
 **Agent:** {Haiku|Sonnet|Opus}
 **Estimated Tokens:** ~{X}K
+**Runs In:** main session, because step {n} {cause}  <!-- OPTIONAL — Add only when step {n} needs the main session: it starts agents, runs a skill, or asks the user. The causes read exactly "starts agents", "runs a skill" or "asks the user". The scaffolder writes this line from the spec's `runs_in` value and drops it when the spec gives none. The Opus, size and output-chaining triggers do not count a marked task (references/session-plan-requirements.md § Execution Strategy (Set by Planner)). -->
 **Token Budget:** ~{X}K (exception: {none | 1M (cost) | paged-read (read) | refactor-pending})  <!-- OPTIONAL — Token Saver only. Add only when the warning engine flags this task. `1M (cost)` raises the dispatch to Opus/1M (cost-reason Critical, oversized indivisible file); `paged-read (read)` means a Required Context file trips a Read gate and the runner pages it (read-reason Critical — NOT 1M-resolvable); `refactor-pending` means a core/edited file must be split before this task is safe. -->
 **Depends On:** {task numbers for same-session producers; "cross-session: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier session of the SAME sprint; "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier sprint; or "-"}  <!-- Every Required Context row that cites another task's output is mirrored here with that producer's full Task ID and the prefix its class requires (task-file-and-tracking-requirements.md §9 mirroring table). A same-sprint prior-session read is `cross-session:`, never `cross-sprint:` — the reviewer's Check 038 matches on the literal prefix. Listing the file in Cross-Sprint Refs below does not replace the mirror. -->
 **Cross-Sprint Refs:** {list of cross-sprint files in Required Context, or "None"}  <!-- Add only when Required Context cites cross-sprint files (per task-file-and-tracking-requirements.md cross-sprint dependency convention). This field names the FILES; the producer Task IDs still go in Depends On. -->
-**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`  <!-- Write each path in its own code span: the overlap check reads only code-span paths, and lint Check 59 reports a path written outside one. This line names every file the task edits plus its report, matching the task's rows in the Sprint Plan Write-Set and the task's part of the Orchestration "Member write-targets" cell; lint Check 59 reconciles the three surfaces, paths and the text attached to each path, because the overlap check reads this line as the task's write set. When the Change-Surface Census section below applies, this line is the union of the census paths the task edits, not the files the design says change. Put each new definition in its home module and name that module here. Never place a definition in another file because its home is off this line (references/verify-caller-before-complete.md §6.2). -->
+**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`  <!-- Write each path in its own code span: the runner-return check reads only code-span paths as the declared set, and lint Check 59 reports a path written outside one. This line names every file the task edits plus its report, matching the task's rows in the Sprint Plan Write-Set and the task's part of the Orchestration "Member write-targets" cell; lint Check 59 reconciles the three surfaces, paths and the text attached to each path, because the overlap check reads this line as the task's write set. When the Change-Surface Census section below applies, this line is the union of the census paths the task edits, not the files the design says change. Put each new definition in its home module and name that module here. Never place a definition in another file because its home is off this line (references/verify-caller-before-complete.md §6.2). -->
 
 ---
 
@@ -56,8 +57,9 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
      - No unmeasured size adjective: `small`, `full (small)`, `read in full`, `scoped`, `brief`, `large` may not
        stand in place of a number in a size cell, a Purpose column, or a Notes for Agent line. The adjective is
        fine beside its measured figure; the adjective without it is a scaffold-close failure. -->
-<!-- Every file the Execution Steps read, Grep or Edit gets a measured row above, including a prior task's or prior
-     sprint's Recovery.md read for a prerequisite check (references/task-content-fidelity.md §9.A.17). A DELEGATED
+<!-- Every file the Execution Steps or Notes for Agent read, Grep or Edit gets a measured row above, including a prior task's or prior sprint's Recovery.md read for a prerequisite check.
+     A block the session Orchestration names for the `Pinned blocks:` line needs no row
+     (references/task-content-fidelity.md §9.A.17). A DELEGATED
      later task takes its base from the spawn prompt's `Base commit:` line and never reads Recovery for it
      (references/gate-diff-baseline-pinning.md §8.1). -->
 <!-- Delete rows 3 and 4 above when the task cites no span and no command corpus. Keep the self row (row 5): the task file is read in full, so its own size is a read like any other.
@@ -327,6 +329,8 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 | `.ipynb` (notebooks) | `{run:notebook_exec_cmd} {run:ipynb_path}` |
 | `.sql` | `psql -f {run:sql_path}` (or `{run:sql_driver_cli} -f {run:sql_driver_path}`) |
 | `.{run:other_ext}` | `{run:other_cmd}` |
+
+Run a lint command that takes no file path, such as a build, without the path on the `.py` row.
 
 > [!practice] Connectivity Precheck Placement
 > When the task requires network/DB connectivity, the connectivity precheck command MUST appear in the **Before** block (not inline in Execution Steps).

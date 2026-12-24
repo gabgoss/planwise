@@ -23,11 +23,14 @@ from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import lint_gate_checks_layers as layers_module
 import lint_verification_gates as lint_module
+import scaffold_depends
 import scaffold_plan
 from lint_verification_gates import lint_plan
 
@@ -134,6 +137,406 @@ class TestCheck54StepReadsWithoutRow(unittest.TestCase):
         self.assertEqual(_lint(text), [])
 
 
+class TestCheck54NotesAndPinnedBlocks(unittest.TestCase):
+    """A Notes for Agent line that tells the runner to read a file, and a pinned block that
+    nothing the dispatch can reach holds."""
+
+    BLOCK_STEP = "1. Follow the Orchestration pinned block named `census sweep`.\n"
+    LISTED = (_row("`docs/listed.md` — whole"),)
+
+    def _findings(self, steps="1. Do the work.\n", notes="", rows=LISTED, others=(), output="`out/result.md`"):
+        """Check 54 findings for one task written beside ``others`` (name, text) in a temp folder."""
+        text = _task(list(rows), steps=steps, output=output)
+        if notes:
+            text += f"## Notes for Agent\n\n{notes}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("TASK-01-Fixture.md", text), *others):
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8", newline="\n")
+            with redirect_stderr(StringIO()):
+                return [f for f in lint_plan(Path(tmp), execute=False) if f["check"] == 54]
+
+    def _named(self, **kwargs):
+        return sorted(f["message"].split("'")[1] for f in self._findings(**kwargs))
+
+    def test_bad_notes_reads(self):
+        notes = "Force-read `.claude/rules/notes-rule.md` § 2 and read `docs/notes-unlisted.md` first."
+        findings = self._findings(notes=notes)
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(54, "WARNING")] * 2)
+        for finding in findings:
+            self.assertTrue(finding["message"].startswith("This Notes for Agent line tells the runner to read "))
+            self.assertIn("Reviewer Check 123", finding["message"])
+        self.assertEqual(
+            sorted(f["message"].split("'")[1] for f in findings),
+            [".claude/rules/notes-rule.md", "docs/notes-unlisted.md"],
+        )
+
+    def test_bad_every_span_joined_to_one_read_verb(self):
+        notes = "Read `docs/a.md`, `docs/b.md` and `docs/c.md` first."
+        self.assertEqual(self._named(notes=notes), ["docs/a.md", "docs/b.md", "docs/c.md"])
+
+    def test_good_notes_line_with_no_read_verb(self):
+        self.assertEqual(self._findings(notes="See `docs/a.md` for background."), [])
+
+    def test_good_negated_notes_lines(self):
+        for notes in ("Don't read `docs/a.md`.", "Never read `docs/a.md`.", "Read `docs/a.md` at `ES_S01_BASE`."):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._findings(notes=notes), [])
+
+    def test_good_covered_and_output_notes_reads(self):
+        for notes in ("Read `docs/listed.md` first.", "Read `out/result.md` back after the write."):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._findings(notes=notes), [])
+
+    def test_good_fenced_notes_read(self):
+        self.assertEqual(self._findings(notes="```\nread `docs/a.md`\n```"), [])
+
+    def test_one_finding_for_a_path_a_step_and_the_notes_both_read(self):
+        findings = self._findings(steps="1. Read `docs/a.md`.\n", notes="Read `docs/a.md` first.")
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0]["message"].startswith("This Execution Step names "))
+
+    def test_bad_pinned_block_with_no_orchestration(self):
+        findings = self._findings(steps=self.BLOCK_STEP)
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(54, "WARNING")])
+        for part in ("'census sweep'", "`Pinned blocks:`", "agent-orchestration-delegated.md section 1.6.1"):
+            self.assertIn(part, findings[0]["message"])
+
+    def test_bad_pinned_block_named_before_the_words(self):
+        self.assertEqual(self._named(notes="Paste the `census sweep` pinned block."), ["census sweep"])
+
+    def test_bad_pinned_block_the_orchestration_does_not_name(self):
+        others = [("QZX-S01-01-Orchestration.md", "Pinned blocks: other block\n")]
+        self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, others=others)), 1)
+
+    def test_bad_orchestration_of_another_folder(self):
+        others = [("Session-02-B/QZX-S01-02-Orchestration.md", "Pinned blocks: census sweep\n")]
+        self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, others=others)), 1)
+
+    def test_good_pinned_block_the_orchestration_names(self):
+        others = [("QZX-S01-01-Orchestration.md", "Pinned blocks: Census sweep = one pattern\n")]
+        self.assertEqual(self._findings(steps=self.BLOCK_STEP, others=others), [])
+
+    def test_good_row_that_names_an_orchestration(self):
+        rows = [_row("`QZX-S01-01-Orchestration.md` — one section")]
+        self.assertEqual(self._findings(steps=self.BLOCK_STEP, rows=rows), [])
+
+    def test_good_row_whose_file_holds_the_block(self):
+        rows = [_row("`Master-Plan.md` — one section")]
+        others = [("Master-Plan.md", "### census sweep\n")]
+        self.assertEqual(self._findings(steps=self.BLOCK_STEP, rows=rows, others=others), [])
+
+    def test_bad_row_whose_file_does_not_hold_the_block(self):
+        rows = [_row("`Master-Plan.md` — one section")]
+        others = [("Master-Plan.md", "### other\n")]
+        self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, rows=rows, others=others)), 1)
+
+    def test_bad_self_row_does_not_hold_the_block(self):
+        rows = [_row("`TASK-01-Fixture.md` — whole")]
+        self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, rows=rows)), 1)
+
+    def test_bad_one_finding_per_block(self):
+        notes = "Paste the `census sweep` pinned block."
+        self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, notes=notes)), 1)
+
+    def test_bad_bold_markers_hide_nothing(self):
+        for notes in ("**Read** `docs/a.md` first.", "Force-read **`docs/a.md`** first."):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["docs/a.md"])
+        self.assertEqual(self._named(notes="The **pinned block** `census` applies."), ["census"])
+
+    def test_good_a_star_inside_a_code_span_stays(self):
+        self.assertEqual(self._findings(notes="Grep `docs/a*.md` for the heading."), [])
+
+    def test_bad_row_that_is_no_session_orchestration(self):
+        for name in ("agent-orchestration-delegated.md", "templates/orchestration.md"):
+            with self.subTest(name=name):
+                rows = [_row(f"`{name}` — one section")]
+                others = [(name, "### other\n")]
+                self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, rows=rows, others=others)), 1)
+
+    def test_bad_a_file_name_before_the_words_is_not_the_block(self):
+        notes = "Follow the `QZX-S01-01-Orchestration.md` pinned block named `census sweep`."
+        self.assertEqual(self._named(notes=notes), ["census sweep"])
+        self.assertEqual(self._findings(notes="Follow the `docs/x.json` pinned block."), [])
+
+    def test_bad_block_beside_a_skip_word_that_does_not_negate_it(self):
+        for notes in (
+            "Run the pinned block `census` against `ES_S01_BASE`.",
+            "Run the pinned block `census`; do not edit sources.",
+            "Don't edit sources. Run the pinned block `census`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["census"])
+
+    def test_good_negated_pinned_block(self):
+        for notes in (
+            "Don't run the pinned block `census`.",
+            "Never paste the `census` pinned block.",
+            "WRONG: run the pinned block `census`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._findings(notes=notes), [])
+
+    def test_good_notes_lines_that_ask_for_no_read(self):
+        for notes in (
+            "Grep for `config.yaml` across the handlers.",
+            "There is no need to read `docs/a.md`.",
+            "The runner need not read `docs/a.md`.",
+            "<!-- read `docs/a.md` -->",
+            "<!--\nread `docs/a.md`\n-->",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._findings(notes=notes), [])
+
+    def test_bad_grep_for_a_term_in_a_named_file(self):
+        self.assertEqual(self._named(notes="Grep for the heading in `docs/a.md`."), ["docs/a.md"])
+
+    def test_bad_plural_and_colon_forms_of_a_pinned_block(self):
+        for notes in ("Run the pinned blocks `a one` and `b two`.", "Run the `a one` and `b two` pinned blocks."):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["a one", "b two"])
+        self.assertEqual(self._named(notes="Run the pinned block: `a one`."), ["a one"])
+
+    def test_good_the_spawn_prompt_label_is_no_block(self):
+        self.assertEqual(self._findings(notes="Paste it on the `Pinned blocks:` line of `out/result.md`."), [])
+
+    def test_bad_block_name_only_inside_a_longer_word(self):
+        others = [("QZX-S01-01-Orchestration.md", "The censuses run first. See census-sweep.\n")]
+        self.assertEqual(self._named(notes="Run the pinned block `census`.", others=others), ["census"])
+
+    def test_bad_read_beside_a_skip_word_that_does_not_negate_it(self):
+        for notes in (
+            "Read `docs/a.md` first. Do not edit it.",
+            "Read `docs/a.md`; there is no need to change it.",
+            "Read `docs/a.md`, never edit it.",
+            "If the output does not exist, read `docs/a.md`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["docs/a.md"])
+
+    def test_bad_block_after_a_negation_about_something_else(self):
+        for notes in (
+            "If the output file does not exist, run the pinned block `census`.",
+            "Do not edit sources, then run the pinned block `census`.",
+            "Don't edit sources -- run the pinned block `census`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["census"])
+
+    def test_bad_a_comment_marker_inside_a_code_span_hides_nothing(self):
+        steps = "1. Grep `docs/listed.md` for `<!--` markers.\n2. Run the pinned block `census`.\n"
+        self.assertEqual(self._named(steps=steps), ["census"])
+        self.assertEqual(self._named(notes="Grep `docs/listed.md` for `<!--`.\n\nRead `docs/a.md`."), ["docs/a.md"])
+
+    def test_bad_name_before_the_words_and_a_colon_after(self):
+        notes = "Run the `census` pinned block: `grep -c x f` must print 0."
+        self.assertEqual(self._named(notes=notes), ["census"])
+
+    def test_good_a_span_the_line_does_not_ask_the_runner_to_read(self):
+        for notes in (
+            "The output is read by `docs/closeout.py`.",
+            "Grep for a `config.yaml` reference in the handlers.",
+            "Load the module and run `docs/probe.py`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._findings(notes=notes), [])
+
+    def test_bad_a_noun_that_looks_like_a_run_verb(self):
+        self.assertEqual(self._named(notes="Read the test run output `docs/out.txt`."), ["docs/out.txt"])
+
+    def test_bad_orchestration_row_whose_file_does_not_hold_the_block(self):
+        rows = [_row("`Other/QZX-S02-01-01-Orchestration.md` — one section")]
+        others = [("Other/QZX-S02-01-01-Orchestration.md", "Pinned blocks: other\n")]
+        self.assertEqual(len(self._findings(steps=self.BLOCK_STEP, rows=rows, others=others)), 1)
+
+    def test_good_row_with_a_root_placeholder_holds_the_block(self):
+        rows = [_row("`{project_root}/Master-Plan.md` — one section")]
+        others = [("Master-Plan.md", "### census sweep\n")]
+        self.assertEqual(self._findings(steps=self.BLOCK_STEP, rows=rows, others=others), [])
+
+    def test_bad_negation_before_a_colon_or_but(self):
+        for notes, named in (
+            ("Do not guess the schema: read `docs/a.md`.", "docs/a.md"),
+            ("Do not retype it: paste the `census` pinned block.", "census"),
+            ("Do not edit sources but run the pinned block `census`.", "census"),
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), [named])
+
+    def test_bad_section_qualifiers_hide_no_read(self):
+        for notes in (
+            "Read § 2 of `docs/a.md` first.",
+            "Read Step 3.2 of `docs/a.md`.",
+            "Read the template's header in `docs/a.md`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["docs/a.md"])
+        notes = "Read `docs/a.md` § 2 and `docs/b.md` § 3."
+        self.assertEqual(self._named(notes=notes), ["docs/a.md", "docs/b.md"])
+
+    def test_good_further_negations(self):
+        for notes in (
+            "You should not read `docs/a.md`.",
+            "You shouldn't read `docs/a.md`.",
+            "The runner cannot read `docs/a.md`.",
+            "You can't read `docs/a.md`.",
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._findings(notes=notes), [])
+
+    def test_bad_further_forms_that_name_a_block(self):
+        for notes in ("Run the pinned `census` block.", "Run the pinned block (`census`)."):
+            with self.subTest(notes=notes):
+                self.assertEqual(self._named(notes=notes), ["census"])
+        self.assertEqual(self._findings(notes="Keep the pinned block (`docs/x.md` lines 3-9) as it is."), [])
+
+    def test_bad_probe_task(self):
+        steps = (
+            "1. Read `docs/step-unlisted.md` before editing.\n"
+            "2. Force-read the rule at `.claude/rules/step-rule.md` § 3 before editing.\n"
+            "3. Follow the Orchestration pinned block named `census sweep`.\n"
+            "4. Apply Master Plan lines 40-60 to the output.\n"
+        )
+        notes = "Force-read `.claude/rules/notes-rule.md` § 2 and read `docs/notes-unlisted.md` first."
+        self.assertEqual(len(self._findings(steps=steps, notes=notes)), 5)
+
+
+def _lint_project(text, files):
+    """Check 54 findings for one task inside a project that holds a planwise config and ``files``."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        session = root / "planwise" / "Plans" / "P" / "Session-01-A"
+        for rel in ("planwise/config.yaml", *files):
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("project:\n  name: fixture\n", encoding="utf-8", newline="\n")
+        session.mkdir(parents=True, exist_ok=True)
+        (session / "TASK-01-Fixture.md").write_text(text, encoding="utf-8", newline="\n")
+        with redirect_stderr(StringIO()):
+            return [f for f in lint_plan(root / "planwise" / "Plans" / "P", execute=False) if f["check"] == 54]
+
+
+class TestCheck54SkippedForms(unittest.TestCase):
+    """Three forms name no file the task reads: a bare extension, a script a run verb names,
+    and another spelling of a file the task already lists."""
+
+    OUT = "planwise/Plans/P/Out/x.md"
+
+    def _named(self, steps, rows=()):
+        return sorted(f["message"].split("'")[1] for f in _lint(_task(list(rows), steps=steps)))
+
+    def test_good_a_name_made_only_of_extensions(self):
+        steps = ("1. Count each `.md` file, each `.d.ts` file and `handlers/.md`.\n"
+                 "2. Escape the name as `SKILL\\.md`.\n"
+                 "3. List them with `Glob path='docs/.json'`.\n")
+        self.assertEqual(self._named(steps), [])
+
+    def test_bad_a_dot_file_whose_name_is_no_extension(self):
+        self.assertEqual(self._named("1. Read `.mcp.json` and `.claude.json`.\n"), [".claude.json", ".mcp.json"])
+
+    def test_bad_real_reads_still_fire(self):
+        steps = "1. Read `handlers/run.md` and `.claude/settings.json`.\n"
+        self.assertEqual(self._named(steps), [".claude/settings.json", "handlers/run.md"])
+
+    def test_good_a_script_that_a_run_verb_names(self):
+        steps = ("1. Run `selftest.py`.\n"
+                 "2. **Run** the gate `tools/check.sh`.\n"
+                 "3. Then re-run `build.ps1`.\n"
+                 "4. Execute a `probe.js` pass.\n"
+                 "5. Invoke the script `tools/x.ts`.\n"
+                 "6. Rerun both plus `tests/test_c.py`, and call each extra `probe.sh`.\n"
+                 "7. The harness runs `tools/y.py`.\n")
+        self.assertEqual(self._named(steps), [])
+
+    def test_bad_a_list_of_files_after_an_earlier_run(self):
+        steps = "1. Run the tests in `tests/test_a.py`, `tests/test_b.py`.\n"
+        self.assertEqual(self._named(steps), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_bad_only_the_script_right_after_the_verb_is_skipped(self):
+        self.assertEqual(self._named("1. Run `a.py` and check `b.py`.\n"), ["b.py"])
+
+    def test_bad_a_file_that_is_no_script_after_a_run_verb(self):
+        self.assertEqual(self._named("1. Run `docs/plan.md`.\n"), ["docs/plan.md"])
+
+    def test_bad_a_script_a_run_verb_reads_through_a_preposition(self):
+        self.assertEqual(self._named("1. Run on `data.py`.\n"), ["data.py"])
+
+    def test_good_a_run_verb_after_a_clause_start(self):
+        steps = ("1. Next run `a.py`.\n"
+                 "2. First run `b.py`.\n"
+                 "3. When done, run `c.py`.\n"
+                 "4. Implement it and run `d.py`.\n"
+                 "- [ ] Run `e.py`.\n"
+                 "> Finally run `f.py`.\n"
+                 "5. Make the gate able to call `g.py` (run `h.py`).\n"
+                 "6. Step two: rerun `i.py` | run `j.py`\n"
+                 "7. The hook calls `k.py`, and it launches `l.py`.\n")
+        self.assertEqual(self._named(steps), [])
+
+    def test_bad_a_run_verb_used_as_a_noun(self):
+        steps = ("1. Read the log of the last run `a.py`.\n"
+                 "2. Open the dry-run `b.py`.\n"
+                 "3. Compare after the second run `c.py`.\n"
+                 "4. Find the call site `d.py`.\n"
+                 "5. Fix the next run `e.py`.\n"
+                 "6. Read the CI run `f.py`.\n"
+                 "7. All runs `g.py` recorded.\n"
+                 "8. Trace the git calls `h.py` makes.\n"
+                 "9. Read the earlier runs `i.py` produced.\n"
+                 "10. List its calls `j.py` makes.\n"
+                 "11. Call sites `k.py`: update each one.\n"
+                 "12. Read the helper and call sites `l.py`.\n")
+        self.assertEqual(self._named(steps), [f"{letter}.py" for letter in "abcdefghijkl"])
+
+    def test_bad_a_word_after_the_run_verb_that_reads_the_script(self):
+        steps = ("1. Run through `a.py`.\n"
+                 "2. Call into `b.py`.\n"
+                 "3. Run read `c.py`.\n"
+                 "4. Run diff `d.py`.\n"
+                 "5. Run, then: run and `e.py`.\n")
+        self.assertEqual(self._named(steps), [f"{letter}.py" for letter in "abcde"])
+
+    def test_bad_a_script_read_before_it_is_run(self):
+        steps = "1. Read `selftest.py`, then run `selftest.py`.\n"
+        self.assertEqual(self._named(steps), ["selftest.py"])
+
+    def test_good_a_relative_read_of_a_listed_file(self):
+        text = _task([_row(f"`{self.OUT}`")], steps="1. Read `../Out/x.md`.\n")
+        self.assertEqual(_lint_project(text, [self.OUT]), [])
+
+    def test_good_a_project_relative_read_of_a_file_listed_from_the_task_folder(self):
+        text = _task([_row("`../Out/x.md`")], steps=f"1. Read `{self.OUT}`.\n")
+        self.assertEqual(_lint_project(text, [self.OUT]), [])
+
+    def test_good_a_relative_read_of_an_output_not_written_yet(self):
+        text = _task(steps="1. Read `../Out/x.md`.\n", output=f"`{self.OUT}`")
+        self.assertEqual(_lint_project(text, []), [])
+
+    def test_bad_an_unwritten_output_spelled_in_another_letter_case(self):
+        text = _task(steps="1. Read `../Out/X.md`.\n", output=f"`{self.OUT}`")
+        self.assertEqual(len(_lint_project(text, [])), 1)
+
+    def test_bad_an_unwritten_name_under_a_folder_of_another_letter_case(self):
+        listed = "planwise/Plans/P/Out/new.md"
+        text = _task([_row(f"`{listed}`")], steps="1. Read `../OUT/new.md`.\n")
+        self.assertEqual(len(_lint_project(text, [self.OUT])), 1)
+
+    def test_good_a_relative_read_of_the_output_file(self):
+        text = _task(steps="1. Read `../Out/x.md`.\n", output=f"`{self.OUT}`")
+        self.assertEqual(_lint_project(text, [self.OUT]), [])
+
+    def test_bad_a_spelling_in_another_letter_case(self):
+        text = _task([_row(f"`{self.OUT}`")], steps="1. Read `../OUT/x.md`.\n")
+        self.assertEqual(len(_lint_project(text, [self.OUT])), 1)
+
+    def test_bad_another_folder_beside_the_listed_file(self):
+        listed = "planwise/Plans/P/Outputs/x.md"
+        text = _task([_row(f"`{listed}`")], steps="1. Read `../OUT/x.md`.\n")
+        self.assertEqual(len(_lint_project(text, [listed, self.OUT])), 1)
+
+
 PARSE_REL = "Sprint-01-LedgerCore/Session-01-ReadPath/Outputs/QZX-parse.md"
 SPRINT_ONE = "Sprint-01-LedgerCore"
 SPRINT_TWO = "Sprint-02-LedgerExtras"
@@ -195,17 +598,24 @@ class _RenderedPlan(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def lint(self, check, *edits):
-        """Findings of ``check`` on a copy of the plan after each ``(file, old, new)`` edit.
-        Each ``old`` must occur exactly once, so an edit that missed its cell fails loudly."""
+    def lint(self, check, *edits, files=(), appends=()):
+        """Findings of ``check`` on a copy of the plan after each ``(file, old, new)`` edit
+        and each ``(file, text)`` append. Each ``old`` must occur exactly once, so an edit that
+        missed its cell fails loudly."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "plan"
             shutil.copytree(self.template, root)
+            for rel in files:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("x\n", encoding="utf-8", newline="\n")
             for rel, old, new in edits:
                 path = root / rel
                 text = path.read_text(encoding="utf-8")
                 self.assertEqual(text.count(old), 1, f"{rel} holds {old!r} {text.count(old)} times")
                 path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+            for rel, added in appends:
+                path = root / rel
+                path.write_text(path.read_text(encoding="utf-8") + added, encoding="utf-8", newline="\n")
             with redirect_stderr(StringIO()):
                 return [f for f in lint_plan(root, execute=False) if f["check"] == check]
 
@@ -489,6 +899,7 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         findings = self.only(*edits)
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
         self.assertIn("outside a code span", findings[0]["message"])
+        self.assertIn("outside a code span. The declared output set", findings[0]["message"])
 
     def test_bad_a_bare_output_path_gives_one_finding_and_keeps_the_write_set(self):
         findings = self.only((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** src/orchard/index.py\n"))
@@ -594,6 +1005,17 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual([f["severity"] for f in findings], ["WARNING", "WARNING"])
         self.assertTrue(any("'docs/notes.md'" in f["message"] for f in findings))
         self.assertTrue(any("differs across this task's write surfaces" in f["message"] for f in findings))
+
+    def test_good_an_expected_output_extension_or_run_script(self):
+        edit = (TASK_ONE_TWO, EXPECTED_PLACEHOLDER, "Run `selftest.py`. It writes one `.json` record.")
+        self.assertEqual(self.only(edit), [])
+
+    def test_good_an_expected_output_spells_a_listed_file_another_way(self):
+        notes = f"{SPRINT_ONE}/notes.md"
+        edits = ((TASK_ONE_TWO, "`src/orchard/ledger.py`", "`../notes.md`"),
+                 (TASK_ONE_TWO, EXPECTED_PLACEHOLDER, f"Match the shape of `{notes}`."))
+        findings = self.lint(59, *edits, files=[notes])
+        self.assertEqual([f for f in findings if "Expected Output line" in f["message"]], [])
 
     def test_good_an_expected_output_path_a_required_context_row_names(self):
         edit = (TASK_ONE_TWO, EXPECTED_PLACEHOLDER, "Match the shape of `src/orchard/ledger.py`.")
@@ -822,6 +1244,272 @@ class TestCheck60CrossSession(_RenderedPlan):
         findings = _only_file(self.lint(60, (TASK_REUSE, REUSE_DEPENDS, "**Depends On:** 01\n")), TASK_REUSE)
         self.assertEqual([f["severity"] for f in findings], ["ERROR"])
         self.assertIn("has no 'cross-session: QZX-S01-01-01' entry", findings[0]["message"])
+
+
+# --- Check 60: root-level files, register pairs and the entries that draw no warning ---
+MASTER_PLAN = "QZX-Master-Plan.md"
+NO_DEPENDS = "**Depends On:** -\n"
+INDEX_OUTPUT = "**Output:** `src/orchard/index.py`\n"
+STEPS_HEADING = "## Execution Steps <!-- REQUIRED -->\n"
+CONSUMES_SEPARATOR = "|------|----------|----------------|--------------|------------------|----------------|\n"
+
+
+@pytest.fixture(scope="module")
+def rendered():
+    """The rendered two-sprint plan, for the cases that are plain functions."""
+    class Plan(_RenderedPlan):
+        def runTest(self):
+            pass
+
+    Plan.setUpClass()
+    yield Plan()
+    Plan.tearDownClass()
+
+
+def _read_row(path):
+    return f"| 1 | `{path}` | 4.0 | ~1.5K | READ | the module |"
+
+
+def _of_task(findings, rel):
+    return [(f["severity"], f["file"]) for f in findings if f["file"] == rel]
+
+
+def _consumes_row(producer, consumer):
+    """One ``## Consumes`` row under the header the sprint-plan template renders."""
+    row = f"| `ParsedRows` | parsed rows | {producer} | `git log -1` | a count of at least 1 | {consumer} |\n"
+    return SPRINT_TWO_PLAN, CONSUMES_SEPARATOR, CONSUMES_SEPARATOR + row
+
+
+def _contract_keys(producer, consumer):
+    """A ``## Contract Keys`` section under the header rows of the master-plan template."""
+    lines = (Path(scaffold_plan.DEFAULT_TEMPLATES) / "master-plan.md").read_text(encoding="utf-8").split("\n")
+    at = next(i for i, line in enumerate(lines) if line.startswith("## Contract Keys"))
+    head = next(i for i in range(at, len(lines)) if lines[i].startswith("|"))
+    row = f"| `parse_rows` | function | `def parse_rows(` | {producer} | {consumer} |\n"
+    return MASTER_PLAN, "\n## Contract Keys\n\n" + "\n".join(lines[head:head + 2]) + "\n" + row
+
+
+def test_check60_root_level_file_producer_is_required(rendered):
+    producer = (TASK_ONE_ONE, PARSE_OUTPUT, "**Output:** `src/orchard/parse.py`, `CLAUDE.md`, and `Outputs/QZX-parse.md`\n")
+    for read in ("CLAUDE.md", "./CLAUDE.md"):
+        same_session = ((TASK_ONE_TWO, INDEX_DEPENDS, NO_DEPENDS), (TASK_ONE_TWO, TASK_ONE_ONE_READ, _read_row(read)))
+        cross_sprint = ((TASK_TWO_ONE, SPRINT_TWO_DEPENDS, NO_DEPENDS),
+                        (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", f"| 1 | `{read}` |"))
+        for reader, edits in ((TASK_ONE_TWO, same_session), (TASK_TWO_ONE, cross_sprint)):
+            findings = rendered.lint(60, producer, *edits)
+            assert _of_task(findings, reader) == [("ERROR", reader)], (read, reader, findings)
+            assert "'CLAUDE.md'" in _only_file(findings, reader)[0]["message"]
+
+
+def test_check60_bare_name_never_meets_a_longer_path(rendered):
+    for written, read in (("docs/README.md", "README.md"), ("README.md", "docs/README.md")):
+        findings = rendered.lint(
+            60,
+            (TASK_ONE_ONE, PARSE_OUTPUT, f"**Output:** `{written}`\n"),
+            (TASK_ONE_TWO, INDEX_DEPENDS, NO_DEPENDS),
+            (TASK_ONE_TWO, TASK_ONE_ONE_READ, _read_row(read)),
+        )
+        assert _of_task(findings, TASK_ONE_TWO) == [], (written, read, findings)
+
+
+def test_check60_register_pair_missing_is_error(rendered):
+    dropped = (TASK_ONE_TWO, INDEX_DEPENDS, NO_DEPENDS)
+    keys = rendered.lint(60, dropped, appends=[_contract_keys("QZX-S01-01-01", "QZX-S01-01-02")])
+    assert _of_task(keys, TASK_ONE_TWO) == [("ERROR", TASK_ONE_TWO)], keys
+    message = _only_file(keys, TASK_ONE_TWO)[0]["message"]
+    assert "Contract Keys row" in message and "has no '01' entry" in message, message
+
+    # The reader names no path in Required Context, neither a read nor its own self row, and
+    # the pair still checks it. A task with no reads draws no WARNING.
+    no_reads = (
+        (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", "| 1 | the parsed rows |"),
+        (TASK_TWO_ONE, f"| 2 | `{TASK_TWO_ONE.rsplit('/', 1)[1]}` |", "| 2 | this task file |"),
+    )
+    consumes = rendered.lint(60, *no_reads, _consumes_row("QZX-S01-01-02", "QZX-S02-01-01"))
+    assert _of_task(consumes, TASK_TWO_ONE) == [("ERROR", TASK_TWO_ONE)], consumes
+    message = _only_file(consumes, TASK_TWO_ONE)[0]["message"]
+    assert "Consumes row" in message and "has no 'cross-sprint: QZX-S01-01-02' entry" in message, message
+
+    wrong = (TASK_TWO_ONE, SPRINT_TWO_DEPENDS, "**Depends On:** cross-session: QZX-S01-01-01\n")
+    findings = rendered.lint(60, *no_reads, wrong, _consumes_row("QZX-S01-01-01", "QZX-S02-01-01"))
+    assert _of_task(findings, TASK_TWO_ONE) == [("ERROR", TASK_TWO_ONE)], findings
+    assert "names it as 'cross-session: QZX-S01-01-01'" in _only_file(findings, TASK_TWO_ONE)[0]["message"]
+
+
+def test_check60_register_backed_entry_draws_no_warning(rendered):
+    other_read = (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", "| 1 | `src/orchard/ledger.py` |")
+    assert _of_task(rendered.lint(60, other_read), TASK_TWO_ONE) == [("WARNING", TASK_TWO_ONE)]
+    backed = rendered.lint(60, other_read, _consumes_row("QZX-S01-01-01", "QZX-S02-01-01"))
+    assert _of_task(backed, TASK_TWO_ONE) == [], backed
+
+    assert _of_task(rendered.lint(60), TASK_ONE_TWO) == [("WARNING", TASK_ONE_TWO)]
+    backed = rendered.lint(60, appends=[_contract_keys("QZX-S01-01-01", "QZX-S01-01-02")])
+    assert _of_task(backed, TASK_ONE_TWO) == [], backed
+
+
+def test_check60_step_gate_entry_draws_no_warning(rendered):
+    for named in ("Outputs/QZX-parse.md", "src/orchard/parse.py"):
+        step = f"{STEPS_HEADING}\n0. Run `Grep` with `path='{named}'` for the marker line.\n"
+        findings = rendered.lint(60, (TASK_ONE_TWO, STEPS_HEADING, step))
+        assert _of_task(findings, TASK_ONE_TWO) == [], (named, findings)
+    unrelated = f"{STEPS_HEADING}\n0. Run `Grep` with `path='src/orchard/other.py'` for the marker line.\n"
+    findings = rendered.lint(60, (TASK_ONE_TWO, STEPS_HEADING, unrelated))
+    assert _of_task(findings, TASK_ONE_TWO) == [("WARNING", TASK_ONE_TWO)], findings
+
+
+def test_check60_shared_output_entry_draws_no_warning(rendered):
+    shared = (TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `src/orchard/index.py`, `src/orchard/parse.py`\n")
+    assert _of_task(rendered.lint(60, shared), TASK_ONE_TWO) == []
+
+
+def test_check60_an_annotated_same_session_entry_names_its_task(rendered):
+    # The build write-back accepts this entry for the pair, so the lint does too.
+    annotated = (TASK_ONE_TWO, INDEX_DEPENDS, "**Depends On:** 01 (parser)\n")
+    findings = rendered.lint(60, annotated, appends=[_contract_keys("QZX-S01-01-01", "QZX-S01-01-02")])
+    assert _of_task(findings, TASK_ONE_TWO) == [], findings
+
+
+def test_check60_a_step_that_runs_the_product_backs_the_entry(rendered):
+    produced = (TASK_ONE_ONE, PARSE_OUTPUT, "**Output:** `tools/gen.py`\n")
+    for step in ("Run `tools/gen.py`.", "Run `python -B tools/gen.py --all`.", "Run `gen --from=tools/gen.py`."):
+        findings = rendered.lint(60, produced, (TASK_ONE_TWO, STEPS_HEADING, f"{STEPS_HEADING}\n0. {step}\n"))
+        assert _of_task(findings, TASK_ONE_TWO) == [], (step, findings)
+
+
+def _unlisted_reader(rendered, reader, depends, read_row, read, *edits):
+    """Check 60 on ``reader`` with no Depends On entry and ``read`` as its Required Context file."""
+    edits = (*edits, (reader, depends, NO_DEPENDS), (reader, read_row, f"| 1 | `{read}` |"))
+    return _of_task(rendered.lint(60, *edits), reader)
+
+
+def test_check60_an_outputs_read_is_the_readers_own_session(rendered):
+    row = f"| 1 | `{PARSE_REL}` |"
+    assert _unlisted_reader(rendered, TASK_TWO_ONE, SPRINT_TWO_DEPENDS, row, "Outputs/QZX-parse.md") == []
+
+
+def test_check60_a_placeholder_or_parent_folder_read_is_resolved(rendered):
+    row = f"| 1 | `{PARSE_REL}` |"
+    read = "{project_root}/src/orchard/parse.py"
+    found = _unlisted_reader(rendered, TASK_TWO_ONE, SPRINT_TWO_DEPENDS, row, read)
+    assert found == [("ERROR", TASK_TWO_ONE)], found
+    row = TASK_ONE_ONE_READ.split(" 4.0", 1)[0]
+    read = "../Session-01-ReadPath/Outputs/QZX-parse.md"
+    found = _unlisted_reader(rendered, TASK_ONE_TWO, INDEX_DEPENDS, row, read)
+    assert found == [("ERROR", TASK_ONE_TWO)], found
+
+
+def test_check60_a_list_output_and_a_root_folder_are_producers(rendered):
+    row = TASK_ONE_ONE_READ.split(" 4.0", 1)[0]
+    for output, read, expected in (
+        ("**Output:**\n\n- `src/orchard/parse.py`\n", "src/orchard/parse.py", [("ERROR", TASK_ONE_TWO)]),
+        ("**Output:** `tests/`\n", "tests/test_parse.py", [("ERROR", TASK_ONE_TWO)]),
+        ("**Output:** `tests/`\n", "src/tests/test_parse.py", []),
+    ):
+        found = _unlisted_reader(rendered, TASK_ONE_TWO, INDEX_DEPENDS, row, read,
+                                 (TASK_ONE_ONE, PARSE_OUTPUT, output))
+        assert found == expected, (output, read, found)
+
+
+def test_check60_a_plugin_root_read_names_no_product(rendered):
+    row = f"| 1 | `{PARSE_REL}` |"
+    read = "{plugin_root}/src/orchard/parse.py"
+    assert _unlisted_reader(rendered, TASK_TWO_ONE, SPRINT_TWO_DEPENDS, row, read) == []
+
+
+def test_check60_a_planwise_root_read_is_under_the_planwise_folder(rendered):
+    row = TASK_ONE_ONE_READ.split(" 4.0", 1)[0]
+    for output, expected in (("planwise/config.yaml", [("ERROR", TASK_ONE_TWO)]), ("config.yaml", [])):
+        found = _unlisted_reader(rendered, TASK_ONE_TWO, INDEX_DEPENDS, row, "{planwise_root}/config.yaml",
+                                 (TASK_ONE_ONE, PARSE_OUTPUT, f"**Output:** `{output}`\n"))
+        assert found == expected, (output, found)
+
+
+def _in_a_project(rendered, *edits):
+    """Check 60 on the rendered plan, placed at ``planwise/Plans/OrchardLedger`` in a project."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "planwise" / "config.yaml"
+        root = Path(tmp) / "planwise" / "Plans" / "OrchardLedger"
+        shutil.copytree(rendered.template, root)
+        config.write_text("project:\n  name: fixture\n", encoding="utf-8", newline="\n")
+        for rel, old, new in edits:
+            text = (root / rel).read_text(encoding="utf-8")
+            assert text.count(old) == 1, (rel, old)
+            (root / rel).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+        with redirect_stderr(StringIO()):
+            return [f for f in lint_plan(root, execute=False) if f["check"] == 60]
+
+
+def test_check60_a_parent_folder_read_that_leaves_the_plan_is_resolved(rendered):
+    row = TASK_ONE_ONE_READ.split(" 4.0", 1)[0]
+    master_in_plan = "planwise/Plans/OrchardLedger/QZX-Master-Plan.md"
+    for output, read, expected in (
+        ("CLAUDE.md", "../../../../../CLAUDE.md", [("ERROR", TASK_ONE_TWO)]),
+        (master_in_plan, "../../QZX-Master-Plan.md", [("ERROR", TASK_ONE_TWO)]),
+        ("QZX-Master-Plan.md", "../../QZX-Master-Plan.md", []),
+    ):
+        found = _in_a_project(
+            rendered, (TASK_ONE_ONE, PARSE_OUTPUT, f"**Output:** `{output}`\n"),
+            (TASK_ONE_TWO, INDEX_DEPENDS, NO_DEPENDS), (TASK_ONE_TWO, row, f"| 1 | `{read}` |"),
+        )
+        assert _of_task(found, TASK_ONE_TWO) == expected, (output, read, found)
+
+
+def test_check60_an_annotated_entry_that_nothing_backs_draws_a_warning(rendered):
+    for entry in ("01 (parser)", "task 01", "01. Task 03 runs after this task", "01 – parser"):
+        findings = rendered.lint(60, (TASK_ONE_TWO, INDEX_DEPENDS, f"**Depends On:** {entry}\n"))
+        assert _of_task(findings, TASK_ONE_TWO) == [("WARNING", TASK_ONE_TWO)], (entry, findings)
+    # A number that a note's own comma list cuts off is no entry.
+    note = (TASK_ONE_ONE, NO_DEPENDS, "**Depends On:** - (see tables 1, 2 and 4)\n")
+    assert _of_task(rendered.lint(60, note), TASK_ONE_ONE) == []
+
+
+def test_check60_a_bracketed_note_is_no_part_of_an_entry(rendered):
+    cut_off = (TASK_ONE_TWO, INDEX_DEPENDS, "**Depends On:** - (uses rows 3, 1 and 4)\n")
+    findings = rendered.lint(60, cut_off, appends=[_contract_keys("QZX-S01-01-01", "QZX-S01-01-02")])
+    assert _of_task(findings, TASK_ONE_TWO) == [("ERROR", TASK_ONE_TWO)], findings
+    noted = (TASK_TWO_ONE, SPRINT_TWO_DEPENDS, SPRINT_TWO_DEPENDS.rstrip("\n") + " (the parser)\n")
+    assert _of_task(rendered.lint(60, noted), TASK_TWO_ONE) == []
+
+
+def test_check60_the_write_back_reads_a_bracketed_note_the_same_way(rendered):
+    files = {p.relative_to(rendered.template).as_posix(): p.read_text(encoding="utf-8")
+             for p in rendered.template.rglob("*.md")}
+    cell = "07 (uses rows 3, 1 and 4)"
+    for rel, old in ((TASK_ONE_TWO, INDEX_DEPENDS), (ORCHESTRATION_ONE, INDEX_ROW), (SPRINT_ONE_PLAN, INDEX_ROW)):
+        assert files[rel].count(old) == 1, (rel, old)
+        new = f"**Depends On:** {cell}\n" if rel == TASK_ONE_TWO else INDEX_ROW.replace("| 01 |", f"| {cell} |")
+        files[rel] = files[rel].replace(old, new)
+    pairs = [("QZX-S01-01-01", "QZX-S01-01-02", "a register row")]
+    findings = scaffold_depends.depends_writeback(files, "QZX", pairs=pairs)[2]
+    assert len(findings) == 1 and "Depends On has no 01" in findings[0], findings
+
+
+def test_check60_an_output_qualifier_or_a_locator_folder_is_read_as_the_file(rendered):
+    row = TASK_ONE_ONE_READ.split(" 4.0", 1)[0]
+    for output, read, expected in (
+        ("**Output:** `src/orchard/parse.py#Rows`\n", "src/orchard/parse.py", [("ERROR", TASK_ONE_TWO)]),
+        ("**Output:** `parse.py` and `test_parse.py` in `tests/`\n", "tests/test_other.py", []),
+        # A deeper folder beside a bare name stays a product of its own.
+        ("**Output:** `CLAUDE.md`, `src/orchard/gen/`\n", "src/orchard/gen/a.py", [("ERROR", TASK_ONE_TWO)]),
+    ):
+        found = _unlisted_reader(rendered, TASK_ONE_TWO, INDEX_DEPENDS, row, read,
+                                 (TASK_ONE_ONE, PARSE_OUTPUT, output))
+        assert found == expected, (output, read, found)
+
+
+def test_check60_a_step_heading_backs_the_entry(rendered):
+    produced = (TASK_ONE_ONE, PARSE_OUTPUT, "**Output:** `tools/gen.py`\n")
+    steps = f"{STEPS_HEADING}\n\n### Step 1: run `tools/gen.py`\n"
+    findings = rendered.lint(60, produced, (TASK_ONE_TWO, STEPS_HEADING, steps))
+    assert _of_task(findings, TASK_ONE_TWO) == [], findings
+
+
+def test_check60_a_node_id_or_a_fenced_command_backs_the_entry(rendered):
+    produced = (TASK_ONE_ONE, PARSE_OUTPUT, "**Output:** `tests/test_parse.py`\n")
+    for step in ("Run `pytest tests/test_parse.py::TestA`.",
+                 "Run:\n\n   ```bash\n   python -m pytest tests/test_parse.py::TestA -q\n   ```"):
+        findings = rendered.lint(60, produced, (TASK_ONE_TWO, STEPS_HEADING, f"{STEPS_HEADING}\n0. {step}\n"))
+        assert _of_task(findings, TASK_ONE_TWO) == [], (step, findings)
 
 
 def _turn_cap(check, text):

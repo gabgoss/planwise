@@ -397,6 +397,32 @@ def test_cli_config_credits_the_configured_lint_command(tmp_path, capsys):
     assert capsys.readouterr().err.count("NOTE") == 1
 
 
+def test_a_build_counts_as_lint_only_through_the_lint_key(tmp_path, capsys):
+    """A build that is the project's lint counts once build_commands.lint names it."""
+    (tmp_path / ".git").mkdir()  # bounds the config discovery walk to this tree
+    task = (E11_INLINE.replace("widget.py", "Widget.cs")
+            .replace("python -m ruff check /abs/scripts/Widget.cs", "dotnet build"))
+    assert "dotnet build" in task and ".py" not in task
+    path = _write(tmp_path, task)
+    config = tmp_path / "config.yaml"
+    config.write_text('build_commands:\n  lint: "dotnet build"\n', encoding="utf-8")
+    assert lint.main(["--config", str(config), str(path)]) == lint.EXIT_CLEAN
+    config.write_text('build_commands:\n  default: "dotnet build"\n', encoding="utf-8")
+    capsys.readouterr()
+    assert lint.main(["--config", str(config), str(path)]) == lint.EXIT_FINDING
+    (line,) = [l for l in capsys.readouterr().out.splitlines() if "Reviewer Check 035" in l]
+    assert "once build_commands.lint names it" in line
+    assert "a command here starts with that value" in line
+    assert "build_commands.default never counts" in line
+
+
+def test_a_missing_format_half_alone_names_no_lint_key():
+    (message,) = [f.message for f in lint.lint_text(_filled(CODE_OUTPUT), TASK_NAME)
+                  if "Reviewer Check 035" in f.message]
+    assert "no format ({format-cmd}) command" in message
+    assert "build_commands" not in message
+
+
 # --- author placeholders: table cells and labelled lines only ---------------------
 
 _SLOT_RE = re.compile(r"\{cmd_(?:before|after)_\d+\}")
@@ -485,6 +511,10 @@ def test_configured_lint_command_matches_as_a_whole_token_prefix():
     assert not _lint_half(_after_line("make lint src/x.py"), lint_command="make lint")
     assert not _lint_half(_after_line("make lint"), lint_command="make lint")
     assert not _lint_half(_after_line("make build && make lint src/"), lint_command="make lint")
+    # A shell operator ends the command as a space does.
+    for line in ("make lint; echo done", "make lint>lint.log", "make lint|tee lint.log",
+                 "make lint&& make test", "(cd api && make lint)", "(make lint)"):
+        assert not _lint_half(_after_line(line), lint_command="make lint"), line
 
 
 def test_labelled_line_comment_is_no_command_evidence():

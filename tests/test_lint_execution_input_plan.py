@@ -287,11 +287,11 @@ def subject_line(out: str, word: str) -> str:
 # --------------------------------------------------------------------------- registration and base
 
 
-def test_registration_adds_the_ten_word_ids_after_the_core_eight():
+def test_registration_adds_the_ten_word_ids_after_the_core_rules():
     words = [rule.word for rule in lint.RULES]
-    assert len(words) == 18
-    assert words[8:] == plan_rules.WORDS
-    assert words[8:] == [
+    tail = words[-len(plan_rules.WORDS) :]
+    assert tail == plan_rules.WORDS
+    assert tail == [
         "threshold-alignment",
         "cross-tier-propagation",
         "token-reconciliation",
@@ -309,12 +309,12 @@ def test_base_fixture_is_clean_and_every_rule_sees_a_subject(tmp_path, capsys):
     code, out = run(tmp_path, capsys, edited())
     assert code == 0, out
     assert findings(out) == []
-    assert out.splitlines()[0] == "1 EI Parts read, 18 rules run"
+    assert out.splitlines()[0] == f"1 EI Parts read, {len(lint.RULES)} rules run"
     for word in plan_rules.WORDS:
         assert "0 subject(s)" not in subject_line(out, word), out
 
 
-def test_fresh_interpreter_run_prints_eighteen_rules_first(tmp_path):
+def test_fresh_interpreter_run_prints_the_rule_count_first(tmp_path):
     build(tmp_path, edited())
     proc = subprocess.run(
         [
@@ -331,7 +331,7 @@ def test_fresh_interpreter_run_prints_eighteen_rules_first(tmp_path):
         encoding="utf-8",
         check=False,
     )
-    assert proc.stdout.splitlines()[0] == "1 EI Parts read, 18 rules run", proc.stderr
+    assert proc.stdout.splitlines()[0] == f"1 EI Parts read, {len(lint.RULES)} rules run", proc.stderr
     assert proc.stderr == ""
     assert proc.returncode == 0, proc.stdout
 
@@ -360,7 +360,9 @@ def test_missing_plan_module_exits_3_at_run_time(tmp_path):
         check=False,
     )
     assert proc.returncode == 3, proc.stdout + proc.stderr
-    assert proc.stdout.splitlines()[0] == "1 EI Parts read, 9 rules run"
+    # Without the plan module its rules are replaced by the one rule that reports the failed import.
+    core = len(lint.RULES) - len(plan_rules.WORDS)
+    assert proc.stdout.splitlines()[0] == f"1 EI Parts read, {core + 1} rules run"
     assert "cannot import a sibling module" in proc.stderr
     assert "Traceback" not in proc.stderr
 

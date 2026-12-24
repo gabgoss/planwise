@@ -502,6 +502,119 @@ class TestCheck66MeasuredValues(unittest.TestCase):
         self.assertIsNone(lint_module._stated_invariant("# invariant: the same three lines"))
 
 
+class TestDeclaredBase(unittest.TestCase):
+    """A gate runs from its block's declared working directory, and every check
+    that reads the gate's target reads it from that same folder."""
+
+    TASK = "planwise/Plans/P/Exec-P/Sprint-01-A/Session-01-B/TST-S01-01-01-Fixture.md"
+    COUNT_GATE = (
+        'grep -cE "public (string|int|long) (Level|RetentionDays)\\b" src/config.cs'
+        "   # pre-edit: 0 → expect 6"
+    )
+
+    def _lint(self, tmp, gates, declared: str | None = ".", output=None, line_end=b"\n", tail=""):
+        repo = Path(tmp)
+        (repo / ".git").mkdir()
+        (repo / "src").mkdir()
+        (repo / "docs").mkdir()
+        (repo / "src" / "config.cs").write_bytes(b"public int Level { get; set; }" + line_end)
+        (repo / "docs" / "guide.md").write_bytes(b"Guide\n")
+        preamble = f"**Output:** {output}\n\n" if output else ""
+        text = _task_text(after=gates, preamble=preamble)
+        if declared is not None:
+            field = f"## Verification Commands\n\n**Working directory:** `{declared}`\n\n"
+            text = text.replace("## Verification Commands\n\n", field)
+        _write(repo / "planwise" / "Plans" / "P", text + tail, name=self.TASK.split("/P/", 1)[1])
+        return lint_plan(repo / "planwise" / "Plans" / "P")
+
+    def test_repo_relative_gate_runs_from_the_repository_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            found = _of(self._lint(tmp, [self.COUNT_GATE]), 66)
+        self.assertEqual([f["severity"] for f in found], ["ERROR"], found)
+        self.assertIn("measures 1", found[0]["message"])
+
+    def test_named_folder_is_the_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -c 'Level' config.cs   # pre-edit: 0 → expect 2"
+            found = _of(self._lint(tmp, [gate], declared="src"), 66)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("measures 1", found[0]["message"])
+
+    def test_no_field_keeps_the_plan_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            found = _of(self._lint(tmp, [self.COUNT_GATE], declared=None), 66)
+        self.assertEqual(found, [])
+
+    def test_unresolved_base_keeps_the_plan_root(self):
+        # The plan root is two folders above the repository's src/ file.
+        for declared in ("no/such/folder", "{dir}"):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as tmp:
+                gate = "grep -c 'public' ../../../src/config.cs   # pre-edit: 0 → expect 2"
+                found = _of(self._lint(tmp, [gate], declared=declared), 66)
+                self.assertEqual(len(found), 1, found)
+
+    def test_target_check_reads_the_file_the_gate_reads(self):
+        # Check 9 reports ERROR only when it can read the CRLF target.
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -c '}$' src/config.cs   # expect 1"
+            found = _of(self._lint(tmp, [gate], line_end=b"\r\n"), 9)
+        self.assertEqual([f["severity"] for f in found], ["ERROR"], found)
+
+    def test_sweep_over_a_folder_without_the_new_files_is_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -rn 'Level' docs/   # expect 0"
+            found = _of(self._lint(tmp, [gate], output="`src/new.cs` (new)"), 4)
+        self.assertEqual(found, [])
+
+    def test_sweep_over_a_folder_above_the_task_does_not_read_a_repo_path_as_its_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -rn 'Level' planwise/   # expect 0"
+            found = _of(self._lint(tmp, [gate], output="`src/new.cs` (new)"), 4)
+        self.assertEqual(found, [])
+
+    def test_sweep_over_a_folder_holding_the_tasks_outputs_fires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -rn 'Level' planwise/   # expect 0"
+            found = _of(self._lint(tmp, [gate], output="`Outputs/report.md` (new)"), 4)
+        self.assertEqual(len(found), 1, found)
+
+    def test_plugin_root_output_is_read_as_the_gate_target_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -rn 'Level' {plugin_root}/references/   # expect 0"
+            found = _of(self._lint(tmp, [gate], output="`{plugin_root}/references/new.md` (new)"), 4)
+        self.assertEqual(len(found), 1, found)
+
+    def test_output_folder_that_holds_the_target_fires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -rn 'Guide' docs/   # expect 0"
+            found = _of(self._lint(tmp, [gate], output="`docs/` (new)"), 4)
+        self.assertEqual(len(found), 1, found)
+
+    def test_unresolved_folder_is_reported_without_a_path_to_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = "grep -c 'public' config.cs   # expect 1"
+            found = _of(self._lint(tmp, [gate], declared="srcc"), 34)
+        self.assertEqual([f["severity"] for f in found], ["UNCERTAIN"], found)
+
+    def test_each_section_runs_from_its_own_folder(self):
+        second = (
+            "\n## Verification Commands\n\n**Working directory:** `docs`\n\n"
+            "> [!verify] Before / After Commands\n"
+            + _fence(["grep -c 'Guide' guide.md   # pre-edit: 0 → expect 2"], "After")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            first = "grep -c 'Level' config.cs   # pre-edit: 0 → expect 2"
+            found = _of(self._lint(tmp, [first], declared="src", tail=second), 66)
+        self.assertEqual(len(found), 2, found)
+
+    def test_sweep_over_the_new_files_fires(self):
+        for target in ("src/", "."):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                gate = f"grep -rn 'Level' {target}   # expect 0"
+                found = _of(self._lint(tmp, [gate], output="`src/new.cs` (new)"), 4)
+                self.assertEqual([f["severity"] for f in found], ["ERROR"], found)
+
+
 class TestCheck1SessionState(unittest.TestCase):
     """Check 1 reads the live tree as the pre-edit state, so it runs only in a
     session the Master Plan marks NOT STARTED or does not track."""

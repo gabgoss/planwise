@@ -1087,6 +1087,62 @@ class TestWriteEstimates(unittest.TestCase):
         self.assertEqual(tsw._section_span(self.project / "kit" / "guide.md", "9", "9"),
                          "§9 heading not found")
 
+    def test_section_span_reads_the_execution_input_heading_form(self):
+        # The heading line comes from the template an Execution Input is built from.
+        template = Path(tsw.__file__).resolve().parent.parent / "templates" / "execution-input.md"
+        shape = next(line for line in template.read_text(encoding="utf-8").splitlines()
+                     if line.startswith("## Section 1:"))
+        two, twelve = (shape.replace("Section 1:", f"Section {n}:")
+                       .replace("{Topic}", "Topic")
+                       .replace("{comma-separated task numbers}", "1")
+                       for n in (2, 12))
+        first = f"{two}\n\nbody\n\n"
+        second = f"{twelve}\n\nmore\n"
+        ei = self.project / "kit" / "DM-S01-Execution-Input.md"
+        ei.write_text(f"# EI\n\n{first}{second}", encoding="utf-8", newline="\n")
+        spans = [tsw._section_span(ei, key, key) for key in ("2", "12")]
+        self.assertEqual([span[2] for span in spans],
+                         [len(first.encode()), len(second.encode())])
+        _lines, report = self._price_guide_rows("`kit/DM-S01-Execution-Input.md` §2")
+        self.assertEqual(report["left"], [])
+        self.assertEqual(self._row_cells(1)[2], tsw._fmt_kib(len(first.encode())))
+
+    def test_a_copied_heading_does_not_end_or_rename_an_input_section(self):
+        # The extractor copies source text verbatim, headings and their levels too.
+        first = ("## Section 1: Rules (Tasks 1)\n\n# 2. A Copied Data Model\n\n"
+                 "## 2. A Copied Rule\n\n## Section Map\n\n## Cross-References\n\n"
+                 "## Verification Commands\n\nrun\n\n")
+        last = ("## Section 2: Targets (Tasks 1)\n\n# Copied Document Title\n\n"
+                "## Data Quality Caveats\n\nmore\n\n## Verification Commands\n\nmore\n\n")
+        refs = "## Cross-References\n\n| 1 | Spec #1 |\n"
+        ei = self.project / "kit" / "DM-S01-Execution-Input-Part-1-Rules.md"
+        for tail in (refs, "## Data Quality Caveats\n\nnone\n\n" + refs, ""):
+            with self.subTest(tail=tail[:20]):
+                ei.write_text(f"# EI\n\n{first}{last}{tail}", encoding="utf-8", newline="\n")
+                self.assertEqual(
+                    [tsw._section_span(ei, key, key)[2] for key in ("1", "2")],
+                    [len(first.encode()), len(last.encode())])
+                self.assertEqual(tsw._section_span(ei, "1", "2")[2],
+                                 len((first + last).encode()))
+        # Two headings of the word form with one number are still ambiguous.
+        ei.write_text(f"# EI\n\n{last}{last}", encoding="utf-8", newline="\n")
+        self.assertEqual(tsw._section_span(ei, "2", "2"), "§2 names 2 headings")
+
+    def test_a_section_that_another_part_holds_is_not_read_from_a_copied_heading(self):
+        ei = self.project / "kit" / "DM-S01-Execution-Input-Part-1-Rules.md"
+        ei.write_text("# EI\n\n## Section 1: Rules\n\n## 2. A Copied Rule\n\n### 2.1 Detail\n\nb\n",
+                      encoding="utf-8", newline="\n")
+        self.assertEqual(tsw._section_span(ei, "2", "2"), "§2 heading not found")
+        # A dotted key names a subsection inside a section, so it still resolves.
+        self.assertIsInstance(tsw._section_span(ei, "2.1", "2.1"), tuple)
+
+    def test_another_document_keeps_the_heading_level_rule(self):
+        first = "## Section 1: Setup\n\na\n\n"
+        doc = self.project / "kit" / "manual.md"
+        doc.write_text(f"{first}## Appendix\n\nb\n\n## Section 2: Use\n\nc\n",
+                       encoding="utf-8", newline="\n")
+        self.assertEqual(tsw._section_span(doc, "1", "1")[2], len(first.encode()))
+
     def test_command_corpus_row_is_left_as_authored(self):
         report = self._run()
         self.assertEqual(self._row_cells(4)[2:4], ["0.4", "~0.2K"])

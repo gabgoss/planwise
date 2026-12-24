@@ -39,7 +39,7 @@ Discard the directory after the author returns and the caller has read the statu
 
 Use this path for candidates from a source document.
 
-1. Write one candidate block per candidate: label, claim, cited paths, acceptance criteria and source document.
+1. Write one candidate block per candidate: label, claim, cited paths, acceptance criteria and source document. Add a `title:`, `priority:` or `abbrev:` line for each value the user confirmed or the workflow fixes. The preflight copies each line into its fact sheet, and the author files it unchanged.
 2. Dispatch `backlog-preflight` once in `file` mode with every candidate block.
 3. Read the fact sheet. A `HOLDS` block goes on to a planner. Every other disposition skips the planner (see section 6).
 4. Dispatch `backlog-planner` once per `HOLDS` block. Independent planners may run in parallel, each under its own dispatch name. A dispatch that returns no status block follows section 5.
@@ -88,7 +88,7 @@ Spawn the planner in the foreground with a `name:` of the form `planner-{id-or-l
 | Path | Item context | Question, options, recommendation and reason |
 |---|---|---|
 | Refine | The item file's frontmatter `title`, and its `## Summary`, or its `## Problem` when `## Summary` is empty | The design file's `QUESTIONS:` line |
-| File | The accepted candidate's title and problem, and the `EVIDENCE` line of its preflight block | The design file's `QUESTIONS:` line |
+| File | The candidate block's `title:` line, or its label when it has none, its claim, and the `EVIDENCE` line of its preflight block | The design file's `QUESTIONS:` line |
 
 The reason is the text after the recommendation letter on the `QUESTIONS:` line.
 

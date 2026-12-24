@@ -32,6 +32,7 @@ REVIEWED_CROSS_REFERENCES = {
 UNROUTED_SPLIT_HANDLERS = {
     "backlog.md",  # a list names the flag or mode that reads each Part
     "doctor.md",  # a Parts table names the stages each Part holds
+    "plan-scaffolding.md",  # Step 4 names the Part the fan-out path reads
     "run.md",  # Part 2 is read only in an auto run, at the headings each step names
     "upgrade.md",  # a Parts table routes by topic and step range, with no mode
 }

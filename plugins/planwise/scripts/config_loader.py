@@ -13,9 +13,12 @@ import re
 import sys
 from pathlib import Path
 
+import yaml_fallback
 from install_check import main_checkout_root
+from pyyaml_remedy import pyyaml_install_command
+from yaml_fallback import split_inline_comment as _split_inline_comment
 
-# Try yaml import; fall back to regex extraction
+# Try yaml import; fall back to the built-in subset reader
 try:
     import yaml
 
@@ -133,6 +136,18 @@ def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | 
         current = current.parent
 
 
+class UnreadableConfigExit(SystemExit):
+    """The exit for a config the built-in reader refuses, after its message is on stderr.
+
+    A caller that reads a `SystemExit` from `load_config` as "no config" catches
+    this first. `message` holds the line that was printed.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(1)
+        self.message = message
+
+
 class ConfigWriteError(RuntimeError):
     """A config.yaml write produced an unparseable file and was rolled back."""
 
@@ -151,9 +166,9 @@ def write_config_checked(config_path, text: str) -> None:
 
     When PyYAML is unavailable the parse check degrades to a documented no-op —
     the write proceeds unverified, mirroring the HAS_YAML fallbacks elsewhere in
-    this module. Verification needs a real parser: the minimal
-    `_parse_yaml_simple` reader above accepts malformed input silently and would
-    hand back a false all-clear.
+    this module. Verification needs a real parser: `yaml_fallback` reads a subset
+    and refuses the rest, so it cannot tell a broken file from a valid one that
+    it does not read.
     """
     path = Path(config_path)
     try:
@@ -279,35 +294,6 @@ def _block_value_end(text: str, line_end: int, key_indent: int) -> int:
     return end if saw_child else line_end
 
 
-def _split_inline_comment(s: str) -> tuple[str, str]:
-    """Split a YAML value fragment into (body, comment).
-
-    The comment starts at the first `#` that is preceded by whitespace and sits
-    outside single- and double-quoted spans. It includes the whitespace run
-    before the `#`. The comment is "" when there is none. A quote opens a span
-    only at the start of the fragment or after whitespace or one of `[{,:`, so
-    an apostrophe inside a plain word does not open one.
-    """
-    quote = ""
-    prev = ""
-    for i, ch in enumerate(s):
-        if quote:
-            if quote == '"' and ch == "\\":
-                prev = ch
-                continue
-            if ch == quote and not (quote == '"' and prev == "\\"):
-                quote = ""
-        elif ch in "'\"" and (i == 0 or s[i - 1].isspace() or s[i - 1] in "[{,:"):
-            quote = ch
-        elif ch == "#" and i > 0 and s[i - 1].isspace():
-            start = i
-            while start > 0 and s[start - 1].isspace():
-                start -= 1
-            return s[:start], s[start:]
-        prev = ch
-    return s, ""
-
-
 def splice_context_block(text: str, values: dict) -> str:
     """Replace-or-append each (key, value) pair against a `context:` block.
 
@@ -378,203 +364,6 @@ def splice_context_block(text: str, values: dict) -> str:
     return text
 
 
-# A key is a bare word (letters, digits, underscore, hyphen, dot) or a quoted string.
-_YAML_KEY = r"""(?:[a-zA-Z_][\w.-]*|"[^"]*"|'[^']*')"""
-_SECTION_RE = re.compile(rf"^({_YAML_KEY}):\s*$")
-_TOP_SCALAR_RE = re.compile(rf"^({_YAML_KEY}):\s+(.+)$")
-_NESTED_RE = re.compile(rf"^\s+({_YAML_KEY}):\s+(.+)$")
-_RESET_RE = re.compile(rf"^({_YAML_KEY}):\s*(.*)$")
-# A block scalar header: `>` (folded) or `|` (literal), with an optional `-` or `+` chomp indicator.
-_BLOCK_SCALAR_RE = re.compile(r"^([>|])([+-]?)\s*(?:#.*)?$")
-
-
-def _unquote_key(key: str) -> str:
-    """Return `key` without the quotes around it, when it has a matching pair."""
-    if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
-        return key[1:-1]
-    return key
-
-
-def _read_block_scalar(lines: list, start: int, parent_indent: int, style: str, chomp: str):
-    """Read a block scalar whose header sat on line `start - 1` and return (text, next line index).
-
-    The body is every following line that is blank or indented deeper than the header's key.
-    `>` folds a run of non-blank lines into one line joined by spaces, and each blank line
-    between runs becomes a newline. `|` keeps its lines. Chomping follows YAML: the default
-    keeps one final newline, `-` keeps none and `+` keeps every trailing blank line. A folded
-    scalar gives no special treatment to a more-indented line, and an explicit indentation
-    indicator (`|2`) is not read.
-    """
-    end = start
-    while end < len(lines):
-        raw = lines[end]
-        if raw.strip() and len(raw) - len(raw.lstrip()) <= parent_indent:
-            break
-        end += 1
-    body = lines[start:end]
-    first = next((raw for raw in body if raw.strip()), None)
-    block_indent = len(first) - len(first.lstrip()) if first is not None else 0
-    content = [raw[block_indent:].rstrip() if raw.strip() else "" for raw in body]
-    trailing = 0
-    while content and content[-1] == "":
-        content.pop()
-        trailing += 1
-    if style == "|":
-        text = "\n".join(content)
-    else:
-        text, blanks = "", 0
-        for piece in content:
-            if piece == "":
-                blanks += 1
-            elif not text and not blanks:
-                text = piece
-            elif blanks:
-                text += "\n" * blanks + piece
-                blanks = 0
-            else:
-                text += " " + piece
-    if content:
-        text += "" if chomp == "-" else "\n" + ("\n" * trailing if chomp == "+" else "")
-    elif chomp == "+":
-        text = "\n" * trailing
-    return text, end
-
-
-def _scalar_value(raw: str, lines: list, next_index: int, key_indent: int):
-    """Return (value, next line index) for the text after a `key:` on a line.
-
-    A block scalar header reads the lines under it. Anything else is a plain or quoted scalar.
-    """
-    value = raw.strip()
-    block = _BLOCK_SCALAR_RE.match(value)
-    if block:
-        return _read_block_scalar(lines, next_index, key_indent, block.group(1), block.group(2))
-    return _coerce(value.strip("'\"")), next_index
-
-
-def _read_child_mapping(lines: list, start: int, key_indent: int):
-    """Read the `key: value` lines indented under a key-only line, or return None.
-
-    Returns (dict, next line index) when every line under the key is a `key: value` line at
-    one indent, one level deep. Any other shape (a list, a deeper level, a stray line) returns
-    None, and the caller leaves the key to the older single-level reading.
-    """
-    children: dict = {}
-    child_indent = None
-    index = start
-    while index < len(lines):
-        raw = lines[index]
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
-            index += 1
-            continue
-        indent = len(raw) - len(raw.lstrip())
-        if indent <= key_indent:
-            break
-        match = _NESTED_RE.match(raw)
-        if match is None or (child_indent is not None and indent != child_indent):
-            return None
-        child_indent = indent
-        children[_unquote_key(match.group(1))], index = _scalar_value(match.group(2), lines, index + 1, indent)
-    return (children, index) if children else None
-
-
-def _parse_yaml_simple(text: str) -> dict:
-    """Minimal YAML parser for the config.yaml format when PyYAML is not installed.
-
-    It reads top-level scalars, sections with `key: value` entries one level down, and
-    lists. A key may be a bare word with hyphens or dots, or quoted. A value may be a block
-    scalar (`>` or `|`). A section entry may itself be a mapping of `key: value` lines one
-    level deeper. It does not read flow collections, anchors, multi-line plain or quoted
-    scalars, or a mapping nested more than one level below a section entry. Those shapes keep
-    the older, lossy reading.
-    """
-    result: dict = {}
-    current_section = None
-    lines = text.replace("\r\n", "\n").split("\n")
-    index = 0
-
-    while index < len(lines):
-        line = lines[index]
-        index += 1
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip())
-
-        # An indented key with no value, whose lines below are `key: value` pairs, is a
-        # mapping inside the current section. Checked before the section-header test below,
-        # which reads `stripped` and would turn this key into a new top-level section.
-        if indent > 0 and current_section is not None and isinstance(result[current_section], dict):
-            sub_match = _SECTION_RE.match(stripped)
-            sub = _read_child_mapping(lines, index, indent) if sub_match else None
-            if sub is not None:
-                result[current_section][_unquote_key(sub_match.group(1))], index = sub
-                continue
-
-        # Top-level key with nested content (ends with ':' and no value)
-        section_match = _SECTION_RE.match(stripped)
-        if section_match:
-            current_section = _unquote_key(section_match.group(1))
-            result[current_section] = {}
-            continue
-
-        # Top-level key with scalar value
-        top_match = _TOP_SCALAR_RE.match(stripped)
-        if top_match and current_section is None:
-            result[_unquote_key(top_match.group(1))], index = _scalar_value(top_match.group(2), lines, index, 0)
-            continue
-
-        # Nested key-value under a section. Match against the ORIGINAL line —
-        # `stripped` has no leading whitespace, so matching it would silently
-        # flatten nested keys to the top level (dropping the whole section).
-        nested_match = _NESTED_RE.match(line)
-        if nested_match and current_section is not None:
-            key = _unquote_key(nested_match.group(1))
-            result[current_section][key], index = _scalar_value(nested_match.group(2), lines, index, indent)
-            continue
-
-        # List item under a section (also matched against the original line)
-        list_match = re.match(r"^\s+-\s+(.+)$", line)
-        if list_match and current_section is not None:
-            val = list_match.group(1).strip().strip("'\"")
-            if not isinstance(result[current_section], list):
-                result[current_section] = []
-            result[current_section].append(_coerce(val))
-            continue
-
-        # Top-level key starting a new context resets section
-        reset_match = _RESET_RE.match(stripped)
-        if reset_match or re.match(r"^[a-zA-Z_]", stripped):
-            current_section = None
-            if reset_match:
-                key = _unquote_key(reset_match.group(1))
-                if reset_match.group(2).strip().strip("'\""):
-                    result[key], index = _scalar_value(reset_match.group(2), lines, index, indent)
-                else:
-                    current_section = key
-                    result[key] = {}
-
-    return result
-
-
-def _coerce(val: str):
-    """Coerce string values to int, float, or bool where obvious."""
-    if val.lower() in ("true", "yes"):
-        return True
-    if val.lower() in ("false", "no"):
-        return False
-    try:
-        return int(val)
-    except ValueError:
-        pass
-    try:
-        return float(val)
-    except ValueError:
-        pass
-    return val
-
-
 # The generated index file name for each index family. `load_config` carries the
 # same literals as its own `.get(...)` defaults.
 INDEX_NAME_DEFAULTS = {
@@ -599,17 +388,17 @@ def _project_block(config) -> dict:
 def read_config_mapping(config_path: Path) -> dict:
     """Parse a config.yaml into a dict without ever raising or exiting.
 
-    Returns {} when PyYAML is unavailable, the file does not exist (a fresh
-    init seeds files before it writes config.yaml), the file cannot be read,
-    the YAML is invalid, or the document is not a mapping. Unlike
-    `load_config`, this never calls sys.exit(), so it is safe to call before
-    config.yaml exists.
+    Returns {} when the file does not exist (a fresh init seeds files before it
+    writes config.yaml), the file cannot be read, the YAML is invalid, the
+    document is not a mapping, or PyYAML is unavailable and the built-in reader
+    refuses a shape in it. Unlike `load_config`, this never calls sys.exit(), so
+    it is safe to call before config.yaml exists.
     """
-    if not HAS_YAML:
-        return {}
+    parse = yaml.safe_load if HAS_YAML else yaml_fallback.safe_load
+    refusals = (OSError, UnicodeDecodeError, yaml.YAMLError if HAS_YAML else yaml_fallback.UnreadableYaml)
     try:
-        parsed = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        parsed = parse(Path(config_path).read_text(encoding="utf-8"))
+    except refusals:
         return {}
     return parsed if isinstance(parsed, dict) else {}
 
@@ -698,11 +487,16 @@ def load_config(script_path: Path | None = None, *, config_path: Path | None = N
 
     Returns:
         Parsed config dict with resolved paths.
+
+    Without PyYAML, a shape the built-in reader refuses raises ValueError for an
+    in-process caller and raises `UnreadableConfigExit` (exit 1) otherwise. Both
+    messages name the line and the command that installs PyYAML.
     """
     if script_path is None:
         script_path = Path(__file__)
 
-    if config_path is not None:
+    in_process = config_path is not None
+    if in_process:
         explicit_config = Path(config_path)
         if not explicit_config.resolve().exists():
             raise FileNotFoundError(f"config.yaml not found at {explicit_config.resolve()}")
@@ -740,7 +534,17 @@ def load_config(script_path: Path | None = None, *, config_path: Path | None = N
     if HAS_YAML:
         config = yaml.safe_load(raw) or {}
     else:
-        config = _parse_yaml_simple(raw)
+        try:
+            config = yaml_fallback.safe_load(raw) or {}
+        except yaml_fallback.UnreadableYaml as exc:
+            message = (
+                f"{config_path}: {exc}. The built-in config reader cannot read this. "
+                f"Install PyYAML: {pyyaml_install_command(config_path.parent.parent)}"
+            )
+            if in_process:
+                raise ValueError(message) from exc
+            print(f"Error: {message}", file=sys.stderr)
+            raise UnreadableConfigExit(message) from exc
 
     # A document that is not a mapping (a list or a scalar) carries no keys.
     if not isinstance(config, dict):
@@ -789,8 +593,8 @@ def load_config(script_path: Path | None = None, *, config_path: Path | None = N
     config["_plan_build_dir"] = config["_plans_dir"] / PLAN_BUILD_DIRNAME
     config["_plans_index"] = config["_plans_dir"] / resolve_index_name(config, "plans")
 
-    # The simple parser turns an empty top-level key into {}, so anything that
-    # is not a non-empty list of strings counts as absent.
+    # Only a non-empty list of strings is kept. An empty key, a mapping or a
+    # list of other values counts as absent.
     plan_statuses = config.get("plan_statuses")
     if isinstance(plan_statuses, list) and plan_statuses and all(isinstance(s, str) for s in plan_statuses):
         config["plan_statuses"] = list(plan_statuses)

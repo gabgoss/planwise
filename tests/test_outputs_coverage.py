@@ -278,3 +278,34 @@ def test_orchestration_template_states_the_tasks_separator():
     text = ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8")
     line = next(ln for ln in text.splitlines() if "outputs_coverage.py" in ln and " named " in ln)
     assert "with spaces, never commas" in line
+
+
+def test_comma_glued_terminal_names_exit_two_and_name_the_separator(tmp_path):
+    out = _outputs(tmp_path, ["a.md", "b.md"])
+    t = _task(tmp_path / "t.md", [])
+    # an unquoted "a, b" keeps the comma on the first token, a quoted one is a single token
+    for names in (["a.md,b.md"], ["a.md,", "b.md"], ["a.md, b.md"]):
+        for side in ("producer", "receiver"):
+            r = _run("named", "--outputs", str(out), "--tasks", str(t), "--side", side, "--terminal", *names)
+            assert r.returncode == 2, r.stdout
+            assert "error: --terminal name holds a comma:" in r.stdout
+            assert "not commas" in r.stdout
+            assert "not in the listing" not in r.stdout
+            assert "Traceback" not in r.stderr
+    r = _run("named", "--outputs", str(out), "--tasks", str(t), "--side", "producer", "--terminal", "a.md", "b.md")
+    assert r.returncode == 0, r.stdout
+    assert "terminal: a.md" in r.stdout and "terminal: b.md" in r.stdout
+
+
+def test_listed_terminal_name_with_comma_is_not_refused(tmp_path):
+    out = _outputs(tmp_path, ["a,b.md"])
+    t = _task(tmp_path / "t.md", [])
+    r = _run("named", "--outputs", str(out), "--tasks", str(t), "--side", "producer", "--terminal", "a,b.md")
+    assert r.returncode == 0, r.stdout
+    assert "terminal: a,b.md" in r.stdout
+
+
+def test_orchestration_template_states_the_terminal_separator():
+    text = ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8")
+    line = next(ln for ln in text.splitlines() if "outputs_coverage.py" in ln and " named " in ln)
+    assert "the names after `--terminal`, with spaces, never commas" in line

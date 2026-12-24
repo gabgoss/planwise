@@ -122,8 +122,10 @@ Commands (run with `python -B`):
           SESSIONS: sprint=<n> plan=<n>
         `sprint=` holds one count for each sprint with a named session, in sprint order.
         The Master Plan totals, such as its Write-Sets rows, are not printed. A printed
-        line that still holds a FILL marker adds one `NOTE:` line and exit 1. The report
-        ends as `build` does.
+        line that still holds a FILL marker adds one `NOTE:` line and exit 1. The new task
+        files, their Orchestrations and the printed blocks take the derived `Depends On`
+        entries. A built task that an added task produces for gets one `NOTE:` line for
+        each line that would change, and exit 1. The report ends as `build` does.
 
     register --plan-name NAME --abbrev ABBREV --design FILE --chain ID --config FILE
           [--date YYYY-MM-DD] [--skip-index] [--plan-mode-file]
@@ -189,7 +191,9 @@ a key outside a document block; a key given twice in one doc; a doc id given twi
 a fence still open at the end of a file; a body inside the span of a section body;
 a body for a footer section that restates the file footer; a section body with text
 over a heading whose span holds no marker, because it would replace template text
-nobody asked for. A marker under a child H3 counts for its H2. `UNASKED_EXEMPT`
+nobody asked for; a task with no missing Execution Steps marker whose `**Runs In:**`
+line does not exempt it, by `lint_plan_strategy.task_marker`, because its cited step is absent or
+names no agent, skill or user. A marker under a child H3 counts for its H2. `UNASKED_EXEMPT`
 names the exempt sections, whose H3 children are exempt too. A body the plan held
 before this check is grandfathered: `lint` and `build` print one `NOTE:` line for it
 instead, exit as before, and the build keeps the body. The manifest decides which
@@ -245,7 +249,8 @@ not in the set, because a reading or measuring task still uses them. A value tha
 neither true nor false is a lint error, and every command refuses it. A task that
 names one of these headings in its own `omit_sections` is cut once.
 
-Manifest guard: the manifest maps each written path to its sha256. A rebuild reads it
+Manifest guard: the manifest maps each written path to its sha256, taken with CRLF
+folded to LF, so a CRLF checkout of a built tree is no hand edit. A rebuild reads it
 first. When a listed file differs or is gone, or a new path would land on a file the
 manifest does not list, `build` prints one `CHANGED: <path>` line each and exits 2.
 A folder that holds files but has no manifest refuses the same way. --force overwrites
@@ -355,6 +360,7 @@ sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import scaffold_plan as sp
+from lint_plan_strategy import task_marker
 
 BUILD_KEYS = ("meta", "omit_sections", "omit_code_sections", "output_k", "working_k")
 AUTO_ESTIMATE = "auto"
@@ -374,7 +380,8 @@ SESSION_RE = re.compile(r"^(S\d{2,}-\d{2,})(?!\d)")
 OMIT_KINDS = ("orchestration", "task")
 CONDITIONAL_RE = re.compile(r"<!--.*\bCONDITIONAL\b")
 REQUIRED_TAIL_RE = re.compile(r"\s*\(Required (?:when|for)\b.*\)\s*$")
-SEPARATOR = "---"
+SEPARATOR = sp.SEPARATOR
+footer_separator = sp.footer_separator  # the render, the build and the lint read one footer rule
 # {omittable heading: the start of the first line under it that is not the section's own text}
 FIRST_KEPT_LINES = {
     "Schema Pin": "> [!constraint] No `~?` Placeholders in Token Estimates",
@@ -547,19 +554,11 @@ def span_end(levels, k, total):
     return next((j for j, level in levels.items() if j > k and level <= levels[k]), total)
 
 
-def footer_separator(lines, start, end):
-    """The index of the last `---` outside a fence in lines[start:end] that has text after it, else `end`.
-
-    That `---` opens the file footer (`**Next Step:**`, `*Last Updated:*`) of a span that
-    runs to end of file. The footer belongs to the file, not to the section above it.
-    """
-    last_text = max((j for j in range(start, end) if lines[j].strip()), default=-1)
-    depth, found = (), end
-    for j in range(start, end):
-        if not depth and lines[j].strip() == SEPARATOR and j < last_text:
-            found = j
-        depth = sp.fence_step(lines[j], depth)
-    return found
+def footer_leads(text):
+    """The label that opens each line of the file footer, such as `**Next Step:` or `*Last Updated:`."""
+    lines = text.split("\n")
+    tail = lines[footer_separator(lines, 0, len(lines)) + 1:]
+    return [ln.split(":", 1)[0] + ":" if ":" in ln else ln for ln in tail if ln.strip()]
 
 
 def section_end(lines, levels, k):
@@ -616,7 +615,8 @@ class DocIdError(ValueError):
 def doc_index(files, templates_dir=sp.DEFAULT_TEMPLATES):
     """{doc id: {"headings": [...], "markers": [(name, H2, H3), ...], "nested": [...], "footers": [...], "kind": ...}}.
 
-    `footers` names the headings whose section stops at the file footer. The order is tree order.
+    `footers` names the headings whose section stops at the file footer. `footer_leads` opens each
+    footer line, and is empty when `footers` is. The order is tree order.
     Raise DocIdError when two files share a doc id.
     """
     sets = sp.template_heading_sets(templates_dir)
@@ -630,7 +630,10 @@ def doc_index(files, templates_dir=sp.DEFAULT_TEMPLATES):
         owners[doc] = rel
         kind = sp.file_kind(rel)
         headings, markers, nested, footers = scan_doc(text, sets[kind][0])
-        index[doc] = {"headings": headings, "markers": markers, "nested": nested, "footers": footers, "kind": kind}
+        index[doc] = {"headings": headings, "markers": markers, "nested": nested, "footers": footers,
+                      "footer_leads": footer_leads(text) if footers else [], "kind": kind,
+                      # a task's text, so the lint can read the marker against the authored steps
+                      "skeleton": (text, sets[kind][0]) if kind == "task" else None}
     return index
 
 
@@ -1059,13 +1062,15 @@ def key_errors(doc, body, info, recorded=None, kept=()):
 def footer_errors(doc, body, info):
     """One error per body of a footer section that restates the file footer after its last `---`.
 
-    The build keeps the footer, so a body that carries it would render the footer twice.
-    `info` may lack the "footers" key, which reads as no footer section.
+    The build keeps the footer, so a body that carries it would render the footer twice. Other
+    text after a `---` is the body's own. `info` may lack the "footers" key, which reads as no
+    footer section.
     """
-    errors = []
+    errors, leads = [], tuple(info.get("footer_leads", ()))
     for heading in info.get("footers", ()):
         lines = body["sections"].get(heading, "").split("\n")
-        if footer_separator(lines, 0, len(lines)) < len(lines):
+        tail = lines[footer_separator(lines, 0, len(lines)) + 1:]
+        if any(ln.startswith(leads) for ln in tail):
             errors.append(f"doc={doc} key=section: {heading}: the body restates the file footer after its last ---; "
                           "the build keeps the footer, so remove it from the body")
     return errors
@@ -1166,10 +1171,17 @@ def lint_bodies(index, docs, load_errors=(), session=None, known=None, granted=N
     for doc, info in index.items():
         group = session_of(doc)
         seen = None if known is None else known.get(doc)
-        for name, k, h2, h3 in missing_keys(docs.get(doc), info):
+        absent = missing_keys(docs.get(doc), info)
+        for name, k, h2, h3 in absent:
             groups[group].append(f"doc={doc} marker={name} [{k}] under {h2 or 'none'}/{h3 or 'none'}")
             if seen is not None and name not in seen:
                 added.setdefault(group, []).append(f"doc={doc} marker={name} [{k}] {ADDED_REASON}")
+        # A step still to be written cannot be judged. A marker missing elsewhere does not matter.
+        if info.get("skeleton") and not any(h2 == "## Execution Steps" for _name, _k, h2, _h3 in absent):
+            text, patterns = info["skeleton"]
+            marker = task_marker(apply_doc(text, docs.get(doc), patterns)[0])
+            if marker and marker[2]:
+                errors.append((group, f"doc={doc} key=runs_in: **Runs In:** {marker[2]}"))
     for group, _msg in errors:
         groups.setdefault(group, [])
     wanted = [g for g in groups if session in (None, g)]
@@ -1377,7 +1389,8 @@ def known_markers(old, index, docs):
 
 
 def file_hash(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    """sha256 of the file's bytes with CRLF folded to LF, so a checkout's line endings never count as an edit."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def store_manifest(path, hashes, stale, markers=None, granted=None):

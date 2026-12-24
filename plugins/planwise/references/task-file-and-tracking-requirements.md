@@ -22,7 +22,7 @@ Every Task file MUST follow this structure:
 **Task ID:** {Abbrev}-S{XX}-{YY}-{##}
 **Agent:** {Haiku|Sonnet|Opus}
 **Estimated Tokens:** ~{X}K
-**Depends On:** {task numbers or "-"}
+**Depends On:** {task numbers for same-session producers; "cross-session: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier session of the SAME sprint; "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier sprint; or "-"}
 **Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`
 
 ---
@@ -243,7 +243,7 @@ Task file Required Context sections and Execution Steps are subject to the rules
 
 **Cross-sprint dependency mirroring:**
 
-When a task's Required Context cites files from another sprint or session, the task's `Depends On` field MUST mirror those reads with `cross-sprint:` or `cross-session:` prefixes:
+When a task's Required Context cites files that a task in another sprint or session writes, the task's `Depends On` field MUST mirror those reads with `cross-sprint:` or `cross-session:` prefixes:
 
 | Required Context references... | Depends On entry |
 |--------------------------------|------------------|
@@ -268,30 +268,32 @@ When a task's Required Context cites files from another sprint or session, the t
 #### Reviewer Check 037 — Cross-Sprint Required Context Mirrored in Depends On
 
 - **Severity / Role / Type:** BLOCKER | Dependency Reviewer | NEW
-- **What:** Required Context citations to files in OTHER sprints MUST be mirrored in `Depends On` with `cross-sprint:` prefix.
-- **Detection:** Classify Required Context by sprint; grep `Depends On` for `cross-sprint:\s*\{Abbrev\}-S\d+`. Cross-sprint cited without prefix → BLOCKER.
+- **What:** A Required Context citation to a file that a task in ANOTHER sprint writes MUST be mirrored in `Depends On` with the `cross-sprint:` prefix.
+- **Detection:** Classify Required Context by sprint. For each file that an earlier task names on its `**Output:**` line, search `Depends On` for `cross-sprint:\s*\{Abbrev\}-S\d+-\d+-\d+`, the producer's full Task ID. A cross-sprint read of such a file with no entry, or with only a sprint or session id → BLOCKER. A file that no task names needs no entry.
 - **Finding template:**
 ```
 [BLOCKER] Cross-sprint dependency not mirrored
 File: {task file path} | Location: Depends On field
-Issue: Required Context cites {cross_sprint_file} but Depends On lacks cross-sprint: prefix
-Fix: Add "cross-sprint: {Abbrev}-S{XX}" per references/task-file-and-tracking-requirements.md §9 | Confidence: HIGH
+Issue: Required Context cites {cross_sprint_file} but Depends On lacks a cross-sprint: entry with the producer's full Task ID
+Fix: Add "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" per references/task-file-and-tracking-requirements.md §9 | Confidence: HIGH
 ```
 
 #### Reviewer Check 038 — Cross-Session Required Context Mirrored in Depends On
 
 - **Severity / Role / Type:** BLOCKER | Dependency Reviewer | NEW
-- **What:** Required Context citations to other sessions (same sprint) MUST use `cross-session:` prefix in `Depends On`.
-- **Detection:** Cross-session cited without `cross-session:` prefix → BLOCKER.
+- **What:** A Required Context citation to a file that a task in another session of the same sprint writes MUST use the `cross-session:` prefix in `Depends On`.
+- **Detection:** Classify Required Context by session. For each file that an earlier task names on its `**Output:**` line, search `Depends On` for `cross-session:\s*\{Abbrev\}-S\d+-\d+-\d+`, the producer's full Task ID. A cross-session read of such a file with no entry, or with only a session id → BLOCKER. A file that no task names needs no entry.
 - **Finding template:**
 ```
 [BLOCKER] Cross-session dependency not mirrored
 File: {task file path} | Location: Depends On field
-Issue: Required Context cites {cross_session_file} but Depends On lacks cross-session: prefix
-Fix: Add "cross-session: {Abbrev}-S{XX}-{YY}" per references/task-file-and-tracking-requirements.md §9 | Confidence: HIGH
+Issue: Required Context cites {cross_session_file} but Depends On lacks a cross-session: entry with the producer's full Task ID
+Fix: Add "cross-session: {Abbrev}-S{XX}-{YY}-{##}" per references/task-file-and-tracking-requirements.md §9 | Confidence: HIGH
 ```
 
-The plan linter runs Reviewer Checks 037 and 038, and the same-session row of the mirroring table, as lint Check 60. It reports an ERROR when `Depends On` omits a producer of a Required Context file, or names it in the wrong form. It reports a WARNING when a `Depends On` entry names a task that writes no file this task reads. A `Cross-Sprint Refs` listing does not satisfy it (`templates/task-file.md`).
+The plan linter runs Reviewer Checks 037 and 038, and the same-session row of the mirroring table, as lint Check 60. A task is a producer when its `**Output:**` line names a file that Required Context reads. A bare root-level file name such as `CLAUDE.md` counts, and it matches only the same bare name. Paths are compared from the project root. A `{plugin_root}` path names the installed plugin, so no task produces it. The `## Contract Keys` rows of the Master Plan and the `## Consumes` rows of a Sprint Plan name required producers too. The build write-back writes their cross-session and cross-sprint entries.
+
+Check 60 reports an ERROR when `Depends On` omits a producer, or names it in the wrong form. A note in brackets, such as `01 (parser)`, is no entry of its own. It reports a WARNING for a `Depends On` entry that nothing backs. A register row backs an entry. So does a file that the named task writes and this task reads, names in an Execution Step or also writes. A `Cross-Sprint Refs` listing does not satisfy the check (`templates/task-file.md`).
 
 **Cross-layer Depends On reconciliation:**
 

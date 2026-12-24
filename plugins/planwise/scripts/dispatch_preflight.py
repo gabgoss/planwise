@@ -8,13 +8,28 @@ when it lists a difference, and 2 on unreadable or missing input.
 ``overlap --candidate <task file> [--running <task file>...]``
     Pass ``--running none``, or omit ``--running``, when no other task is
     running, and the check reports ``disjoint``. ``none`` is the empty-set token.
-    It is accepted only as the sole value, and ``none`` beside a path exits 2. A candidate task's ``**Output:**`` paths intersect a running task's
-    ``**Output:**`` paths. Shared paths are listed per running task.
-    ``output_paths`` is a plain function so a scaffold-time layer check can
-    import it. Cannot see: two spellings of one path (a relative
-    ``Outputs/x.md`` against a longer prefix of the same file) compare unequal.
+    It is accepted only as the sole value, and ``none`` beside a path exits 2.
+    A candidate task's ``**Output:**`` paths are compared with a running task's.
+    Two paths meet when equal or when one ends with the other on a
+    path-component boundary. A folder path, one with a trailing slash, also meets
+    the files under it, except an ``Outputs/`` folder. Each candidate path that meets a running path is
+    listed per running task. ``write_targets`` reads the paths: every
+    path-shaped word of each code span, so a conditional split pair written
+    inside the span counts, and a bare file name takes the folder of the span's
+    first path. Outside code spans it reads a word that holds a slash and names a
+    file or a folder, and a file name with no slash only when nothing else was
+    found. An empty ``**Output:**`` value, or one that
+    ends in a colon, is read with the list under it. A task
+    that yields no path exits 2, unless the value opens with ``none`` or ``n/a``,
+    the declared empty set. A scaffold-time layer check imports
+    ``write_targets``. Cannot see: a file named in words, and two spellings that
+    differ other than by a leading prefix.
 
-``prereq --sprint-plan <plan.md> --sprint-folder <plan folder>``
+``prereq --sprint-plan <plan.md> [--sprint-folder <plan folder>]``
+    The plan folder is the parent of the plan's nearest ``Sprint-NN-*`` folder.
+    Pass ``--sprint-folder`` only to override it. A value that names the plan's
+    own sprint folder, the older pinned form, prints a ``note:`` line and reads
+    the plan folder. Every run that lists a folder prints a ``scope:`` line.
     Reads only the lines under the plan's ``## Prerequisites`` heading that
     name a prerequisite or depends on. A plan with no such heading prints
     ``not run`` and exits 2. Such a line that names a quantifier (all, every,
@@ -54,8 +69,11 @@ when it lists a difference, and 2 on unreadable or missing input.
     holds an ``Outputs`` segment and ends in a file extension) is resolved
     against the live listing. Prints ``required-context output paths: N``,
     then one line per path. ``resolved`` means the path exists beside the task
-    file or exactly one file of that basename sits in an ``Outputs`` folder
-    under the plan root. Otherwise the basename's task-id prefix
+    file, or exactly one file of that basename sits in an ``Outputs`` folder
+    under the plan root. A path whose first segment is neither ``Outputs`` nor
+    ``..`` also resolves when it exists under a folder above the task folder, up
+    to the first folder that holds ``.git``, as a project-root-relative or
+    plan-root-relative path does. Otherwise the basename's task-id prefix
     (``ABC-S01-02-03-``) is matched against every ``Outputs`` folder: one hit
     prints ``drift: {row} -> {live path}``, no hit prints ``missing: {row}``
     (the producer has not written the file), and two or more print
@@ -113,6 +131,17 @@ _TOKEN_SPLIT_RE = re.compile(r"[\s,;()]+")
 _TOKEN_WRAPPERS = "*\"'"
 _OUTPUT_LINE_RE = re.compile(r"^\s*\*\*Output:\*\*")
 _EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]+\Z")
+# A later word of a span is a file only when its extension holds a letter: ``2.1`` is not one.
+_FILE_WORD_RE = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*\Z")
+_ABBREVIATIONS = frozenset({"e.g", "i.e"})
+# An Output value that declares no write at all: it opens with ``none`` or ``n/a``.
+_NO_OUTPUT_RE = re.compile(r"(?:none|n/a)(?=\s*(?:$|[(.,;:–—]|-\s))", re.IGNORECASE)
+# A code span that opens with one of these is a command, and it names no write.
+_COMMAND_WORDS = frozenset({
+    "bash", "claude", "gh", "git", "make", "node", "npm", "npx", "powershell",
+    "pwsh", "py", "pytest", "python", "python3", "ruff", "sh", "uv",
+})
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 _DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _PREREQ_LINE_RE = re.compile(r"\b(prerequisites?|depends on)\b", re.IGNORECASE)
 _QUANTIFIER_RE = re.compile(r"\b(all|every|any)\b", re.IGNORECASE)
@@ -263,9 +292,135 @@ def output_paths(text: str) -> set[str] | None:
     return None
 
 
+def _file_words(text: str) -> list[str]:
+    """The words of ``text`` that name a file or a folder: an extension, or a closing slash."""
+    words = (
+        normalise_path(w.lstrip(_TOKEN_WRAPPERS).rstrip(_TOKEN_WRAPPERS + ".:"))
+        for w in _TOKEN_SPLIT_RE.split(text)
+    )
+    return [w for w in words
+            if w.strip("/") and w.casefold() not in _ABBREVIATIONS
+            and (w.endswith("/") or _FILE_WORD_RE.search(w))]
+
+
+def _span_targets(span: str) -> list[str]:
+    """Every path one code span of an ``**Output:**`` value can name.
+
+    The first word counts as ``output_paths`` reads it. A later word counts when
+    it names a file or a folder, so ``and/or`` in prose is not a path. A later
+    word with no slash takes the folder of the span's first path.
+    """
+    found: list[str] = []
+    folder = ""
+    head = span.split(None, 1)
+    if head and head[0].casefold() in _COMMAND_WORDS:
+        return found
+    first = span_path(span)
+    if first is not None:
+        found.append(normalise_path(first))
+        span = span.split(None, 1)[1] if len(span.split(None, 1)) > 1 else ""
+    for word in _file_words(span):
+        if found and not folder and "/" in found[0]:
+            folder = found[0].rsplit("/", 1)[0]
+        found.append(f"{folder}/{word}" if folder and "/" not in word else word)
+    return found
+
+
+def _output_value(text: str) -> list[str] | None:
+    """The ``**Output:**`` value, with the list under an empty one or one that ends in a colon.
+
+    ``None`` with no Output line.
+    """
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = _OUTPUT_LINE_RE.match(line)
+        if not m:
+            continue
+        value = line[m.end():].strip()
+        if value and not value.endswith(":"):
+            return [value]
+        items: list[str] = []
+        for rest in lines[i + 1:]:
+            if _LIST_ITEM_RE.match(rest):
+                items.append(_LIST_ITEM_RE.sub("", rest))
+            elif items and rest[:1].isspace():
+                items.append(rest.strip())
+            elif rest.strip():
+                break
+        return [value, *items] if value else items
+    return None
+
+
+def write_targets(text: str) -> set[str] | None:
+    """Every path a task's ``**Output:**`` value can write, for a disjointness check.
+
+    Wider than ``output_paths``, which names the declared set: a conditional
+    split pair written inside a span counts here, and so does a path written
+    with no code span. ``None`` when no Output line exists.
+    """
+    values = _output_value(text)
+    if values is None:
+        return None
+    found = {path for value in values for span in _CODE_SPAN_RE.findall(value) for path in _span_targets(span)}
+    outside = [_CODE_SPAN_RE.sub(" ", value) for value in values]
+    if declares_no_output(text):  # a parenthetical there explains; it names no write
+        outside = [_PARENTHETICAL_RE.sub(" ", value) for value in outside]
+    words = [word for value in outside for word in _file_words(value)]
+    found |= {word for word in words if "/" in word}
+    if not found:
+        found = set(words)
+    found = {path for path in found if path.casefold() != "n/a"}
+    return found - _locator_folders(found)
+
+
+def _locator_folders(targets: set[str]) -> set[str]:
+    """Folders that only say where the named files go, so they cover no write of their own.
+
+    A folder is one when the set also holds a bare file name, or a file under it.
+    An ``Outputs/`` folder is kept: it covers nothing (``folder_covers``).
+    """
+    files = [path for path in targets if not path.endswith("/")]
+    bare = any("/" not in path for path in files)
+    return {
+        folder for folder in targets
+        if folder.endswith("/") and not _is_outputs_folder(folder)
+        and (bare or any(f"/{folder}" in f"/{path}" for path in files))
+    }
+
+
+def _is_outputs_folder(folder: str) -> bool:
+    return folder.rstrip("/").rsplit("/", 1)[-1] == "Outputs"
+
+
+def folder_covers(folder: str, path: str) -> bool:
+    """Whether a write target with a trailing slash holds ``path``.
+
+    ``Outputs/`` never does: every task writes its own report there.
+    """
+    return folder.endswith("/") and not _is_outputs_folder(folder) and f"/{folder}" in f"/{path}"
+
+
+def shared_writes(first: set[str], second: set[str]) -> set[str]:
+    """Paths of ``first`` that meet a path of ``second``, or that hold or sit in one of its folders."""
+    return {
+        a for a in first
+        if any(paths_meet(a, b) or folder_covers(a, b) or folder_covers(b, a) for b in second)
+    }
+
+
+def declares_no_output(text: str) -> bool:
+    """Whether the ``**Output:**`` value opens with ``none`` or ``n/a``."""
+    values = _output_value(text)
+    if not values:
+        return False
+    value = values[0].replace("`", "").replace("*", "").strip()
+    return bool(_NO_OUTPUT_RE.match(value))
+
+
 def overlap(candidate: set[str], running: dict[str, set[str]]) -> dict[str, set[str]]:
-    """Shared paths per running task, only for tasks that share at least one."""
-    return {name: candidate & paths for name, paths in running.items() if candidate & paths}
+    """Candidate paths that meet a running task's path, only for tasks with at least one."""
+    shared = {name: shared_writes(candidate, paths) for name, paths in running.items()}
+    return {name: paths for name, paths in shared.items() if paths}
 
 
 def empty_set_token(paths: list[Path], flag: str) -> tuple[list[Path], str | None]:
@@ -293,11 +448,16 @@ def _cmd_overlap(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"error: {exc}")
             return 2
-    parsed = {name: output_paths(text) for name, text in texts.items()}
+    parsed = {name: write_targets(text) for name, text in texts.items()}
     missing = [name for name, paths in parsed.items() if paths is None]
     if missing:
         for name in missing:
             print(f"error: no **Output:** line in {name}")
+        return 2
+    unread = [name for name, paths in parsed.items() if not paths and not declares_no_output(texts[name])]
+    if unread:
+        for name in unread:
+            print(f"error: no output path parsed in {name}")
         return 2
     candidate = parsed.pop(str(args.candidate))
     print(f"candidate output paths: {len(candidate)}")
@@ -341,13 +501,18 @@ def folder_sprints(folder: Path) -> set[int]:
     return out
 
 
+def own_sprint_folder(plan: Path) -> Path | None:
+    """The plan's nearest ``Sprint-NN-*`` folder."""
+    for parent in plan.resolve().parents:
+        if _FOLDER_RE.match(parent.name):
+            return parent
+    return None
+
+
 def own_sprint(plan: Path) -> int | None:
     """The plan's own sprint number, read from its nearest ``Sprint-NN-*`` folder."""
-    for parent in plan.resolve().parents:
-        m = _FOLDER_RE.match(parent.name)
-        if m:
-            return int(m.group(1))
-    return None
+    folder = own_sprint_folder(plan)
+    return int(_FOLDER_RE.match(folder.name).group(1)) if folder else None
 
 
 def derived_members(line: str, listing: set[int], own: int | None) -> set[int]:
@@ -359,15 +524,30 @@ def derived_members(line: str, listing: set[int], own: int | None) -> set[int]:
 
 
 def _cmd_prereq(args: argparse.Namespace) -> int:
+    folder = args.sprint_folder
     try:
         text = args.sprint_plan.read_text(encoding="utf-8")
-        listing = folder_sprints(args.sprint_folder)
+        own_folder = own_sprint_folder(args.sprint_plan)
+        if folder is None:
+            if own_folder is None:
+                print("not run: the Sprint Plan is in no Sprint-NN folder, so pass --sprint-folder with the plan folder")
+                return 2
+            folder = own_folder.parent
+        elif own_folder is not None and folder.resolve() == own_folder:
+            # Orchestrations scaffolded earlier pin the sprint's own folder.
+            folder = own_folder.parent
+            print(
+                "note: --sprint-folder names this plan's own Sprint-NN folder (the older pinned form); "
+                f"reading the plan folder {folder}"
+            )
+        listing = folder_sprints(folder)
     except OSError as exc:
         print(f"error: {exc}")
         return 2
     own = own_sprint(args.sprint_plan)
     section = section_lines(text, "Prerequisites", level=2)
     print(f"sprint folders listed: {len(listing)}")
+    print("scope: sprint-level prerequisite lines under the Sprint Plan's ## Prerequisites heading, no line elsewhere in the plan")
     if section is None:
         print(f"not run: no Prerequisites section in {args.sprint_plan}")
         return 2
@@ -586,6 +766,17 @@ def outputs_index(plan_root: Path) -> dict[str, list[str]]:
     return index
 
 
+def _project_folders(task_dir: Path):
+    """The folders above ``task_dir``, ending at the first that holds ``.git``.
+
+    A linked worktree sits under the main checkout, whose files are not its own.
+    """
+    for base in task_dir.resolve().parents:
+        yield base
+        if (base / ".git").exists():
+            return
+
+
 def classify_output(row: str, task_dir: Path, index: dict[str, list[str]]) -> tuple[str, str]:
     """Verdict and detail for one Required Context Output path.
 
@@ -593,6 +784,10 @@ def classify_output(row: str, task_dir: Path, index: dict[str, list[str]]) -> tu
     The detail is the live path (drift) or the comma-joined candidates (ambiguous).
     """
     if (task_dir / row).is_file():
+        return "resolved", ""
+    if row.split("/", 1)[0] not in ("Outputs", "..") and any(
+        (base / row).is_file() for base in _project_folders(task_dir)
+    ):
         return "resolved", ""
     name = row.rsplit("/", 1)[-1]
     same = index.get(name, [])
@@ -831,7 +1026,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("prereq", help="quantified prerequisite against the sprint folder list")
     p.add_argument("--sprint-plan", required=True, type=Path)
-    p.add_argument("--sprint-folder", required=True, type=Path)
+    p.add_argument("--sprint-folder", type=Path, help="the plan folder; derived from --sprint-plan when omitted")
     p.set_defaults(func=_cmd_prereq)
 
     p = sub.add_parser("siblings", help="sibling Recovery Files Modified against the edit set")

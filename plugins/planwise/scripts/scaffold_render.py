@@ -40,8 +40,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
 from lint_plan_strategy import plan_file_cell
-from markdown_parser import retried_cells, split_row_cells
+from markdown_parser import data_rows as _data_rows
+from markdown_parser import fence_step, retried_cells, split_row_cells
+from markdown_parser import fenced_lines as _fenced
+from markdown_parser import section_span as _section_span
 from read_limits import estimate_tokens
+from scaffold_depends import MASTER_FILE_RE, depends_writeback
 from token_saver_derived import (
     _QUALIFIER_RE,
     PLAN_TIME_FLAG,
@@ -78,6 +82,7 @@ TEMPLATE_FILES = {
 }
 KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
 FILL = "<!-- FILL: {%s} -->"
+SEPARATOR = "---"
 # The run fills these names at dispatch, so a render keeps them literal. A `writeback:` name is
 # written by the build write-back after the render (the Measured footer), so it stays literal too.
 RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+|run:\S+|writeback:\S+")
@@ -102,7 +107,6 @@ DERIVED_FILL_NAMES = {
         "the reason the user gave, or \"none given\""}),
     "sprint": frozenset({
         "N", "KeyName", "function, column or table prefix", "exact name", "XX_other", "YY", "ZZ"})}
-FENCE_RE = re.compile(r"^(`{3,})(.*)$")
 TASK_FILE_RE = re.compile(r"-S\d{2}-\d{2}-\d{2}-[A-Za-z]+-[^/\\]+\.md$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -148,24 +152,6 @@ def norm(name):
 def norm_heading(line):
     """A heading line without its trailing marker comment and trailing whitespace."""
     return re.sub(r"\s*<!--.*?-->\s*$", "", line.rstrip("\r")).rstrip()
-
-
-def fence_step(line, depth):
-    """Fence stack after `line`: a tuple of the open backtick-run lengths.
-
-    A run shorter than the innermost open run is content. An info-string run
-    opens a level. A bare run closes the innermost level, or opens one when
-    the stack is empty.
-    """
-    m = FENCE_RE.match(line)
-    if not m:
-        return depth
-    run = len(m.group(1))
-    if depth and run < depth[-1]:
-        return depth
-    if m.group(2).strip():
-        return depth + (run,)
-    return depth[:-1] if depth else (run,)
 
 
 def read_lf(path):
@@ -1236,6 +1222,7 @@ def _t_per_type_lint(lines, i, env):
 
 TASK = [
     H(r"\*\*Token Budget:\*\*", h_field("token_budget", drop_if_absent=True)),
+    H(r"\*\*Runs In:\*\*", h_field("runs_in", drop_if_absent=True)),
     H(r"\*\*Cross-Sprint Refs:\*\*", h_field("cross_sprint_refs", drop_if_absent=True)),
     H(r"\*\*Depends On:\*\*", t_depends),
     H(r"\*\*Output:\*\*", t_output),
@@ -1274,54 +1261,7 @@ _WB_DELIVERABLES = "## Deliverables"
 _WB_KEYS = "## Contract Keys"
 
 
-def _section_span(lines, heading):
-    """(heading line, end) of the H2 section `heading`, or None when the text has no such section.
-
-    A heading line inside a fenced block neither opens nor ends a section (see `_fenced`).
-    """
-    fenced, start = _fenced(lines), None
-    for i, line in enumerate(lines):
-        if i in fenced:
-            continue
-        if start is None and line.split("<!--")[0].strip() == heading:
-            start = i
-        elif start is not None and re.match(r"#{1,2} ", line):
-            return start, i
-    return None if start is None else (start, len(lines))
-
-
-def _fenced(lines):
-    """Indexes of the lines inside a fence that closes, the fence lines included.
-
-    An opener with no closer before the end of the text is not a fence, so a stray fence
-    hides nothing. Inside a fence that closes, a `## ` line is text.
-    """
-    inside, depth, start = set(), (), 0
-    for i, line in enumerate(lines):
-        new = fence_step(line, depth)
-        if not depth and new:
-            start = i
-        elif depth and not new:
-            inside.update(range(start, i + 1))
-        depth = new
-    return inside
-
-
-def _data_rows(lines, span):
-    """(first, end) of the data rows of the first table outside a fence in `span`: the rows after the header and separator."""
-    start, end = span
-    fenced = _fenced(lines)
-    head = next((i for i in range(start + 1, end) if i not in fenced and lines[i].startswith("|")), None)
-    if head is None:
-        return None
-    stop = first = min(head + 2, end)
-    while stop < end and lines[stop].startswith("|"):
-        stop += 1
-    return first, stop
-
-
 _WB_NAME_RE = re.compile(r"\{writeback:[^}]+\}")
-_MASTER_FILE_RE = re.compile(r"-Master-Plan(?:-Part-[^/]*)?\.md$")
 _KEY_COLUMNS = (5, (3, 4))  # the template's width and its Defining Task and Consuming Tasks columns
 
 
@@ -1427,7 +1367,7 @@ def build_owned_lines(text):
 
 
 def sprint_writeback(files, abbrev, master=None):
-    """Write the build-owned values of every Sprint Plan in `files`.
+    """Write the build-owned values of every Sprint Plan in `files`, and the derived Depends On entries.
 
     Return (new files, NOTE lines, finding NOTE lines). A finding is a `{writeback:` name that
     survives, a Deliverables section with no Total line, or Contract Keys rows a table held that
@@ -1435,11 +1375,13 @@ def sprint_writeback(files, abbrev, master=None):
     line take the count of the data rows of the first table under `## Deliverables`. The data rows
     of `## Contract Keys` become the Master Plan rows whose Defining Task or Consuming Tasks cell
     names a task of the sprint, verbatim and in master order, each in the Sprint Plan's own line
-    ending. `master` is the Master Plan text to read instead of the copy in `files`. A second
+    ending. `master` is the Master Plan text to read instead of the copy in `files`. The
+    cross-session and cross-sprint Depends On entries are build-owned too: `depends_writeback`
+    writes them into the three layers of each consumer task whose file is in `files`. A second
     pass over the result changes nothing.
     """
     if master is None:  # the Master Plan first, then its Part files
-        names = sorted((r for r in files if _MASTER_FILE_RE.search(r.replace("\\", "/"))), key=lambda r: ("-Part-" in r, r))
+        names = sorted((r for r in files if MASTER_FILE_RE.search(r.replace("\\", "/"))), key=lambda r: ("-Part-" in r, r))
         texts = [files[r] for r in names]
     else:
         texts = [master]
@@ -1459,7 +1401,8 @@ def sprint_writeback(files, abbrev, master=None):
                         for name in dict.fromkeys(_WB_NAME_RE.findall(new)))
         if new != text:
             out[rel] = new
-    return out, notes, findings
+    out, depends_notes, depends_findings = depends_writeback(out, abbrev, master)
+    return out, notes + depends_notes, findings + depends_findings
 
 
 def sprint_plan_path(spec, sprint):
@@ -1481,8 +1424,28 @@ def plan_paths(spec):
     return paths
 
 
+def footer_separator(lines, start, end):
+    """The index of the last `---` outside a fence in lines[start:end] that has text after it, else `end`.
+
+    That `---` opens the file footer (`**Next Step:**`, `*Last Updated:*`) of a span that
+    runs to end of file. The footer belongs to the file, not to the section above it.
+    """
+    last_text = max((j for j in range(start, end) if lines[j].strip()), default=-1)
+    depth, found = (), end
+    for j in range(start, end):
+        if not depth and lines[j].strip() == SEPARATOR and j < last_text:
+            found = j
+        depth = fence_step(lines[j], depth)
+    return found
+
+
 def render_doc(body, env, handlers, include_optional=()):
     pre, secs = split_sections(body)
+    footer = []
+    if secs:
+        # The file footer sits inside the last section. It renders even when that section is dropped.
+        cut = footer_separator(secs[-1], 1, len(secs[-1]))
+        secs[-1], footer = secs[-1][:cut], secs[-1][cut:]
     out = process(strip_plain_comments("\n".join(pre)).split("\n"), env, handlers)
     for sec in secs:
         raw = "\n".join(sec)
@@ -1490,6 +1453,12 @@ def render_doc(body, env, handlers, include_optional=()):
             env.rec.names(env.tmpl, raw, "inert")
             continue
         out.extend(process(strip_plain_comments(raw).split("\n"), env, handlers))
+    if footer:
+        tail = process(strip_plain_comments("\n".join(footer)).split("\n"), env, handlers)
+        # A dropped section takes its own lines only, so the footer's `---` would double the one above.
+        if next((ln for ln in reversed(out) if ln.strip()), "").strip() == SEPARATOR:
+            tail = tail[1:]
+        out.extend(tail)
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(out))
     return text.rstrip("\n") + "\n"
 

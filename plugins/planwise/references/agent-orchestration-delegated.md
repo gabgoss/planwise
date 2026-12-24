@@ -40,13 +40,13 @@ This file holds the foundation and everything that shapes a spawn before it goes
 
 ## 1.1 Mandatory Triggers
 
-DELEGATED mode is REQUIRED when any of the four mandatory triggers is present in a session. The triggers — 2 or more Opus tasks, participation in a META Discovery phase, any single task estimating >50K token context load, or output-chaining between sequential tasks — are normatively defined at [`session-plan-requirements.md`](session-plan-requirements.md) § Execution Strategy (Set by Planner); this section cites that list rather than restating it.
+DELEGATED mode is REQUIRED when any of the four mandatory triggers is present in a session. The triggers — 2 or more Opus tasks, participation in a META Discovery phase, any single task estimating >50K token context load, or output-chaining between sequential tasks — are normatively defined at [`session-plan-requirements.md`](session-plan-requirements.md) § Execution Strategy (Set by Planner); this section cites that list rather than restating it. The same section defines main-session tasks, which run in the orchestrator and do not count toward the triggers that count, size or chain tasks.
 
 **The Master Plan's Execution Strategy section MUST name the trigger that fired for every DELEGATED session, and `/planwise review` MUST surface as a BLOCKING finding any DELEGATED declaration without a named trigger.**
 
 Declaring DELEGATED is a PLANNING decision (made in the Orchestration file), not an execution-time inference. "Consistency" across a multi-session plan is not a trigger: every DELEGATED session must name one of the four mandatory triggers above. In one plan, all 8 sessions declared DELEGATED "for consistency", and only Sprint 01 met a trigger (95K Opus task + output-chaining). Sprints 02-08 each had a single 23-41K task within the 100K DIRECT budget, so ~378K of subagent-spawn overhead bought nothing. Sprint 01 declares DELEGATED (#1 + #4), and Sprints 02-08 declare DIRECT.
 
-`scripts/lint_plan_strategy.py` checks an Orchestration file against this rule. Its `[§1.1 strategy]` finding names a fired trigger under DIRECT, or a DELEGATED declaration that names no trigger.
+`scripts/lint_plan_strategy.py` checks an Orchestration file against this rule. Its `[§1.1 strategy]` finding names a fired trigger under DIRECT, a DELEGATED declaration that names no trigger, or a bad `**Runs In:**` line.
 
 > [!constraint] DELEGATED Declaration — Planning Time Only
 > WRONG — orchestrator infers DELEGATED at runtime after reading context, or the plan declares it "for consistency" with no trigger:
@@ -64,8 +64,8 @@ Declaring DELEGATED is a PLANNING decision (made in the Orchestration file), not
 ### Reviewer Check 010 — Task DELEGATED Mandatory Triggers Honored
 
 - **Severity / Role / Type:** BLOCKER | Task Reviewer | NEW
-- **What:** When task meets DELEGATED trigger (2+ Opus tasks per session, META Discovery phase, single task >50K context, output-chaining), parent Orchestration MUST declare Execution Strategy = DELEGATED.
-- **Detection:** Grep Orchestration `^(\*\*Mode:\*\*|Execution Strategy:)\s*(DIRECT|DELEGATED)\b`; count Opus tasks; check largest task tokens. ≥2 Opus AND DIRECT → BLOCKER. Any task >50K AND DIRECT → BLOCKER.
+- **What:** When task meets DELEGATED trigger (2+ Opus tasks per session, META Discovery phase, single task >50K context, output-chaining), parent Orchestration MUST declare Execution Strategy = DELEGATED. Count only tasks without a valid `**Runs In:** main session` line. No marker removes the META Discovery trigger.
+- **Detection:** Grep Orchestration `^(\*\*Mode:\*\*|Execution Strategy:)\s*(DIRECT|DELEGATED)\b`; count Opus tasks and check largest task tokens, skipping each task with a valid `**Runs In:** main session` line. ≥2 Opus AND DIRECT → BLOCKER. Any task >50K AND DIRECT → BLOCKER. Read the step each marker cites. A step that a dispatched task-runner could run → BLOCKER: remove the line, then count the task.
 - **Finding template:**
 ```
 [BLOCKER] DELEGATED mandatory trigger violated
@@ -133,6 +133,7 @@ When Execution Strategy is DELEGATED:
 - Orchestration's Required Context MUST list ONLY plan files (Orchestration.md, Recovery.md, task files)
 - Heavy context files (reference docs, codebase modules, large output files) MUST appear ONLY in individual task file Required Context sections
 - The orchestrator reads plan files only; subagents read their full task-specific context with fresh ~100K budget
+- The orchestrator also reads the Required Context of a main-session task (§1.1) when it runs that task itself
 
 `scripts/lint_plan_strategy.py` reports a breach of this boundary as `[§1.3 context-boundary]`: a DELEGATED Orchestration whose Required Context names a file other than the Orchestration, Recovery, Sprint Plan, Master Plan or the session's task files.
 
@@ -183,7 +184,7 @@ Fix: Move per references/agent-orchestration-delegated.md §1.3 | Confidence: HI
 
 When DELEGATED dispatches modify shared files (e.g., a shared algorithm module or schema file), the orchestrator MUST independently run the project's primary diagnostic command between dispatches to verify no regression:
 
-- Run `{lint-cmd}` (or equivalent) on the shared file after each dispatch that modifies it
+- Run `{lint-cmd}` (or equivalent) on the shared file after each dispatch that modifies it. A command that takes no file path, such as a build, runs as written
 - Run `{precheck-cmd}` if the shared file is a data-layer contract (schema, config)
 - If diagnostics fail: halt subsequent dispatches; surface the failure in Recovery before retrying
 
@@ -262,7 +263,7 @@ The baseline SHA is defined in [`gate-diff-baseline-pinning.md`](gate-diff-basel
 ### 1.6.1 Carry Every Pinned Block a Step Names
 
 > [!constraint] Carry Every Pinned Block a Step Names, Unless the Runner May Read Its File
-> HARD CONSTRAINT 2 bars a runner from reading a file outside its Required Context. A step may name a block that lives in such a file. Examples are a sweep pattern, a census command and a fixture block. The runner cannot open the block. It guesses the content and reports a result built on the guess.
+> HARD CONSTRAINT 2 bars a runner from reading a file outside its Required Context. A step or a Notes line may name a block that lives in such a file. Examples are a sweep pattern, a census command and a fixture block. The runner cannot open the block. It guesses the content and reports a result built on the guess.
 >
 > Close the gap in one of two ways. Add the block's file to the task's Required Context. Or paste the block verbatim into the spawn prompt, on the `Pinned blocks:` line of the Spawn-Prompt Skeleton in `templates/orchestration.md`.
 >
@@ -281,7 +282,7 @@ The baseline SHA is defined in [`gate-diff-baseline-pinning.md`](gate-diff-basel
 >   Do NOT read this block from any other file — it is authoritative as given here."
 > ```
 >
-> Before each dispatch, search the task's steps for the phrases "the ... block", "the ... pattern" and "copied verbatim". Confirm that each hit has its file in Required Context or its block in the prompt. A runner that reports "I could not read X, so I assumed Y" has met a prompt gap. Check its output against the real X before you accept it.
+> Before each dispatch, search the task's steps and Notes for the phrases "the ... block", "the ... pattern" and "copied verbatim". Confirm that each hit has its file in Required Context or its block in the prompt. A runner that reports "I could not read X, so I assumed Y" has met a prompt gap. Check its output against the real X before you accept it.
 
 ## 1.7 Idle-Mid-Step Wake-Up via SendMessage
 
@@ -370,7 +371,7 @@ Every DELEGATED spawn prompt MUST include a HARD CONSTRAINTS section and a SCOPE
 ```markdown
 ## HARD CONSTRAINTS (non-negotiable)
 1. Modify ONLY the files named on this task's Output line. Every other Required Context file is read-only. Exception: in sequential mode you may also write this task's own Recovery row, and add this task's Change Log, Key Findings and Files Modified entries and update Current Step in that file. Sequential mode means this prompt has a `Recovery file:` line. You may write that file even though the Output line and the file list leave it out. Read that Recovery file to do it. In parallel mode never touch Recovery.
-2. Do NOT read files not listed in Required Context
+2. Do NOT read files not listed in Required Context. The `Base commit:`, `Census:` and `Pinned blocks:` values are authoritative as given: never read them from Recovery or any other file. A step or note that names a pinned block reads it here, never from its file. Read a block that the `Pinned blocks:` line does not carry from its file in Required Context.
 3. Do NOT spawn sub-agents or create teams
 4. If you encounter an ambiguity requiring a file not in Required Context, STOP and report it; do NOT expand scope. Finish every item that does not depend on it, write no placeholder for the held item, and return PARTIAL with one `QUESTION:` line in ISSUES. Never ask by SendMessage and keep working
 

@@ -350,8 +350,10 @@ def _pipelines(tokens) -> list:
     return pipelines
 
 
-def _command_pipelines(command) -> list:
-    tokens = _tokens(command.command)
+def _command_pipelines(command, *, executed: bool = False) -> list:
+    """The pipelines of one command. ``executed`` reads the text with the task
+    file's variables substituted, for a check that opens the gate's target."""
+    tokens = _tokens(command.executed_text if executed else command.command)
     return _pipelines(tokens) if tokens else []
 
 
@@ -573,7 +575,7 @@ def _check18_diff_property_gate_over_untracked_path(context) -> list:
             if command.is_placeholder:
                 continue
             gate = command.is_gate
-            for stages in _command_pipelines(command):
+            for stages in _command_pipelines(command, executed=True):
                 for index, stage in enumerate(stages):
                     parts = _diff_parts(stage)
                     if parts is None or not gate or "--no-index" in stage:

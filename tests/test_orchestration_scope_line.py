@@ -111,6 +111,23 @@ def _constraint_one(text: str, fence_pattern: re.Pattern) -> str:
     raise AssertionError("the fenced block has no '1. Modify ONLY' line")
 
 
+def _constraint_two(text: str, fence_pattern: re.Pattern) -> str:
+    """Constraint 2 of the first fenced block the pattern finds, its wraps joined."""
+    match = fence_pattern.search(text)
+    if match is None:
+        raise AssertionError("no fenced block found -- parser regression")
+    lines = [line.strip() for line in match.group(1).splitlines()]
+    starts = [index for index, line in enumerate(lines) if line.startswith("2. Do NOT read")]
+    if not starts:
+        raise AssertionError("the fenced block has no '2. Do NOT read' line")
+    wrapped = [lines[starts[0]]]
+    for line in lines[starts[0] + 1 :]:
+        if not line or line.startswith("3. "):
+            break
+        wrapped.append(line)
+    return " ".join(wrapped)
+
+
 def _read(relative: str) -> str:
     return (PLUGIN_ROOT / relative).read_text(encoding="utf-8")
 
@@ -162,6 +179,30 @@ class TestSkeletonReturnAndCheckpoint(unittest.TestCase):
                 _REFERENCE_SKELETON_RE,
             ),
             _constraint_one(_read("templates/orchestration.md"), _SKELETON_RE),
+        )
+
+    def test_constraint_two_says_a_pinned_block_replaces_the_read(self):
+        line = _constraint_two(_read("templates/orchestration.md"), _SKELETON_RE)
+        self.assertIn(
+            "A step or note that names a pinned block reads it here, never from its file.",
+            line,
+        )
+        # A block may stay off the line and put its file in Required Context.
+        self.assertIn(
+            "Read a block that the `Pinned blocks:` line does not carry from its file "
+            "in Required Context.",
+            line,
+        )
+
+    def test_reference_constraint_two_matches_the_template(self):
+        template = _constraint_two(_read("templates/orchestration.md"), _SKELETON_RE)
+        # The reference skeleton has no header lines, so it drops "above".
+        self.assertEqual(
+            _constraint_two(
+                _read("references/agent-orchestration-delegated.md"),
+                _REFERENCE_SKELETON_RE,
+            ),
+            template.replace(" values above are ", " values are "),
         )
 
 

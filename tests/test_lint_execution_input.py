@@ -827,6 +827,78 @@ def test_count_claim_inside_the_ei_is_not_a_candidate(tmp_path, capsys):
     assert finding_lines(out, "count-claim") == []
 
 
+# --------------------------------------------------------------------------- header-counters (exit 2)
+
+PART_1_ANCHOR = "**Sprint:** DEMO-S09\n"
+PART_2_ANCHOR = "# Demo Execution Input — Part 2: More\n\n"
+
+
+def _with_source_lines(part: str, anchor: str, figure: str) -> str:
+    """`part` with a 'Source lines:' header line stating `figure`, under its `anchor` line."""
+    return part.replace(anchor, f"{anchor}**Source lines:** 1,000 → Extracted: {figure}\n", 1)
+
+
+# The line counts of both Parts once Part 1 carries the header line.
+PART_1_LINES = _with_source_lines(PART_1, PART_1_ANCHOR, "0").count("\n")
+PART_2_LINES = PART_2.count("\n")
+
+
+@pytest.mark.parametrize("extra", ["", "Text copied from a PDF keeps a form\x0cfeed and a line\u2028separator.\n"])
+def test_header_counters_matching_figure_is_clean(tmp_path, capsys, extra):
+    """The count is the newline count measure_files.py reports, whatever else a line holds."""
+    body = PART_1 + extra
+    lines = _with_source_lines(body, PART_1_ANCHOR, "0").count("\n")
+    part = _with_source_lines(body, PART_1_ANCHOR, str(lines))
+    code, out = run(tmp_path, capsys, **{PART_1_KEY: part})
+    assert code == 0, out
+    assert all_findings(out) == []
+    assert "header-counters: 1 subject(s), 0 finding(s)" in out
+
+
+def test_header_counters_stale_figure_warns_with_measured_count(tmp_path, capsys):
+    part = _with_source_lines(PART_1, PART_1_ANCHOR, "999")
+    code, out = run(tmp_path, capsys, **{PART_1_KEY: part})
+    assert code == 2, out
+    lines = finding_lines(out, "header-counters")
+    assert len(lines) == 1 and lines[0].startswith("WARNING"), out
+    assert "999" in lines[0]
+    assert f"this Part has {PART_1_LINES} lines" in lines[0]
+    assert f"the whole EI has {PART_1_LINES + PART_2_LINES}" in lines[0]
+
+
+def test_header_counters_accepts_the_whole_ei_total(tmp_path, capsys):
+    part = _with_source_lines(PART_1, PART_1_ANCHOR, f"{PART_1_LINES + PART_2_LINES:,}")
+    code, out = run(tmp_path, capsys, **{PART_1_KEY: part})
+    assert code == 0, out
+    assert "header-counters: 1 subject(s), 0 finding(s)" in out
+
+
+def test_header_counters_reads_a_part_two_header(tmp_path, capsys):
+    part = _with_source_lines(PART_2, PART_2_ANCHOR, "999")
+    code, out = run(tmp_path, capsys, **{PART_2_KEY: part})
+    assert code == 2, out
+    lines = finding_lines(out, "header-counters")
+    assert len(lines) == 1 and "Part-2-More.md:" in lines[0], out
+
+
+def test_header_counters_no_line_is_no_subject(tmp_path, capsys):
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert "header-counters: 0 subject(s), 0 finding(s)" in out
+
+
+@pytest.mark.parametrize("figure", ["~1,900", "1.9K", "1900K", "280-300", "280 – 300", "63%"])
+def test_header_counters_non_numeric_figure_is_a_note(tmp_path, capsys, figure):
+    """An estimate, an abbreviation, a range or a percentage states no line count."""
+    part = _with_source_lines(PART_1, PART_1_ANCHOR, figure)
+    code, out = run(tmp_path, capsys, **{PART_1_KEY: part})
+    assert code == 0, out
+    assert all_findings(out) == []
+    note = next(line for line in out.splitlines() if line.startswith("header-counters: ") and "no figure" in line)
+    assert "Part-1-Header.md" in note
+    assert "header-counters: 0 subject(s), 0 finding(s)" in out
+
+
 # --------------------------------------------------------------------------- aggregation and process
 
 

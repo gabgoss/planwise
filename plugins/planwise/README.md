@@ -48,7 +48,7 @@ Three dependencies, and only the first is needed to use planwise at all. Each ro
 | Dependency | Needed for | If absent |
 |---|---|---|
 | **Python 3.10+** | Every script-backed step — backlog scoring, config read/write, `init`, `upgrade`, `doctor` | Most of the plugin does not function |
-| **PyYAML** | Config validation, the artifact manifest, and `/planwise upgrade` | `/planwise upgrade` stops with `PyYAML is required for --upgrade` and changes nothing. Elsewhere planwise degrades quietly: config writes go through unverified, and the artifact manifest reads as empty so categorization falls back to built-in defaults |
+| **PyYAML** | Config validation, the artifact manifest, and `/planwise upgrade` | `/planwise upgrade` stops with `PyYAML is required for --upgrade` and changes nothing. Elsewhere planwise degrades quietly: a built-in reader reads `config.yaml`, config writes go through unverified, and the artifact manifest reads as empty so categorization falls back to built-in defaults. The built-in reader returns what PyYAML returns for the shapes planwise writes. At a shape it cannot read, such as an anchor or a flow value over two lines, a script that needs the config stops and prints the PyYAML install command |
 | **[GitHub CLI](https://cli.github.com/) (`gh`), authenticated** | `/planwise feedback` posting upstream, and the optional `upgrade.github_issue` report | **Optional — nothing breaks.** Both flows degrade to a written draft plus the issues URL, so you file it by hand |
 | **A Claude Code build with the function-hooks runtime** (early access; no environment variable needed) | Automatic re-entry in `/planwise backlog` loop mode and in a `/planwise run --auto-run` run | **Optional — nothing else breaks.** The loop ends after the first item and you continue by hand with `--loop-resume`. An auto run ends after its first turn and you continue by hand with `--auto-resume` |
 
@@ -664,7 +664,7 @@ planwise uses fifteen specialized AI agents behind the scenes:
 | **plan-author** | Writes one plan session's bodies file from the metadata spec, the `plan_build.py keys` output and the plan-notes state file when plan authoring is delegated, then lints it; stops with the open questions when any remain |
 | **plan-preflight** | Checks the metadata spec, the bodies folder, the plan bodies file and the notes file before the plan-bodies workflow starts any author, and reports the loaded plugin's root; writes nothing |
 | **ei-extractor** | Extracts one sprint's Execution Input and its Deferred / Out-of-Scope Log from the Meta-plan's discovery sources when `/planwise plan --scaffold` fans out, copying content verbatim and reporting measured retention |
-| **sprint-scaffolder** | Fills one sprint's rendered plan files (Sprint Plan, Orchestration and Recovery files, task files, Sprint Signoff) from the metadata spec and the sprint's Execution Input; returns BLOCKED on a missing input and never executes the plan |
+| **sprint-scaffolder** | Fills one sprint's rendered plan files, or one planned unit of at most 8 of them (Sprint Plan, Orchestration and Recovery files, task files, Sprint Signoff), from the metadata spec and the sprint's Execution Input; returns BLOCKED on a missing input and never executes the plan |
 | **scaffold-harmonizer** | Runs once after every sprint is filled, restores template wording for the deviations the gate reports, and reports to the caller what a heading or line restore cannot fix |
 
 You don't need to interact with these directly — they're called automatically when you use `/planwise plan`, `/planwise review`, `/planwise run`, `/planwise backlog`, `/planwise lessons`, `/planwise upgrade`, and `/planwise harvest`. Agents run straight from the plugin (invoked as `planwise:<name>`); nothing is copied into your project.
@@ -679,6 +679,7 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `abbreviations` | Category prefixes for plans (APP, BUG, etc.) | 4 defaults |
 | `scoring` | How backlog items are scored and ranked | Sensible defaults |
 | `build_commands.default` | Command to verify builds after changes. An empty value means not configured | `""` |
+| `build_commands.lint` | Lint command a gate runs on changed files. It also satisfies the lint half of the task-file lint. It may be the build command when the build fails on warnings. A gate runs a command that takes no file path as written | `""` |
 | `build_commands.test` | Test command a layer gate runs. An empty value means not configured, and the scaffolded gate keeps its marker for the author | `""` |
 | `context.token_saver` | Token Saver mode default (see [§9](#9-planwise-token-saver)) | `false` |
 | `context.plan_authoring` | Who writes a plan's task bodies: `workflow` (the plan-bodies workflow, with no opt-in question), `delegated` (the plan-author agent, one session per dispatch) or `inline` (the plan handler itself) | `workflow` |

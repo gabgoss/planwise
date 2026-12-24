@@ -835,6 +835,8 @@ def _searched_root():
     try:
         with contextlib.redirect_stderr(notes):
             root = config_project_root(config_loader.load_config())
+    except config_loader.UnreadableConfigExit as exc:  # a config was found and cannot be read
+        raise PlanReadError(f"cannot read config file: {exc.message}") from exc
     except SystemExit:  # no config found
         return None
     except Exception as exc:

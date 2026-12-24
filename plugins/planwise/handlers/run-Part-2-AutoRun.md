@@ -28,7 +28,7 @@ Four rules hold in every auto-run turn:
 
 1. **The script owns the state.** `scripts/auto_run.py` is the only writer of `{plans_dir}/Plan-Runs/<run-id>.json`. The handler never edits, creates or deletes the state file. It changes the run only through a subcommand.
 2. **The marker is the script's own line.** Copy the `PLANWISE AUTO RUN: ...` line verbatim from the script's output, and make it the last line of the turn. Never type it, edit it or quote an older one. The hooks module reads only the final line of a turn.
-3. **Dispatch and review take the normal path.** Every task dispatch goes through the task-runner, as Phase 3 of `handlers/run.md` directs. Every code review goes through the `/code-review` skill. Neither is optional in an auto run, and neither is replaced by inline work.
+3. **Dispatch and review take the normal path.** Every task dispatch goes through the task-runner, as Phase 3 of `handlers/run.md` directs. A main-session task is not a dispatch, and Phase 3 says how it runs. Every code review goes through the `/code-review` skill. Neither is optional in an auto run, and neither is replaced by inline work.
 4. **No question waits for an answer.** A convenience question takes its documented default, per `references/auto-mode-policy.md`. A critical question stops the run (heading "Stop" below). The rule also holds when the host offers no question tool, as in a session started with `permissions.denyInsteadOfPrompting` set: decide the same way, and never wait.
 
 Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] <one subcommand> [flags]`. Each call prints short lines, then one final JSON line. Write every close-word flag in the `=` form, for example `--outcome=COMPLETE`.
