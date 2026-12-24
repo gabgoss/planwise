@@ -321,7 +321,7 @@ class TestLinter(unittest.TestCase):
         (root / "src" / "a.py").write_bytes(b"alpha\r\n")
         (root / "TASK-01-Variables.md").write_text(
             "# Task: Variables\n\n## Verification Commands\n\n**After:**\n"
-            + _fence("SRV=src", "grep -c 'alpha$' $SRV/a.py   # expect 1"),
+            + _fence("SRV=src", "grep -cU 'alpha$' $SRV/a.py   # expect 1"),
             encoding="utf-8",
         )
         findings, _ = _lint(root, True)

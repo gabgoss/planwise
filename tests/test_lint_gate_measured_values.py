@@ -554,9 +554,10 @@ class TestDeclaredBase(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
 
     def test_target_check_reads_the_file_the_gate_reads(self):
-        # Check 9 reports ERROR only when it can read the CRLF target.
+        # Check 9 reports ERROR only when it can read the CRLF target. ``-U`` keeps the
+        # carriage return for Git Bash grep too, so the check applies on every host.
         with tempfile.TemporaryDirectory() as tmp:
-            gate = "grep -c '}$' src/config.cs   # expect 1"
+            gate = "grep -cU '}$' src/config.cs   # expect 1"
             found = _of(self._lint(tmp, [gate], line_end=b"\r\n"), 9)
         self.assertEqual([f["severity"] for f in found], ["ERROR"], found)
 
