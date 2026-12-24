@@ -7,7 +7,7 @@ Claude Code session or a script.
 A suite result is a function of the tree, so the runner:
 
 - fingerprints the tree (every tracked and untracked, non-ignored file of this
-  repo, the authoring project's CLAUDE.md and .claude/rules/ when this repo is
+  repo, the authoring project's CLAUDE.md files and .claude/rules/ when this repo is
   nested in one, and the Python, pytest and xdist versions)
 - returns a stored result when one exists for that fingerprint
 - holds a machine-wide lock while pytest runs, so concurrent sessions queue
@@ -72,6 +72,8 @@ SCRIPTS_REL = "plugins/planwise/scripts"
 CACHE = REPO / ".pytest_cache" / "planwise-suite"
 DEPS = CACHE / "deps.json"
 OUTER = REPO.parent.parent if REPO.parent.name == "cloned-repos" else None
+# The authoring project's instruction files that tests/test_section_citations.py reads.
+OUTER_INSTRUCTIONS = ("CLAUDE.md", "cloned-repos/CLAUDE.md", ".githooks/CLAUDE.md")
 
 # A change to any of these changes how every test runs, so --changed runs everything.
 HARNESS = frozenset({"conftest.py", "tests/conftest.py", "pytest.ini", "tools/suite.py", "tools/suite_deps.py"})
@@ -116,10 +118,10 @@ def _git(root, *args):
 
 
 def _outer_extras():
-    """The authoring project's files that tests read: CLAUDE.md and .claude/rules/."""
+    """The authoring project's files that tests read: OUTER_INSTRUCTIONS and .claude/rules/."""
     if OUTER is None:
         return []
-    paths = [OUTER / "CLAUDE.md"]
+    paths = [OUTER / name for name in OUTER_INSTRUCTIONS]
     rules = OUTER / ".claude" / "rules"
     if rules.is_dir():
         paths.extend(sorted(p for p in rules.rglob("*") if p.is_file()))
@@ -245,7 +247,7 @@ def changed_paths(since):
         changed.add(path)
         structural.add(path)
     if OUTER is not None:
-        scope = ["CLAUDE.md", ".claude/rules"]
+        scope = [*OUTER_INSTRUCTIONS, ".claude/rules"]
         for line in _git(OUTER, "diff", "--name-status", "--no-renames", "HEAD", "--", *scope).splitlines():
             status, _, path = line.partition("\t")
             rel = _rel(OUTER / path)

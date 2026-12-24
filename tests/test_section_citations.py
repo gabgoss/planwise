@@ -26,13 +26,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
 import check_section_citations
+import suite
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 # tests/ -> plugin repo -> cloned-repos -> project root
 OUTER_ROOT = Path(__file__).resolve().parents[3]
 OUTER_RULES = OUTER_ROOT / ".claude" / "rules"
 OUTER_CLAUDE_MD = OUTER_ROOT / "CLAUDE.md"
+# The authoring project's instruction files for one subfolder, from the runner's own list, so a
+# file this test reads always changes the runner's fingerprint. An older checkout has none.
+OUTER_NESTED_MD = tuple(
+    path
+    for path in (OUTER_ROOT / name for name in suite.OUTER_INSTRUCTIONS)
+    if path != OUTER_CLAUDE_MD and path.is_file()
+)
 
 BAD_VERDICTS = ("dangling", "unresolved-target", "unreadable")
 
@@ -101,7 +111,8 @@ LEDGERED_PLUGIN = (
 # ("rules/<name>.md", not ".claude/rules/<name>.md"), with the same three
 # fields: file, snippet, citation. The snippet works as it does for the plugin
 # list above. The outer roots are `.claude/rules/` (minus
-# `.claude/rules/planwise/`) and `CLAUDE.md`.
+# `.claude/rules/planwise/`), `CLAUDE.md` and `OUTER_NESTED_MD`. The checker
+# names each of those instruction files `CLAUDE.md`.
 _SYNC_73 = (
     "§ Read Gates and Large-File Read Tactics` rather than `§13`. "
     "A refactor that moves a section between files renumbers one tree and not the other"
@@ -249,7 +260,7 @@ class SectionCitationRealTreeTests(unittest.TestCase):
     def test_outer_roots_have_no_dangling_citation(self):
         findings = check_section_citations.check_tree(
             PLUGIN_ROOT,
-            extra_roots=[OUTER_RULES, OUTER_CLAUDE_MD],
+            extra_roots=[OUTER_RULES, OUTER_CLAUDE_MD, *OUTER_NESTED_MD],
             exclude=[OUTER_RULES / "planwise"],
         )
         self.assertGreater(
