@@ -60,6 +60,7 @@ In an auto run, read the heading "In an Auto Run" first. `{plan folder}` holds t
    - `not reviewed: {repos}`, for each repository of a `repo skipped:` line.
    - `search incomplete: {repos}`, for each `note:` line of `packet` that says so. A changed repository below that one can be missing from the review.
    - `start guessed: {repos}`, for each repository of a `base guessed:` line. Its earlier work is not reviewed, or older work counts as the plan's, as the line says.
+   - `added after the start: {n} of {m} requirements ({numbers})`, the line of `check` as printed. Someone added these requirements after the plan started, and no script can prove who. The line lets the person check that they asked for them. Without that line, append nothing. The reviewer is not told, because it judges the change and not the origin of a requirement.
    - `not finished: {task ids}`, for each task that does not read COMPLETE.
    - `uncommitted at the start: {labels}`. The first session of the plan logged these notes, so run `Grep` for `note: .*(the plan's work|uncommitted changes)` over every `*-Recovery.md` of the plan. The review counts those changes as the plan's work.
 
@@ -114,7 +115,7 @@ A check that fails, that cannot run or that gives another exit code means no. So
 A file with a `**Counts:**` line is a finished review. The script never replaces it, and you never delete it on your own. `packet` then exits 3, and `check` exits 4 with `is no skip record`.
 
 - **A close that left tasks unfinished.** The last `done` row says `not finished:` with a task that reads COMPLETE now. Item 2 of the procedure moves that report aside under a dated name, and the review runs again. The cases below then do not apply.
-- **The review of this session.** Its `**Packet:**` line names the folder of the last `packet` row in Recovery. The report passed before the stop. Take the counts from its `**Counts:**` line and go to item 7. When the candidate blocks are lost, write one block by hand, with one acceptance criterion per PARTIAL or MISSING row.
+- **The review of this session.** Its `**Packet:**` line names the folder of the last `packet` row in Recovery. The report passed before the stop. Take the counts from its `**Counts:**` line, and the late requirements from its `**Added after the start:**` line when it has one. Then go to item 7. When the candidate blocks are lost, write one block by hand, with one acceptance criterion per PARTIAL or MISSING row.
 - **An earlier close of this plan.** The plan gained sessions after its review. The Summary line reads `skipped: {reason}`. Then go to item 7.
 - **Another file.** It holds no `**Counts:**` line, or a packet of neither kind. The Summary line reads `skipped: {path} is no skip record`. Tell the person to move that file. The report in the packet folder stays good until the code changes, so `check` can file it after the move. Then go to item 7.
 

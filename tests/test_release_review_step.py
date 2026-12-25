@@ -204,6 +204,22 @@ class StepTextTest(unittest.TestCase):
             with self.subTest(line):
                 self.assertIn(line.strip("`"), script)
 
+    def test_late_requirements_reach_the_summary_line(self):
+        """`test_release_review.py` runs the script. Here the texts name the line that it prints."""
+        form = "`added after the start: {n} of {m} requirements ({numbers})`"
+        line = item(reference("## Procedure"), 7)
+        for name, text in (("procedure", line), ("template", shipped("templates/summary-template.md"))):
+            with self.subTest(name):
+                self.assertEqual(text.count(form), 1)
+        (rule,) = [text for text in line.splitlines() if form in text]
+        self.assertIn("Without that line, append nothing", rule)
+        self.assertIn("reviewer", rule)
+        (resumed,) = [text for text in reference("## A Finished Review").splitlines() if "**The review of this session.**" in text]
+        self.assertIn("`**Added after the start:**`", resumed)
+        script = shipped("scripts/release_review.py")
+        for literal in ("added after the start: ", "**Added after the start:** "):
+            self.assertIn(literal, script)
+
     def test_every_skip_runs_through_the_list_of_the_summary_line(self):
         procedure = reference("## Procedure")
         line = item(procedure, 7)

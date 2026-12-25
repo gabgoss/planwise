@@ -2601,6 +2601,51 @@ class CheckTest(ReviewCase):
                 self.assertTrue(all(found in files for _name, found in rr._named_files(cell, files)))
         self.assertEqual(rr._named_files("src/other.py", files), [("src/other.py", None)])
 
+    def test_requirements_added_after_the_start_are_named(self):
+        """Both additions are of the same day, so only the state of the plan tells them apart."""
+        today, mark = rr._today(), ", after the plan started"
+        for name, early, late, line in (
+                ("none", False, None, None),
+                ("early", True, None, None),
+                ("late", False, "--request-file", "added after the start: 2 of 6 requirements (5, 6)"),
+                ("early and late", True, "--item-file", "added after the start: 2 of 7 requirements (6, 7)")):
+            with self.subTest(name):
+                project = self.project()
+                self.assertEqual(project.capture()[0], 0)
+                sources = []
+                if early:
+                    source = project.write("planwise/early.md", "- Early need\n")
+                    self.assertEqual(project.run("add-request", "--copy", project.requirements, "--request-file", source)[0], 0)
+                    sources.append(f"**Source:** request `planwise/early.md` (added {today})")
+                project.start()
+                if late:
+                    source = project.write("planwise/late.md", "# Late\n\n## Acceptance Criteria\n\n- Late need\n- Later need\n")
+                    self.assertEqual(project.run("add-request", "--copy", project.requirements, late, source)[0], 0)
+                    kind = late.removeprefix("--").removesuffix("-file")
+                    sources.append(f"**Source:** {kind} `planwise/late.md` (added {today}{mark})")
+                header = project.requirements.read_text(encoding="utf-8").splitlines()
+                self.assertEqual([text for text in header if "(added " in text], sources)
+
+                project.write("src/app.py", "two\n")
+                folder = project.packed()
+                for file in ("items.txt", "task-statement.txt", "packet.json"):
+                    text = (folder / file).read_text(encoding="utf-8")
+                    self.assertNotIn("after the plan started", text)
+                    self.assertNotIn("added after the start", text.lower())
+                count = 4 + early + 2 * bool(late)
+                rows = [*GOOD_ROWS, *(f"| {n} | Need | MISSING | none | none | searched the diff |" for n in range(5, count + 1))]
+                (folder / "review.md").write_text(report(rows), encoding="utf-8")
+                code, lines = project.check(folder)
+                self.assertEqual(code, 0, lines)
+                self.assertEqual(lines[0], f"counts: DONE 1, PARTIAL 1, MISSING {count - 3}, N/A 1 ({count} requirements)")
+                self.assertEqual([text for text in lines if "after the start" in text], [line] if line else [])
+                filed = project.review.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+                if line:
+                    self.assertEqual(lines[1], line)
+                    self.assertTrue(filed.endswith(f"\n**Repos not reviewed:** none\n**A{line[1:].replace(':', ':**', 1)}\n"), filed)
+                else:
+                    self.assertNotIn("after the start", filed)
+
     def test_report_that_cannot_be_filed(self):
         with simulated_errors() as sim, mock.patch.object(
                 rr, "replace_retrying", side_effect=sim.side_effect(OSError("held"))):
