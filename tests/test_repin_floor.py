@@ -146,6 +146,31 @@ def test_a_conflict_in_a_measured_file_is_refused(pin_file, tmp_path, capsys):
     assert pin_file.read_bytes() == before
 
 
+@pytest.mark.parametrize("marker", ["<<<<<<< HEAD", "||||||| base", "=======", ">>>>>>> b"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_one_marker_left_by_a_half_resolved_merge_is_refused(pin_file, marker, newline):
+    leftover = f"{marker}{newline}".encode()
+    before = pin_file.read_bytes()
+    pin_file.write_bytes(before + leftover)
+    assert repin_floor.main([]) == 2
+    assert pin_file.read_bytes() == before + leftover
+    pin_file.write_bytes(before)
+    run = repin_floor.PLUGIN_ROOT / "handlers" / "run.md"
+    run.write_bytes(run.read_bytes() + leftover)
+    assert repin_floor.main([]) == 2
+    assert pin_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("line", ["RUN_FLOOR_PIN = 88_671", "RUN_FLOOR_PIN=5", ""])
+@pytest.mark.parametrize("argv", [[], ["--check"]])
+def test_a_pin_line_it_cannot_parse_is_refused(pin_file, capsys, line, argv):
+    text = re.sub(r"(?m)^RUN_FLOOR_PIN = [0-9]+", line, text_of(pin_file))
+    pin_file.write_bytes(text.encode("utf-8"))
+    assert repin_floor.main(argv) == 2
+    assert "['backlog', 'plan', 'run']" in capsys.readouterr().err
+    assert text_of(pin_file) == text
+
+
 @pytest.mark.parametrize("broken", ["", "PLAN_FLOOR_PIN = 1\nPLAN_FLOOR_PIN = 2\n", "GONE_FLOOR_PIN = 1\n"])
 def test_a_pin_file_it_cannot_read_is_refused(pin_file, broken):
     pin_file.write_bytes(broken.encode("utf-8"))

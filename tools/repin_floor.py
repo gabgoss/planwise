@@ -43,7 +43,9 @@ CONFLICT = re.compile(
     r"^<{7}[^\n]*\n(?P<ours>.*?)(?:^\|{7}[^\n]*\n.*?)?^={7}\r?\n(?P<theirs>.*?)^>{7}[^\n]*(?:\n|\Z)",
     re.MULTILINE | re.DOTALL,
 )
-MARKER = re.compile(rb"^(?:<{7}|>{7})(?: |\r?$)", re.MULTILINE)
+# Any one of the four marker lines: a half-resolved merge can leave only the middle one.
+MARKER = re.compile(rb"^(?:<{7}|\|{7}|={7}|>{7})(?: |\r?$)", re.MULTILINE)
+PIN_NAME = re.compile(r"\b(\w+)_FLOOR_PIN\b")
 
 
 class Refused(Exception):
@@ -69,8 +71,10 @@ def read_pins(text):
         raise Refused(f"{PIN_FILE.name} holds a conflict that is not only pin lines. Resolve it, then run again")
     found = [(name.lower(), int(pin)) for name, pin in PIN_LINE.findall(text)]
     pins = dict(found)
-    if not found or len(pins) != len(found):
-        raise Refused(f"{PIN_FILE.name} must hold each *_FLOOR_PIN line once, found {[name for name, _pin in found]}")
+    named = {name.lower() for name in PIN_NAME.findall(text)}  # the PINS table names each one again
+    if not found or len(pins) != len(found) or named != set(pins):
+        raise Refused(f"{PIN_FILE.name} must hold one `<NAME>_FLOOR_PIN = <digits>` line for each of {sorted(named)}, "
+                      f"found {[name for name, _pin in found]}")
     return pins
 
 
