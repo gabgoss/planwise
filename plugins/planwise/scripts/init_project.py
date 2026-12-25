@@ -871,10 +871,11 @@ def _configure_session_settings(cfg: InitConfig) -> list[SkippedArtifact]:
     return skipped
 
 
-def _finish_seeded_init(cfg: InitConfig, seeded: list[str], auto_from: str | None) -> None:
+def _finish_seeded_init(cfg: InitConfig, seeded: list[str], auto_from: str | None, by_another: bool = False) -> None:
     """Report a worktree seeded from the main checkout, then apply the steps that write outside
-    the planwise folder. The copied config.yaml keeps its values, so no init answer changes it."""
-    for line in worktree_seed.seeded_lines(seeded):
+    the planwise folder. The copied config.yaml keeps its values, so no init answer changes it.
+    `by_another`: another process made the copy, and `seeded` names the planwise folder only."""
+    for line in [f"{seeded[0]}: {worktree_seed.CONFIG_PRESENT}"] if by_another else worktree_seed.seeded_lines(seeded):
         print(line)
     print("The copied config.yaml keeps its own values. No init answer was written to it. "
           "Run /planwise upgrade, or edit the file by hand, to change one.")
@@ -1159,6 +1160,12 @@ def main():
         sys.exit(1)
     if seeded:
         _finish_seeded_init(dataclasses.replace(cfg, project_root=seed_root), seeded, args.auto_from)
+        sys.exit(0)
+    # A handler calls init only when it found no config. A config that is there by now came from
+    # another process that seeded the worktree, and a fresh init would build a second project.
+    present = worktree_seed.present_folder(seed_root) if args.auto_from else None
+    if present:
+        _finish_seeded_init(dataclasses.replace(cfg, project_root=seed_root), [present], args.auto_from, by_another=True)
         sys.exit(0)
 
     # Aggregated across producers; surfaced in the Step 10 banner.

@@ -421,17 +421,44 @@ class TestWorktreeSeed(unittest.TestCase):
         self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
         self.assertEqual(sorted(tree(self.w1 / ".claude")), ["rules/planwise/r.md"])
 
-    def test_v5_a_seed_that_was_killed_leaves_nothing_after_the_next_one(self):
-        self.uncommitted_planwise()
-        # The process ends between a copy and its rename, and no handler of its own runs.
+    def killed_seed(self):
+        """A process that ends between the copy of p.md and its rename, where no handler of its own runs."""
         code = ("import os, shutil, sys; sys.path.insert(0, sys.argv[1]); import worktree_seed; real = shutil.copy2\n"
                 "def copy(src, dst):\n    real(src, dst)\n    if src.name == 'p.md': os._exit(7)\n"
                 "worktree_seed.shutil.copy2 = copy\nworktree_seed.seed(sys.argv[2])\n")
         done = subprocess.run([sys.executable, "-B", "-c", code, str(SCRIPTS_DIR), str(self.w1)], check=False, timeout=60)
         self.assertEqual(done.returncode, 7)
         self.assertEqual(len([name for name in tree(self.w1 / "planwise") if name.endswith(".seed.tmp")]), 1)
-        self.assertEqual(self.run_script("worktree_seed.py").returncode, 0)
-        self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
+
+    def test_v5_a_seed_that_was_killed_leaves_nothing_after_the_next_one(self):
+        def nothing():
+            pass
+
+        def session_writes():
+            self.write(self.w1, "planwise/Plans/p.md", b"mine\n")
+
+        def main_drops():
+            os.chmod(self.main / "planwise/Plans/p.md", 0o600)
+            (self.main / "planwise/Plans/p.md").unlink()
+
+        for name, mode, between, files in (
+                ("the same file again", 0o600, nothing, ["Plans/p.md", "config.yaml"]),
+                ("a read-only file", 0o400, nothing, ["Plans/p.md", "config.yaml"]),
+                ("a file that a session wrote", 0o600, session_writes, ["Plans/p.md", "config.yaml"]),
+                ("a file that main lost", 0o600, main_drops, ["config.yaml"])):
+            with self.subTest(name):
+                for path in (self.main / "planwise", self.w1 / "planwise"):
+                    for file in [file for file in path.rglob("*") if file.is_file()]:
+                        os.chmod(file, 0o600)  # Windows deletes no read-only file
+                    shutil.rmtree(path, ignore_errors=True)
+                self.uncommitted_planwise()
+                os.chmod(self.main / "planwise/Plans/p.md", mode)
+                self.killed_seed()
+                between()
+                result = self.run_script("worktree_seed.py")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(sorted(tree(self.w1 / "planwise")), files)
+        self.assertEqual(sorted(tree(self.w1 / ".claude")), ["rules/planwise/r.md"])
 
     def test_v6_a_seed_stops_waiting_with_a_reason(self):
         self.uncommitted_planwise()
@@ -452,18 +479,82 @@ class TestWorktreeSeed(unittest.TestCase):
         with mock.patch.object(worktree_seed, "LOCK_NAME", "no-such-folder/seed.lock"):
             self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
 
+    def test_v7c_a_project_folder_that_the_worktree_lacks_is_locked_too(self):
+        self.write(self.main, "services/app/planwise/config.yaml", CONFIG)
+        project = self.w1 / "services" / "app"
+        with mock.patch.object(worktree_seed, "LOCK_WAIT", 0.1), worktree_seed._seed_lock(project) as locked:
+            self.assertTrue(locked)
+            with self.assertRaisesRegex(OSError, "did not end"):
+                worktree_seed.seed(project)
+        self.assertEqual(worktree_seed.seed(project), ["planwise"])
+
+    def test_v7d_two_seeds_without_a_lock_do_not_share_a_temporary_file(self):
+        self.uncommitted_planwise()
+        real, names, inner = shutil.copy2, [], []
+
+        def other_seed_first(src, dst):
+            names.append(dst)
+            done = real(src, dst)
+            if not inner:
+                inner.append(None)
+                inner[0] = worktree_seed.seed(self.w1)
+            return done
+
+        with mock.patch.object(worktree_seed, "LOCK_NAME", "no-such-folder/seed.lock"), \
+                mock.patch.object(worktree_seed.shutil, "copy2", other_seed_first):
+            worktree_seed.seed(self.w1)
+        self.assertEqual(inner, [["planwise", ".claude/rules/planwise"]])
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
+
     def test_v8_a_file_that_appears_during_its_copy_keeps_its_bytes(self):
         self.uncommitted_planwise()
-        real = shutil.copy2
+        real = worktree_seed._publish
 
-        def a_session_writes(src, dst):
-            real(src, dst)
-            if src.name == "p.md":
+        def a_session_writes(partial, dest):
+            if dest.name == "p.md":  # after every look at `dest`, right before the rename
                 self.write(self.w1, "planwise/Plans/p.md", b"mine\n")
+            return real(partial, dest)
 
-        with mock.patch.object(worktree_seed.shutil, "copy2", a_session_writes):
+        with mock.patch.object(worktree_seed, "_publish", a_session_writes):
             worktree_seed.seed(self.w1)
         self.assertEqual(tree(self.w1 / "planwise"), {"Plans/p.md": b"mine\n", "config.yaml": CONFIG})
+
+    def test_v9_a_file_system_without_hard_links_still_seeds(self):
+        self.uncommitted_planwise()
+        sim = self.enterContext(simulated_errors(expect=0 if os.name == "nt" else 3))  # Windows renames
+        with mock.patch.object(worktree_seed.os, "link", side_effect=sim.side_effect(OSError(errno.EPERM, "no links"))):
+            self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
+        self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
+
+    def test_va_a_handler_init_that_another_seed_overtook_builds_no_second_project(self):
+        """The other seed ends while init waits for it, or right before init looks."""
+        for folder, start in (("planwise", "src"), ("pm", "."), ("planwise", ".")):
+            for waits in (True, False):
+                with self.subTest(folder=folder, start=start, waits=waits):
+                    self.setUp()
+                    self.uncommitted_planwise(folder=folder)
+                    (self.w1 / "src").mkdir()
+                    argv = [sys.executable, "-B", str(SCRIPTS_DIR / "init_project.py"), "--name", "t", "--scope", "project", "--auto-from", "plan"]
+                    env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), CLAUDE_CONFIG_DIR=str(self.home / ".claude"))
+                    init = None
+                    if waits:
+                        with worktree_seed._seed_lock(self.w1):
+                            init = subprocess.Popen(argv, cwd=self.w1 / start, env=env, stdout=subprocess.PIPE,
+                                                    stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+                            with contextlib.suppress(subprocess.TimeoutExpired):
+                                init.wait(timeout=2)
+                            with mock.patch.object(worktree_seed, "_seed_lock", lambda _root: contextlib.nullcontext(False)):
+                                worktree_seed.seed(self.w1)
+                    else:
+                        worktree_seed.seed(self.w1)
+                        init = subprocess.Popen(argv, cwd=self.w1 / start, env=env, stdout=subprocess.PIPE,
+                                                stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+                    out, _none = init.communicate(timeout=60)
+                    self.assertEqual(init.returncode, 0, out)
+                    self.assertIn("Init complete", out)
+                    self.assertEqual(sorted(tree(self.w1 / folder)), ["Plans/p.md", "config.yaml"], out)
+                    self.assertEqual([path.parent.name for path in self.w1.rglob("config.yaml")], [folder])
 
     def test_v_a_file_the_worktree_branch_moved_does_not_come_back(self):
         self.write(self.main, "planwise/Backlog/12.md", b"item\n")

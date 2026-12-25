@@ -1175,6 +1175,43 @@ class RepositoriesTest(ReviewCase):
                 self.assertEqual(self.packet_files(project), expected)
                 os.unlink(project.root / "libs" / "linked")  # the link only, before the cleanup walks the folder
 
+    def test_link_to_a_compared_repository_is_no_change_of_the_project(self):
+        project = self.project()
+        project.capture()
+        text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000",
+                      project.requirements.read_text(encoding="utf-8"))
+        project.requirements.write_bytes(text.encode())
+        kit = self.outside(project, "kit")
+        (project.root / "vendor").mkdir()  # git does not ignore this one
+        link_folder(kit, project.root / "vendor" / "linked")
+        project.write("src/app.py", "two\n")
+        if os.name == "nt":  # elsewhere the link is a symlink, which is a file of the project
+            for name in ("the first packet", "after a refresh"):
+                with self.subTest(name):
+                    code, lines = project.packet()
+                    self.assertEqual(code, 0, lines)
+                    self.assertNotIn("vendor/linked", "\n".join(lines))
+                    self.assertEqual(self.packet_files(project), ["kit/x.py", "src/app.py"])
+                    self.assertNotIn("vendor/linked", "\n".join(self.add(project, "--refresh")[1]))
+                    (kit / "x.py").write_text("work\n", encoding="utf-8")
+        else:
+            self.assertEqual(self.packet_files(project), ["src/app.py", "vendor/linked"])
+        os.unlink(project.root / "vendor" / "linked")
+
+    def test_label_of_a_main_repository_that_the_worktree_has_too(self):
+        """The short label would lead to the repository of the worktree."""
+        project = self.project(nested=True)
+        tree = project.root / ".claude" / "worktrees" / "one"
+        project.git("worktree", "add", "-q", str(tree))
+        layout = rr._Layout(tree)
+        self.assertEqual(layout.label(project.nested), "libs/engine")
+        (tree / "libs" / "engine").mkdir(parents=True)
+        project.git("init", "-q", repo=tree / "libs" / "engine")
+        layout = rr._Layout(tree)
+        self.assertEqual(layout.label(tree / "libs" / "engine"), "libs/engine")
+        self.assertEqual(layout.label(project.nested), project.nested.as_posix())
+        self.assertEqual(layout.folder(layout.label(project.nested)), project.nested)
+
     def test_folder_that_nobody_may_enter_stops_nothing(self):
         """A container can own a folder below an ignored one, and a stat in it is refused."""
         for name in ("a repository", "no repository yet"):

@@ -44,7 +44,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import config_loader
-from atomic_replace import replace_retrying
+from atomic_replace import discard_temp, rename_retrying, replace_retrying
 from config_loader import find_config_upward
 from file_lock import try_lock
 from install_check import main_checkout_root
@@ -74,12 +74,14 @@ SKIPPED_DIRS = (GIT_ENTRY, "__pycache__", "Plan-Runs", "Plan-Chains")
 LOOP_RUNS_DIR = "Backlog-Runs"  # its .json files are loop state, its folders are working notes
 GIT_TIMEOUT = 30
 LOCK_NAME = "planwise-seed.lock"
-LOCK_WAIT = 30  # seconds that a seed waits for another one in the same worktree
+LOCK_WAIT = 100  # seconds that a seed waits for another one, below the 120 s limit of a shell call
 LOCK_PAUSE = 0.05  # seconds between two tries
 DRAFTS_LOCK = ".feedback-drafts.lock"
 
 # `YYYY-MM-DD-draft-<kind>-<slug>.md`, the name gitignore_entry.MODEL_DRAFT_PATTERN ignores.
 _MODEL_DRAFT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-draft-.*\.md")
+# The name `_copy_file` gives an unfinished copy.
+_PARTIAL = re.compile(r"\..+\.[0-9a-f]{12}\.seed\.tmp")
 
 
 def _config_in(folder: Path) -> "Path | None":
@@ -139,24 +141,46 @@ def _files(folder: Path) -> "list[Path]":
     return sorted(files, key=lambda path: (path == folder / "config.yaml", path))
 
 
+def _publish(partial: Path, dest: Path) -> None:
+    """Give a finished copy its name. Raises FileExistsError when `dest` is there, because a session
+    may have written its own file meanwhile, and a seed never overwrites one."""
+    if os.name == "nt":
+        rename_retrying(partial, dest)  # on Windows a rename refuses a name that is taken
+        return
+    try:
+        os.link(partial, dest)  # and here only a link does
+    except FileExistsError:
+        raise
+    except OSError as exc:  # a file system without hard links
+        if os.path.lexists(dest):
+            raise FileExistsError(str(dest)) from exc
+        replace_retrying(partial, dest)
+        return
+    os.unlink(partial)
+
+
 def _copy_file(source: Path, dest: Path) -> bool:
     """Copy one file under a temporary name, then rename it, so a stopped copy never leaves a
     partial file at `dest`. False when another process removed the source or wrote `dest` meanwhile."""
-    # The name is always the same, so the next seed takes over the file of one that was killed.
-    # `_seed_lock` keeps a seed that still runs out of its way.
-    partial = dest.with_name(f".{dest.name}.seed.tmp")
+    # Each copy has its own name, because without a lock two seeds can run at the same time.
+    partial = dest.with_name(f".{dest.name}.{os.urandom(6).hex()}.seed.tmp")
     try:
         shutil.copy2(source, partial)
-        if os.path.lexists(dest):  # a session wrote its own file, and a seed never overwrites
-            partial.unlink(missing_ok=True)
-            return False
-        replace_retrying(partial, dest)
-    except OSError:
-        partial.unlink(missing_ok=True)
-        if os.path.exists(source):
+        _publish(partial, dest)
+    except OSError as exc:
+        discard_temp(partial)
+        if os.path.exists(source) and not isinstance(exc, FileExistsError):
             raise
         return False
     return True
+
+
+def _clear_partials(folder: Path) -> None:
+    """Remove the unfinished copies of a seed that was killed. Only the holder of the lock may do
+    this, because the same file of a seed that still runs looks no different."""
+    for here, _folders, files in os.walk(folder):
+        for name in filter(_PARTIAL.fullmatch, files):
+            discard_temp(os.path.join(here, name))
 
 
 def _git(cwd: Path, *args: str) -> "str | None":
@@ -171,39 +195,41 @@ def _git(cwd: Path, *args: str) -> "str | None":
 
 def _open_lock_file(root: Path) -> "int | None":
     """The open lock file of the worktree, or None when git names no folder or nobody may write in it."""
-    folder = _git(root, "rev-parse", "--absolute-git-dir")
+    # A project folder with no committed file does not exist in the worktree yet.
+    near = next((folder for folder in (root, *root.parents) if folder.is_dir()), root)
+    folder = _git(near, "rev-parse", "--absolute-git-dir")
     try:
         return os.open(Path(folder.rstrip("\r\n")) / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o666) if folder else None
     except OSError:
         return None
 
 
-def _has_lock(handle: int) -> bool:
-    """False while another seed holds the lock. A system that refuses the lock itself never gives it."""
+def _has_lock(handle: int) -> "bool | None":
+    """False while another seed holds the lock, and None on a system without locks."""
     try:
         return try_lock(handle)
     except OSError:
-        return True
+        return None
 
 
 @contextlib.contextmanager
 def _seed_lock(root: Path):
-    """Let one seed at a time copy into this worktree.
+    """Let one seed at a time copy into this worktree. Yields whether this one has the lock.
 
     The lock is the system's lock on a file in the worktree's own git folder. So the file is no
     part of the project, it goes away with the worktree, and a seed that was killed holds nothing.
-    Without a lock file or on a system without locks, the seed goes on, and of two seeds at the
-    same time one can fail then. Raises OSError after LOCK_WAIT seconds."""
+    Without a lock file or on a system without locks, the seed goes on without one. Raises OSError
+    after LOCK_WAIT seconds."""
     handle, deadline = _open_lock_file(root), time.monotonic() + LOCK_WAIT
     if handle is None:
-        yield
+        yield False
         return
     try:
-        while not _has_lock(handle):
+        while (locked := _has_lock(handle)) is False:
             if time.monotonic() >= deadline:
                 raise OSError(f"another copy into this worktree did not end in {LOCK_WAIT} s, so run again")
             time.sleep(LOCK_PAUSE)
-        yield
+        yield bool(locked)
     finally:
         os.close(handle)
 
@@ -273,7 +299,9 @@ def _seed(project_root, planwise_root) -> "tuple[str, list[str]]":
         return FLAT_LAYOUT, []
     if os.path.lexists(config.parent / GIT_ENTRY):  # a folder, or the file of a submodule
         return OWN_REPOSITORY, []
-    with _seed_lock(root):
+    with _seed_lock(root) as locked:
+        for rel in (RULES_DIR, folder) if locked else ():
+            _clear_partials(root / rel)
         if _config_in(root / folder) is not None:  # another seed ended while this one waited
             return CONFIG_PRESENT, []
         # The rules go first, because the config marks a finished copy.
@@ -310,6 +338,18 @@ def seed(project_root, planwise_root=None) -> "list[str]":
     if state in REFUSED_LAYOUTS:
         raise OSError(state)
     return copied
+
+
+def present_folder(project_root) -> "str | None":
+    """The planwise folder of the main checkout, relative to the project, when the linked worktree
+    at `project_root` has its config already. Another process may have seeded it a moment ago."""
+    root = Path(project_root).resolve()
+    main = main_checkout_root(root)
+    config = _find_config(main.resolve(), None) if main else None
+    if config is None or not config.is_relative_to(main.resolve()) or config.parent == main.resolve():
+        return None
+    folder = config.parent.relative_to(main.resolve())
+    return folder.as_posix() if _config_in(root / folder) is not None else None
 
 
 def seeded_lines(copied) -> "list[str]":

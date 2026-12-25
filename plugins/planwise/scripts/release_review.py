@@ -847,13 +847,16 @@ class _Layout:
 
     def label(self, path: Path) -> str:
         """The label names no home folder, unless the way leads through one. Another drive has no
-        such way, and its label is the full path."""
+        such way, and its label is the full path. So is that of a nested repository of the main
+        checkout when the worktree has one of its own there, because the short label leads to that."""
         if path.is_relative_to(self.root):
             return path.relative_to(self.root).as_posix()
         try:
-            return Path(os.path.relpath(path, self.root if self.shares(path) else self.anchor)).as_posix()
+            way = Path(os.path.relpath(path, self.root if self.shares(path) else self.anchor)).as_posix()
         except ValueError:
             return path.as_posix()
+        hidden = self.main_top is not None and not self.shares(path) and self.shares(self.folder(way))
+        return path.as_posix() if hidden else way
 
     def folder(self, label: str) -> Path:
         path, beside = ((root / label).resolve() for root in (self.root, self.anchor))
@@ -1417,6 +1420,7 @@ class _Base:
     commit: str  # or `none (reason)`
     path: Path
     guess: str = ""  # why nobody knows where the work started, or empty when the copy knows it
+    links: "list[Path]" = field(default_factory=list)  # Windows junctions in compared folders that lead to `path`
 
     @property
     def is_none(self) -> bool:
@@ -1663,15 +1667,17 @@ def _add_bases(copy: Path, folders, config: dict, refresh: bool) -> "tuple[list[
             done.append(f"moved: {base.label} {base.commit} -> {commit}" if refresh else f"filled: {base.label} {commit}")
             base.commit, base.guess = commit, ""
             changed.append(base)
+    links: dict[Path, list[Path]] = {}
     if refresh:  # a repository that appeared since the capture, and that `packet` would take for new
         beside = [*bases, *(_Base(-1, layout.label(path), _commit_at(path), path) for path in found)]
         count = len(beside)
         _nested_repos(beside, layout, config, copy.parent, captured)
         found += [base.path for base in beside[count:]]
+        links = {base.path: base.links for base in beside}
     new = []
     unsure = []  # the same, when git could not tell
     for path in found:  # which can grow on the way
-        base = _Base(-1, layout.label(path), "", path)
+        base = _Base(-1, layout.label(path), "", path, links=links.get(path, []))
         if not refresh:  # the plan may have created this repository, so its current commit is not the start
             try:
                 late = _late_base(path, recorded, layout, captured)
@@ -1915,9 +1921,11 @@ def _is_planwise_repo(folder: Path, config: dict) -> bool:
 
 
 def _own_folders(bases: "list[_Base]", path: Path) -> "list[Path]":
-    """The folders of the other bases that have a diff or a repository of their own. A folder that
-    has neither, such as an ignored one, stays a part of the repository around it."""
-    return [base.path for base in bases if base.path != path and (not base.is_none or _has_git(base.path))]
+    """The folders of the other bases that have a diff or a repository of their own, with the links
+    to them. A folder that has neither, such as an ignored one, stays a part of the repository
+    around it."""
+    return [place for base in bases if base.path != path and (not base.is_none or _has_git(base.path))
+            for place in (base.path, *base.links)]
 
 
 def _excluded(folder: Path, config: dict, plan_folder: Path, named: "list[Path]") -> "list[str]":
@@ -2238,15 +2246,21 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
         except GitFailed as exc:
             result.notes.append((base.label, f"note: the nested repositories of {base.label} could not be listed, because {exc}"))
             continue
-        # The search enters a Windows junction. A base has the real path, as `_Layout.folder` gives it.
-        open_repos, ignored = ([path.resolve() for path in paths] for paths in (open_repos, ignored))
         if folders and left <= 0:
             result.notes.append((base.label, (
                 f"note: the search for nested repositories in the ignored folders of {base.label} "
                 f"stopped after {NESTED_ENTRIES} entries, so one can be missing here")))
         # The first checkout of a repository stands for it, so its linked worktrees come last.
-        for path in sorted(dict.fromkeys((*open_repos, *ignored)), key=lambda path: not os.path.isdir(path / ".git")):
-            if any(other.path == path for other in bases) or any(path.is_relative_to(place) for place in hidden):
+        for place in sorted(dict.fromkeys((*open_repos, *ignored)), key=lambda path: not os.path.isdir(path / ".git")):
+            # The search enters a Windows junction. A base has the real path, as `_Layout.folder`
+            # gives it, and it keeps the link, which is no change of the repository around it.
+            path = place.resolve()
+            links = [place] if place != path else []
+            named = next((other for other in bases if other.path == path), None)
+            if named:
+                named.links += links
+                continue
+            if any(path.is_relative_to(folder) for folder in hidden):
                 continue
             label = layout.label(path)
             try:
@@ -2255,12 +2269,12 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
                     continue  # another worktree of a repository that is compared already
                 commit, why = _first_base(path, captured)
                 if commit in EMPTY_TREES and _commit_at(path) not in EMPTY_TREES:
-                    bases.append(_Base(-1, label, commit, path, why))
+                    bases.append(_Base(-1, label, commit, path, why, links))
                     shared.add(common)
-                elif path in ignored and _changed_since(path, captured, _excluded(path, config, plan_folder, [])):
+                elif place in ignored and _changed_since(path, captured, _excluded(path, config, plan_folder, [])):
                     result.changed.append((label, IGNORED_REPO))
             except GitFailed as exc:
-                if path in ignored:
+                if place in ignored:
                     result.changed.append((label, f"git ignores this nested repository, and nobody knows whether it changed ({exc})"))
     return result
 
