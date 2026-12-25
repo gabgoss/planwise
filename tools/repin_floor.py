@@ -23,6 +23,7 @@ Exit codes: 0 done, 1 --check found a floor above its pin, 2 refused and wrote n
 """
 
 import argparse
+import ast
 import re
 import sys
 import tempfile
@@ -45,7 +46,7 @@ CONFLICT = re.compile(
 )
 # Any one of the four marker lines: a half-resolved merge can leave only the middle one.
 MARKER = re.compile(rb"^(?:<{7}|\|{7}|={7}|>{7})(?: |\r?$)", re.MULTILINE)
-PIN_NAME = re.compile(r"\b(\w+)_FLOOR_PIN\b")
+PIN_SUFFIX = "_FLOOR_PIN"
 
 
 class Refused(Exception):
@@ -71,10 +72,17 @@ def read_pins(text):
         raise Refused(f"{PIN_FILE.name} holds a conflict that is not only pin lines. Resolve it, then run again")
     found = [(name.lower(), int(pin)) for name, pin in PIN_LINE.findall(text)]
     pins = dict(found)
-    named = {name.lower() for name in PIN_NAME.findall(text)}  # the PINS table names each one again
-    if not found or len(pins) != len(found) or named != set(pins):
-        raise Refused(f"{PIN_FILE.name} must hold one `<NAME>_FLOOR_PIN = <digits>` line for each of {sorted(named)}, "
-                      f"found {[name for name, _pin in found]}")
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        raise Refused(f"{PIN_FILE.name} is not valid Python: {exc}") from exc
+    # Python decides what the file assigns, so a pin line in a form this tool cannot rewrite never hides.
+    names = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id.endswith(PIN_SUFFIX)]
+    used = sorted({node.id.removesuffix(PIN_SUFFIX).lower() for node in names})
+    assigned = sorted(node.id.removesuffix(PIN_SUFFIX).lower() for node in names if isinstance(node.ctx, ast.Store))
+    if not found or not used == assigned == sorted(name for name, _pin in found):
+        raise Refused(f"{PIN_FILE.name} must hold one `<NAME>_FLOOR_PIN = <digits>` line for each of {used}, "
+                      f"found {[name for name, _pin in found]} and assignments to {assigned}")
     return pins
 
 

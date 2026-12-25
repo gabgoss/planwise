@@ -161,7 +161,12 @@ def test_one_marker_left_by_a_half_resolved_merge_is_refused(pin_file, marker, n
     assert pin_file.read_bytes() == before
 
 
-@pytest.mark.parametrize("line", ["RUN_FLOOR_PIN = 88_671", "RUN_FLOOR_PIN=5", ""])
+@pytest.mark.parametrize("line", [
+    "RUN_FLOOR_PIN = 88_671", "RUN_FLOOR_PIN=5", "",
+    # Both sides of a merge kept: Python takes the last one, so a good line beside it proves nothing.
+    "RUN_FLOOR_PIN = 88671\nRUN_FLOOR_PIN = 99_999", "RUN_FLOOR_PIN = 88671\nRUN_FLOOR_PIN: int = 9",
+    "RUN_FLOOR_PIN = 88671\nRUN_FLOOR_PIN += 9", "RUN_FLOOR_PIN = 88671\nRUN_FLOOR_PIN = 99999",
+])
 @pytest.mark.parametrize("argv", [[], ["--check"]])
 def test_a_pin_line_it_cannot_parse_is_refused(pin_file, capsys, line, argv):
     text = re.sub(r"(?m)^RUN_FLOOR_PIN = [0-9]+", line, text_of(pin_file))
@@ -169,6 +174,14 @@ def test_a_pin_line_it_cannot_parse_is_refused(pin_file, capsys, line, argv):
     assert repin_floor.main(argv) == 2
     assert "['backlog', 'plan', 'run']" in capsys.readouterr().err
     assert text_of(pin_file) == text
+
+
+def test_a_pin_file_that_is_not_python_is_refused(pin_file, capsys):
+    broken = text_of(pin_file) + "def (:\n"
+    pin_file.write_bytes(broken.encode("utf-8"))
+    assert repin_floor.main([]) == 2
+    assert "is not valid Python" in capsys.readouterr().err
+    assert text_of(pin_file) == broken
 
 
 @pytest.mark.parametrize("broken", ["", "PLAN_FLOOR_PIN = 1\nPLAN_FLOOR_PIN = 2\n", "GONE_FLOOR_PIN = 1\n"])
