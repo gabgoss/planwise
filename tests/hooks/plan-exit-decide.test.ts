@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decide, nextIsPlanItem } from '../../plugins/planwise/hooks/plan-exit/decide.ts'
+import { decide, nextIsPlanItem, runArmsPlanDialogs } from '../../plugins/planwise/hooks/plan-exit/decide.ts'
 import { answeredLine } from '../../plugins/planwise/hooks/plan-exit/names.ts'
 
 const EXIT = { behavior: 'allow', updatedInput: {} }
@@ -54,6 +54,7 @@ const run = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   filters: { priority: null, abbrev: null, status: null },
   no_check: false,
   refine_max: 0,
+  plan_exit: false,
   excluded: [],
   warnings: [],
   queue: ['010', '011'],
@@ -104,6 +105,41 @@ test('nextIsPlanItem: invalid JSON, or JSON that is no object, is false', () => 
   assert.equal(nextIsPlanItem('', 'r1'), false)
   assert.equal(nextIsPlanItem('null', 'r1'), false)
   assert.equal(nextIsPlanItem('[]', 'r1'), false)
+})
+
+const armsNext = (over: Record<string, unknown> = {}): boolean => runArmsPlanDialogs(JSON.stringify(run(over), null, 2) + '\n', 'r1')
+
+test('runArmsPlanDialogs: plan_exit true arms with a run item at the head, and with an empty queue', () => {
+  assert.equal(armsNext({ plan_exit: true, queue: ['011', '010'] }), true)
+  assert.equal(armsNext({ plan_exit: true, queue: [] }), true)
+})
+
+test('runArmsPlanDialogs: plan_exit false keeps the plan-item rule', () => {
+  assert.equal(armsNext({ queue: ['011', '010'] }), false)
+  assert.equal(armsNext(), true)
+})
+
+test('runArmsPlanDialogs: only the boolean true arms a run item, never a truthy value', () => {
+  assert.equal(armsNext({ plan_exit: 'true', queue: ['011', '010'] }), false)
+  assert.equal(armsNext({ plan_exit: 1, queue: ['011', '010'] }), false)
+})
+
+test('runArmsPlanDialogs: a run file with no plan_exit key keeps the plan-item rule', () => {
+  assert.equal(armsNext({ plan_exit: undefined }), true)
+  assert.equal(armsNext({ plan_exit: undefined, queue: ['011', '010'] }), false)
+})
+
+test('runArmsPlanDialogs: plan_exit true on an ended run or another run id is false', () => {
+  assert.equal(armsNext({ plan_exit: true, ended: '2026-01-01T01:00:00' }), false)
+  assert.equal(armsNext({ plan_exit: true, ended: undefined }), false)
+  assert.equal(armsNext({ plan_exit: true, run_id: 'r2' }), false)
+})
+
+test('runArmsPlanDialogs: invalid JSON, or JSON that is no object, is false', () => {
+  assert.equal(runArmsPlanDialogs('{', 'r1'), false)
+  assert.equal(runArmsPlanDialogs('', 'r1'), false)
+  assert.equal(runArmsPlanDialogs('null', 'r1'), false)
+  assert.equal(runArmsPlanDialogs('[]', 'r1'), false)
 })
 
 test('decide: an unknown tool in an armed context goes to next', () => {

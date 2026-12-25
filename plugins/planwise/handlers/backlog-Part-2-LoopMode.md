@@ -10,7 +10,7 @@ This file is Part 2 of `handlers/backlog.md`. Read it when loop mode is active o
 
 Without the module the marker line prints and nothing else happens; continue by hand with `/planwise backlog --loop-resume <run-id>`.
 
-The module also answers the plan-mode dialogs of a loop iteration it re-entered, only when the next queued item has disposition `plan`. See § Route C in a loop run.
+The module also answers the plan-mode dialogs of every loop iteration it re-entered in a run started with `--plan-exit`. In an older run file with no `plan_exit` key, it answers only for a next queued item with disposition `plan`. See § Route C in a loop run.
 
 The loop runs only in the interactive REPL. A non-interactive run ends after its first item.
 
@@ -217,7 +217,7 @@ Limits:
 - **Early access.** The hooks surface may change between Claude Code releases without notice. If it does, the plan dialog renders and waits for a person.
 - **Few measurements.** Each behavior rests on single runs. Entering plan mode this way is the less measured half.
 - **Managed installs.** Where an organization manages Claude Code, these hooks may not run in a plugin a person installs. The dialog then renders.
-- **Only approver.** Inside a loop run the module is the only approver, and its answer replaces yours. It answers only in an iteration it re-entered itself whose next queued item has disposition `plan`, read from the run file at the marker. A missing or unreadable run file means it answers nothing. If that item is skipped for an open blocker or another reason, the item taken instead in the same turn is still covered. It also answers the next message after `/planwise plan --plan-mode`, but only when that message starts within 5 minutes. Any message sent in that time is covered, whatever it says. It never answers for a subagent.
+- **Only approver.** Inside a loop run the module is the only approver, and its answer replaces yours. It answers in every iteration it re-entered itself in a run whose file holds `plan_exit: true`, read from the run file at the marker. In an older run file with no such key, it answers only for a next queued item with disposition `plan`. If that item is skipped for an open blocker or another reason, the item taken instead in the same turn is still covered. A missing or unreadable run file means it answers nothing. It also answers the next message after `/planwise plan --plan-mode`, but only when that message starts within 5 minutes. Any message sent in that time is covered, whatever it says. It never answers for a subagent.
 - **Off your machine.** A cloud or SSH session is not tested.
 - **Permission prompts.** The module answers plan dialogs only. A loop started in `auto` returns to `auto` when auto mode is still available. A loop started in manual mode returns to manual and asks before each edit and command that no allow rule covers.
 
@@ -379,7 +379,7 @@ Ask each question in its own call, and ask the next only after the previous one 
 
 <!-- AUTO-MODE: convenience -->
 <!-- Default: per references/auto-mode-policy.md § Inference Defaults, row "Loop opt-in (backlog.md Phase 2 Q1)". -->
-**Q1.** Use `AskUserQuestion`: "Loop through the backlog this run? Each session triages one item, then the plugin's hooks module compacts and re-enters `/planwise backlog`. Looping needs the plugin's hooks module; without it this run ends after the first item and you can continue by hand. Starting the loop approves the designs the refine step writes: they are built and verified without a stop for your review. With the module, starting the loop also approves the in-session plans of Route C items with no large-scope signal: they are designed in plan mode and implemented without a plan dialog."
+**Q1.** Use `AskUserQuestion`: "Loop through the backlog this run? Each session triages one item, then the plugin's hooks module compacts and re-enters `/planwise backlog`. Looping needs the plugin's hooks module; without it this run ends after the first item and you can continue by hand. Starting the loop approves the designs the refine step writes: they are built and verified without a stop for your review. With the module, starting the loop also approves the in-session plans of Route C items with no large-scope signal: they are designed in plan mode and implemented without a plan dialog. Starting the loop also approves every plan dialog in an iteration the module re-entered, not only the plan of a Route C item."
 - Option 1: No, single session (default)
 - Option 2: Yes, loop
 

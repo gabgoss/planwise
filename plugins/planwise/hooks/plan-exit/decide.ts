@@ -1,5 +1,5 @@
 // Decides whether a plan dialog is answered by the module or left to the person,
-// and whether the next queued loop item is one that may arm that answer.
+// and whether a loop run's file arms that answer.
 import { ENTER_DECISION, EXIT_DECISION } from './names.ts'
 
 /** `auto-run` is the run phase of an auto run. Its plan dialogs are answered as a loop's are. */
@@ -45,4 +45,23 @@ export const nextIsPlanItem = (text: string, runId: string): boolean => {
   if (!Array.isArray(queue) || typeof queue[0] !== 'string' || !isRecord(meta)) return false
   const entry = meta[queue[0]]
   return isRecord(entry) && entry.disposition_at_init === 'plan'
+}
+
+/**
+ * Whether a live loop run's file arms the plan dialogs of a re-entered turn. Any parse error or shape mismatch means no.
+ *
+ * @param text the run file's text
+ * @param runId the run id the marker named
+ * @returns true for an open run with that id whose `plan_exit` is true; for any other run file, what `nextIsPlanItem`
+ *   returns, so a file written without the key keeps the plan-item rule
+ */
+export const runArmsPlanDialogs = (text: string, runId: string): boolean => {
+  let run: unknown
+  try {
+    run = JSON.parse(text)
+  } catch {
+    return false
+  }
+  if (isRecord(run) && run.run_id === runId && run.ended === null && run.plan_exit === true) return true
+  return nextIsPlanItem(text, runId)
 }
