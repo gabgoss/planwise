@@ -19,7 +19,9 @@ repo, then the source bytes, unchanged, each below its own `<!-- requirements:be
 the work will change, and the script finds its repository. A second call with the same text finds
 the copy and changes nothing. With `--supersede`, the copy of an unfinished attempt moves aside.
 
-`add-request` appends what the person asks for later, and changes no other byte.
+`add-request` appends what the person asks for later, and changes no other byte. The `**Source:**`
+line of the text says so when a plan that names the copy had started by then. No script can prove who
+typed a text, so `check` names those requirements to the person. The reviewer is not told.
 
 `add-repo` adds the base of each repository that a copy lacks, and fills a base that was `none`
 because no repository was there yet. It changes no other byte. A repository that the plan created
@@ -39,10 +41,11 @@ version before the change of each file that git treats as binary. A base that th
 is its title, Summary, Problem and Acceptance Criteria, because the rest describes the solution.
 
 `check` reads `review.md` in the packet folder. It refuses an incomplete report, copies a good
-one to `{Abbrev}-Release-Review.md` in the plan folder, and prints the verdict counts and one
-candidate block per gap. It refuses a packet that no longer holds the current change. A skip and a
-refusal write their reason to the same file. Nothing but an earlier skip record is ever replaced
-there, so a finished review stays until someone deletes it.
+one to `{Abbrev}-Release-Review.md` in the plan folder, and prints the verdict counts, the numbers
+of the requirements added after the start, and one candidate block per gap. It refuses a packet that
+no longer holds the current change. A skip and a refusal write their reason to the same file.
+Nothing but an earlier skip record is ever replaced there, so a finished review stays until someone
+deletes it.
 
 Exit 0 done, 1 refused, 2 a usage error or a wrong path in an argument, 3 skipped, 4 a refusal of
 `check` that no change of the report can cure. So exit 1 of `check` always means that the reviewer
@@ -163,7 +166,7 @@ _CLOSED_FOLDER_RE = re.compile(r"warning: could not open directory '(.+?)/?': (.
 _BEGIN_RE = re.compile(r"(?:\A|(?<=[\r\n]))[ \t]*" + re.escape(BEGIN_LINE) + r"[ \t]*(?:\r\n|\r|\n|\Z)")
 _ABBREV_RE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
 _BASE_RE = re.compile(r"\*\*Base commit:\*\* `(.+)` (?:([0-9a-f]{40,64})( \(guessed(?:: (.*))?\))?|none \((.*)\))")
-_SOURCE_RE = re.compile(r"\*\*Source:\*\* (request|design|item) `.*`(?: \(added [0-9-]{10}\))?")
+_SOURCE_RE = re.compile(r"\*\*Source:\*\* (request|design|item) `.*`(?: \(added [0-9-]{10}(, after the plan started)?\))?")
 _CAPTURED_RE = re.compile(r"\*\*(Captured|Refreshed):\*\* ([0-9]{4}-[0-9]{2}-[0-9]{2})( [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4})?")
 _HELD_RE = re.compile(r"none \(not a git repository; it held ([0-9]+) files at the start\)")
 _PATH_IN_ERROR_RE = re.compile(r"(?::|\bat|\bin)?\s+(?:['\"]|\S*[\\/]).*")
@@ -326,6 +329,7 @@ class _Unit:
     context: str = ""  # the lead-in that this unit stands under
     before_lead_in: "str | None" = None  # the sentences before the closing clause, in a lead-in
     fences: "list[list[str]]" = field(default_factory=list)  # the lines of each fence that belongs to it
+    late: bool = False  # somebody added it to the copy after the plan started
 
     def text(self) -> str:
         return _one_line(" ".join(self.parts))
@@ -647,12 +651,17 @@ def _header_kind(header: "list[str]") -> str:
     return next((line.removeprefix("**Kind:**").strip() for line in header if line.startswith("**Kind:**")), "")
 
 
-def _block_kinds(text: str, kind: str) -> "list[str]":
-    """The kind of each block of a copy. The `**Source:**` lines stand for the last blocks, because
-    an older copy has none for its first ones, and those have `kind`."""
-    stated = [match.group(1) for match in map(_SOURCE_RE.fullmatch, _header(text)) if match]
+def _block_sources(text: str, kind: str) -> "list[tuple[str, bool]]":
+    """(kind, whether it was added after the plan started) per block of a copy. The `**Source:**`
+    lines stand for the last blocks, because an older copy has none for its first ones, and those
+    have `kind`."""
+    stated = [(match.group(1), bool(match.group(2))) for match in map(_SOURCE_RE.fullmatch, _header(text)) if match]
     count = len(_blocks(text))
-    return [kind] * (count - len(stated)) + stated if len(stated) <= count else [kind] * count
+    return [(kind, False)] * (count - len(stated)) + stated if len(stated) <= count else [(kind, False)] * count
+
+
+def _block_kinds(text: str, kind: str) -> "list[str]":
+    return [block_kind for block_kind, _late in _block_sources(text, kind)]
 
 
 def requirement_items(kind: str, text: str) -> "list[str]":
@@ -672,13 +681,16 @@ def _requirement_units(kind: str, text: str) -> "list[_Unit]":
     """
     units = []
     blocks = _blocks(text)
-    for block_kind, block in zip(_block_kinds(text, kind), blocks) if blocks else [(kind, text)]:
+    for (block_kind, late), block in zip(_block_sources(text, kind), blocks) if blocks else [((kind, False), text)]:
         lines = _read_lines(block)
         if block_kind != "item":
-            units += _block_units(lines, with_fences=True)
-            continue
-        parts = [_sections(lines, ("acceptance criteria",)), _sections(lines, ASKING_SECTIONS), lines]
-        units += next((found for part in parts if (found := _block_units(part))), [])
+            found = _block_units(lines, with_fences=True)
+        else:
+            parts = [_sections(lines, ("acceptance criteria",)), _sections(lines, ASKING_SECTIONS), lines]
+            found = next(filter(None, map(_block_units, parts)), [])
+        for unit in found:
+            unit.late = late
+        units += found
     return units
 
 
@@ -1350,10 +1362,11 @@ def _add_sources(copy: Path, pairs, config: dict, date: "str | None") -> "list[s
     wanted = _plain_blocks([kind for kind, _source in pairs], [content.decode("utf-8") for content in contents])
     known = next(count for count in range(len(wanted), -1, -1) if held[len(held) - count:] == wanted[:count])
     sources, lines, notes = [], [], []
+    late = ", after the plan started" if known < len(pairs) and _has_started(copy, config) else ""
     for (kind, source), content in list(zip(pairs, contents))[known:]:
         block = content.decode("utf-8")
         name = _source_name(source, layout.root)
-        sources.append(f"**Source:** {kind} `{name}` (added {date or _today()})")
+        sources.append(f"**Source:** {kind} `{name}` (added {date or _today()}{late})")
         blocks += ("" if blocks.endswith(("\n", "\r")) else "\n") + f"{BEGIN_LINE}\n{block}"
         lines.append(f"added: {kind} {name}")
         if not requirement_items(kind, block):
@@ -1378,7 +1391,7 @@ def _started(master: Path) -> str:
     the status of an orchestration file. One of them is enough, because a run updates them one after
     the other. The status of the Master Plan counts only without all three, because planning sets it
     to IN_PROGRESS too, when it writes the plan sprint by sprint."""
-    # Imported here, because only a refresh needs it.
+    # Imported here, because only the commands that ask for the state of a plan need it.
     from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
 
     states = [(master, cells[2]) for cells in read_plan_tracking_rows(plan_group_files(master)) or [] if len(cells) > 2]
@@ -2799,8 +2812,11 @@ def check(plan: _Plan, config: dict, folder: Path, source: str, slots: int) -> i
     counts = f"{tally} ({len(items)} requirements)"
     not_reviewed = "; ".join(f"{label}: {reason}" for label, reason in manifest.skipped.items()) or "none"
     guessed = "".join(f"**Base guessed:** {repo}: {why}\n" for repo, why in manifest.guessed.items())
+    numbers = [str(number) for number, unit in enumerate(requirements.units, start=1) if unit.late]
+    late = f"{len(numbers)} of {len(items)} requirements ({', '.join(numbers)})" if numbers else ""
+    added = f"**Added after the start:** {late}\n" if late else ""
     header = (f"# Release Review\n\n**Reviewed:** {_today()}\n**Counts:** {counts}\n**Packet:** {_posix(folder)}\n"
-              f"**Repos not reviewed:** {not_reviewed}\n{guessed}\n---\n\n")
+              f"**Repos not reviewed:** {not_reviewed}\n{guessed}{added}\n---\n\n")
     try:
         if not _is_ours_to_replace(plan.review):
             print(f"refused: {_posix(plan.review)} is no skip record, so the review is not filed over it")
@@ -2809,7 +2825,7 @@ def check(plan: _Plan, config: dict, folder: Path, source: str, slots: int) -> i
     except OSError as exc:
         print(f"refused: could not write {_posix(plan.review)}: {_one_line(exc)}")
         return BLOCKED
-    for line in (f"counts: {counts}", f"report: {_posix(plan.review)}",
+    for line in (f"counts: {counts}", *([f"added after the start: {late}"] if late else []), f"report: {_posix(plan.review)}",
                  *_candidate_lines(rows, asked, places, slots, source, fenced)):
         print(line)
     return DONE
