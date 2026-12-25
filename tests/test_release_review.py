@@ -44,6 +44,16 @@ def report(rows, header=rr.REPORT_HEADER):
     return "\n".join(["# Review", "", header, SEPARATOR, *rows, "", "Overall: mostly complete.", ""])
 
 
+def link_folder(target: Path, link: Path) -> None:
+    """A folder link this account may create: a junction on Windows, else a symlink."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
 def master_plan(requirements=None):
     """The header of the shipped Master Plan template, with the requirements line filled in."""
     template = (PLUGIN / "templates" / "master-plan.md").read_text(encoding="utf-8").splitlines()
@@ -1131,6 +1141,113 @@ class RepositoriesTest(ReviewCase):
                 self.assertEqual([file for file in files if file.endswith("a.py")], [f"{name}/z-kit/a.py"], files)
                 # Git shows a folder that it does not ignore as a nested repository, with a line of its own.
                 self.assertEqual(len(files), 1 if name == "libs" else 2, files)
+
+    def test_new_repository_behind_a_folder_link_has_its_real_path(self):
+        """The search enters a Windows junction. It enters no symlink, so elsewhere it finds nothing."""
+        for name in ("the main checkout", "a worktree"):
+            with self.subTest(name):
+                project = self.project()
+                if name == "a worktree":
+                    tree = project.root / ".claude" / "worktrees" / "one"
+                    project.git("worktree", "add", "-q", str(tree))
+                    project.root, project.planwise = tree, tree / "planwise"
+                    project.plan, project.config = project.planwise / "Plans" / "Sample", project.planwise / "config.yaml"
+                project.capture()
+                text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000",
+                              project.requirements.read_text(encoding="utf-8"))
+                project.requirements.write_bytes(text.encode())
+                kit = project.temp.parent / "kit"
+                kit.mkdir()
+                (kit / "x.py").write_text("x\n", encoding="utf-8")
+                project.init(kit)
+                (project.root / "libs").mkdir()
+                link_folder(kit, project.root / "libs" / "linked")
+                found = os.name == "nt"
+                expected = [*(["kit/x.py"] if found else []), "src/app.py"]
+                project.write("src/app.py", "two\n")  # so the packet is never empty
+                self.assertEqual(self.packet_files(project), expected)
+                project.write("src/app.py", "one\n")
+                self.assertEqual(self.add(project, "--refresh"), (0, [
+                    f"added: ../kit {project.git('rev-parse', 'HEAD', repo=kit)}" if found else "nothing was missing"]))
+                self.assertEqual(self.bases(project), [".", "../kit"] if found else ["."])
+                (kit / "x.py").write_text("work\n", encoding="utf-8")
+                project.write("src/app.py", "two\n")
+                self.assertEqual(self.packet_files(project), expected)
+                os.unlink(project.root / "libs" / "linked")  # the link only, before the cleanup walks the folder
+
+    def test_link_to_a_compared_repository_is_no_change_of_the_project(self):
+        project = self.project()
+        project.capture()
+        text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000",
+                      project.requirements.read_text(encoding="utf-8"))
+        project.requirements.write_bytes(text.encode())
+        kit = self.outside(project, "kit")
+        (project.root / "vendor").mkdir()  # git does not ignore this one
+        link_folder(kit, project.root / "vendor" / "linked")
+        project.write("src/app.py", "two\n")
+        if os.name == "nt":  # elsewhere the link is a symlink, which is a file of the project
+            for name in ("the first packet", "after a refresh"):
+                with self.subTest(name):
+                    code, lines = project.packet()
+                    self.assertEqual(code, 0, lines)
+                    self.assertNotIn("vendor/linked", "\n".join(lines))
+                    self.assertEqual(self.packet_files(project), ["kit/x.py", "src/app.py"])
+                    self.assertNotIn("vendor/linked", "\n".join(self.add(project, "--refresh")[1]))
+                    (kit / "x.py").write_text("work\n", encoding="utf-8")
+        else:
+            self.assertEqual(self.packet_files(project), ["src/app.py", "vendor/linked"])
+        os.unlink(project.root / "vendor" / "linked")
+
+    def test_link_in_the_place_of_tracked_files_hides_no_deletion(self):
+        project = self.project()
+        project.write("vendor/lib/core.py", "core\n")
+        project.write("vendor/lib/gone.py", "gone\n")
+        project.commit()
+        project.capture()
+        text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000",
+                      project.requirements.read_text(encoding="utf-8"))
+        project.requirements.write_bytes(text.encode())
+        kit = self.outside(project, "kit")
+        project.git("rm", "-q", "-r", "vendor/lib")
+        project.git("commit", "-q", "-m", "move the library out")
+        (project.root / "vendor").mkdir(exist_ok=True)
+        link = project.root / "vendor" / "lib"
+        link_folder(kit, link)
+        files = self.packet_files(project)
+        os.unlink(link)
+        self.assertLessEqual({"vendor/lib/core.py", "vendor/lib/gone.py"}, set(files))
+        self.assertEqual("kit/x.py" in files, os.name == "nt")
+
+    def test_two_links_to_one_changed_repository_give_one_line(self):
+        project = self.project()
+        kit = self.outside(project, "kit")
+        project.age(kit)
+        project.capture()
+        (kit / "x.py").write_text("work\n", encoding="utf-8")
+        project.write("src/app.py", "two\n")
+        (project.root / "libs").mkdir()
+        links = [project.root / "libs" / name for name in "ab"]
+        for link in links:
+            link_folder(kit, link)
+        code, lines = project.packet()
+        for link in links:
+            os.unlink(link)
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(len([line for line in lines if rr.IGNORED_REPO in line]), 1 if os.name == "nt" else 0, lines)
+
+    def test_label_of_a_main_repository_that_the_worktree_has_too(self):
+        """The short label would lead to the repository of the worktree."""
+        project = self.project(nested=True)
+        tree = project.root / ".claude" / "worktrees" / "one"
+        project.git("worktree", "add", "-q", str(tree))
+        layout = rr._Layout(tree)
+        self.assertEqual(layout.label(project.nested), "libs/engine")
+        (tree / "libs" / "engine").mkdir(parents=True)
+        project.git("init", "-q", repo=tree / "libs" / "engine")
+        layout = rr._Layout(tree)
+        self.assertEqual(layout.label(tree / "libs" / "engine"), "libs/engine")
+        self.assertEqual(layout.label(project.nested), project.nested.as_posix())
+        self.assertEqual(layout.folder(layout.label(project.nested)), project.nested)
 
     def test_folder_that_nobody_may_enter_stops_nothing(self):
         """A container can own a folder below an ignored one, and a stat in it is refused."""
