@@ -6,6 +6,7 @@ Each mutation input differs from the conforming block by one defect.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -119,6 +120,37 @@ def test_six_mode_passes_six_field_block_and_eight_mode_fails_it(tmp_path):
 
 def test_stdin_input():
     assert _run("-", stdin=EIGHT).returncode == 0
+
+
+PLUGIN = SCRIPT.parent.parent
+
+
+def _table_fields(rel: str, heading: str) -> list:
+    """The backticked field names of the first field table under `heading`."""
+    text = (PLUGIN / rel).read_text(encoding="utf-8")
+    section = text[text.index(heading):]
+    start = section.index("| Field | Max lines")
+    rows = section[start:section.index("**Total**", start)]
+    return re.findall(r"(?m)^\s*\|\s*`([A-Z_/]+)`\s*\|", rows)
+
+
+def test_the_task_runner_schema_holds_the_contract_fields():
+    """One field set on every surface: the runner's own block, this checker and both tables."""
+    runner = (PLUGIN / "agents" / "task-runner.md").read_text(encoding="utf-8")
+    schema = runner[runner.index("### 5.B Parallel Dispatch"):].split("```")[1]
+    fields = list(check_status_block.FIELDS)
+    assert [m.group(1) for m in re.finditer(r"(?m)^\s*([A-Z_/]+):", schema)] == fields
+    assert _table_fields(
+        "references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md",
+        "## 1.28 Status-Block Return Contract") == fields
+    assert _table_fields("templates/orchestration.md", "## Status Block Return Contract") == fields
+
+
+def test_the_run_handler_points_at_the_contract():
+    """The handler restates no field list, so it cannot drift from the table."""
+    text = (PLUGIN / "handlers" / "run.md").read_text(encoding="utf-8")
+    assert "schema: the field table of" in text
+    assert "TASK_STATUS / TASK_ID" not in text
 
 
 def test_transcript_recovers_last_block(tmp_path):

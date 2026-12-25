@@ -147,9 +147,7 @@ When this task emits SQL touching `{table_name}`, include a Schema Pin block per
 
 ```
 **Schema Pin** — {schema_file}#{section}
-```sql
-{verbatim DDL slice — CREATE TABLE + relevant ALTER TABLEs}
-```
+{verbatim DDL slice — CREATE TABLE + relevant ALTER TABLEs, in its own fence marked sql}
 Live as of: {YYYY-MM-DD}
 ```
 

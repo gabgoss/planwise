@@ -51,6 +51,17 @@ def remove_tree(path) -> None:
         shutil.rmtree(path, onerror=_force_remove)
 
 
+def stop_config_walk(tree) -> Path:
+    """Mark `tree` as a checkout root, so the config walk of a lint or a loader stops there.
+
+    A tree made in the run's shared temp folder would otherwise read a sibling test's
+    `config.yaml`, because the walk looks one folder down from every parent. Call it on the
+    test's own temp folder, before anything reads a config from inside it.
+    """
+    (Path(tree) / ".git").mkdir(exist_ok=True)
+    return Path(tree)
+
+
 def _base_folders(system_temp: Path) -> list:
     """Where a run's root may go, best first.
 

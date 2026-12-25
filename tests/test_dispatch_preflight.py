@@ -1406,6 +1406,12 @@ class TestBlindCue:
         ("The blind is closed. Judge the rows.", False),
         ("```\nLabel it blind.\n```", False),
         ("<!-- a blind judging task -->", False),
+        # A real task file's verification line: a command in a fence inside a blockquote.
+        ("> ```\n> Grep pattern='x'   # the label is in use, so a 0 above it is not a blind scan\n> ```", False),
+        ("> Judge the ten rows blind.", True),
+        ("The report is blind\n> to the labels.", False),
+        ("Rejudge the rows blind.", True),
+        ("Relabel every row blind.", True),
     ])
     def test_blind_cue_reads_one_sentence_outside_a_fence(self, text, found):
         assert bool(dp.blind_cue(text)) is found

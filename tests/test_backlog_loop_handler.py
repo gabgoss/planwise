@@ -61,6 +61,12 @@ class BacklogLoopHandlerTests(unittest.TestCase):
                     f"hook literal {literal!r} is missing from backlog.md",
                 )
 
+    def test_the_plan_route_dispatches_no_agent(self):
+        """A dispatch can launch in the background, and a finished turn disarms the module."""
+        text = _read(LOOP_PART2)
+        self.assertIn("Explore and design in this session, and dispatch no agent.", text)
+        self.assertNotIn("foreground agents only", text)
+
     def test_phase_2_refine_hook_present(self):
         self.assertIn("run Part 2 § Refine step before Phase 3", _read(BACKLOG_HANDLER))
 

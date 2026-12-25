@@ -1325,11 +1325,12 @@ _BLIND_FAILURES = ("withheld: ", "holds: ", "unresolved: ", "relay: ", "conflict
 _NAMED_ENTRY_RE = re.compile(r"^\{?(census|consumes)\s*:\s*<?([^<>{}\s]+)>?\}?\Z", re.IGNORECASE)
 _CUE_BLIND_RE = re.compile(r"\bblind(?:ly)?\b", re.IGNORECASE)
 _CUE_VERB_RE = re.compile(
-    r"\b(?:judg(?:e|es|ed|ing)|label(?:s|led|ed|ling|ing)?|(?:re-?)?classif(?:y|ies|ied|ying)|spot-check(?:s|ed|ing)?)\b",
+    r"\b(?:re-?)?(?:judg(?:e|es|ed|ing)|label(?:s|led|ed|ling|ing)?|classif(?:y|ies|ied|ying)|spot-check(?:s|ed|ing)?)\b",
     re.IGNORECASE,
 )
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
 _BLIND_LINE_RE = re.compile(r"^\s*\*\*Blind To(?::\*\*|\*\*:)", re.IGNORECASE)
+_QUOTE_RE = re.compile(r"^ {0,3}(?:> ?)+")
 # The opening of the block the run handler puts in a blind spawn prompt.
 _BLIND_BLOCK = "## BLIND DISPATCH"
 # A prompt is blind when a line of it opens that block.
@@ -1394,13 +1395,19 @@ def blind_cue(text: str) -> str | None:
     """The first sentence that reads as a blind judging task, else ``None``.
 
     Outside a code fence, one sentence holds "blind" and a judging verb, or holds
-    "before you read". HTML comments and the ``**Blind To:**`` line are not read.
+    "before you read". A fence inside a blockquote counts as a fence. HTML
+    comments and the ``**Blind To:**`` line are not read.
     """
+    raw = re.sub(r"<!--[\s\S]*?-->", " ", text).splitlines()
+    lines = [_QUOTE_RE.sub("", line) for line in raw]
+    hidden = fenced_lines(lines)
     blocks: list[list[str]] = [[]]
-    for line in _live_lines(re.sub(r"<!--[\s\S]*?-->", " ", text)):
-        if _BLIND_LINE_RE.match(line):
+    quoted = False
+    for i, line in enumerate(lines):
+        if i in hidden or _BLIND_LINE_RE.match(line):
             continue
-        if _BLOCK_BREAK_RE.match(line) or line.lstrip().startswith("|"):
+        entered, quoted = quoted, line != raw[i]
+        if entered != quoted or _BLOCK_BREAK_RE.match(line) or line.lstrip().startswith("|"):
             blocks.append([])
         blocks[-1].append(line.strip())
     for block in blocks:
@@ -2118,14 +2125,17 @@ def _blind_config(candidate: Path, config: Path | None) -> Path | None:
     return config if config is not None else find_config_upward(candidate.resolve().parent)
 
 
-def blind_findings(candidate: Path, recovery: Path, *, blind_to: str | None = None, accept=(),
+def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | None = None, accept=(),
                    prompt: str | None = None, env_source: Path | None = None,
                    config: Path | None = None) -> list[str]:
-    """The report lines of the ``blind`` check. Raises ``OSError`` or ``ValueError`` on unreadable input."""
+    """The report lines of the ``blind`` check. Raises ``OSError`` or ``ValueError`` on unreadable input.
+
+    ``recovery`` is ``None`` for a session with no Recovery file yet, as the plan lint reads a plan before its run.
+    """
     from config_loader import read_config_mapping
 
     task = candidate.read_text(encoding="utf-8-sig")
-    recovered = recovery.read_text(encoding="utf-8-sig")
+    recovered = recovery.read_text(encoding="utf-8-sig") if recovery is not None else ""
     task_id = header_field(task, "Task ID")[0].strip("`* ")
     session = task_id.rsplit("-", 1)[0]
     declared, following = header_field(task, "Blind To")

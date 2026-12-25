@@ -27,7 +27,7 @@ consult-when: Creating/executing a plan — hierarchy, naming, agent delegation,
 - [session-context-budget.md](session-context-budget.md) — Token budget and the read-gate canonical (Section 5)
 - [context-loading-and-conservation.md](context-loading-and-conservation.md) — Context loading strategy, context conservation (Sections 6-7)
 - [session-plan-requirements.md](session-plan-requirements.md) — Required files per level, DELEGATED-trigger canonical (Section 8)
-- [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) — Task file template, completion tracking, cross-sprint deferred-finding ownership (Section 9)
+- [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) — Task-file section rules, completion tracking, cross-sprint deferred-finding ownership (Section 9)
 - [session-execution-protocol.md](session-execution-protocol.md) — Reference documents, settings modification, session rules, recovery protocol, task tracking, refactoring safety, git workflow (Sections 2-7)
 - [read-confirm-act-protocol.md](read-confirm-act-protocol.md) — READ-CONFIRM-ACT pattern, Confirmation Block template, Structural Findings, Cross-Task Coordination Flags (Section 1)
 - [scaffolding-hygiene.md](scaffolding-hygiene.md) — Scaffolding hygiene rules, Part 1 (§1-§12, what the scaffold emits): §1-§7 six foundational rules (Meta-Plan source detection, folder naming, abbreviation validation, sprint status defaults, Outputs/ creation, sequential-sprint prerequisites), §8 Parallel-Scaffold Deviation Classes, §9 Multi-Shape Integration Plan-Sizing Expansion Ratio, §10 Pre-Allocate Tokens for Known High-Divergence Cohorts, §11 Mega-Scaffold Review-Gate, §12 Run-Time-Sound Verification Commands

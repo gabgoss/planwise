@@ -1,11 +1,11 @@
 ---
-description: Task file template and structure, completion tracking rules, cross-sprint deferred-finding ownership, a user gate that leads with a plain-language brief and carries a "something else" answer, and walking a brief's worked example through its contract prose before dispatch
-consult-when: Authoring a task file — template, structure, completion tracking, deferred-finding ownership, and a user gate that leads with a plain-language brief and carries a "something else" answer, and a worked example walked through the contract prose before dispatch
+description: Rules for what a task file's sections must hold, completion tracking rules, cross-sprint deferred-finding ownership, a user gate that leads with a plain-language brief and carries a "something else" answer, and walking a brief's worked example through its contract prose before dispatch
+consult-when: Authoring a task file — section rules, completion tracking, deferred-finding ownership, and a user gate that leads with a plain-language brief and carries a "something else" answer, and a worked example walked through the contract prose before dispatch
 ---
 
 # Task Files and Completion Tracking
 
-**Purpose:** Task file template and structure, completion tracking rules, and cross-sprint deferred-finding ownership.
+**Purpose:** Rules for what a task file's sections must hold, completion tracking rules, and cross-sprint deferred-finding ownership.
 **Extends session-plan-requirements.md §8; extracted to keep both comfortably within a single Read call.**
 
 ---

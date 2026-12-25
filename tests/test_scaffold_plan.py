@@ -14,7 +14,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import lint_plan_strategy as lps
+import markdown_parser
 import scaffold_plan as sp
+import scaffold_render as sr
 import token_saver_derived as tsd
 import token_saver_scan as tss
 import token_saver_writeback as tsw
@@ -1086,6 +1088,53 @@ def test_a_malformed_blind_to_fails_lint(value):
     assert len(errors) == 1
     assert "'blind_to' must be a one-line string" in errors[0]
     assert json.dumps(value) in errors[0]
+
+
+@pytest.mark.parametrize("value", ["", 40, ["1M (cost)"], "~40K\n(1M)"])
+def test_a_malformed_token_budget_fails_lint(value):
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["token_budget"] = value
+    errors = sp.lint_spec(spec, TEMPLATES)
+    assert len(errors) == 1
+    assert "'token_budget' must be a one-line string" in errors[0]
+
+
+def test_a_token_budget_string_renders_its_line():
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["token_budget"] = "~40K (exception: none)"
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    files, _ = sp.render_all(spec, TEMPLATES)
+    lines = [line for rel, text in files.items() if sp.file_kind(rel) == "task"
+             for line in text.splitlines() if line.startswith("**Token Budget:**")]
+    assert lines == ["**Token Budget:** ~40K (exception: none)"]
+
+
+# ---- the template's own fences
+
+def _commonmark_outside_fences(lines):
+    """The lines a CommonMark reader takes as outside every fence. A fence closes on a bare marker of its
+    own character, at least as long as the opener."""
+    fence = None
+    for line in lines:
+        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if fence:
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) \
+                    and not marker.group(2).strip():
+                fence = None
+        elif marker and not (marker.group(1)[0] == "`" and "`" in marker.group(2)):
+            fence = marker.group(1)
+        else:
+            yield line
+
+
+@pytest.mark.parametrize("template", ["task-file.md", "orchestration.md", "sprint-plan.md", "recovery.md"])
+def test_every_body_heading_stands_outside_a_commonmark_fence(template):
+    """A nested sample must not close the fence around it: a later bare fence would then swallow headings."""
+    body = sr.extract_body(TEMPLATES / template).splitlines()
+    stacked = markdown_parser.fenced_lines(body)
+    wanted = [line for i, line in enumerate(body) if i not in stacked and line.startswith("## ")]
+    seen = set(_commonmark_outside_fences(body))
+    assert wanted and [line for line in wanted if line not in seen] == []
 
 
 # ---- file set

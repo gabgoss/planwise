@@ -625,14 +625,13 @@ def _lint_tasks(tasks, ew, opt, root, errors):
                 f"{tw}: 'runs_in' must read \"main session, because step {{n}} {{cause}}\" with a cause of "
                 f"{', '.join(RUNS_IN_CAUSES)}, got {json.dumps(runs_in, ensure_ascii=False)}"
             )
-        blind_to = t.get("blind_to")
-        if blind_to is not None and not (
-            isinstance(blind_to, str) and blind_to.strip() and blind_to.splitlines() == [blind_to]
-        ):
-            errors.append(
-                f"{tw}: 'blind_to' must be a one-line string such as \"01, census:{{name}}\", "
-                f"got {json.dumps(blind_to, ensure_ascii=False)}"
-            )
+        for key, sample in (("blind_to", "01, census:{name}"), ("token_budget", "~40K (exception: none)")):
+            value = t.get(key)
+            if value is not None and not (isinstance(value, str) and value.strip() and value.splitlines() == [value]):
+                errors.append(
+                    f"{tw}: '{key}' must be a one-line string such as \"{sample}\", "
+                    f"got {json.dumps(value, ensure_ascii=False)}"
+                )
         if t["agent"] not in AGENTS:
             errors.append(f"{tw}: 'agent' must be Opus, Sonnet or Haiku, got {json.dumps(t['agent'])}")
         if not is_number(t["estimate_k"]):

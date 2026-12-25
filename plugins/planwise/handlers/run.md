@@ -372,6 +372,8 @@ Read the orchestration's `## Execution Strategy` section.
 > | **DELEGATED** | You are the ORCHESTRATOR. Launch `planwise:task-runner` agent. Do NOT read task Required Context yourself, except a task whose `**Runs In:**` line says main session: Execute that task yourself, as in DIRECT Mode. |
 > | **Missing** | Treat as DIRECT. Warn user: "Execution Strategy not declared -- defaulting to DIRECT mode." |
 
+Before a task runs, in any mode, snapshot its declared outputs: `python "{plugin_root}/scripts/check_expected_output.py" --task {task file} --output {declared output files} --snapshot`. Step 3.3 then counts only what the task wrote. Add `--reset` only when the user approves a re-run of a task marked COMPLETE.
+
 #### DIRECT Mode
 
 1. Read all files listed in the task's Required Context table
@@ -511,7 +513,7 @@ After each task completes (DIRECT or DELEGATED, sequential):
    - Update "Current Step" to next task number
    - User-gate `ROUTE/FLAGS`: log `GATE_PENDING: {value}` before any commit, push, or question
 2. **(Track B) Task list** -- update status: `TaskUpdate(taskId: "{id}", status: "completed")`
-3. **Verify output** -- confirm expected output files were written (if applicable), then run `python "{plugin_root}/scripts/check_expected_output.py" --task {task file} --output {output files...}`, leaving out a file the task deleted -- exit 1 means their summed tokens miss the task's Context subtotal `(output)` figure by over 20% (a review signal per `references/agent-orchestration-delegated.md` §1.4). Exit 2 means nothing was compared: record that, never a pass, and where no file lines printed, run `measure_files.py` on the files. When a file existed before the task ran, record that nothing was compared, whatever the exit code. Any runner-read generated artifact reporting WARN/OVER is split per the Multi-Part convention before the task is accepted
+3. **Verify output** -- confirm expected output files were written (if applicable), then run `python "{plugin_root}/scripts/check_expected_output.py" --task {task file} --output {output files...}`, leaving out a file the task deleted -- exit 1 means their summed tokens miss the task's Context subtotal `(output)` figure by over 20% (a review signal per `references/agent-orchestration-delegated.md` §1.4). Exit 2 means nothing was compared: record that, never a pass, and where no file lines printed, run `measure_files.py` on the files. With no snapshot, a file that existed before the task ran is not compared: record that, whatever the exit code. Any runner-read generated artifact reporting WARN/OVER is split per the Multi-Part convention before the task is accepted
 4. **Verify structure** -- if the task's Expected Output declared required headings or table-column headers, grep the produced file for every one of them; on a miss, resume the same runner with a single corrective instruction rather than accepting and reconciling downstream, unless it is past the size ceiling in `agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.7 (then dispatch a fresh runner per that section) (for a blind runner, send only the fixed messages of Step 3.4)
 5. **Resolve gated conditional branches** -- when a gating task completes, resolve every conditional branch it was gating. Runs at post-task reconciliation, not at scaffold time -- the measurement does not exist at scaffold time, which is why the branch was written conditionally. Procedure: (1) re-read the completed task's output against every downstream task file that declared it as a dependency; (2) grep those task files for conditional language:
    ```bash
@@ -524,7 +526,7 @@ After each task completes (DIRECT or DELEGATED, sequential):
 
 After a **parallel batch** of 3+ task-runners returns:
 
-1. Parse the status block each runner delivered, by its hand-back or by `SendMessage` (schema: `TASK_STATUS / TASK_ID / OUTPUT_FILES / LINES_PRODUCED / KEY_FINDINGS / ISSUES`)
+1. Parse the status block each runner delivered, by its hand-back or by `SendMessage` (schema: the field table of `references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.28)
 2. **On a missing block, name the tool AND the recipient in the re-request.** This resumes the same runner for the same unit of work, so check it against the size ceiling in `agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.7 first. A generic re-request — "reply with your status block" — reproduces the original failure, because it leaves the channel unnamed a second time. Send the runner: `Deliver your status block now by calling the SendMessage tool with to="main". Plain-text output does not reach me.` Acceptance does not wait on this: run the on-disk deliverable gate (`references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.4) meanwhile, which confirms COMPLETE independently of the block. The recovered block then supplies KEY_FINDINGS for the reconciliation below (`references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.29.1).
 3. Verify referenced OUTPUT_FILES exist on disk for every COMPLETE row
 4. **Recovery file** -- write ONCE for the entire batch:
