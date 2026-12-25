@@ -335,18 +335,23 @@ new report. So the scan names at most one **comment target**, and every route th
 comment uses it.
 
 The engine reads the ranked candidates in order. A candidate is the comment target only when
-all four conditions hold:
+all five conditions hold:
 
 1. Its `best_key_score` is 3 or more. A match on title words alone never takes a comment.
 2. A live read confirms that the issue is open.
 3. The same reply carries none of the tracker's lifecycle labels: `intake`, `resolved` and
    `wontfix`.
-4. Its title shares a word stem with the draft title, after the words of the identifier keys it
-   matched are removed from both. A word stem is the first 4 characters of a word of 4 or more
-   characters, stopwords excluded. A shared file name says two reports touch the same file, not
-   that they report the same problem.
+4. Its title shares word stems with the draft title, after the words of the identifier keys it
+   matched are removed from both. The shared stems number at least half the stems of the title
+   that has fewer. One shared stem is enough only when that title has no other stem. A word stem
+   is the first 4 characters of a word of 4 or more characters, stopwords excluded. A shared
+   file name says two reports touch the same file. It does not say they report the same
+   problem. One or two shared words in a long title do not say it either.
+5. The same reply carries the draft's own kind label, or no kind label at all. The kind labels
+   are `bug`, for a bug report, and `enhancement`, for a lesson or an idea.
 
-A candidate that fails condition 4 gets no live read. It can still be the related issue.
+A candidate that fails condition 4 gets no live read. It can still be the related issue, and so
+can one that fails condition 5.
 
 The live read is one call for each candidate:
 
@@ -354,7 +359,7 @@ The live read is one call for each candidate:
 "{gh_path}" issue view {NN} -R {feedback.repo} --json number,state,labels
 ```
 
-The first candidate that meets all four conditions is the target. Three rules bound the search:
+The first candidate that meets all five conditions is the target. Three rules bound the search:
 
 - A candidate that the scan already lists as closed gets no live read.
 - At most 3 candidates get a live read.
@@ -414,8 +419,8 @@ is asked. The engine applies these rules in order and stops at the first that ma
    through the comment route under [The Unattended Post Path](#the-unattended-post-path). The
    posted marker records `route: comment`.
 3. **No comment target.** The scan is CLEAR, or every candidate is closed, already taken in,
-   not confirmed, on a different subject, or matched on title words alone. The report goes as a new issue through the
-   issue route. It names the related issue when the scan has one. A weak clear counts as CLEAR,
+   not confirmed, on a different subject, of another kind, or matched on title words alone. The report goes as a new
+   issue through the issue route. It names the related issue when the scan has one. A weak clear counts as CLEAR,
    because its listed issues are recent issues, not matches.
 4. **UNKNOWN.** The scan did not complete. The report goes as a new issue through the issue route.
 
@@ -471,9 +476,10 @@ a non-zero exit or an empty result posts nothing and prints
 `Could not resolve issue #{NN} in {feedback.repo} — nothing was posted.` No further question
 is asked at any step — this post pipeline has exactly one consent site.
 
-**A user-named issue takes the same test.** The option's label names the comment target, which
+**A user-named issue takes the live test.** The option's label names the comment target, which
 already passed the live read. A number the user typed has not. Run the live read of
-[Comment Target](#comment-target) on it. When the reply does not show an open issue free of
+[Comment Target](#comment-target) on it. The subject and kind conditions do not apply, because
+the user chose the issue. When the reply does not show an open issue free of
 the lifecycle labels, post no comment. Post the report as a new issue whose first line is the
 related line for `#{NN}`, and print
 `#{NN} cannot take a comment (closed or already taken in) — filed as a new issue that names it.`

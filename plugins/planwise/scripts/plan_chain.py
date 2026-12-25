@@ -31,8 +31,9 @@ The marker is the last text line before the JSON line of --init, --boundary,
 --stop and --resume, from MARKER_FORMAT. `seq` is the length of the state's history.
 The close boundary ends the chain at stage `done` with no marker line.
 
-Exit codes: 0 ok; 1 usage error or refusal (a stop on a live chain writes the
-stop into the state and prints the marker); 2 state file missing or fails
+Exit codes: 0 ok; 1 usage error, refusal (a stop on a live chain writes the
+stop into the state and prints the marker), a refused write, or an unreadable
+file other than the state file; 2 state file missing, unreadable or fails
 validation (the file is never touched on this path).
 
 A `--run` that is a path to the state file needs no readable config for --stop
@@ -45,6 +46,7 @@ ever reads it as a plan file.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -62,6 +64,7 @@ except ImportError:  # the script runs without PyYAML, as config_loader does
 # Import shared helpers from the sibling scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from atomic_replace import remove_retrying, write_text_atomic
 from backlog_loop import LoopExit, allocate_run_path, emit, now_iso, state_text
 from config_loader import get_plan_chain_config, get_plan_names_config, load_config
 from parse_plans import normalize_status
@@ -168,7 +171,7 @@ def load_state(path: Path) -> dict:
     """Read and validate a state file. Any failure is exit 2, before any write."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         raise LoopExit(EXIT_STATE_FILE, f"state file missing or unreadable: {state_text(path)}")
     try:
         data = json.loads(text)
@@ -206,13 +209,9 @@ def load_state(path: Path) -> dict:
 
 
 def save_state(path: Path, state: dict) -> None:
-    """The one writer: `<path>.tmp` first, then an atomic replace."""
+    """The one writer: a temporary sibling first, then an atomic replace that retries a refusal."""
     state["seq"] = len(state["history"])
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(state, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps(state, indent=2, ensure_ascii=False) + "\n")
 
 
 def add_history(state: dict, event: str, detail: str) -> None:
@@ -332,9 +331,12 @@ def cmd_init(args, config: dict) -> int:
     add_history(state, "init", f"input {args.input}, mode {args.mode}")
     try:
         save_state(path, state)
-    except OSError as exc:
+    except BaseException as exc:
         # allocate_run_path claimed an empty file. Remove it, so --status never lists it as unreadable.
-        path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # what refused the save may refuse this too
+            remove_retrying(path)
+        if not isinstance(exc, OSError):
+            raise
         raise LoopExit(EXIT_USAGE, f"could not write the chain state file {state_text(path)}: {exc}")
     emit([f"Plan chain {run_id} ({args.mode}, input {args.input})", marker(state, path)],
          {**base_payload(state, path), "chain": state["chain"], "gate": state["gate"]})
@@ -409,7 +411,14 @@ def hand_off(args, config: dict, state: dict, path: Path, event: str, detail: st
         state["handoff"] = {"run": str(payload["run"]), "state": payload.get("state"), "marker": child_marker,
                             "at": now_iso()}
         add_history(state, "handoff", f"auto run {payload['run']}")
-        save_state(path, state)
+        try:
+            save_state(path, state)
+        except OSError as exc:
+            # The auto run exists now, so its marker must reach the caller though the chain cannot record it.
+            message = (f"could not record the hand-off in {state_text(path)}: {exc}. "
+                       f"Auto run {payload['run']} is started.")
+            emit([message, *human], {"error": message, "run": state["run_id"], "handoff": state["handoff"]})
+            return EXIT_USAGE
         emit([f"Plan chain {state['run_id']}: {detail}; handed off to auto run {payload['run']}", *human],
              {**base_payload(state, path), "handoff": state["handoff"]})
         return EXIT_OK
@@ -680,6 +689,10 @@ def main(argv: list[str] | None = None) -> int:
     except LoopExit as exc:
         emit([exc.message], {"error": exc.message, **exc.extra})
         return exc.code
+    except OSError as exc:  # a state file that cannot be written gets a line, never a traceback
+        message = f"a file could not be read or written: {exc}"
+        emit([message], {"error": message})
+        return EXIT_USAGE
 
 
 if __name__ == "__main__":

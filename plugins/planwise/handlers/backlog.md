@@ -154,7 +154,7 @@ Display the table to the user.
 - Use `AskUserQuestion` to ask: "Which items would you like to triage?"
   - Provide the first 4 item IDs as options (highest priority from selectable items)
   - User can select one or more, or type a custom ID
-  - Do NOT offer blocked items — they cannot be worked until their blockers are resolved
+  - Offer selectable items only. Accept a blocked id the user types: in loop mode, `--init` queues its open blockers ahead of it. In a single session, the order step does the same
 
 **Loop questions (interactive, no `$1`, not `--loop-resume`).** Read `handlers/backlog-Part-2-LoopMode.md` § The three questions for the wording. Ask Q1 first, then Q2, then Q3 in `specific` mode only. Then run `backlog_loop.py --init`.
 <!-- AUTO-MODE: convenience -->
@@ -165,6 +165,16 @@ Display the table to the user.
 - Q2 — which items should the loop cover? (all / specific / top N)
 
 **On `--loop-resume`:** ask nothing. Run `backlog_loop.py --next --run {run-id}` and read its JSON line. Exit 3 means a halted item, so follow Part 2 § Resume model. Exit 2 means the run file is gone, so continue as a normal single-item run.
+
+**Order the picks (selection prompt only, outside loop mode).** Before the status update, run this with the picked ids, comma-separated:
+
+```bash
+python {plugin_root}/scripts/parse_backlog.py --config {planwise_root}/config.yaml --order "{ids}"
+```
+
+The printed `Order:` ids, open blockers included, are now the selected items. Report each `note:` and `cannot order:` line, and ask nothing about the order. An empty order ends the run.
+
+Before any status update, read each added id that the Phase 1 JSON lacks with `parse_backlog.py --id`, and restore its status from that read. Then work the ids one at a time, in the printed order: set one IN_PROGRESS, take it through Phase 6, then start the next. Its blocker is then closed when the open-blocker gate reads it.
 
 **For each selected item**, update status to IN_PROGRESS. After the last one, regenerate the index once:
 
@@ -185,6 +195,8 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
 
 1. Get the item's file paths from the JSON data (the `files` array)
 2. Read each backlog item file (files have YAML frontmatter with `created`, `blocks`, and `status` fields)
+
+   **Body gate (first).** Run step 6a's `--route --id` command. Exit 1 with `body unavailable` means no gate can read the item. Print that line, tell the user to fix the file, and stop for this item. Write no index, because the generator refuses the same file. In loop mode, first run `--mark --outcome SKIPPED --note "unreadable item file"`.
 
    **Open-blocker gate (before the refine offer and every later step).** Run step 6a's `--route --id` command. When its `open_blockers:` line names an id, the item is NOT ROUTABLE: stop for this item, name each blocker, restore the item's `status` from the Phase 1 JSON with `update_backlog.py --status`, regenerate the index, and tell the user to triage the blocker first. In loop mode, ask nothing and record the outcome from the open-blocker row of Part 2 § Per-iteration contract.
 

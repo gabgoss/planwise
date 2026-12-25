@@ -45,9 +45,11 @@ from constants import CLOSED_STATUSES, OPEN_STATUSES
 
 # The frontmatter readers live in `item_frontmatter` and are re-exported here for existing importers.
 from item_frontmatter import (
+    FRONTMATTER_FIX_ADVICE,
     _strip_inline_comment,  # noqa: F401 -- re-exported for callers of score_backlog
     _text_level_scoring_fields,  # noqa: F401 -- re-exported for callers of score_backlog
     read_item_frontmatter,
+    unreadable_reason,
 )
 
 # The item-shape reading lives in `item_shape`, and this module re-exports
@@ -1099,6 +1101,7 @@ def compute_route_signals(
     return {
         "id": item["id"],
         "body_available": body_available,
+        "frontmatter_error": frontmatter.get("_frontmatter_error"),
         "abbrev": abbrev,
         "is_bug": is_bug,
         "line_count": line_count,
@@ -1188,6 +1191,7 @@ ROUTE_LEGEND = (
     "  ref = the item's refined frontmatter (y/n); a refined item's steps come from ## Resolution, and "
     "--id N prints its shape gate.\n"
     "  blk = the count of open blockers, - = none; an item with one is NOT ROUTABLE, whatever its route.\n"
+    "  route ? = the item file gave no body, so there is no route; a Warning line names the cause.\n"
     "The scoped-rule gate (rules column) and the open-blocker gate (blk column) are computed here; the pivot "
     "check and the other pre-routing gates are judgment, and this report does not run them."
 )
@@ -1210,8 +1214,10 @@ def format_route_line(signals: dict, score: int) -> str:
     block = signals.get("scoped_rules")
     verdict = block["verdict"] if block else None
     rules = {"inject": "i", "placement": "p"}.get(verdict, "-")
+    # With no body, the route letter would come from empty signals.
+    route = signals["route"] if signals["body_available"] else "?"
     return (
-        f"  ID {signals['id']:>3} | {signals['route']} | {large:<5} | {score:>3} pts | "
+        f"  ID {signals['id']:>3} | {route} | {large:<5} | {score:>3} pts | "
         f"clear={'y' if signals['has_clear_fix'] else 'n'} "
         f"ms={len(signals['multi_sprint_hits'])} arch={len(signals['architectural_hits'])} "
         f"ign={len(signals['architectural_ignored'])} "
@@ -1313,6 +1319,13 @@ def _format_sub_items(block: dict | None) -> list[str]:
     return [f"  sub_items:         {text}"]
 
 
+def _format_frontmatter_error(error: "str | None") -> list:
+    """The warning line for an item whose frontmatter did not load as YAML."""
+    if not error:
+        return []
+    return [f"  WARNING: frontmatter is not valid YAML ({error}); read at text level -- {FRONTMATTER_FIX_ADVICE}"]
+
+
 def format_route_detail(signals: dict, score: int) -> str:
     """The full signal vector for one item (`--route --id N`)."""
     yes_no = lambda flag: "yes" if flag else "no"
@@ -1320,6 +1333,7 @@ def format_route_detail(signals: dict, score: int) -> str:
         (f"{signals['id']}  route {signals['route']}  LARGE_SCOPE {yes_no(signals['large_scope'])}"
          f"  (score {score})"),
         f"  branch:            {signals['branch']}",
+        *_format_frontmatter_error(signals.get("frontmatter_error")),
         _format_open_blockers(signals["open_blockers"]),
         *_format_sub_items(signals.get("ready_to_close")),
         f"  abbrev/is_bug:     {signals['abbrev']} / {yes_no(signals['is_bug'])}",
@@ -1365,7 +1379,7 @@ def format_route_detail(signals: dict, score: int) -> str:
     lines.extend(_format_scoped_rules(signals.get("scoped_rules")))
     lines.extend(_format_gate_scope(signals.get("gate_scope")))
     if not signals["body_available"]:
-        lines.append("  (item body unavailable -- frontmatter did not parse; body signals are empty)")
+        lines.append("  (item body unavailable -- no readable frontmatter block; body signals are empty)")
     return "\n".join(lines)
 
 
@@ -1377,6 +1391,20 @@ def write_route_json(payload) -> str:
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
     return json_path
+
+
+def read_item_for_report(filepath: "Path | None") -> dict:
+    """Read one item for a report or the loop. No file, or a non-UTF-8 one, is no data.
+
+    A report then names the item and the loop skips it, so one such file does
+    not abort the run.
+    """
+    if filepath is None:
+        return {}
+    try:
+        return read_item_frontmatter(filepath)
+    except UnicodeDecodeError:
+        return {}
 
 
 def load_scored_items(
@@ -1402,11 +1430,7 @@ def load_scored_items(
     frontmatters: dict[str, dict] = {}
     for item in items:
         if item["status"] in OPEN_STATUSES:
-            filepath = get_first_file_path(item, backlog_dir)
-            if filepath:
-                frontmatters[item["id"]] = read_item_frontmatter(filepath)
-            else:
-                frontmatters[item["id"]] = {}
+            frontmatters[item["id"]] = read_item_for_report(get_first_file_path(item, backlog_dir))
 
     # Count archived items for momentum
     archive_counts = count_archived_by_abbrev(archive_dir)
@@ -1420,6 +1444,12 @@ def load_scored_items(
             scores[item["id"]] = compute_score(item, fm, archive_counts, weights, open_item_ids)
 
     return items, frontmatters, scores, open_item_ids
+
+
+def _unavailable_body_reason(item: dict, backlog_dir: Path) -> str:
+    """Why `--route` got no body for this open item's row."""
+    filepath = get_first_file_path(item, backlog_dir)
+    return "its index row names no file" if filepath is None else unreadable_reason(filepath)
 
 
 def main():
@@ -1474,6 +1504,20 @@ def main():
         print("No items found in backlog index.", file=sys.stderr)
         sys.exit(1)
 
+    # `--route` reports an item with no body itself. Every other mode scores it
+    # from its index row alone, so say which items those are.
+    if not args.route:
+        wanted = normalize_id(args.id) if args.id else None
+        for item in items:
+            read = frontmatters.get(item["id"])
+            if read is None or "_body" in read or (wanted and normalize_id(item["id"]) != wanted):
+                continue
+            reason = _unavailable_body_reason(item, config["_backlog_dir"])
+            print(
+                f"Warning: item {item['id']} body unavailable -- {reason}; scored from its index row only",
+                file=sys.stderr,
+            )
+
     # Read once for both `--route` branches. The other modes never need it.
     # The map keys and values are normalized, so each blocker is turned back
     # into its row's id: the report then spells every id the same way.
@@ -1501,6 +1545,11 @@ def main():
                 matched_item, fm, config=config, open_blockers=blocked_by.get(target, []),
                 blocking_rows=blocking_rows.get(target, []),
             )
+            if not signals["body_available"]:
+                # A route from empty body signals reads as a real one.
+                reason = _unavailable_body_reason(matched_item, config["_backlog_dir"])
+                print(f"Error: item {matched_item['id']} body unavailable -- {reason}", file=sys.stderr)
+                sys.exit(1)
             print(format_route_detail(signals, breakdown.total))
             if args.json:
                 print(f"JSON: {write_route_json({**signals, 'score': breakdown.total})}")
@@ -1533,8 +1582,20 @@ def main():
                 blocking_rows=blocking_rows.get(normalize_id(item["id"]), []),
             )
             score = _score_total(scores.get(item["id"]))
-            rows.append({**signals, "score": score})
+            row = {**signals, "score": score}
+            if not signals["body_available"]:
+                row["route"] = None  # no route, as the text row shows `?`
+            rows.append(row)
             print(format_route_line(signals, score))
+            if not signals["body_available"]:
+                reason = _unavailable_body_reason(item, config["_backlog_dir"])
+                print(f"Warning: item {item['id']} body unavailable -- {reason}", file=sys.stderr)
+            elif signals["frontmatter_error"]:
+                print(
+                    f"Warning: item {item['id']} frontmatter is not valid YAML "
+                    f"({signals['frontmatter_error']}); read at text level -- {FRONTMATTER_FIX_ADVICE}",
+                    file=sys.stderr,
+                )
         print()
         print(ROUTE_LEGEND)
         print("\n(report only — nothing is written)")

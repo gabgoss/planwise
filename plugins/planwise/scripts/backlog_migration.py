@@ -38,12 +38,12 @@ import shutil
 import stat
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
+    import atomic_replace
     import config_loader
     import generate_backlog_index as gen
     import migrate_backlog_checks as chk
@@ -85,6 +85,19 @@ class BacklogMigrationReport:
     git_dirty: bool | None = None
     generator_write_exit: int | None = None
     generator_check_exit: int | None = None
+    item_findings: list = dataclasses.field(default_factory=list)  # --check reasons only a hand edit clears
+
+
+def check_verdict(report: BacklogMigrationReport) -> str | None:
+    """The banner's words for a `--check` that did not fail the run, or None when it did."""
+    if report.generator_check_exit == 0:
+        return "clean"
+    return "clean apart from item findings" if report.item_findings else None
+
+
+def item_finding_lines(report: BacklogMigrationReport, indent: str) -> list:
+    """One banner line per finding the run leaves in an item file."""
+    return [f"{indent}fix by hand: {finding}" for finding in report.item_findings]
 
 
 def migrate_backlog_if_legacy(cfg: "InitConfig", from_version: str, to_version: str,
@@ -384,10 +397,6 @@ def _backup_failed(report, src, exc) -> None:
     report.fix = "free the backup location or fix its permissions, then " + RERUN
 
 
-REPLACE_ATTEMPTS = 6  # os.replace tries per restored file; Windows refuses while another process holds the target open
-REPLACE_PAUSE = 0.1  # seconds between two tries
-
-
 def _fsync_dir(directory: Path) -> None:
     """Flush a directory entry to disk where the platform allows it (POSIX). Windows cannot open a
     directory for fsync, so there the call does nothing."""
@@ -410,9 +419,9 @@ def _write_atomic(path: Path, data: bytes) -> None:
     directory, flush and fsync it, copy the target's permission mode, then `os.replace` it over `path`.
     A process kill leaves either the old file or the new one. The directory entry is fsynced after the
     replace on POSIX only, so a power loss on Windows may lose the replace itself and keep the old file.
-    A `PermissionError` from the replace (another process holds the target open) is retried
-    `REPLACE_ATTEMPTS` times; it is never answered with an in-place write. On failure the temp file is
-    removed, even when it was made read-only to match a read-only target."""
+    A `PermissionError` from the replace (another process holds the target open) is retried by
+    `atomic_replace.replace_retrying`; it is never answered with an in-place write. On failure the temp
+    file is removed, even when it was made read-only to match a read-only target."""
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".restore")
     replaced = False
     try:
@@ -424,14 +433,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
             shutil.copymode(path, tmp)
         else:
             os.chmod(tmp, sup.default_mode())
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(REPLACE_PAUSE)
+        atomic_replace.replace_retrying(tmp, path)
         replaced = True
         _fsync_dir(path.parent)
     finally:
@@ -483,8 +485,10 @@ def _captured(func, *args):
 
 def _regenerate(cfg, from_version: str, to_version: str, config: dict, index_path: Path, report) -> bool:
     """Back up every existing file the generator's write overwrites or removes (the hub, its overflow
-    leaves and the Archive shards), write the hub and shards, then check them. True only when both
-    exit 0. A non-zero exit is reported, not raised; the generator rolls back its own failed write."""
+    leaves and the Archive shards), write the hub and shards, then check them. True when the write
+    exits 0 and the check finds nothing, or nothing but findings inside item files, which the write
+    does not cause and a second run cannot clear. A non-zero exit is reported, not raised; the
+    generator rolls back its own failed write."""
     naming = gen._index_naming(index_path)
     backlog_dir, archive_dir = config["_backlog_dir"], config["_archive_dir"]
     targets = list({Path(p).resolve(): None for p in
@@ -492,12 +496,14 @@ def _regenerate(cfg, from_version: str, to_version: str, config: dict, index_pat
     if _backup(targets, backlog_dir, report) is None:
         return False
     buf = io.StringIO()
+    findings: list = []
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         report.generator_write_exit = int(gen._cmd_write(backlog_dir, archive_dir, index_path, naming, config,
                                                          json_out=False))
         report.generator_check_exit = int(gen._cmd_check(backlog_dir, archive_dir, index_path, naming, config,
-                                                         json_out=False))
+                                                         json_out=False, item_only=findings))
     if report.generator_write_exit == 0:
+        report.item_findings = [entry["reason"] for entry in findings]
         logged = {Path(p).resolve() for p in report.written}
         for path in (p for p in targets if p not in logged):
             _log(cfg, from_version, to_version, path, "backlog-migrated",
@@ -507,7 +513,7 @@ def _regenerate(cfg, from_version: str, to_version: str, config: dict, index_pat
         for path in (p for p in dict.fromkeys(created) if p not in known):
             _log(cfg, from_version, to_version, path, "backlog-migrated",
                  "written by the index generator; " + CREATED, report)
-    if report.generator_write_exit or report.generator_check_exit:
+    if report.generator_write_exit or check_verdict(report) is None:
         report.detail = (report.detail + "\n" + buf.getvalue().strip()).strip()
         return False
     return True
@@ -669,10 +675,10 @@ def _migrated_lines(report: BacklogMigrationReport) -> list:
         lines.append("    backups:                none (no file was rewritten this run)")
     dirty = {True: "yes", False: "no", None: "unknown"}[report.git_dirty]
     lines += [f"    git tree was dirty:     {dirty} (informational — the backup above is the restore point)",
-              "    generator --check:      " + ("clean" if report.generator_check_exit == 0
-                                                 else f"exit {report.generator_check_exit} (write exit "
-                                                      f"{report.generator_write_exit}); re-run /planwise upgrade")]
-    return lines
+              "    generator --check:      " + (check_verdict(report)
+                                                 or f"exit {report.generator_check_exit} (write exit "
+                                                    f"{report.generator_write_exit}); re-run /planwise upgrade")]
+    return lines + item_finding_lines(report, "    ")
 
 
 def _emit_backlog_migration_banner(report: BacklogMigrationReport) -> None:

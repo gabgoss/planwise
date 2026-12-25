@@ -111,7 +111,7 @@ from generate_backlog_index import (
     _read_frontmatter_map,
     _strip_quotes,
 )
-from item_frontmatter import _strip_inline_comment
+from item_frontmatter import _strip_inline_comment, text_level_value
 from markdown_parser import id_number
 from parse_backlog import collect_all_known_ids
 from parse_lessons import lesson_files
@@ -169,11 +169,11 @@ def _read_item(
     except (GeneratorError, OSError, UnicodeDecodeError):
         return None, None, None, None
 
-    status = _strip_quotes(fm_map.get("status", "").strip()) or None
+    status = text_level_value("status", fm_map.get("status", "").strip()) or None
     raw_id = fm_map.get("id")
     display_id = _strip_quotes(str(raw_id).strip()) or None if raw_id is not None else None
     compare_key = _frontmatter_id(fm_map)
-    closed_date = _strip_quotes(fm_map.get("closed", "").strip()) or None
+    closed_date = text_level_value("closed", fm_map.get("closed", "").strip()) or None
     return display_id, compare_key, status, closed_date
 
 

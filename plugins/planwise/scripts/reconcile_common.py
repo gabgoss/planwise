@@ -49,6 +49,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from atomic_replace import discard_temp, rename_retrying, replace_retrying
+
 
 def read_text_preserving_newlines(path: Path) -> str:
     """Read a file's raw text with newline="" so its original line endings
@@ -66,9 +70,10 @@ def write_text_preserving_newlines(path: Path, content: str) -> None:
     occurs, preserving the file's original CRLF/LF exactly.
 
     Atomic: the content goes to a temp file in the same directory, named
-    `.{name}.tmp-*` so no `*.md` glob matches it, and `os.replace` then
-    swaps it onto the target. A failure at any step removes the temp file
-    and re-raises, leaving the target's original bytes untouched.
+    `.{name}.tmp-*` so no `*.md` glob matches it, and a replace, retried
+    while Windows refuses it, then swaps it onto the target. A failure at
+    any step removes the temp file and re-raises, leaving the target's
+    original bytes untouched.
     """
     path = Path(path)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp-", dir=path.parent)
@@ -78,12 +83,9 @@ def write_text_preserving_newlines(path: Path, content: str) -> None:
         if path.exists():
             # mkstemp creates the temp file owner-only; keep the target's mode.
             os.chmod(tmp_name, stat.S_IMODE(path.stat().st_mode))
-        os.replace(tmp_name, path)
+        replace_retrying(tmp_name, path)
     except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        discard_temp(tmp_name)
         raise
 
 
@@ -224,13 +226,13 @@ def apply_anchored_edits(
             written.append(path)
             report.append(f"{path}: edited")
         for rename in renames:
-            os.rename(rename.src, rename.dst)
+            rename_retrying(rename.src, rename.dst)
             renamed.append(rename)
             report.append(f"{rename.src} -> {rename.dst}")
     except BaseException:
         for rename in reversed(renamed):
             try:
-                os.rename(rename.dst, rename.src)
+                rename_retrying(rename.dst, rename.src)
             except OSError:
                 pass
         for path in written:

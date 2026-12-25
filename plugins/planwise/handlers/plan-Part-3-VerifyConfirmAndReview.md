@@ -186,7 +186,7 @@ For each path with two or more writing sprints, emit all three of these — none
 |------|------|---------|
 | A `## Cross-Sprint File Touches` row | **each** involved Sprint Plan | the file, every writing task, and the region each one touches |
 | A Step-1 prerequisite gate | the first writing task of the later sprint — or, where the pair has no declared ordering, of **both** sprints | read the live file and record its observed co-writer state before editing |
-| An ordering edge, **or** a `MUST NOT run concurrently (shared file: {path})` row | the Master Plan's Sprint Dependencies table | whichever disposition the pair takes; a blank cell is not a third option |
+| An ordering edge, **or** a `MUST NOT run concurrently (shared file: {path})` row | the pair's `(no edge)` row of the Master Plan's `### Computed Write-Set Intersection` table; an edge also goes on the declared-ordering line | whichever disposition the pair takes; a blank cell is not a third option |
 
 > [!constraint] An Unordered Shared File Is the Dangerous Case, Not the Exempt One
 > The sequential rule speaks of "the *later* sprint". A pair with no declared ordering has no later sprint, so a matrix walked only for ordered pairs skips it — while that pair is precisely the one free to run in either order or at once. Emit into both sprints and close the ordering explicitly.

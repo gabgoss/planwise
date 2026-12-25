@@ -196,7 +196,7 @@ warn               = min(40000, round(0.5 × available_per_task))
 over_ceiling(task) = task_estimate + context.token_saver_runner_overhead > context.token_saver_session_target
 ```
 
-**Read gates (FIXED constants, evaluated per the file's assigned-model bytes-per-token ratio, in priority order tokens → bytes → lines):** `bytes ÷ {model-family B/tok — opus/fable 2.6, sonnet/haiku 3.7 gate-conservative}` ≥ `25000` (page cap), warn ≥ `22000`; OR byte ≥ `262144` (256 KiB), warn ≥ `245760` (240 KiB); OR ≥ `2000` lines (defensive first-page window). Measure with `measure_files.py --model {assigned}`. A file's level is `max(cost_level, read_level)`; `reason` records which gate drove it.
+**Read gates (FIXED constants, evaluated per the file's assigned-model bytes-per-token ratio, in priority order tokens → bytes → lines):** `bytes ÷ {assigned-model B/tok}` ≥ `25000` (page cap), warn ≥ `22000`; OR byte ≥ `262144` (256 KiB), warn ≥ `245760` (240 KiB); OR ≥ `2000` lines (defensive first-page window). The ratio for each model family is the table in [session-context-budget.md](session-context-budget.md) § Read-Tool Hard Limits: a `.ipynb` or `.json` file takes its notebook or json cell, and any other file takes the dense-markdown cell. `scripts/read_limits.py` holds these ratios as `BYTES_PER_TOKEN`. Measure with `measure_files.py --model {assigned}`, which applies them and prices numeric table rows at its lower `table-md` ratio. A file's level is `max(cost_level, read_level)`; `reason` records which gate drove it.
 
 ### Findings
 

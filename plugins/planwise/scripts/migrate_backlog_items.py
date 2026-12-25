@@ -56,6 +56,7 @@ try:
         parse_frontmatter_map,
         split_frontmatter_block,
     )
+    from item_frontmatter import strip_comment_lines, text_level_value
     from item_shape import _THEMATIC_BREAK_RE, fence_flags_any_indent
     from markdown_parser import normalize_id
     from reconcile_common import read_text_preserving_newlines as read_text
@@ -120,8 +121,8 @@ def _status_targets(answers: dict | None) -> dict:
 def _status_of(text: str) -> str:
     """The unquoted `status:` value of an item's LF text, or "" when its frontmatter cannot be read."""
     block = split_frontmatter_block(text)
-    fm = parse_frontmatter_map(block[0]) if block is not None else None
-    return shape._unquote((fm or {}).get("status") or "")
+    fm = parse_frontmatter_map(strip_comment_lines(block[0])) if block is not None else None
+    return text_level_value("status", (fm or {}).get("status") or "")
 
 
 def _set_status(fm_text: str, target: str) -> tuple:
@@ -276,7 +277,11 @@ def _plan_item(path: Path, ident: str, hits: dict, notes: list, targets: dict, r
     if block is None:
         return None
     fm_text, body = block
-    fm = parse_frontmatter_map(fm_text) or {}
+    fm = parse_frontmatter_map(strip_comment_lines(fm_text)) or {}
+    # An extra key's bullet keeps the comment lines under it, because they move with the key.
+    rows = fm_text.split("\n")
+    start = next((at for at, line in enumerate(rows) if FM_KEY_LINE_RE.match(line)), 0)
+    written = parse_frontmatter_map("\n".join(rows[start:])) or fm
     unquote = shape._unquote
     extras = {key for key in fm if key not in shape.TEMPLATE_FRONTMATTER_KEYS}
     moved = []
@@ -285,7 +290,7 @@ def _plan_item(path: Path, ident: str, hits: dict, notes: list, targets: dict, r
         bullets = []
         for key in fm:
             if key in extras:
-                value = " ".join(part.strip() for part in fm[key].split("\n") if part.strip())
+                value = " ".join(part.strip() for part in written.get(key, fm[key]).split("\n") if part.strip())
                 bullets.append(f"- `{key}`: {value}".rstrip())
         body = _add_notes(body, bullets)
         changes.append(("keys", len(extras), "moved " + ", ".join(f"`{key}`" for key in fm if key in extras)
@@ -455,8 +460,9 @@ def _banner_lines(report: ItemRepairReport) -> list:
         lines.append(f"  repaired: {len(report.routes)} item file(s) ({repaired})")
         lines.append("  routes before -> after: " + ", ".join(f"{i}: {b} -> {a}" for i, b, a in report.routes))
         lines.append(f"  backups:  {report.backup_dir} ({len(report.backed_up)} file(s), listed in DISPOSITIONS.md)")
-        lines.append("  generator --check: " + ("clean" if report.generator_check_exit == 0
-                                                else f"exit {report.generator_check_exit}; re-run /planwise upgrade"))
+        lines.append("  generator --check: " + (bm.check_verdict(report)
+                                                or f"exit {report.generator_check_exit}; re-run /planwise upgrade"))
+        lines += bm.item_finding_lines(report, "  ")
     if report.remaining:
         lines.append("  left as written, for you to decide:")
         lines += [f"    ~ {labels[key]}: {len(ids)} — {shape._id_list(ids)}" for key, ids in report.remaining.items()]

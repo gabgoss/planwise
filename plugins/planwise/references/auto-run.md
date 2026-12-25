@@ -98,7 +98,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | `--status` | Print one run, or list every run, in plain lines | 0; 2 |
 | `--land` | The manual route. At phase `done`, push the working directory's branch onto the default branch of `origin`, fast-forward only, and print the marker. It ignores `context.auto_run_land` | 0 on every outcome; 1 before phase `done`, with nothing written; 2 |
 
-Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2.
+Exit 2 means the state file is missing, cannot be read, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2. A refused write, or an unreadable file other than the state file, exits 1 with an `error` line. A refused save leaves the state file's bytes as they were.
 
 The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt of a session is open when the history holds an `--enter` row of the session after the last `--boundary` row that closed it with `COMPLETE` or `INCOMPLETE`. A stop and a checkpoint never close it.
 
@@ -114,7 +114,7 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt
 
 ## State File
 
-`scripts/auto_run.py` is the only writer of `{plans_dir}/Plan-Runs/<run-id>.json`. The folder holds `.json` files only. The run id is the file stem, `YYYYMMDD-HHMMSS`, claimed by an exclusive create. The script writes `<path>.tmp` and then replaces the file.
+`scripts/auto_run.py` is the only writer of `{plans_dir}/Plan-Runs/<run-id>.json`. The folder holds `.json` files only. The run id is the file stem, `YYYYMMDD-HHMMSS`, claimed by an exclusive create. The script writes a temporary file beside it and then replaces the file.
 
 | Key | Shape |
 |---|---|

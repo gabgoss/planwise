@@ -3791,6 +3791,14 @@ from lint_gate_checks_ownset import CHECKS as _OWNSET_CHECKS
 
 CHECK_REGISTRY.extend(_OWNSET_CHECKS)
 
+from lint_gate_checks_census import CHECKS as _CENSUS_CHECKS
+
+CHECK_REGISTRY.extend(_CENSUS_CHECKS)
+
+from lint_gate_checks_destructive import CHECKS as _DESTRUCTIVE_CHECKS
+
+CHECK_REGISTRY.extend(_DESTRUCTIVE_CHECKS)
+
 
 # ---------------------------------------------------------------------------
 # CLI

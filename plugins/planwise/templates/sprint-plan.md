@@ -45,6 +45,8 @@ over read-sets is meaningless, since nearly every sprint reads broadly but only
 a handful of paths are ever written to. Each row's paths also appear on the named
 task's `**Output:**` line and in its part of the Orchestration `Member write-targets` cell, and lint Check 59 reconciles the three.
 
+A file in a session's `Outputs/` folder needs no Write-Set row. Every other path on a task's `**Output:**` line needs one. Check 59 reads both directions and skips `Outputs/` paths. A sprint whose tasks write only `Outputs/` files keeps its one `none` row, and Check 59 still compares its Output lines with that empty set.
+
 The size cells of a path a task cites copy the Required Context row that the task's `**Measured:**` footer pins. Any other path takes its file size or a plan-time estimate. See `references/session-context-budget.md` for the conversion rates.
 
 | Path | Task | Role | KiB | ~Tokens |
@@ -151,7 +153,9 @@ A guardrail is a safety promise this plan makes. Take each one from the Master P
 
 | # | Guardrail | Source | Implementing Step | Failing Gate |
 |---|-----------|--------|-------------------|--------------|
-| 1 | {The safety promise, in one sentence} | {Decision ID, Risk Mitigation row, or the plan sentence} | {Abbrev}-S{XX}-{YY}-{##} Step {n} | {task-id} Success Criterion {n}, or a command and its failing output |
+| 1 | {The safety promise, in one sentence} | {Decision ID, Risk Mitigation row, or the plan sentence} | {Abbrev}-S{XX}-{YY}-{##} Step {n} | {task-id} Success Criterion "{the criterion's text, quoted}", or the command and its failing output |
+
+Quote the gate in the Failing Gate cell: the Success Criterion's own text, or the command. Never cite a criterion by its number alone. A number points at a different gate once a criterion is added or reordered.
 
 A row that names no step or no gate is a defect. Add the missing step or gate. Or drop the promise and record why in the Change Log. A promise with no step has no control, and a promise with no gate fails silently. See `references/rule-authoring.md` section 7.6 (Reviewer Check 135).
 
@@ -184,12 +188,12 @@ None — this sprint states no safety promise.
 
 List every file this sprint edits that ANOTHER sprint of the same plan also edits. Each row pairs the file with the co-writing sprint's edit so the executor can verify the other delta's state before applying this sprint's delta.
 
-**Include a row whether or not the two sprints are ordered.** The unordered case is the more dangerous one: with no ordering edge, the two sprints may run in either order or at once, and nothing else in the plan records that the file has two owners. Per `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md` §16.6, an unordered pair also needs either an ordering edge or a `MUST NOT run concurrently (shared file: …)` row in the Master Plan's Sprint Dependencies table, and the row below goes in BOTH sprints' Sprint Plans.
+**Include a row whether or not the two sprints are ordered.** The unordered case is the more dangerous one: with no ordering edge, the two sprints may run in either order or at once, and nothing else in the plan records that the file has two owners. Per `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md` §16.6, an unordered pair also needs either an ordering edge on the Master Plan's declared-ordering line or a `MUST NOT run concurrently (shared file: …)` Verdict in the pair's `(no edge)` row of the Master Plan's `### Computed Write-Set Intersection` table, and the row below goes in BOTH sprints' Sprint Plans.
 
 | File | Co-Writer Task | Co-Writer Delta Marker (content anchor) | Ordering | This Sprint Adds |
 |------|----------------|----------------------------------------|----------|------------------|
 | `{path/to/file.ext}` | {Abbrev}-S{XX_prior}-{YY}-{##} | `{anchor text the prior sprint inserted}` | prior — that sprint runs first | {delta this sprint adds} |
-| `{path/to/file2.ext}` | {Abbrev}-S{XX_other}-{YY}-{##} | `{anchor text the co-writer inserts}` | **none declared** — see Sprint Dependencies | {delta this sprint adds} |
+| `{path/to/file2.ext}` | {Abbrev}-S{XX_other}-{YY}-{##} | `{anchor text the co-writer inserts}` | **none declared** — see the Master Plan's `(no edge)` row | {delta this sprint adds} |
 
 <!-- Declaring a row here mechanically implies three obligations in the consuming task:
      (a) Step-1 prerequisite grep gate — see templates/task-file.md "Cross-Sprint

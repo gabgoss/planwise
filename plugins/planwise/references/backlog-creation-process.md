@@ -27,6 +27,7 @@ The three agents pass work through files, never through their final messages. Th
 
 - The fact sheet is `{handover_dir}/preflight.md`, one block per candidate.
 - Each design file is `{handover_dir}/{id-or-label}-design.md`.
+- Each planner also writes `{handover_dir}/{id-or-label}-design.pin.json`. The author writes `author-pin-return.json`, `author-pin-read.json` and `author-pin-end.json`. The `*-design.md` pattern lists none of them.
 - The backlog loop uses `{backlog_dir}/Backlog-Runs/{run-id}-refine/{item-id}/`. The index readers never walk that path.
 - The standalone `--refine` mode uses `{backlog_dir}/Backlog-Runs/{YYYYMMDD-HHMMSS}-refine/batch-{n}/`, one directory per batch. The index readers never walk that path either.
 - A filing caller uses a scratch directory it names. It sits outside `backlog_dir` so that no item reader sees it.
@@ -42,9 +43,9 @@ Use this path for candidates from a source document.
 1. Write one candidate block per candidate: label, claim, cited paths, acceptance criteria and source document. Add a `title:`, `priority:` or `abbrev:` line for each value the user confirmed or the workflow fixes. The preflight copies each line into its fact sheet, and the author files it unchanged.
 2. Dispatch `backlog-preflight` once in `file` mode with every candidate block.
 3. Read the fact sheet. A `HOLDS` block goes on to a planner. Every other disposition skips the planner (see section 6).
-4. Dispatch `backlog-planner` once per `HOLDS` block. Independent planners may run in parallel, each under its own dispatch name. A dispatch that returns no status block follows section 5.
+4. Dispatch `backlog-planner` once per `HOLDS` block. Independent planners may run in parallel, each under its own dispatch name. A planner never messages another planner, even about an overlapping edit. A dispatch that returns no status block follows section 5.
 5. On a `QUESTIONS` return, run the round-trip of section 5.
-6. Dispatch `backlog-author` once in `file` mode, after every planner has returned its final design and no design file reads `DESIGN: PENDING`. The author's mapping table has no row for `PENDING`, so such a file makes it return `BLOCKED`. Then run the post-author index check (section 7).
+6. Dispatch `backlog-author` once in `file` mode, after every planner has returned its final design and no design file reads `DESIGN: PENDING`. The author's mapping table has no row for `PENDING`, so such a file makes it return `BLOCKED`. A design-file line in the author's `ISSUES` follows section 5. Then run the post-author index check (section 7).
 7. Render the summary. Name each retirement in `ITEMS_RETIRED` with its evidence. Reconcile each source document in `SOURCE_RECONCILE`. Re-read a source whose `SOURCE_PINS` differ from your own read.
 
 A short count is valid: `ITEMS_FILED` below `CANDIDATES_IN` is a `COMPLETE` return when `ITEMS_RETIRED` accounts for the difference.
@@ -58,7 +59,7 @@ Use this path for existing items that are not yet refined.
 1. Pass the item ids. Dispatch `backlog-preflight` once in `refine` mode.
 2. A `HOLDS` block goes on to a planner. An `ALREADY_MET` block goes straight to the author. Other dispositions follow section 6.
 3. Dispatch `backlog-planner` once per `HOLDS` item, and run the round-trip of section 5 for any `QUESTIONS` return. A dispatch that returns no status block follows section 5.
-4. Dispatch `backlog-author` once in `refine` mode, only when no design file reads `DESIGN: PENDING`. It edits each item in place and keeps the item's `id`, `title`, `created` and `blocks`. Then run the post-author index check (section 7).
+4. Dispatch `backlog-author` once in `refine` mode, only when no design file reads `DESIGN: PENDING`. It edits each item in place and keeps the item's `id`, `title`, `created` and `blocks`. A design-file line in the author's `ISSUES` follows section 5. Then run the post-author index check (section 7).
 
 **The optional `unlanded_blockers` field.** The preflight and planner dispatches of steps 1 and 3 may carry it. It holds the ids of open blockers that carry `refined: true` but are not closed. Their design is written, and their changes are not in the tree. A dispatch without the field says nothing about blockers.
 
@@ -72,16 +73,24 @@ An answered `### Q{n}.` block still fails that predicate. So before the author w
 
 A planner returns `DESIGN: QUESTIONS` when a choice belongs to the user. No spawned agent can ask the user, so the orchestrator relays.
 
-Spawn the planner in the foreground with a `name:` of the form `planner-{id-or-label}`. The planner's final message is its status block. The planner holds no messaging tool.
+Spawn the planner in the foreground with a `name:` of the form `planner-{id-or-label}`. The planner's final message is its status block. The planner's `disallowedTools` denies `SendMessage` and the task tools, but a named dispatch with agent teams enabled still held them on Claude Code 2.1.357, so no step rests on the planner's tool list. A design file does not change after its status block, except inside a resume the caller starts.
 
 - **Interactive run:** read the questions from the design file. Ask the user one `AskUserQuestion` per question, per the Question briefing below. Then send all the answers with `SendMessage` to that dispatch name. The planner resumes from its own transcript, re-decides, overwrites the design file and returns a new status block. A second `QUESTIONS` return names only questions the answers did not cover. When the earlier dispatch cannot be reached, start a fresh planner dispatch with the same item and an `answers:` line holding the answers keyed by question number. The planner re-reads the design file on disk, re-decides, overwrites it and returns a new status block.
 - **Unattended run (a loop or Auto Mode):** ask nothing. Pass the design file to the author. The author writes each question into the item as an unanswered `### Q{n}.` block under `## Open Questions`, and the item stays `refined: false` until a user answers it. In an auto run, the config key `context.auto_run_questions` decides what follows. The default `leave-open` keeps the item open as described. The value `stop` makes the session boundary stop the run with `unanswered-question` and name the item. The value `assume` makes the boundary write the recommended option of each question that names one as its answer, starting `Assumed:`, so the backlog loop can refine and run the item once no question is left open. A refused tool call is never assumed.
 
 **A planner dispatch with no status block.** A final message with no `TASK_STATUS:` line is `PARTIAL`. Read `{handover_dir}/{id-or-label}-design.md` and act on its `DESIGN:` line:
 
-- `REFINED`, `QUESTIONS`, `DECOMPOSE` or `NEEDS_PLAN`: accept the design from disk. The caller recomputes the outcome from the fact sheet and the design file, so the missing block costs nothing.
+- `REFINED`, `QUESTIONS`, `DECOMPOSE` or `NEEDS_PLAN`: accept the design from disk only when its `-design.pin.json` file exists. The caller recomputes the outcome from the fact sheet and the design file, so the missing block costs nothing. With no pin file, resume as for `PENDING`.
 - `PENDING`, or no file: resume with `SendMessage` to `planner-{id-or-label}`. Ask the planner to finish sections 3 and 4 and return its status block.
 - The dispatch cannot be reached, or the resume also returns no block: start a fresh planner dispatch with the same item. The planner reads a `DESIGN: PENDING` file as a starting point, not an answer.
+
+**Design files after the status block.** Each planner pins its design file, and the author compares that pin with its own reading. The author's `ISSUES` lines name each design that failed the comparison.
+
+- A caller resumes a planner only for the user's answers, a finish request, a revise request or a re-pin request. The revise request is allowed only to a planner whose status block the caller holds, before the author dispatch.
+- After a `COMPLETE` author, a revision runs as a new refine pass in a new hand-over directory.
+- On `design changed after its status block`, `design pin missing` or `design file missing`, send `planner-{id-or-label}` a re-pin request that names the line. Then dispatch the author with `only:` naming that item or candidate, and use the fresh planner dispatch when the planner cannot be reached. This replaces the plain resume of the author that a caller gives a `PARTIAL` or `BLOCKED` return. A design the main session wrote is read and pinned again by the main session. Allow one re-pin round for each design. A second finding leaves its item unfiled, so report it with the line.
+- On `design changed after the author read it`, the filed item matches the pinned design. Report the line with the planner's dispatch name, and do not file the item again.
+- On `design pin not run`, report the check as unrun, never as passed. When items were not filed, fix the cause the line names, and dispatch the author once more for those items only.
 
 **Question briefing.** The user answers from what the dialog shows, so every question carries its item's context. The context comes from a different source on each path:
 
@@ -198,6 +207,7 @@ plugin_root: {absolute path}
 planwise_root: {absolute path}
 backlog_dir: {absolute path}
 {refine mode: item ids}
-{file mode, one line per candidate whose block names a source session: source: {label} — {source document} {task id}}"
+{file mode, one line per candidate whose block names a source session: source: {label} — {source document} {task id}}
+{a re-dispatch only: only: {ids or labels}}"
 }
 ```
