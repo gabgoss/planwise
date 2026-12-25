@@ -8,7 +8,8 @@ level that the auto-run launch line passes to `claude --bg`. These tests pin:
   * `migrate_config` adds both keys to an existing `context:` block and keeps a value
     the person set;
   * the loader returns the defaults when the keys are absent;
-  * doctor reports an effort outside the five levels, and an empty model.
+  * doctor reports an effort outside the five levels, and an empty model;
+  * `context.release_review` reads `on` unless it says `off`, and migrate adds it.
 
 Run with:  python -m pytest tests/test_launch_settings.py -q
 """
@@ -76,7 +77,18 @@ class MigrateTests(_Base):
         # A bare `on` is a YAML boolean, so the getter, not the raw value, is what the script reads.
         self.assertIn("  auto_run_land: on\n", self.config_path().read_text(encoding="utf-8"))
         self.assertEqual(config_loader.get_auto_run_land({"context": context}), "on")
+        self.assertIn("  release_review: on\n", self.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(config_loader.get_release_review({"context": context}), "on")
         self.assertEqual(context.get("plan_tier"), "pro")
+
+    def test_migrate_keeps_a_release_review_the_person_turned_off(self):
+        self.config_path().write_text(
+            "project:\n  name: Mig\ncontext:\n  plan_tier: pro\n  release_review: off\n", encoding="utf-8")
+        ip.migrate_config(self.cfg)
+        text = self.config_path().read_text(encoding="utf-8")
+        self.assertEqual(text.count("  release_review: off\n"), 1)
+        self.assertEqual(text.count("release_review:"), 1)
+        self.assertEqual(config_loader.get_release_review({"context": self.context()}), "off")
 
     def test_migrate_keeps_a_value_the_person_set(self):
         self.config_path().write_text(
@@ -111,6 +123,16 @@ class LoaderTests(unittest.TestCase):
         for config, expected in cases:
             with self.subTest(config=config):
                 self.assertEqual(config_loader.get_auto_run_land(config), expected)
+
+    def test_the_release_review_key_reads_on_unless_it_is_off(self):
+        cases = (({}, "on"), ({"context": {}}, "on"), ({"context": None}, "on"),
+                 ({"context": {"release_review": "on"}}, "on"), ({"context": {"release_review": True}}, "on"),
+                 ({"context": {"release_review": " Off "}}, "off"), ({"context": {"release_review": False}}, "off"),
+                 ({"context": {"release_review": "offf"}}, "on"), ({"context": {"release_review": None}}, "on"),
+                 ({"context": {"release_review": 0}}, "on"))
+        for config, expected in cases:
+            with self.subTest(config=config):
+                self.assertEqual(config_loader.get_release_review(config), expected)
 
     def test_the_effort_levels_are_the_five_cli_levels(self):
         self.assertEqual(tuple(config_loader.LAUNCH_EFFORT_LEVELS), EFFORT_LEVELS)

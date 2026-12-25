@@ -671,7 +671,7 @@ planwise is built entirely on markdown files and Python scripts — no databases
 
 ### Custom agents
 
-planwise uses fifteen specialized AI agents behind the scenes:
+planwise uses sixteen specialized AI agents behind the scenes:
 
 | Agent | What it does |
 |-------|-------------|
@@ -690,6 +690,7 @@ planwise uses fifteen specialized AI agents behind the scenes:
 | **ei-extractor** | Extracts one sprint's Execution Input and its Deferred / Out-of-Scope Log from the Meta-plan's discovery sources when `/planwise plan --scaffold` fans out, copying content verbatim and reporting measured retention |
 | **sprint-scaffolder** | Fills one sprint's rendered plan files, or one planned unit of at most 8 of them (Sprint Plan, Orchestration and Recovery files, task files, Sprint Signoff), from the metadata spec and the sprint's Execution Input; returns BLOCKED on a missing input and never executes the plan |
 | **scaffold-harmonizer** | Runs once after every sprint is filled, restores template wording for the deviations the gate reports, and reports to the caller what a heading or line restore cannot fix |
+| **release-reviewer** | Reviews a finished plan's change against the original requirements, from a packet folder alone, where it writes only `review.md`, and gives one verdict per requirement with a file and a function as evidence; never sees the plan |
 
 You don't need to interact with these directly — they're called automatically when you use `/planwise plan`, `/planwise review`, `/planwise run`, `/planwise backlog`, `/planwise lessons`, `/planwise upgrade`, and `/planwise harvest`. Agents run straight from the plugin (invoked as `planwise:<name>`); nothing is copied into your project.
 
@@ -713,6 +714,7 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `context.launch_model`, `context.launch_effort` | Model and effort level in the [auto run](#auto-run) launch line. The effort is `low`, `medium`, `high`, `xhigh` or `max` | `opus`, `high` |
 | `context.auto_run_land` | Whether an [auto run](#auto-run) that completes its plan pushes its branch onto `origin`'s default branch. `on` pushes, as a fast-forward only. `off` pushes nothing. Any other value reads as `off` | `on` |
 | `context.auto_run_questions` | What an [auto run](#auto-run) does with a filed item that holds an unanswered question. `leave-open` files the item with the question open, and the backlog loop excludes it. `stop` ends the run at the boundary with the stop `unanswered-question`. `assume` answers each question that names a recommended option, marked `Assumed:`, and never answers an item from a refused tool call. Any other value reads as `leave-open` | `leave-open` |
+| `context.release_review` | Whether a finished plan gets a release review: an agent that never saw the plan compares the original requirements with the diff and gives one verdict per requirement. `off` skips it, and the session summary records the skip. Any other value reads as `on` | `on` |
 | `plan_names.folder_max`, `plan_names.file_max`, `plan_names.path_max` | Length caps, in characters, for the names `/planwise plan` generates: a sprint or session folder, a task file, and any generated path from the project root. The plan writer cuts an over-cap Name on a word boundary and refuses a plan whose path is still over `path_max` | `40`, `80`, `160` |
 | `upgrade.customization_handoff` | How upgrade hands off files you've customised (see [§10](#10-planwise-upgrade)) | `report+relocate` |
 
@@ -764,13 +766,13 @@ planwise/                           # Plugin root
     plugin.json                     # Plugin identity
   skills/planwise/SKILL.md          # The /planwise command router
   handlers/                         # Subcommand handlers (init, plan, review, run, upgrade, doctor, token-saver, backlog, list, lessons, feedback, harvest; help is served inline by the skill router)
-  agents/                           # 15 custom AI agents (invoked as planwise:<name>; not mirrored into the project)
+  agents/                           # 16 custom AI agents (invoked as planwise:<name>; not mirrored into the project)
   references/                       # Knowledge base documents (4 installed as path-scoped rules + 2 installed as global style rules + the rest handler-loaded in-place / consumed inline, incl. the de-scoped session/scaffolding/orchestration/conventions/verification rules)
   templates/                        # Markdown templates
   manifests/                        # Artifact manifest and agent history
   seed/                             # Index file seeds for init
   scripts/                          # Python scripts (backlog + index-reconcile utilities, init_project.py, token_saver.py, structural_compare.py, list_plans.py, skill_preflight.py (the zero-call list, the upgrade card and the plan Config Gate), scaffold_render.py (the plan skeleton render) and scaffold_plan.py (its command-line entry), plan_build.py (the plan build driver: keys, lint, build, add-sessions, register) and plan_add_sessions.py (its add-sessions mode), plan_register.py (its register mode) and plan_chain.py (the plan chain's state file), auto_run.py (the auto run's state file))
-  hooks/                            # hooks.json and register.ts — the compaction-and-re-entry module for the backlog loop and the auto run (logic in loop/ and auto-run/); agent-guard.ts — the task-runner dispatch guard (plugin option agent_guard: reports by default, refuses when set to deny; where Claude Code's built-in guard cc-plugin-sec-default loads, deny still refuses a Bash verb and a background spawn, but does not block a runner that stops unfinished); update-check.ts and update-banner.tsx — the session update check and its banner (plugin option update_check: on, offline or off)
+  hooks/                            # hooks.json and register.ts — the compaction-and-re-entry module for the backlog loop and the auto run (logic in loop/ and auto-run/); agent-guard.ts — the task-runner dispatch guard (plugin option agent_guard: reports by default, refuses when set to deny; where Claude Code's built-in guard cc-plugin-sec-default loads, deny still refuses a Bash verb and a background spawn, but does not block a runner that stops unfinished) and the release-reviewer boundary (at every value it refuses a read or a write outside the packet folder, where the agent writes only `review.md`); update-check.ts and update-banner.tsx — the session update check and its banner (plugin option update_check: on, offline or off)
   examples/                         # Sample outputs
   config.yaml.template              # Config template
 ```

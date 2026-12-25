@@ -1152,6 +1152,26 @@ def get_auto_run_questions(config: dict) -> str:
     return "leave-open"
 
 
+def get_release_review(config: dict) -> str:
+    """Whether a finished plan gets a release review: "on" or "off".
+
+    `context.release_review` is read like `auto_run_land`: a YAML boolean maps to
+    its enum word, and a string is matched without case or padding. An absent key
+    reads "on". Any other value also reads "on", because the review pushes and
+    deletes nothing. That is the opposite of `get_auto_run_land`, where an
+    unknown value reads "off" so that a typo never pushes.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        return "on"
+    value = context.get("release_review")
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, str) and value.strip().lower() == "off":
+        return "off"
+    return "on"
+
+
 PLAN_NAME_CAP_DEFAULTS = {"folder_max": 40, "file_max": 80, "path_max": 160}
 
 
