@@ -28,7 +28,7 @@ import type { LoopMarker } from './loop/parse-marker.ts'
 import { parseLoopMarker } from './loop/parse-marker.ts'
 import { reentryArgs, skillNameOf } from './loop/reentry.ts'
 import { steerText } from './loop/steer-text.ts'
-import { decide as decidePlanExit, nextIsPlanItem } from './plan-exit/decide.ts'
+import { decide as decidePlanExit, runArmsPlanDialogs } from './plan-exit/decide.ts'
 import type { PlanContext } from './plan-exit/decide.ts'
 import { endsOnLoopMarker, isPlanModeMarker } from './plan-exit/marker.ts'
 import { AUTO_RUN_CONTEXT, LEFT_TO_USER, PLAN_LAUNCH_ARMED, PLAN_SESSION_WAIT_MS, answeredLine } from './plan-exit/names.ts'
@@ -453,17 +453,18 @@ const designFileExists = async (host: Host, file: string | null): Promise<boolea
 }
 
 /**
- * Whether the first loop iteration of the backlog phase queues a plan item. A missing config or loop
- * run file logs one note and answers no, so that turn is not armed. The command still runs.
+ * Whether the first loop iteration of the backlog phase is armed: when the run file holds plan_exit: true,
+ * or for a plan item in an older run file. A missing config or loop run file logs one note and answers
+ * no, so that turn is not armed. The command still runs.
  */
-const backlogPlanNext = async (host: Host, loopRunId: string): Promise<boolean> => {
+const backlogArmsPlanDialogs = async (host: Host, loopRunId: string): Promise<boolean> => {
   const path = await loopRunPath(host, loopRunId)
   const text = path === null ? null : await readText(host, path)
   if (text === null) {
     host.uiLog(`${AUTO_LOG_PREFIX} ${path === null ? 'no planwise config found' : `loop run file ${path} is unreadable`}; the first loop iteration is not armed`)
     return false
   }
-  return nextIsPlanItem(text, loopRunId)
+  return runArmsPlanDialogs(text, loopRunId)
 }
 
 /**
@@ -505,7 +506,7 @@ const autoDescriptor = (marker: AutoMarker): Descriptor => {
         return null
       }
       // The backlog phase arms its first iteration as the loop boundary arms a later one.
-      const arm = checked.target.kind === 'backlog' && (await backlogPlanNext(host, checked.target.loopRunId))
+      const arm = checked.target.kind === 'backlog' && (await backlogArmsPlanDialogs(host,checked.target.loopRunId))
       // The run phase re-enters with the auto-run plan context. The backlog phase keeps the loop's rule.
       return { args: checked.args, arm, runPhase: checked.target.kind === 'run', auto: run }
     },
@@ -932,8 +933,8 @@ export function register(on: On, options: PluginOptions) {
 
   /**
    * The boundary of one loop marker with items remaining. One read of the run file decides the arming
-   * (the next queued item is a plan item) and the auto-turn flag (the file names an auto run).
-   * An unreadable file means neither.
+   * (armed when the run file holds plan_exit: true, or for a plan item in an older run file) and the
+   * auto-turn flag (the file names an auto run). An unreadable file means neither.
    */
   const loopDescriptor = (marker: LoopMarker): Descriptor => ({
     key: keyOf(marker),
@@ -946,7 +947,7 @@ export function register(on: On, options: PluginOptions) {
       const held = session.autoRun
       return {
         args: reentryArgs(marker.runId),
-        arm: armKeyMatches && text !== null && nextIsPlanItem(text, marker.runId),
+        arm: armKeyMatches && text !== null && runArmsPlanDialogs(text, marker.runId),
         auto: autoRunId === null ? null : { runId: autoRunId, statePath: held !== null && held.runId === autoRunId ? held.statePath : null },
       }
     },
@@ -1028,7 +1029,8 @@ export function register(on: On, options: PluginOptions) {
     }
     host.uiLog(d.say.compacted(skipped))
     // The only sets of 'loop' and 'auto-run', and only while the session is idle. A run-phase re-entry
-    // gets the auto-run context. Otherwise the re-entered turn is armed for a plan item.
+    // gets the auto-run context. Otherwise the re-entered turn is armed when the run file holds
+    // plan_exit: true, or for a plan item in an older run file.
     disarm()
     const idle = !session.turnRunning && !session.pendingQuestion
     if (entry.runPhase === true && idle) session.planContext = AUTO_RUN_CONTEXT
