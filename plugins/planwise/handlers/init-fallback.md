@@ -5,6 +5,11 @@ path fails (Python is not available, or the script errors). This file is the
 manual equivalent of the script for directory creation, seed files, config
 generation, rule installation, Agent Teams, and plugin read permissions.
 
+> **Stop when the script refused to seed a worktree.** When its error line starts
+> `error: the copy from the main checkout failed`, do not run this procedure.
+> The main checkout holds this project already, and Steps 3-8 would build a
+> second, empty one here. Print the line, and end the init.
+
 > **Step 5.1 — Seed Categorisation file:** run it from `handlers/init.md`; it is
 > shared by both the fast path and this fallback path, so it is not duplicated
 > here.

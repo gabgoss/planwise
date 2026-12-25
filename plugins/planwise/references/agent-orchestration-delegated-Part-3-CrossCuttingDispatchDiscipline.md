@@ -161,7 +161,7 @@ Three requirements, in order of durability:
 
 ## 1.25 Adjudicating Runner-Surfaced Decisions
 
-A runner that returns a `BRIEF COLLISION` report — a breach, a better pattern, or a contradiction its brief did not anticipate — has done the right thing. The orchestrator, not the runner, owns the decision. Two classes, decided differently, and a placement request that §1.25.4 rules.
+A runner that returns a `BRIEF COLLISION` report — a breach, a better pattern, or a contradiction its brief did not anticipate — has done the right thing. The orchestrator, not the runner, owns the decision. Two classes, decided differently, and a placement request that §1.25.4 rules. An approved change of a planned public name also changes the plan and the later briefs: apply `references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md` "A Name Correction Is Applied Before the Next Dispatch".
 
 A collision at a write-set boundary is the cheapest to prevent. [Part 4](agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md) §1.32 ("Derive a Remediation Brief's Write Set From Where Each Fix Lands") says how the author derives the write set before dispatch, so the runner never meets the boundary.
 

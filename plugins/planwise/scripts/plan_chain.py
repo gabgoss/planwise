@@ -294,6 +294,19 @@ def name_refusal(args, config: dict) -> str | None:
             or plan_register.collision_refusal(plans_dir / args.plan_name, manifest))
 
 
+def init_warnings(args, config: dict) -> list[str]:
+    """The missing workflow allow rule, for an unattended chain.
+
+    The chain launches the plan-bodies workflow before its hand-off runs `auto_run.py --init`,
+    so the warning of that call comes too late for this launch.
+    """
+    if args.mode != "unattended":
+        return []
+    from auto_run import settings_allow_entries, workflow_rule_warnings
+
+    return workflow_rule_warnings(config, settings_allow_entries(config)[0])
+
+
 def cmd_init(args, config: dict) -> int:
     if args.input is None or args.mode is None:
         raise LoopExit(EXIT_USAGE, f"--init needs --input ({', '.join(INPUTS)}) and --mode ({', '.join(MODES)})")
@@ -303,6 +316,7 @@ def cmd_init(args, config: dict) -> int:
     if refused:
         raise LoopExit(EXIT_USAGE, refused)
     keys = get_plan_chain_config(config)
+    warnings = init_warnings(args, config)
     chains_dir = chains_dir_of(config)
     chains_dir.mkdir(parents=True, exist_ok=True)
     run_id, path = allocate_run_path(chains_dir)
@@ -338,8 +352,8 @@ def cmd_init(args, config: dict) -> int:
         if not isinstance(exc, OSError):
             raise
         raise LoopExit(EXIT_USAGE, f"could not write the chain state file {state_text(path)}: {exc}")
-    emit([f"Plan chain {run_id} ({args.mode}, input {args.input})", marker(state, path)],
-         {**base_payload(state, path), "chain": state["chain"], "gate": state["gate"]})
+    emit([f"Plan chain {run_id} ({args.mode}, input {args.input})", *warnings, marker(state, path)],
+         {**base_payload(state, path), "chain": state["chain"], "gate": state["gate"], "warnings": warnings})
     return EXIT_OK
 
 

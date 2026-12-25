@@ -74,7 +74,7 @@ def indexed_build(tmp_path, capsys):
 
 
 def test_the_derived_name_set_names_each_template_kind():
-    assert set(sp.DERIVED_FILL_NAMES) == {"task", "orchestration", "recovery", "sprint"}
+    assert set(sp.DERIVED_FILL_NAMES) == {"task", "orchestration", "recovery", "sprint", "master"}
     assert {"lint-cmd", "notebook-exec-cmd", "path", "driver-cli", "ext", "cmd", "location", "reason", "command",
             "model", "ratio", "YYYY-MM-DD", "N", "per_type_lint_cmd"} <= sp.DERIVED_FILL_NAMES["task"]
     assert {"test-cmd", "layer_lint_cmd", "layer_test_cmd"} <= sp.DERIVED_FILL_NAMES["orchestration"]

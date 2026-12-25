@@ -64,17 +64,16 @@ The start turn reads no session file, writes no Recovery file and dispatches not
 
 The hooks module starts each working turn with `run --auto-resume <run-id>`. Step 0.1 of `handlers/run.md` sends it here.
 
-1. Run `auto_run.py --enter --run <run-id>`.
+1. Run `auto_run.py --enter --run <run-id>`. In a worktree, give every `--run` the state path of the last marker line, so the run keeps one state file.
 2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number and a Filing line, `Filing: done` or `Filing: pending`. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these four changes:
-   - **Worktree, before the first edit.** Under `claude --bg`, the host refuses an edit in the shared checkout. When the working directory is not already a git worktree, call `EnterWorktree` before the Step 1.1g write. In a worktree, `git rev-parse --git-dir` and `git rev-parse --git-common-dir` print different paths. Run every later command from that worktree, because the land at done pushes the branch of the working directory.
+   - **Worktree, before the first edit.** `claude --bg` refuses an edit in the shared checkout. Before the Step 1.1g write, run `python -B {plugin_root}/scripts/worktree_seed.py`. When it prints `not a linked git worktree`, call `EnterWorktree` and run it there again, with `--project-root` for a project in a subfolder. It copies an uncommitted planwise folder. On any other exit 1, or an exit 1 of the second run, print its line and stop with `--stop --reason other` and the main `--config`. Run every later command in the worktree, because the land pushes its branch.
    - **Step 1.1g.** An `**Orchestrator:**` line that holds this run's owner token takes over: write the token as your `**Orchestrator:**` line, with a Change Log row. A line that holds any other token is foreign. Stop the run with `--stop --reason other`.
    - **Step 1.2a.** A structural finding stops the run with `--stop --reason other`. Never choose Option A or Option B alone.
    - **Step 1.3.** Exit 0 of `--enter` is the approval. Ask nothing. When the resume value is `yes` and the Recovery file holds a `## Session Boundary Note`, read it and continue from its Next Dispatch line. With no `## Session Boundary Note`, as after a plain stop, continue from the Recovery task table.
 3. **Exit 4.** Follow heading "Backlog-Phase Commit" below.
-4. **Exit 1.** With a marker line, the script recorded a stop: print its lines and end the turn on its marker line. With no marker line, `--enter` met an error, such as an unfinished loop or a git failure, and recorded no stop: print its error line and the state path, and end the turn.
-5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines, the land line included, and end the turn on its marker line. Starting the run with `context.auto_run_land` on is the authorization to land. With the key off, or on a `skipped` or `refused` land, the person lands the branch by hand with `--land`. A finished run exits 0 on every later `--enter` and writes nothing.
-
-A re-entry after a stop keeps the attempt while "Boundary" has not closed it. `--enter` checks the open attempt of the current session before it resolves a next session, so a re-entry after the closeout marked the plan row COMPLETE resumes the attempt, not the next session. It prints the same attempt number and keeps the backlog snapshot and the admitted count. The attempt keeps its candidates file, and items filed before the stop are still filed at its boundary. A checkpoint resume keeps the attempt too, with its number, its snapshot and its admitted count. Only a boundary with outcome COMPLETE or INCOMPLETE closes an attempt. A stop and a checkpoint never close it.
+4. **Exit 1.** With a marker line, the script recorded a stop: print its lines and end the turn on its marker line. With no marker line, `--enter` met an error and recorded no stop: print its error line and the state path, and end the turn.
+5. **Exit 0 with phase `done`.** The plan is complete. Print the script's lines, the land line included, and end the turn on its marker line. Starting the run with `context.auto_run_land` on is the authorization to land. With the key off, or on a `skipped` or `refused` land, the person lands the branch by hand with `--land`.
+A re-entry after a stop keeps the attempt while "Boundary" has not closed it. `--enter` checks the open attempt of the current session before it resolves a next session, so a re-entry after the closeout marked the plan row COMPLETE resumes the attempt, not the next session. It prints the same attempt number and keeps the backlog snapshot and the admitted count. The attempt keeps its candidates file, and items filed before the stop are still filed at its boundary. A checkpoint resume keeps all of these too. Only a boundary with outcome COMPLETE or INCOMPLETE closes an attempt.
 
 ---
 
@@ -180,7 +179,7 @@ Step 4.6 of `handlers/run.md` ends every working turn here.
 
 The script checks that the candidates equal the filed ids plus the retired labels. A retired label is a fact-sheet block whose disposition is `RESOLVED` or `DUPLICATE`. With filed ids, the script starts the backlog loop and prints phase `backlog`. With none, it resolves the next session and prints phase `run`. A plan with no open session ends with exit 0 and phase `done`.
 
-`--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. Repair the input the refusal names, then run it once more. Never edit the counts in the state file. A `loop-start-failed` refusal has already counted the session's close, so the retry counts it once, also after an `--enter` that resumed the attempt.
+`--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. Repair the input the refusal names, then run it once more. A `loop-start-failed` refusal has already counted the session's close, so the retry counts it once, also after an `--enter` that resumed the attempt.
 
 ---
 

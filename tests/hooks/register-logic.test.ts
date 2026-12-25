@@ -2358,6 +2358,38 @@ test('chain 57: a background resume that lost its marker goes on, and prints the
   }
 })
 
+// A linked worktree whose main checkout never committed the planwise folder. The `plan` preflight copies the folder in
+// after this prompt, so at the prompt only the main checkout holds a config. Measured 2026-12-24 on CLI 2.1.358: with no
+// chain note, the built-in review step stopped both such sessions before the chain began.
+const WT = '/proj/.claude/worktrees/w1'
+const WT_GIT = { [`${WT}/.git`]: 'gitdir: /proj/.git/worktrees/w1\n', '/proj/.git/worktrees/w1/commondir': '../..\n', '/proj/.git/config': '[core]\n\tbare = false\n' }
+
+test('chain 61: a launch in a worktree with no config yet takes the key from the main checkout', async () => {
+  const inWorktree = { root: WT, paths: [`${WT}/.git`, '/proj/.git/HEAD'], files: WT_GIT }
+  await assertChainDenies(await launch(inWorktree), 'guarded')
+  for (const [config, notes] of [['true', 2], ['false', 1]] as const) {
+    const h = autoHarness({ ...configOf(config), ...WT_GIT }, { ...inWorktree, configRoot: '/proj', env: BACKGROUND })
+    await h.run('session.start', { isInteractive: true })
+    assert.equal((await contextOf(h, { ...typed(START), context: [BUILTIN_NOTE] })).length, notes, config)
+  }
+  const own = { ...configOf('true'), ...WT_GIT, [`${WT}/planwise/config.yaml`]: configOf('false')['/proj/planwise/config.yaml'] }
+  const h = autoHarness(own, { ...inWorktree, paths: [...inWorktree.paths, `${WT}/planwise/config.yaml`], configRoot: '/proj', env: BACKGROUND })
+  await h.run('session.start', { isInteractive: true })
+  assert.equal((await contextOf(h, { ...typed(START), context: [BUILTIN_NOTE] })).length, 1, 'the worktree\'s own config wins')
+})
+
+test('chain 62: a resume in a worktree goes on with the state file of the main checkout', async () => {
+  const path = `${CHAINS}/C1.json`
+  const files: Record<string, string> = { ...WT_GIT, [`${WT}/planwise/config.yaml`]: configOf('true')['/proj/planwise/config.yaml'], [path]: owned('C1', 'the-first-session', 'author', 2) }
+  const h = await launch({ prompt: RESUME, root: WT, paths: [`${WT}/.git`, '/proj/.git/HEAD', `${WT}/planwise/config.yaml`], files })
+  await assertChainDenies(h, 'control')
+  h.files[path] = owned('C1', 'the-first-session', 'review', 3)
+  endTurn(h, 'Sprint 1 is authored.', [])
+  await settle(h)
+  await h.fire()
+  assert.equal(h.issued.length, 1)
+})
+
 test('chain 58: a typed prompt that arrives during the state read keeps the chain from starting its next turn', async () => {
   let release = () => {}
   const gate = new Promise<void>((resolve) => (release = resolve))

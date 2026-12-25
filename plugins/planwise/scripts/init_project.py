@@ -57,6 +57,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 import install_check
 import layout_migrate
+import worktree_seed
 from constants import InstallScope
 from migration_answers import AnswersError, load_answers
 from pyyaml_remedy import pyyaml_install_command
@@ -743,9 +744,7 @@ def _apply_init_feedback_answers(cfg: InitConfig, config_path: Path) -> str:
 
 
 # What `config_loader.load_config` can raise or exit with on a config it cannot read.
-_CONFIG_READ_ERRORS: tuple = (OSError, ValueError, TypeError, KeyError, SystemExit) + (
-    (yaml.YAMLError,) if HAS_YAML else ()
-)
+_CONFIG_READ_ERRORS: tuple = config_loader.CONFIG_READ_ERRORS
 
 
 def _configured_feedback_rel(cfg: InitConfig, config_path: Path) -> str:
@@ -827,6 +826,65 @@ def _run_migrate(cfg: InitConfig) -> int:
     print()
     print("Migration complete.")
     return 0
+
+
+def _configure_session_settings(cfg: InitConfig) -> list[SkippedArtifact]:
+    """Write the settings files and print the commit note. A fresh init and an init that
+    seeded a linked worktree both end with this step. Returns the rows it could not apply."""
+    skipped: list[SkippedArtifact] = []
+    settings_path, plugin_dir, settings_status = configure_settings(cfg)
+    if settings_path:
+        print(f"Settings configured ({cfg.install_scope} scope):")
+        print(f"  {settings_status}: Agent Teams + Task tools ({settings_path})")
+        if plugin_dir:
+            print(f"  + additionalDirectories: {plugin_dir}")
+        if cfg.allow_build_plan:
+            mark, note = ALLOW_BANNER[ALLOW_STATE["state"]]
+            print(f"  {mark} allow: {BUILD_PLAN_ALLOW}{note}")
+    else:
+        print("Settings: skipped (see warning above)")
+        skipped.append(SkippedArtifact(
+            artifact=str(get_settings_path(cfg)),
+            reason="settings.json contains invalid JSON",
+            consumer="Agent Teams + plugin permissions (all handlers)",
+            remediation=f"Fix the JSON in {get_settings_path(cfg)} and re-run /planwise init.",
+        ))
+    print()
+
+    commit_note = worktree_seed.commit_note(cfg.project_root)
+    if commit_note:
+        print(commit_note)
+        print()
+
+    thrifty_results = configure_thrifty_sonic(cfg)
+    print(f"Session env var {THRIFTY_SONIC_KEY}={THRIFTY_SONIC_VALUE} (user + project settings):")
+    for thrifty_path, thrifty_status in thrifty_results:
+        print(f"  {thrifty_status}: {thrifty_path}")
+        if thrifty_status == "skipped":
+            skipped.append(SkippedArtifact(
+                artifact=str(thrifty_path),
+                reason="settings.json contains invalid JSON",
+                consumer=THRIFTY_SONIC_KEY,
+                remediation=f"Fix the JSON in {thrifty_path} and re-run /planwise init.",
+            ))
+    print()
+    return skipped
+
+
+def _finish_seeded_init(cfg: InitConfig, seeded: list[str], auto_from: str | None) -> None:
+    """Report a worktree seeded from the main checkout, then apply the steps that write outside
+    the planwise folder. The copied config.yaml keeps its values, so no init answer changes it."""
+    for line in worktree_seed.seeded_lines(seeded):
+        print(line)
+    print("The copied config.yaml keeps its own values. No init answer was written to it. "
+          "Run /planwise upgrade, or edit the file by hand, to change one.")
+    print()
+    cfg = dataclasses.replace(cfg, planwise_root=seeded[0])
+    _ensure_draft_gitignore(
+        cfg, _configured_feedback_rel(cfg, cfg.project_root / cfg.planwise_root / "config.yaml"))
+    print()
+    _print_skipped_banner(_configure_session_settings(cfg))
+    print(f"Init complete — resuming /planwise {auto_from}…" if auto_from else "Done!")
 
 
 def main():
@@ -1086,6 +1144,23 @@ def main():
     if args.migrate:
         sys.exit(_run_migrate(cfg))
 
+    # A linked worktree holds committed files only, so a project whose planwise folder is
+    # uncommitted looks new there. Seed it from the main checkout instead of building a
+    # second project. A handler's own init call names no folder the user chose, so any
+    # planwise folder of the main checkout counts there, also one above the working directory.
+    seed_root, seed_name = cfg.project_root, cfg.planwise_root
+    if args.auto_from:
+        seed_root = cfg.project_root if args.project_root else worktree_seed.nearest_project(cfg.project_root)
+        seed_name = None
+    try:
+        seeded = worktree_seed.seed(seed_root, seed_name)
+    except OSError as exc:
+        print(f"error: the copy from the main checkout failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if seeded:
+        _finish_seeded_init(dataclasses.replace(cfg, project_root=seed_root), seeded, args.auto_from)
+        sys.exit(0)
+
     # Aggregated across producers; surfaced in the Step 10 banner.
     skipped: list[SkippedArtifact] = []
 
@@ -1273,37 +1348,7 @@ def main():
         print("Rules: already exist, skipped")
     print()
 
-    settings_path, plugin_dir, settings_status = configure_settings(cfg)
-    if settings_path:
-        print(f"Settings configured ({cfg.install_scope} scope):")
-        print(f"  {settings_status}: Agent Teams + Task tools ({settings_path})")
-        if plugin_dir:
-            print(f"  + additionalDirectories: {plugin_dir}")
-        if cfg.allow_build_plan:
-            mark, note = ALLOW_BANNER[ALLOW_STATE["state"]]
-            print(f"  {mark} allow: {BUILD_PLAN_ALLOW}{note}")
-    else:
-        print("Settings: skipped (see warning above)")
-        skipped.append(SkippedArtifact(
-            artifact=str(get_settings_path(cfg)),
-            reason="settings.json contains invalid JSON",
-            consumer="Agent Teams + plugin permissions (all handlers)",
-            remediation=f"Fix the JSON in {get_settings_path(cfg)} and re-run /planwise init.",
-        ))
-    print()
-
-    thrifty_results = configure_thrifty_sonic(cfg)
-    print(f"Session env var {THRIFTY_SONIC_KEY}={THRIFTY_SONIC_VALUE} (user + project settings):")
-    for thrifty_path, thrifty_status in thrifty_results:
-        print(f"  {thrifty_status}: {thrifty_path}")
-        if thrifty_status == "skipped":
-            skipped.append(SkippedArtifact(
-                artifact=str(thrifty_path),
-                reason="settings.json contains invalid JSON",
-                consumer=THRIFTY_SONIC_KEY,
-                remediation=f"Fix the JSON in {thrifty_path} and re-run /planwise init.",
-            ))
-    print()
+    skipped += _configure_session_settings(cfg)
 
     # Manifest-driven post-checks: load manifests/artifacts.yaml and surface
     # every artifact whose config key is absent and whose missing_key_behavior

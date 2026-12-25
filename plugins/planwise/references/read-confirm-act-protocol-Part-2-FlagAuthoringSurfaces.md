@@ -1,11 +1,11 @@
 ---
-description: Cross-task coordination flags continued — a Key Finding that names another session's file is re-filed as a flag, a flag that tells a task to produce something is a write-set delta reconciled against the Output line and write-target row, an ordering flag is written against the pinned command it sequences, a flag's stated mechanism is tested against its count and tagged CONTESTED when the counts do not reproduce it, and the orchestrator alone numbers every flag. Split out of read-confirm-act-protocol.md §1.3 when that file neared the Read-tool token gate. Part 2 of 2. Part 1 of 2 is read-confirm-act-protocol.md.
-consult-when: Authoring or reconciling a cross-session flag — read X's pinned command before writing "X before Y", count a flag's produce-verbs against the `Output:` line and write-target row, re-file a Key Finding that names another session's file as a coordination flag, test a flag's stated mechanism against its count before propagating it, tagging a failing mechanism `CONTESTED`, and let only the orchestrator number flags, checking id uniqueness before propagation; carries five `§1.3` subsections of `read-confirm-act-protocol.md`
+description: Cross-task coordination flags continued — a Key Finding that names another session's file is re-filed as a flag, a flag that tells a task to produce something is a write-set delta reconciled against the Output line and write-target row, an ordering flag is written against the pinned command it sequences, a flag's stated mechanism is tested against its count and tagged CONTESTED when the counts do not reproduce it, the orchestrator alone numbers every flag, and a runner's name correction is applied to the plan and the pending briefs before the next dispatch. Split out of read-confirm-act-protocol.md §1.3 when that file neared the Read-tool token gate. Part 2 of 2. Part 1 of 2 is read-confirm-act-protocol.md.
+consult-when: Authoring or reconciling a cross-session flag — read X's pinned command before writing "X before Y", count a flag's produce-verbs against the `Output:` line and write-target row, re-file a Key Finding that names another session's file as a coordination flag, test a flag's stated mechanism against its count before propagating it, tagging a failing mechanism `CONTESTED`, let only the orchestrator number flags, checking id uniqueness before propagation, and apply a runner's `NAME CORRECTION:` bullet before the next dispatch; carries six `§1.3` subsections of `read-confirm-act-protocol.md`
 ---
 
 # READ-CONFIRM-ACT Protocol, Part 2 — Flag Authoring Surfaces
 
-**Purpose:** Five §1.3 subsections, split out of [read-confirm-act-protocol.md](read-confirm-act-protocol.md) when that file neared the Read-tool token gate. §1.1-§1.6 stay on that anchor, which keeps the original filename. Each subsection extends §1.3's "Authoring the Flag (Spec Delta, Not Observation)" test to a surface the earlier text did not name: a finding recorded in the wrong table, a write-set, a step order, an explanation that rides beside a measurement, and a flag id allocated by two writers.
+**Purpose:** Six §1.3 subsections of [read-confirm-act-protocol.md](read-confirm-act-protocol.md), held here because that file is near the Read-tool token gate. §1.1-§1.6 stay on that anchor, which keeps the original filename. The first five extend §1.3's "Authoring the Flag (Spec Delta, Not Observation)" test to a surface the earlier text did not name: a finding recorded in the wrong table, a write-set, a step order, an explanation that rides beside a measurement, and a flag id allocated by two writers. The sixth covers a corrected name, which later tasks of the same session need before any flag could reach them.
 
 ---
 
@@ -165,3 +165,38 @@ Dry run on two scratch Recovery files. The first held flag rows F12, F13, F14, F
 **Scope the check to the section.** Both whole-file forms fail. A whole-file match on `| F{n} |` ids sees 0 rows on a template-form file, which uses bare ids, so it passes vacuously. A whole-file match on bare ids also counts the Step Completion and Scope-Expansion rows, so it false-fails on a clean file.
 
 **Applies to** the orchestrator allocating a flag id at surface time, to the closeout step that propagates flags, and to a task-runner instruction that touches the flags table in sequential or parallel dispatch.
+
+## A Name Correction Is Applied Before the Next Dispatch
+
+A runner that builds another name than an `assumption` row of the plan's `## Contract Keys` register returns `NAME CORRECTION: {old} -> {new} | {evidence}`. One bullet can hold several corrections, separated by `; `. The later tasks still hold the old name, and no flag reaches them.
+
+**When to apply it.** Apply each correction after the task returns, or after the whole batch returns. Do it before the acceptance gates, because the brief's own After block names the old name, and before the next dispatch. Two other cases take the same steps, and you write their Key Findings bullet yourself:
+
+- **A task you execute yourself.** That is every task in DIRECT mode, and a main-session task in DELEGATED mode. Section 3 of `agents/task-runner.md` states when evidence outranks a guessed name.
+- **A new name approved through a `BRIEF COLLISION`.** The approval stands in place of step 1.
+
+**What counts as the old name.** Match whole names only, because `load` is not `load_csv`. A path has three forms: the path itself, its dotted import form and its bare module name. Keep a line that asserts the old name is absent, and never edit a past Recovery row.
+
+1. **Check the correction.** The row's Source reads `assumption`. The cited line, or the quoted requirement, fixes the new name. The task's files define the new name, and no other register row holds it. A row that already holds the new name with this evidence is a correction that an interrupted session began, so go on with step 2. When a check fails, resume the runner to restore the planned name, confirm it with `Grep`, add a Change Log row `NAME CORRECTION rejected: {old} -> {new}` with the reason, and stop here.
+2. **Correct the register row** in the Master Plan, or in the Part file that holds it. Write the new Literal, and write the Source as `convention: {path}:{line}` or `requirement: "{quote}"`, with each `|` in the quote escaped as `\|`. Leave the Key cell unchanged, because the write-back reads a changed Key as a dropped row.
+3. **Correct the plan documents.** Run `python -B "{plugin_root}/scripts/scaffold_plan.py" writeback --dir {plan folder}`, which copies the row to the Sprint Plans. A `NOTE:` that names the corrected row is expected. Exit 1 is a finding to repair. Then replace the old name in the rest of the Master Plan and of every Sprint Plan, such as a Deliverables row or a `## Consumes` command. Never touch a `## Contract Keys` table in that pass. When `{plans_dir}/Plan-Build/{plan folder name}/` holds the plan's bodies files, make the same changes in every bodies file and in the build spec. A session added later, or a forced rebuild, is built from them.
+4. **Correct this session's files.** Replace the old name in the Orchestration and in every task file of the session, the finished ones included. The step that creates the name also takes the new Source. Add one line to each unfinished task file: `{new} replaces {old} (name correction). A source this task reads may still hold the old name.` That line covers an Execution Input, which stays as extracted. When a task that already returned used the old name, resume its runner to correct its files.
+5. **Flag each later session that is scaffolded and not COMPLETE** when its files name the old name. The Observation reads `NAME CORRECTION applied: {old} -> {new}; evidence: {evidence}`, with each `|` in the evidence escaped as `\|`, because closeout refuses a row with an extra cell. Never edit that session's files. Its own orchestrator applies step 4 to them at Step 1.1a, with no Option A / Option B question, because the correction is settled.
+6. **Record the correction and prove it.** Add a Change Log row `NAME CORRECTION applied: {old} -> {new}` for each correction, with the evidence and the same escape. Add each file you edited to Files Modified, so the session commit takes it. `Grep` the old name again. The next dispatch waits until no unfinished task file of this session asks for it.
+
+> [!constraint] A corrected name reaches every brief that still holds the old one
+> WRONG — the correction stays a finding, and the next task codes against a name that does not exist:
+> ```
+> task 01 returns:  - NAME CORRECTION: read_xml -> load_xml | pkg/loaders.py:12
+> Recovery:         Key Findings gains the bullet
+> task 02 brief:    "import read_xml from pkg/loaders.py"   -> ImportError
+> ```
+> CORRECT — the plan and the pending briefs change first:
+> ```
+> register row:     `load_xml` | convention: pkg/loaders.py:12
+> task 02 brief:    "import load_xml from pkg/loaders.py"
+> Change Log:       NAME CORRECTION applied: read_xml -> load_xml, 4 files
+> then:             dispatch task 02
+> ```
+
+**Applies to** every session whose plan holds a `## Contract Keys` register with a Source column. A plan without that column has no `assumption` row, so its runner returns a `BRIEF COLLISION` instead.

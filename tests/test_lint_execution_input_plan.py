@@ -746,9 +746,9 @@ def test_cross_sprint_touch_repaired_is_clean(tmp_path, capsys):
 # The heading and header lines copy templates/master-plan.md, the producer of the register.
 REGISTER = """## Contract Keys <!-- OPTIONAL -->
 
-| Key | Kind | Literal | Defining Task | Consuming Tasks |
-|-----|------|---------|---------------|-----------------|
-| `SharedTable` | table prefix | `SHARED = {` | XYZ-S01-02-04 | XYZ-S02-01-01 |
+| Key | Kind | Literal | Source | Defining Task | Consuming Tasks |
+|-----|------|---------|--------|---------------|-----------------|
+| `SharedTable` | table prefix | `SHARED = {` | assumption | XYZ-S01-02-04 | XYZ-S02-01-01 |
 """
 WITH_REGISTER = ("## Sprint Dependencies", REGISTER + "\n## Sprint Dependencies")
 NO_LITERAL = (
@@ -778,15 +778,15 @@ def test_cross_sprint_touch_register_row_of_another_task_is_no_finding(tmp_path,
     # the first writer's id sits inside a longer id here, so the case also pins the whole-id match
     other = REGISTER.replace("| XYZ-S02-01-01 |", "| XYZ-S02-01-02, ABC-XYZ-S02-01-01 |")
     # a template row nobody filled and a row with a blank Literal route nothing to the first writer
-    other += "| `{KeyName}` | table prefix | `{exact name}` | XYZ-S01-02-04 | XYZ-S02-01-01 |\n"
-    other += "| `BlankKey` | table prefix |  | XYZ-S01-02-04 | XYZ-S02-01-01 |\n"
+    other += "| `{KeyName}` | table prefix | `{exact name}` | assumption | XYZ-S01-02-04 | XYZ-S02-01-01 |\n"
+    other += "| `BlankKey` | table prefix |  | assumption | XYZ-S01-02-04 | XYZ-S02-01-01 |\n"
     register = (WITH_REGISTER[0], other + "\n## Sprint Dependencies")
     code, out = run(tmp_path, capsys, edited(master=register, task1=NO_LITERAL))
     assert code == 0, out
     assert "cross-sprint-touch: 1 subject(s), 0 finding(s)" in out
 
 
-ROW = "| `SharedTable` | table prefix | `SHARED = {` | XYZ-S01-02-04 | XYZ-S02-01-01 |\n"
+ROW = "| `SharedTable` | table prefix | `SHARED = {` | assumption | XYZ-S01-02-04 | XYZ-S02-01-01 |\n"
 
 
 def with_rows(*rows: str) -> tuple[str, str]:
@@ -795,7 +795,7 @@ def with_rows(*rows: str) -> tuple[str, str]:
 
 
 def key_row(literal: str, consuming: str = "XYZ-S02-01-01") -> str:
-    return f"| `Key` | function | {literal} | XYZ-S01-02-04 | {consuming} |\n"
+    return f"| `Key` | function | {literal} | assumption | XYZ-S01-02-04 | {consuming} |\n"
 
 
 def step_naming(text: str) -> tuple[str, str]:
@@ -822,6 +822,15 @@ def test_cross_sprint_touch_register_literal_is_a_whole_name(tmp_path, capsys, l
     code, out = run(tmp_path, capsys, files)
     assert code == (1 if expected else 0), out
     assert len(findings(out, "cross-sprint-touch")) == expected, out
+
+
+@pytest.mark.parametrize(("defining", "expected"), [("XYZ-S02-01-02", 0), ("XYZ-S01-01-01", 0), ("XYZ-S01-02-04", 1)])
+def test_cross_sprint_touch_owes_only_a_literal_that_a_writer_of_the_shared_file_defines(tmp_path, capsys, defining, expected):
+    """The register lists every public name. XYZ-S01-02-04 alone writes the shared file in sprint 1."""
+    row = f"| `parse_rows` | function | `parse_rows` | assumption | {defining} | XYZ-S02-01-01 |\n"
+    code, out = run(tmp_path, capsys, edited(master=with_rows(ROW, row)))
+    assert code == expected, out
+    assert (f"parse_rows from {defining}" in out) == bool(expected), out
 
 
 def test_cross_sprint_touch_reports_one_finding_per_task_and_literal(tmp_path, capsys):

@@ -164,6 +164,12 @@ class UnreadableConfigExit(SystemExit):
         self.message = message
 
 
+# What `load_config` can raise on a file it cannot read. A caller with a fallback catches these.
+CONFIG_READ_ERRORS: tuple = (OSError, ValueError, TypeError, KeyError, SystemExit) + (
+    (yaml.YAMLError,) if HAS_YAML else ()
+)
+
+
 class ConfigWriteError(RuntimeError):
     """A config.yaml write produced an unparseable file and was rolled back."""
 

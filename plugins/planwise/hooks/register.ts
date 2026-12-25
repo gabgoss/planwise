@@ -15,7 +15,7 @@ import { hostOf as buildPlanHostOf, onSessionStart as buildPlanStart, register a
 import { currentDraftsDir, draftsDirOf, hostOf as draftFeedbackHostOf, offerQueuedDraft, onSessionStart as draftFeedbackStart, register as registerDraftFeedback } from './draft-feedback.ts'
 import { blockedHostOf, register as registerBlockedCard } from './blocked-card.tsx'
 import type { ConfigFs } from './feedback/config-read.ts'
-import { findConfig, findConfigUpward, isYamlTrue, readRawScalar, readScalar, resolvePlansDir } from './feedback/config-read.ts'
+import { findConfig, findConfigUpward, isYamlTrue, mainCheckoutDir, readRawScalar, readScalar, resolvePlansDir } from './feedback/config-read.ts'
 import { recountBlocked } from './feedback/blocked.ts'
 import { register as registerFeedbackCard } from './feedback-card.tsx'
 import { register as registerUpdateBanner } from './update-banner.tsx'
@@ -357,10 +357,19 @@ const loopRunPath = async (host: Host, loopRunId: string): Promise<string | null
   }
 }
 
-/** Whether the project's config turns plan chains on. A missing or unreadable config counts as off. */
+/**
+ * Whether the project's config turns plan chains on. A missing or unreadable config counts as off. A linked worktree
+ * with no config takes the main checkout's: the `plan` preflight copies that one here, but only after this prompt.
+ */
 const chainConfigured = async (host: Host): Promise<boolean> => {
   try {
-    const found = await findConfigUpward({ exists: host.exists, read: host.read, list: host.list }, await host.root())
+    const fs = { exists: host.exists, read: host.read, list: host.list }
+    const root = await host.root()
+    const main = async () => {
+      const dir = await mainCheckoutDir(fs, root)
+      return dir === null ? null : findConfigUpward(fs, dir)
+    }
+    const found = (await findConfigUpward(fs, root)) ?? (await main())
     return found !== null && isYamlTrue(readRawScalar(found.text, ['context', 'plan_auto_run']))
   } catch {
     return false
@@ -430,12 +439,23 @@ const startedChainPath = async (host: Host, since: Date): Promise<string | null>
   }
 }
 
-/** The chain a resume prompt names, with its state file's `seq` as it stands now, or null when the file is not here. */
+/**
+ * The chain a resume prompt names, with its state file's `seq` as it stands now, or null when the file is not here. A
+ * chain that started in the main checkout keeps its file there after the session enters a worktree.
+ */
 const resumedChain = async (host: Host, chain: string): Promise<ChainTurn | null> => {
   try {
     const dir = /[\\/]/.test(chain) ? null : await chainsDirOf(host)
-    const statePath = dir === null ? chain : `${dir}/${chain}.json`
-    const next = chainNextOf((await readText(host, statePath)) ?? '', statePath)
+    let statePath = dir === null ? chain : `${dir}/${chain}.json`
+    let text = await readText(host, statePath)
+    if (text === null && dir !== null) {
+      const main = await mainCheckoutDir({ exists: host.exists, read: host.read, list: host.list }, dir)
+      if (main !== null) {
+        statePath = `${main}/${chain}.json`
+        text = await readText(host, statePath)
+      }
+    }
+    const next = chainNextOf(text ?? '', statePath)
     return next !== null && 'marker' in next ? { runId: next.marker.runId, statePath, mode: 'unattended', seq: next.seq } : null
   } catch {
     return null

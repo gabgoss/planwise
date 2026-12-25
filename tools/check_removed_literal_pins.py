@@ -71,6 +71,10 @@ KEEP: dict[tuple[str, str], str] = {
         "The text is a tuple over a local list, not an assertion on the reader's old warning.",
     ("tests/test_promotion_log.py", "(century"):
         "The text is a method call on a local path, not an assertion on the reader's old warning.",
+    ("tests/test_lint_gate_checks_verify.py", "Session-01/"):
+        "the folder of a fixture path the test builds (Session-01/Outputs/...), not text of the plan handler",
+    ("tests/test_lint_verification_gates.py", "Session-01/"):
+        "the folder of a sample path in a linted line (Session-01/Outputs/...), not text of the plan handler",
 }
 
 

@@ -24,6 +24,8 @@
 //   "deny"                           -> refuse a background-call or Bash-verb call with { deny },
 //                                       and block a runner-stop with a resume directive.
 // The spawn-prompt check reports at every value.
+// Where the host's built-in guard cc-plugin-sec-default loads, it skips classic.SubagentStop. The
+// runner-stop check is then lost at every value: no block and no log line.
 //
 // Scope: nothing fires outside a planwise:task-runner. Another plugin's Agent call, a workflow
 // agent() spawn and a Bash call outside a runner pass untouched. Every handler fails open: its

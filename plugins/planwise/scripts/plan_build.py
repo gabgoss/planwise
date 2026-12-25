@@ -27,6 +27,14 @@ Commands (run with `python -B`):
           doc <ID> markers=<n>
             marker <name> count=<n>      one line per name, first occurrence first
             headings: ## One | ### Two   the H2 and H3 headings outside a fence
+        The line before the last reads
+          plan_size sessions=<n> tasks=<n> agents_delegated=<n> agents_workflow_max=<n>
+        and counts the whole spec, also with --session. `agents_delegated` is one author
+        per session. A session whose author returns PARTIAL takes one more dispatch each
+        time, and the figure leaves those out. `agents_workflow_max` is one preflight per
+        sprint, because a plan chain launches the workflow once per sprint, plus an author,
+        a review and an apply agent per session. It leaves out the one reader per cluster
+        that a launch with the optional `clusters` argument adds.
         A last line reads `fill_markers=<n> docs=<n>`. --session prints only the
         documents of one session, or only the plan documents when its value is `PLAN`,
         and the last line then totals only those documents.
@@ -282,6 +290,13 @@ record, or over a document whose stored entry held names only, lists every unask
 A later build keeps each listed heading it still finds. A build with no manifest lists none.
 The same write that stores the record stores it, and a document with none gets no
 entry. `add-sessions` carries it with the record.
+
+The manifest's `plan_size` key holds `sessions`, `tasks` and `route`: the counts of the
+`keys` line, and the size gate's route for them under the config of `--config`. The route is
+`inline` at or below `context.plan_inline_max_sessions`, else `context.plan_authoring`. It is
+the configured route, so a fallback at run time does not show in it. `build` and
+`add-sessions` write it, and a write that stops part-way keeps the last finished one.
+`auto_run.py --init` copies it into the run state.
 
 Build spec format. The spec is the JSON that `scaffold_plan.py` documents under its
 "Spec format" section, with its required keys and its lint rules. The build adds
@@ -1370,6 +1385,16 @@ def granted_table(path):
         return {}
 
 
+def read_plan_size(path):
+    """The manifest's {"sessions", "tasks", "route"} record, or None when it holds none or cannot be read."""
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8")).get("plan_size")
+        size = {"sessions": record["sessions"], "tasks": record["tasks"], "route": record["route"]}
+    except MANIFEST_ERRORS:
+        return None
+    return size if [type(value) for value in size.values()] == [int, int, str] else None
+
+
 def known_markers(old, index, docs):
     """{doc id: {marker name: count}} a build records: each name a document had when its bodies were last built.
 
@@ -1393,10 +1418,11 @@ def file_hash(path):
     return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def store_manifest(path, hashes, stale, markers=None, granted=None):
+def store_manifest(path, hashes, stale, markers=None, granted=None, size=None):
     """Write the manifest tables, each sorted by key. `markers` of None writes no marker record.
 
     `granted` is the grandfathered table, written beside the record when it holds a document.
+    `size` is the plan size record, and None writes none.
     """
     data = {"files": dict(sorted(hashes.items())), "stale": dict(sorted(stale.items()))}
     if markers is not None:
@@ -1404,22 +1430,26 @@ def store_manifest(path, hashes, stale, markers=None, granted=None):
                            for doc, names in sorted(markers.items())}
         if granted:
             data["grandfathered"] = {doc: sorted(headings) for doc, headings in sorted(granted.items())}
+    if size is not None:
+        data["plan_size"] = size
     path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
 
 
-def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None, granted=None):
+def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None, granted=None, size=None):
     """Hash the built files under `out` into the manifest beside `spec`. Return its path.
 
     `rels` names the files, `stale` holds the dropped paths with their hashes, `markers`
-    holds the marker record and `granted` the grandfathered table. Each defaults to what the
-    manifest already lists. A step that rewrites built files calls this with `out` and `spec` alone.
+    holds the marker record, `granted` the grandfathered table and `size` the plan size record.
+    Each defaults to what the manifest already lists. A step that rewrites built files calls
+    this with `out` and `spec` alone.
     """
     path = manifest_path(spec) if path is None else path
     names = read_manifest(path) if rels is None else rels
     kept = read_stale(path) if stale is None else stale
     known = marker_record(path)[0] if markers is None else markers
     granted = granted_table(path) if granted is None else granted
-    store_manifest(path, {rel: file_hash(Path(out) / rel) for rel in names}, kept, known, granted)
+    size = read_plan_size(path) if size is None else size
+    store_manifest(path, {rel: file_hash(Path(out) / rel) for rel in names}, kept, known, granted, size)
     return path
 
 
@@ -1428,7 +1458,7 @@ def record_landed(out, spec, landed, stale, path=None):
 
     A file the write never reached keeps its earlier hash, because nothing here has
     checked its bytes. The file that stopped the write keeps its earlier hash too. The
-    marker record stays as the last finished build wrote it.
+    marker record and the plan size stay as the last finished build wrote them.
     """
     path = manifest_path(spec) if path is None else path
     try:
@@ -1437,7 +1467,7 @@ def record_landed(out, spec, landed, stale, path=None):
         earlier = {}
     hashes = {rel: digest for rel, digest in earlier.items() if rel not in stale}
     hashes.update({rel: file_hash(Path(out) / rel) for rel in landed})
-    store_manifest(path, hashes, stale, marker_record(path)[0], granted_table(path))
+    store_manifest(path, hashes, stale, marker_record(path)[0], granted_table(path), read_plan_size(path))
 
 
 def changed_files(out, manifest, rels, stale=None):
@@ -1508,6 +1538,22 @@ def render_command(args, date=None):
     return None if built is None else (caps, spec, *built)
 
 
+def plan_size(spec):
+    """(sessions, tasks) of the whole spec."""
+    sessions = [session for sprint in spec["sprints"] for session in sprint["sessions"]]
+    return len(sessions), sum(len(session["tasks"]) for session in sessions)
+
+
+def size_record(spec, config):
+    """The manifest's plan size record: the `plan_size` counts, and the size gate's route under `config`."""
+    from config_loader import get_token_saver_extension_config
+
+    sessions, tasks = plan_size(spec)
+    settings = get_token_saver_extension_config(config or {})
+    route = "inline" if sessions <= settings["plan_inline_max_sessions"] else settings["plan_authoring"]
+    return {"sessions": sessions, "tasks": tasks, "route": route}
+
+
 def cmd_keys(args):
     ready = render_command(args)
     if ready is None:
@@ -1530,6 +1576,9 @@ def cmd_keys(args):
         for name, count in counts.items():
             print(f"  marker {name} count={count}")
         print(f"  headings: {' | '.join(info['headings'])}")
+    sessions, tasks = plan_size(spec)
+    workflow_max = len(spec["sprints"]) + 3 * sessions
+    print(f"plan_size sessions={sessions} tasks={tasks} agents_delegated={sessions} agents_workflow_max={workflow_max}")
     print(f"fill_markers={total} docs={shown}")
     return 0
 
@@ -1823,11 +1872,12 @@ def cmd_build(args):
         return 2
     stale = stale_files(path, skeleton, args.out)
     leaked = {rel: names for rel, t in skeleton.items() if rel.endswith(".md") and (names := sp.unmasked_braces(t))}
+    size = size_record(spec, render_config(args))
     landed = []
     try:
         write_built(files, args.out, landed)
         write_manifest(args.out, args.spec, files, stale, path, known_markers(known, index, docs),
-                       grandfather_record(known, granted, index, docs, unrecorded))
+                       grandfather_record(known, granted, index, docs, unrecorded), size)
     except OSError as exc:
         return write_failure(args, exc, landed, len(files), stale, left, path)
     print(f"built {len(files)} files to {args.out}; fill_remaining={left}; surviving_placeholders="

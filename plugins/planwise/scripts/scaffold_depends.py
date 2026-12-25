@@ -38,7 +38,7 @@ _DEPENDS_HEADER_RE = re.compile(r"(\*\*Depends On:\*\*)(.*?)((?:\s*<!--.*?-->)?\
 MASTER_FILE_RE = re.compile(r"-Master-Plan(?:-Part-[^/]*)?\.md$")
 _SPRINT_FILE_RE = re.compile(r"-Sprint-Plan\.md$")
 # (section, producer column, consumer column, their positions in the template's table)
-_KEYS_TABLE = ("## Contract Keys", "Defining Task", "Consuming Tasks", (3, 4))
+_KEYS_TABLE = ("## Contract Keys", "Defining Task", "Consuming Tasks", (4, 5))
 _CONSUMES_TABLE = ("## Consumes", "Producing Task", "Consuming Task", (2, 5))
 
 

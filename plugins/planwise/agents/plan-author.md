@@ -40,7 +40,7 @@ The spawn prompt supplies `plugin_root`, `planwise_root`, the session id in the 
 | `keys` output | What the session's bodies must cover, or the command that prints it. Read only the `doc` blocks whose id starts `S{XX}-{YY}-` |
 | Bodies folder | The path `{bodies_dir}`: the folder that holds the plan's bodies files, which the caller later passes to `build` |
 | Notes file | The plan's state file: measured facts, decisions, open questions, authoring progress and the boundary note |
-| Plan bodies file | `{Abbrev}-bodies-plan.md`: the plan's goal, its decisions and its sprint list, read for context only |
+| Plan bodies file | `{Abbrev}-bodies-plan.md`: the plan's goal, its decisions, its `## Contract Keys` names and its sprint list, read for context only |
 
 When the spawn prompt gives the command in place of the `keys` output, run it:
 
@@ -64,7 +64,7 @@ Author the whole session into `{Abbrev}-bodies-S{XX}-{YY}.md` and its `-part{n}`
 
 Take every marker and heading from the `keys` output. The lint's `MISSING:` lines name the heading each missing marker sits under. Read no file under `{plugin_root}/templates/`, `{plugin_root}/scripts/` or `{plugin_root}/agents/`. Run the plugin's scripts, and never read their source.
 
-1. For each `doc` block, read the metadata spec's entry and the Execution Input sections it cites. Bodies files from an earlier dispatch may already exist. Read them and keep the bodies that still hold. When a task's entry holds `runs_in`, the step it cites in that task's Execution Steps names the agent or dispatch, the Skill or the slash command in backticks, or the user. The lint refuses the task otherwise.
+1. For each `doc` block, read the metadata spec's entry and the Execution Input sections it cites. Bodies files from an earlier dispatch may already exist. Read them and keep the bodies that still hold. When a task's entry holds `runs_in`, the step it cites in that task's Execution Steps names the agent or dispatch, the Skill or the slash command in backticks, or the user. The lint refuses the task otherwise. When a `## Contract Keys` row of the plan bodies file names the task as its Defining Task, the Execution Step that creates the name states the row's Literal and its Source. Use each Literal exactly as the row writes it, and never rename one.
 2. Compose the document with the directives below. Each directive sits alone on one line outside a fence. Name a marker as `keys` prints it, without its braces, and copy a heading exactly as `keys` prints it:
    ```
    <!-- doc: {doc id} -->          opens a document block, once per doc id
@@ -101,7 +101,7 @@ The agent cannot see its turn count, so these budget rules stand in for a counte
 
 ## Step 3: RECORD
 
-Update the notes file with `Edit` after every file write and after each lint run, so a stop at any point leaves the notes current.
+Update the notes file with `Edit` after every file write and after each lint run, so a stop at any point leaves the notes current. Never edit its `## Authoring Runs` section. The caller owns it.
 
 1. Add each fact measured in Step 2 under `## Measured Facts`. Record a location by heading or symbol, never by line number. A line number goes stale the moment a body is written.
 2. Add each authoring choice the spec did not fix under `## Decisions`, with its reason.

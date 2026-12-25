@@ -234,6 +234,15 @@ def test_a_cited_warn_file_keeps_the_scan_finding(grown, tmp_path):
     assert re.search(r"^gate=scan status=finding ", out, re.MULTILINE), out
 
 
+def test_add_sessions_updates_the_recorded_plan_size(grown):
+    before = pb.read_plan_size(grown.build.manifest)
+    _code, out = grown.run("S01-02")
+    after = pb.read_plan_size(grown.build.manifest)
+    assert (before["sessions"], before["route"]) == (1, "inline"), out
+    assert (after["sessions"], after["route"]) == (2, "workflow"), out
+    assert after["tasks"] > before["tasks"]
+
+
 def test_a_manifest_with_no_marker_record_gains_none(grown):
     data = json.loads(grown.build.manifest.read_text(encoding="utf-8"))
     del data["markers"]
@@ -323,8 +332,8 @@ def test_a_folder_no_build_wrote_is_refused(grown, tmp_path):
 S02_SPRINT = "Sprint-02-LedgerTail/QZX-S02-Sprint-Plan.md"
 S02_HELD = "Sprint-02-LedgerTail/Session-01-ReadPath"
 S02_NEW = "Sprint-02-LedgerTail/Session-02-WritePath"
-NEW_CONSUMER_ROW = "| `alpha` | function | `alpha_fn` | QZX-S01-01-01 | QZX-S02-02-01 |"
-NEW_PRODUCER_ROW = "| `beta` | column | `beta_col` | QZX-S01-02-01 | QZX-S02-01-01 |"
+NEW_CONSUMER_ROW = "| `alpha` | function | `alpha_fn` | assumption | QZX-S01-01-01 | QZX-S02-02-01 |"
+NEW_PRODUCER_ROW = "| `beta` | column | `beta_col` | assumption | QZX-S01-02-01 | QZX-S02-01-01 |"
 
 
 class GrownTwoSprints(Grown):
@@ -395,7 +404,7 @@ def test_add_sessions_names_an_existing_task_that_an_added_task_produces_for(tmp
 
 
 def test_add_sessions_prints_no_task_row_as_a_plan_row_for_its_derived_entry(tmp_path, capsys):
-    both = "| `eta` | column | `eta_col` | QZX-S01-02-01 | QZX-S02-02-01 |"  # both tasks are added by one run
+    both = "| `eta` | column | `eta_col` | assumption | QZX-S01-02-01 | QZX-S02-02-01 |"  # both tasks are added by one run
     grown = GrownTwoSprints(tmp_path, capsys, later=[both])
     code, out = grown.run("S01-02", "S02-02")
     assert code in (0, 1), out

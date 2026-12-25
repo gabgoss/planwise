@@ -78,9 +78,11 @@ from config_loader import (
     get_auto_run_land,
     get_auto_run_questions,
     get_launch_config,
+    get_token_saver_extension_config,
     load_config,
 )
-from install_check import default_config_dir
+from constants import PLAN_BUILD_DIRNAME
+from install_check import default_config_dir, state_file, state_files
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from markdown_parser import normalize_id
@@ -136,6 +138,19 @@ ALLOW_RULE_WARNING = (
     f"WARNING: no settings file holds an allow entry for {BUILD_PLAN_TOOL}. "
     "The tool asks a permission dialog even in auto mode, and an unattended run cannot answer it. "
     f'Add "{BUILD_PLAN_TOOL}" to permissions.allow in .claude/settings.json.'
+)
+# The rule needs the plugin-qualified name. Measured on Claude Code 2.1.358 with the built-in guard
+# loaded: this rule, `Workflow(*)` and a bare `Workflow` let the launch through. `Workflow(planwise:*)`
+# did not. hooks/workflow-approval/names.ts holds the same name.
+PLAN_BODIES_WORKFLOW = "planwise:plan-bodies"
+WORKFLOW_ALLOW_RULE = f"Workflow({PLAN_BODIES_WORKFLOW})"
+WORKFLOW_ALLOW_ENTRIES = (WORKFLOW_ALLOW_RULE, "Workflow", "Workflow(*)")
+WORKFLOW_RULE_WARNING = (
+    "WARNING: the user, project and local settings files hold no allow entry for the "
+    f"{PLAN_BODIES_WORKFLOW} workflow. Where Claude Code's built-in guard cc-plugin-sec-default loads, its launch "
+    "opens a permission prompt in default permission mode, and an unattended run cannot answer it. Start the run "
+    f'with --permission-mode auto, or add "{WORKFLOW_ALLOW_RULE}" to permissions.allow in .claude/settings.json. '
+    "A rule in managed settings or in a --settings file also works, and this check does not read those."
 )
 # The host protects every folder named .claude, and no allow rule pre-approves an edit there.
 PROTECTED_FOLDER_SEGMENT = ".claude"
@@ -229,13 +244,17 @@ def runs_dir_of(config: dict) -> Path:
 
 
 def resolve_state_path(config: dict, run: str | None) -> Path:
-    """A `--run` value is a file stem or a path to the state file."""
+    """A `--run` value is a file stem or a path to the state file.
+
+    A run that started in the main checkout keeps its state file there after the session enters
+    a linked worktree. A stem that names no file in the worktree resolves to that one.
+    """
     if not run:
         raise LoopExit(EXIT_USAGE, "--run is required for this subcommand")
     if "/" in run or "\\" in run or Path(run).is_absolute():
         return Path(run)
     name = run if run.endswith(".json") else f"{run}.json"
-    return runs_dir_of(config) / name
+    return state_file(runs_dir_of(config), name)
 
 
 def load_state(path: Path) -> dict:
@@ -467,11 +486,17 @@ def read_settings_permissions(path: Path) -> dict | None:
     return permissions if isinstance(permissions, dict) else {}
 
 
-def settings_allow_build_plan(config: dict) -> tuple[bool, list[str]]:
-    """True when a settings file the script reads allows the plan-build tool."""
+def settings_allow_entries(config: dict) -> tuple[list, list[str]]:
+    """Every `permissions.allow` entry of the user, project and local settings files, and the files read.
+
+    In a linked worktree the project files are the worktree's own, as they are for the host. Measured on
+    Claude Code 2.1.358: its worktree gets a copy of the main checkout's settings.local.json, and an
+    allow rule in an uncommitted settings.json of the main checkout does not count there.
+    """
     root = Path(config["_project_root"])
     files = [user_settings_path(), root / ".claude" / "settings.json",
              root / ".claude" / "settings.local.json"]
+    entries: list = []
     read: list[str] = []
     for path in files:
         permissions = read_settings_permissions(path)
@@ -479,9 +504,16 @@ def settings_allow_build_plan(config: dict) -> tuple[bool, list[str]]:
             continue
         read.append(path.as_posix())
         allow = permissions.get("allow")
-        if isinstance(allow, list) and any(entry in BUILD_PLAN_ALLOW_ENTRIES for entry in allow):
-            return True, read
-    return False, read
+        if isinstance(allow, list):
+            entries += allow
+    return entries, read
+
+
+def workflow_rule_warnings(config: dict, allowed: list) -> list[str]:
+    """The missing workflow rule, only in the authoring mode that launches the plan-bodies workflow."""
+    if get_token_saver_extension_config(config)["plan_authoring"] != "workflow":
+        return []
+    return [] if any(entry in WORKFLOW_ALLOW_ENTRIES for entry in allowed) else [WORKFLOW_RULE_WARNING]
 
 
 def user_settings_deny_prompts() -> bool:
@@ -597,8 +629,7 @@ def orchestration_from_next(config: dict, line: str) -> Path | None:
 
 def open_runs_for(config: dict, plan: str) -> list[tuple[Path, dict]]:
     found = []
-    runs_dir = runs_dir_of(config)
-    for path in sorted(runs_dir.glob("*.json")) if runs_dir.is_dir() else []:
+    for path in state_files(runs_dir_of(config)):
         try:
             state = load_state(path)
         except LoopExit:
@@ -611,6 +642,21 @@ def open_runs_for(config: dict, plan: str) -> list[tuple[Path, dict]]:
 def resumable(state: dict) -> bool:
     """A stopped run whose stop is not the plan-complete end: `--enter` can resume it."""
     return state["phase"] == "stopped" and (state.get("stop") or {}).get("reason") != STOP_PLAN_COMPLETE
+
+
+def built_plan_size(config: dict, master: Path) -> dict | None:
+    """The plan size record of the plan's build manifest, or None when no manifest or no record exists.
+
+    A meta plan's Master Plan sits in `{PlanName}/Meta-{Abbrev}/` and its name carries `-META`,
+    and its manifest sits in the bodies folder of `{PlanName}`.
+    """
+    from plan_build import read_plan_size
+
+    abbrev = master.name.removesuffix("-Master-Plan.md")
+    meta = master.parent.name == f"Meta-{abbrev.removesuffix('-META')}"
+    plan_folder = master.parent.parent if meta else master.parent
+    return read_plan_size(Path(config["_plans_dir"]) / PLAN_BUILD_DIRNAME / plan_folder.name
+                          / f"{abbrev}-build-manifest.json")
 
 
 def cmd_init(args, config: dict) -> int:
@@ -644,12 +690,14 @@ def cmd_init(args, config: dict) -> int:
             notes.append(PROMPTS_DENIED_NOTE.format(**fields))
         else:
             warnings.append(PROMPTING_MODE_WARNING.format(**fields))
-    allowed, settings_read = settings_allow_build_plan(config)
-    if not allowed:
+    allowed, settings_read = settings_allow_entries(config)
+    if not any(entry in BUILD_PLAN_ALLOW_ENTRIES for entry in allowed):
         warnings.append(ALLOW_RULE_WARNING)
+    warnings += workflow_rule_warnings(config, allowed)
     if in_protected_folder(Path(config["_project_root"])):
         warnings.append(PROTECTED_FOLDER_WARNING)
 
+    size = built_plan_size(config, master)
     runs_dir = runs_dir_of(config)
     runs_dir.mkdir(parents=True, exist_ok=True)
     run_id, path = allocate_run_path(runs_dir)
@@ -657,6 +705,7 @@ def cmd_init(args, config: dict) -> int:
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "plan": plan,
+        "plan_size": size,  # optional: a run file from before the key has none
         "created": now_iso(),
         "ended": None,
         "phase": "run",
@@ -683,10 +732,13 @@ def cmd_init(args, config: dict) -> int:
     questions_setting = get_auto_run_questions(config)
     lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes,
              f"Land at done: context.auto_run_land is {land_setting}",
-             f"Unattended questions: {questions_setting}", marker(state, path)]
+             f"Unattended questions: {questions_setting}",
+             "Plan size: " + ("not recorded" if size is None else
+                              f"{size['sessions']} sessions, {size['tasks']} tasks, route {size['route']}"),
+             marker(state, path)]
     emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
                  "notes": notes, "prompts_denied": bool(args.prompts_denied), "auto_run_land": land_setting,
-                 "questions": questions_setting})
+                 "questions": questions_setting, "plan_size": size})
     return EXIT_OK
 
 
@@ -1263,9 +1315,8 @@ def cmd_status(args, config: dict) -> int:
         state = load_state(path)
         emit(status_lines(state, path), {**base_payload(state, path), "record": state})
         return EXIT_OK
-    runs_dir = runs_dir_of(config)
     overviews, lines = [], []
-    for path in sorted(runs_dir.glob("*.json")) if runs_dir.is_dir() else []:
+    for path in state_files(runs_dir_of(config)):
         try:
             state = load_state(path)
         except LoopExit as exc:

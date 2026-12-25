@@ -849,12 +849,14 @@ def check_cross_sprint_touch(ctx: Any) -> Any:
     the legend the Write-Set section states ("`S` = `plugins/planwise/scripts/`").
     When the Master Plan holds a Contract Keys register, a first writer whose
     Step 1 is a search gate names, on that step's line, the Literal of every
-    register row whose Consuming Tasks cell names the task. The Literal is plain
+    register row whose Consuming Tasks cell names the task and whose Defining
+    Task an earlier sprint's Write-Set lists for that file. The Literal is plain
     text and a longer name does not satisfy it. An omitted Literal is one finding
     per task, on the first shared file the task writes first.
     Cannot see: a file a Write-Set table does not list, an alias the plan uses
     without stating a legend (such a path matches no full-path row, so it reads
-    as undeclared), a later sprint's obligations, a prior task's marker that no
+    as undeclared), a later sprint's obligations, a marker whose Defining Task the
+    file's earlier Write-Set row does not list, a prior task's marker that no
     Contract Keys row names, or a Contract Keys row it can only note: a malformed
     row, or one whose Consuming Tasks cell holds no whole task id and does not
     read `external`. A row that reads `external` is consumed outside the plan,
@@ -892,6 +894,7 @@ def check_cross_sprint_touch(ctx: Any) -> Any:
             continue
         seen.add(_normal(path))
         result.subjects += 1
+        writers = {task for _number, _plan, entry in earlier if _same_file(entry[1], path) for task in entry[2]}
         plan_path = ctx.sprint_plans[0].path
         sprints = ", ".join(sorted({f"sprint {number}" for number, _plan in prior}))
         declared = [row for row in touch_rows if _same_file(row[2], path)]
@@ -911,6 +914,8 @@ def check_cross_sprint_touch(ctx: Any) -> Any:
             else:
                 for literal, defining, consuming in contract_keys:
                     if tasks[0] not in consuming or (tasks[0], literal) in omissions:
+                        continue
+                    if defining not in writers:  # the name is no marker in this shared file
                         continue
                     if not _names_literal(step_line, literal):
                         omissions.add((tasks[0], literal))

@@ -36,6 +36,13 @@ cannot be read or parsed, or anything else fails, the block holds one
 `PLANWISE_PLAN_FALLBACK: <type>: <message>` line and the end marker. Extra
 words after `plan` are ignored.
 
+`plan` in a linked worktree with no config first copies the main checkout's
+uncommitted planwise files there, through `worktree_seed`. It prints each line of
+that copy as a `planwise: ...` notice before the BEGIN marker, and the block then
+holds the normal card. Without that step the model reads "no config", and in a
+session where the host answers a plan request itself, init never runs. No other
+input writes a file.
+
 `feedback` runs `feedback_post.py card --config <config>` (read-only, local) and
 prints its output between `<!-- planwise:feedback:begin -->` and
 `<!-- planwise:feedback:end -->`, followed by a NEXT block. The NEXT block
@@ -170,6 +177,22 @@ def plan_config_path(root: Path, config_loader) -> Path | None:
         if candidate.is_file() and config_loader._is_planwise_config(candidate):
             return candidate
     return None
+
+
+def seed_notices(root: Path) -> list[str]:
+    """Seed a linked worktree that has no config. One `planwise:` notice per line of the copy."""
+    import config_loader
+
+    if plan_config_path(root, config_loader) is not None:
+        return []
+    import worktree_seed  # lazy: only a `plan` with no config needs it
+
+    try:
+        copied = worktree_seed.seed(root)
+    except OSError as exc:
+        return [f"planwise: the copy from the main checkout failed: {_one_line(exc)}"]
+    lines = [*worktree_seed.seeded_lines(copied), worktree_seed.COMMIT_NOTE] if copied else []
+    return [f"planwise: {line}" for line in lines]
 
 
 def plan_block_lines(root: Path) -> list[str]:
@@ -380,6 +403,9 @@ def run(argv: list[str]) -> int | None:
     if tokens and tokens[0] == "plan":
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
+            notices = seed_notices(Path.cwd())
+            if notices:
+                _write_utf8(notices)
             lines, path, config, plans_path = plan_gate(Path.cwd())  # lazy imports: nothing loads for other subcommands
         except Exception as exc:  # noqa: BLE001 - contract: one fallback line, exit 0
             lines, config = [f"{PLAN_FALLBACK} {type(exc).__name__}: {_one_line(exc)}"], None

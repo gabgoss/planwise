@@ -178,7 +178,7 @@ While reading, watch for structural findings beyond the literal task scope -- la
 > - [ ] **When a commit lands between CONFIRM and the first dispatch** (including the commit CONFIRM asked for), re-verify each routed flag's factual claim at the new HEAD: backlog status, named-symbol existence, figures. Record the correction beside the sender's text per [§1.4.E](../references/read-confirm-act-protocol.md#14e-preserve-the-senders-text-record-the-correction-beside-it), and only then let a spawn prompt carry it. See [§1.4.C](../references/read-confirm-act-protocol.md#14c-treat-the-location-as-reliable-and-every-value-as-expired)
 > - [ ] Record the routing as a **table** in Recovery — one row per flag: `Flag | Source file | Destination task | Disposition` — so the count is auditable rather than asserted. The `Destination task` cell lists every task the flag names, each with its own disposition. Add the Change Log row alongside it ("flag preflight — N flags routed to tasks X, Y")
 > - [ ] Keep the sender's original wording; record any correction beside it with the measurement that settled it. A conditional flag whose condition was measured and NOT met is routed as *resolved, with its measurement* — never dropped, never left open
-> - [ ] If a routed flag CONTRADICTS an **Execution Step**, **Success Criterion**, **Schema Pin**, `Output:` line, or orchestration write-target row → structural finding: surface it in the CONFIRM block via the Step 1.2a Option A / Option B gate; do not dispatch first. Worked example: [read-confirm-act-protocol.md §1.4.K](../references/read-confirm-act-protocol.md#14k-a-flag-that-contradicts-a-task-file-step-is-a-structural-finding-not-a-delivery)
+> - [ ] If a routed flag CONTRADICTS an **Execution Step**, **Success Criterion**, **Schema Pin**, `Output:` line, or orchestration write-target row → structural finding: surface it in the CONFIRM block via the Step 1.2a Option A / Option B gate; do not dispatch first. An applied name correction is the exception: confirm that the code defines the new name, then apply step 4 of "A Name Correction Is Applied Before the Next Dispatch" ([flag authoring surfaces](../references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md)) to this session. Worked example: [read-confirm-act-protocol.md §1.4.K](../references/read-confirm-act-protocol.md#14k-a-flag-that-contradicts-a-task-file-step-is-a-structural-finding-not-a-delivery)
 > - [ ] A file / write / create flag is a write-set delta: count its produce-verbs against the `Output:` artifact count, and a mismatch is the finding. Read an ordering flag ("X before Y") against X's pinned command. See [flag authoring surfaces](../references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md)
 > - [ ] A CONFIRM restatement or approved flag that changes a task's write set updates the path list and the expected literal of every count gate over that set in the same edit. A literal above the path count is a structural finding (`gate-denominator-integrity.md` §2.1)
 > - [ ] A flag whose text is an unresolved fork must be pinned before dispatch — leaving a "pick one and say so" open means each runner resolves it ad hoc, with no recorded decision for downstream sessions to inherit
@@ -347,7 +347,7 @@ For each task in the orchestration's Session Task List (respecting dependency or
 3. Re-read the Recovery `**Orchestrator:**` line and the last Change Log row. A token or row this orchestrator did not write means STOP: dispatch nothing and ask the user who owns the session. A `-` token over a Change Log that holds only `CREATED`, or this orchestrator's own token, means write its own token and the time. A window that cannot recall its own token asks.
 4. If this task runs a destructive path live, find a routed flag that names a `DEFERRED (user action required)` destructive-diff review of that path, or this session's own diff adding it. While the user has not run `/code-review ultra` on that diff, log `GATE_PENDING: /code-review ultra` in the Change Log and stop for the user's answer. Once the user has run it, log that in the Change Log before dispatch (destructive-change-requirements.md §10.4).
 5. Mark task IN_PROGRESS in recovery file
-6. Run the Step 1.1 split-index check again over this task's Required Context files that an earlier task of this session wrote, because those files did not exist at Step 1.1. A task that lists an index file and none of the sub-parts its `**Split index:**` line names stops dispatch and goes to the Step 1.2a gate
+6. Settle a name correction in Key Findings that no Change Log row records as applied or rejected (Step 3.3, item 1). Then run the Step 1.1 split-index check again over this task's Required Context files that an earlier task of this session wrote, because those files did not exist at Step 1.1. A task that lists an index file and none of the sub-parts its `**Split index:**` line names stops dispatch and goes to the Step 1.2a gate
 7. **(Track B)** Update the task list: `TaskUpdate(taskId: "{id}", status: "in_progress")`
 
 ### Step 3.2: Dispatch by Execution Mode
@@ -364,7 +364,7 @@ Read the orchestration's `## Execution Strategy` section.
 #### DIRECT Mode
 
 1. Read all files listed in the task's Required Context table
-2. Follow the task's Execution Steps in order
+2. Follow the task's Execution Steps in order. A step that creates a name whose Source reads `assumption` follows the fourth case in section 3 of `agents/task-runner.md`
 3. Write output files as specified in Expected Output
 4. Verify Success Criteria are met
 
@@ -465,6 +465,7 @@ After each task completes (DIRECT or DELEGATED, sequential):
 1. **Recovery file** -- update immediately:
    - Mark task COMPLETE with timestamp
    - Add key findings to "Key Findings" section (re-file a bullet naming another session's file as a `Cross-Task Coordination Flags` row before the next dispatch, and before propagating a finding test its stated mechanism against its count and tag a failing one `CONTESTED`, per `references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md` "A Flag's Stated Mechanism Is Tested Against Its Count")
+   - Apply each `NAME CORRECTION:` bullet, and each new name approved through a `BRIEF COLLISION`, to the register row, its Sprint Plan copies and every task file of this session, before the acceptance gates and the next dispatch (same file, "A Name Correction Is Applied Before the Next Dispatch")
    - Add files modified to "Files Modified" section
    - Add Change Log entry: date, step number, status, notes, and the runner id and round kind (`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.7)
    - Update "Current Step" to next task number
@@ -488,7 +489,7 @@ After a **parallel batch** of 3+ task-runners returns:
 3. Verify referenced OUTPUT_FILES exist on disk for every COMPLETE row
 4. **Recovery file** -- write ONCE for the entire batch:
    - One Step Completion row per task in the batch, all with the reconciliation timestamp
-   - Append every runner's KEY_FINDINGS to the "Key Findings" section (same re-file screen; a `FLAG:` bullet is a flag row)
+   - Append every runner's KEY_FINDINGS to the "Key Findings" section (same re-file screen; a `FLAG:` bullet is a flag row; apply each `NAME CORRECTION:` bullet as above)
    - Append every runner's OUTPUT_FILES to the "Files Modified" section
    - One Change Log row per task (or one batch row noting the parallel group), each naming the runner id and round kind (`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.7)
    - Update "Current Step" to the next dependency layer
@@ -566,7 +567,7 @@ In an auto run, a trip writes the resume state of item 2, skips item 3 and close
 
 ## Phase 4: Post-Session Integration
 
-After all tasks complete (or all non-blocked tasks complete):
+After all tasks complete (or all non-blocked tasks complete), settle an open name correction first (Step 3.1, item 6). Then:
 
 ### Step 4.0: Prior-Sprint Outputs Guard
 
@@ -768,7 +769,7 @@ git push
 - After the push, record SHA and push state in the Session Commit Pin, before any user gate
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
-- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, **any downstream plan files that received propagated coordination flags in Step 4.4**
+- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
 - In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
 - Commit types: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - Step 4.0's prior-sprint Outputs guard MUST have passed (or carry a recorded Recovery override) before staging — a commit is what makes a silent overwrite of a completed sprint's artifact of record permanent

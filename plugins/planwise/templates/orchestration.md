@@ -359,6 +359,7 @@ Per `references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns
 
 A harness `completed` status means the agent stopped with no live children. It is **not** a check that the deliverables were produced (§1.17.4). Before marking any task done:
 
+- [ ] When the return holds a `NAME CORRECTION:` bullet, apply it before the items below, because it also corrects this task's After block (`references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md` "A Name Correction Is Applied Before the Next Dispatch")
 - [ ] Every path in `OUTPUT_FILES` exists on disk
 - [ ] **The orchestrator** runs `python "{plugin_root}/scripts/measure_files.py" {run:measure_output_files}` (the orchestrator reads `plugin_root` from `config.yaml` at run time) and compares against the task's declared Expected Output **token** budget — a deviation over 20% is a signal to review before the next dispatch (§1.4). The runner's self-reported count is not this check
 - [ ] Grep the edit target for the symbol that was supposed to change — confirm it is present, and that residual references meant to be swept are gone

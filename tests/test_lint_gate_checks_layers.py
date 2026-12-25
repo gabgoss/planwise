@@ -1326,7 +1326,7 @@ def _contract_keys(producer, consumer):
     lines = (Path(scaffold_plan.DEFAULT_TEMPLATES) / "master-plan.md").read_text(encoding="utf-8").split("\n")
     at = next(i for i, line in enumerate(lines) if line.startswith("## Contract Keys"))
     head = next(i for i in range(at, len(lines)) if lines[i].startswith("|"))
-    row = f"| `parse_rows` | function | `def parse_rows(` | {producer} | {consumer} |\n"
+    row = f"| `parse_rows` | function | `def parse_rows(` | assumption | {producer} | {consumer} |\n"
     return MASTER_PLAN, "\n## Contract Keys\n\n" + "\n".join(lines[head:head + 2]) + "\n" + row
 
 

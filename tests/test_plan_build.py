@@ -316,6 +316,36 @@ def test_keys_session_plan_prints_only_the_plan_documents(tmp_path):
     assert result.stdout.splitlines()[-1] == f"fill_markers={sum(f for f, _c in blocks.values())} docs={len(blocks)}"
 
 
+def _one_session_spec():
+    spec = make_spec()
+    del spec["sprints"][0]["sessions"][1:]
+    return spec
+
+
+def _two_sprint_spec():
+    spec = make_spec()
+    spec["sprints"].append(dict(_one_session_spec()["sprints"][0], number=2, name="Second"))
+    return spec
+
+
+@pytest.mark.parametrize("spec,line", [
+    # a plan chain launches the workflow once per sprint, so each sprint adds one preflight agent
+    (_two_sprint_spec(), "plan_size sessions=3 tasks=6 agents_delegated=3 agents_workflow_max=11"),
+    (_one_session_spec(), "plan_size sessions=1 tasks=2 agents_delegated=1 agents_workflow_max=4"),
+    (make_spec(), "plan_size sessions=2 tasks=4 agents_delegated=2 agents_workflow_max=7"),
+])
+def test_keys_prints_the_plan_size_just_before_the_last_line(tmp_path, spec, line):
+    lines = run_script("keys", "--spec", str(_write_spec(tmp_path, spec))).stdout.splitlines()
+    assert lines[-2] == line
+    assert sum(ln.startswith("plan_size ") for ln in lines) == 1
+
+
+@pytest.mark.parametrize("session", ["S01-01", pb.PLAN_GROUP])
+def test_keys_plan_size_counts_the_whole_plan_with_a_session(tmp_path, session):
+    result = run_script("keys", "--spec", str(_write_spec(tmp_path)), "--session", session)
+    assert result.stdout.splitlines()[-2] == "plan_size sessions=2 tasks=4 agents_delegated=2 agents_workflow_max=7"
+
+
 def test_keys_unknown_session_exits_2_with_a_refused_line(tmp_path):
     result = run_script("keys", "--spec", str(_write_spec(tmp_path)), "--session", "S09-09")
     assert result.returncode == 2
@@ -972,6 +1002,44 @@ class Build:
 
     def orchestration(self):
         return next(self.out.rglob("QZX-S01-01-Orchestration.md"))
+
+
+def built_size(build, context=""):
+    """The `plan_size` record a build under a config with these `context` lines leaves in the manifest."""
+    build.config.write_text("plans: plans\n" + (f"context:\n{context}" if context else ""), encoding="utf-8")
+    code, out = build.run()
+    assert code == 0, out
+    return json.loads(build.manifest.read_text(encoding="utf-8"))["plan_size"]
+
+
+def test_build_records_the_plan_size_and_the_gates_route_in_the_manifest(tmp_path, capsys, index):
+    build = Build(tmp_path, capsys, bodies_set(index))
+    pb.main(["keys", "--spec", str(build.spec)])
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("plan_size "))
+    counts = {k: int(v) for k, v in (pair.split("=") for pair in line.split()[1:]) if k in ("sessions", "tasks")}
+    assert counts["sessions"] == 2  # over the default threshold of 1, and at the threshold of 2 below
+    for context, route in (("", "workflow"), ("  plan_authoring: delegated\n", "delegated"),
+                           ("  plan_authoring: delegated\n  plan_inline_max_sessions: 2\n", "inline"),
+                           ("  plan_authoring: inline\n  plan_inline_max_sessions: 0\n", "inline")):
+        assert built_size(build, context) == {**counts, "route": route}, context
+
+
+def test_a_manifest_rewrite_and_a_stopped_write_keep_the_plan_size(tmp_path, capsys, index):
+    build = Build(tmp_path, capsys, bodies_set(index))
+    size = built_size(build)
+    pb.write_manifest(build.out, build.spec)
+    assert pb.read_plan_size(build.manifest) == size
+    pb.record_landed(build.out, build.spec, [], {})
+    assert pb.read_plan_size(build.manifest) == size
+
+
+@pytest.mark.parametrize("text", [None, "not json", "[]", '{"files": {}}', '{"plan_size": null}', '{"plan_size": {"sessions": 1}}',
+                                  '{"plan_size": {"sessions": "1", "tasks": 2, "route": "inline"}}'])
+def test_read_plan_size_gives_none_without_a_whole_record(tmp_path, text):
+    path = tmp_path / MANIFEST
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    assert pb.read_plan_size(path) is None
 
 
 def deviations(root):

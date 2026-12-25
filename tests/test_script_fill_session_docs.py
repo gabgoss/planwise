@@ -699,13 +699,13 @@ import plan_build as pb
 import test_plan_build as tpb
 from markdown_parser import split_row_cells
 
-KEYS_HEAD = ["| Key | Kind | Literal | Defining Task | Consuming Tasks |",
-             "|-----|------|---------|---------------|-----------------|"]
+KEYS_HEAD = ["| Key | Kind | Literal | Source | Defining Task | Consuming Tasks |",
+             "|-----|------|---------|--------|---------------|-----------------|"]
 MASTER_KEYS = [
-    "| `alpha` | function | `alpha_fn` | QZX-S01-01-01 | QZX-S02-01-01 |",  # defined in S01, consumed in S02
-    "| `beta` | column | `beta_col` | QZX-S02-01-01 | QZX-S02-01-02, QZX-S02-02-01 |",  # consumed by two S02 tasks
-    "| `gamma` | table prefix | `gm_` | QZX-S01-01-02 | QZX-S01-02-01 |",  # S01 only
-    "| `delta` | function | `delta\\|fn` | QZX-S02-02-01 | QZX-S02-02-02 |",  # S02 only
+    "| `alpha` | function | `alpha_fn` | requirement: \"call it `alpha_fn`\" | QZX-S01-01-01 | QZX-S02-01-01 |",  # defined in S01, consumed in S02
+    "| `beta` | column | `beta_col` | convention: src/orchard/rows.py:12 | QZX-S02-01-01 | QZX-S02-01-02, QZX-S02-02-01 |",  # consumed by two S02 tasks
+    "| `gamma` | table prefix | `gm_` | assumption | QZX-S01-01-02 | QZX-S01-02-01 |",  # S01 only
+    "| `delta` | function | `delta\\|fn` | assumption | QZX-S02-02-01 | QZX-S02-02-02 |",  # S02 only
 ]
 S01_KEYS = [MASTER_KEYS[0], MASTER_KEYS[2]]
 S02_KEYS = [MASTER_KEYS[0], MASTER_KEYS[1], MASTER_KEYS[3]]
@@ -866,20 +866,103 @@ def test_writeback_contract_key_literal(wb):
     assert [c[2] for c in key_cells(rows)] == ["`alpha_fn`", "`beta_col`", "`delta|fn`"]
 
 
+def test_writeback_contract_key_source(wb):
+    """Kind: {writeback:contract_key_source}"""
+    build, spec, _out = wb
+    got = key_cells(table_rows(sprint_text(build, spec, 2), CONTRACT_KEYS))
+    assert [c[3] for c in got] == ['requirement: "call it `alpha_fn`"', "convention: src/orchard/rows.py:12", "assumption"]
+    assert "writeback:contract_key_source" not in keys_names(spec)
+
+
+def test_the_register_header_and_source_forms_agree_across_the_plan_surfaces():
+    root = Path(sp.DEFAULT_TEMPLATES).parent
+    for name in ("master-plan.md", "sprint-plan.md"):
+        text = (root / "templates" / name).read_text(encoding="utf-8")
+        at = text.index("\n## Contract Keys")
+        section = text[at:text.index("\n---\n", at)]
+        assert "\n".join(KEYS_HEAD) in section, name
+    handler = (root / "handlers" / "plan-Part-2-GatherAndGenerate.md").read_text(encoding="utf-8")
+    assert "`" + KEYS_HEAD[0].strip("| ") + "`" in handler
+    for text in (handler, *((root / "templates" / n).read_text(encoding="utf-8") for n in ("master-plan.md", "sprint-plan.md"))):
+        assert all(form in text for form in ('`requirement: "{quote}"`', "`convention: {path}:{line}`", "`assumption`"))
+
+
+OLD_HEAD = ["| Key | Kind | Literal | Defining Task | Consuming Tasks |",
+            "|-----|------|---------|---------------|-----------------|"]
+OLD_ROW = "| `alpha` | function | `alpha_fn` | QZX-S01-01-01 | QZX-S02-01-01 |"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_writeback_a_master_table_without_a_source_column_gives_the_sprint_plan_its_header(raw, newline):
+    """A plan authored before the Source column keeps one shape: the copied rows sit under their own header."""
+    rel, text = raw_sprint(raw, 1)
+    text = text.replace("\r\n", "\n").replace("\n", newline)
+    master = newline.join(["## Contract Keys", "", *OLD_HEAD, OLD_ROW, ""])
+    files, _notes, _findings = sp.sprint_writeback({rel: text}, "QZX", master=master)
+    lines, at = _line_at(files[rel].replace("\r\n", "\n"), CONTRACT_KEYS)
+    first = next(i for i in range(at, len(lines)) if lines[i].startswith("|"))
+    assert lines[first:first + 4] == [*OLD_HEAD, OLD_ROW, ""]
+    assert files[rel].count("\n") == files[rel].count(newline)
+    assert sp.sprint_writeback(files, "QZX", master=master)[0] == files
+    current = newline.join(["## Contract Keys", "", *KEYS_HEAD, MASTER_KEYS[0], ""])  # the author adds the column later
+    files, _notes, _findings = sp.sprint_writeback(files, "QZX", master=current)
+    assert "\n".join([*KEYS_HEAD, MASTER_KEYS[0]]) in files[rel].replace("\r\n", "\n")
+
+
+def test_writeback_command_applies_a_corrected_master_row(wb, tmp_path):
+    """A corrected row keeps its key, so the command writes it. The old header goes with the old rows."""
+    build, spec, _out = wb
+    rel = sp.sprint_plan_path(spec, spec["sprints"][0])
+    master = built_master(wb).replace("`alpha_fn` |", "`alpha_func` |")
+    folder = write_folder(tmp_path / "Exec-QZX", {"QZX-Master-Plan.md": master, rel: sprint_text(build, spec, 1)})
+    assert sp.main(["writeback", "--dir", str(folder)]) == 0
+    rows = table_rows((folder / rel).read_text(encoding="utf-8"), CONTRACT_KEYS)
+    assert "`alpha_func`" in rows[0] and len(rows) == 2
+
+
+def test_writeback_reports_a_register_row_with_an_unescaped_pipe(raw):
+    rel, text = raw_sprint(raw, 1)
+    bad = '| `fmt` | CLI flag | `--format` | requirement: "add --format json|csv" | QZX-S01-01-01 | QZX-S02-01-01 |'
+    for row, count in ((bad, 1), (bad.replace("json|csv", "json\\|csv"), 0)):
+        master = "\n".join(["## Contract Keys", "", *KEYS_HEAD, row, ""])
+        files, _notes, findings = sp.sprint_writeback({rel: text}, "QZX", master=master)
+        assert len([f for f in findings if f.startswith("NOTE: doc=MASTER ") and "`fmt`" in f]) == count, findings
+    assert table_rows(files[rel], CONTRACT_KEYS) == [row]
+
+
+def test_writeback_reads_each_register_table_by_its_own_columns(raw):
+    rel, text = raw_sprint(raw, 1)
+    part = "| `zed` | function | `zed_fn` | assumption | QZX-S02-01-01 | QZX-S01-02-01 |"  # S01 only consumes it
+    files = {rel: text, "QZX-Master-Plan.md": "\n".join(["## Contract Keys", "", *OLD_HEAD, OLD_ROW, ""]),
+             "QZX-Master-Plan-Part-2.md": "\n".join(["## Contract Keys", "", *KEYS_HEAD, part, ""])}
+    new, _notes, findings = sp.sprint_writeback(files, "QZX")
+    assert table_rows(new[rel], CONTRACT_KEYS) == [OLD_ROW, part]
+    assert len([f for f in findings if "tables with different columns" in f]) == 1, findings
+    files["QZX-Master-Plan.md"] = files["QZX-Master-Plan.md"].replace("QZX-S01-01-01", "QZX-S02-01-02")  # no S01 row
+    new, _notes, _findings = sp.sprint_writeback(files, "QZX")
+    assert "\n".join([*KEYS_HEAD, part]) in new[rel].replace("\r\n", "\n")  # the header of the table that gave the row
+
+
+def test_an_old_kind_fill_of_the_master_register_is_a_note(tmp_path):
+    spec = two_sprint_spec()
+    info = pb.doc_index(sp.render_all(spec, sp.DEFAULT_TEMPLATES)[0], sp.DEFAULT_TEMPLATES)["MASTER"]
+    assert "function, column or table prefix" in pb.retired_names(info)
+
+
 def test_writeback_contract_defining_sprint(wb):
     """Kind: {writeback:contract_defining_sprint}"""
     build, spec, _out = wb
     first = key_cells(table_rows(sprint_text(build, spec, 1), CONTRACT_KEYS))[0]
     second = key_cells(table_rows(sprint_text(build, spec, 2), CONTRACT_KEYS))[0]
     assert first[0] == second[0] == "`alpha`"
-    assert first[3] == second[3] == "QZX-S01-01-01"
+    assert first[4] == second[4] == "QZX-S01-01-01"
 
 
 def test_writeback_contract_defining_session(wb):
     """Kind: {writeback:contract_defining_session}"""
     build, spec, _out = wb
     got = key_cells(table_rows(sprint_text(build, spec, 2), CONTRACT_KEYS))
-    assert [c[3].split("-")[2] for c in got] == [c[3].split("-")[2] for c in key_cells(S02_KEYS)]
+    assert [c[4].split("-")[2] for c in got] == [c[4].split("-")[2] for c in key_cells(S02_KEYS)]
     assert "writeback:contract_defining_session" not in keys_names(spec)
 
 
@@ -887,7 +970,7 @@ def test_writeback_contract_consuming_session(wb):
     """Kind: {writeback:contract_consuming_session}"""
     build, spec, _out = wb
     got = key_cells(table_rows(sprint_text(build, spec, 1), CONTRACT_KEYS))
-    assert [c[4].split("-")[2] for c in got] == [c[4].split("-")[2] for c in key_cells(S01_KEYS)]
+    assert [c[5].split("-")[2] for c in got] == [c[5].split("-")[2] for c in key_cells(S01_KEYS)]
     assert "writeback:contract_consuming_session" not in keys_names(spec)
 
 
@@ -895,7 +978,7 @@ def test_writeback_contract_defining_task(wb):
     """Kind: {writeback:contract_defining_task}"""
     build, spec, _out = wb
     got = key_cells(table_rows(sprint_text(build, spec, 1), CONTRACT_KEYS))
-    assert [c[3] for c in got] == ["QZX-S01-01-01", "QZX-S01-01-02"]
+    assert [c[4] for c in got] == ["QZX-S01-01-01", "QZX-S01-01-02"]
     assert "writeback:contract_defining_task" not in keys_names(spec)
 
 
@@ -903,7 +986,7 @@ def test_writeback_contract_consuming_task(wb, tmp_path):
     """Kind: {writeback:contract_consuming_task}"""
     build, spec, _out = wb
     got = key_cells(table_rows(sprint_text(build, spec, 2), CONTRACT_KEYS))
-    assert got[1][4] == "QZX-S02-01-02, QZX-S02-02-01"
+    assert got[1][5] == "QZX-S02-01-02, QZX-S02-02-01"
     bare_build, bare_spec, out = build_plan(tmp_path, master_keys=False)
     assert table_rows(sprint_text(bare_build, bare_spec, 1), CONTRACT_KEYS) == []
     assert out.splitlines().count(NO_KEYS_NOTE) == 1
@@ -984,7 +1067,7 @@ def test_writeback_add_sessions_prints_the_new_sprint_rows_from_the_bodies_maste
     build = tpb.Build(tmp_path, capsys, plan_bodies(first), first)
     code, out = build.run()
     assert code in (0, 1), out
-    added = "| `eps` | column | `eps_col` | QZX-S02-01-02 | QZX-S02-02-01 |"  # only the bodies hold it, not the built --out master
+    added = "| `eps` | column | `eps_col` | assumption | QZX-S02-01-02 | QZX-S02-02-01 |"  # only the bodies hold it, not the built --out master
     assert added not in (build.out / "QZX-Master-Plan.md").read_text(encoding="utf-8")
     build.spec.write_text(json.dumps(full), encoding="utf-8")
     for name, body in plan_bodies(full).items():
@@ -1093,7 +1176,7 @@ def test_writeback_leaves_a_nested_plan_and_an_outputs_folder_alone(wb, raw, tmp
 
 def test_writeback_a_pipe_inside_a_literal_code_span_keeps_the_row(raw):
     rel, text = raw_sprint(raw, 1)
-    pipe = "| `pipe` | function | `a|b` | QZX-S02-01-01 | QZX-S01-02-01 |"
+    pipe = "| `pipe` | function | `a|b` | assumption | QZX-S02-01-01 | QZX-S01-02-01 |"
     master = "## Contract Keys\n\n" + "\n".join(KEYS_HEAD + [pipe]) + "\n"
     files, _notes, _findings = sp.sprint_writeback({rel: text}, "QZX", master=master)
     assert table_rows(files[rel], CONTRACT_KEYS) == [pipe]
@@ -1102,14 +1185,29 @@ def test_writeback_a_pipe_inside_a_literal_code_span_keeps_the_row(raw):
 def test_writeback_a_contract_keys_mismatch_names_the_differing_rows(wb):
     build, spec, _out = wb
     rel = sp.sprint_plan_path(spec, spec["sprints"][0])
-    omega = "| `omega` | function | `omega_fn` | QZX-S01-02-02 | QZX-S02-01-01 |"
+    omega = "| `omega` | function | `omega_fn` | assumption | QZX-S01-02-02 | QZX-S02-01-01 |"
     master = "## Contract Keys\n\n" + "\n".join(KEYS_HEAD + [MASTER_KEYS[0], omega]) + "\n"
     _files, notes, findings = sp.sprint_writeback({rel: sprint_text(build, spec, 1)}, "QZX", master=master)
     note = next(line for line in notes + findings if "## Contract Keys" in line)
     assert "`gamma`" in note and "`omega`" in note and "rows ... " not in note and " 1 rows" not in note
 
 
-ZETA = "| `zeta` | column | `zeta_col` | QZX-S01-02-02 | QZX-S02-01-01 |"
+@pytest.mark.parametrize("key, is_finding", [("`pipe`", False), ("`tube`", True)])
+def test_writeback_a_corrected_literal_is_a_note_only_while_the_key_stays(raw, key, is_finding):
+    """The name-correction rule tells the orchestrator to change the Literal and the Source and to keep the Key."""
+    rel, text = raw_sprint(raw, 1)
+    old = "| `pipe` | function | `read_xml` | assumption | QZX-S01-02-01 | QZX-S01-02-02 |"
+    new = f"| {key} | function | `load_xml` | convention: pkg/io.py:12 | QZX-S01-02-01 | QZX-S01-02-02 |"
+    planned, corrected = ("## Contract Keys\n\n" + "\n".join([*KEYS_HEAD, row]) + "\n" for row in (old, new))
+    built, _notes, _findings = sp.sprint_writeback({rel: text}, "QZX", master=planned)
+    assert table_rows(built[rel], CONTRACT_KEYS) == [old]
+    files, notes, findings = sp.sprint_writeback(built, "QZX", master=corrected)
+    assert table_rows(files[rel], CONTRACT_KEYS) == [new]
+    assert any(CONTRACT_KEYS in line for line in findings) is is_finding
+    assert any(CONTRACT_KEYS in line for line in notes) is not is_finding
+
+
+ZETA = "| `zeta` | column | `zeta_col` | assumption | QZX-S01-02-02 | QZX-S02-01-01 |"
 
 
 def add_second_sprint(tmp_path, capsys, extra=None, edit=None, early_reader=False, reader=True, rewrite=None,
@@ -1183,7 +1281,7 @@ def test_writeback_a_heading_inside_a_closed_fence_is_text(raw, wb):
     fenced = "\n".join([*lines[:at + 1], "", "```markdown", "## Notes", "```", *lines[at + 1:]])
     files, _notes, _findings = sp.sprint_writeback({rel: fenced}, "QZX", master="")
     assert "**Total: 3 deliverables**" in files[rel]
-    fake = "| `fake` | function | `fake_fn` | QZX-S01-01-01 | QZX-S01-01-02 |"
+    fake = "| `fake` | function | `fake_fn` | assumption | QZX-S01-01-01 | QZX-S01-01-02 |"
     sample = "\n".join(["```markdown", CONTRACT_KEYS, "", *KEYS_HEAD, fake, "```", ""])
     files, _notes, _findings = sp.sprint_writeback({rel: text}, "QZX", master=sample + built_master(wb))
     assert table_rows(files[rel], CONTRACT_KEYS) == S01_KEYS
@@ -1314,8 +1412,8 @@ def test_writeback_a_contract_keys_section_with_no_table_reports_its_register_ro
 
 def test_writeback_task_ids_match_only_the_whole_abbreviation_and_number(raw, wb):
     rel, text = raw_sprint(raw, 1)
-    rows = ["| `a1` | function | `a1_fn` | AQZX-S01-01-01 | AQZX-S01-02-01 |",
-            "| `a2` | function | `a2_fn` | QZX-S01-01-011 | QZX-S03-01-01 |"]
+    rows = ["| `a1` | function | `a1_fn` | assumption | AQZX-S01-01-01 | AQZX-S01-02-01 |",
+            "| `a2` | function | `a2_fn` | assumption | QZX-S01-01-011 | QZX-S03-01-01 |"]
     master = "## Contract Keys\n\n" + "\n".join(KEYS_HEAD + rows) + "\n"
     files, _notes, _findings = sp.sprint_writeback({rel: text}, "QZX", master=master)
     assert table_rows(files[rel], CONTRACT_KEYS) == []
@@ -1474,8 +1572,8 @@ def test_writeback_a_task_with_no_session_details_row_gets_the_other_layers_and_
 
 def test_register_pairs_reads_any_plan_abbreviation_and_skips_a_cell_with_no_task_id():
     keys = "\n".join(["## Contract Keys", "", *KEYS_HEAD,
-                      "| `eps` | column | `eps_col` | QZX-S01-01-01 | external |",
-                      "| `zeta` | column | `zeta_col` | QZX-S01-01-01 | QZX-S01-02-01, ABQZX-S01-02-02 |"])
+                      "| `eps` | column | `eps_col` | assumption | QZX-S01-01-01 | external |",
+                      "| `zeta` | column | `zeta_col` | assumption | QZX-S01-01-01 | QZX-S01-02-01, ABQZX-S01-02-02 |"])
     files = {"QZX-Master-Plan.md": keys}
     assert [pair[:2] for pair in sd.register_pairs(files, "QZX")] == [("QZX-S01-01-01", "QZX-S01-02-01")]
     assert [pair[:2] for pair in sd.register_pairs(files)] == [

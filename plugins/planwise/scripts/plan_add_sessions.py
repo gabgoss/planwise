@@ -247,11 +247,11 @@ def read_built_manifest(path):
     return pb.read_manifest(path), pb.read_stale(path), pb.marker_table(path)  # each doc's entry as stored
 
 
-def record_added(path, out, added, old, stale, markers, granted=None):
+def record_added(path, out, added, old, stale, markers, granted=None, size=None):
     """Add the new files to the manifest. Every earlier hash stays as the last build wrote it."""
     hashes = {**old, **{rel: pb.file_hash(Path(out) / rel) for rel in added}}
     pb.store_manifest(path, hashes, {rel: digest for rel, digest in stale.items() if rel not in added}, markers,
-                      granted)
+                      granted, size)
 
 
 def cmd_add_sessions(args):
@@ -368,11 +368,12 @@ def cmd_add_sessions(args):
     markers = None if known is None else {**known, **pb.known_markers(known, new_index, docs)}
     granted = {**{doc: v for doc, v in granted.items() if doc not in new_index},
                **pb.grandfather_record(known, granted, new_index, docs)}
+    size = pb.size_record(spec, pb.render_config(args))
     held = hold_bytes(out)
     landed = []
     try:
         pb.write_built(files, out, landed)
-        record_added(path, out, landed, old, stale, markers, granted)
+        record_added(path, out, landed, old, stale, markers, granted, size)
     except OSError as exc:
         reason = " ".join(f"{type(exc).__name__}: {exc}".split())
         for rel in landed:
@@ -398,7 +399,7 @@ def cmd_add_sessions(args):
     for line in pb.delta_lines(args.out, files, figures):
         print(line)
     try:
-        record_added(path, out, landed, old, stale, markers, granted)  # the estimates gate rewrote the new task files
+        record_added(path, out, landed, old, stale, markers, granted, size)  # the estimates gate rewrote the new task files
     except OSError as exc:
         for rel in landed:
             print(f"LANDED: {rel}")
