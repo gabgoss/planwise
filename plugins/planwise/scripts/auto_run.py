@@ -152,6 +152,16 @@ WORKFLOW_RULE_WARNING = (
     f'with --permission-mode auto, or add "{WORKFLOW_ALLOW_RULE}" to permissions.allow in .claude/settings.json. '
     "A rule in managed settings or in a --settings file also works, and this check does not read those."
 )
+# The host checks a deny rule first, then an ask rule, then an allow rule, so the order here is the
+# order of the search. --init fills {path} and {entry}.
+WORKFLOW_BLOCKED_WARNINGS = {
+    "deny": ("WARNING: {path} holds \"{entry}\" in permissions.deny, so Claude Code refuses the launch of the "
+             f"{PLAN_BODIES_WORKFLOW} workflow. Plan sessions are then authored by one agent dispatch each. "
+             "Remove the rule to use the workflow."),
+    "ask": ("WARNING: {path} holds \"{entry}\" in permissions.ask, so the launch of the "
+            f"{PLAN_BODIES_WORKFLOW} workflow can open a permission prompt that an unattended run cannot answer. "
+            "An allow rule does not override it. Remove the rule before the run."),
+}
 # The host protects every folder named .claude, and no allow rule pre-approves an edit there.
 PROTECTED_FOLDER_SEGMENT = ".claude"
 WORKTREES_SEGMENT = "worktrees"
@@ -496,12 +506,9 @@ def settings_allow_entries(config: dict) -> tuple[list, list[str]]:
     Claude Code 2.1.358: its worktree gets a copy of the main checkout's settings.local.json, and an
     allow rule in an uncommitted settings.json of the main checkout does not count there.
     """
-    root = Path(config["_project_root"])
-    files = [user_settings_path(), root / ".claude" / "settings.json",
-             root / ".claude" / "settings.local.json"]
     entries: list = []
     read: list[str] = []
-    for path in files:
+    for path in settings_paths(config):
         permissions = read_settings_permissions(path)
         if permissions is None:
             continue
@@ -512,10 +519,32 @@ def settings_allow_entries(config: dict) -> tuple[list, list[str]]:
     return entries, read
 
 
+def settings_paths(config: dict) -> list[Path]:
+    """The user, project and local settings files."""
+    folder = Path(config["_project_root"]) / ".claude"
+    return [user_settings_path(), folder / "settings.json", folder / "settings.local.json"]
+
+
+def workflow_block_warnings(config: dict) -> list[str]:
+    """The first deny rule that stops the plan-bodies workflow, or else the first ask rule."""
+    found = [(path, read_settings_permissions(path) or {}) for path in settings_paths(config)]
+    for key, warning in WORKFLOW_BLOCKED_WARNINGS.items():
+        for path, permissions in found:
+            rules = permissions.get(key)
+            entry = next((rule for rule in rules if rule in WORKFLOW_ALLOW_ENTRIES), None) if isinstance(rules, list) else None
+            if entry is not None:
+                return [warning.format(path=path.as_posix(), entry=entry)]
+    return []
+
+
 def workflow_rule_warnings(config: dict, allowed: list) -> list[str]:
-    """The missing workflow rule, only in the authoring mode that launches the plan-bodies workflow."""
+    """What the settings files say against the plan-bodies workflow, only in the authoring mode that
+    launches it. No allow rule helps beside a deny or an ask rule, so only the blocking rule is named."""
     if get_token_saver_extension_config(config)["plan_authoring"] != "workflow":
         return []
+    blocked = workflow_block_warnings(config)
+    if blocked:
+        return blocked
     return [] if any(entry in WORKFLOW_ALLOW_ENTRIES for entry in allowed) else [WORKFLOW_RULE_WARNING]
 
 
@@ -750,7 +779,8 @@ def reconcile_loop(config: dict, state: dict) -> list[str]:
     loop_id = state["current"].get("loop_run")
     if not loop_id:
         return []
-    loop_path = Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME / f"{loop_id}.json"
+    # As resolve_state_path does: a loop that started in the main checkout keeps its file there.
+    loop_path = state_file(Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME, f"{loop_id}.json")
     loop = load_run(loop_path)
     if loop.get("ended") is None:
         raise LoopExit(EXIT_USAGE, f"loop run {loop_id} has not ended: finish the backlog loop first",

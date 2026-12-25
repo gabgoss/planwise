@@ -25,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 import auto_run
 import install_check
+import plan_chain
 import worktree_seed
 from simulated_error import simulated_errors
 
@@ -342,6 +343,78 @@ class TestWorktreeSeed(unittest.TestCase):
             with self.subTest(script):
                 result = self.run_script(script, "--config", "planwise/config.yaml", "--status")
                 self.assertIn(run, result.stdout, result.stderr)
+
+    def test_u3_a_plan_chain_of_the_main_checkout_is_found_by_its_id(self):
+        self.uncommitted_planwise()
+        run = "20260103-000000"
+        state = f"planwise/Plans/Plan-Chains/{run}.json"
+        self.write(self.main, state, b"not json")
+        worktree_seed.seed(self.w1)
+        config = {"_plans_dir": str(self.w1 / "planwise" / "Plans")}
+        self.assertEqual(plan_chain.resolve_state_path(config, run), self.main / state)
+        self.assertEqual(plan_chain.resolve_state_path(config, "20270101-000000").parent, (self.w1 / state).parent)
+        listed = self.run_script("plan_chain.py", "--config", "planwise/config.yaml", "--status")
+        self.assertIn(run, listed.stdout, listed.stderr)
+        self.write(self.w1, state, b"{}")
+        self.assertEqual(plan_chain.resolve_state_path(config, run), self.w1 / state)
+
+    def test_u4_a_loop_of_the_main_checkout_is_reconciled_from_the_worktree(self):
+        self.uncommitted_planwise()
+        loop = "20260102-000000"
+        body = {"schema_version": 1, "run_id": loop, "ended": "2026-01-02", "items": {"003": {"outcome": "COMPLETE"}}}
+        self.write(self.main, f"planwise/Backlog/Backlog-Runs/{loop}.json", b"{}")
+        worktree_seed.seed(self.w1)
+        state = {"current": {"loop_run": loop}, "counters": {"items_closed": 0},
+                 "items": {"003": {"loop_run": loop, "closed": False}}}
+        read = []
+        with mock.patch.object(auto_run, "load_run", side_effect=lambda path: read.append(Path(path)) or body):
+            notes = auto_run.reconcile_loop({"_backlog_dir": str(self.w1 / "planwise" / "Backlog")}, state)
+        self.assertEqual(read, [self.main / "planwise" / "Backlog" / "Backlog-Runs" / f"{loop}.json"])
+        self.assertEqual(notes, ["item 003: loop outcome COMPLETE"])
+        self.assertTrue(state["items"]["003"]["closed"])
+
+    def test_v2_a_planwise_folder_with_its_own_repository_is_not_copied(self):
+        # A copy would be a second repository, and its commits would go with the worktree.
+        for name, data in (("a repository", None), ("a submodule", b"gitdir: ../.git/modules/planwise\n")):
+            with self.subTest(name):
+                shutil.rmtree(self.main / "planwise", ignore_errors=True)
+                self.uncommitted_planwise()
+                if data is None:
+                    self.write(self.main, "planwise/.git/HEAD", b"ref: refs/heads/main\n")
+                else:
+                    self.write(self.main, "planwise/.git", data)
+                result = self.run_script("worktree_seed.py")
+                self.assertEqual((result.returncode, result.stdout.strip()), (1, worktree_seed.OWN_REPOSITORY))
+                self.assertFalse((self.w1 / "planwise").exists())
+                self.assertFalse((self.w1 / ".claude").exists())
+                with self.assertRaisesRegex(OSError, "repository of its own"):
+                    worktree_seed.seed(self.w1)
+
+    def test_v3_git_data_below_the_planwise_folder_stays_behind(self):
+        self.uncommitted_planwise()
+        self.write(self.main, "planwise/Notes/.git/HEAD", b"ref: refs/heads/main\n")
+        self.write(self.main, "planwise/Notes/n.md", b"note\n")
+        self.write(self.main, "planwise/Linked/.git", b"gitdir: elsewhere\n")
+        self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
+        self.assertTrue((self.w1 / "planwise/Notes/n.md").is_file())
+        self.assertEqual([p for p in (self.w1 / "planwise").rglob("*") if p.name == ".git"], [])
+
+    def test_v4_two_seeds_at_the_same_time_both_finish(self):
+        self.uncommitted_planwise()
+        real, inner = shutil.copy2, []
+
+        def other_seed_first(src, dst):
+            done = real(src, dst)
+            if not inner:  # the other process runs between this copy and its rename
+                inner.append(None)
+                inner[0] = worktree_seed.seed(self.w1)
+            return done
+
+        with mock.patch.object(worktree_seed.shutil, "copy2", other_seed_first):
+            worktree_seed.seed(self.w1)
+        self.assertEqual(inner, [["planwise", ".claude/rules/planwise"]])
+        self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
+        self.assertEqual(sorted(tree(self.w1 / ".claude")), ["rules/planwise/r.md"])
 
     def test_v_a_file_the_worktree_branch_moved_does_not_come_back(self):
         self.write(self.main, "planwise/Backlog/12.md", b"item\n")

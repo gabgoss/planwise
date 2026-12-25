@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Step 8c Token Saver large-file scan — the driver for `classify_file`.
 
-`handlers/plan-Part-2-GatherAndGenerate.md` Step 8c makes a per-file large-file
+`handlers/plan-Part-4-TaskFilesAndEstimates.md` Step 8c makes a per-file large-file
 scan MANDATORY whenever
 the effective Token Saver value is true: derive thresholds from the measured
 overhead, classify every Required Context file in every task against the task's
@@ -918,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="token_saver.py --scan",
         description=(
-            "Run the handlers/plan-Part-2-GatherAndGenerate.md Step 8c Token Saver "
+            "Run the handlers/plan-Part-4-TaskFilesAndEstimates.md Step 8c Token Saver "
             "large-file scan over "
             "every task's Required Context in a plan."
         ),

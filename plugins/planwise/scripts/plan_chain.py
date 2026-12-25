@@ -67,6 +67,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 from atomic_replace import remove_retrying, write_text_atomic
 from backlog_loop import LoopExit, allocate_run_path, emit, now_iso, state_text
 from config_loader import get_plan_chain_config, get_plan_names_config, load_config
+from install_check import state_file, state_files
 from parse_plans import normalize_status
 from resolve_next_session import first_open_session
 
@@ -156,7 +157,11 @@ def is_state_path(run: str | None) -> bool:
 
 
 def resolve_state_path(config: dict | None, run: str | None) -> Path:
-    """A `--run` value is a file stem or a path to the state file."""
+    """A `--run` value is a file stem or a path to the state file.
+
+    A chain that started in the main checkout keeps its state file there after the session enters
+    a linked worktree. A stem that names no file in the worktree resolves to that one.
+    """
     if not run:
         raise LoopExit(EXIT_USAGE, "--run is required for this action")
     if is_state_path(run):
@@ -164,7 +169,7 @@ def resolve_state_path(config: dict | None, run: str | None) -> Path:
     if config is None:
         raise LoopExit(EXIT_USAGE, "the config did not load: give --run the state file path")
     name = run if run.endswith(".json") else f"{run}.json"
-    return chains_dir_of(config) / name
+    return state_file(chains_dir_of(config), name)
 
 
 def load_state(path: Path) -> dict:
@@ -295,7 +300,7 @@ def name_refusal(args, config: dict) -> str | None:
 
 
 def init_warnings(args, config: dict) -> list[str]:
-    """The missing workflow allow rule, for an unattended chain.
+    """A missing workflow allow rule, or a rule that blocks the workflow, for an unattended chain.
 
     The chain launches the plan-bodies workflow before its hand-off runs `auto_run.py --init`,
     so the warning of that call comes too late for this launch.
@@ -602,9 +607,8 @@ def cmd_status(args, config: dict) -> int:
             lines.append(f"stop: {state['stop'].get('reason')}: {state['stop'].get('detail')}")
         emit(lines, {**base_payload(state, path), "registered": registered, "record": state})
         return EXIT_OK
-    chains_dir = chains_dir_of(config)
     overviews, lines = [], []
-    for path in sorted(chains_dir.glob("*.json")) if chains_dir.is_dir() else []:
+    for path in state_files(chains_dir_of(config)):
         try:
             state = load_state(path)
         except LoopExit as exc:

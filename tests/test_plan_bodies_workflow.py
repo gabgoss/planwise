@@ -299,7 +299,7 @@ def test_handler_launch_step_matches_the_script_contract():
 def test_handler_workflow_mode_launches_without_the_question():
     text = HANDLER.read_text(encoding="utf-8")
     start = text.index("#### Plan Authoring Mode")
-    section = text[start:text.index("### Step 8", start)]
+    section = text[start:]  # Step 8 stands in Part 4
     heading = section.splitlines()[0]
     assert "(`workflow` by default)" in heading
     assert "returns `inline`, `delegated` or `workflow`" in section
@@ -344,7 +344,7 @@ def test_a_later_author_turn_reads_the_size_gate_again():
 def _workflow_section_and_bullet():
     text = HANDLER.read_text(encoding="utf-8")
     start = text.index("#### Plan Authoring Mode")
-    section = text[start:text.index("### Step 8", start)]
+    section = text[start:]  # Step 8 stands in Part 4
     bullet_start = section.index("- **`workflow`**")
     return section, section[bullet_start:section.index("\n", bullet_start)]
 
@@ -380,6 +380,16 @@ def test_main_result_routes_unclean_sessions_like_the_handler():
     assert "per-session `planwise:plan-author` dispatch" in HANDLER.read_text(encoding="utf-8")
     # A lint-clean session that is BLOCKED only by an action is not finished inline.
     assert "A session whose lint is already clean gets its dispatch too" in HANDLER.read_text(encoding="utf-8")
+
+
+def test_a_named_change_reaches_a_session_whose_row_reads_complete():
+    # The handler dispatches a lint-clean session with the change in the prompt, and the workflow has
+    # already set its row to `complete`. The agent's early return must not drop that change.
+    assert "name the change in the prompt" in HANDLER.read_text(encoding="utf-8")
+    text = PLAN_AUTHOR.read_text(encoding="utf-8")
+    step = text.split("\n## Step 1: CHECK\n")[1].split("\n## Step 2")[0]
+    named = step.index("When the spawn prompt names a change to this session's bodies, make it, whatever the row reads.")
+    assert named < step.index("Without a named change, a row for this session that reads `complete`") < step.index("write nothing")
 
 
 def test_output_confirmation_prints_the_workflow_runs():

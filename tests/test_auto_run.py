@@ -423,6 +423,47 @@ class InitTests(_AutoRunBase):
             (self.home / ".claude" / "settings.json").unlink(missing_ok=True)
         self.assertIn(f'"{rule}"', auto_run.WORKFLOW_RULE_WARNING, "the warning names the rule to add")
 
+    def test_init_names_a_deny_or_ask_rule_that_blocks_the_workflow(self):
+        # An allow rule does not help beside one: the host checks deny first, then ask, then allow.
+        rule = auto_run.WORKFLOW_ALLOW_RULE
+        for name in ("user", "project", "local"):
+            for key, entry in (("deny", rule), ("deny", "Workflow"), ("ask", "Workflow(*)"), ("ask", rule)):
+                with self.subTest(file=name, key=key, entry=entry):
+                    p = self.new_project()
+                    p.two_session_plan()
+                    settings = {"user": self.home / ".claude" / "settings.json",
+                                "project": p.root / ".claude" / "settings.json",
+                                "local": p.root / ".claude" / "settings.local.json"}[name]
+                    before = self._write_settings(settings, {"allow": ["Workflow"], key: ["Bash(rm *)", entry]})
+                    code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                    self.assertEqual(code, 0)
+                    found = [line for line in lines if line.startswith("WARNING: ") and f"permissions.{key}, " in line]
+                    self.assertEqual(found, [auto_run.WORKFLOW_BLOCKED_WARNINGS[key].format(
+                        path=settings.as_posix(), entry=entry)])
+                    self.assertIn(found[0], payload["warnings"])
+                    self.assertNotIn(auto_run.WORKFLOW_RULE_WARNING, payload["warnings"])
+                    self.assertEqual(settings.read_bytes(), before)
+            (self.home / ".claude" / "settings.json").unlink(missing_ok=True)
+
+    def test_init_prints_only_the_deny_rule_when_both_block(self):
+        self.p.two_session_plan()
+        self._write_settings(self.home / ".claude" / "settings.json", {"ask": ["Workflow"]})
+        self._write_settings(self.p.root / ".claude" / "settings.json", {"deny": ["Workflow"], "allow": "not a list"})
+        payload = self.p.auto("--init", "--plan", PLAN_ARG)[2]
+        found = [line for line in payload["warnings"] if auto_run.PLAN_BODIES_WORKFLOW in line]
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("permissions.deny", found[0])
+
+    def test_init_ignores_a_blocking_rule_for_another_tool_or_mode(self):
+        for mode, rules in (("workflow", {"deny": ["Workflow(other)", "Bash(*)"]}), ("inline", {"deny": ["Workflow"]})):
+            with self.subTest(mode=mode):
+                p = self.new_project()
+                p.write_config(f"  plan_authoring: {mode}\n")
+                p.two_session_plan()
+                self._write_settings(p.root / ".claude" / "settings.json", rules)
+                payload = p.auto("--init", "--plan", PLAN_ARG)[2]
+                self.assertEqual([line for line in payload["warnings"] if "permissions.deny, " in line], [])
+
     def test_init_workflow_rule_warning_needs_the_workflow_authoring_mode(self):
         for mode, warns in (("workflow", True), ("inline", False), ("delegated", False)):
             with self.subTest(mode=mode):
@@ -1114,6 +1155,24 @@ class UnansweredQuestionTests(_AutoRunBase):
         self.assertEqual(state["phase"], "backlog")
         self.assertEqual(state["items"]["003"]["assumed"], ["Q1"])
         self.assertTrue(any(line.startswith("Assumed: 003") for line in lines), lines)
+
+    def test_the_reference_lists_every_key_of_the_state_file(self):
+        reference = Path(auto_run.__file__).resolve().parent.parent / "references" / "auto-run.md"
+        table = reference.read_text(encoding="utf-8").split("\n## State File\n")[1].split("\n---\n")[0]
+        rows = [[cell.strip() for cell in line.strip("|").split(" | ")] for line in table.splitlines() if line.startswith("| `")]
+        names = {name for key, _shape in rows for name in re.findall(r"`([^`]+)`", key)}
+        shapes = {re.findall(r"`([^`]+)`", key)[0]: set(re.findall(r"`([^`]+)`", shape)) for key, shape in rows}
+        run, _item = self.prepare("  auto_run_questions: assume\n")
+        code, _lines, payload = self.boundary(run, "--verdict", "PASS")
+        self.assertEqual(code, 0, payload)
+        state = self.p.state(run)
+        self.assertEqual(set(state) - names, set())
+        self.assertEqual(names - set(state), set())
+        for key in ("sessions", "items"):
+            for record in state[key].values():
+                self.assertEqual(set(record) - shapes[key], set(), key)
+        auto_run.end_plan_complete(state, "boundary")
+        self.assertEqual(set(state["stop"]) - shapes["stop"], set())
 
     def test_assume_never_answers_a_refused_item(self):
         run, item = self.prepare("  auto_run_questions: assume\n")

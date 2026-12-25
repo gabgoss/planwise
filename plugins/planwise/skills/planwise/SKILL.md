@@ -28,6 +28,7 @@ allowed-tools: >-
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-discovery.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-Part-2-GatherAndGenerate.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-Part-3-VerifyConfirmAndReview.md)
+  Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-Part-4-TaskFilesAndEstimates.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-scaffolding.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-scaffolding-Part-2-FanOut.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan.md)
