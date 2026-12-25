@@ -32,6 +32,7 @@ NODE_TESTS = ROOT / "tests" / "hooks"
 NODE_INPUTS = (
     PLUGIN / "hooks" / "hooks.json",
     PLUGIN / ".claude-plugin" / "plugin.json",
+    PLUGIN / "scripts" / "atomic_replace.py",
     PLUGIN / "scripts" / "feedback_drafts.py",
     PLUGIN / "scripts" / "feedback_post.py",
 )

@@ -84,10 +84,10 @@ class TestReviewFixes(_LoopFixtureBase):
         self.assertTrue(again["already_ended"])
         self.assertEqual(again["ended"], ended["ended"])
 
-    def test_next_keeps_an_item_whose_frontmatter_cannot_be_read(self):
+    def test_next_skips_an_item_whose_frontmatter_cannot_be_read(self):
         payload = self.init("--mode", "all")
         run_id = payload["run"]
-        # 001 loses its frontmatter: no evidence of a status flip, so it stays.
+        # 001 loses its frontmatter: no status flip, and no body to route either.
         (self.backlog_dir / "001-INFRA-fixture-item.md").write_text(
             "# Item 001\n\nNo frontmatter here.\n", encoding="utf-8"
         )
@@ -95,11 +95,11 @@ class TestReviewFixes(_LoopFixtureBase):
         (self.backlog_dir / "002-INFRA-fixture-item.md").unlink()
 
         code, _text, popped = self.loop("--next", "--run", run_id)
-        self.assertEqual((code, popped["next"], popped["skipped"]), (0, "001", []))
 
-        self.loop("--mark", "--run", run_id, "--id", "001", "--outcome", "COMPLETE")
-        _code, _text, second = self.loop("--next", "--run", run_id)
-        self.assertEqual((second["next"], second["skipped"]), ("006", ["002"]))
+        self.assertEqual((code, popped["next"], popped["skipped"]), (0, "006", ["001", "002"]))
+        items = self.read_run(payload)["items"]
+        self.assertEqual(items["001"]["note"], backlog_loop.UNREADABLE_BODY_REASON)
+        self.assertEqual(items["002"]["note"], backlog_loop.NO_LONGER_SELECTABLE)
 
     def test_init_cannot_take_a_name_another_init_is_about_to_write(self):
         real_save = backlog_loop.save_run

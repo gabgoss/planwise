@@ -43,13 +43,16 @@ single-line JSON object:
 
 Exit codes: 0 ok, 1 usage or config error, 2 run file missing or unparseable
 (the file is never touched on this path), 3 ambiguous resume (`current` is in
-phase `acting` or `verifying` with no outcome; nothing is written).
+phase `acting` or `verifying` with no outcome; nothing is written), 4 the run
+file could not be saved (run the same command again). A --mark that exits 4
+names the item-file writes it made, and the rerun reports them.
 
 `Backlog-Runs/` holds `.json` only. Every backlog reader globs `*.md` at the
 top level, so the folder is never read as an item.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -59,15 +62,28 @@ from pathlib import Path
 # Import shared helpers from the sibling scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from atomic_replace import remove_retrying, write_text_atomic
 from backlog_questions import (
     QUESTION_APPENDED,
+    QUESTION_SAME_RUN,
     QuestionError,
     append_question,
     check_question_target,
+    decision_block_stands,
     validate_question_text,
 )
 from config_loader import load_config
-from constants import CLOSED_STATUSES, HOLD_STATUSES, OPEN_STATUSES
+from constants import (
+    AWAITING_CHECK_REASON,
+    CLOSED_STATUSES,
+    HOLD_STATUSES,
+    IN_A_CYCLE,
+    NOT_IN_INDEX_REASON,
+    OPEN_STATUSES,
+    PLANNING_REASON,
+    PLANNING_STATUS,
+    UNREADABLE_BODY_REASON,
+)
 from item_shape import USER_CHECK_LABEL, _reads_true
 from markdown_parser import normalize_id
 from parse_backlog import (
@@ -99,6 +115,7 @@ from score_backlog import (
     compute_route_signals,
     get_first_file_path,
     load_scored_items,
+    read_item_for_report,
     read_item_frontmatter,
     ready_to_close_block,
 )
@@ -107,7 +124,9 @@ from update_backlog import (
     ResolutionFileError,
     _find_items_by_id,
     append_resolution_section,
+    has_closed_frontmatter,
     read_resolution_file,
+    resolution_recorded,
     set_frontmatter_key,
     sync_yaml_status,
 )
@@ -120,6 +139,9 @@ EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_RUN_FILE = 2
 EXIT_AMBIGUOUS = 3
+EXIT_SAVE_FAILED = 4
+# The record key an outcome mark holds while it writes the item file.
+PENDING_MARK_KEY = "pending_mark"
 
 PHASES = ("selected", "acting", "verifying")
 # A built item whose `# user-run:` check has no recorded result. It stays open.
@@ -138,16 +160,14 @@ DECISION_HEADING = "## Loop Decision Needed"
 REFINE_OUTCOMES = ("REFINED", "QUESTIONS", "ALREADY_MET", "DECOMPOSE", "NEEDS_PLAN")
 # An unrefined default-branch Route C item past the --refine-max cap.
 NEEDS_REFINE_REASON = "needs refine"
-NOT_IN_INDEX_REASON = "not in the backlog index"
 NEEDS_PLAN_NOTE = "marked for a planning session"
 NEEDS_PLAN_REASON = NEEDS_PLAN_NOTE
-# A ready plan names the item in its Resolves field, and `/planwise run` closeout closes it.
-PLANNING_STATUS = "PLANNING"
-PLANNING_REASON = "owned by a plan (status PLANNING)"
 OPEN_QUESTIONS_REASON = "open questions unanswered"
 OPEN_QUESTIONS_NOTE = "open-questions-unanswered"
 # A parent queued to be closed whose sub-items do not all read closed and linked to it.
 NOT_READY_NOTE = "not ready to close"
+# The item file gives no body: no file, no frontmatter block, or not UTF-8. A
+# route from empty signals would read as a real one.
 # The item still carries a legacy `## Loop Decision Needed` section.
 DECISION_PENDING_REASON = "decision pending"
 DECISION_PENDING_HINT = "decision pending: run scripts/backlog_questions.py --fold, then --answer each question"
@@ -160,8 +180,6 @@ PLACEMENT_HINT = (
     "lists PATH). Either approval writes placement_approved. An answer under ## Open Questions does not clear "
     "placement, and a loop-decision question there still needs its own answer."
 )
-# A run built the item and wrote its `# user-run:` check as a question that has no answer yet.
-AWAITING_CHECK_REASON = "built, waiting for your check"
 # The disposition of a decomposed parent whose sub-items are all closed, and of a built item
 # whose user checks are all recorded: the handler proves the item's own criteria, then closes
 # it or skips it. Nothing is built.
@@ -183,6 +201,10 @@ CLEARING_ACTIONS = {
         f"{NEEDS_PLAN_REASON}: run /planwise plan for the item, and name the item in the plan's Resolves field"
     ),
     PLANNING_REASON: f"{PLANNING_REASON}: run that plan with /planwise run, whose closeout closes the item",
+    UNREADABLE_BODY_REASON: (
+        f"{UNREADABLE_BODY_REASON}: scripts/score_backlog.py --route --id <id> names the cause; fix the file, "
+        "or run /planwise upgrade for an item with no frontmatter block"
+    ),
     OPEN_QUESTIONS_REASON: f"{OPEN_QUESTIONS_REASON}: run /planwise backlog --answer <id>",
     DECISION_PENDING_REASON: DECISION_PENDING_HINT,
     PLACEMENT_REASON: PLACEMENT_HINT,
@@ -241,7 +263,8 @@ def allocate_run_path(runs_dir: Path) -> tuple[str, Path]:
     while True:
         path = runs_dir / f"{run_id}.json"
         try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            # 0o666 is the mode of a normal new file. `save_run` keeps the mode it finds here.
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
         except FileExistsError:
             counter += 1
             run_id = f"{base}-{counter}"
@@ -297,12 +320,16 @@ def load_run(path: Path) -> dict:
 
 
 def save_run(path: Path, data: dict) -> None:
-    """Write atomically: `<path>.tmp` first, then `os.replace`."""
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(tmp, path)
+    """Write atomically. A save that still fails is exit 4, and the run file keeps
+    its bytes."""
+    try:
+        write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        raise LoopExit(
+            EXIT_SAVE_FAILED,
+            f"could not save the run file {state_text(path)}: {exc}. "
+            "This save did not change it. Run the same command again.",
+        )
 
 
 def add_history(run: dict, event: str, item_id: str | None, detail: str) -> None:
@@ -358,7 +385,7 @@ def still_selectable(config: dict, rows_by_norm: dict, item_id: str) -> bool:
         return False
     # A file with no readable frontmatter says nothing about a status flip, so
     # the hub row's status stands.
-    frontmatter = read_item_frontmatter(path)
+    frontmatter = read_item_for_report(path)
     status = str(frontmatter.get("status") or row["status"]).strip().upper()
     # A PLANNING item belongs to a ready plan, so a plan that claimed it after --init wins.
     return status in OPEN_STATUSES and status not in HOLD_STATUSES and status != PLANNING_STATUS
@@ -372,7 +399,11 @@ def item_status_of(config: dict, rows_by_norm: dict, item_id: str) -> tuple[Path
     path = get_first_file_path(row, config["_backlog_dir"])
     if path is None or not path.exists():
         return None, str(row["status"]).strip().upper()
-    frontmatter = read_item_frontmatter(path)
+    try:
+        frontmatter = read_item_frontmatter(path)
+    except UnicodeDecodeError:
+        # No write can reach this file, so report the row's status and no path.
+        return None, str(row["status"]).strip().upper()
     return path, str(frontmatter.get("status") or row["status"]).strip().upper()
 
 
@@ -385,7 +416,7 @@ def blocker_closed_now(config: dict, rows_by_norm: dict, blocker: str, cache: di
     row = rows_by_norm.get(blocker)
     path = get_first_file_path(row, config["_backlog_dir"]) if row else None
     if path is not None and path.exists():
-        frontmatter = read_item_frontmatter(path)
+        frontmatter = read_item_for_report(path)
         status = str(frontmatter.get("status") or row["status"]).strip().upper()
         return status in CLOSED_STATUSES
     if path is not None and (config["_archive_dir"] / path.name).exists():
@@ -522,6 +553,10 @@ def is_ready_parent(signals: dict) -> bool:
 
 def verdict_of(config: dict, item: dict, frontmatter: dict, blocking: dict) -> tuple[dict | None, str | None]:
     """The item's route signals, and the reason that holds it whatever the cap."""
+    if not frontmatter:
+        # `load_scored_items` reads open-status rows only. A row in another
+        # status is read here, so it is judged by its own file.
+        frontmatter = read_item_for_report(get_first_file_path(item, config["_backlog_dir"]))
     # The item file's status first, then the hub row, as still_selectable reads it,
     # so --init and --next agree when the index has not been regenerated yet.
     status = str(frontmatter.get("status") or item["status"]).strip().upper()
@@ -533,6 +568,8 @@ def verdict_of(config: dict, item: dict, frontmatter: dict, blocking: dict) -> t
         # An item marked for a planning session is never queued, so the
         # loop does not pick it up again on every run. No route is computed.
         return None, NEEDS_PLAN_REASON
+    if "_body" not in frontmatter:
+        return None, UNREADABLE_BODY_REASON
     # Read-only pre-flight, in this order: a legacy decision section still
     # waiting for an answer, then a placement verdict. Neither is written.
     if loop_sections(frontmatter.get("_body") or ""):
@@ -966,7 +1003,7 @@ def cmd_init(args, config: dict) -> int:
     def why_not_queued(key: str, admitted: set[str]) -> str:
         """Why one open blocker cannot join this run."""
         if cycle_members([key], blocked_by):
-            return "in a blocks: cycle"
+            return IN_A_CYCLE
         excluded_reason = {normalize_id(e["id"]): e["reason"] for e in excluded}
         if key in excluded_reason:
             return excluded_reason[key]
@@ -1043,7 +1080,7 @@ def cmd_init(args, config: dict) -> int:
                 reported.add(excluded_reason[key])
                 if excluded_reason[key] in (
                     PLANNING_REASON, NEEDS_PLAN_REASON, DECISION_PENDING_REASON, PLACEMENT_REASON,
-                    AWAITING_CHECK_REASON, OPEN_QUESTIONS_REASON,
+                    AWAITING_CHECK_REASON, OPEN_QUESTIONS_REASON, UNREADABLE_BODY_REASON,
                 ):
                     why = excluded_reason[key]
                 else:
@@ -1199,7 +1236,10 @@ def cmd_init(args, config: dict) -> int:
     try:
         save_run(path, run)
     except BaseException:
-        path.unlink(missing_ok=True)
+        # Remove the claimed name. What refused the save may refuse this too, and the
+        # first error is the one to report.
+        with contextlib.suppress(OSError):
+            remove_retrying(path)
         raise
 
     emit([f"Loop run {run_id}: {counts}", *report], {"run": run_id, "state": state_text(path), **result})
@@ -1568,6 +1608,10 @@ def cmd_next(args, config: dict) -> int:
         # hand the item back the way it was found.
         item_path, status_now = item_status_of(config, rows_by_norm, item_id)
         live_frontmatter = read_item_frontmatter(item_path) if item_path else {}
+        # A file that lost its frontmatter after it was queued has no route.
+        if "_body" not in live_frontmatter:
+            skip(item_id, record, UNREADABLE_BODY_REASON)
+            continue
         # The refine state is read from the live file, not from init.
         shape = compute_item_shape(live_frontmatter)
         queued_as = info.get("disposition_at_init") or "run"
@@ -1842,6 +1886,8 @@ def cmd_mark(args, config: dict) -> int:
     resolution_written = False
     resolution_outcome: str | None = None
     checks_written = 0
+    # What an earlier try of this mark saved that it would write, and never finished.
+    begun: dict = {}
     if args.phase:
         record["phase"] = args.phase
         add_history(run, "mark", key, f"phase={args.phase}")
@@ -1858,6 +1904,12 @@ def cmd_mark(args, config: dict) -> int:
                 raise LoopExit(EXIT_USAGE, f"--decision could not find the item file for {key}")
             if args.needs_plan and item_path is None:
                 raise LoopExit(EXIT_USAGE, f"--needs-plan could not find the item file for {key}")
+            if args.needs_plan and not has_closed_frontmatter(item_path):
+                # Refuse before the question block and the status are written.
+                raise LoopExit(
+                    EXIT_USAGE,
+                    f"--needs-plan could not write needs_plan into the item file for {key} (no_frontmatter)",
+                )
             if args.decision is not None and fence_left_open(
                 read_text_preserving_newlines(item_path).replace("\r\n", "\n")
             ):
@@ -1876,8 +1928,31 @@ def cmd_mark(args, config: dict) -> int:
                     raise LoopExit(EXIT_USAGE, f"--decision refused: {exc}")
             if item_path is not None:
                 pre_status = record.get("pre_status")
-                loop_set_it = bool(pre_status) and pre_status != "IN_PROGRESS" and status_now == "IN_PROGRESS"
-                if loop_set_it and sync_yaml_status(item_path, pre_status).outcome == "changed":
+                restorable = bool(pre_status) and pre_status != "IN_PROGRESS"
+                held_before = record.get(PENDING_MARK_KEY)
+                begun = begin_mark(path, run, record, args.outcome, {
+                    "restore": restorable and status_now == "IN_PROGRESS",
+                    "question": args.decision is not None and not decision_block_stands(item_path, path.stem),
+                })
+                # The question goes first, so a refusal here leaves the item file
+                # as it was, and the run file goes back too.
+                if args.decision is not None:
+                    try:
+                        decision_outcome = append_question(item_path, path.stem, args.decision)
+                    except QuestionError as exc:
+                        if record.get(PENDING_MARK_KEY) != held_before:
+                            record.pop(PENDING_MARK_KEY, None)
+                            if held_before is not None:
+                                record[PENDING_MARK_KEY] = held_before
+                            # The refusal is the error to report. A marker that stays
+                            # claims nothing the rerun does not find in the item file.
+                            with contextlib.suppress(LoopExit):
+                                save_run(path, run)
+                        raise LoopExit(EXIT_USAGE, f"--decision refused: {exc}")
+                if restorable and status_now == "IN_PROGRESS":
+                    if sync_yaml_status(item_path, pre_status).outcome == "changed":
+                        restored = pre_status
+                elif restorable and begun.get("restore") and status_now == pre_status.upper():
                     restored = pre_status
                 if args.needs_plan:
                     outcome = set_frontmatter_key(item_path, "needs_plan", "true").outcome
@@ -1887,16 +1962,14 @@ def cmd_mark(args, config: dict) -> int:
                             f"--needs-plan could not write needs_plan into the item file for {key} ({outcome})",
                         )
                     needs_plan_written = outcome in ("changed", "unchanged")
-                if args.decision is not None:
-                    try:
-                        decision_outcome = append_question(item_path, path.stem, args.decision)
-                    except QuestionError as exc:
-                        raise LoopExit(EXIT_USAGE, f"--decision refused: {exc}")
             if args.decision is not None:
                 record["user_input_needed"] = True
             if args.needs_plan:
                 record["needs_plan"] = True
         if resolution_path is not None:
+            begun = begin_mark(path, run, record, args.outcome, {
+                "resolution": not resolution_recorded(resolution_path, resolution_text),
+            })
             resolution_outcome = append_resolution_section(resolution_path, resolution_text).outcome
             if resolution_outcome == "absent_file":
                 raise LoopExit(EXIT_USAGE, f"--resolution-file could not find the item file for {key}")
@@ -1904,14 +1977,20 @@ def cmd_mark(args, config: dict) -> int:
             # run marked acting or verifying was worked, so it is a fix.
             if not item_was_worked(run, key):
                 record["unattended_close"] = True
-            resolution_written = resolution_outcome in ("appended", "closed_block")
+            resolution_written = resolution_outcome in ("appended", "closed_block") or bool(
+                begun.get("resolution") and resolution_outcome == "exists"
+            )
             record["resolution_written"] = resolution_written
         if args.outcome == AWAITING_CHECK:
             # One block per check, so one answer never records two checks. A check
             # that an earlier hold wrote already waits in its own block.
+            pending = [check for check, state in unrecorded.items() if state == "pending"]
+            begun = begin_mark(path, run, record, args.outcome, {"checks": pending})
             for check, state in unrecorded.items():
                 if state == "pending":
                     append_question(matches[0][0], path.stem, f"{USER_CHECK_LABEL}{check}", check=True)
+                    checks_written += 1
+                elif check in begun.get("checks", []):
                     checks_written += 1
             record["user_checks"] = list(unrecorded)
         now = now_iso()
@@ -1934,13 +2013,29 @@ def cmd_mark(args, config: dict) -> int:
         elif args.needs_plan:
             record["note"] = NEEDS_PLAN_NOTE
         add_history(run, "mark", key, f"outcome={args.outcome}")
-    save_run(path, run)
+    decision_written = decision_outcome == QUESTION_APPENDED or bool(
+        begun.get("question") and decision_outcome == QUESTION_SAME_RUN
+    )
+    item_writes = [
+        name for name, written in (
+            (f"status restored to {restored}", restored),
+            ("needs_plan: true", needs_plan_written),
+            ("a question block", decision_written),
+            (f"{checks_written} user check block(s)", checks_written),
+            ("the Resolution", resolution_written),
+        ) if written
+    ]
+    if args.outcome:
+        record.pop(PENDING_MARK_KEY, None)
+    try:
+        save_run(path, run)
+    except LoopExit as exc:
+        held = f" The item file already holds: {', '.join(item_writes)}." if item_writes else ""
+        raise LoopExit(exc.code, exc.message + held, item_file_written=item_writes)
     what = f"phase={args.phase}" if args.phase else f"outcome={args.outcome}"
     lines = [f"Marked {key}: {what}"]
     if restored:
         lines.append(f"Restored {key} status to {restored}. Regenerate the backlog index.")
-    # A same-run retry wrote nothing, so it reports false.
-    decision_written = decision_outcome == QUESTION_APPENDED
     if decision_written:
         lines.append("Wrote a ### Q block under ## Open Questions in the item file.")
     if needs_plan_written:
@@ -1969,6 +2064,30 @@ def cmd_mark(args, config: dict) -> int:
         "state": state_text(path),
     })
     return EXIT_OK
+
+
+def begin_mark(path: Path, run: dict, record: dict, outcome: str, planned: dict) -> dict:
+    """Save what an outcome mark is about to write into the item file, before it writes.
+
+    A save that fails after those writes leaves them unreported, and nothing in
+    the item file says which call made them. So the run record says it first.
+    Returns what an earlier try of the same outcome saved and never finished.
+    Raises the save's LoopExit, with no item file written by this call.
+    """
+    earlier = record.get(PENDING_MARK_KEY) or {}
+    if earlier.get("outcome") != outcome:
+        earlier = {}
+    merged = {**earlier, **{name: value for name, value in planned.items() if value}}
+    if "checks" in merged:
+        merged["checks"] = sorted({*earlier.get("checks", []), *planned.get("checks", [])})
+    if merged == earlier:
+        return earlier
+    record[PENDING_MARK_KEY] = {**merged, "outcome": outcome}
+    try:
+        save_run(path, run)
+    except LoopExit as exc:
+        raise LoopExit(exc.code, exc.message, item_file_written=[])
+    return earlier
 
 
 def item_was_worked(run: dict, item_id: str) -> bool:

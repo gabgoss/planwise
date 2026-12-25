@@ -106,7 +106,7 @@ The final boundary closes the last author turn.
 4. **Take the branch the script printed.** The turn ends on the script's last line in every branch:
    - **Stage `review`.** The next turn runs `/planwise review --chain <state file path>`. The hooks module passes the state file path, or the chain id when the path holds whitespace or a quote. The review turn takes its approach by the "Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain)" row of references/auto-mode-policy.md.
    - **Stage `close`.** The next turn runs heading "Close Without a Chain".
-   - **The hand-off.** The script printed the auto-run marker as its last line. Print the script's lines and end the turn.
+   - **The hand-off.** The script printed the auto-run marker as its last line. Print the script's lines and end the turn. Do the same on exit 1 with an `Auto run <id> is started` line, at any boundary that hands off.
    - **Exit 1 with stage `stopped`.** A last-sprint check failed, and the script recorded `build-failed`. End the turn on the marker the stop printed.
 
 ---
@@ -147,5 +147,4 @@ Each stop of an unattended chain has one row, by `references/plan-chain.md` head
 | Session BLOCKED or PARTIAL after one re-dispatch | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the session and its status>`. End the turn on the marker the stop printed. |
 | Review finding that needs a user decision | critical | The review turn records verdict `needs-user`, and the script records `review-needs-user`. End the turn on the marker the stop printed. |
 | `auto_run.py --init` refuses the hand-off | critical | The script records `other` with the child's message. End the turn on the marker the stop printed. |
-
 Every stop prints its resume command, `/planwise plan --auto-resume <chain id>`. The person resumes the chain after the cause is fixed.

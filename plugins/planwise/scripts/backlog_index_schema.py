@@ -173,6 +173,20 @@ def _shard_filename(naming: IndexNaming, min_id: int, max_id: int) -> str:
     return f"{naming.archive_stem}-{min_id:03d}-{max_id:03d}{naming.suffix}"
 
 
+def _shard_id_range(naming: IndexNaming, name: str) -> tuple[int, int] | None:
+    """The inverse of `_shard_filename`: the lowest and highest id `name`
+    carries, or None for a name that is not an Archive shard under `naming`
+    (the hub, a hub overflow leaf, an item file). A reader takes a shard's
+    range from the name the writer wrote and never rebuilds the name.
+    """
+    match = re.match(
+        r"^" + re.escape(naming.archive_stem) + r"-(\d{3,})-(\d{3,})"
+        + re.escape(naming.suffix) + r"$",
+        name,
+    )
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
 _CHANGELOG_HUB_RE = re.compile(r"^00-Index-(.+)$")
 
 

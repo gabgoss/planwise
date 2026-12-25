@@ -88,6 +88,7 @@ from backlog_index_disk import (
     _atomic_write_files,
     _list_disk_generated_files,
     detect_line_ending,
+    write_failure_message,
 )
 from backlog_index_drift import (
     _check_drift,
@@ -152,6 +153,7 @@ from backlog_index_schema import (
     is_generated_index_file,
 )
 from config_loader import get_scoring_weights, load_config
+from item_frontmatter import FRONTMATTER_FIX_ADVICE
 from read_limits import READ_TOKEN_WARN, estimate_tokens
 from reconcile_common import read_text_preserving_newlines
 
@@ -251,6 +253,7 @@ __all__ = [
     "split_items_to_budget",
     "truncate_title",
     "validate_blocks_resolve",
+    "write_failure_message",
 ]
 
 
@@ -274,7 +277,8 @@ class Disposition:
     and writes nothing. An inverted edge (prose waits on an id the item's own
     `blocks:` lists) is a plain anomaly: it exits 1 in a report mode, and
     `--write` reports it and still writes. A title that names a file under
-    `.claude/rules/planwise/` (the installed-rules folder) is the same kind.
+    `.claude/rules/planwise/` (the installed-rules folder) is the same kind,
+    and so is frontmatter that does not load as YAML.
     Ordinary drift or a row/file anomaly found by `--check` is 1.
     `stale-score` alone never fails the exit code -- see the module
     docstring's carve-outs.
@@ -439,6 +443,35 @@ def _installed_rule_path_anomalies(items: list) -> list:
     return entries
 
 
+def _frontmatter_yaml_anomalies(items: list) -> list:
+    """One anomaly entry per item whose frontmatter does not load as YAML.
+
+    The index still renders, because the scan reads each value at the text level. It only
+    reports, for the same reason as the installed-rule title above.
+    """
+    return [
+        {
+            "id": item["id"],
+            "reason": (
+                f"frontmatter YAML -- {item['id']} ({item['_path']}) does not load as YAML "
+                f"({item['_frontmatter_error']}). To fix it, {FRONTMATTER_FIX_ADVICE}, "
+                f"as in title: \"A: B\""
+            ),
+        }
+        for item in items
+        if item.get("_frontmatter_error")
+    ]
+
+
+def _item_anomalies(items: list, graph: dict) -> list:
+    """The anomalies that only a hand edit of one item file clears.
+
+    `--write` reports each one and still writes, so a caller that just wrote the index does
+    not count them as a failed write.
+    """
+    return graph["inverted"] + _installed_rule_path_anomalies(items) + _frontmatter_yaml_anomalies(items)
+
+
 def _direction_summary(graph: dict) -> str:
     return (
         f"Direction check: scanned {graph['scanned']} items, {len(graph['inverted'])} inverted edge(s), "
@@ -525,9 +558,9 @@ def _cmd_write(
         for entry in graph["cycles"]:
             print(f"Anomaly: {entry['reason']}. Refusing to write.", file=sys.stderr)
         return Disposition.REFUSED
-    # An inverted edge may be stale prose, and an installed-rule title is the item's own text,
-    # so `--write` reports both and still writes.
-    for entry in graph["inverted"] + _installed_rule_path_anomalies(items):
+    # An inverted edge may be stale prose, and a title or a frontmatter block is the item's
+    # own text, so `--write` reports each and still writes.
+    for entry in _item_anomalies(items, graph):
         print(f"Anomaly: {entry['reason']}.", file=sys.stderr)
 
     compute_scores_for_items(items, archive_dir, config)
@@ -567,13 +600,11 @@ def _cmd_write(
     try:
         _atomic_write_files(files_to_write, stale)
     except OSError as exc:
-        # Rollback inside _atomic_write_files already succeeded (or it
-        # would have re-raised something else); this is the write itself
-        # failing, e.g. a shard held open by another process on Windows.
-        # Report and refuse rather than let the traceback read as if
-        # `--check` had found drift.
-        path = getattr(exc, "filename", None) or "unknown path"
-        print(f"Error: write failed and was rolled back ({path}): {exc}", file=sys.stderr)
+        # The write itself failed, e.g. a shard held open by another
+        # process on Windows. The message says whether the roll-back put
+        # every file back. Report and refuse rather than let the traceback
+        # read as if `--check` had found drift.
+        print(write_failure_message(exc), file=sys.stderr)
         return Disposition.REFUSED
 
     _print_truncation_warning(report["truncated_ids"])
@@ -591,11 +622,12 @@ def _cmd_write(
 
 def _cmd_check(
     backlog_dir: Path, archive_dir: Path, index_path: Path, naming: IndexNaming, config: dict,
-    *, json_out: bool,
+    *, json_out: bool, item_only: list | None = None,
 ) -> int:
     """`--check`, factored out of `main()` so it is callable in-process (an
     upgrade orchestrator, with no argv). Same `Disposition` code; never
-    changes the report text."""
+    changes the report text. `item_only` receives the item anomalies when
+    they are the only findings."""
     verdict = sup.refuse_unless_generated(index_path, read_text_preserving_newlines,
                                           _pending_row_prose(backlog_dir, archive_dir, index_path, naming))
     if verdict:
@@ -614,11 +646,14 @@ def _cmd_check(
 
     graph = _graph_anomalies(items)
     reciprocal_anomalies = _reciprocal_anomalies(items, reciprocal) + graph["cycles"]
-    graph_anomalies = reciprocal_anomalies + graph["inverted"] + _installed_rule_path_anomalies(items)
+    item_anomalies = _item_anomalies(items, graph)
+    graph_anomalies = reciprocal_anomalies + item_anomalies
     for entry in graph_anomalies:
         print(f"Anomaly: {entry['reason']}.", file=sys.stderr)
 
     result = _check_drift(items, report, backlog_dir, archive_dir, naming)
+    if item_only is not None and not (reciprocal_anomalies or result["drift"] or result["anomaly"]):
+        item_only.extend(item_anomalies)
     result["anomaly"] = graph_anomalies + result["anomaly"]
     drift_or_anomaly = bool(result["drift"]) or bool(result["anomaly"])
     code = exit_code_for(
@@ -727,14 +762,14 @@ def main() -> int:
 
     graph = _graph_anomalies(items)
     reciprocal_anomalies = _reciprocal_anomalies(items, reciprocal) + graph["cycles"]
-    report_only = graph["inverted"] + _installed_rule_path_anomalies(items)
-    for entry in reciprocal_anomalies + report_only:
+    item_anomalies = _item_anomalies(items, graph)
+    for entry in reciprocal_anomalies + item_anomalies:
         print(f"Anomaly: {entry['reason']}.", file=sys.stderr)
 
     code = exit_code_for(
         write_mode=False,
         reciprocal_edge=bool(reciprocal_anomalies),
-        drift_or_anomaly=bool(report_only),
+        drift_or_anomaly=bool(item_anomalies),
     )
     if args.json:
         print(json.dumps(_file_summary(report), indent=2))

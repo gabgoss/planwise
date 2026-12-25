@@ -20,8 +20,18 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from backlog_index_scan import _strip_inline_comment
+from backlog_index_schema import _shard_id_range
 from config_loader import load_config
-from constants import CLOSED_STATUSES, HOLD_STATUSES
+from constants import (
+    AWAITING_CHECK_REASON,
+    CLOSED_STATUSES,
+    HOLD_STATUSES,
+    IN_A_CYCLE,
+    NOT_IN_INDEX_REASON,
+    PLANNING_REASON,
+    PLANNING_STATUS,
+    UNREADABLE_BODY_REASON,
+)
 from frontmatter_parser import parse_frontmatter_map, split_frontmatter_block
 from generate_backlog_index import (
     GeneratorError,
@@ -30,8 +40,9 @@ from generate_backlog_index import (
     _read_frontmatter_map,
     _strip_quotes,
     is_generated_index_file,
-    shard_for,
 )
+from item_frontmatter import read_item_frontmatter, strip_comment_lines
+from item_shape import compute_item_shape
 from markdown_parser import (
     id_number,
     normalize_id,
@@ -254,11 +265,10 @@ def parse_dependencies_table(content: str) -> list[dict]:
 #
 # A generate_backlog_index.py corpus is never one file: open items live in
 # the hub `00-Index-Backlog.md` and, once the hub exceeds its token budget,
-# in hub overflow leaves beside it; closed items live in Archive shards
-# grouped by `shard_for(id) = (id-1)//100`. `is_generated_index_file` and
-# `shard_for` are imported directly from generate_backlog_index.py, never
-# re-derived, so the reader and the generator cannot drift on what counts
-# as a generated filename or which century an id belongs to.
+# in hub overflow leaves beside it; closed items live in Archive shards.
+# `is_generated_index_file` is the generator's own test of a generated
+# filename, and `_shard_id_range` is the inverse of its shard namer, so the
+# reader and the generator cannot drift on what a filename means.
 #
 # PINNED: a row's File cell (`item["files"][*]["path"]`) is ALWAYS relative
 # to `backlog_dir`, regardless of which of these files the row was read
@@ -476,53 +486,28 @@ def next_free_id(config: dict) -> tuple[int, list[str]]:
     return max(numbers, default=0) + 1, all_ids
 
 
-def resolve_closed_item_shard(item_id: str, config: dict) -> tuple[Path | None, bool]:
-    """Locate the Archive shard file holding a closed item's row.
+def resolve_closed_item_shard(item_id: str, config: dict) -> Path | None:
+    """Locate the Archive shard file holding a closed item's row, or None.
 
-    `shard_for` computes the id's century, and this checks it against a
-    full-century-shaped filename guess (`century*100+1` to
-    `century*100+100`) -- no directory listing, no id-to-shard table. The
-    guess is exact whenever a century is fully closed (its shard covers
-    the century's whole width); it is not exact for a century that still
-    interleaves open ids with closed ones, since the generator names a
-    shard by its own items' real min/max, not the century's boundary.
-
-    When the guess misses, this falls back to reading every on-disk
-    shard's OWN filename-embedded range (a directory listing, never a
-    row-by-row content scan) and returns whichever one covers the id --
-    reported on stderr rather than silently absorbed, because a missing
-    expected shard is itself an anomaly.
-
-    Returns (path_or_None, used_fallback).
+    The generator names a shard by the lowest and highest id of its own
+    rows, and one century can split into several shards. So this reads the
+    range out of each Archive filename, and never builds a name. A leftover
+    shard from a merge can cover the same ids as a current one, so a file
+    counts only when it holds the id's row.
     """
     numeric_id = id_number(item_id)
     if numeric_id is None:
-        return None, False
+        return None
 
+    wanted = normalize_id(item_id)
     naming = _index_naming(config["_index_path"])
-    archive_dir = config["_archive_dir"]
-    century = shard_for(numeric_id)
-    lo, hi = century * 100 + 1, century * 100 + 100
-    guess_name = f"{naming.archive_stem}-{lo:03d}-{hi:03d}{naming.suffix}"
-    guess_path = archive_dir / guess_name
-    if guess_path.is_file():
-        return guess_path, False
-
-    print(
-        f"Warning: the computed Archive shard {guess_name} for id {item_id} "
-        f"(century {century}) is absent -- falling back to a directory scan.",
-        file=sys.stderr,
-    )
-    range_re = re.compile(
-        r"^" + re.escape(naming.archive_stem) + r"-(\d{3,})-(\d{3,})"
-        + re.escape(naming.suffix) + r"$"
-    )
-    for path in _enumerate_generated_files(archive_dir, naming):
-        m = range_re.match(path.name)
-        if m and int(m.group(1)) <= numeric_id <= int(m.group(2)):
-            return path, True
-
-    return None, True
+    for path in _enumerate_generated_files(config["_archive_dir"], naming):
+        span = _shard_id_range(naming, path.name)
+        if not span or not span[0] <= numeric_id <= span[1]:
+            continue
+        if any(normalize_id(row["id"]) == wanted for row in _read_backlog_items(path)):
+            return path
+    return None
 
 
 def collect_archived_closed_ids(config: dict) -> frozenset[str]:
@@ -747,6 +732,91 @@ def order_with_blockers(
     return order, [item_id for item_id in base_order if item_id not in admitted]
 
 
+def run_order(ids_arg: str, rows: list[dict], config: dict, index_text: str) -> None:
+    """Print the blocker-first order of one session's picked ids, then one JSON line.
+
+    The order holds the picked ids and every open blocker up their chains. An id
+    cannot be ordered when it is in no row, closed, on hold, owned by a plan,
+    built and waiting for a user check, or in a ``blocks:`` cycle. Neither can
+    an id that waits for one. A blocker is added only while an ordered pick
+    waits for it. Ids print as their rows write them.
+    """
+    typed = [raw for raw in re.split(r"[,\s]+", ids_arg) if raw]
+    if not typed:
+        print("Error: --order names no id", file=sys.stderr)
+        sys.exit(2)
+    blocked_by = open_blocker_map(config, rows=rows, index_text=index_text)
+    row_of = {normalize_id(row["id"]): row for row in rows}
+    spelling = {normalize_id(raw): raw for raw in typed}
+    picked = list(spelling)
+    for key in picked:
+        # A closed pick's row may have moved to an Archive shard.
+        if key not in row_of:
+            shard = resolve_closed_item_shard(spelling[key], config)
+            if shard is not None:
+                for row in _read_backlog_items(shard):
+                    if normalize_id(row["id"]) == key:
+                        row_of[key] = row
+
+    def shown(key: str) -> str:
+        return row_of[key]["id"] if key in row_of else spelling.get(key, key)
+
+    def own_reason(key: str) -> str | None:
+        """Why this id cannot be worked, whatever its blockers do."""
+        row = row_of.get(key)
+        if row is None:
+            return NOT_IN_INDEX_REASON
+        path = find_item_file(row["id"], config)
+        try:
+            frontmatter = read_item_frontmatter(path) if path else {}
+        except UnicodeDecodeError:
+            frontmatter = {}
+        # The item file's status first, as the loop reads it.
+        status = str(frontmatter.get("status") or row["status"]).strip().upper()
+        if status in CLOSED_STATUSES:
+            return f"closed, status {status}"
+        if status in HOLD_STATUSES:
+            return f"on hold, status {status}"
+        if status == PLANNING_STATUS:
+            return PLANNING_REASON
+        if path and "_body" not in frontmatter:
+            return UNREADABLE_BODY_REASON  # the loop leaves such an item out too
+        if path and "held" in compute_item_shape(frontmatter)["user_check_states"].values():
+            return AWAITING_CHECK_REASON
+        return IN_A_CYCLE if cycle_members([key], blocked_by) else None
+
+    closure = blocker_closure(picked, blocked_by)
+    reasons = {key: own_reason(key) for key in closure}
+    # A held or unknown id with no blocker of its own would be admitted, so the
+    # pool drops it first.
+    admitted_order, _ = order_with_blockers([key for key in closure if reasons[key] is None], blocked_by)
+    ordered_picks = [key for key in picked if key in admitted_order]
+    needed = set(blocker_closure(ordered_picks, blocked_by))
+    order = [key for key in admitted_order if key in needed]
+    added = [key for key in order if key not in spelling]
+
+    print(f"Order: {', '.join(map(shown, order)) or '(none)'}")
+    for blocker in added:
+        ahead = [shown(key) for key in ordered_picks if blocker in blocker_closure([key], blocked_by)]
+        print(f"note: added blocker {shown(blocker)} ahead of {', '.join(ahead)}.")
+    left_out = [key for key in picked if key not in order]
+    for key in left_out:
+        reason = reasons[key]
+        if reason is None:
+            roots = [
+                f"{shown(b)} ({reasons[b]})"
+                for b in blocker_closure(blocked_by.get(key, []), blocked_by)
+                if reasons[b]
+            ]
+            reason = f"blocked by {', '.join(roots)}"
+        print(f"cannot order: {shown(key)} ({reason})")
+    print(json.dumps({
+        "order": [shown(key) for key in order],
+        "added": [shown(key) for key in added],
+        "left_out": [shown(key) for key in left_out],
+    }))
+
+
 @dataclass
 class FilterCriteria:
     """Bundle of filter parameters for backlog item selection."""
@@ -859,7 +929,7 @@ def format_blocked_summary(
     if not blocked_items:
         return ""
 
-    lines = ["", "--- Blocked Items (resolve blockers or holds first) ---"]
+    lines = ["", "--- Blocked Items (each waits for the blockers or the hold named) ---"]
 
     for item in sorted(blocked_items, key=lambda x: (-x.get("score", 0), x["id"])):
         blockers = blocked_by_map.get(normalize_id(item["id"]), [])
@@ -962,7 +1032,7 @@ def read_item_file(path: Path) -> tuple[str | None, str | None, str]:
     body = text
     split = split_frontmatter_block(text)
     if split is not None:
-        front = parse_frontmatter_map(split[0]) or {}
+        front = parse_frontmatter_map(strip_comment_lines(split[0])) or {}
         created = front.get("created", "").strip().strip("'\"") or None
         body = split[1]
     match = _SURFACED_RE.search(text)
@@ -1153,6 +1223,7 @@ def main():
     parser.add_argument("--cross-cutting", metavar="ID", help="Exit 1 when the item's Cross-cutting note names a file the --prompt file does not list.")
     parser.add_argument("--prompt", metavar="FILE", help="Fix prompt file read by --cross-cutting.")
     parser.add_argument("--in-flight", metavar="ID", help="Print git log -n 5 per artifact path and a backlog search for the item's symbol, then exit 0.")
+    parser.add_argument("--order", metavar="IDS", help="Print the blocker-first order of these comma-separated ids, with each open blocker they need, then exit 0.")
 
     args = parser.parse_args()
 
@@ -1201,12 +1272,16 @@ def main():
         print(duplicate_row_ids_message(duplicates), file=sys.stderr)
         sys.exit(1)
 
+    if args.order is not None:
+        run_order(args.order, all_items, config, content)
+        return
+
     if args.id and normalize_id(args.id) not in {normalize_id(i["id"]) for i in all_items}:
         # Not in the hub family -- the id may be a closed item living in an
         # Archive shard, invisible to every hub-family file. A miss here
         # (shard_path is None) just means the id genuinely doesn't exist
         # anywhere, and the existing "no items match" path below handles it.
-        shard_path, _used_fallback = resolve_closed_item_shard(args.id, config)
+        shard_path = resolve_closed_item_shard(args.id, config)
         if shard_path is not None:
             all_items.extend(_read_backlog_items(shard_path))
 

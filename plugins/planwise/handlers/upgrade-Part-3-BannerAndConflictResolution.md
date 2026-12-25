@@ -61,7 +61,8 @@ Backlog index migration:                                   (silent — nothing p
     ledger:                 {path}
     backups:                {planwise_root}/upgrade-backups/{from}-to-{to}/backlog/ ({N} file(s), listed in DISPOSITIONS.md)
     git tree was dirty:     {yes|no|unknown} (informational — the backup above is the restore point)
-    generator --check:      clean
+    generator --check:      {clean|clean apart from item findings}
+    fix by hand: {finding}                                  (one line per finding inside an item file; no line when there is none)
   — or, on a hand-authored index the script refuses to touch:
 Backlog index migration: REFUSED (index and item files left untouched)
   reason: {the migrator's own refusal text, verbatim}

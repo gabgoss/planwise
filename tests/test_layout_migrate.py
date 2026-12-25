@@ -17,17 +17,19 @@ Pinned here:
 Run with:  python -m pytest tests/test_layout_migrate.py -q
 """
 import inspect
+import os
 import re
-import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import artifact_upgrade
+import atomic_replace
 import change_closeout
 import config_loader
 import constants
@@ -128,39 +130,95 @@ def test_plan_build_follows_a_custom_plans_dir(tmp_path):
     assert not (root / "Plans").exists()
 
 
+def _refuse_rename(monkeypatch, simulated, refusals):
+    """Make `os.rename` raise `PermissionError` for the sources `refusals` names, each the
+    given number of times, and rename everything else. Returns the sources tried, in order.
+    The pause between two tries is skipped."""
+    real_rename, left, tried = os.rename, dict(refusals), []
+
+    def rename(src, dst):
+        source = Path(src)
+        tried.append(source)
+        if left.get(source):
+            left[source] -= 1
+            raise simulated.error(PermissionError("in use by another process"))
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(atomic_replace.os, "rename", rename)
+    monkeypatch.setattr(atomic_replace.time, "sleep", lambda _seconds: None)
+    return tried
+
+
+ALWAYS = atomic_replace.REPLACE_ATTEMPTS
+
+
 def test_a_failed_rename_falls_back_to_a_file_by_file_move(tmp_path, monkeypatch, simulated):
     _cfg, root, _ = _project(tmp_path)
     _write(root / "plan-build" / "Demo", "a.md")
-
-    def locked(src, dst):
-        raise simulated.error(PermissionError("folder is in use"))
-
-    monkeypatch.setattr(layout_migrate.os, "rename", locked)
+    tried = _refuse_rename(monkeypatch, simulated, {root / "plan-build": ALWAYS})
     report = layout_migrate.migrate_plan_build(root, root / "Plans")
+    assert tried.count(root / "plan-build") == atomic_replace.REPLACE_ATTEMPTS
     assert report.state == "merged" and report.moved == 1
     assert (root / "Plans" / "Plan-Build" / "Demo" / "a.md").is_file()
+
+
+def test_a_folder_held_for_two_tries_is_renamed_whole(tmp_path, monkeypatch, simulated):
+    _cfg, root, _ = _project(tmp_path)
+    _write(root / "plan-build" / "Demo", "a.md")
+    tried = _refuse_rename(monkeypatch, simulated, {root / "plan-build": 2})
+    report = layout_migrate.migrate_plan_build(root, root / "Plans")
+    assert report.state == "moved" and report.moved == 1 and report.left == []
+    assert tried == [root / "plan-build"] * 3
 
 
 def test_a_locked_file_stays_in_place_and_the_rest_move(tmp_path, monkeypatch, simulated):
     _cfg, root, _ = _project(tmp_path)
     _write(root / "plan-build" / "Demo", "locked.md")
     _write(root / "plan-build" / "Demo", "free.md")
-    real_move = shutil.move
-
-    def flaky(src, dst):
-        if Path(src).name == "locked.md":
-            raise simulated.error(PermissionError("in use by another process"))
-        return real_move(src, dst)
-
-    monkeypatch.setattr(layout_migrate.os, "rename", simulated.side_effect(OSError("no rename")))
-    monkeypatch.setattr(layout_migrate.shutil, "move", flaky)
+    locked = root / "plan-build" / "Demo" / "locked.md"
+    tried = _refuse_rename(monkeypatch, simulated, {root / "plan-build": ALWAYS, locked: ALWAYS})
     report = layout_migrate.migrate_plan_build(root, root / "Plans")
     assert report.moved == 1 and len(report.left) == 1 and "locked.md" in report.left[0]
     assert (root / "plan-build" / "Demo" / "locked.md").is_file()
     assert (root / "Plans" / "Plan-Build" / "Demo" / "free.md").is_file()
+    assert not (root / "Plans" / "Plan-Build" / "Demo" / "locked.md").exists()
+    assert tried.count(locked) == atomic_replace.REPLACE_ATTEMPTS
+
+
+def test_a_file_held_for_two_tries_moves_on_the_third(tmp_path, monkeypatch, simulated):
+    _cfg, root, _ = _project(tmp_path)
+    _write(root / "plan-build" / "Demo", "locked.md")
+    locked = root / "plan-build" / "Demo" / "locked.md"
+    tried = _refuse_rename(monkeypatch, simulated, {root / "plan-build": ALWAYS, locked: 2})
+    report = layout_migrate.migrate_plan_build(root, root / "Plans")
+    assert report.state == "merged" and report.moved == 1 and report.left == []
+    assert (root / "Plans" / "Plan-Build" / "Demo" / "locked.md").is_file()
+    assert not locked.exists() and tried.count(locked) == 3
+
+
+@pytest.mark.parametrize("old_folder", [True, False])
+def test_a_plan_build_folder_that_cannot_be_created_is_reported(tmp_path, old_folder):
+    _cfg, root, _ = _project(tmp_path)
+    if old_folder:
+        _write(root / "plan-build" / "Demo", "a.md")
+    _write(root / "Plans", "Plan-Build", "a file where the folder goes")
+    report = layout_migrate.migrate_plan_build(root, root / "Plans")
+    assert report.state == "kept" and report.moved == 0 and "cannot create the folder" in report.note
+    assert (root / "Plans" / "Plan-Build").read_text(encoding="utf-8") == "a file where the folder goes"
+    assert _names(root / "plan-build") == (["Demo/a.md"] if old_folder else [])
 
 
 # --------------------------------------------------------------------------- feedback drafts
+
+def test_a_drafts_folder_that_cannot_be_created_is_reported_and_nothing_moves(tmp_path):
+    _cfg, root, path = _project(tmp_path, feedback_value="feedback-drafts")
+    _write(root / "feedback-drafts", "draft.md")
+    _write(root / "Feedback", "Feedback-Drafts", "a file where the folder goes")
+    report = layout_migrate.migrate_feedback_drafts(root, path)
+    assert report.state == "kept" and report.moved == 0 and "cannot create the folder" in report.note
+    assert (root / "feedback-drafts" / "draft.md").is_file()
+    assert (root / "Feedback" / "Feedback-Drafts").read_text(encoding="utf-8") == "a file where the folder goes"
+    assert _key(path) == "feedback-drafts"
 
 def test_legacy_drafts_folder_moves_with_its_posted_markers_and_the_key_follows(tmp_path):
     _cfg, root, path = _project(tmp_path, feedback_value="feedback-drafts")

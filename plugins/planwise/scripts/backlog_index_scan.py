@@ -1,6 +1,9 @@
 """Backlog index scan: reads each item file's frontmatter at the text level,
 scans the active and Archive backlog dirs, and resolves `blocks:` edges.
 
+Each block is also loaded as YAML once, only to record why it does not load
+(`_frontmatter_error`). No value comes from that load.
+
 Re-exported unchanged by the `generate_backlog_index` facade.
 """
 
@@ -17,6 +20,11 @@ from backlog_index_schema import (
     is_generated_index_file,
 )
 from frontmatter_parser import parse_frontmatter_map, split_frontmatter_block
+from item_frontmatter import (
+    frontmatter_yaml_error,
+    strip_comment_lines,
+    text_level_value,
+)
 from score_backlog import _strip_inline_comment
 
 _LIST_ITEM_RE = re.compile(r"^-\s*(.+)$")
@@ -81,7 +89,7 @@ def _read_frontmatter_map(path: Path, text: str | None = None) -> dict:
     if parts is None:
         raise GeneratorError(f"{path}: no well-formed frontmatter block")
     raw_text, _body = parts
-    fm_map = parse_frontmatter_map(raw_text)
+    fm_map = parse_frontmatter_map(strip_comment_lines(raw_text))
     if fm_map is None:
         raise GeneratorError(f"{path}: frontmatter block could not be parsed")
     return fm_map
@@ -101,14 +109,9 @@ def _extract_fields(path: Path, raw_map: dict) -> dict:
 
     fields: dict = {}
     for key in ("title", "priority", "status", "abbrev", "created"):
-        raw_value = raw_map[key]
-        if key == "created":
-            # A trailing YAML inline comment on `created:` survives past
-            # `parse_frontmatter_map`'s text-level read (score_backlog.py's
-            # `_strip_inline_comment` docstring) and would otherwise ship as
-            # part of the rendered Created cell.
-            raw_value = _strip_inline_comment(raw_value)
-        value = _strip_quotes(raw_value.strip())
+        # A YAML comment survives the text-level read, and would otherwise ship
+        # in the rendered cell.
+        value = text_level_value(key, raw_map[key].strip())
         if not value:
             raise GeneratorError(f"{path}: frontmatter key '{key}' is empty")
         fields[key] = value
@@ -124,8 +127,13 @@ def _extract_fields(path: Path, raw_map: dict) -> dict:
 
 
 def _scan_one_file(path: Path, text: str | None = None) -> dict:
-    raw_map = _read_frontmatter_map(path, text)
-    return _extract_fields(path, raw_map)
+    content = text if text is not None else path.read_text(encoding="utf-8")
+    fields = _extract_fields(path, _read_frontmatter_map(path, content))
+    parts = split_frontmatter_block(content)
+    error = frontmatter_yaml_error(parts[0]) if parts is not None else None
+    if error:
+        fields["_frontmatter_error"] = error
+    return fields
 
 
 def _iter_item_files(backlog_dir: Path, archive_dir: Path, index_path: Path):

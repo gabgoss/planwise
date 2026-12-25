@@ -98,6 +98,7 @@ from generate_backlog_index import (
     is_generated_index_file,
     render_shards_section,
     truncate_title,
+    write_failure_message,
 )
 from lessons_index_budget import (
     detect_location_anomalies,
@@ -517,8 +518,7 @@ def _run_companion_cli(args, lessons_dir: Path, archive_dir: Path, index_path, n
         try:
             _atomic_write_files({companion_path: out_content}, [])
         except OSError as exc:
-            path = getattr(exc, "filename", None) or "unknown path"
-            print(f"Error: write failed and was rolled back ({path}): {exc}", file=sys.stderr)
+            print(write_failure_message(exc), file=sys.stderr)
             return LessonsDisposition.REFUSED
         if over_budget:
             warning = _companion_budget_warning(config, tokens, largest_table, fresh_content, num_bytes)

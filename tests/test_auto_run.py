@@ -18,6 +18,7 @@ Run with:  python -m pytest tests/test_auto_run.py -q
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1291,6 +1292,40 @@ class StopAndStatusTests(_AutoRunBase):
 
 
 class StateFileAndUsageTests(_AutoRunBase):
+    def refused_saves(self):
+        """Every replace is refused, as for a file another process holds."""
+        sim = self.enterContext(simulated_errors())
+        for patcher in (mock.patch.object(os, "replace", side_effect=sim.side_effect(PermissionError("held"))),
+                        mock.patch("atomic_replace.time.sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_refused_first_save_is_an_error_line_and_leaves_no_run_file(self):
+        self.p.two_session_plan()
+        self.refused_saves()
+        code, _lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 1, payload)
+        self.assertIn("held", payload["error"])
+        self.assertEqual(list(self.p.runs_dir.iterdir()), [])
+
+    def test_a_refused_later_save_is_an_error_line_and_keeps_the_file(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        before = self.p.state_path(run).read_bytes()
+        self.refused_saves()
+        code, _lines, payload = self.p.auto("--stop", "--run", run, "--reason", "other")
+        self.assertEqual(code, 1, payload)
+        self.assertIn("held", payload["error"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
+
+    def test_a_state_file_that_is_not_utf_8_exits_2(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        self.p.state_path(run).write_bytes(b"\xff\xfe")
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 2, payload)
+        self.assertIn("unreadable", payload["error"])
+
     def test_missing_state_file_exits_2(self):
         code, _lines, payload = self.p.auto("--enter", "--run", "20260101-000000")
         self.assertEqual(code, 2, payload)

@@ -319,6 +319,19 @@ class TestTransitions(_ChainBase):
         self.assert_handed_off(run, lines)
         self.assertEqual(self.state(run)["review"]["verdict"], "clean")
 
+    def test_a_refused_save_after_a_hand_off_still_ends_on_the_auto_run_marker(self):
+        run = self.to_review()
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(os, "replace", side_effect=sim.side_effect(PermissionError("held"))), \
+                mock.patch("atomic_replace.time.sleep"):
+            code, lines, payload = self.boundary(run, "review", "--verdict", "clean")  # the child run is a process
+        self.assertEqual(code, 1, payload)
+        auto = payload["handoff"]
+        self.assertEqual(lines[-1], auto["marker"])
+        self.assertIn(f"Auto run {auto['run']} is started", payload["error"])
+        self.assertTrue((self.runs_dir / f"{auto['run']}.json").is_file())
+        self.assertEqual(self.state(run)["stage"], "review")
+
     def test_review_with_findings_goes_to_fix_with_an_always_gate(self):
         run = self.to_review()
         code, lines, payload = self.boundary(run, "review", "--verdict", "findings")
@@ -611,6 +624,41 @@ class TestReviewFixes(_ChainBase):
         code, lines, payload = self.call("--status")
         self.assertEqual((code, payload["chains"]), (0, []))
         self.assertFalse([line for line in lines if "unreadable" in line], lines)
+
+    def test_an_interrupted_first_save_leaves_no_run_file(self):
+        with mock.patch.object(plan_chain, "save_state", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.call("--init", "--input", "prompt", "--mode", "unattended")
+        self.assertEqual(list(self.chains_dir.iterdir()), [])
+
+    def test_a_state_file_that_is_not_utf_8_exits_2(self):
+        run = self.init()
+        (self.chains_dir / f"{run}.json").write_bytes(b"\xff\xfe")
+        code, _, payload = self.call("--stop", "--run", run, "--reason", "other", "--detail", "x")
+        self.assertEqual(code, 2, payload)
+        self.assertIn("unreadable", payload["error"])
+
+    def test_a_refused_removal_keeps_the_save_error(self):
+        sim = self.enterContext(simulated_errors())
+        held = sim.side_effect(PermissionError("held"))
+        with mock.patch.object(os, "replace", side_effect=held), mock.patch.object(os, "remove", side_effect=held), \
+                mock.patch("atomic_replace.time.sleep"):
+            code, _, payload = self.call("--init", "--input", "prompt", "--mode", "unattended")
+        self.assertEqual(code, 1, payload)
+        self.assertIn("could not write the chain state file", payload["error"])
+
+    def test_a_refused_later_save_is_an_error_line_and_keeps_the_file(self):
+        run = self.init()
+        path = self.chains_dir / f"{run}.json"
+        before = path.read_bytes()
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(os, "replace", side_effect=sim.side_effect(PermissionError("held"))), \
+                mock.patch("atomic_replace.time.sleep"):
+            code, _, payload = self.call("--stop", "--run", run, "--reason", "other", "--detail", "x")
+        self.assertEqual(code, 1, payload)
+        self.assertIn("held", payload["error"])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual([p.name for p in self.chains_dir.iterdir()], [path.name])
 
 
 class TestStateFile(_ChainBase):

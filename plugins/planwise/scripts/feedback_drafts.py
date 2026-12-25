@@ -83,6 +83,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import frontmatter_parser
+from atomic_replace import discard_temp, replace_retrying
 
 # Errors a config read can raise. PyYAML is optional, so its error type joins only when present.
 try:
@@ -161,9 +162,9 @@ def _write(path: Path, text: str) -> None:
             stream.write(text.encode("utf-8", errors="surrogateescape"))
         if target.exists():
             shutil.copymode(target, tmp)
-        os.replace(tmp, target)
+        replace_retrying(tmp, target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        discard_temp(tmp)
         raise
 
 

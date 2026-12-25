@@ -765,10 +765,40 @@ def test_check_headings_grades_a_scaffolding_master_against_its_own_template(tmp
     target.write_text(_scaffolding_master_text(), encoding="utf-8", newline="\n")
     results = sp.check_headings([target], TEMPLATES)
     assert (results[0]["kind"], results[0]["stray"]) == ("scaffolding-master", [])
-    assert results[0]["h2"] == 13
+    assert results[0]["h2"] == 15
     assert sp.main(["check-headings", str(target)]) == 0
     out = capsys.readouterr().out
     assert "kind=scaffolding-master" in out and "stray=0" in out and "stray_h2=0 files=1" in out
+
+
+SHARED_MASTER_SECTIONS = ("## Execution Ordering", "## Decisions (Locked)")
+
+
+def _master_sections_that_differ(master, scaffolding):
+    """The shared headings that either template lacks, or whose two sections differ."""
+    def sections(template):
+        _pre, secs = sp.split_sections(sp.extract_body(template))
+        return {sp.norm_heading(sec[0]): sec for sec in secs}
+
+    a, b = sections(master), sections(scaffolding)
+    return [h for h in SHARED_MASTER_SECTIONS if h not in a or h not in b or a[h] != b[h]]
+
+
+def test_the_two_master_templates_hold_the_same_ordering_and_decisions_sections():
+    assert _master_sections_that_differ(
+        TEMPLATES / "master-plan.md", TEMPLATES / "scaffolding-master-plan.md") == []
+
+
+@pytest.mark.parametrize("heading, old, new", [
+    ("## Execution Ordering", b"**Declared ordering:**", b"**Declared Ordering:**"),
+    ("## Decisions (Locked)", b"| D1 |", b"| D2 |"),
+])
+def test_the_master_section_parity_check_names_a_changed_section(tmp_path, heading, old, new):
+    data = (TEMPLATES / "scaffolding-master-plan.md").read_bytes()
+    assert data.count(old) == 1
+    changed = tmp_path / "scaffolding-master-plan.md"
+    changed.write_bytes(data.replace(old, new))
+    assert _master_sections_that_differ(TEMPLATES / "master-plan.md", changed) == [heading]
 
 
 def test_check_headings_keeps_grading_a_standard_master_as_master(tmp_path, rendered):

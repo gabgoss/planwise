@@ -105,6 +105,8 @@ REVIEWED_CI_SKIPS = {
         ),
     },
     "linux": {
+        ("tests/test_atomic_replace.py", "a held file blocks a rename on Windows only"),
+        ("tests/test_atomic_replace.py", "a held file blocks a replace on Windows only"),
         (
             "tests/test_config_gen_feedback_keys.py",
             "the checked writer translates newlines per platform",

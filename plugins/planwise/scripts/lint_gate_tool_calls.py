@@ -24,11 +24,26 @@ GREP_TOOL_CALL_RE = re.compile(r"\bGrep\b[^\n]*?\bpattern\s*=\s*(['\"])(.*?)\1")
 GLOB_TOOL_CALL_RE = re.compile(r"\bGlob\b[^\n]*?\bpattern\s*=\s*(['\"])(.*?)\1")
 
 # A backslash-pipe with a word character directly on each side, such as
-# ``a\|b``. That is the shape of an alternation. A backslash-pipe beside
-# whitespace, at the pattern start, or after ``^`` anchors a literal pipe in a
-# markdown table row and is not matched. The ``(?<!\\\w)`` guard keeps a class
-# escape such as ``\w\|`` from counting as a word character.
-ESCAPED_PIPE_ALTERNATION_RE = re.compile(r"(?<=\w)(?<!\\\w)\\\|(?=\w)")
+# ``a\|b``. It is an alternation wherever it sits. The ``(?<!\\\w)`` guard keeps
+# a class escape such as ``\w\|`` from counting as a word character.
+_WORD_ALTERNATION_RE = re.compile(r"(?<=\w)(?<!\\\w)\\\|(?=\w)")
+
+# A backslash-pipe that reads as an alternation beside punctuation. The left
+# side ends a branch: a word, a class escape, an escaped metacharacter, a ``$``
+# anchor, a group or class end, a hyphen, a colon or a closing quote. The right
+# side starts one: a word, a hyphen, a caret, a group or class, an opening
+# quote or an escape. A pipe beside whitespace, ``^`` or an unescaped ``*`` is
+# literal. So are ``"\|"`` and the pipes of a ``-\|-`` table separator.
+ESCAPED_PIPE_ALTERNATION_RE = re.compile(
+    r"""(?!(?<=")\\\|")"""
+    r"""(?:(?<=\w)(?<!\\\w)|(?<=\\[bBdDsSwW()\[\].$*+?])|(?<=[$)\]])"""
+    r"""|(?<=-)(?!\\\|-)|(?<=:)(?<!-:)|(?<=[\w)\]]"))"""
+    r"""\\\|"""
+    r"""(?=[\w\-^(\[]|"[\w\-]|\\[bBdDsSwW$(.\[*])"""
+)
+
+# An escape or a character class, neither of which holds a group or a branch.
+_ESCAPE_OR_CLASS_RE = re.compile(r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]")
 
 # A native ``Glob`` call. The text from one ``Glob`` word to the next (or the
 # end of the line) is one call's argument span.
@@ -74,13 +89,30 @@ def iter_tool_calls(paths, matcher):
                 yield path, number, call
 
 
+def _writes_alternation(pattern: str) -> bool:
+    """True when a backslash-pipe in ``pattern`` was meant as alternation."""
+    if _WORD_ALTERNATION_RE.search(pattern):
+        return True
+    bare = _ESCAPE_OR_CLASS_RE.sub(lambda match: " " * len(match.group(0)), pattern)
+    if "|" in bare:
+        # The author writes alternation as a bare pipe, so the escaped one is literal.
+        return False
+    table_row = pattern.startswith((r"\|", r"^\|"))
+    for match in ESCAPED_PIPE_ALTERNATION_RE.finditer(pattern):
+        before = bare[: match.start()]
+        # In a table-row pattern, only a pipe inside a group is a branch.
+        if not table_row or before.count("(") > before.count(")"):
+            return True
+    return False
+
+
 def grep_alternation_call(line: str):
     """Return the first ``Grep`` call on ``line`` whose pattern writes
     alternation as a backslash-pipe, or ``None``."""
     if "WRONG" in line:
         return None
     for call in GREP_TOOL_CALL_RE.finditer(line):
-        if ESCAPED_PIPE_ALTERNATION_RE.search(call.group(2)):
+        if _writes_alternation(call.group(2)):
             return call.group(0)
     return None
 

@@ -68,13 +68,13 @@ The stage flags of `--boundary`:
 
 `--prompts-denied` passes through to `auto_run.py --init` on a boundary that hands off. Any other boundary ignores it. The chain never infers the flag from its mode.
 
-Exit 2 means the state file is missing, is not valid JSON, has the wrong `schema_version`, lacks a required key, or holds an unknown stage, mode or input class. The script writes nothing on exit 2. A usage error exits 1 and writes nothing.
+Exit 2 means the state file is missing, cannot be read, is not valid JSON, has the wrong `schema_version`, lacks a required key, or holds an unknown stage, mode or input class. The script writes nothing on exit 2. A usage error exits 1 and writes nothing. A refused write, or an unreadable file other than the state file, also exits 1 with an `error` line. A refused save leaves the state file's bytes as they were.
 
 ---
 
 ## State File
 
-`scripts/plan_chain.py` is the only writer of `{plans_dir}/Plan-Chains/<chain id>.json`. The folder holds `.json` files only, so no reader of plan files reads it. The chain id is claimed by an exclusive create. The script writes `<path>.tmp` and then replaces the file. No handler and no hooks module writes the file.
+`scripts/plan_chain.py` is the only writer of `{plans_dir}/Plan-Chains/<chain id>.json`. The folder holds `.json` files only, so no reader of plan files reads it. The chain id is claimed by an exclusive create. The script writes a temporary file beside it and then replaces the file. No handler and no hooks module writes the file.
 
 | Key | Shape |
 |---|---|
@@ -155,7 +155,7 @@ The last-sprint boundary checks four facts, and each failure joins the stop deta
 - the plan's first open session resolves to a next-session command;
 - `--lint-exit` is 0.
 
-A hand-off that succeeds sets stage `done` and records `handoff`. A hand-off that fails stops the chain with `other`.
+A hand-off that succeeds sets stage `done` and records `handoff`. A hand-off that fails stops the chain with `other`. A hand-off that succeeds while the chain file cannot be written exits 1. The auto run exists, and its marker is still the last line.
 
 A sprint record is written only after its boundary's checks pass and any hand-off succeeds, so a stopped last-sprint boundary leaves that sprint unrecorded and the resumed Author Turn runs it again.
 

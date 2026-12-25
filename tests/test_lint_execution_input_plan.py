@@ -433,6 +433,13 @@ def test_threshold_alignment_within_ten_percent_is_clean(tmp_path, capsys):
     assert "threshold-alignment: 1 subject(s), 0 finding(s)" in out
 
 
+def test_threshold_alignment_counts_a_nested_budget_section_once(tmp_path, capsys):
+    files = edited(part1=("## Section 1: Token Budget\n\n", "## Section 1: Token Budget\n\n### Budget rows\n\n"))
+    code, out = run(tmp_path, capsys, files)
+    assert code == 0, out
+    assert "threshold-alignment: 1 subject(s), 0 finding(s)" in out
+
+
 # --------------------------------------------------------------------------- cross-tier-propagation
 
 
@@ -534,6 +541,40 @@ def test_token_reconciliation_without_a_plan_ei_total_is_no_subject(tmp_path, ca
     assert findings(out, "token-reconciliation") == []
 
 
+def test_token_reconciliation_ignores_sessions_in_the_sprint_title(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, edited(plan=("# XYZ Sprint 02 Plan", "# Sprint 02: WriterAndSessions")))
+    assert code == 0, out
+    assert "token-reconciliation: 3 subject(s), 0 finding(s)" in out
+    assert "threshold-alignment: 1 subject(s), 0 finding(s)" in out
+
+
+def test_session_rows_read_only_the_level_two_sessions_heading(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, edited(plan=("## Sessions\n", "## Sessions\n\n### Sessions detail\n")))
+    assert code == 0, out
+    assert "token-reconciliation: 3 subject(s), 0 finding(s)" in out
+
+
+@pytest.mark.parametrize(
+    "heading", ["## 2. Sessions", "## **Sessions**", "## __Sessions__", "## Section 2: Sessions", "## §2 Sessions"]
+)
+def test_session_rows_read_a_numbered_or_bold_sessions_heading(tmp_path, capsys, heading):
+    code, out = run(tmp_path, capsys, edited(plan=("## Sessions", heading)))
+    assert code == 0, out
+    assert "token-reconciliation: 3 subject(s), 0 finding(s)" in out
+
+
+def test_a_sprint_plan_with_no_session_rows_is_noted(tmp_path, capsys):
+    out = run(tmp_path, capsys, edited(plan=("## Sessions", "## Sprint Sessions")))[1]
+    for word in ("threshold-alignment", "token-reconciliation"):
+        assert any(line.startswith(word) and plan_rules.NO_SESSIONS_NOTE in line for line in out.splitlines()), out
+
+
+def test_threshold_alignment_ignores_budget_in_the_ei_title(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, edited(part1=("Part 1: Header", "Part 1: Header and Budget")))
+    assert code == 0, out
+    assert "threshold-alignment: 1 subject(s), 0 finding(s)" in out
+
+
 def test_token_reconciliation_ignores_a_sprint_figure_of_another_kind(tmp_path, capsys):
     """A line naming the EI and a plan total is not an EI total (the real-run false match)."""
     other_kind = "EI Part 3 sections were measured, so the plan total reads ~100K."
@@ -620,6 +661,17 @@ def test_cross_sprint_touch_fires_without_a_step_one_gate(tmp_path, capsys):
 
 def test_cross_sprint_touch_fires_on_an_unordered_pair_without_the_row(tmp_path, capsys):
     code, out = run(tmp_path, capsys, edited(plan=("| prior |", "| unordered |")))
+    assert code == 1
+    lines = findings(out, "cross-sprint-touch")
+    assert len(lines) == 1 and "MUST NOT run concurrently" in lines[0], out
+
+
+def test_cross_sprint_touch_reads_a_nested_touch_table_once(tmp_path, capsys):
+    files = edited(plan=("| prior |", "| unordered |"))
+    heading = "## Cross-Sprint File Touches\n\n"
+    assert heading in files["plan"]
+    files["plan"] = files["plan"].replace(heading, heading + "### Cross-Sprint File Touches, Sprint 01\n\n")
+    code, out = run(tmp_path, capsys, files)
     assert code == 1
     lines = findings(out, "cross-sprint-touch")
     assert len(lines) == 1 and "MUST NOT run concurrently" in lines[0], out

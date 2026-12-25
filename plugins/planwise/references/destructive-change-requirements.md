@@ -1,5 +1,5 @@
 ---
-description: Destructive-path and config-gated change requirements — interaction-matrix spec, independent test authorship, gated-branch pin discipline, pre-commit adversarial review, a lexical scorer's absent verdict is not evidence of absence (adjudicate before the writer runs), a similarity heuristic may only escalate in refuse-by-default tooling, and review convergence gated on consequence classes rather than severity labels, what the adversarial review must be told (seven case classes, the fix-diff review and the stopping rule), and an exemption modelled on a reference check copies the whole refusal condition, a destructive-step guard is verified through the producer of its condition, not by a read or an injected input, and a rollback-protected test cites a search of the callee's commit calls, the fix of a destructive finding is reviewed again on its own diff, and a fix that replaces a library primitive lists the error, platform and predicate semantics the primitive gave
+description: Destructive-path and config-gated change requirements — interaction-matrix spec, independent test authorship, gated-branch pin discipline, pre-commit adversarial review, a lexical scorer's absent verdict is not evidence of absence (adjudicate before the writer runs), a similarity heuristic may only escalate in refuse-by-default tooling, and review convergence gated on consequence classes rather than severity labels, what the adversarial review must be told (seven case classes, the fix-diff review and the stopping rule), and an exemption modelled on a reference check copies the whole refusal condition, a destructive-step guard is verified through the producer of its condition, not by a read or an injected input, and a rollback-protected test cites a search of the callee's commit calls, the fix of a destructive finding is reviewed again on its own diff, and a fix that replaces a library primitive lists the error, platform and predicate semantics the primitive gave, and a plan whose design adds or widens a destructive disposition schedules the review task, fix round and re-review and prices them
 consult-when: A branch can DELETE, OVERWRITE, MIGRATE, PRUNE or SWEEP user data — interaction-matrix spec, independent tests, adjudicating a lexical scorer's absent verdict before the writer runs, an escalate-only similarity heuristic, adversarial review gated on consequence classes, and an exemption that copies the whole refusal condition, a guard before a destructive step whose evidence is a read, a "reasoned" label or an injected input, and the producer of a guard's condition, a test that writes to or deletes from a real data store and relies on rollback for cleanup
 ---
 
@@ -12,7 +12,7 @@ consult-when: A branch can DELETE, OVERWRITE, MIGRATE, PRUNE or SWEEP user data 
 
 ## 10. Destructive-Path & Config-Gated Change Requirements
 
-*Applies to any task that adds or extends a branch which can DELETE, OVERWRITE, MIGRATE, PRUNE, or SWEEP user data or user customizations. For such code the ordinary per-task gates — lint clean, unit suite green, smoke passing, self-containment greps empty — certify nothing about the inputs and adjacent states nobody named. These requirements are a chain, not duplicates: §10.1 makes the spec cover the whole interaction matrix; §10.2 has an independent test task re-derive the contract; §10.3 pins the gated branch without disturbing default-path evidence; §10.4 backstops all three with an adversarial review before the commit, or, when the gate is DEFERRED, before the first live execution. §10.5 to §10.7 cover a destructive path that a similarity score or a severity label steers: §10.5 says a lexical scorer's "absent" verdict is not evidence of absence, so a semantic adjudicator runs before the writer; §10.6 says a similarity heuristic may only escalate toward refusal; §10.7 gates a review loop's convergence on consequence classes, not on severity labels. §10.8 and §10.9 cover what a review and a guard author each miss when the author of the feature also wrote its fixtures: §10.8 names the case classes the review brief must carry, requires a review of a fix diff, and sets the stopping rule. §10.9 says an exemption modelled on a reference check copies that check's whole refusal condition. §10.10 covers the guard itself: a guard before a destructive step is verified through the producer of its condition, not by a read of the guard or a test that injects the condition's value. §10.11 covers a test whose safety rests on a rollback: it cites a search of the callee's commit calls, because a rollback protects only a callee that does not commit. §10.12 covers the fix itself: each fix round's diff is reviewed again before commit, and a fix that replaces a library primitive first lists the semantics the primitive gave.*
+*Applies to any task that adds or extends a branch which can DELETE, OVERWRITE, MIGRATE, PRUNE, or SWEEP user data or user customizations. For such code the ordinary per-task gates — lint clean, unit suite green, smoke passing, self-containment greps empty — certify nothing about the inputs and adjacent states nobody named. These requirements are a chain, not duplicates: §10.1 makes the spec cover the whole interaction matrix; §10.2 has an independent test task re-derive the contract; §10.3 pins the gated branch without disturbing default-path evidence; §10.4 backstops all three with an adversarial review before the commit, or, when the gate is DEFERRED, before the first live execution. §10.5 to §10.7 cover a destructive path that a similarity score or a severity label steers: §10.5 says a lexical scorer's "absent" verdict is not evidence of absence, so a semantic adjudicator runs before the writer; §10.6 says a similarity heuristic may only escalate toward refusal; §10.7 gates a review loop's convergence on consequence classes, not on severity labels. §10.8 and §10.9 cover what a review and a guard author each miss when the author of the feature also wrote its fixtures: §10.8 names the case classes the review brief must carry, requires a review of a fix diff, and sets the stopping rule. §10.9 says an exemption modelled on a reference check copies that check's whole refusal condition. §10.10 covers the guard itself: a guard before a destructive step is verified through the producer of its condition, not by a read of the guard or a test that injects the condition's value. §10.11 covers a test whose safety rests on a rollback: it cites a search of the callee's commit calls, because a rollback protects only a callee that does not commit. §10.12 covers the fix itself: each fix round's diff is reviewed again before commit, and a fix that replaces a library primitive first lists the semantics the primitive gave. §10.13 covers the plan: a design that adds or widens a destructive disposition schedules a review task, a fix round and a re-review, each priced.*
 
 ### 10.1 Enumerate the config-interaction matrix in the spec
 
@@ -453,6 +453,60 @@ def is_link(p):                                    # symlink and mount-point tag
 ```
 
 **Applies to** every fix round for a finding on a delete, overwrite, migrate, prune or sweep path. It also applies to any change that replaces `rglob`, `os.walk`, `shutil.rmtree` or a `Path.is_*` predicate with hand-written traversal, most of all Windows link handling (symlinks, junctions and cloud reparse points).
+
+### 10.13 Plan the Review Layer When a Design Adds a Destructive Disposition
+
+> [!constraint] A design that adds or widens a delete, overwrite, migrate, prune or sweep branch schedules its review rounds as tasks
+> §10.4 and §10.12 act at run time and at review. A plan that schedules no task for them meets them at closeout. The rounds are then unplanned and unpriced, and the estimate grows after the user approved it.
+>
+> WRONG — the plan ends at the suite, and the review arrives at closeout:
+> ```text
+> T1 write the path -> T2 tests -> T3 verification sweep and live run
+> ```
+> CORRECT — the review layer sits between the last destructive write and the first proof:
+> ```text
+> T1 write the path -> T2 tests -> T3 REVIEW-D -> T4 fix round -> T5 re-review -> T6 verification sweep and live run
+> ```
+
+The layer has three tasks:
+
+| Task | Runs in | Work |
+|---|---|---|
+| REVIEW-D | main session, asks the user | Write the §10.8 brief that names each destructive surface, then wait for the user's `/code-review ultra` run |
+| Fix round | the session's Execution Strategy | Verify each finding, fix the confirmed ones, and write each regression test to fail on a pre-fix copy first |
+| Re-review | main session, runs a skill | Run a local `/code-review` on the fix diff's changed write paths, and stop per §10.7 |
+
+Seven rules place, price and mark the layer:
+
+- **Cite.** Each task that adds or widens such a branch lists this file in its Required Context, on a row scoped to the sections that apply, §10.1 at least.
+- **Gate.** The Orchestration and Recovery files keep the `User-Action Gate` section. Its row names the brief and the `/code-review ultra` command under Hands the User, and the fix-round task under Blocks Task.
+- **Order.** REVIEW-D depends on the last task that writes a destructive path. Every measure, proof, verification-sweep or first-live-execution task of the layer's session depends on the re-review task.
+- **Later session.** The layer may sit in the session that owns the first live execution. The session that writes the path then records `DEFERRED (user action required)` and routes the flag as §10.4 states. It may run its own tests and sweep, and it never runs the path live.
+- **Price.** Each of the three tasks is a Session Task List row inside Total Estimated. Price the fix round from the destructive files and their tests.
+- **One pair.** The plan schedules one fix round and one re-review. The layer's own fix round needs no second layer.
+- **Further rounds.** A re-review that confirms a finding in a §10.7 blocking class makes another fix and review round mandatory (§10.12). Record and price that round as a Scope-Expansion Decision ([`read-confirm-act-protocol.md`](read-confirm-act-protocol.md) §1.2). The decision never waives the round.
+
+Enforced by: plan-lint Check 94 (`scripts/lint_gate_checks_destructive.py`). It warns when a session's task file cites this file, and no `User-Action Gate` row of that session, or of a later session of the plan, names `/code-review ultra` under Hands the User. It reads neither the layer's order, its price nor the paths a later review covers, and it misses a destructive task that cites no reference.
+
+#### Reviewer Check 144 — Destructive Disposition With No Planned Review Layer
+
+- **Severity / Role / Type:** ERROR | Task Reviewer and Destructive-Path Reviewer | NEW
+- **What:** A plan with a task that adds or widens a delete, overwrite, migrate, prune or sweep branch MUST schedule the three tasks of §10.13. They come before the first live execution and before every proof of their own session, and the session estimate prices them.
+- **Detection:**
+  1. List the tasks whose Objective or Execution Steps add or widen such a branch. A task that only tests the path against fixtures is not one. A plan with no such task has no finding.
+  2. Find the REVIEW-D, fix-round and re-review tasks, in the same session or in the session that owns the first live execution. Flag each task that is absent.
+  3. Flag a measure, proof, verification-sweep or first-live-execution task of the layer's session that does not depend on the re-review task. Flag a live run of the path in an earlier session. Flag a REVIEW-D task that can run before the last destructive write.
+  4. Flag a layer with no `User-Action Gate` row that blocks the fix-round task.
+  5. Flag a layer task that has no Session Task List row inside Total Estimated.
+  6. Flag a plan that puts a local `/code-review` in the place of the user's `/code-review ultra` (§10.4).
+  7. Flag a task from step 1 whose Required Context holds no row for this file.
+- **Finding template:**
+```
+[ERROR] Destructive disposition with no planned review layer
+File: {Orchestration or task file path} | Location: {the task that adds or widens the disposition}
+Issue: {task id} adds or widens {disposition} and the plan {schedules no review layer | omits {REVIEW-D | fix round | re-review} | runs {task id} before the re-review | has no User-Action Gate row | does not price {task} | substitutes a local review for /code-review ultra | names no Required Context row for the reference}
+Fix: Schedule the three tasks, order every proof and first live execution after the re-review, price each task, and list the reference in each such task's Required Context, per references/destructive-change-requirements.md §10.13 | Confidence: HIGH
+```
 
 ---
 

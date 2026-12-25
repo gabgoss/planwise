@@ -31,6 +31,7 @@ from backlog_loop import DECISION_HEADING
 from constants import CLOSED_STATUSES, VALID_STATUSES
 from doctor_audits import _load_project_config
 from frontmatter_parser import parse_frontmatter_map, split_frontmatter_block
+from item_frontmatter import strip_comment_lines, text_level_value
 from score_backlog import TEMPLATE_SECTION_HEADINGS
 
 # The 12 keys of the Field Definitions table in `templates/backlog-item.md`.
@@ -134,8 +135,13 @@ def _read(path: Path):
     block = split_frontmatter_block(text)
     if block is None:
         return None
-    fm = parse_frontmatter_map(block[0])
-    return None if fm is None else (fm, block[1])
+    fm = parse_frontmatter_map(strip_comment_lines(block[0]))
+    if fm is None:
+        return None
+    for key in ("status", "title"):  # read as the index scan reads them, so both agree on a closed item
+        if key in fm:
+            fm[key] = text_level_value(key, fm[key])
+    return fm, block[1]
 
 
 def _grade(fm: dict, body: str) -> dict:

@@ -26,6 +26,14 @@ except ImportError as exc:
     ) from exc
 
 try:
+    from atomic_replace import replace_retrying
+except ImportError as exc:
+    raise ImportError(
+        "atomic_replace is required for artifact_upgrade's verdict-cache retire step; "
+        "the scripts/ directory appears to be partially installed"
+    ) from exc
+
+try:
     from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
 except ImportError as exc:
     raise ImportError(
@@ -958,9 +966,7 @@ def _retire_verdicts_cache(verdicts_path: Path, note: str) -> None:
         return
     try:
         consumed_path = verdicts_path.with_name("verdicts.json.consumed")
-        if consumed_path.exists():
-            consumed_path.unlink()
-        verdicts_path.rename(consumed_path)
+        replace_retrying(verdicts_path, consumed_path)
         print(f"Verdict cache {note}: renamed to {consumed_path.name}")
         print()
     except OSError as exc:

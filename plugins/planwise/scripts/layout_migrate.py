@@ -26,13 +26,12 @@ points cannot drift. Every function here follows four rules:
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
-import shutil
 from pathlib import Path
 
 import config_loader
 import install_check
+from atomic_replace import move_retrying, rename_retrying
 
 # The old and the new names. The old names are the only place they still appear.
 LEGACY_PLAN_BUILD = "plan-build"
@@ -82,7 +81,7 @@ def _move_file(src: Path, dst: Path) -> str | None:
         return "a file with this name is already at the destination"
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
+        move_retrying(src, dst)
     except OSError as exc:
         return f"move failed: {' '.join(str(exc).split())}"
     return None
@@ -101,6 +100,17 @@ def _prune_empty(folder: Path) -> None:
         folder.rmdir()
     except OSError:
         pass
+
+
+def _make_folder(folder: Path, report: LayoutReport) -> bool:
+    """Create `folder`. When that fails, mark `report` as kept, say why and return False."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        report.state = "kept"
+        report.note = f"cannot create the folder, so nothing moved: {' '.join(str(exc).split())}"
+        return False
+    return True
 
 
 def _merge_tree(src: Path, dst: Path, report: LayoutReport) -> None:
@@ -127,8 +137,7 @@ def migrate_plan_build(planwise_dir: Path, plans_dir: Path, create_missing: bool
 
     if not src.is_dir():
         existed = dst.is_dir()
-        if create_missing:
-            dst.mkdir(parents=True, exist_ok=True)
+        if create_missing and _make_folder(dst, report):
             report.state = "already present" if existed else "created"
         return report
 
@@ -136,14 +145,15 @@ def migrate_plan_build(planwise_dir: Path, plans_dir: Path, create_missing: bool
         count = _count_files(src)
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            os.rename(src, dst)
+            rename_retrying(src, dst)
         except OSError:
-            pass  # a lock on the folder: fall through to the file-by-file merge
+            pass  # the folder cannot move as one: fall through to the file-by-file merge
         else:
             report.state, report.moved = "moved", count
             return report
 
-    dst.mkdir(parents=True, exist_ok=True)
+    if not _make_folder(dst, report):
+        return report
     _merge_tree(src, dst, report)
     report.state = "merged" if (report.moved or report.left) else "already present"
     return report
@@ -244,8 +254,10 @@ def migrate_feedback_drafts(planwise_dir: Path, config_path: Path) -> LayoutRepo
         return LayoutReport("Feedback drafts", "kept", dst,
                             note=f"the main checkout has no planwise folder at {main_root}; nothing moved")
 
-    dst.mkdir(parents=True, exist_ok=True)
     report = LayoutReport("Feedback drafts", "moved", dst)
+    if not _make_folder(dst, report):
+        report.left.extend(leftovers)
+        return report
     if legacy.is_dir():
         _merge_tree(legacy, dst, report)
     for path in loose:

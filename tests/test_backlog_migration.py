@@ -13,6 +13,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import atomic_replace
 import backlog_migration as bm
 import config_loader
 import generate_backlog_index as gen
@@ -498,7 +499,7 @@ def test_replace_is_retried_on_permission_error_then_succeeds(tmp_path, monkeypa
             raise simulated.error(PermissionError("simulated: another process holds the target open"))
         real(src, dst)
     monkeypatch.setattr(os, "replace", flaky)
-    monkeypatch.setattr(bm.time, "sleep", pauses.append)
+    monkeypatch.setattr(atomic_replace.time, "sleep", pauses.append)
     bm._write_atomic(target, b"restored")
     assert target.read_bytes() == b"restored" and len(calls) == 3 and len(pauses) == 2
     assert [p.name for p in tmp_path.iterdir()] == ["held.md"]
@@ -513,10 +514,10 @@ def test_replace_retry_is_bounded_and_never_writes_in_place(tmp_path, monkeypatc
         calls.append(dst)
         raise simulated.error(PermissionError("simulated: another process holds the target open"))
     monkeypatch.setattr(os, "replace", always)
-    monkeypatch.setattr(bm.time, "sleep", pauses.append)
+    monkeypatch.setattr(atomic_replace.time, "sleep", pauses.append)
     with pytest.raises(PermissionError):
         bm._write_atomic(target, b"restored")
-    assert len(calls) == bm.REPLACE_ATTEMPTS and len(pauses) == bm.REPLACE_ATTEMPTS - 1
+    assert len(calls) == atomic_replace.REPLACE_ATTEMPTS and len(pauses) == atomic_replace.REPLACE_ATTEMPTS - 1
     assert target.read_bytes() == b"live" and [p.name for p in tmp_path.iterdir()] == ["held.md"]
 
 
