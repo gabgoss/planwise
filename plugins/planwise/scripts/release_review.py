@@ -137,7 +137,8 @@ _SOURCE_RE = re.compile(r"\*\*Source:\*\* (request|design|item) `.*`(?: \(added 
 _CAPTURED_RE = re.compile(r"\*\*Captured:\*\* ([0-9]{4}-[0-9]{2}-[0-9]{2})")
 _PATH_IN_ERROR_RE = re.compile(r"(?::|\bat|\bin)?\s+(?:['\"]|\S*[\\/]).*")
 _STATUS_RE = re.compile(r"\*\*(?:Session )?Status:\*\*[ \t]*(.*)")
-_NOT_STARTED_RE = re.compile(r"\Z|NOT STARTED|PENDING|PLANN|READY|DRAFT")  # a status word nobody knows counts as started
+# The status words of a plan that nobody runs yet. A word that nobody knows counts as started.
+_NOT_STARTED_RE = re.compile(r"\Z|NOT STARTED|PENDING|PLANN|READY|DRAFT|REVIEWED|APPROVED|NEEDS FIXES")
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _LINK_RE = re.compile(r"\[[^\]]*\]\(<?([^)>]*)>?\)")
 

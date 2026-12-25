@@ -928,6 +928,11 @@ class RepositoriesTest(ReviewCase):
         named = text.replace("\n**Requirements:** none", "\n**Requirements:** ../../Sample/ABC-Requirements.md", 1)
         master.write_text(named, encoding="utf-8")
         self.assertEqual(self.add(project, "--refresh"), (0, ["nothing was missing"]))
+        for word in ("PLANNING", "REVIEWED", "APPROVED", "NEEDS_FIXES"):  # /planwise review writes the last three
+            with self.subTest(word):
+                master.write_text(named.replace("**Status:** READY_TO_EXECUTE", f"**Status:** {word}", 1), encoding="utf-8")
+                self.assertEqual(self.add(project, "--refresh"), (0, ["nothing was missing"]))
+        master.write_text(named, encoding="utf-8")
         recovery, orchestration = (min(folder.glob(f"*/*/*-{name}.md")) for name in ("Recovery", "Orchestration"))
         cases = (
             (master, "| \u23f3 NOT STARTED | - | - |", "| \u2705 COMPLETE | - | - |"),
