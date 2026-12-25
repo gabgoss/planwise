@@ -70,6 +70,14 @@ This step decides whether Steps 4 and 5 run in this session (inline) or dispatch
 | factor 2 | each source is read once and written back as Execution Input plus Deferred log | Step 4.5: retention ≥ 95 % passes, so reads plus writes are at least 1.95 × `S_src`, rounded to 2 |
 | `practical_session_limit` | 400,000 on a 1M window, 100,000 on a 200K window | `references/session-context-budget.md` §5. Read the window from `config.yaml` `context.context_window`, never a hard-coded number |
 
+**Compute it with the script.** Never work out the totals, a sprint's fit or the scaffold units by hand. Run `python "{plugin_root}/scripts/scaffold_confirm.py" --config {planwise_root}/config.yaml` with the decomposition on standard input, so no file is written before the CONFIRM. A sprint's `primary` and `reference` lists are its source paths by `source_map` scope, as defined below. `next` is the first plan file to write:
+
+```
+{"plan": "<name (ABBREV)>", "next": "<path>", "sprints": [{"id": "S01", "primary": ["<source>"], "reference": ["<source>"], "sessions": [{"id": "01", "tasks": 3}]}]}
+```
+
+It prints Step 4's block, with the `FAN_OUT:` line and, on a fan-out pass, the `AGENT_FIT:` and `SCAFFOLD_UNITS:` lines. After a `split` verdict, split that sprint and run it again.
+
 **The number.** On a 1M window the pass fans out when `S_src` exceeds **200,000 tokens** (400,000 / 2). On a 200K window it fans out when `S_src` exceeds **50,000 tokens** (100,000 / 2).
 
 **The estimate is a floor.** `2 × S_src` omits the plan files the pass writes and the templates it reads. A pass just under the threshold can still exceed the limit, so record the floor, never a claim that the pass fits.
@@ -98,7 +106,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 
 ## Scaffolding Step 4: Create Execution Inputs
 
-**Write CONFIRM (before the first plan file):** Before writing any plan file (Master Plan, Execution Input, Sprint Plan, Orchestration, Recovery, task file, `Outputs/`), output this block and wait for approval. No mode waives it, Auto Mode included.
+**Write CONFIRM (before the first plan file):** Before writing any plan file (Master Plan, Execution Input, Sprint Plan, Orchestration, Recovery, task file, `Outputs/`), run Step 3.5's script and write its output, the block below, as your reply text. Then wait for approval. No mode waives it, Auto Mode included.
 
 > [!template] Scaffolding Write Confirmation
 > ```
@@ -106,7 +114,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 > Plan: {plan name + abbreviation}
 > Expected outputs: 1 Master Plan + N Execution Inputs + M Sprint Plans
 > Per-sprint session count: Sprint-{XX}: K1 sessions, Sprint-{YY}: K2 sessions, ...
-> Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Sprint Plans)
+> Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Sprint Plans + Sprint Signoffs)
 > FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | inline
 > AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over   (fan-out only, one line per sprint)
 > SCAFFOLD_UNITS: {sprint id} U{k} | {session ids, or close} | <n> files   (fan-out only, one line per unit)
@@ -114,7 +122,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 > ```
 
 <!-- AUTO-MODE: critical -->
-Use `AskUserQuestion`: "Write these {F} plan files?"
+Use `AskUserQuestion`. The question holds the block's `FAN_OUT:`, `AGENT_FIT:` and `SCAFFOLD_UNITS:` lines, copied from the script's output, then "Write these {F} plan files?". A person may see only the question, so a summary of those lines does not meet this gate.
 
 Then follow the path Step 3.5 chose. This CONFIRM comes first on both paths, and no file is written before it.
 

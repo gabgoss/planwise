@@ -435,6 +435,20 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
             requirements = _read(PLUGIN / "references" / "session-plan-requirements.md")
             self.assertIn("per planned unit", requirements)
 
+    def test_the_write_confirmation_is_computed_and_reaches_the_question(self):
+        """A run skipped a hand-filled block and asked a paraphrase, so no fit or unit line reached the person."""
+        handler = _read(HANDLER)
+        step = handler.split("## Scaffolding Step 3.5", 1)[1].split("## Scaffolding Step 4:", 1)[0]
+        confirm = handler.split("## Scaffolding Step 4:", 1)[1].split("### ", 1)[0]
+        with self.subTest(check="the script computes the lines"):
+            self.assertIn("scripts/scaffold_confirm.py", step)
+        with self.subTest(check="the block is printed"):
+            self.assertIn("write its output, the block below, as your reply text", confirm)
+        with self.subTest(check="the question holds the lines"):
+            ask = next(line for line in confirm.splitlines() if "`AskUserQuestion`" in line)
+            for line_name in ("`FAN_OUT:`", "`AGENT_FIT:`", "`SCAFFOLD_UNITS:`"):
+                self.assertIn(line_name, ask)
+
     def test_the_sprint_wide_files_wait_for_the_session_units(self):
         """The Sprint Plan and the Sprint Signoff cite step numbers and gates from the
         task files, so a unit that writes them beside the units writing those tasks has
