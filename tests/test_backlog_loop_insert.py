@@ -532,8 +532,9 @@ class TestInsertRunFile(_InsertBase):
 
         queued, filed = text.split("Queued during this run:", 1)[1], text.split("Filed during this run", 1)[1]
         self.assertIn("  010  (from 007)", queued)
-        self.assertIn("011", filed)
-        self.assertNotIn("010", filed.split("Queued during this run:", 1)[0])
+        # The text also holds the run id, a time stamp that can contain any three digits, so match the rows.
+        self.assertIn("  011  Item 011", filed)
+        self.assertNotIn("  010  ", filed.split("Queued during this run:", 1)[0])
 
     def test_the_summary_table_lists_the_rows_in_the_order_they_ran(self):
         payload = self.init("--mode", "all")
