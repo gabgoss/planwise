@@ -46,7 +46,7 @@ After outputting, use `AskUserQuestion` tool: "Ready to proceed with [next actio
 > CONTEXT LOADED
 > File: PRJ-S01-02-Orchestration.md, PRJ-S01-02-Recovery.md
 > Current State: IN_PROGRESS — Task 01 complete, Task 02 pending
-> Last Completed: PRJ-S01-02-01 (Haiku-ValidateInputs) — inputs verified
+> Last Completed: PRJ-S01-02-01 (Haiku-ListInputs) — inputs listed
 > Next Action: Execute PRJ-S01-02-02-Sonnet-ImplementFeature.md
 > ```
 

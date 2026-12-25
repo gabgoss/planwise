@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
-FOLDERS = ("references", "templates", "handlers", "agents", "skills")
 TABLE_FILES = {
     "references/session-context-budget.md",
     "references/session-planning-protocol.md",
@@ -17,8 +16,8 @@ TABLE_FILES = {
 NAMING_FILES = ("handlers/plan.md", "references/session-planning-protocol.md")
 GRADING = "grading work against its requirements"
 GRADING_WORDS = re.compile(r"\b(validat|verif|grad|review|audit)\w*", re.IGNORECASE)
-BAD_NAME_START = ("Verify", "Validate", "Review", "Grade")
-HAIKU_NAME = re.compile(r"-Haiku-([A-Za-z]+)\.md")
+BAD_NAME_START = ("Verif", "Validat", "Review", "Grade", "Audit")
+HAIKU_NAME = re.compile(r"\bHaiku-([A-Za-z]+)")  # in a file name, and as a bare task name
 
 # The texts before the change, typed as literals for the known-bad arm.
 OLD_HAIKU_ROWS = (
@@ -31,7 +30,12 @@ OLD_OPUS_ROWS = (
     "> | Architecture, complex decisions | **Opus** | Data model design, trade-offs, analysis |",
     "| **Opus** | Architecture decisions, trade-offs, complex analysis |",
 )
-OLD_EXAMPLE_NAME = "PI-S01-01-01-Haiku-Verify.md"
+OLD_EXAMPLE_NAMES = (
+    "PI-S01-01-01-Haiku-Verify.md",
+    "MPW-S01-01-01-Haiku-ValidatePartContent.md",
+    "> Last Completed: PRJ-S01-02-01 (Haiku-ValidateInputs)",
+    "> | 1    | Haiku-ValidateInputs        | COMPLETE | 2026-02-17 13:45 |",
+)
 
 
 def row_cells(line):
@@ -68,11 +72,8 @@ def opus_row_problems(line):
 
 
 def example_name_problems(name):
-    """Name what is wrong with a Haiku task file name."""
-    match = HAIKU_NAME.search(name)
-    if match and match.group(1).startswith(BAD_NAME_START):
-        return ["Haiku example name is a verification task"]
-    return []
+    """Name what is wrong with each Haiku task name of a text."""
+    return [f"{stem} is a verification task" for stem in HAIKU_NAME.findall(name) if stem.startswith(BAD_NAME_START)]
 
 
 def read_lines(relative):
@@ -80,8 +81,7 @@ def read_lines(relative):
 
 
 def shipped_markdown():
-    for folder in FOLDERS:
-        yield from sorted((PLUGIN_ROOT / folder).rglob("*.md"))
+    yield from sorted(PLUGIN_ROOT.rglob("*.md"))
 
 
 def rows_with_cell(cell):
@@ -134,14 +134,17 @@ class TestNamingExamples(unittest.TestCase):
                 names.append(cells[2])
         self.assertEqual(len(set(names)), 1)
 
-    def test_no_haiku_file_name_is_a_verification_task(self):
-        for relative in NAMING_FILES:
+    def test_no_haiku_task_name_is_a_verification_task(self):
+        named = set()
+        for path in shipped_markdown():
+            relative = path.relative_to(PLUGIN_ROOT).as_posix()
+            text = path.read_text(encoding="utf-8-sig")
+            if HAIKU_NAME.search(text):
+                named.add(relative)
             with self.subTest(file=relative):
-                text = "\n".join(read_lines(relative))
-                found = HAIKU_NAME.findall(text)
-                self.assertTrue(found)
-                for stem in found:
-                    self.assertEqual(example_name_problems(f"-Haiku-{stem}.md"), [])
+                self.assertEqual(example_name_problems(text), [])
+        self.assertLessEqual({*NAMING_FILES, "examples/sample-scaffolding-output.md", "references/read-confirm-act-protocol.md",
+                              "references/session-execution-protocol.md"}, named)
 
 
 class TestKnownBadArm(unittest.TestCase):
@@ -155,8 +158,10 @@ class TestKnownBadArm(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertTrue(opus_row_problems(row))
 
-    def test_old_example_name_fails(self):
-        self.assertTrue(example_name_problems(OLD_EXAMPLE_NAME))
+    def test_old_example_names_fail(self):
+        for name in OLD_EXAMPLE_NAMES:
+            with self.subTest(name=name):
+                self.assertTrue(example_name_problems(name))
 
 
 if __name__ == "__main__":

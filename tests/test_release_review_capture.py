@@ -48,7 +48,7 @@ OFF_LINE = "skipped: context.release_review is off"
 
 
 def git(folder, *args):
-    done = subprocess.run(["git", *args], cwd=folder, capture_output=True, text=True, check=True)
+    done = subprocess.run(["git", *args], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     return done.stdout.strip()
 
 
@@ -233,6 +233,29 @@ def test_second_plan_with_the_same_name_keeps_the_first_copy(project):
     assert project.copy.read_bytes() == before
 
 
+def test_a_plan_that_was_never_built_keeps_its_copy(project):
+    """A capture and a spec with no plan folder: the same plan goes on with `add-request`."""
+    project.captured("--request-file", "-", stdin=REQUEST)
+    _write_spec(project.bodies, make_spec())
+    before = project.copy.read_bytes()
+    for extra in ([], ["--supersede"]):
+        code, lines = project.capture("--request-file", "-", *extra, stdin=NOTES)
+        assert code == 1, lines
+        assert "beside the spec of a plan that was never built" in lines[-1]
+        assert "add-request" in lines[-1] and "choose another plan name" in lines[-1]
+        assert project.copy.read_bytes() == before
+    (row,) = [line for line in capture_step().splitlines() if "never built" in line]
+    assert "The same: bind it, then item 4 with the new words" in row and "Another: the next row" in row
+    code, lines = cli("release_review.py", "add-request", "--config", project.config, "--copy", project.copy,
+                      "--request-file", "-", stdin=NOTES)
+    assert (code, project.blocks()) == (0, [REQUEST, NOTES]), lines
+
+
+def test_a_repository_is_filled_in_with_no_folder_named(project):
+    project.captured("--request-file", project.request)
+    assert project.add_repo() == ["nothing was missing"]
+
+
 def superseded(project):
     """The bytes of each copy that was set aside in the bodies folder."""
     return [path.read_bytes() for path in sorted(project.bodies.glob("*superseded*"))]
@@ -273,12 +296,17 @@ def test_later_words_of_the_person_are_added_to_the_copy(project):
     assert project.copy.read_bytes() == data
 
 
-def test_later_folder_in_a_nested_repository_keeps_the_first_base(project):
+@pytest.mark.parametrize("date", [None, "2020-01-01T00:00:00Z"], ids=["made-after-the-capture", "older"])
+def test_later_folder_in_a_nested_repository_keeps_the_first_base(project, monkeypatch, date):
+    """The plan may have made a repository that is younger than the capture, so all of it is a change."""
     project.captured("--request-file", project.request, "--folder", project.root / "src")
     project.commit()  # a finished sprint
+    if date:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", date)
     kit, head = project.nested()
-    assert project.add_repo("--folder", kit / "new" / "part") == [f"added: vendor/kit {head}"]
-    assert project.header("Base commit") == [f"`.` {project.head}", f"`vendor/kit` {head}"]
+    base = head if date else git(kit, "hash-object", "-t", "tree", "--stdin")  # standard input is empty
+    assert project.add_repo("--folder", kit / "new" / "part") == [f"added: vendor/kit {base}"]
+    assert project.header("Base commit") == [f"`.` {project.head}", f"`vendor/kit` {base}"]
     assert project.blocks() == [REQUEST]
 
 
@@ -406,6 +434,51 @@ def test_register_replaces_an_unfinished_attempt_with_supersede_only(project):
     assert code == 0, out
     assert project.blocks() == [REQUEST] and superseded(project) == [before]
     assert project.named_copy() == project.copy.resolve()
+
+
+def chain_refusal(phrase):
+    """The bullet of the chain section that names a refusal."""
+    (line,) = [line for line in chain_step().splitlines() if line.startswith("- ") and phrase in line]
+    return line
+
+
+def test_a_chain_repeats_register_after_a_lock(project, monkeypatch):
+    import release_review as rr
+    monkeypatch.setattr(rr, "LOCK_WAIT", 0.1)
+    flags = ("--request-file", str(project.request))
+    with rr._locked(project.copy):
+        code, out = project.run("--skip-index", *flags)
+    assert code == 2, out
+    (line,) = refused_once(out)
+    assert "another command works on" in line
+    rule = chain_refusal("`another command works on`")
+    assert "same `register` call" in rule and "drop none" in rule
+    assert "A lock that stays stops the chain" in rule and "saved request file" in rule
+    (last,) = [line for line in chain_step().splitlines() if line.startswith("When no source is left")]
+    assert "neither a lock nor a taken name" in last
+    (row,) = [line for line in section(handler("plan-chaining.md"), "## Stops").splitlines()
+              if line.startswith("| The requirements copy of another plan")]
+    assert "a lock on the copy stays" in row
+    code, out = project.run("--skip-index", *flags)
+    assert code == 0, out
+    assert project.blocks() == [REQUEST]
+
+
+def test_a_chain_stops_when_another_plan_holds_the_name(project):
+    """The chain state fixes the name, and a plan with no copy would drop the request."""
+    project.captured("--request-file", "-", stdin=NOTES)
+    _write_spec(project.bodies, make_spec())
+    for extra in ([], ["--supersede"]):
+        assert "beside the spec of a plan that was never built" in refused(project, "--request-file", str(project.request), *extra)
+    rule = chain_refusal("beside the spec of a plan that was never built")
+    for words in ("belongs to another plan", "Never pass `--supersede`", "Stop the chain with reason `other`", "saved request file"):
+        assert words in rule, words
+    stops = section(handler("plan-chaining.md"), "## Stops")
+    (row,) = [line for line in stops.splitlines() if line.startswith("| The requirements copy of another plan")]
+    assert "| critical |" in row and "--reason other" in row
+    policy = section(POLICY.read_text(encoding="utf-8"), "## § Inference Defaults")
+    (row,) = [line for line in policy.splitlines() if line.startswith("| Unfinished capture (plan.md capture) |")]
+    assert "never pass `--supersede`" in row and "a plan chain stops" in row
 
 
 @pytest.mark.parametrize("flags", [["--design-is-request"], ["--design-is-request", "--plan-mode-file"]])
@@ -585,9 +658,10 @@ def test_no_handler_text_tells_a_session_to_delete_a_requirements_copy():
                     "Bind `none` only when no source is left",
                     "| The copy is of another plan | Take another plan name and repeat item 2 |",
                     "Ask whether to continue it (bind it, then item 4) or replace it (item 2 with `--supersede`)",
-                    "Never rename the plan", "only when `{requirements}` is not `none`",
+                    "Never rename the plan", "A plan has a copy when", "With no copy, skip this item",
+                    "resolved from the Master Plan's folder", "`could not lock`", "twice at most, also in item 4",
+                    "Ask which plan it is",
                     "when the person later changes what the plan must do, in the form of item 1",
-                    "a comment at the plan review or a scaffold command",
                     "An answer about how to plan is no change"]),
     (chain_step, ["`--request-file {bodies_dir}/{chain id}-request.md`", "What the person typed after the Start Turn",
                   "never stops the chain", "each sentence that the person changed or added in the review file",
@@ -617,7 +691,8 @@ def test_auto_mode_defaults_are_rows_of_the_policy_that_the_steps_cite():
              ["Capture the backlog items and files that remain", "say in the final message that the typed text is missing",
               "say that edits of the file are not in the copy",
               "Bind `{requirements}` to `none` only when no source is left"], [capture_step]),
-            ("Unfinished capture (plan.md capture)", ["`--supersede`", "nothing is lost"], [capture_step, chain_step])):
+            ("Unfinished capture (plan.md capture)", ["`--supersede`", "nothing is lost", "never built", "choose another plan name"],
+             [capture_step, chain_step])):
         (line,) = [line for line in table if line.startswith(f"| {row} |")]
         assert [word for word in words if word not in line] == []
         for step in steps:
@@ -651,6 +726,18 @@ ANSWER_SITES = (
 @pytest.mark.parametrize("name, sentence", ANSWER_SITES)
 def test_each_place_that_takes_an_answer_points_at_the_copy(name, sentence):
     assert handler(name).count(sentence) == 1
+
+
+def test_scaffolding_asks_the_one_test_of_a_copy():
+    """Item 4 of the step says when a plan has a copy, so the scaffold text points there."""
+    assert "When item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step) finds a copy" in scaffolding_step()
+
+
+def test_the_bodies_folder_is_bound_where_part_2_says():
+    text = handler("plan-Part-2-GatherAndGenerate.md")
+    assert "item 2 binds" not in text
+    assert "`{bodies_dir}` of the Requirements Capture Step" in text
+    assert "`{bodies_dir}` is `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}`" in capture_step()
 
 
 def test_the_fallback_writes_the_requirements_line_itself():

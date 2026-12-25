@@ -198,6 +198,8 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 > Run `git status --porcelain` in every repo the session touches, nested repos included (`git -C <nested repo> status --porcelain`). A dirty path the plan did not write is **foreign** until this session's Files Modified list claims it. Find its owner before dispatch. HALT, revert, and override are remedies for this session's own changes only.
 >
 > Surface a foreign path in the CONFIRM block as a structural finding (Step 1.2a). Options: commit the peer's finished work here after verification, the owner commits it, dispatch literally and HALT, or split around a live peer or hunk-stage beside a dormant draft (`references/session-execution-protocol.md` §7.1). Committing a peer's work is the user's decision, never the session's. Log the approval as a Scope-Expansion Decisions row. The foreign paths attributed here are the peer-owned list of the path-set form of a "wrote nothing under X" gate (`references/verify-before-cite.md` §9.B.24 item 4). Re-read status at each return to attribute any path that appeared mid-task before that gate runs. See [read-confirm-act-protocol.md §1.5](../references/read-confirm-act-protocol.md#15-attribute-a-dirty-path-before-choosing-a-remedy) for the verify-stage-commit order. On a resume, run the resume compare of `references/gate-diff-baseline-pinning.md` §8.6 before the first dispatch. A wanted user edit to an in-scope file adds a per-file base option to the Step 1.2a gate.
+>
+> On the first start of a plan with a requirements copy, an attended run offers to commit such files before the approval: the release review counts them as the plan's work.
 
 ### Step 1.1c: PLUGIN-PATH CURRENCY CHECK
 
@@ -287,13 +289,11 @@ In an auto run, `auto_run.py --enter` exit 0 is the approval, and a Step 1.2a st
 
 ### Step 1.4: Requirements Copy
 
-Only when the Master Plan's `**Requirements:**` line names a `{copy}`, a path from its folder:
-
-- **First start of the plan.** This Recovery reads `NOT_STARTED`, and no row of the Master Plan's `## Session Completion Tracking` has started. After the approval and before any status changes, run the call below, so that earlier commits do not count as the plan's work. Print a `refused:` or `error:` line and go on. Then set the Recovery to `**Session Status:** IN_PROGRESS`.
+- **First start of the plan.** Only when the Master Plan's `**Requirements:**` line names a copy, no row of its `## Session Completion Tracking` has started, and this Recovery reads `NOT_STARTED`. `{copy}` is that path resolved from the Master Plan's folder. After the approval and before any status changes, run the call below, so that earlier commits do not count as the plan's work. On `another command works on` or `could not lock`, repeat it twice at most. Print a `refused:` or `error:` line that stays, and go on. Copy each `note:` line into Recovery Issues. Then, in one Recovery write, set `**Session Status:** IN_PROGRESS` and your `**Orchestrator:**` token and the time (in an auto run, the run's owner token).
   ```bash
   python -B "{plugin_root}/scripts/release_review.py" add-repo --config "{planwise_root}/config.yaml" --copy "{copy}" --refresh
   ```
-- **Later answers.** An answer of the person that changes what the plan must do goes into the copy, its question on the line before it, by item 4 of "Requirements Capture Step" in `handlers/plan.md`.
+- **Later answers.** An answer of the person that changes what the plan must do goes into the requirements copy by item 4 of "Requirements Capture Step" in `handlers/plan.md`, which says when a plan has one.
 
 ---
 
@@ -720,7 +720,7 @@ Ask the user: "Were any lessons learned during this session?"
 
 ### Step 4.2.1: Release Review
 
-Run it when every task row reads COMPLETE and Step 4.1 printed `NEXT: none` with no `Unfinished earlier:` line. Then read `references/release-review.md` and follow it: `release_review.py` builds a packet, and an agent that never saw the plan judges it. With an `Unfinished earlier:` line, the Summary's `**Release review:**` line reads `waits for {labels}`. Every skip is recorded there as `skipped: {reason}`.
+Run it when Step 4.1 printed `NEXT: none` with no `Unfinished earlier:` line, also when a task is BLOCKED, but not when an auto run closes INCOMPLETE or CHECKPOINT. Read `references/release-review.md` and follow it: the code review of Step 4.5 comes first, `release_review.py` builds a packet, and an agent that never saw the plan judges it. With an `Unfinished earlier:` line, the Summary's `**Release review:**` line reads `waits for {labels}`. Every skip is recorded there as `skipped: {reason}`.
 
 In an auto run, its blocks are filed by `handlers/run-Part-2-AutoRun.md` heading "Filing".
 
@@ -783,7 +783,7 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 
 ### Step 4.5: Git Commit
 
-**Gate 1, code review.** Instrument: `/code-review`. If the session produced code changes and `/code-review` has not already been run on all changed files, run `/code-review` before staging. Per `references/session-execution-protocol.md` §7 Git Workflow.
+**Gate 1, code review.** Instrument: `/code-review`. If the session produced code changes and `/code-review` has not already been run on all changed files, run `/code-review` before staging. Per `references/session-execution-protocol.md` §7 Git Workflow. Name each file that changes after the review of Step 4.2.1 in its Summary line.
 
 **Gate 2, destructive-diff review.** Instrument: `/code-review ultra`. The user triggers it explicitly and it is billed, so a runner does not launch it on its own. A local `/code-review`, at any effort, does not satisfy this gate.
 
@@ -820,7 +820,7 @@ git push
 - After the push, record SHA and push state in the Session Commit Pin, before any user gate that follows the commit. A `session end` gate comes before Phase 4: see "Session-end gate"
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
-- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
+- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, each release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
 - In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
 - Commit types: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - Step 4.0's prior-sprint Outputs guard MUST have passed (or carry a recorded Recovery override) before staging — a commit is what makes a silent overwrite of a completed sprint's artifact of record permanent

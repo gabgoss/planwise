@@ -843,6 +843,33 @@ class BoundaryTests(_AutoRunBase):
             "item-failed-twice", "boundary")
         self.assertEqual(state["items"]["003"]["repeats"], 1)
 
+    def test_boundary_gap_of_the_release_review_that_an_open_item_covers(self):
+        """The review names what an open item will do. No fix of that item failed."""
+        import release_review
+
+        row = release_review._Row(["3", "need", "MISSING", "-", "-", "a gap"], 3)
+        text = "\n".join(release_review._candidate_lines([row], ["", "", "need"], release_review._Places({}, {}), 8, S1))
+        label = text.split("- label: ")[1].splitlines()[0]
+        for name, expected in ((label, 0), ("the-release-review-gap", 1)):
+            with self.subTest(name):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                p.file_item("003", S1, needs_plan=True)
+                p.set_row(0, DONE)
+                self.assertEqual(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                        "--candidates-file", str(p.candidates("first")))[0], 0)
+                self.assertEqual(p.auto("--enter", "--run", run)[0], 0)
+                code, _lines, payload = p.auto(
+                    "--boundary", "--run", run, "--outcome", "INCOMPLETE", "--candidates-file", str(p.candidates(name)),
+                    "--factsheet", str(p.factsheet((name, "DUPLICATE", "open item 003 covers it"))))
+                self.assertEqual(code, expected, payload)
+                self.assertEqual(p.state(run)["items"]["003"]["repeats"], expected)
+                if expected:
+                    self.assertEqual(payload["stop"], "item-failed-twice")
+                else:  # and it still counts as retired
+                    self.assertEqual(payload["retired"], [name])
+
     def test_boundary_candidate_count_mismatch_stops_run_and_retries(self):
         self.p.two_session_plan()
         run = self.start(self.p)

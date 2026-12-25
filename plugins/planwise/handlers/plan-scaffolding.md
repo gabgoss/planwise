@@ -215,13 +215,13 @@ The payoff scales with repetition: a plan that repeats one task chain across sev
 
 Use the [scaffolding master plan template](../templates/scaffolding-master-plan.md) for the Master Plan.
 
-**Requirements line.** The work starts here, so the bases of the requirements copy that Discovery wrote move to the current commits. When `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}/{Abbrev}-Requirements.md` exists, run this before you write the Master Plan's `**Requirements:**` line, with one `--folder` for each folder in the write-sets of the sprints:
+**Requirements line.** The work starts here, so the bases of the requirements copy that Discovery wrote move to the current commits. When item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step) finds a copy, run this before you write the Master Plan's `**Requirements:**` line, with one `--folder` for each folder in the write-sets of the sprints:
 
 ```bash
 python -B "{plugin_root}/scripts/release_review.py" add-repo --config "{planwise_root}/config.yaml" --copy "{planwise_root}/{plans_dir}/Plan-Build/{PlanName}/{Abbrev}-Requirements.md" --refresh --folder {path}
 ```
 
-Then name the copy on the line. A `refused:` line that says the plan has started keeps the bases, so name the copy all the same, and run the command without `--refresh`. When the person typed text with the scaffold command that changes what the plan must do, add it with `add-request`, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step). When there is no copy, run neither command and write `none`. Never delete or edit the copy.
+Then name the copy on the line. A `refused:` line that says the plan has started keeps the bases, so name the copy all the same, and run the command without `--refresh`. When the person typed text with the scaffold command that changes what the plan must do, add it with `add-request`, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step). Leave out `--folder` when no write-set names a folder yet. When there is no copy, run neither command and write `none`. Never delete or edit the copy.
 
 Use standard templates for all other files (sprint plans, orchestrations, recovery, task files).
 

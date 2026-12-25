@@ -22,13 +22,19 @@ the copy and changes nothing. With `--supersede`, the copy of an unfinished atte
 `add-request` appends what the person asks for later, and changes no other byte.
 
 `add-repo` adds the base of each repository that a copy lacks, and fills a base that was `none`
-because no repository was there yet. It changes no other byte. With `--refresh` it also moves each base to the current commit, for a plan that starts later than its
-capture. It refuses that once a session of the plan has started.
+because no repository was there yet. It changes no other byte. A repository that the plan created
+gets the empty tree, so all of it is reviewed. With `--refresh` it also moves each base to the
+current commit, for a plan that starts later than its capture, and names the changes that nobody
+committed. It refuses that once a session of the plan has started.
+
+These three commands hold a lock on the copy, so two of them never lose each other's words. The
+system frees the lock when a process ends, also after a crash.
 
 `packet` builds a folder outside the project, named `planwise-release-review-<id>`. It holds
 `task-statement.txt`, `items.txt`, `candidate.diff`, `files/`, `base/` and `packet.json`. The diff
 runs from the base commit to the working tree and leaves the planwise files out. `base/` holds the
-version before the change of each file that git treats as binary. The statement of a backlog item
+version before the change of each file that git treats as binary. A base that the copy records as
+`none` is looked up again, and the copy stays as it is. The statement of a backlog item
 is its title, Summary, Problem and Acceptance Criteria, because the rest describes the solution.
 
 `check` reads `review.md` in the packet folder. It refuses an incomplete report, copies a good
@@ -45,6 +51,7 @@ can correct the report. A refusal line starts with `refused: ` and a skip line w
 import argparse
 import contextlib
 import datetime
+import errno
 import hashlib
 import itertools
 import json
@@ -54,13 +61,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 from atomic_replace import (
     discard_temp,
+    remove_retrying,
     rename_retrying,
     replace_retrying,
     write_text_atomic,
@@ -84,9 +93,10 @@ SWITCHED_OFF = "context.release_review is off"
 # mean that everything is new.
 EMPTY_TREES = ("4b825dc642cb6eb9a060e54bf8d69288fbee4904",
                "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321")
-# The files that `build` reads or writes beside a requirements copy: a manifest or a spec, the
-# bodies, and a Master Plan. One of them shows that a plan uses the copy.
-PLAN_FILES = ("*.json", "*-bodies-*.md", f"*{MASTER_SUFFIX}")
+# The files beside a requirements copy that show a built plan, and those that show a planning that
+# went as far as the spec or the bodies.
+BUILT_FILES = ("*-build-manifest.json", f"*{MASTER_SUFFIX}")
+SPEC_FILES = ("*.json", "*-bodies-*.md")
 VERDICTS = ("DONE", "PARTIAL", "MISSING", "N/A")
 GAPS = ("PARTIAL", "MISSING")
 SCHEMA_VERSION = 1
@@ -99,7 +109,13 @@ ASKING_SECTIONS = ("summary", "problem", "problem statement", "acceptance criter
 SOLUTION_SECTIONS = ("proposed solution", "solution", "resolution", "files touched")  # left out below an asking heading too
 # The sections that carry no requirement. An asking heading below one of them does not count.
 CLOSED_SECTIONS = (*SOLUTION_SECTIONS, "verification", "implementation", "open questions", "related", "loop decision", "notes")
-SHOWN_PATHS = 5  # how many changed paths the refusal of an outdated packet names
+SHOWN_PATHS = 5  # how many changed paths a line names
+FENCE_SHOWN = 600  # how many characters of a fence a candidate block holds
+NESTED_ENTRIES = 10_000  # how many entries of ignored folders the search for repositories reads
+NESTED_DEPTH = 3  # how many levels below an ignored folder it goes
+LOCK_WAIT = 30  # seconds that a command waits for another one on the same copy
+LOCK_PAUSE = 0.05  # seconds between two tries
+LOCK_REFUSALS = 20  # how many tries may fail to open the lock file, before that is an error
 
 DONE, REFUSED, USAGE, SKIPPED, BLOCKED = 0, 1, 2, 3, 4
 
@@ -119,6 +135,20 @@ _DIFF_COMMAND = (
 UNNAMED_REPO = "it is a nested repo that the requirements file does not name"
 DIRTY_REPO = "it is a nested repo with uncommitted changes, and the requirements file does not name it"
 UNBORN_REPO = "it is a nested repo with no commit, and the requirements file does not name it"
+IGNORED = "none (ignored by git)"
+NO_REPO = "none (not a git repository)"
+IGNORED_REPO = "git ignores this nested repository, it changed since the capture, and no folder named it"
+UNREADABLE_LINE = "the line cannot be read"
+ELSEWHERE = "git finds another repository there"
+# What a system answers that has no locks for a file, such as some network folders.
+NO_LOCKS = {getattr(errno, name) for name in ("ENOLCK", "ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL") if hasattr(errno, name)}
+# Why a base is a guess, as the copy stores it. "It" or the label stands before each text.
+ADDED_LATE = ("was added after the plan started, so its base is the commit of that moment, "
+              "and work done before that is not reviewed")
+SAME_DAY = ("holds commits from the day of the capture, so nobody knows whether they are older than the plan, "
+            "and all of it counts as its work")
+HEAD_AS_BASE = ("holds commits from before the capture, so its base is the current commit, "
+                "and work done before now is not reviewed")
 
 _LINE_END_RE = re.compile(r"\r\n|\r|\n")
 _SKIP_RECORD_RE = re.compile(r"# Release Review\n\n\*\*Recorded:\*\* [0-9-]{10}\n\nskipped: [^\n]*\n")
@@ -132,9 +162,10 @@ _REFUSED_PATH_RES = (
 _CLOSED_FOLDER_RE = re.compile(r"warning: could not open directory '(.+?)/?': (.*)")
 _BEGIN_RE = re.compile(r"(?:\A|(?<=[\r\n]))[ \t]*" + re.escape(BEGIN_LINE) + r"[ \t]*(?:\r\n|\r|\n|\Z)")
 _ABBREV_RE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
-_BASE_RE = re.compile(r"\*\*Base commit:\*\* `(.+)` (?:([0-9a-f]{40,64})|none \((.*)\))")
+_BASE_RE = re.compile(r"\*\*Base commit:\*\* `(.+)` (?:([0-9a-f]{40,64})( \(guessed(?:: (.*))?\))?|none \((.*)\))")
 _SOURCE_RE = re.compile(r"\*\*Source:\*\* (request|design|item) `.*`(?: \(added [0-9-]{10}\))?")
-_CAPTURED_RE = re.compile(r"\*\*Captured:\*\* ([0-9]{4}-[0-9]{2}-[0-9]{2})")
+_CAPTURED_RE = re.compile(r"\*\*Captured:\*\* ([0-9]{4}-[0-9]{2}-[0-9]{2})( [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4})?")
+_HELD_RE = re.compile(r"none \(not a git repository; it held ([0-9]+) files at the start\)")
 _PATH_IN_ERROR_RE = re.compile(r"(?::|\bat|\bin)?\s+(?:['\"]|\S*[\\/]).*")
 _STATUS_RE = re.compile(r"\*\*(?:Session )?Status:\*\*[ \t]*(.*)")
 # The status words of a plan that nobody runs yet. A word that nobody knows counts as started.
@@ -199,6 +230,15 @@ def _posix(path) -> str:
 
 def _one_line(value) -> str:
     return " ".join(str(value).split())
+
+
+def _some_paths(paths: "list[str]") -> str:
+    more = f" and {len(paths) - SHOWN_PATHS} more" if len(paths) > SHOWN_PATHS else ""
+    return f"{', '.join(paths[:SHOWN_PATHS])}{more}"
+
+
+def _now() -> str:
+    return datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
 
 
 def _today() -> str:
@@ -273,6 +313,7 @@ class _Line:
     raw: str = ""  # the source line with its line end
     quote: int = 0  # how many `>` stood in front of it
     fenced: bool = False
+    fence: "list[str]" = field(default_factory=list)  # on the first line of a fence: the lines in it
 
 
 @dataclass(eq=False)
@@ -284,6 +325,7 @@ class _Unit:
     column: int = 0  # where the text of a list item starts
     context: str = ""  # the lead-in that this unit stands under
     before_lead_in: "str | None" = None  # the sentences before the closing clause, in a lead-in
+    fences: "list[list[str]]" = field(default_factory=list)  # the lines of each fence that belongs to it
 
     def text(self) -> str:
         return _one_line(" ".join(self.parts))
@@ -300,20 +342,32 @@ class _Unit:
         self.before_lead_in = text[:start].strip()
         return f"{self.context} {text[start:]}".strip()
 
-    def item(self) -> str:
-        """The requirement, under the lead-in that gives it its sense, such as "It must not:"."""
-        text = self.text() if self.before_lead_in is None else self.before_lead_in
-        return f"{self.context} {text}".strip() if text else ""
+    def item(self, fenced: "str | None" = None) -> str:
+        """The requirement, under the lead-in that gives it its sense, such as "It must not:".
+        `fenced` stands for its fences. Without it, each of them is a pointer into the packet."""
+        text = self.text() if self.before_lead_in is None or self.fences else self.before_lead_in
+        if fenced is None:
+            fenced = " ".join(f"[fenced text, {len(lines)} lines, in task-statement.txt]" for lines in self.fences)
+        return " ".join(filter(None, (self.context, text, fenced))) if text or fenced else ""
+
+    def fenced_words(self, copy: str) -> str:
+        """The words of its fences on one line, for a reader without the packet. `copy` names the
+        file that holds the rest of a long one."""
+        marks = []
+        for words in (_one_line(" ".join(lines)) for lines in self.fences):
+            rest = f" ... (cut here, the whole text is in {copy})" if len(words) > FENCE_SHOWN else ""
+            marks.append(f"[fenced text: {words[:FENCE_SHOWN].rstrip()}{rest}]")
+        return " ".join(marks)
 
 
-def _fenced(lines: "list[str]") -> "set[int]":
-    """Indexes of the lines inside a fence that closes, the fence lines included.
+def _fences(lines: "list[str]") -> "list[tuple[int, int]]":
+    """The indexes of the first and the last line of each fence that closes.
 
     The closing line has the mark of the opening one, at least as long. A backtick line whose rest
     holds a backtick is a code span. An opener that never closes hides nothing. The shared
     `fenced_lines` nests fences for the plugin's own templates, and these texts are not nested.
     """
-    inside, i = set(), 0
+    found, i = [], 0
     while i < len(lines):
         opener = _FENCE_RE.fullmatch(lines[i].strip())
         if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
@@ -321,11 +375,24 @@ def _fenced(lines: "list[str]") -> "set[int]":
             for j in range(i + 1, len(lines)):
                 closer = lines[j].strip()
                 if len(closer) >= len(mark) and not closer.strip(mark[0]):
-                    inside.update(range(i, j + 1))
+                    found.append((i, j))
                     i = j
                     break
         i += 1
-    return inside
+    return found
+
+
+def _fenced(lines: "list[str]") -> "set[int]":
+    """Indexes of the lines inside a fence that closes, the fence lines included."""
+    return {i for start, end in _fences(lines) for i in range(start, end + 1)}
+
+
+def _mark_fences(lines: "list[_Line]", texts: "list[str]") -> None:
+    for start, end in _fences(texts):
+        inside = texts[start + 1:end]
+        lines[start].fence = inside if any(text.strip() for text in inside) else []
+        for line in lines[start:end + 1]:
+            line.fenced = True
 
 
 def _without_frontmatter(lines: "list[str]") -> "list[str]":
@@ -377,15 +444,15 @@ def _read_lines(text: str) -> "list[_Line]":
         if quote:
             lines.append(_Line(quote.group(1) + line[quote.end():], whole[i], quote.group(2).count(">")))
         else:
-            lines.append(_Line(line, whole[i], 0, i in outer))
+            lines.append(_Line(line, whole[i]))
+    _mark_fences(lines, raw)
     start = 0
     while start < len(lines):  # a fence inside a quote ends with the quote at the latest
         end = start + 1
         while end < len(lines) and bool(lines[end].quote) == bool(lines[start].quote):
             end += 1
         if lines[start].quote:
-            for i in _fenced([line.text for line in lines[start:end]]):
-                lines[start + i].fenced = True
+            _mark_fences(lines[start:end], [line.text for line in lines[start:end]])
         start = end
     _without_comments(lines)
     _mark_underlined_titles(lines)
@@ -475,7 +542,7 @@ def _item_statement(block: str) -> str:
     with no item under these headings is the whole text."""
     lines = _read_lines(block)
     kept = _sections(lines, ASKING_SECTIONS)
-    if not _block_items(kept):
+    if not _block_units(kept):
         return block
     title = next((line.text.strip() for line in lines if (_heading(line) or (0,))[0] == 1), "")
     if not title:
@@ -493,11 +560,15 @@ def _opens_table(lines: "list[_Line]", i: int) -> bool:
             and len(cells) == len(split_row_cells(lines[i].text)))
 
 
-def _block_items(lines: "list[_Line]") -> "list[str]":
+def _block_units(lines: "list[_Line]", with_fences: bool = False) -> "list[_Unit]":
+    """The requirements of the lines, in order. `with_fences` makes each fence a part of the item
+    directly before it, or an item of its own below a heading, a rule or nothing. Its words stay
+    in the statement, and the item says so."""
     units: list[_Unit] = []
     stack: list[_Unit] = []  # the open list items, outermost first
     before = None  # the unit that stands directly before this line
     paragraph = None  # the paragraph that this line can continue
+    last = None  # the unit that a fence belongs to
     blank, quote, i = True, 0, 0
 
     def new_unit(indent: int, text: str, context: str = "") -> _Unit:
@@ -511,6 +582,10 @@ def _block_items(lines: "list[_Line]") -> "list[str]":
             blank, paragraph = True, None
             if line.fenced:
                 before = None  # the fence stands between the unit and what follows
+                if with_fences and line.fence:
+                    if last is None:
+                        last = new_unit(-1, "")
+                    last.fences.append(line.fence)
             continue
         if line.quote > quote:  # a quote starts a new block. A line without its `>` can continue one
             stack, paragraph = [], None
@@ -519,7 +594,7 @@ def _block_items(lines: "list[_Line]") -> "list[str]":
         if underline or _HEADING_RE.fullmatch(text) or _RULE_RE.fullmatch(text):
             if underline:
                 units.remove(paragraph)
-            stack, before, paragraph, blank = [], None, None, False
+            stack, before, paragraph, last, blank = [], None, None, None, False
             continue
         if _opens_table(lines, i - 1):
             context = before.lead_in() if before is not None else ""
@@ -527,7 +602,7 @@ def _block_items(lines: "list[_Line]") -> "list[str]":
             while i < len(lines) and not lines[i].fenced and "|" in lines[i].text:
                 cells = split_row_cells(lines[i].text)
                 if any(cells):
-                    new_unit(-1, " / ".join(cells), context)
+                    last = new_unit(-1, " / ".join(cells), context)
                 i += 1
             before, paragraph, blank = None, None, True
             continue
@@ -543,7 +618,7 @@ def _block_items(lines: "list[_Line]") -> "list[str]":
                 context = stack.pop().context  # the last one is the item before, in the same list
             if before is not None and (before.indent < 0 or before in stack):
                 context = before.lead_in()
-            before = new_unit(indent, _CHECKBOX_RE.sub("", marker.group(4), count=1), context)
+            before = last = new_unit(indent, _CHECKBOX_RE.sub("", marker.group(4), count=1), context)
             before.column = len(text[:marker.start(4)].expandtabs(4))
             stack.append(before)
             paragraph, blank = None, False
@@ -552,14 +627,14 @@ def _block_items(lines: "list[_Line]") -> "list[str]":
             while stack and stack[-1].indent >= indent:
                 stack.pop()
         if paragraph is None and stack:
-            before = stack[-1]
+            before = last = stack[-1]
             before.parts.append(text)
         elif paragraph is not None:
             paragraph.parts.append(text)
         else:
-            before = paragraph = new_unit(-1, text)
+            before = paragraph = last = new_unit(-1, text)
         blank = False
-    return [item for item in (unit.item() for unit in units) if item]
+    return [unit for unit in units if unit.item()]
 
 
 def _header(text: str) -> "list[str]":
@@ -581,23 +656,30 @@ def _block_kinds(text: str, kind: str) -> "list[str]":
 
 
 def requirement_items(kind: str, text: str) -> "list[str]":
-    """The requirement items of `text`, one line each, in order.
+    """The requirement items of `text`, one line each, in order. See `_requirement_units`."""
+    return [unit.item() for unit in _requirement_units(kind, text)]
+
+
+def _requirement_units(kind: str, text: str) -> "list[_Unit]":
+    """The requirements of `text`, in order.
 
     `text` is a requirements copy or a plain source. Each `requirements:begin` block is read on
     its own, by the kind that the header states for it, else by `kind`. The header above the first
     block is no part of the text. A `---` line of three dashes is always a horizontal rule. A
     backlog item gives its acceptance criteria, else its summary and problem, else its whole text:
-    the first of them that holds an item.
+    the first of them that holds an item. A fence of a backlog item is an example. A fence of any
+    other text can hold what the person asks for, so an item names it.
     """
-    items = []
+    units = []
     blocks = _blocks(text)
     for block_kind, block in zip(_block_kinds(text, kind), blocks) if blocks else [(kind, text)]:
         lines = _read_lines(block)
-        parts = [lines]
-        if block_kind == "item":
-            parts = [_sections(lines, ("acceptance criteria",)), _sections(lines, ASKING_SECTIONS), lines]
-        items += next((found for part in parts if (found := _block_items(part))), [])
-    return items
+        if block_kind != "item":
+            units += _block_units(lines, with_fences=True)
+            continue
+        parts = [_sections(lines, ("acceptance criteria",)), _sections(lines, ASKING_SECTIONS), lines]
+        units += next((found for part in parts if (found := _block_units(part))), [])
+    return units
 
 
 def _numbered(items: "list[str]") -> str:
@@ -605,10 +687,12 @@ def _numbered(items: "list[str]") -> str:
     return "".join(f"{n}. {item}\n" for n, item in enumerate(items, start=1))
 
 
-def _binding(abbrev: str, items: "list[str]") -> str:
-    """The hash that ties a packet to its plan and its requirements. The packet holds no plan name,
+def _binding(abbrev: str, units: "list[_Unit]") -> str:
+    """The hash that ties a packet to its plan and its requirements, the words in a fence included,
+    which an item does not show. The packet holds no plan name,
     because the reviewer must not learn which plan the change comes from."""
-    return hashlib.sha256(f"{abbrev}\n{_numbered(items)}".encode()).hexdigest()
+    words = [f"{unit.item()}\n{unit.fences or ''}" for unit in units]
+    return hashlib.sha256(f"{abbrev}\n{_numbered(words)}".encode()).hexdigest()
 
 
 # ------------------------------------------------------------- capture
@@ -680,7 +764,7 @@ def _head_commit(repo: Path) -> str:
         return f"none (git failed: {_PATH_IN_ERROR_RE.sub('', str(exc))})"
     error = _git_error(probe)
     if "not a git repository" in error:
-        return "none (not a git repository)"
+        return NO_REPO
     return f"none (git failed: {_PATH_IN_ERROR_RE.sub('', error)})"
 
 
@@ -690,9 +774,12 @@ def _near(path: Path) -> "Path | None":
 
 
 def _commit_at(path: Path) -> str:
-    """The base commit for `path`. A planned folder has the one of its nearest existing parent."""
+    """The base commit for `path`. A planned folder has the one of its nearest existing parent. A
+    path that git ignores has none, because no diff of that repository can show it."""
     near = _near(path)
-    return _head_commit(near) if near else "none (the folder does not exist)"
+    if near is None:
+        return "none (the folder does not exist)"
+    return IGNORED if _is_left_out(near, path) else _head_commit(near)
 
 
 def _open_repo(folder: Path) -> "tuple[Path | None, str]":
@@ -757,10 +844,23 @@ class _Layout:
         return here if nested else path
 
 
-def _is_known_ignored(folder: Path, path: Path) -> bool:
-    """False too when git cannot tell, because then the repository is worth recording."""
+def _is_known_ignored(near: Path, path: Path) -> bool:
+    """True when git ignores `path` in the repository of `near`, its nearest folder. False too when
+    git cannot tell, because then the repository is worth recording."""
     try:
-        return _is_ignored(folder, str(path))
+        if _open_repo(near)[0] in (None, path):  # the top folder of a repository is no path in it
+            return False
+        # Git knows a planned folder only by a path in it: `build/` in `.gitignore` names a folder.
+        planned = not path.exists() and not path.suffix
+        return any(_is_ignored(near, str(place), by_rule=True) for place in (path, *([path / "file"] if planned else [])))
+    except GitFailed:
+        return False
+
+
+def _is_left_out(near: Path, path: Path) -> bool:
+    """True for an ignored path in which git tracks no file, so no diff can show its content."""
+    try:
+        return _is_known_ignored(near, path) and not _git_bytes(near, "ls-files", "-z", "--", f":(literal){path.as_posix()}")
     except GitFailed:
         return False
 
@@ -771,8 +871,8 @@ def _find_repos(layout: _Layout, known: "list[Path]", folders) -> "tuple[list[Pa
     A folder may not exist yet, so its nearest existing parent answers. A folder of the project
     counts as the project root. When the project is a part of a larger repository, a folder or a
     file outside the project in that repository is recorded alone, never the whole repository. Any
-    other folder stands for its whole repository. A folder in no repository, or in one that git
-    cannot open, is recorded too, so the review names it as not reviewed."""
+    other folder stands for its whole repository. A folder in no repository, in one that git cannot
+    open, or that git ignores is recorded too, so the review names it as not reviewed."""
     tops = {path: _open_repo(near)[0] for path in {layout.root, *known} if (near := _near(path))}
     found, notes = [], []
     for given in folders:
@@ -793,13 +893,19 @@ def _find_repos(layout: _Layout, known: "list[Path]", folders) -> "tuple[list[Pa
             notes.append(f"note: {path.as_posix()} is in no git repository, so the review cannot see it")
             # A path that does not exist yet is a file when it has a suffix, and a file has no base of its own.
             target = path.parent if path.is_file() or (path.suffix and not path.exists()) else path
-        elif path != top and _is_known_ignored(near, path):
+        elif _is_left_out(near, path):
             notes.append(f"note: {path.as_posix()} is ignored by git, so the review cannot see it")
+            if not any(path.is_relative_to(folder) and (folder == path or _is_left_out(_near(folder) or near, folder))
+                       for folder in (*known, *found)):
+                found.append(path)
+                tops[path] = path  # no other folder belongs to it
             continue
         elif top == layout.top:
             target = layout.root if path.is_relative_to(layout.root) else path
         else:
             target = top
+        if not path.is_file() and _is_known_ignored(near, path):
+            notes.append(f"note: git ignores new files in {path.as_posix()}, so the review cannot see them")
         if any(tops.get(folder) == top and target.is_relative_to(folder) for folder in (*known, *found)):
             continue
         found = [folder for folder in found if not (tops.get(folder) == top and folder.is_relative_to(target))]
@@ -916,10 +1022,17 @@ def _plans_naming(copy: Path, config: dict) -> "list[Path]":
 
 def _move_aside(path: Path, config: dict, supersede: bool) -> Path:
     """Rename the copy of an unfinished attempt, and return its new path. A plan uses the copy when
-    a file of its build stands beside it, or when a Master Plan names it."""
+    a file of its build stands beside it, or when a Master Plan names it. A spec alone shows a
+    planning that broke off, and its copy still holds the person's words."""
+    def stands_beside(patterns) -> bool:
+        return any(next(path.parent.glob(pattern), None) for pattern in patterns)
+
     taken = f"{_posix(path)} already exists with another text"
-    if any(next(path.parent.glob(pattern), None) for pattern in PLAN_FILES) or _plans_naming(path, config):
+    if stands_beside(BUILT_FILES) or _plans_naming(path, config):
         raise CaptureRefused(f"{taken} and belongs to another plan, so choose another plan name")
+    if stands_beside(SPEC_FILES):
+        raise CaptureRefused(f"{taken} beside the spec of a plan that was never built. For the same plan, keep the copy "
+                             "and add the new words with add-request. For another plan, choose another plan name")
     if not supersede:
         raise CaptureRefused(f"{taken} and is an unfinished attempt, so run again with --supersede")
     names = (path.with_name(f"{path.stem}.superseded-{number}.md") for number in itertools.count(1))
@@ -929,6 +1042,108 @@ def _move_aside(path: Path, config: dict, supersede: bool) -> Path:
     except OSError as exc:
         raise CaptureRefused(f"could not rename {_posix(path)}: {_one_line(exc)}") from exc
     return old
+
+
+def _try_lock(handle: int) -> bool:
+    """Take the system's lock on an open file without waiting. False when another one holds it."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            return False
+        raise
+    return True
+
+
+def _is_file_at(handle: int, path: Path) -> bool:
+    """True while `path` still names the open file. Its last holder may have removed it."""
+    try:
+        return os.path.samestat(os.fstat(handle), os.stat(path))
+    except OSError:
+        return False
+
+
+def _open_locked(lock: Path, notes: "list[str]", copy: Path) -> "int | None":
+    """The open lock file when this process has the lock now, else None. On a system without locks,
+    waiting does not help, and no command must fail for it. So the file is taken as it is, and
+    `notes` gets one line."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        handle, created = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o666), True
+    except FileExistsError:
+        handle, created = os.open(lock, os.O_CREAT | os.O_RDWR, 0o666), False
+    taken = failed = False
+    try:
+        taken = _try_lock(handle) and _is_file_at(handle, lock)
+    except OSError as exc:
+        if exc.errno not in NO_LOCKS:
+            failed = True
+            raise
+        taken = True
+        notes.append(f"note: this system offers no lock for {_posix(copy)}, so run no other command on it at the same time")
+    finally:
+        if not taken:
+            os.close(handle)
+            if failed and created:  # the refusal that follows leaves nothing behind
+                discard_temp(lock)
+    return handle if taken else None
+
+
+def _release(handle: int, lock: Path) -> None:
+    """Remove the lock file and free the lock. A process that waits may take the file over, and then
+    that process removes it."""
+    if os.name == "nt":  # Windows removes no open file, so this cannot take a file that is in use
+        os.close(handle)
+        with contextlib.suppress(OSError):
+            remove_retrying(lock)
+        return
+    try:
+        if _is_file_at(handle, lock):
+            with contextlib.suppress(OSError):
+                os.remove(lock)
+    finally:
+        os.close(handle)
+
+
+@contextlib.contextmanager
+def _locked(copy: Path):
+    """Keep every other command away from a requirements copy, from its read to its write.
+
+    The lock is the system's lock on `{copy}.lock`, and the system frees it when the process ends.
+    So a file that a crash left behind stops nobody, and the next command removes it. Yields the
+    lines to print about the lock. Raises `CaptureRefused` after LOCK_WAIT seconds."""
+    lock = copy.resolve()
+    lock = lock.with_name(f"{lock.name}.lock")
+    new_folders = [folder for folder in (lock.parent, *lock.parent.parents) if not folder.exists()]
+    deadline, refusals, handle, notes = time.monotonic() + LOCK_WAIT, 0, None, []
+    try:
+        while handle is None:
+            try:
+                handle = _open_locked(lock, notes, copy)
+            except OSError as exc:
+                # For a moment, another process that ends can hold the file or remove the folder.
+                refusals += 1
+                if refusals >= LOCK_REFUSALS or not isinstance(exc, (PermissionError, FileNotFoundError)):
+                    raise CaptureRefused(f"could not lock {_posix(copy)}: {_one_line(exc)}") from exc
+            if handle is None:
+                if time.monotonic() >= deadline:
+                    raise CaptureRefused(f"another command works on {_posix(copy)} and did not end in {LOCK_WAIT} s, "
+                                         "so nothing was written. Run again")
+                time.sleep(LOCK_PAUSE)
+        yield notes
+    finally:
+        if handle is not None:
+            _release(handle, lock)
+        with contextlib.suppress(OSError):  # a refused command leaves no empty folder
+            for folder in new_folders:
+                folder.rmdir()
 
 
 def _create(path: Path, data: bytes) -> None:
@@ -1017,34 +1232,35 @@ def capture(plan_dir, abbrev, kind, sources, config, repos=None, date=None, fold
         if body and not body.endswith((b"\n", b"\r")):
             body += b"\n"
         body += f"{BEGIN_LINE}\n".encode() + content
-    text = _same_copy(path, pairs, contents) if os.path.lexists(path) else None
-    if text is not None:
-        verb, bases = "exists", _recorded_bases(_header(text))
-        held = [layout.folder(label) for label, _commit, _reason in bases]
-        bases = [(label, commit or f"none ({reason})") for label, commit, reason in bases]
-        notes += [f"note: the copy holds no base of {label}, so run add-repo" for label, folder in recorded if folder not in held]
-    else:
-        verb, bases = "wrote", [(label, _commit_at(place)) for label, place in recorded]
-        header = ["# Requirements", "", f"**Captured:** {date or _today()}",
-                  f"**Kind:** {kinds[0] if len(set(kinds)) == 1 else 'mixed'}",
-                  *(f"**Source:** {kind} `{_source_name(source, root)}`" for kind, source in pairs),
-                  *(f"**Base commit:** `{label}` {commit}" for label, commit in bases), "", ""]
-        text = "\n".join(header) + body.decode("utf-8")
-        old, written = _move_aside(path, config, supersede) if os.path.lexists(path) else None, False
-        try:
-            _create(path, text.encode("utf-8"))
-            written = True
-        finally:
-            if old and not written and not os.path.lexists(path):
-                rename_retrying(old, path)
-        notes += [f"superseded: {_posix(old)}"] if old else []
+    with _locked(path) as lock_notes:
+        text = _same_copy(path, pairs, contents) if os.path.lexists(path) else None
+        if text is not None:
+            verb, bases = "exists", _recorded_bases(_header(text))
+            held = [layout.folder(label) for label, _commit, _guess in bases]
+            bases = [(label, commit) for label, commit, _guess in bases]
+            notes += [f"note: the copy holds no base of {label}, so run add-repo" for label, folder in recorded if folder not in held]
+        else:
+            verb, bases = "wrote", [(label, _commit_at(place)) for label, place in recorded]
+            header = ["# Requirements", "", f"**Captured:** {date if date and date != _today() else _now()}",
+                      f"**Kind:** {kinds[0] if len(set(kinds)) == 1 else 'mixed'}",
+                      *(f"**Source:** {kind} `{_source_name(source, root)}`" for kind, source in pairs),
+                      *(f"**Base commit:** `{label}` {commit}" for label, commit in bases), "", ""]
+            text = "\n".join(header) + body.decode("utf-8")
+            old, written = _move_aside(path, config, supersede) if os.path.lexists(path) else None, False
+            try:
+                _create(path, text.encode("utf-8"))
+                written = True
+            finally:
+                if old and not written and not os.path.lexists(path):
+                    rename_retrying(old, path)
+            notes += [f"superseded: {_posix(old)}"] if old else []
     count = len(requirement_items("mixed", text)) if len(set(kinds)) > 1 else len(requirement_items(kinds[0], text))
     lines = [f"{verb}: {_posix(path)}", f"items: {count}", *(f"base: {label} {commit}" for label, commit in bases)]
     lines += [f"note: {_posix(source)} yields no requirement" for (kind, source), content in zip(pairs, contents)
               if kind == "item" and not isinstance(source, bytes) and not requirement_items(kind, content.decode("utf-8"))]
     if not count:
         lines.append("note: no requirement item was found, so the release review will skip")
-    return path, lines + notes
+    return path, lines + notes + lock_notes
 
 
 # ------------------------------------------- add-request and add-repo
@@ -1083,6 +1299,14 @@ def add_request(copy, pairs, config, date=None) -> "list[str]":
     those of `capture`. Returns the report lines. Raises `CaptureRefused` and changes nothing when
     the copy cannot be read, a source cannot be used, or the plan has its finished review."""
     copy, pairs = Path(copy), _checked_pairs(pairs)
+    _read_copy(copy)  # a path that names no copy needs no lock file
+    with _locked(copy) as lock_notes:
+        lines = _add_sources(copy, pairs, config, date)
+    return lines + lock_notes
+
+
+def _add_sources(copy: Path, pairs, config: dict, date: "str | None") -> "list[str]":
+    """`add_request` with the lock held."""
     pieces, blocks = _read_copy(copy)
     layout = _Layout(_project_root(config))
     contents = _read_sources(pairs, layout, config)
@@ -1124,22 +1348,30 @@ def _status_lines(path: Path) -> "list[str]":
 def _started(master: Path) -> str:
     """Where a plan says that its work has started, or an empty string.
 
-    Four places can say so: the status of the Master Plan, a row of its session table, the session
-    status of a Recovery file, and the status of an orchestration file. One of them is enough,
-    because a run updates them one after the other."""
+    Three places can say so: a row of the session table, the session status of a Recovery file, and
+    the status of an orchestration file. One of them is enough, because a run updates them one after
+    the other. The status of the Master Plan counts only without all three, because planning sets it
+    to IN_PROGRESS too, when it writes the plan sprint by sprint."""
     # Imported here, because only a refresh needs it.
     from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
 
-    states = [(master, status) for status in _status_lines(master)]
-    states += [(master, cells[2]) for cells in read_plan_tracking_rows(plan_group_files(master)) or [] if len(cells) > 2]
+    states = [(master, cells[2]) for cells in read_plan_tracking_rows(plan_group_files(master)) or [] if len(cells) > 2]
     for name in ("Recovery", "Orchestration"):
         for path in sorted(master.parent.glob(f"Sprint-*/Session-*/*-{name}.md")):
             states += [(path, status) for status in _status_lines(path)]
-    for path, status in states:
+    for path, status in states or [(master, status) for status in _status_lines(master)]:
         words = re.sub(r"[^A-Z]+", " ", _COMMENT_RE.sub("", status).upper()).strip()
         if not _NOT_STARTED_RE.match(words):
             return f"{path.name}: {_one_line(status)}"
     return ""
+
+
+def _has_started(copy: Path, config: dict) -> bool:
+    """True when a plan that names the copy has started, or when a file hides whether one has."""
+    try:
+        return any(_started(master) for master in _plans_naming(copy, config))
+    except (OSError, CaptureRefused):
+        return True
 
 
 def _refuse_started_plan(copy: Path, config: dict) -> None:
@@ -1159,30 +1391,135 @@ class _Base:
 
     line: int
     label: str
-    commit: str
+    commit: str  # or `none (reason)`
     path: Path
+    guess: str = ""  # why nobody knows where the work started, or empty when the copy knows it
+
+    @property
+    def is_none(self) -> bool:
+        return self.commit.startswith("none (")
+
+    def text(self) -> str:
+        return f"**Base commit:** `{self.label}` {self.commit}{f' (guessed: {self.guess})' if self.guess else ''}"
 
 
-def _first_base(base: _Base, captured: str) -> "tuple[str, str]":
-    """(the commit for a base that was `none`, a note), or two empty strings when there is still none.
+@dataclass
+class _Captured:
+    """The moment of the capture. An older copy holds only the date, and then nobody knows whether a
+    commit of that day came first."""
 
-    There was no commit to record at the capture. So a repository whose commits are all from the
-    capture date or later was built since then, and the empty tree makes all of it a change. A
-    commit from an earlier day shows a repository with a past of its own, such as a clone. Nobody
-    knows where the work starts there, so the current commit is the base."""
-    commit = _commit_at(base.path)
+    day: str = ""
+    seconds: "int | None" = None  # since 1970, when the copy holds the time
+
+    def _any(self, repo: Path, *options: str) -> bool:
+        return bool(_git_bytes(repo, "log", "-1", "--format=%H", *options))
+
+    def has_older(self, repo: Path) -> bool:
+        """True when a commit is older than the capture. One of the same second counts as later,
+        because work that is reviewed twice is no loss."""
+        when = f"{self.day} 00:00:00" if self.seconds is None else f"@{self.seconds - 1} +0000"
+        return not self.day or self._any(repo, "HEAD", "--all", f"--before={when}")
+
+    def has_same_day(self, repo: Path) -> bool:
+        """True when a commit can be older than the capture and the copy cannot tell."""
+        if self.seconds is not None or not self.day:
+            return False
+        after = datetime.date.fromisoformat(self.day) + datetime.timedelta(days=1)
+        return self._any(repo, "HEAD", "--all", f"--before={after.isoformat()} 00:00:00")
+
+    def has_later(self, repo: Path, *paths: str) -> bool:
+        """True when a local branch holds a commit since the capture that touches the `paths`."""
+        when = f"{self.day} 00:00:00" if self.seconds is None else f"@{self.seconds} +0000"
+        return not self.day or self._any(repo, "HEAD", "--branches", f"--since={when}", *paths)
+
+
+def _capture_time(header) -> _Captured:
+    match = next(filter(None, (_CAPTURED_RE.fullmatch(line.strip()) for line in header)), None)
+    if match is None:
+        return _Captured()
+    if not match.group(2):
+        return _Captured(match.group(1))
+    moment = datetime.datetime.strptime("".join(match.groups()), "%Y-%m-%d %H:%M:%S %z")
+    return _Captured(match.group(1), int(moment.timestamp()))
+
+
+def _repo_top(path: Path) -> "Path | None":
+    near = _near(path)
+    return _open_repo(near)[0] if near else None
+
+
+def _holds_commit(folder: Path, commit: str) -> bool:
+    return commit in EMPTY_TREES or _git(folder, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0
+
+
+def _is_elsewhere(base: _Base, bases: "list[_Base]", layout: _Layout) -> bool:
+    """True when a nested repository is missing, so git answers for the repository around it.
+
+    A worktree can lack a nested repository, or hold a submodule as an empty folder. The project
+    root and the top folder of a repository are always the right place. So is a part of a larger
+    repository: that one holds the commit. A squash or a fresh clone can drop the commit, and the
+    empty tree is in every repository. Then the part still has the commit of the base that covers
+    the repository, because one capture recorded both. Raises `GitFailed`."""
+    top = _repo_top(base.path)
+    if base.is_none or top is None or base.path in (layout.root, top):
+        return False
+    listed = _git_bytes(top, "ls-files", "-s", "-z", "--", f":(literal){base.path.as_posix()}")
+    if listed.startswith(b"160000 ") or _is_left_out(_near(base.path), base.path):
+        return True
+    if base.commit not in EMPTY_TREES and _holds_commit(top, base.commit):
+        return False
+    return not any(other.commit == base.commit and other.path != base.path and other.path in (layout.root, top)
+                   and _repo_top(other.path) == top for other in bases)
+
+
+def _first_base(path: Path, captured: _Captured) -> "tuple[str, str]":
+    """(the commit for a path that the capture recorded no commit for, why it is a mere guess).
+    The commit is empty when there is still none. Raises `GitFailed`.
+
+    A repository whose commits are all later than the capture was built since then, and the empty
+    tree makes all of it a change. An older commit shows a repository with a past of its own, such
+    as a clone. Nobody knows where the work starts there, so the current commit is the base."""
+    commit = _commit_at(path)
     if commit.startswith("none ("):
         return "", ""
-    near = _near(base.path)
     if commit in EMPTY_TREES:
         return commit, ""
-    try:
-        if captured and not _git_bytes(near, "log", "HEAD", "--all", "-1", "--format=%H", f"--before={captured} 00:00:00"):
-            return _empty_tree(near), ""
-    except GitFailed as exc:  # a base that a guess chose would hide work, so the next call tries again
-        return "", f"note: {base.label} keeps its base, because {exc}"
-    return commit, (f"note: {base.label} holds commits from before the capture, so its base is the current commit, "
-                    "and work done before now is not reviewed")
+    near = _near(path)
+    if captured.has_older(near):
+        return commit, HEAD_AS_BASE
+    return _empty_tree(near), SAME_DAY if captured.has_same_day(near) else ""
+
+
+def _held_files(commit: str) -> str:
+    """Why the empty tree is a guess for a folder that held files before it had a repository."""
+    match = _HELD_RE.fullmatch(commit)
+    return (f"was no git repository at the start and held {match.group(1)} files, "
+            "and the review counts them as the plan's work") if match else ""
+
+
+@dataclass
+class _Late:
+    """What the lookup of a base that was `none` found."""
+
+    commit: str = ""  # empty when there is still none
+    guess: str = ""
+    whole: "Path | None" = None  # the top folder of a new repository, when the path is only a part of it
+
+
+def _late_base(path: Path, recorded: "list[_Base]", layout: _Layout, captured: _Captured) -> _Late:
+    """`_first_base`, unless the copy holds a commit of the same repository. That commit is where
+    the work started. `recorded` holds the bases as the copy has them. The capture saw no
+    repository at a planned folder, so it could not record the whole of one. `whole` names it."""
+    # An ignored folder stays a part of the repository around it, also when git tracks a file in it.
+    if _commit_at(path).startswith("none (") or _is_known_ignored(_near(path), path):
+        return _Late()
+    top = _repo_top(path)
+    for base in recorded if top else ():
+        if (not base.is_none and base.path.is_relative_to(top) and _repo_top(base.path) == top and not _is_elsewhere(base, recorded, layout)
+                and _holds_commit(top, base.commit)):
+            return _Late(base.commit, base.guess)
+    commit, guess = _first_base(path, captured)
+    return _Late(commit, guess, top if commit and top != path else None)
 
 
 def _correct_labels(layout: _Layout, dead: "list[_Base]", known: "list[Path]", found: "list[Path]") -> "list[str]":
@@ -1205,61 +1542,153 @@ def _correct_labels(layout: _Layout, dead: "list[_Base]", known: "list[Path]", f
 def add_repo(copy, folders, config, refresh=False) -> "list[str]":
     """Add the base of each repository in `folders` that a requirements copy lacks, and fill each
     base that is `none` when there is a commit by now. With `refresh`, also move each base to the
-    current commit and correct a label that leads nowhere. Returns the report lines. Raises
-    `CaptureRefused` and changes nothing when the copy cannot be read or a refresh comes too late."""
+    current commit, correct a label that leads nowhere, and name what is not committed. Returns the
+    report lines. Raises `CaptureRefused` and changes nothing when the copy cannot be read or a
+    refresh comes too late."""
     copy = Path(copy)
+    _read_copy(copy)  # a path that names no copy needs no lock file
+    with _locked(copy) as lock_notes:
+        lines, bases = _add_bases(copy, folders, config, refresh)
+    return lines + lock_notes + (_uncommitted_notes(copy, bases, config) if refresh else [])
+
+
+def _add_bases(copy: Path, folders, config: dict, refresh: bool) -> "tuple[list[str], list[_Base]]":
+    """`add_repo` with the lock held. Returns the report lines and the bases of the copy."""
     pieces, blocks = _read_copy(copy)
     if refresh:
         _refuse_started_plan(copy, config)
     layout = _Layout(_project_root(config))
-    captured = next((match.group(1) for piece in pieces if (match := _CAPTURED_RE.fullmatch(piece.strip()))), "")
-    bases = [_Base(i, match.group(1), match.group(2) or f"none ({match.group(3)})", layout.folder(match.group(1)))
+    captured = _capture_time(pieces)
+    bases = [_Base(i, match.group(1), match.group(2) or f"none ({match.group(5)})", layout.folder(match.group(1)),
+                   (match.group(4) or ADDED_LATE) if match.group(3) else "")
              for i in range(0, len(pieces), 2) if (match := _BASE_RE.fullmatch(pieces[i].strip()))]
+    recorded = [replace(base) for base in bases]
     known = [base.path for base in bases]
     found, notes = _find_repos(layout, known, folders)
     dead = [base for base in bases if not layout.holds(base.path)]
-    unborn = [base.path for base in bases if base.commit.startswith("none (")]  # read before a fill changes it
     done, kept = _correct_labels(layout, dead, known, found) if refresh else [], []
+    guessed = []  # (base, why it is a guess)
+    counted = False  # whether the copy gets the number of files of a folder without a repository
+
+    def add_whole(top: "Path | None") -> None:
+        """Record the rest of a new repository of which the copy names only a part."""
+        if top and top not in found and all(base.path != top for base in bases):
+            found.append(top)
+
+    def with_files(base: _Base, commit: str) -> str:
+        """The `none` of a folder that has no repository, with the number of files that it holds."""
+        others = [*_planwise_paths(config, copy.parent), *_own_folders(bases, base.path)]
+        count = _count_files(base.path, others) if commit == NO_REPO and base.path.is_dir() else 0
+        if not count:
+            return commit
+        kept.append(f"note: {base.label} is no git repository yet and holds {count} files, "
+                    "and the review counts them as the plan's work")
+        return f"none (not a git repository; it held {count} files at the start)"
+
     changed = [base for base in dead if layout.holds(base.path)]
     for base in bases:
-        empty = base.commit.startswith("none (")
         if not layout.holds(base.path):
             if refresh:
                 kept.append(f"note: {base.label} keeps its base, because the folder does not exist")
-            elif not empty:  # a planned folder is no lost one
+            elif not base.is_none:  # a planned folder is no lost one
                 kept.append(f"note: {base.label} leads to no folder, so the review cannot see it. "
                             "add-repo --refresh --folder corrects it")
             continue
-        if refresh:
-            commit, note = _commit_at(base.path), ""
-            if commit.startswith("none (") and commit != base.commit:  # a base that is lost cannot come back
-                commit, note = "", f"note: {base.label} keeps its base, because {commit[len('none ('):-1]}"
-        else:
-            commit, note = _first_base(base, captured) if empty else ("", "")
-        kept += [note] if note else []
+        commit, reason = "", ""
+        try:
+            if not refresh:
+                late = _late_base(base.path, recorded, layout, captured) if base.is_none else _Late()
+                commit = late.commit
+                held = _held_files(base.commit) if commit in EMPTY_TREES else ""
+                guessed += [(base, held or late.guess)] if held or late.guess else []
+                add_whole(late.whole)
+            elif _is_elsewhere(base, recorded, layout):
+                reason = ELSEWHERE
+            else:
+                commit = _commit_at(base.path)
+                if base.is_none and not commit.startswith("none ("):
+                    top = _repo_top(base.path)
+                    add_whole(top if top != layout.top else None)  # of the project's repository, the named part counts
+                if commit == NO_REPO and (base.commit == NO_REPO or _HELD_RE.fullmatch(base.commit)):
+                    commit = with_files(base, commit)
+                    if commit != base.commit:
+                        base.commit, counted = commit, True
+                        changed.append(base)
+                elif commit.startswith("none (") and commit != base.commit:  # a base that is lost cannot come back
+                    commit, reason = "", commit[len("none ("):-1]
+        except GitFailed as exc:  # a base that a guess chose would hide work, so the next call tries again
+            reason = str(exc)
+        kept += [f"note: {base.label} keeps its base, because {reason}"] if reason else []
         if commit and commit != base.commit:
             done.append(f"moved: {base.label} {base.commit} -> {commit}" if refresh else f"filled: {base.label} {commit}")
-            base.commit = commit
+            base.commit, base.guess = commit, ""
             changed.append(base)
-    for base in changed:
-        pieces[base.line] = f"**Base commit:** `{base.label}` {base.commit}"
+    if refresh:  # a repository that appeared since the capture, and that `packet` would take for new
+        beside = [*bases, *(_Base(-1, layout.label(path), _commit_at(path), path) for path in found)]
+        count = len(beside)
+        _nested_repos(beside, layout, config, copy.parent, captured)
+        found += [base.path for base in beside[count:]]
     new = []
-    for path in found:
-        label, commit, note = layout.label(path), "", ""
-        if not refresh and any(inner.is_relative_to(path) for inner in unborn):
-            # The capture saw a part of this repository, and no repository yet. So the plan may have
-            # created it, and the rule of the fill decides.
-            commit, note = _first_base(_Base(-1, label, "", path), captured)
-            if note and not commit:
-                note = f"note: {label} has its current commit as base, and work done before now is not reviewed"
-        new.append((label, commit or _commit_at(path)))
-        kept += [note] if note else []
+    unsure = []  # the same, when git could not tell
+    for path in found:  # which can grow on the way
+        base = _Base(-1, layout.label(path), "", path)
+        if not refresh:  # the plan may have created this repository, so its current commit is not the start
+            try:
+                late = _late_base(path, recorded, layout, captured)
+                base.commit = late.commit
+                guessed += [(base, late.guess)] if late.guess else []
+                add_whole(late.whole)
+            except GitFailed:
+                unsure.append(base)
+        base.commit = base.commit or _commit_at(path)
+        if refresh:
+            base.commit = with_files(base, base.commit)
+        new.append(base)
+    unsure = [base for base in unsure if not base.is_none]
+    # Before the plan starts, no work can be lost, and the current commit is the right base. After
+    # that the copy keeps the mark, because the packet must say so too.
+    if (guessed or unsure) and _has_started(copy, config):
+        for base, why in (*guessed, *((base, HEAD_AS_BASE) for base in unsure)):
+            base.guess = ADDED_LATE if why == HEAD_AS_BASE else why  # which "now" has passed when the packet reads it
+        kept += [f"note: {base.label} {why}" for base, why in guessed]
+        kept += [f"note: {base.label} has its current commit as base, and work done before now is not reviewed" for base in unsure]
+    for base in changed:
+        pieces[base.line] = base.text()
     if new:
-        _insert_lines(pieces, [f"**Base commit:** `{label}` {commit}" for label, commit in new], "**Base commit:**")
-    done += [f"added: {label} {commit}" for label, commit in new]
-    if done:
+        _insert_lines(pieces, [base.text() for base in new], "**Base commit:**")
+    done += [f"added: {base.label} {base.commit}" for base in new]
+    if done or counted:
         _write_copy(copy, pieces, blocks)
-    return [*(done or ["nothing was missing"]), *kept, *notes]
+    return [*(done or ["nothing was missing"]), *kept, *notes], [*bases, *new]
+
+
+def _uncommitted_notes(copy: Path, bases: "list[_Base]", config: dict) -> "list[str]":
+    """One line per repository with changes that no commit holds yet. Each base is the current
+    commit now, so the review takes them for the plan's work. The comparison is the one of the
+    packet, so it names what the packet would hold."""
+    layout, lines = _Layout(_project_root(config)), []
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="planwise-index-", ignore_cleanup_errors=True)
+    except OSError as exc:
+        return [f"note: the uncommitted changes cannot be read, because {_one_line(exc)}"]
+    with scratch as indexes:
+        for number, base in enumerate(bases):
+            try:
+                if not base.path.exists() or _is_elsewhere(base, bases, layout) or (head := _commit_at(base.path)).startswith("none ("):
+                    continue  # it has its own note
+                folder, scope = _scope(base.path, layout)
+                if _is_planwise_repo(folder, config):
+                    continue
+                excluded = _excluded(folder, config, copy.parent, _own_folders(bases, base.path))
+                change = _compare(base.label, ".", folder, scope, head, excluded, Path(indexes) / f"index-{number}", names_only=True)
+            except (GitFailed, RepoSkipped) as exc:
+                lines.append(f"note: the uncommitted changes of {base.label} cannot be read, because {exc}")
+                continue
+            paths = sorted(_shown_path(path) for path in change.changes if path not in change.unseen)
+            if paths:
+                lines.append(f"note: {base.label} holds uncommitted changes, and the review counts them as "
+                             f"the plan's work: {_some_paths(paths)}")
+    return lines
 
 
 # ------------------------------------------------------ the plan folder
@@ -1312,7 +1741,12 @@ def _named_copy(folder: Path, value: str, config: dict) -> Path:
 class _Requirements:
     header: "list[str]"
     statement: str
-    items: "list[str]"
+    units: "list[_Unit]"
+    path: Path
+
+    @property
+    def items(self) -> "list[str]":
+        return [unit.item() for unit in self.units]
 
 
 def _read_requirements(plan: _Plan, config: dict) -> _Requirements:
@@ -1330,12 +1764,12 @@ def _read_requirements(plan: _Plan, config: dict) -> _Requirements:
         raise Skipped(f"the requirements file {_posix(path)} cannot be read")
     header = _header(text)
     kind = _header_kind(header)
-    items = requirement_items(kind, text)
-    if not items:
+    units = _requirement_units(kind, text)
+    if not units:
         raise Skipped("the requirements file holds no requirement")
     statement = "".join(_item_statement(block) if kind == "item" else block
                         for kind, block in zip(_block_kinds(text, kind), blocks))
-    return _Requirements(header, statement, items)
+    return _Requirements(header, statement, units, path)
 
 
 def _holds_finished_review(path: Path) -> bool:
@@ -1380,6 +1814,8 @@ class _Compared:
     unseen: "dict[str, str]"  # reason per path that no reviewer can judge, nested repos included
     name: str  # the label inside the packet, which holds no absolute path
     scope: str  # `.` for the whole folder, else the one path in it that the label names
+    late: bool = False  # the copy records no base, so the packet chose this one
+    guess: str = ""  # why earlier work can be missing from the diff, when the base is a guess
 
     def placed(self, path: str) -> str:
         return path if self.name == "." else f"{self.name}/{path}"
@@ -1393,18 +1829,21 @@ class _Compared:
         return _shown_path(path if folder == "." else f"{folder}/{path}")
 
     def base_line(self) -> str:
+        if self.late:
+            return f"base: {self.label} {self.base} (the requirements file records none)"
         note = "" if self.base == self.recorded else f" (merge base of {self.recorded})"
         return f"base: {self.label} {self.base}{note}"
 
 
 def _recorded_bases(header: "list[str]") -> "list[tuple[str, str, str]]":
-    """(label, commit, reason) per base line. The commit is empty when a reason is recorded."""
+    """(label, commit or `none (reason)`, why the commit is a guess) per base line."""
     bases = []
     for line in header:
         if line.startswith("**Base commit:**"):
             match = _BASE_RE.fullmatch(line)
-            bases.append((match.group(1), match.group(2) or "", match.group(3) or "") if match
-                         else (line.removeprefix("**Base commit:**").strip(), "", "the line cannot be read"))
+            bases.append((match.group(1), match.group(2) or f"none ({match.group(5)})",
+                          (match.group(4) or ADDED_LATE) if match.group(3) else "") if match
+                         else (line.removeprefix("**Base commit:**").strip(), f"none ({UNREADABLE_LINE})", ""))
     return bases
 
 
@@ -1429,18 +1868,41 @@ def _compare_base(folder: Path, recorded: str) -> str:
     return shared.stdout.decode().split()[0]
 
 
-def _excluded(folder: Path, config: dict, plan: _Plan, named: "list[Path]") -> "list[str]":
+def _is_planwise_repo(folder: Path, config: dict) -> bool:
+    return folder == Path(config["_planwise_root"]).resolve() != _project_root(config)
+
+
+def _own_folders(bases: "list[_Base]", path: Path) -> "list[Path]":
+    """The folders of the other bases that have a diff or a repository of their own. A folder that
+    has neither, such as an ignored one, stays a part of the repository around it."""
+    return [base.path for base in bases if base.path != path and (not base.is_none or (base.path / ".git").exists())]
+
+
+def _excluded(folder: Path, config: dict, plan_folder: Path, named: "list[Path]") -> "list[str]":
     """The paths that stay out of the diff of `folder`: the planwise files and the other `named`
     repos. The config can place its folders anywhere, and the plan can lie outside them all. When
     the config sits beside the code, only the configured folders and the config file are planwise
     files. The rules that planwise installs are never part of a plan. A named repo inside `folder`
     has its own diff, or its own `repo skipped:` line."""
-    planwise = Path(config["_planwise_root"]).resolve()
-    hidden = [plan.folder.resolve(), planwise / "config.yaml" if _is_flat(config) else planwise,
-              _project_root(config) / ".claude" / "rules" / "planwise",
-              *(Path(config[key]).resolve() for key in _FOLDER_KEYS if config.get(key))]
-    return [path.relative_to(folder).as_posix() for path in dict.fromkeys((*hidden, *named))
+    return [path.relative_to(folder).as_posix() for path in dict.fromkeys((*_planwise_paths(config, plan_folder), *named))
             if path != folder and path.is_relative_to(folder)]
+
+
+def _planwise_paths(config: dict, plan_folder: Path) -> "list[Path]":
+    planwise = Path(config["_planwise_root"]).resolve()
+    return [plan_folder.resolve(), planwise / "config.yaml" if _is_flat(config) else planwise,
+            _project_root(config) / ".claude" / "rules" / "planwise",
+            *(Path(config[key]).resolve() for key in _FOLDER_KEYS if config.get(key))]
+
+
+def _count_files(folder: Path, left_out: "list[Path]") -> int:
+    """How many files `folder` holds, without the paths in `left_out` and the repositories in it."""
+    count = 0
+    for place, folders, files in os.walk(folder):
+        here = Path(place)
+        folders[:] = [name for name in folders if here / name not in left_out and not (here / name / ".git").exists()]
+        count += sum(here / name not in left_out for name in files)
+    return count
 
 
 def _at_repo_borders(folder: Path, excluded: "list[str]", index: Path) -> "tuple[list[str], dict[str, str]]":
@@ -1464,8 +1926,10 @@ def _at_repo_borders(folder: Path, excluded: "list[str]", index: Path) -> "tuple
     return list(borders), unseen
 
 
-def _is_ignored(folder: Path, path: str, index: "Path | None" = None) -> bool:
-    return _git(folder, "check-ignore", "-q", "--", path, index=index).returncode == 0
+def _is_ignored(folder: Path, path: str, index: "Path | None" = None, by_rule: bool = False) -> bool:
+    """Git calls a folder with one tracked file not ignored. `by_rule` asks whether a rule names it,
+    because then git ignores its new files, and `git add` stops at its name."""
+    return _git(folder, "check-ignore", "-q", *(["--no-index"] if by_rule else []), "--", path, index=index).returncode == 0
 
 
 def _packet_name(label: str, folder: Path, root: Path, taken: "set[str]") -> str:
@@ -1521,19 +1985,22 @@ def _content_hash(source: Path, mode: str) -> str:
 
 
 def _read_change(folder: Path, base: str, name: str, excluded: "list[str]", prefix: str, index: Path,
-                 scope: str = ".") -> _Change:
-    """The change from `base` to the working tree. `prefix` leads from the repository to `folder`."""
+                 scope: str = ".", names_only: bool = False) -> _Change:
+    """The change from `base` to the working tree. `prefix` leads from the repository to `folder`.
+    With `names_only`, no content is read."""
     def left_out(paths) -> "list[str]":
         return [f":(exclude,literal){path}" for path in paths]
 
     part = "." if scope == "." else f":(literal){scope}"
     errors = ""
-    if scope == "." or os.path.lexists(folder / scope):  # `git add` stops at a path that is not there
+    # `git add` stops at a path that is not there, and at one that a rule ignores. The diff below shows
+    # the tracked files of an ignored folder without it.
+    if (scope == "." or os.path.lexists(folder / scope)) and not _is_ignored(folder, str(folder / scope), index, by_rule=True):
         # The index copy takes the untracked files, so the real index keeps its bytes. `git add` stops
         # at a pathspec that names an ignored path, and it adds no ignored path anyway.
         sparse = _git(folder, "config", "--type=bool", "core.sparseCheckout").stdout.strip() == b"true"
         added = _git(folder, "add", "--intent-to-add", "--all", *(["--sparse"] if sparse else []), "--", part,
-                     *left_out(path for path in excluded if not _is_ignored(folder, path, index)), index=index)
+                     *left_out(path for path in excluded if not _is_ignored(folder, path, index, by_rule=True)), index=index)
         if added.returncode != 0:
             raise GitFailed(_git_error(added), added.stderr)
         errors = added.stderr
@@ -1559,7 +2026,9 @@ def _read_change(folder: Path, base: str, name: str, excluded: "list[str]", pref
     # review. Nobody reviews it either, so it is named.
     unseen.update((path, DIRTY_REPO) for path, mode, _status in raw("--ignore-submodules=none")
                   if mode == "160000" and path not in changes)
-    counted = [entry.split(b"\t", 2) for entry in diff("--numstat", "-z").split(b"\0") if entry]
+    if names_only:
+        return _Change(changes, {}, set(), b"", unseen)
+    counted =[entry.split(b"\t", 2) for entry in diff("--numstat", "-z").split(b"\0") if entry]
     return _Change(changes, {path: _content_hash(folder / path, mode) for path, mode, _status in changed},
                    {_git_path(entry[2]) for entry in counted if entry[0] == b"-"}, diff("--patch"), unseen)
 
@@ -1574,9 +2043,11 @@ def _refused_path(output: str, prefix: str) -> "str | None":
     return None
 
 
-def _compare(label: str, name: str, folder: Path, scope: str, recorded: str, excluded: "list[str]", index: Path) -> _Compared:
+def _compare(label: str, name: str, folder: Path, scope: str, recorded: str, excluded: "list[str]", index: Path,
+             names_only: bool = False) -> _Compared:
     """The change of one repo from its base to the working tree, untracked files included. With a
-    `scope` other than `.`, only that path in `folder` is compared."""
+    `scope` other than `.`, only that path in `folder` is compared. `names_only` gives the paths
+    alone."""
     refused: dict[str, str] = {}
     try:
         base = _compare_base(folder, recorded)
@@ -1593,7 +2064,7 @@ def _compare(label: str, name: str, folder: Path, scope: str, recorded: str, exc
         excluded, unnamed = _at_repo_borders(folder, excluded, index)
         while True:  # one path that git cannot take must not cancel the review of the others
             try:
-                change = _read_change(folder, base, name, [*excluded, *refused], prefix, index, scope)
+                change = _read_change(folder, base, name, [*excluded, *refused], prefix, index, scope, names_only)
                 break
             except GitFailed as exc:
                 path = _refused_path(exc.output, prefix)
@@ -1620,35 +2091,222 @@ def _scope(path: Path, layout: _Layout) -> "tuple[Path, str]":
     return near, path.relative_to(near).as_posix()
 
 
-def _compare_all(header: "list[str]", config: dict, plan: _Plan) -> "tuple[list[_Compared], list[tuple[str, str, str]]]":
-    """The compared repos, and (label, packet label, reason) for each one that was skipped."""
+def _names_and_scopes(bases: "list[_Base]", layout: _Layout) -> "list[tuple[str, str, Path | None, str]]":
+    """(packet label, packet label of the scope, folder, scope or the reason why there is none) per
+    base."""
+    places, taken = [], {base.label for base in bases}
+    for base in bases:
+        name = scoped = _packet_name(base.label, base.path, layout.root, taken)
+        try:
+            folder, scope = _scope(base.path, layout)
+            if scope != ".":  # its files stand below the folder that holds the path
+                scoped = _packet_name(base.label, folder, layout.root, taken)
+        except RepoSkipped as exc:
+            folder, scope = None, str(exc)
+        places.append((name, scoped, folder, scope))
+        taken.add(scoped)
+    return places
+
+
+def _compare_all(header: "list[str]", config: dict, plan: _Plan,
+                 used: "dict[str, str] | None" = None) -> "tuple[list[_Compared], list[tuple[str, str, str]], list[str]]":
+    """The compared repos, (label, packet label, reason) for each one that was skipped, and notes.
+
+    A base that the copy records as `none` is looked up again, because the plan can have created the
+    repository. `used` holds the bases of an earlier packet by their packet label. The check takes
+    those, because a commit since then moves the current one."""
     root, compared, skipped = _project_root(config), [], []
-    bases = _recorded_bases(header)
-    taken = {label for label, _commit, _reason in bases}
-    layout = _Layout(root)
-    folders = [layout.folder(label) for label, _commit, _reason in bases]
+    layout, captured = _Layout(root), _capture_time(header)
+    bases = [_Base(-1, label, commit, layout.folder(label), guess) for label, commit, guess in _recorded_bases(header)]
+    recorded, chosen, problems = [replace(base) for base in bases], set(), {}
+    for number, base in enumerate(bases):
+        if not base.is_none or base.commit == f"none ({UNREADABLE_LINE})":
+            continue
+        try:
+            late = _late_base(base.path, recorded, layout, captured)
+        except GitFailed as exc:
+            problems[number] = f"git failed: {exc}"
+            continue
+        if late.commit:
+            chosen.add(number)
+            held = _held_files(base.commit) if late.commit in EMPTY_TREES else ""
+            base.commit, base.guess = late.commit, held or late.guess
+            if late.whole and all(other.path != late.whole for other in bases):
+                base.path, base.label = late.whole, layout.label(late.whole)
+    nested = _nested_repos(bases, layout, config, plan.folder, captured)
+    chosen.update(range(len(recorded), len(bases)))
+    places = _names_and_scopes(bases, layout)
+    for number in chosen if used is not None else ():
+        known = recorded[number].commit if number < len(recorded) else "none (it is not in the packet)"
+        bases[number].commit = used.get(places[number][1], known)
     try:
         scratch = tempfile.TemporaryDirectory(prefix="planwise-index-", ignore_cleanup_errors=True)
     except OSError as exc:  # the packet folder needs the same temporary folder
         raise Skipped(f"the packet folder could not be written: {_one_line(exc)}") from exc
     with scratch as indexes:
-        for number, (label, commit, reason) in enumerate(bases):
-            path = folders[number]
-            name = _packet_name(label, path, root, taken)
+        for number, base in enumerate(bases):
+            name, scoped, folder, scope = places[number]
             try:
-                if not commit:
-                    raise RepoSkipped(f"no base commit was recorded ({reason})")
-                folder, scope = _scope(path, layout)
-                if folder == Path(config["_planwise_root"]).resolve() != root:
+                if base.is_none:
+                    raise RepoSkipped(problems.get(number) or f"no base commit was recorded {base.commit.removeprefix('none ')}")
+                if folder is None:
+                    raise RepoSkipped(scope)
+                if _is_planwise_repo(folder, config):
                     raise RepoSkipped("it holds planwise files only")
-                if scope != ".":  # its files stand below the folder that holds the path
-                    name = _packet_name(label, folder, root, taken)
-                excluded = _excluded(folder, config, plan, [other for other in folders if other != path])
-                compared.append(_compare(label, name, folder, scope, commit, excluded, Path(indexes) / f"index-{number}"))
+                if number not in chosen and base.commit in EMPTY_TREES and _is_elsewhere(base, recorded, layout):
+                    raise RepoSkipped(ELSEWHERE)  # its diff would be empty, and nothing would say why
+                name = scoped
+                excluded = _excluded(folder, config, plan.folder, _own_folders(bases, base.path))
+                repo = _compare(base.label, name, folder, scope, base.commit, excluded, Path(indexes) / f"index-{number}")
+                repo.late = number in chosen
+                repo.guess = f"it {base.guess}" if base.guess else ""
+                compared.append(repo)
+            except GitFailed as exc:
+                skipped.append((base.label, name, f"git failed: {exc}"))
             except RepoSkipped as exc:
-                skipped.append((label, name, str(exc)))
-            taken.add(name)
-    return compared, skipped
+                skipped.append((base.label, name, str(exc)))
+        if used is None:  # a later change outside the named folders does not outdate a packet
+            skipped += [(label, label, reason) for label, reason in nested.changed]
+            skipped += _changed_outside(compared, bases, layout, config, plan, Path(indexes))
+    readable = {repo.label for repo in compared}
+    return compared, skipped, [note for label, note in nested.notes if label in readable]
+
+
+@dataclass
+class _Nested:
+    """What the search for repositories that no base names found beside the new ones."""
+
+    changed: "list[tuple[str, str]]" = field(default_factory=list)  # (label, reason)
+    notes: "list[tuple[str, str]]" = field(default_factory=list)  # (label of the repository around it, line)
+
+
+def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_folder: Path, captured: _Captured) -> _Nested:
+    """Append a base for each repository that was built since the capture and that no base names,
+    wherever it lies in a compared folder. An older one has a line of its own: from the diff, or
+    from here when git ignores it and it changed."""
+    result, left = _Nested(), NESTED_ENTRIES
+    hidden = _planwise_paths(config, plan_folder)
+    shared = {_common_folder(base.path) for base in bases if not base.is_none and base.path.is_dir()}
+    for base in bases:  # which can grow on the way
+        if base.is_none or not base.path.is_dir() or _is_planwise_repo(base.path, config):
+            continue
+        try:
+            open_repos, folders = _nested_places(base.path)
+            ignored, left = _search_repos(folders, left)
+        except GitFailed as exc:
+            result.notes.append((base.label, f"note: the nested repositories of {base.label} could not be listed, because {exc}"))
+            continue
+        if folders and left <= 0:
+            result.notes.append((base.label, (
+                f"note: the search for nested repositories in the ignored folders of {base.label} "
+                f"stopped after {NESTED_ENTRIES} entries, so one can be missing here")))
+        for path in dict.fromkeys((*open_repos, *ignored)):
+            if any(other.path == path for other in bases) or any(path.is_relative_to(place) for place in hidden):
+                continue
+            label = layout.label(path)
+            try:
+                if _common_folder(path) in shared:
+                    continue  # another worktree of a repository that is compared already
+                commit, why = _first_base(path, captured)
+                if commit in EMPTY_TREES and _commit_at(path) not in EMPTY_TREES:
+                    bases.append(_Base(-1, label, commit, path, why))
+                elif path in ignored and _changed_since(path, captured, _excluded(path, config, plan_folder, [])):
+                    result.changed.append((label, IGNORED_REPO))
+            except GitFailed as exc:
+                if path in ignored:
+                    result.changed.append((label, f"git ignores this nested repository, and nobody knows whether it changed ({exc})"))
+    return result
+
+
+def _common_folder(repo: Path) -> "Path | None":
+    """The git folder that all worktrees of a repository share."""
+    try:
+        return (repo / _git_path(_git_bytes(repo, "rev-parse", "--git-common-dir").rstrip(b"\r\n"))).resolve()
+    except GitFailed:
+        return None
+
+
+def _nested_places(folder: Path) -> "tuple[list[Path], list[Path]]":
+    """(the nested repositories that git sees in `folder`, the top folders that it ignores there)."""
+    def listed(*options: str) -> "list[bytes]":
+        return [entry for entry in _git_bytes(folder, "ls-files", "-z", *options).split(b"\0") if entry]
+
+    seen = [entry[:-1] for entry in listed("--others", "--exclude-standard") if entry.endswith(b"/")]
+    seen += [entry.split(b"\t", 1)[1] for entry in listed("-s") if entry.startswith(b"160000 ")]
+    ignored = [entry[:-1] for entry in listed("--others", "--ignored", "--exclude-standard", "--directory") if entry.endswith(b"/")]
+    return ([path for path in (folder / _git_path(name) for name in seen) if (path / ".git").exists()],
+            [folder / _git_path(name) for name in ignored])
+
+
+def _search_repos(folders: "list[Path]", left: int) -> "tuple[list[Path], int]":
+    """(the repositories in `folders`, how many entries may still be read). Level by level, so a
+    large folder hides no repository that stands higher. What lies in a repository belongs to it."""
+    found, level = [], list(folders)
+    for depth in range(NESTED_DEPTH + 1):
+        below = []
+        for folder in level:
+            if (folder / ".git").exists():
+                found.append(folder)
+                continue
+            if depth == NESTED_DEPTH:
+                continue
+            with contextlib.suppress(OSError), os.scandir(folder) as entries:
+                for entry in entries:
+                    left -= 1
+                    if left <= 0:
+                        return found, 0
+                    if entry.is_dir(follow_symlinks=False):
+                        below.append(Path(entry.path))
+        level = below
+    return found, left
+
+
+def _changed_since(repo: Path, captured: _Captured, left_out: "list[str]") -> bool:
+    """True for work that no commit holds, and for a commit since the capture. The planwise files in
+    `left_out` are no work."""
+    paths = ["--", ".", *(f":(exclude,literal){path}" for path in left_out)]
+    if _git_bytes(repo, "--no-optional-locks", "status", "--porcelain", "-z", *paths):
+        return True
+    return _head_commit(repo) not in EMPTY_TREES and captured.has_later(repo, *paths)
+
+
+def _changed_outside(compared: "list[_Compared]", bases: "list[_Base]", layout: _Layout, config: dict, plan: _Plan,
+                     indexes: Path) -> "list[tuple[str, str, str]]":
+    """(label, packet label, reason) per repository that changed outside the folders of the copy.
+
+    The copy names the project and single folders of a larger repository. The plan can have changed
+    another folder there, and other people can have too. So the files stay out of the diff, and the
+    packet only says that they are there."""
+    found, seen = [], set()
+    for number, repo in enumerate(compared):
+        label = name = repo.label if repo.name == "." else repo.name
+        try:
+            top = Path(_git_path(_git_bytes(repo.folder, "rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve()
+            if top in seen or any(base.path == top for base in bases):
+                continue
+            seen.add(top)
+            label = layout.label(top)
+            name = _packet_name(label, top, layout.root, {other.name for other in compared})
+            hidden = _own_folders(bases, top)
+            temporary = Path(tempfile.gettempdir()).resolve()
+            if temporary != top:  # it can lie in the repository, and it holds the index copies of this call
+                hidden.append(temporary)
+            change = _compare(label, name, top, ".", repo.base, _excluded(top, config, plan.folder, hidden),
+                              indexes / f"outside-{number}", names_only=True)
+            listed = _git_bytes(top, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
+            untracked = {_git_path(path).rstrip("/") for path in listed}
+        except (GitFailed, RepoSkipped) as exc:
+            reason = f"nobody knows what changed there since the base ({exc})"
+        else:
+            paths = {*change.changes, *change.unseen}
+            changed = sorted(_shown_path(path) for path in paths - untracked)
+            if not changed:  # an untracked file proves no change, because it can be older than the plan
+                continue
+            older = len(paths & untracked)
+            reason = (f"{len(changed)} files changed there since the base, such as {', '.join(changed[:SHOWN_PATHS])}, and "
+                      + (f"{older} untracked files may be older" if older else "no folder named them"))
+        found.append((f"{label} outside the named folders", f"{name} outside the named folders", reason))
+    return found
 
 
 def _copy_changed(repo: _Compared, packet_folder: Path) -> "list[str]":
@@ -1702,7 +2360,7 @@ def _write_packet(plan: _Plan, requirements: _Requirements, compared, skipped) -
         manifest = {
             "schema_version": SCHEMA_VERSION,
             "items": len(requirements.items),
-            "binding_sha256": _binding(plan.abbrev, requirements.items),
+            "binding_sha256": _binding(plan.abbrev, requirements.units),
             "change_sha256": _change_hash(compared),
             "files": [repo.shown(path) for repo in compared for path in repo.changes],
             "file_hashes": _file_hashes(compared),
@@ -1711,6 +2369,7 @@ def _write_packet(plan: _Plan, requirements: _Requirements, compared, skipped) -
             "skipped_repos": [
                 *({"label": name, "reason": reason} for _label, name, reason in skipped),
                 *({"label": repo.shown(path), "reason": reason} for repo in compared for path, reason in repo.unseen.items())],
+            "guessed_bases": [{"repo": repo.name, "why": repo.guess} for repo in compared if repo.guess],
         }
         for name, text in (("task-statement.txt", requirements.statement), ("items.txt", _numbered(requirements.items)),
                            ("packet.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")):
@@ -1738,9 +2397,11 @@ def _build_packet(plan: _Plan, config: dict, notes: "list[str]") -> "list[str]":
     if finished:
         raise Skipped(f"{_posix(plan.review)} holds a finished review. Delete it to run the review again")
     requirements = _read_requirements(plan, config)
-    compared, skipped = _compare_all(requirements.header, config, plan)
+    compared, skipped, search_notes = _compare_all(requirements.header, config, plan)
+    notes += [f"base guessed: {repo.name}: {repo.guess}" for repo in compared if repo.guess]
     notes += [f"repo skipped: {label}: {reason}" for label, _name, reason in skipped]
     notes += [f"not copied: {repo.shown(path)}: {reason}" for repo in compared for path, reason in repo.unseen.items()]
+    notes += search_notes
     if not compared:
         reasons = "; ".join(f"{label}: {reason}" for label, _name, reason in skipped)
         raise Skipped(f"no repo could be compared: {reasons or 'the requirements file records no base commit'}")
@@ -1901,11 +2562,13 @@ class _Places:
     """Where a reader outside the packet finds what the packet names."""
 
     files: "dict[str, str]"  # the changed files
-    skipped: "dict[str, str]"  # the labels of `skipped_repos`
+    skipped: "dict[str, str]"  # the labels of `skipped_repos` and `guessed_bases`
 
 
-def _candidate_lines(rows: "list[_Row]", items: "list[str]", places: _Places, slots: int, source: str) -> "list[str]":
-    """The `candidates:` line and the blocks. Every gap is in one block when there is a slot."""
+def _candidate_lines(rows: "list[_Row]", items: "list[str]", places: _Places, slots: int, source: str,
+                     fenced: "list[str] | None" = None) -> "list[str]":
+    """The `candidates:` line and the blocks. Every gap is in one block when there is a slot.
+    `fenced` holds the fenced words of each item. The packet is gone when the block is read."""
     def skipped(row: _Row) -> "list[str]":
         return [places.skipped[label] for label in _not_reviewed_in(row, places.skipped)]
 
@@ -1918,7 +2581,8 @@ def _candidate_lines(rows: "list[_Row]", items: "list[str]", places: _Places, sl
 
     def claim(row: _Row) -> str:
         note = f" (not reviewed in {', '.join(skipped(row))})" if skipped(row) else ""
-        return f"Requirement {row.number} is {row.verdict}: {row.cells[5]}{note}"
+        words = f" (it asks for {fenced[row.number - 1]})" if fenced and fenced[row.number - 1] else ""
+        return f"Requirement {row.number} is {row.verdict}: {row.cells[5]}{words}{note}"
 
     gaps = sorted((row for row in rows if row.verdict in GAPS), key=lambda row: row.number)
     slots, source = max(slots, 0), _one_line(source)
@@ -1944,6 +2608,13 @@ class _Manifest:
     files: "set[str]"
     hashes: "dict[str, str]"
     skipped: "dict[str, str]"  # reason per repo or path that was not reviewed
+    bases: "dict[str, str]"  # the commit that each repo was compared with
+    guessed: "dict[str, str]"  # why the diff of a compared repo can lack earlier work
+
+    @property
+    def unseen(self) -> "dict[str, str]":
+        """What a row can name as not seen, with the reason."""
+        return {**self.guessed, **self.skipped}
 
 
 def _read_manifest(folder: Path) -> "_Manifest | None":
@@ -1954,7 +2625,9 @@ def _read_manifest(folder: Path) -> "_Manifest | None":
     try:
         manifest = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
         return _Manifest(manifest["binding_sha256"], manifest["change_sha256"], set(manifest["files"]),
-                         dict(manifest["file_hashes"]), {repo["label"]: repo["reason"] for repo in manifest["skipped_repos"]})
+                         dict(manifest["file_hashes"]), {repo["label"]: repo["reason"] for repo in manifest["skipped_repos"]},
+                         {repo["label"]: repo["commit"] for repo in manifest["bases"]},
+                         {repo["repo"]: repo["why"] for repo in manifest["guessed_bases"]})
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
@@ -1979,8 +2652,7 @@ def _change_defect(manifest: _Manifest, compared: "list[_Compared]", skipped: "l
         return ""
     now = _file_hashes(compared)
     paths = sorted(path for path in now.keys() | manifest.hashes.keys() if now.get(path) != manifest.hashes.get(path))
-    more = f" and {len(paths) - SHOWN_PATHS} more" if len(paths) > SHOWN_PATHS else ""
-    return outdated + (f" (different now: {', '.join(paths[:SHOWN_PATHS])}{more})" if paths else "")
+    return outdated + (f" (different now: {_some_paths(paths)})" if paths else "")
 
 
 def _packet_defect(plan: _Plan, config: dict, folder: Path, manifest: "_Manifest | None",
@@ -1990,16 +2662,17 @@ def _packet_defect(plan: _Plan, config: dict, folder: Path, manifest: "_Manifest
     places = _Places({}, {})
     if manifest is None:
         return f"the packet {_posix(folder)} cannot be used, so build a new packet", places
-    if manifest.binding != _binding(plan.abbrev, requirements.items):
+    if manifest.binding != _binding(plan.abbrev, requirements.units):
         return "the packet was built for another plan or for other requirements", places
     try:
-        compared, skipped = _compare_all(requirements.header, config, plan)
+        compared, skipped, _notes = _compare_all(requirements.header, config, plan, manifest.bases)
     except Skipped as exc:
         return f"the change could not be compared again ({exc}), so run check again on the same packet", places
     places.files = {repo.shown(path): repo.located(path) for repo in compared for path in repo.changes}
-    now = {name: label for label, name, _reason in skipped}
+    now = {repo.name: repo.label for repo in compared}
+    now.update((name, label) for label, name, _reason in skipped)
     now.update((repo.shown(path), repo.located(path)) for repo in compared for path in repo.unseen)
-    places.skipped = {label: now.get(label, label) for label in manifest.skipped}
+    places.skipped = {label: now.get(label, label) for label in manifest.unseen}
     return _change_defect(manifest, compared, skipped), places
 
 
@@ -2011,7 +2684,7 @@ def _review_defects(manifest: _Manifest, count: int, report: "bytes | None") -> 
     if not tables:
         return ["the report holds no verdict table"], []
     several = [f"the report holds {tables} verdict tables"] if tables > 1 else []
-    return several + _report_defects(rows, count, manifest.files, manifest.skipped), rows
+    return several + _report_defects(rows, count, manifest.files, manifest.unseen), rows
 
 
 def _write_bytes_atomic(path: Path, data: bytes) -> None:
@@ -2037,7 +2710,9 @@ def check(plan: _Plan, config: dict, folder: Path, source: str, slots: int) -> i
         report = (folder / REPORT_NAME).read_bytes()
     except OSError:
         report = None
-    items = requirements.items
+    items, copy = requirements.items, _source_name(requirements.path, _project_root(config))
+    fenced = [unit.fenced_words(copy) for unit in requirements.units]
+    asked = [unit.item(words or None) for unit, words in zip(requirements.units, fenced)]
     blocked, places = _packet_defect(plan, config, folder, manifest, requirements)
     defects, rows = ([blocked], []) if blocked else _review_defects(manifest, len(items), report)
     if defects:
@@ -2051,8 +2726,9 @@ def check(plan: _Plan, config: dict, folder: Path, source: str, slots: int) -> i
     tally = ", ".join(f"{verdict} {sum(row.verdict == verdict for row in rows)}" for verdict in VERDICTS)
     counts = f"{tally} ({len(items)} requirements)"
     not_reviewed = "; ".join(f"{label}: {reason}" for label, reason in manifest.skipped.items()) or "none"
+    guessed = "".join(f"**Base guessed:** {repo}: {why}\n" for repo, why in manifest.guessed.items())
     header = (f"# Release Review\n\n**Reviewed:** {_today()}\n**Counts:** {counts}\n**Packet:** {_posix(folder)}\n"
-              f"**Repos not reviewed:** {not_reviewed}\n\n---\n\n")
+              f"**Repos not reviewed:** {not_reviewed}\n{guessed}\n---\n\n")
     try:
         if not _is_ours_to_replace(plan.review):
             print(f"refused: {_posix(plan.review)} is no skip record, so the review is not filed over it")
@@ -2062,7 +2738,7 @@ def check(plan: _Plan, config: dict, folder: Path, source: str, slots: int) -> i
         print(f"refused: could not write {_posix(plan.review)}: {_one_line(exc)}")
         return BLOCKED
     for line in (f"counts: {counts}", f"report: {_posix(plan.review)}",
-                 *_candidate_lines(rows, items, places, slots, source)):
+                 *_candidate_lines(rows, asked, places, slots, source, fenced)):
         print(line)
     return DONE
 
@@ -2116,10 +2792,11 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--copy", type=Path, required=True, metavar="PATH", help="The requirements copy.")
     add_source_flags(sub)
 
-    sub = command("add-repo","Add the base of each repository that a requirements copy lacks.")
+    sub = command("add-repo", "Add the base of each repository that a requirements copy lacks, and fill each base that is none.")
     sub.add_argument("--copy", type=Path, required=True, metavar="PATH", help="The requirements copy.")
     sub.add_argument("--folder", type=Path, action="append", metavar="DIR",
-                     help="A folder or file that the work will change, existing or not. Repeatable.")
+                     help="A folder or file that the work will change, existing or not. Repeatable. "
+                          "Without it, only a base that is none is filled.")
     sub.add_argument("--refresh", action="store_true",
                      help="Also move each base to the current commit. Refused once a session of the plan has started.")
 
@@ -2159,8 +2836,6 @@ def _run_add_request(args, config: dict) -> int:
 
 
 def _run_add_repo(args, config: dict) -> int:
-    if not args.folder and not args.refresh:
-        raise UsageError("nothing to add is named, so pass --folder or --refresh")
     for line in add_repo(args.copy, args.folder or [], config, refresh=args.refresh):
         print(line)
     return DONE

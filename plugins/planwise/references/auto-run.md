@@ -80,7 +80,7 @@ The script does not read the `blocks-session:` line from the candidates file. Th
 
 **Filing.** One closeout step files every candidate once, after Step 4.2 and before Step 4.3 of the run handler. It runs the filing path of [backlog-creation-process.md](backlog-creation-process.md), heading "Filing path", with the unattended branch of its heading "The QUESTIONS round-trip". `auto_run.py --admit --count <n>` checks the item caps before the author dispatch. The step skips when `--enter` printed `Filing: done`, so a resume after a stop never files twice. Each filed item names the session id that found it, and `--boundary` refuses a filed item that does not.
 
-**Release review.** The session that closes the last open session of the plan also files the gaps of the release review. `release_review.py check` prints them as candidate blocks, with the labels `release-review-requirement-{n}` and `release-review-remaining-{k}`. Their `source:` line holds the Orchestration file and the session id, because no task found them. [release-review.md](release-review.md), heading "In an Auto Run", counts the free slots, so that the review never reaches an item cap. A gap is never a lesson, and it never changes the outcome of the session.
+**Release review.** The session that closes the last open session of the plan also files the gaps of the release review. `release_review.py check` prints them as candidate blocks, with the labels `release-review-requirement-{n}` and `release-review-remaining-{k}`. Their `source:` line holds the Orchestration file and the session id, because no task found them. [release-review.md](release-review.md), heading "In an Auto Run", counts the free slots, so that the review never reaches an item cap. A gap with a `release-review-` label that an open item of the run already covers stops nothing: it counts as retired, because no fix of that item failed. A gap is never a lesson, and it never changes the outcome of the session.
 
 **Backlog phase.** The backlog loop of an auto run files nothing. It records each candidate it finds with `auto_run.py --loop-candidate`.
 
@@ -169,7 +169,7 @@ Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planw
 | Item cap reached | `item-cap-reached` | `--enter` and `--admit`, exit 1 |
 | More than 8 items in one session | `session-item-cap-reached` | `--admit`, exit 1 |
 | Same session INCOMPLETE twice | `session-incomplete-twice` | `--boundary`, exit 1 |
-| Same item failing twice: a DUPLICATE of an open item this run filed | `item-failed-twice` | `--boundary`, exit 1 |
+| Same item failing twice: a DUPLICATE of an open item this run filed, except a gap with a `release-review-` label | `item-failed-twice` | `--boundary`, exit 1 |
 | Blocking item left open by the loop | `blocking-item-open` | `--enter`, exit 1 |
 | Filed item holds an unanswered question, with `context.auto_run_questions` set to `stop` | `unanswered-question` | `--boundary`, exit 1 |
 | Critical question | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |

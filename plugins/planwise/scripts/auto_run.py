@@ -173,6 +173,9 @@ STOP_ITEM_CAP = "item-cap-reached"
 STOP_SESSION_ITEM_CAP = "session-item-cap-reached"
 STOP_INCOMPLETE_TWICE = "session-incomplete-twice"
 STOP_ITEM_FAILED_TWICE = "item-failed-twice"
+# How `release_review.py check` starts the label of each gap. An open item can cover such a gap
+# already, and that is no fix that failed.
+RELEASE_REVIEW_LABEL = "release-review-"
 STOP_BLOCKING_ITEM_OPEN = "blocking-item-open"
 STOP_CRITICAL_QUESTION = "critical-question"
 STOP_PUSH_REFUSED = "push-refused"
@@ -1133,6 +1136,8 @@ def cmd_boundary(args, config: dict) -> int:
         repeats = []
         for block in facts:
             if block.get("DISPOSITION", "").split()[:1] != ["DUPLICATE"]:
+                continue
+            if block["LABEL"].startswith(RELEASE_REVIEW_LABEL):
                 continue
             for token in _ID_TOKEN_RE.findall(block.get("EVIDENCE", "")):
                 for item_id, item in state["items"].items():

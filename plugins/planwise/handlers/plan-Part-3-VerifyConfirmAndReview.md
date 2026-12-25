@@ -317,7 +317,7 @@ To review this plan, run in a new session:
 
 **If manual review or skip:** No additional action needed.
 
-A comment or an answer at this gate that changes what the plan must do goes into the requirements copy, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step).
+A comment or an answer here that changes what the plan must do goes into the requirements copy, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step).
 
 ---
 

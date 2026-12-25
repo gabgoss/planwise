@@ -29,7 +29,7 @@ The dispatch prompt gives one absolute path, the packet folder. The folder holds
 | `candidate.diff` | the change to review |
 | `files/` | each changed file as it is now, under its path in the diff |
 | `base/` | the earlier version of each changed file that git shows as binary. It is there only when the change has such a file |
-| `packet.json` | the list of the changed files, and `skipped_repos`: the repos and folders that the packet does not hold, each with the reason |
+| `packet.json` | the list of the changed files, and `skipped_repos`: the repos and folders that the packet does not hold, each with the reason, and `guessed_bases`: the repos whose start commit was guessed, each with the reason. The packet holds their changes from that commit on |
 
 Git shows some changed files as binary, so the diff holds no lines for them. The packet holds the earlier version of each such file under `base/`, beside `files/`. A file that the change added has none. Compare the two versions.
 
@@ -46,7 +46,7 @@ Git shows some changed files as binary, so the diff holds no lines for them. The
 1. Read `items.txt`.
 2. Read `candidate.diff` in full, in chunks with `offset` and `limit`.
 3. For each item, find the code that implements it. Read the changed file under `files/` where the diff does not show enough.
-4. Read `skipped_repos` in `packet.json`, then give each item its verdict.
+4. Read `skipped_repos` and `guessed_bases` in `packet.json`, then give each item its verdict.
 5. Write the report.
 
 ## Verdicts
@@ -65,6 +65,8 @@ When two items contradict each other, the one with the higher number holds, beca
 An unsure verdict is PARTIAL, with the doubt in the `Difference` cell. Never give DONE on a guess.
 
 When a requirement may be met in a repo or folder of `skipped_repos`, the verdict is PARTIAL, and the `Difference` cell names that repo as not seen. The `File` and `Function` cells are both `none`, and the repo stands in code marks, exactly as its `label` in `skipped_repos`. MISSING is only for a requirement whose place the packet does hold.
+
+A repo of `guessed_bases` is no skipped repo: judge its diff first, and give the verdict that the diff shows. Only when the diff does not show the work, and the work may lie in earlier commits of that repo, use the form above: PARTIAL, `none` in both cells, and in the `Difference` cell the `repo` value in code marks, with its earlier commits named as not seen. When the reason says that all of it counts as the plan's work, the diff can also hold files that are older than the work. Judge what they do, and when nothing shows that such a file is new, give PARTIAL and say so in the `Difference` cell, never DONE for that alone.
 
 ## Report
 
@@ -100,7 +102,7 @@ Rules for the table:
 - `Requirement` is a name of 3 to 6 words.
 - `File` is a path exactly as the diff names it, without `a/` or `b/`. Separate several files with commas.
 - `Function` is a function, class, config key or heading of that file.
-- DONE and PARTIAL need both the `File` cell and the `Function` cell. The one exception is a PARTIAL row for a skipped repo, which has `none` in both.
+- DONE and PARTIAL need both the `File` cell and the `Function` cell. The one exception is a PARTIAL row for a skipped repo, or for the earlier commits of a repo of `guessed_bases`, which has `none` in both.
 - PARTIAL, MISSING and N/A need the `Difference` cell. For N/A it gives the reason.
 - The report check refuses a report whose rows are all N/A.
 - Write a pipe inside a cell as `\|`.

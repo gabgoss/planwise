@@ -98,12 +98,14 @@ The review file is a design that the session wrote, so `register` refuses it as 
 
 With no source, pass no source flag, no `--folder` and no `--supersede`. The stub then reads `**Requirements:** none`, and the review of the plan records a skip.
 
-A line that starts `REFUSED: the requirements capture refused` never stops the chain, and the copy is never deleted or edited:
+A line that starts `REFUSED: the requirements capture refused` never stops the chain, except when a lock stays or another plan holds the name. The copy is never deleted or edited:
 
 - **A source cannot be used.** Correct a wrong path. Otherwise leave that source out, run `register` again with the others, and name the dropped source in the turn's final message.
 - **The copy is of an unfinished attempt.** Never rename the plan, because the chain state fixes its name. Run `register` again with `--supersede`, by the "Unfinished capture (plan.md capture)" row of references/auto-mode-policy.md. The old copy stays under another name.
+- **Another command holds the copy.** On `another command works on` or `could not lock`, repeat the same `register` call twice at most. The sources are good, so drop none. A lock that stays stops the chain with reason `other`, as heading "Stops" says. Name the saved request file in the final message. `register` wrote nothing, so the resumed design turn runs it again.
+- **Another plan holds the name.** The line says `belongs to another plan` or `beside the spec of a plan that was never built`. The Start Turn takes a free bodies folder, so its check was missed, or another chain took the name since. Never pass `--supersede`, because the script refuses it here, and never register without the sources, because the plan would then drop the request. Stop the chain with reason `other`, as heading "Stops" says. Name the saved request file and the design source in the final message, so that the person can start a new chain from them.
 
-When no source is left, or when the line still refuses for another reason, run `register` with no source flag, no `--folder` and no `--supersede`. Print the refusal in the turn's final message.
+When no source is left, or when the line still refuses for another reason that is neither a lock nor a taken name, run `register` with no source flag, no `--folder` and no `--supersede`. Print the refusal in the turn's final message.
 
 ---
 
@@ -169,6 +171,7 @@ Each stop of an unattended chain has one row, by `references/plan-chain.md` head
 | `build_plan` refuses for want of an allow rule | convenience | Run the build through its Bash form, as heading "Author Turn" says. |
 | Open question with a documented default | convenience | Take the default by the "Open question with a documented default (plan authoring, plan chain)" row of references/auto-mode-policy.md. Record it under `## Decisions` in PlanNotes. |
 | Open question on scope, architecture or an invariant | critical | Run `plan_chain.py --stop --run <chain id> --reason critical-question --detail <the question in one line>`. End the turn on the marker the stop printed. |
+| The requirements copy of another plan stands under this plan's name, or a lock on the copy stays | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the refusal line of register>`. End the turn on the marker the stop printed. |
 | Session BLOCKED or PARTIAL after one re-dispatch | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the session and its status>`. End the turn on the marker the stop printed. |
 | Review finding that needs a user decision | critical | The review turn records verdict `needs-user`, and the script records `review-needs-user`. End the turn on the marker the stop printed. |
 | `auto_run.py --init` refuses the hand-off | critical | The script records `other` with the child's message. End the turn on the marker the stop printed. |
