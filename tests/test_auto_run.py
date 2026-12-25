@@ -33,6 +33,7 @@ import auto_run
 import backlog_loop
 import backlog_questions
 import config_loader
+import plan_build
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from simulated_error import simulated_errors
@@ -397,6 +398,59 @@ class InitTests(_AutoRunBase):
                 self.assertNotIn(auto_run.ALLOW_RULE_WARNING, lines)
                 self.assertIn(settings.as_posix(), payload["settings_read"])
                 self.assertEqual(settings.read_bytes(), before)
+
+    def test_init_workflow_rule_warning_follows_settings(self):
+        rule = "Workflow(planwise:plan-bodies)"
+        # The host's own matching, measured live: the short name and the wildcard do not let the launch through.
+        cases = (([], True), ([rule], False), (["Workflow"], False), (["Workflow(*)"], False), (["Bash(ls *)", rule], False),
+                 (["Workflow(plan-bodies)"], True), (["Workflow(planwise:*)"], True), ([auto_run.BUILD_PLAN_TOOL], True))
+        for name in ("user", "project", "local"):
+            for allow, warns in cases:
+                with self.subTest(file=name, allow=allow):
+                    p = self.new_project()
+                    p.two_session_plan()
+                    settings = {"user": self.home / ".claude" / "settings.json",
+                                "project": p.root / ".claude" / "settings.json",
+                                "local": p.root / ".claude" / "settings.local.json"}[name]
+                    before = self._write_settings(settings, {"allow": allow})
+                    code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(auto_run.WORKFLOW_RULE_WARNING in lines, warns)
+                    self.assertEqual(auto_run.WORKFLOW_RULE_WARNING in payload["warnings"], warns)
+                    self.assertEqual(auto_run.ALLOW_RULE_WARNING in lines, auto_run.BUILD_PLAN_TOOL not in allow)
+                    self.assertEqual(settings.read_bytes(), before)
+            # The user file is shared by every project of this test, so it must not outlive its cases.
+            (self.home / ".claude" / "settings.json").unlink(missing_ok=True)
+        self.assertIn(f'"{rule}"', auto_run.WORKFLOW_RULE_WARNING, "the warning names the rule to add")
+
+    def test_init_workflow_rule_warning_needs_the_workflow_authoring_mode(self):
+        for mode, warns in (("workflow", True), ("inline", False), ("delegated", False)):
+            with self.subTest(mode=mode):
+                p = self.new_project()
+                p.write_config(f"  plan_authoring: {mode}\n")
+                p.two_session_plan()
+                code, _lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 0)
+                self.assertEqual(auto_run.WORKFLOW_RULE_WARNING in payload["warnings"], warns)
+
+    def test_the_workflow_name_is_the_one_the_hook_and_the_workflow_file_use(self):
+        plugin = Path(auto_run.__file__).resolve().parent.parent
+        hook = (plugin / "hooks" / "workflow-approval" / "names.ts").read_text(encoding="utf-8")
+        self.assertIn(f"PLAN_BODIES_WORKFLOW = '{auto_run.PLAN_BODIES_WORKFLOW}'", hook)
+        owner, name = auto_run.PLAN_BODIES_WORKFLOW.split(":")
+        self.assertIn(f"name: '{name}'", (plugin / "workflows" / "plan-bodies.js").read_text(encoding="utf-8"))
+        manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], owner)
+
+    def test_init_reads_the_two_allow_rules_from_two_files(self):
+        self.p.two_session_plan()
+        self._write_settings(self.home / ".claude" / "settings.json", {"allow": [auto_run.BUILD_PLAN_TOOL]})
+        self._write_settings(self.p.root / ".claude" / "settings.local.json", {"allow": [auto_run.WORKFLOW_ALLOW_RULE]})
+        code, _lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0)
+        self.assertNotIn(auto_run.ALLOW_RULE_WARNING, payload["warnings"])
+        self.assertNotIn(auto_run.WORKFLOW_RULE_WARNING, payload["warnings"])
+        self.assertEqual(len(payload["settings_read"]), 2)
 
     # The deny-prompts key is read from the user settings file only. `Path.home()` points at
     # self.home (setUp), and the conftest unsets CLAUDE_CONFIG_DIR, so these cases never read
@@ -789,6 +843,33 @@ class BoundaryTests(_AutoRunBase):
             "item-failed-twice", "boundary")
         self.assertEqual(state["items"]["003"]["repeats"], 1)
 
+    def test_boundary_gap_of_the_release_review_that_an_open_item_covers(self):
+        """The review names what an open item will do. No fix of that item failed."""
+        import release_review
+
+        row = release_review._Row(["3", "need", "MISSING", "-", "-", "a gap"], 3)
+        text = "\n".join(release_review._candidate_lines([row], ["", "", "need"], release_review._Places({}, {}), 8, S1))
+        label = text.split("- label: ")[1].splitlines()[0]
+        for name, expected in ((label, 0), ("the-release-review-gap", 1)):
+            with self.subTest(name):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                p.file_item("003", S1, needs_plan=True)
+                p.set_row(0, DONE)
+                self.assertEqual(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                        "--candidates-file", str(p.candidates("first")))[0], 0)
+                self.assertEqual(p.auto("--enter", "--run", run)[0], 0)
+                code, _lines, payload = p.auto(
+                    "--boundary", "--run", run, "--outcome", "INCOMPLETE", "--candidates-file", str(p.candidates(name)),
+                    "--factsheet", str(p.factsheet((name, "DUPLICATE", "open item 003 covers it"))))
+                self.assertEqual(code, expected, payload)
+                self.assertEqual(p.state(run)["items"]["003"]["repeats"], expected)
+                if expected:
+                    self.assertEqual(payload["stop"], "item-failed-twice")
+                else:  # and it still counts as retired
+                    self.assertEqual(payload["retired"], [name])
+
     def test_boundary_candidate_count_mismatch_stops_run_and_retries(self):
         self.p.two_session_plan()
         run = self.start(self.p)
@@ -1119,6 +1200,60 @@ class UnansweredQuestionTests(_AutoRunBase):
                 self.assertIn(f"Unattended questions: {word}", lines)
                 self.assertEqual(payload["questions"], word)
                 self.assert_marker(lines, payload, "run")
+
+
+class PlanSizeTests(_AutoRunBase):
+    def setUp(self):
+        super().setUp()
+        self.size = {"sessions": 2, "tasks": 5, "route": "workflow"}
+
+    def write_manifest(self, p: _Project, size: dict | None, abbrev: str = "DEM") -> Path:
+        """The build manifest of the Demo plan, written by the build's own writer."""
+        path = p.plans_dir / "Plan-Build" / "Demo" / f"{abbrev}-build-manifest.json"
+        path.parent.mkdir(parents=True)
+        plan_build.store_manifest(path, {"DEM-Master-Plan.md": "0" * 64}, {}, size=size)
+        return path
+
+    def test_init_copies_the_manifests_plan_size_and_prints_it_before_the_marker(self):
+        self.p.two_session_plan()
+        self.write_manifest(self.p, self.size)
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(self.p.state(payload["run"])["plan_size"], self.size)
+        self.assertEqual(payload["plan_size"], self.size)
+        self.assertEqual(lines[-2], "Plan size: 2 sessions, 5 tasks, route workflow")
+        self.assert_marker(lines, payload, "run")
+
+    def test_init_writes_null_without_a_manifest_or_a_record(self):
+        for case in ("no manifest", "no record", "not json"):
+            with self.subTest(case=case):
+                p = self.new_project()
+                p.two_session_plan()
+                if case != "no manifest":
+                    path = self.write_manifest(p, None)
+                    if case == "not json":
+                        path.write_text("{", encoding="utf-8")
+                code, lines, payload = p.auto("--init", "--plan", PLAN_ARG)
+                self.assertEqual(code, 0, payload)
+                state = p.state(payload["run"])
+                self.assertIn("plan_size", state)
+                self.assertIsNone(state["plan_size"])
+                self.assertEqual(lines[-2], "Plan size: not recorded")
+
+    def test_a_meta_plans_manifest_is_found_from_its_nested_master_plan(self):
+        self.write_manifest(self.p, self.size, "DEM-META")
+        master = self.p.plan_dir / "Meta-DEM" / "DEM-META-Master-Plan.md"
+        config = config_loader.load_config(config_path=self.p.config_path)
+        self.assertEqual(auto_run.built_plan_size(config, master), self.size)
+
+    def test_a_state_file_without_the_key_still_loads(self):
+        self.p.two_session_plan()
+        run = self.init(self.p)
+        state = self.p.state(run)
+        del state["plan_size"]
+        self.p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+        self.assertNotIn("plan_size", auto_run.REQUIRED_KEYS)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
 
 
 class BacklogPhaseTests(_AutoRunBase):

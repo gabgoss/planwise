@@ -12,6 +12,7 @@ Use this template when creating `{Abbrev}-Master-Plan.md`.
 **Created:** {today's date}
 **Token Saver:** inherit   <!-- optional; "inherit" (or omit) = use config.yaml context.token_saver; "on"/"off" overrides Token Saver for THIS plan only. Overhead numbers are always project-level. -->
 **Resolves:** none   <!-- BLI-{NNN}, comma-separated, or "none": the backlog items this plan was authored to close. `/planwise run` closeout (Step 4.3) closes each one when Status reaches COMPLETE. An item left out of this field stays PLANNING after the plan ships. -->
+**Requirements:** none   <!-- the path of the word-for-word copy of the original request, relative to this file's folder, or "none". `/planwise run` compares the copy with the finished change when the plan's last open session closes. With "none" that review is skipped, and the summary records the skip. -->
 
 ---
 
@@ -250,13 +251,16 @@ A row maps one command, flag or module that a requirement names to the task that
 
 ## Contract Keys <!-- OPTIONAL -->
 
-A row is a name that one task defines and a task of another sprint searches for, fixed once for the whole plan.
+A row is one public name the plan introduces: a function, class, module path, CLI flag, config key or constant that a later task, a test or code outside the plan uses. A column or table prefix that a task of another sprint searches for takes a row too. Each row is fixed at plan time, changed only by a name correction.
 
-| Key | Kind | Literal | Defining Task | Consuming Tasks |
-|-----|------|---------|---------------|-----------------|
-| `{KeyName}` | {function, column or table prefix} | `{exact name}` | {Abbrev}-S{XX}-{YY}-{ZZ} | {Abbrev}-S{XX}-{YY}-{ZZ} |
+> [!binding] Every Row States Where Its Name Came From
+> The Source cell reads `requirement: "{quote}"`, `convention: {path}:{line}` or `assumption`. A quote holds the words that state the name, with each `|` escaped as `\|`. A path and line cite a sibling definition whose pattern fixes the name. Every other name is an `assumption`.
 
-A gate writes the `Literal` cell verbatim, never a census placeholder. The cross-sprint-touch lint reads this table and the Step-1 line of a consuming task that first writes a shared file.
+| Key | Kind | Literal | Source | Defining Task | Consuming Tasks |
+|-----|------|---------|--------|---------------|-----------------|
+| `{KeyName}` | {function, class, module path, CLI flag, config key, constant, or column or table prefix} | `{exact name}` | {requirement with its quote, convention with its path and line, or assumption} | {Abbrev}-S{XX}-{YY}-{ZZ} | {Abbrev}-S{XX}-{YY}-{ZZ} |
+
+The Consuming Tasks cell lists the later tasks that use the name, and reads `external` when none does. A gate writes the `Literal` cell verbatim, never a census placeholder. The cross-sprint-touch lint reads this table and the Step-1 line of a consuming task that first writes a shared file.
 
 ---
 

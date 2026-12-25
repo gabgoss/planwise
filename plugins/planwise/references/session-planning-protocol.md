@@ -115,7 +115,7 @@ Master Plan ({Abbrev}-Master-Plan.md)
 | Sprint Plan | `{Abbrev}-S{XX}-Sprint-Plan.md` | `PI-S01-Sprint-Plan.md` |
 | Orchestration | `{Abbrev}-S{XX}-{YY}-Orchestration.md` | `PI-S01-01-Orchestration.md` |
 | Recovery | `{Abbrev}-S{XX}-{YY}-Recovery.md` | `PI-S01-01-Recovery.md` |
-| Task (Haiku) | `{Abbrev}-S{XX}-{YY}-{##}-Haiku-{Task}.md` | `PI-S01-01-01-Haiku-Verify.md` |
+| Task (Haiku) | `{Abbrev}-S{XX}-{YY}-{##}-Haiku-{Task}.md` | `PI-S01-01-01-Haiku-ListColumns.md` |
 | Task (Sonnet) | `{Abbrev}-S{XX}-{YY}-{##}-Sonnet-{Task}.md` | `PI-S01-01-02-Sonnet-Generate.md` |
 | Task (Opus) | `{Abbrev}-S{XX}-{YY}-{##}-Opus-{Task}.md` | `PI-S01-01-03-Opus-Design.md` |
 | Summary | `{Abbrev}-S{XX}-{YY}-Summary.md` | `PI-S01-01-Summary.md` |
@@ -141,7 +141,7 @@ Master Plan ({Abbrev}-Master-Plan.md)
 > MSQ-S01-Sprint-Plan.md
 > MSQ-S01-02-Orchestration.md
 > MSQ-S01-02-Recovery.md
-> MSQ-S01-02-01-Haiku-ValidateSchema.md
+> MSQ-S01-02-01-Haiku-ListTables.md
 > MSQ-S01-02-02-Sonnet-GenerateEntities.md
 > CI-S03-01-03-Opus-DesignModel.md
 > ```
@@ -221,9 +221,9 @@ Plans/{PlanName}/
 > [!delegate] Agent Assignment
 > | Task Type | Agent | Examples |
 > |-----------|-------|----------|
-> | Lookups, validation, counts | **Haiku** | File search, FK validation, list columns |
+> | Lookups, counts, file search | **Haiku** | List columns, count rows, find files |
 > | Code generation, implementation | **Sonnet** | Entities, controllers, views, migrations |
-> | Architecture, complex decisions | **Opus** | Data model design, trade-offs, analysis |
+> | Architecture, complex decisions | **Opus** | Data model design, trade-offs, analysis, grading work against its requirements |
 
 > [!escalation] Agent Escalation
 > - **Haiku → Sonnet:** If Haiku produces poor results or task needs code

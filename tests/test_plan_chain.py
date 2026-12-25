@@ -237,6 +237,28 @@ class TestInit(_ChainBase):
         run = self.init()
         self.assertEqual(self.state(run)["chain"], {"run": False, "review": False})
 
+    def test_init_warns_of_a_missing_workflow_rule_before_the_launch(self):
+        def warned(mode: str) -> bool:
+            code, lines, payload = self.call("--init", "--input", "prompt", "--mode", mode)
+            self.assertEqual(code, 0, payload)
+            self.assertEqual([ln for ln in lines if ln.startswith("WARNING: ")], payload["warnings"])
+            self.assert_marker(lines[-1], payload["run"], "design")
+            return payload["warnings"] == [auto_run.WORKFLOW_RULE_WARNING]
+
+        self.assertTrue(warned("unattended"))
+        self.assertFalse(warned("attended"), "a person can answer the prompt")
+        settings = self.config_path.parent.parent / ".claude" / "settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(json.dumps({"permissions": {"allow": [auto_run.WORKFLOW_ALLOW_RULE]}}), encoding="utf-8")
+        before = settings.read_bytes()
+        self.assertFalse(warned("unattended"))
+        self.assertEqual(settings.read_bytes(), before)
+        settings.unlink()
+        text = self.config_path.read_text(encoding="utf-8")
+        self.assertEqual(text.count("context:\n"), 1)
+        self.config_path.write_text(text.replace("context:\n", "context:\n  plan_authoring: delegated\n"), encoding="utf-8")
+        self.assertFalse(warned("unattended"), "no workflow launches in this authoring mode")
+
     def test_init_records_the_session_that_owns_the_chain(self):
         for value, want in (("ea56bc2c-25a8-41c2-9c38-bb33b8c8ef4b",) * 2, ("", None)):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": value}):

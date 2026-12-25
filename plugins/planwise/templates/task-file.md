@@ -564,6 +564,6 @@ Write any section that no heading above covers here, as an `###` H3. Never add i
 
 | Use | When Task Involves |
 |-----|-------------------|
-| **Haiku** | Lookups, validation, counts, file search |
+| **Haiku** | Lookups, counts, file search |
 | **Sonnet** | Code generation, implementation, refactoring |
-| **Opus** | Architecture decisions, trade-offs, complex analysis |
+| **Opus** | Architecture decisions, trade-offs, complex analysis, grading work against its requirements |

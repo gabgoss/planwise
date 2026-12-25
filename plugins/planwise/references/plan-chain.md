@@ -48,7 +48,7 @@ Call the script as `python -B {plugin_root}/scripts/plan_chain.py [--config PATH
 
 | Action | Flags | Job | Exit codes |
 |---|---|---|---|
-| `--init` | `--input <prompt\|design-file\|design-text>`, `--mode <attended\|unattended>`, and `--plan-name <name>` with `--abbrev <ABBREV>`, the two values `plan_build.py register` takes | Create the chain, record the input class, the mode, the plan name, the abbreviation, the two chain keys and the first gate, and print the marker with stage `design` | 0; 1 on a missing `--input` or `--mode`, on `--plan-name` without `--abbrev` or the reverse, on a name or abbreviation that `register` refuses (the same `REFUSED:` line, with the `plan_names` caps of the loaded config), on a plan folder that holds files or a build manifest that exists, or on a failed write. Both name flags absent records null for both |
+| `--init` | `--input <prompt\|design-file\|design-text>`, `--mode <attended\|unattended>`, and `--plan-name <name>` with `--abbrev <ABBREV>`, the two values `plan_build.py register` takes | Create the chain, record the input class, the mode, the plan name, the abbreviation, the two chain keys and the first gate, and print the marker with stage `design`. With `--mode unattended` and `context.plan_authoring` at `workflow`, also warn when no settings file allows the plan-bodies workflow | 0; 1 on a missing `--input` or `--mode`, on `--plan-name` without `--abbrev` or the reverse, on a name or abbreviation that `register` refuses (the same `REFUSED:` line, with the `plan_names` caps of the loaded config), on a plan folder that holds files or a build manifest that exists, or on a failed write. Both name flags absent records null for both |
 | `--boundary` | `--run`, `--stage`, and the stage's own flags below | Record the end of the chain's current stage, write the next gate and print the next marker. `--stage` must equal the chain's stage | 0; 1 on a usage error or a stop; 2 |
 | `--stop` | `--run`, `--reason <literal>`, `--detail <one line>` | Record a stop and the stage it stopped from, set stage `stopped` and print the marker | 0; 1 on a chain that has already ended; 2 |
 | `--resume` | `--run` | Move a stopped chain back to the stage in `stop.from`, write that stage's gate, clear `stop` and print the marker | 0; 1 on a chain that is not at stage `stopped`, a `done` chain included; 2 |
@@ -189,15 +189,17 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 ```
 
 - **`<input>`** is `@<design file>` for a design file, or the prompt text for a bare prompt.
-- **The settings file** holds no `permissions.denyInsteadOfPrompting` key. With that key on, the host offers no plan-mode tools, and the design turn of a bare prompt needs them.
+- **The settings file** holds no `permissions.denyInsteadOfPrompting` key, except where the built-in guard loads. With that key on, the host offers no plan-mode tools, and the design turn of a bare prompt uses them.
+- **The built-in guard.** Where Claude Code loads its guard `cc-plugin-sec-default`, put the key in the settings file. The guard loads with managed settings, or under a Team or Enterprise login. The host then skips the hook that answers the prompts, and without the key a prompt waits for a person. With the key on, the chain designs a bare prompt without plan mode. [auto-run.md](auto-run.md) gives the measurement under the heading "Guards in an Auto-Run Turn".
+- **The workflow rule.** `--init` warns when `permissions.allow` of the user, project and local settings holds neither `Workflow(planwise:plan-bodies)` nor a rule that allows every workflow. With the launch line above, auto mode decides the launch, so the rule is not needed. In default mode, where the built-in guard loads, the launch needs the rule. The warning stops nothing.
 - **Config keys.** `context.plan_auto_run` is `true`. `context.skip_review` is `true` or `false`. `<launch_model>` and `<launch_effort>` come from `context.launch_model` and `context.launch_effort`.
 - **Attended start.** Type `/planwise plan <input>` in a terminal, with the same keys.
 
-An unattended chain turn never waits on a person:
+An unattended chain turn never waits on a person, unless the built-in guard loads and the deny key is not set:
 
 - **A question.** A convenience question takes its default from the Inference Defaults table of [auto-mode-policy.md](auto-mode-policy.md). A critical question stops the chain with `critical-question` through `--stop`. The hooks module refuses a question the model still asks, from the launch prompt of a background session on.
-- **A permission prompt.** Auto mode approves the work. The hooks module answers each prompt that still opens, including the plan-mode exit dialog. A `build_plan` refusal takes the build's Bash form.
-- **The hand-off.** `auto_run.py --init` warns that the user settings file does not set the deny key. The chain passes no `--prompts-denied`, because the session offers plan-mode tools. The warning stops nothing.
+- **A permission prompt.** Auto mode approves the work. The hooks module answers each prompt that still opens, including the plan-mode exit dialog. A `build_plan` refusal takes the build's Bash form. Where the built-in guard loads, only the deny key answers one.
+- **The hand-off.** `auto_run.py --init` warns that the user settings file does not set the deny key. With no key in the chain's settings file, the session offers plan-mode tools, so the chain passes no `--prompts-denied`. The warning stops nothing. Where the built-in guard loads, a prompt of that auto run waits, so set the key before you launch the chain. The auto run in the same session keeps it.
 - **A worktree.** Under `claude --bg` the session works in a git worktree. The marker's absolute `state=` path stays readable there.
 
 The auto run's own guards then apply, as [auto-run.md](auto-run.md) states under the heading "Guards in an Auto-Run Turn".

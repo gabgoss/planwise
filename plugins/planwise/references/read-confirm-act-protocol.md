@@ -46,7 +46,7 @@ After outputting, use `AskUserQuestion` tool: "Ready to proceed with [next actio
 > CONTEXT LOADED
 > File: PRJ-S01-02-Orchestration.md, PRJ-S01-02-Recovery.md
 > Current State: IN_PROGRESS — Task 01 complete, Task 02 pending
-> Last Completed: PRJ-S01-02-01 (Haiku-ValidateInputs) — inputs verified
+> Last Completed: PRJ-S01-02-01 (Haiku-ListInputs) — inputs listed
 > Next Action: Execute PRJ-S01-02-02-Sonnet-ImplementFeature.md
 > ```
 
@@ -254,6 +254,7 @@ A flag reaches an executing task in **two hops**, and each hop has exactly one o
 
 | Downstream Consumer | Propagate To |
 |---------------------|--------------|
+| A later task in this same session | No flag row and no wait for closeout. Write the change into that PENDING task's file before its dispatch. A runner's `NAME CORRECTION:` bullet also changes the plan's register, per [A Name Correction Is Applied Before the Next Dispatch](read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md#a-name-correction-is-applied-before-the-next-dispatch) |
 | A specific named task in a later session that is already scaffolded on disk | That session's orchestration file under a `## Pre-Known Cross-Task Coordination Flags` section, naming every consuming task whose deliverable the flag names — the receiver routes it into each task's file at Step 1.1a |
 | A whole session (consumer task unclear) | That session's orchestration file under a `## Pre-Known Cross-Task Coordination Flags` section |
 | A future sprint (downstream session not yet scaffolded on disk) | The sprint plan's `## Carried-Forward Coordination Flags` section, to be re-propagated when tasks are scaffolded |

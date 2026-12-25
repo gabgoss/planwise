@@ -78,7 +78,7 @@ For each sprint, relevant content was **extracted** from the Consolidated Contex
 │   └── Session-01-SchemaDesign/
 │       ├── MPW-S01-01-Orchestration.md
 │       ├── MPW-S01-01-Recovery.md
-│       ├── MPW-S01-01-01-Haiku-ValidatePartContent.md
+│       ├── MPW-S01-01-01-Haiku-ListPartContent.md
 │       ├── MPW-S01-01-02-Sonnet-CreateBaseSchema.md
 │       ├── MPW-S01-01-03-Sonnet-CreateExtensionSchemas.md
 │       ├── MPW-S01-01-04-Sonnet-CreateFolderStructure.md

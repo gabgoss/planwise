@@ -164,6 +164,12 @@ class UnreadableConfigExit(SystemExit):
         self.message = message
 
 
+# What `load_config` can raise on a file it cannot read. A caller with a fallback catches these.
+CONFIG_READ_ERRORS: tuple = (OSError, ValueError, TypeError, KeyError, SystemExit) + (
+    (yaml.YAMLError,) if HAS_YAML else ()
+)
+
+
 class ConfigWriteError(RuntimeError):
     """A config.yaml write produced an unparseable file and was rolled back."""
 
@@ -1144,6 +1150,26 @@ def get_auto_run_questions(config: dict) -> str:
     if isinstance(value, str) and value.strip().lower() in AUTO_RUN_QUESTIONS_VALUES:
         return value.strip().lower()
     return "leave-open"
+
+
+def get_release_review(config: dict) -> str:
+    """Whether a finished plan gets a release review: "on" or "off".
+
+    `context.release_review` is read like `auto_run_land`: a YAML boolean maps to
+    its enum word, and a string is matched without case or padding. An absent key
+    reads "on". Any other value also reads "on", because the review pushes and
+    deletes nothing. That is the opposite of `get_auto_run_land`, where an
+    unknown value reads "off" so that a typo never pushes.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        return "on"
+    value = context.get("release_review")
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, str) and value.strip().lower() == "off":
+        return "off"
+    return "on"
 
 
 PLAN_NAME_CAP_DEFAULTS = {"folder_max": 40, "file_max": 80, "path_max": 160}

@@ -105,8 +105,17 @@ function early(reason, count) {
   }
 }
 
+// The main return: its agent count is every call but the preflight, and its `next` text sends
+// a session that is not clean to the per-session dispatch, never to a second run.
+const mainReturn = ({ result, calls }) => {
+  const next = String(result.next)
+  return result.agents_started_after_preflight === calls.length - 1
+    && next.includes('per-session planwise:plan-author dispatch') && !next.includes('launches a new run')
+}
+const mainDetail = ({ result, calls }) => `agents ${calls.length}, counted after preflight ${result.agents_started_after_preflight}; next ${JSON.stringify(result.next)}`
+
 const cleanRun = ({ result, calls }) =>
-  [!('error' in result) && result.clean_sessions?.length === 2, `error ${JSON.stringify(result.error || null)}; agents ${calls.length}; clean ${JSON.stringify(result.clean_sessions)}`]
+  [!('error' in result) && result.clean_sessions?.length === 2 && mainReturn({ result, calls }), `error ${JSON.stringify(result.error || null)}; clean ${JSON.stringify(result.clean_sessions)}; ${mainDetail({ result, calls })}`]
 
 const cases = [
   ['object args, clean run', GOOD_ARGS, happy, ({ result, calls }) => {
@@ -141,6 +150,10 @@ const cases = [
   ['review finds issues', { ...GOOD_ARGS, sessions: ['S01-01'] }, { ...happy, review: { findings: [{ severity: 'ERROR', doc: 'S01-01-01', issue: 'x', fix: 'y' }] } }, ({ result, calls }) =>
     [labels(calls) === 'preflight, author S01-01, review S01-01, apply S01-01' && result.clean_sessions?.length === 1 && calls.every(c => c.phase),
       `agents [${labels(calls)}]; every agent has a phase: ${calls.every(c => c.phase)}`]],
+  ['readers, findings and a stopped author are all counted', { ...GOOD_ARGS, clusters: [{ name: 'one', paths: ['a.md'] }, { name: 'two', paths: ['b.md'] }] },
+    { ...happy, read: { facts: [] }, author: label => (label.endsWith('S01-02') ? null : author(label)), review: { findings: [{ severity: 'ERROR', doc: 'S01-01-01', issue: 'x', fix: 'y' }] } }, ({ result, calls }) =>
+      // preflight, 2 readers, 2 authors, 1 review, 1 apply
+      [calls.length === 7 && result.clean_sessions?.length === 1 && result.sessions[1].status === 'PARTIAL' && mainReturn({ result, calls }), `agents [${labels(calls)}]; ${mainDetail({ result, calls })}`]],
 ]
 
 for (const [name, args, answers, verdict] of cases) {

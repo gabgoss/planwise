@@ -37,12 +37,13 @@ Step 0 of `handlers/plan.md` sends a chain start here. Ask nothing in this turn.
 
 1. **Classify the input** by the rule of `handlers/plan.md` Step 0. An argument that names an existing file is `design-file`. Inline text with a markdown heading line, or over 200 words, is `design-text`. Any other text is `prompt`. A plan name, a single token with no spaces, never reaches this turn: Step 0 sends it straight to Step 1.
 2. **Pick the mode.** The mode is `unattended` when the session started with no person present, such as under `claude --bg`. Otherwise it is `attended`.
-3. **Enter the worktree first when unattended.** When the mode is `unattended` and the working directory is not already a git worktree, call `EnterWorktree` before `--init`. In a worktree, `git rev-parse --git-dir` and `git rev-parse --git-common-dir` print different paths. The state file and the plan then share the worktree's `{plans_dir}` and commit together.
-4. **Derive the plan name and the abbreviation** from the input, by the "Plan name (plan.md Step 0, plan chain)" row of references/auto-mode-policy.md. Check the abbreviation against the plans index, as Step 2 of Part 2 does. Print both on one line.
+3. **Enter the worktree first when unattended.** When the mode is `unattended`, run `python -B {plugin_root}/scripts/worktree_seed.py`. When it prints `not a linked git worktree`, call `EnterWorktree` before `--init`, and run the script there again. Add `--project-root <folder>` when the project sits in a subfolder of the worktree. The script copies the main checkout's uncommitted planwise folder and rules when the worktree lacks them. The state file and the plan then share the worktree's `{plans_dir}` and commit together.
+4. **Derive the plan name and the abbreviation** from the input, by the "Plan name (plan.md Step 0, plan chain)" row of references/auto-mode-policy.md. Check the abbreviation against the plans index, as Step 2 of Part 2 does. `{bodies_dir}` is `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}`. When that folder already exists, derive another plan name, because its files belong to another plan or chain. Print both on one line.
 5. **Run `plan_chain.py --init --input <class> --mode <mode> --plan-name <name> --abbrev <ABBREV>`.** The state file then records the two values of step 4, and no later turn derives them again. Print its lines.
-6. **End the turn.** Its last line is the marker with stage `design`.
+6. **Save the request.** `Write` the typed text, as item 1 of the [Requirements Capture Step](plan.md#requirements-capture-step) defines it, to `{bodies_dir}/{chain id}-request.md`. Leave out the command name and its flags. Save it once, and never write over an existing file. The design turn can follow a compaction, and only this file still holds the exact text. Skip this item when there is no typed text, or when `context.release_review` is `off`.
+7. **End the turn.** Its last line is the marker with stage `design`.
 
-On exit 1, print the error line and end the turn. That refusal writes no state.
+On exit 1 of either script, print the error line and end the turn. That refusal writes no state. The one exception is the `not a linked git worktree` line of the first run in step 3.
 
 ---
 
@@ -57,10 +58,10 @@ The design turn writes the design source, registers the plan, and ends on the de
 
 **Branch 1: a bare prompt, with plan mode offered.** The session offers plan mode when its tool list holds `EnterPlanMode`. A tool name in the deferred-tools list counts as present.
 
-1. When the mode is `unattended` and the working directory is not a git worktree, call `EnterWorktree` before the first write. The Start Turn normally did this already.
+1. When the mode is `unattended` and the working directory is not a git worktree, call `EnterWorktree` before the first write, and run `worktree_seed.py` as Start Turn step 3 says. The chain's state file stays in the main checkout then, so give every later `plan_chain.py --run` the state path of the last marker line. When the second run of the script exits 1, stop the chain with reason `other` and its line as the detail. The Start Turn normally did this already.
 2. Call `EnterPlanMode`. Explore and design with foreground agents.
 3. Write the plan-mode file. Its first line is the chain line `plan_build.py register` requires: it says `/planwise plan` continues when the session leaves plan mode, and it names the chain id.
-4. Call `ExitPlanMode`. In an unattended chain the hooks module answers its dialog. In an attended chain the person answers it.
+4. Call `ExitPlanMode`. In an unattended chain the hooks module answers its dialog and the one of `EnterPlanMode`. Where the built-in guard `cc-plugin-sec-default` loads, it answers neither. In an attended chain the person answers it.
 
 **When the host shows plans in a sidebar.** `EnterPlanMode` then returns an error, such as "Plans open in a sidebar here, without plan mode", and a note names a review file for the plan. The sidebar and the chain share that file:
 
@@ -73,13 +74,38 @@ The design turn writes the design source, registers the plan, and ends on the de
 
 **Branch 2: a design given.** The input class is `design-file` or `design-text`. Do not enter plan mode. For `design-text`, write the inline text to a scratch file outside `{plans_dir}`, under the chain line of Branch 1. A `design-file` is the design source as is.
 
-**Branch 3: a bare prompt, with plan mode not offered.** The tool list holds no `EnterPlanMode`, as in a session started with `permissions.denyInsteadOfPrompting` set. Call `EnterWorktree` first when Branch 1's condition holds. Explore and design with foreground agents, then write the design to a scratch file outside `{plans_dir}`, under the chain line of Branch 1.
+**Branch 3: a bare prompt, with plan mode not offered.** The tool list holds no `EnterPlanMode`, as in a session started with `permissions.denyInsteadOfPrompting` set. Do item 1 of Branch 1 first when its condition holds. Explore and design with foreground agents, then write the design to a scratch file outside `{plans_dir}`, under the chain line of Branch 1.
 
 Then, in every branch:
 
-1. Run `plan_build.py register` with the plan name and the abbreviation the state file records, or the two derived above, and the design source, in the form `python -B "{plugin_root}/scripts/plan_build.py" register --help` prints. It creates the plan folder and the bodies folder, writes `{Abbrev}-Design-Document.md` with its `> Source:` line, a stub Master Plan with `**Status:** PLANNING`, the build manifest, and the plans-index row. This is the third timing of the [Design Document Step](plan.md#design-document-step): the step writes no copy of its own in a chain.
+1. Run `plan_build.py register` with the plan name and the abbreviation the state file records, or the two derived above, and the design source, in the form `python -B "{plugin_root}/scripts/plan_build.py" register --help` prints. It creates the plan folder and the bodies folder, writes `{Abbrev}-Design-Document.md` with its `> Source:` line, a stub Master Plan with `**Status:** PLANNING`, the build manifest, and the plans-index row. Name every source of the requirements copy in the same call, as heading "The Requirements Source" below says. This is the third timing of the [Design Document Step](plan.md#design-document-step): the step writes no copy of its own in a chain.
 2. Run `plan_chain.py --boundary --run <chain id> --stage design --plan <Master Plan> --design <Design Document>`.
 3. End the turn on its marker, with stage `author`.
+
+### The Requirements Source
+
+`register` freezes the request in `{bodies_dir}/{Abbrev}-Requirements.md` before its other files, and the stub Master Plan names the copy. Item 1 of the [Requirements Capture Step](plan.md#requirements-capture-step) defines the sources. Pass all of them in the one call, with one `--folder` for each folder the design changes:
+
+| Source | Flag of `register` |
+|---|---|
+| The request file that the Start Turn saved, in the checkout that holds the chain state | `--request-file {bodies_dir}/{chain id}-request.md` |
+| What the person typed after the Start Turn, such as a comment on the design, and each sentence that the person changed or added in the review file | `--request-file -`, with the heredoc of item 2 |
+| The `--design` file, for input class `design-file`, unless it is a plan-mode file or another design that a session wrote | `--design-is-request` |
+| Each other file that the request names as the design or the requirements | `--design-file {path}` |
+| Each backlog item that the plan will list in `**Resolves:**` | `--item-file {path}` |
+
+The review file is a design that the session wrote, so `register` refuses it as a source. Compare it with the text that you wrote. When that text is no longer in your context, say in the turn's final message that edits of the file are not in the copy.
+
+With no source, pass no source flag, no `--folder` and no `--supersede`. The stub then reads `**Requirements:** none`, and the review of the plan records a skip.
+
+A line that starts `REFUSED: the requirements capture refused` never stops the chain, except when a lock stays or another plan holds the name. The copy is never deleted or edited:
+
+- **A source cannot be used.** Correct a wrong path. Otherwise leave that source out, run `register` again with the others, and name the dropped source in the turn's final message.
+- **The copy is of an unfinished attempt.** Never rename the plan, because the chain state fixes its name. Run `register` again with `--supersede`, by the "Unfinished capture (plan.md capture)" row of references/auto-mode-policy.md. The old copy stays under another name.
+- **Another command holds the copy.** On `another command works on` or `could not lock`, repeat the same `register` call twice at most. The sources are good, so drop none. A lock that stays stops the chain with reason `other`, as heading "Stops" says. Name the saved request file in the final message. `register` wrote nothing, so the resumed design turn runs it again.
+- **Another plan holds the name.** The line says `belongs to another plan` or `beside the spec of a plan that was never built`. The Start Turn takes a free bodies folder, so its check was missed, or another chain took the name since. Never pass `--supersede`, because the script refuses it here, and never register without the sources, because the plan would then drop the request. Stop the chain with reason `other`, as heading "Stops" says. Name the saved request file and the design source in the final message, so that the person can start a new chain from them.
+
+When no source is left, or when the line still refuses for another reason that is neither a lock nor a taken name, run `register` with no source flag, no `--folder` and no `--supersede`. Print the refusal in the turn's final message.
 
 ---
 
@@ -88,9 +114,9 @@ Then, in every branch:
 Each author turn authors one sprint of the plan. Run `--status --run <chain id>` first. Its sprint records name the sprints already authored, and the next sprint is the lowest one not recorded.
 
 1. **First sprint only.** Run [Step 1](plan-Part-2-GatherAndGenerate.md#step-1-gather-information) and [Step 2](plan-Part-2-GatherAndGenerate.md#step-2-validate) from the Design Document and ask nothing. Bind the plan name and the abbreviation from the Master Plan path the chain state records, which `--status` prints: the plan name is the folder `register` created, and the abbreviation is the `{Abbrev}` of `{Abbrev}-Master-Plan.md`. Never derive them again. Bind the vision and the sprint and session breakdown from the Design Document. Then write the spec into `{bodies_dir}`, which is `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}/`, the folder `register` created. Run `keys`, write the plan bodies file and the PlanNotes file, as [Steps 4-7](plan-Part-2-GatherAndGenerate.md#steps-4-7-generate-files) direct.
-2. **Every sprint.** Author the session bodies of this sprint by the plan authoring mode of Steps 4-7. An open question takes the disposition of heading "Stops" below.
+2. **Every sprint.** Author the session bodies of this sprint by the route of the size gate of Steps 4-7. On a later sprint, run `keys` again for its `plan_size` line, and print the `Planned:` line only when the route changes. An open question takes the disposition of heading "Stops" below.
 3. **Not the last sprint.** Run `plan_chain.py --boundary --run <chain id> --stage author --sprint <n>`, and end the turn on its marker.
-4. **The last sprint.** Run the whole-plan `lint`, then `build`, then Steps 8b and 8c of Part 2, then Steps 8d, 8e, [9](plan-Part-3-VerifyConfirmAndReview.md#step-9-output-confirmation), 9a and 9b of Part 3. Then go to heading "Final Boundary". Never run [Step 10](plan-Part-3-VerifyConfirmAndReview.md#step-10-plan-review-gate) in a chain turn.
+4. **The last sprint.** Run the whole-plan `lint`, then `build`, then Steps 8b and 8c of Part 2, then Steps 8d, 8e, [9](plan-Part-3-VerifyConfirmAndReview.md#step-9-output-confirmation), 9a and 9b of Part 3. Step 9's confirmation block belongs in this turn's final message, as heading "Final Boundary" says. Then go to heading "Final Boundary". Never run [Step 10](plan-Part-3-VerifyConfirmAndReview.md#step-10-plan-review-gate) in a chain turn.
 
 When `mcp__planwise__build_plan` refuses a call for want of an allow rule, run the same action through its Bash form, the `python -B "{plugin_root}/scripts/plan_build.py"` command of Steps 4-7, exactly as written there.
 
@@ -103,10 +129,11 @@ The final boundary closes the last author turn.
 1. **Check the four facts** the last-sprint boundary checks, by the list under `references/plan-chain.md` heading "Stage Machine". Repair a failed fact by the route of Steps 4-7, and rebuild.
 2. **Commit in a worktree.** When the chain runs in a git worktree, commit the plan folder, `{bodies_dir}` and the chain state file `{plans_dir}/Plan-Chains/<chain id>.json` by path, with one `git commit -m <message> -- <paths>`, and push the branch. The auto run starts from that commit.
 3. **Run the last-sprint boundary:** `plan_chain.py --boundary --run <chain id> --stage author --sprint <n> --last-sprint --lint-exit <code>`. Add `--prompts-denied` only when the session's tool list holds no `EnterPlanMode`.
-4. **Take the branch the script printed.** The turn ends on the script's last line in every branch:
+4. **Print the confirmation block.** Except on exit 1 with stage `stopped`, open the turn's final message with the whole Step 9 confirmation block, its `**Authoring:**` line included. Read that line's figures from the notes file again. No later turn prints the block, so a final message without it loses the authoring record.
+5. **Take the branch the script printed.** The turn ends on the script's last line in every branch:
    - **Stage `review`.** The next turn runs `/planwise review --chain <state file path>`. The hooks module passes the state file path, or the chain id when the path holds whitespace or a quote. The review turn takes its approach by the "Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain)" row of references/auto-mode-policy.md.
    - **Stage `close`.** The next turn runs heading "Close Without a Chain".
-   - **The hand-off.** The script printed the auto-run marker as its last line. Print the script's lines and end the turn. Do the same on exit 1 with an `Auto run <id> is started` line, at any boundary that hands off.
+   - **The hand-off.** The script printed the auto-run marker as its last line. After the confirmation block, print the script's lines and end the turn. Do the same on exit 1 with an `Auto run <id> is started` line, at any boundary that hands off.
    - **Exit 1 with stage `stopped`.** A last-sprint check failed, and the script recorded `build-failed`. End the turn on the marker the stop printed.
 
 ---
@@ -144,7 +171,8 @@ Each stop of an unattended chain has one row, by `references/plan-chain.md` head
 | `build_plan` refuses for want of an allow rule | convenience | Run the build through its Bash form, as heading "Author Turn" says. |
 | Open question with a documented default | convenience | Take the default by the "Open question with a documented default (plan authoring, plan chain)" row of references/auto-mode-policy.md. Record it under `## Decisions` in PlanNotes. |
 | Open question on scope, architecture or an invariant | critical | Run `plan_chain.py --stop --run <chain id> --reason critical-question --detail <the question in one line>`. End the turn on the marker the stop printed. |
+| The requirements copy of another plan stands under this plan's name, or a lock on the copy stays | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the refusal line of register>`. End the turn on the marker the stop printed. |
 | Session BLOCKED or PARTIAL after one re-dispatch | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the session and its status>`. End the turn on the marker the stop printed. |
 | Review finding that needs a user decision | critical | The review turn records verdict `needs-user`, and the script records `review-needs-user`. End the turn on the marker the stop printed. |
 | `auto_run.py --init` refuses the hand-off | critical | The script records `other` with the child's message. End the turn on the marker the stop printed. |
-Every stop prints its resume command, `/planwise plan --auto-resume <chain id>`. The person resumes the chain after the cause is fixed.
+Every stop prints its resume command, `/planwise plan --auto-resume <chain id>`. The person resumes the chain after the cause is fixed. When the person answers with words that change what the plan must do, add them to the requirements copy first, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step).

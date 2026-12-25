@@ -115,6 +115,7 @@ The plugin pins `effort:` on the agents it measured, on agents assigned by role 
 | `sprint-scaffolder` | `high` (pinned) | assigned by role class (execution → medium, judgment → high), not separately measured; re-measure per the clause below |
 | `scaffold-harmonizer` | `medium` (pinned) | assigned by role class (execution → medium, judgment → high), not separately measured; re-measure per the clause below |
 | `plan-preflight` | `high` (pinned) | assigned; not measured (see the re-measure clause) |
+| `release-reviewer` | `high` (pinned) | assigned by role class (execution → medium, judgment → high), not separately measured; re-measure per the clause below |
 | `fix-agent`, `review-discovery`, `rule-comparator`, `plan-author` | inherited (not set) | Not yet measured |
 
 **Workflow stages pin their own values.** A workflow agent with no agent type inherits the session's model and effort, whatever the plugin's agent files say. The plan-bodies workflow therefore names both on each such stage in `workflows/plan-bodies.js`: read `sonnet` at `medium`, author `opus` at `high`, review `sonnet` at `high`, apply `sonnet` at `medium`. The author and review values copy the model and effort of `plan-author` and `plan-reviewer`. The read and apply values are assigned by role class (execution → medium), not separately measured.

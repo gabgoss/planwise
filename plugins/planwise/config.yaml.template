@@ -122,6 +122,13 @@ context:
   # assumed.
   # An unknown value reads as leave-open.
   auto_run_questions: leave-open
+  # Whether a finished plan gets a release review. on = when the last open
+  # session of a plan closes, an agent that never saw the plan compares the
+  # original requirements with the diff, and gives one verdict per
+  # requirement. off = no review, and the session summary records the skip
+  # with its reason. A value that is neither on nor off reads as on,
+  # because the review pushes and deletes nothing.
+  release_review: on
   # Last Claude Code CLI build planwise confirmed THIS project's harness
   # against. Consumer-side, mutable state — never a version pin baked into
   # shipped plugin source, which would need editing on every CLI point

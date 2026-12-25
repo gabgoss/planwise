@@ -6,7 +6,8 @@ then imports this module lazily for the `plan` subcommand only and appends
 `card_lines(config_path, config, plans_path)` before the end marker. The card
 holds every value a plan session would otherwise spend tool calls computing:
 
-- `context.plan_authoring` and the effective `token_saver` value from config;
+- `context.plan_authoring`, `context.plan_inline_max_sessions` and the effective
+  `token_saver` value from config;
 - `index_shape: any_legacy=<bool>`, from the index-shape preflight run in-process;
 - `abbreviations_in_use`, the sorted abbreviations of the plans index rows and
   of every `*Master-Plan.md` file and `Meta-{Abbrev}` folder under the plans
@@ -15,7 +16,9 @@ holds every value a plan session would otherwise spend tool calls computing:
   scaffold renderer emits for a one-of-each spec with no optional sections;
 - a `NEXT:` block for the configured authoring mode (`workflow`, `delegated` or
   `inline`), plus what is already done and what not to do. An absent
-  `plan_authoring` key reads as `workflow`.
+  `plan_authoring` key reads as `workflow`. The `workflow` and `delegated` blocks
+  hold the inline-route step of the plan size gate after the `keys` step. Every
+  block has the session print one `Planned:` line before it writes a body.
 
 Each add-on field fails on its own: a failed field prints
 `<field>: (unavailable: <ExcType>)` and the card then prints no NEXT block.
@@ -46,16 +49,24 @@ NEXT_DONE_NO_ABBREVS = ("the config and index gate above are already resolved: d
                         "for a clash before you choose an abbreviation")
 NEXT_TOOL = ("when mcp__planwise__build_plan is listed, call it for keys, lint and build instead of the "
              "python commands, and fall back to them if it is not listed or refuses the call")
-NEXT_WORKFLOW = ("when the Workflow tool is listed, ask the opt-in question in the plan handler before step 4, "
-                 "and on a yes call the Workflow tool with name planwise:plan-bodies (a workflow, not a skill) "
+NEXT_WORKFLOW = ("when the Workflow tool is listed and the plan_size step did not route the plan inline, ask the "
+                 "opt-in question in the plan handler before step {dispatch}, and on a yes call the Workflow tool with name planwise:plan-bodies (a workflow, not a skill) "
                  "in place of the per-session dispatches")
-NEXT_WORKFLOW_FALLBACK = ("if the Workflow tool cannot launch (the plan handler's Fallback sentence lists "
+NEXT_WORKFLOW_FALLBACK = ("if the plan_size step did not route the plan inline and the Workflow tool cannot launch (the plan handler's Fallback sentence lists "
                           "each case), dispatch "
                           "planwise:plan-author once per session in order (Agent tool, run_in_background: false), "
-                          "as the delegated mode does"
-                          ", and wait for its hand-back before the next session")
+                          "as the delegated mode does, and wait for its hand-back before the next session")
+# Both agent routes, on every path: main, fallback, opt-in and re-dispatch.
+NEXT_RUNS = ("when the plan has a notes file, record under its ## Authoring Runs the route, each plan-bodies workflow launch with its run id "
+             "and each plan-author dispatch when it happens, as the plan handler's size gate says. The Output "
+             "Confirmation counts these lines")
+# The planned cost, printed before any body is written. The plan handler's size gate names the same line.
+PLANNED_LINE = "Planned: {sessions} sessions, {tasks} tasks, route {route}, agents {agents}"
+AGENTS_KEY = {"delegated": "agents_delegated", "workflow": "agents_workflow_max"}  # the plan_size field per route
 NEXT_AFTER_DESIGN = ("these steps start after the plan handler's Design Document Step, which may Read the "
                      "plan-mode file and Write {Abbrev}-Design-Document.md")
+NEXT_NAMES = ("before you write the spec, run item 1 of the plan handler's default path: the lessons search, then the "
+              "names sweep that gives every public name its ## Contract Keys row and Source")
 NEXT_NO_TEMPLATE = "in the numbered steps above, do not Read a template"
 NEXT_NO_TEMPLATE_DELEGATED = ("in the numbered steps above, do not Read a template other than "
                               "templates/plan-notes.md")
@@ -87,13 +98,13 @@ def _flag(value: bool) -> str:
     return "true" if value else "false"
 
 
-def authoring_fields(config: dict) -> tuple[str, str]:
-    """(`context.plan_authoring`, effective `token_saver`) from the config accessors."""
+def authoring_fields(config: dict) -> tuple[str, int, str]:
+    """(`context.plan_authoring`, `context.plan_inline_max_sessions`, effective `token_saver`) from the config accessors."""
     import config_loader
 
-    mode = config_loader.get_token_saver_extension_config(config)["plan_authoring"]
+    extension = config_loader.get_token_saver_extension_config(config)
     saver = config_loader.get_effective_token_saver_config(config)["token_saver"]
-    return mode, _flag(saver)
+    return extension["plan_authoring"], extension["plan_inline_max_sessions"], _flag(saver)
 
 
 def index_shapes(config: dict) -> dict[str, str]:
@@ -156,7 +167,7 @@ def fill_inventory(config=None) -> dict[str, int]:
     return {kind: len(found) for kind, found in names.items()}
 
 
-def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: bool) -> list[str]:
+def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: bool, inline_max: int) -> list[str]:
     """The numbered steps of the plan handler's default path for `mode`, then the done and do-not lines."""
     script = (SCRIPTS / "plan_build.py").as_posix()
     keys = f'python -B "{script}" keys --spec <spec.json>'
@@ -164,22 +175,30 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
     build = (f'python -B "{script}" build --spec <spec.json> --bodies-dir <bodies-dir> '
              f'--out "{plans_path}/<PlanName>" --config "{Path(config_path).as_posix()}"')
     plan_bodies = "<bodies-dir>/{Abbrev}-bodies-plan.md"
+    session_bodies = "<bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md"
+    size_gate = (f"read the plan_size line of keys: when sessions is at most {inline_max}, write {plan_bodies} and "
+                 f"one {session_bodies} per session inline, then go to the lint step and skip the steps between. "
+                 "Settle every open question before you write a body. Only a plan chain writes the notes file here. "
+                 f"On either route, first print one line: {PLANNED_LINE}, with route inline and agents 0, or route "
+                 f"{mode} and agents {{{AGENTS_KEY.get(mode)}}}. Print it again when a later step changes the route")
     if mode == "delegated":
+        dispatch = ("for each session in order, dispatch planwise:plan-author once (Agent tool, "
+                    f"run_in_background: false), writing {session_bodies}, and wait for its hand-back before the next session")
         steps = [
             keys,
+            size_gate,
             f"Write {plan_bodies} inline (the MASTER and sprint documents)",
             "Write <bodies-dir>/{Abbrev}-PlanNotes.md from templates/plan-notes.md",
-            ("for each session in order, dispatch planwise:plan-author once (Agent tool, "
-             "run_in_background: false), writing <bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md"
-             ", and wait for its hand-back before the next session"),
+            dispatch,
             f"{lint}   (repeat until exit 0)",
             build,
         ]
         no_template = NEXT_NO_TEMPLATE_DELEGATED
-        workflow = [NEXT_WORKFLOW]
+        workflow = [NEXT_WORKFLOW.format(dispatch=steps.index(dispatch) + 1), NEXT_RUNS]
     elif mode == "workflow":
         steps = [
             keys,
+            size_gate,
             f"Write {plan_bodies} inline (the MASTER and sprint documents)",
             "Write <bodies-dir>/{Abbrev}-PlanNotes.md from templates/plan-notes.md",
             ("put every recorded Open Question to the user, write each answer under ## Decisions, "
@@ -193,12 +212,13 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
             build,
         ]
         no_template = NEXT_NO_TEMPLATE_DELEGATED
-        workflow = [NEXT_WORKFLOW_FALLBACK]
+        workflow = [NEXT_WORKFLOW_FALLBACK, NEXT_RUNS]
     else:
         steps = [
             keys,
-            (f"Write {plan_bodies} and one <bodies-dir>/{{Abbrev}}-bodies-S{{XX}}-{{YY}}.md per session, "
-             "from the keys output"),
+            (f"print one line from the plan_size line of keys: {PLANNED_LINE}, with route inline and agents 0. "
+             "Settle every open question before you write a body"),
+            f"Write {plan_bodies} and one {session_bodies} per session, from the keys output",
             f"{lint}   (repeat until exit 0)",
             build,
         ]
@@ -207,6 +227,7 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
     return [
         f"NEXT: {mode}",
         NEXT_AFTER_DESIGN,
+        NEXT_NAMES,
         *(f"{n}. {step}" for n, step in enumerate(steps, 1)),
         NEXT_TOOL,
         *workflow,
@@ -229,12 +250,14 @@ def card_lines(config_path: Path, config: dict, plans_path: str) -> list[str]:
 
 def _card_lines(config_path: Path, config: dict, plans_path: str) -> list[str]:
     lines, failed = [], False
-    mode = None
+    mode = inline_max = None
     try:
-        mode, saver = authoring_fields(config)
-        lines += [f"context.plan_authoring: {mode}", f"token_saver: {saver}"]
+        mode, inline_max, saver = authoring_fields(config)
+        lines += [f"context.plan_authoring: {mode}", f"context.plan_inline_max_sessions: {inline_max}",
+                  f"token_saver: {saver}"]
     except Exception as exc:  # noqa: BLE001 - a field fails on its own
-        lines += [_unavailable("context.plan_authoring", exc), _unavailable("token_saver", exc)]
+        lines += [_unavailable(name, exc)
+                  for name in ("context.plan_authoring", "context.plan_inline_max_sessions", "token_saver")]
         failed = True
 
     shapes = None
@@ -273,5 +296,5 @@ def _card_lines(config_path: Path, config: dict, plans_path: str) -> list[str]:
     elif failed:
         lines.append(NO_NEXT_AFTER_FAILURE)
     else:
-        lines += next_block(mode, config_path, plans_path, abbrevs_known)
+        lines += next_block(mode, config_path, plans_path, abbrevs_known, inline_max)
     return lines

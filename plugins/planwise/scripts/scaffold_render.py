@@ -114,13 +114,15 @@ DERIVED_FILL_NAMES = {
         "the question, as asked", "the person who answered, never the agent, or `n/a` for a `no answer` row",
         "the reason the user gave, or \"none given\""}),
     "sprint": frozenset({
-        "N", "KeyName", "function, column or table prefix", "exact name", "XX_other", "YY", "ZZ"})}
+        "N", "KeyName", "function, column or table prefix", "exact name", "XX_other", "YY", "ZZ"}),
+    "master": frozenset({"function, column or table prefix"})}  # the Kind cell before it listed every name kind
 TASK_FILE_RE = re.compile(r"-S\d{2}-\d{2}-\d{2}-[A-Za-z]+-[^/\\]+\.md$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 DEFAULTS = {
     "token_saver": "inherit",
     "resolves": "none",
+    "requirements": "none",
     "prerequisite_for": "None - standalone project",
     "parallel_pairs": [],
     "dependencies": [],
@@ -597,6 +599,7 @@ def m_sprint_criteria(lines, i, env):
 MASTER = [
     H(r"\*\*Token Saver:\*\*", h_field("token_saver")),
     H(r"\*\*Resolves:\*\*", h_field("resolves")),
+    H(r"\*\*Requirements:\*\*", h_field("requirements")),
     H(r"\| \d+ \| \{SprintName\}", m_sprint_rows),
     H(r"\*\*Declared ordering:\*\*", m_ordering),
     H(r"\| Sprint-\d+ \| `\{path/or/directory\}`", m_writesets),
@@ -1365,7 +1368,7 @@ _WB_KEYS = "## Contract Keys"
 
 
 _WB_NAME_RE = re.compile(r"\{writeback:[^}]+\}")
-_KEY_COLUMNS = (5, (3, 4))  # the template's width and its Defining Task and Consuming Tasks columns
+_KEY_COLUMNS = (6, (4, 5))  # the template's width and its Defining Task and Consuming Tasks columns
 
 
 def _writeback_total(lines, doc, notes, findings):
@@ -1402,7 +1405,8 @@ def _key_columns(header):
     """(width, (Defining Task column, Consuming Tasks column)) of a Contract Keys header row."""
     cells = split_row_cells(header)
     named = {cell: k for k, cell in enumerate(cells)}
-    return len(cells), (named.get("Defining Task", 3), named.get("Consuming Tasks", 4))
+    default = _KEY_COLUMNS[1]
+    return len(cells), (named.get("Defining Task", default[0]), named.get("Consuming Tasks", default[1]))
 
 
 def _names_sprint(row, abbrev, number, columns=_KEY_COLUMNS):
@@ -1418,8 +1422,9 @@ def _key_names(rows):
 
 
 def _writeback_keys(lines, doc, number, abbrev, master, notes, findings):
-    master_rows, columns = master
-    plain = [row for row in master_rows if _names_sprint(row, abbrev, number, columns)]
+    named = [([row for row in rows if _names_sprint(row, abbrev, number, columns)], head) for rows, columns, head in master]
+    plain = [row for rows, _head in named for row in rows]
+    head = next((head for rows, head in named if rows), [])  # the header of the table that gave the rows
     span = _section_span(lines, _WB_KEYS)
     rows = _data_rows(lines, span) if span else None
     if rows is None:
@@ -1433,7 +1438,9 @@ def _writeback_keys(lines, doc, number, abbrev, master, notes, findings):
     crlf = lines[rows[0] - 1].endswith("\r")  # the separator row carries the Sprint Plan's own line ending
     authored = [row.rstrip("\r") for row in lines[rows[0]:rows[1]] if "{writeback:" not in row]
     removed = [row for row in authored if row not in plain]
-    sink = findings if removed else notes  # dropping rows a table held is a finding; an empty table stays a NOTE
+    kept = {_key_names([row]) for row in plain}
+    # Dropping a key the table held is a finding. A corrected row of a kept key and an empty table stay a NOTE.
+    sink = findings if any(_key_names([row]) not in kept for row in removed) else notes
     if not plain:
         sink.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the Master Plan holds no Contract Keys row for this "
                     "sprint, so the table has no rows. Fix: add the rows to the Master Plan, or drop Contract Keys "
@@ -1444,18 +1451,37 @@ def _writeback_keys(lines, doc, number, abbrev, master, notes, findings):
         wrote = f"rows {_key_names(added)}" if added else "them in master order"
         sink.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the body states {held}, and the build writes {wrote} "
                     "from the Master Plan Contract Keys rows. Fix: delete the body, or correct the Master Plan row.")
-    return lines[:rows[0]] + [row + ("\r" if crlf else "") for row in plain] + lines[rows[1]:]
+    # The rows keep the Master Plan's cells, so a table with other columns takes its header too. A plan
+    # authored before the template gained a column keeps its own shape this way.
+    own = lines[rows[0] - 2:rows[0]]
+    if plain and head and split_row_cells(own[0]) != split_row_cells(head[0]):
+        own = [line + ("\r" if crlf else "") for line in head]
+    return lines[:rows[0] - 2] + own + [row + ("\r" if crlf else "") for row in plain] + lines[rows[1]:]
 
 
 def _master_register(text):
-    """(data rows without CR, key columns) of the first `## Contract Keys` table in `text`."""
+    """(data rows, key columns, header and separator rows) of the first `## Contract Keys` table in `text`, without CR."""
     lines = text.split("\n")
     span = _section_span(lines, _WB_KEYS)
     rows = _data_rows(lines, span) if span else None
     if rows is None:
-        return [], _KEY_COLUMNS
-    columns = _key_columns(lines[rows[0] - 2]) if rows[0] - 2 > span[0] else _KEY_COLUMNS
-    return [row.rstrip("\r") for row in lines[rows[0]:rows[1]]], columns
+        return [], _KEY_COLUMNS, []
+    head = [line.rstrip("\r") for line in lines[rows[0] - 2:rows[0]]] if rows[0] - 2 > span[0] else []
+    return ([row.rstrip("\r") for row in lines[rows[0]:rows[1]]],
+            _key_columns(head[0]) if head else _KEY_COLUMNS, head)
+
+
+def _register_findings(registers):
+    """Finding NOTE lines for register rows no reader can cut, and for tables whose columns differ."""
+    lead = f"NOTE: doc=MASTER key=section: {_WB_KEYS}: "
+    found = [f"{lead}the row {_key_names([row])} has another cell count than its header, so its task cells cannot "
+             "be read. Fix: escape each `|` inside a cell as `\\|`."
+             for rows, (width, _at), _head in registers for row in rows
+             if len(retried_cells(row, split_row_cells(row), width)) != width]
+    if len({tuple(split_row_cells(head[0])) for rows, _columns, head in registers if rows and head}) > 1:
+        found.append(f"{lead}the Master Plan and its Part files hold tables with different columns, and a Sprint Plan "
+                     "takes one header. Fix: give every table the same columns.")
+    return found
 
 
 def build_owned_lines(text):
@@ -1473,12 +1499,12 @@ def sprint_writeback(files, abbrev, master=None):
     """Write the build-owned values of every Sprint Plan in `files`, and the derived Depends On entries.
 
     Return (new files, NOTE lines, finding NOTE lines). A finding is a `{writeback:` name that
-    survives, a Deliverables section with no Total line, or Contract Keys rows a table held that
-    the write-back removed. Pure: reads only the given text. The Deliverables Total line and its "rather than repeating"
+    survives, a Deliverables section with no Total line, Contract Keys rows a table held whose key
+    the write-back removed, a register row with a wrong cell count, or register tables with different columns. Pure: reads only the given text. The Deliverables Total line and its "rather than repeating"
     line take the count of the data rows of the first table under `## Deliverables`. The data rows
     of `## Contract Keys` become the Master Plan rows whose Defining Task or Consuming Tasks cell
     names a task of the sprint, verbatim and in master order, each in the Sprint Plan's own line
-    ending. `master` is the Master Plan text to read instead of the copy in `files`. The
+    ending, under the Master Plan's header when the two headers differ. `master` is the Master Plan text to read instead of the copy in `files`. The
     cross-session and cross-sprint Depends On entries are build-owned too: `depends_writeback`
     writes them into the three layers of each consumer task whose file is in `files`. A second
     pass over the result changes nothing.
@@ -1488,10 +1514,8 @@ def sprint_writeback(files, abbrev, master=None):
         texts = [files[r] for r in names]
     else:
         texts = [master]
-    registers = [_master_register(text) for text in texts]
-    register = ([row for rows, _columns in registers for row in rows],
-                next((columns for rows, columns in registers if rows), _KEY_COLUMNS))
-    out, notes, findings = dict(files), [], []
+    register = [_master_register(text) for text in texts]
+    out, notes, findings = dict(files), [], _register_findings(register)
     for rel, text in files.items():
         m = _SPRINT_PLAN_NAME_RE.search(rel.replace("\\", "/"))
         if not m:

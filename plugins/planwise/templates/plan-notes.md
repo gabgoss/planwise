@@ -25,6 +25,10 @@ none
 |---------|------------|--------|
 | {Abbrev}-S{XX}-{YY} | - | pending |
 
+## Authoring Runs
+
+none
+
 ## Plan Boundary Note
 
 **Next Session:** {Abbrev}-S{XX}-{YY}
@@ -55,4 +59,5 @@ Write any section that no heading above covers here, as an `###` H3. Never add i
 - **Record a fact by heading or symbol, never by line number.** The agent writes task bodies between reads, so a line number recorded before a write no longer matches the file after it. Write `the task file's ## Execution Steps heading`, not `:28`.
 - **Open Questions holds `none` or a list.** Any body other than `none` makes the `plan-author` agent return `BLOCKED` before it writes a bodies file. The caller asks the user, writes each answer under `## Decisions`, and resets the section to `none`.
 - **One Authoring Progress row per session.** Status is `pending`, `partial` or `complete`. A `complete` row tells the agent the session is already authored.
+- **Authoring Runs holds `none`, or the route and one line per run.** The caller writes it, never an agent: `- route {route}`, `- workflow {run id}: {agents} agents` for a plan-bodies workflow run, and `- dispatch S{XX}-{YY}` for a per-session `plan-author` dispatch. The plan's Output Confirmation counts these lines.
 - **The Plan Boundary Note mirrors the Recovery file's Session Boundary Note** (`templates/recovery.md`): three bold-label lines, with `Resume State` reading `complete` only when its condition holds.

@@ -84,6 +84,7 @@ from constants import (
     PLANNING_STATUS,
     UNREADABLE_BODY_REASON,
 )
+from install_check import state_file, state_files
 from item_shape import USER_CHECK_LABEL, _reads_true
 from markdown_parser import normalize_id
 from parse_backlog import (
@@ -287,13 +288,14 @@ def runs_dir_of(config: dict) -> Path:
 
 
 def resolve_run_path(config: dict, run: str | None) -> Path:
-    """A `--run` value is a file stem or an absolute path to the run file."""
+    """A `--run` value is a file stem or an absolute path to the run file. In a linked worktree, a
+    stem with no file there resolves to the main checkout's run file."""
     if not run:
         raise LoopExit(EXIT_USAGE, "--run is required for this subcommand")
     if os.path.isabs(run) or "/" in run or "\\" in run:
         return Path(run)
     name = run if run.endswith(".json") else f"{run}.json"
-    return runs_dir_of(config) / name
+    return state_file(runs_dir_of(config), name)
 
 
 def load_run(path: Path) -> dict:
@@ -2183,10 +2185,9 @@ def cmd_status(args, config: dict) -> int:
         lines = [head, f"current: {run.get('current')}"]
         emit(lines, {"run": path.stem, "state": state_text(path), "record": run})
         return EXIT_OK
-    runs_dir = runs_dir_of(config)
     overviews: list[dict] = []
     lines = []
-    for path in sorted(runs_dir.glob("*.json")) if runs_dir.is_dir() else []:
+    for path in state_files(runs_dir_of(config)):
         try:
             overview = run_overview(load_run(path))
         except LoopExit as exc:

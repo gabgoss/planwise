@@ -15,6 +15,7 @@ Use this template when creating `{Abbrev}-Master-Plan.md` inside `Exec-{Abbrev}/
 **Type:** Execution Plan (scaffolded from Discovery)
 **Prerequisite:** Meta-{ABBREV} (Discovery Phase) — COMPLETE
 **Resolves:** {BLI-{NNN}, comma-separated, or "none" — carried from the Meta-Plan; `/planwise run` closeout closes each item when Status reaches COMPLETE}
+**Requirements:** {the path of the word-for-word copy of the original request, relative to this file's folder, or "none" — `../../Plan-Build/{PlanName}/{ABBREV}-Requirements.md` when that file exists; `/planwise run` compares it with the finished change when the plan's last open session closes}
 
 ---
 
@@ -188,13 +189,16 @@ recomputed: {today's date}.
 
 ## Contract Keys <!-- OPTIONAL -->
 
-A row is a name that one task defines and a task of another sprint searches for, fixed once for the whole plan.
+A row is one public name the plan introduces: a function, class, module path, CLI flag, config key or constant that a later task, a test or code outside the plan uses. A column or table prefix that a task of another sprint searches for takes a row too. Each row is fixed at plan time, changed only by a name correction.
 
-| Key | Kind | Literal | Defining Task | Consuming Tasks |
-|-----|------|---------|---------------|-----------------|
-| `{KeyName}` | {function, column or table prefix} | `{exact name}` | {ABBREV}-S{XX}-{YY}-{ZZ} | {ABBREV}-S{XX}-{YY}-{ZZ} |
+> [!binding] Every Row States Where Its Name Came From
+> The Source cell reads `requirement: "{quote}"`, `convention: {path}:{line}` or `assumption`. A quote holds the words that state the name, with each `|` escaped as `\|`. A path and line cite a sibling definition whose pattern fixes the name. Every other name is an `assumption`.
 
-A gate writes the `Literal` cell verbatim, never a census placeholder. The cross-sprint-touch lint reads this table and the Step-1 line of a consuming task that first writes a shared file.
+| Key | Kind | Literal | Source | Defining Task | Consuming Tasks |
+|-----|------|---------|--------|---------------|-----------------|
+| `{KeyName}` | {function, class, module path, CLI flag, config key, constant, or column or table prefix} | `{exact name}` | {requirement with its quote, convention with its path and line, or assumption} | {ABBREV}-S{XX}-{YY}-{ZZ} | {ABBREV}-S{XX}-{YY}-{ZZ} |
+
+The Consuming Tasks cell lists the later tasks that use the name, and reads `external` when none does. A gate writes the `Literal` cell verbatim, never a census placeholder. The cross-sprint-touch lint reads this table and the Step-1 line of a consuming task that first writes a shared file.
 
 ---
 

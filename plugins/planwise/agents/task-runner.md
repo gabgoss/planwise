@@ -89,6 +89,7 @@ Your job is to execute your brief **and to report what your brief did not antici
 | You have identified a better pattern than the one the brief specifies | a DRY improvement; an alternate helper; a structural reorganization |
 | The brief's instruction and a routed constraint contradict each other | a callout says X; an Execution Step says not-X |
 | A numeric literal that encodes a design property disagrees with your measurement | a tolerance, a sums-to-one identity, or an inequality that justifies a type or width |
+| A public name whose Source reads `requirement` or `convention` in your brief looks wrong | the step quotes the request for `load_xml`, and the module's other loaders end in `_loader` |
 | Your task's result is wrong because of a defect in code outside your write set (a helper a layer-mate owns) | a called helper miscounts by one: report it with the probe that shows it, and do not wrap the call to correct its output |
 
 **Report format** — three lines, then stop:
@@ -128,6 +129,13 @@ Reasoning:        {why the substitute honors the rule's intent and its stated pr
 Add a `FLAG:` bullet to `KEY_FINDINGS` that names the sibling tasks bound by the same rule. The orchestrator re-files it as a coordination flag, so the plan records the substitution.
 
 **A numeric literal that only parameterises a check is a third case.** An expected count, a report-only figure or a count anchor can disagree with your measurement without changing the design. Run the check with the measured value. Add a `FLAG:` bullet to `KEY_FINDINGS` that names the literal, the measured value and the command that produced it. Never widen a tolerance, re-pin a doctest or round a figure to make a check pass. A literal that encodes a design property takes the `BRIEF COLLISION` block above. See `references/verify-before-cite.md` §9.B.28.
+
+**A public name whose Source reads `assumption` is a fourth case.** The Execution Step that creates the name states its Source. The plan guessed such a name, so evidence outranks it. The evidence is a sibling definition whose pattern fixes another name, or a sentence of the requirement that states one. A shared style, such as snake case, is no evidence.
+
+- **Evidence contradicts the name.** Build the evidenced name. Use it in every file you write and in every check of your brief that names the old one. Then add one bullet per name to `KEY_FINDINGS`: `NAME CORRECTION: {old} -> {new} | {evidence path:line, or requirement quote}`. The orchestrator corrects the later tasks from that bullet. When the bullets pass the field's five lines, put several corrections on one bullet, separated by `; `. Never drop one.
+- **The new name changes a path on your Output line.** Return the `BRIEF COLLISION` block above.
+- **Your task only uses the name.** Use the name that the code defines, and never rename it. Return the evidence as a `FLAG:` bullet.
+- **No evidence contradicts the name.** Build it exactly as the brief writes it.
 
 ## 4. OUTPUT — Write Results
 
@@ -219,7 +227,7 @@ Disambiguation when unsure:
 
 1. Read the recovery file
 2. Update the task row: set Status to COMPLETE and add Completed timestamp
-3. Add any Key Findings discovered during execution. If an observation names a file or task that a different session owns and that session must act, also return it as a flag candidate (a `FLAG:` bullet in `KEY_FINDINGS` naming the owner and the action), not only as a Key Finding. A runner never writes a `Cross-Task Coordination Flags` row and never assigns a flag id. The orchestrator numbers every flag. In an auto run, write each candidate block to your own per-task candidates file in the session `Outputs/` folder, and return one `CANDIDATE:` bullet in `KEY_FINDINGS` that names that file. A runner never files a backlog item itself.
+3. Add any Key Findings discovered during execution. Write a `NAME CORRECTION:` bullet (section 3) here, and return it in `KEY_FINDINGS` too. If an observation names a file or task that a different session owns and that session must act, also return it as a flag candidate (a `FLAG:` bullet in `KEY_FINDINGS` naming the owner and the action), not only as a Key Finding. A runner never writes a `Cross-Task Coordination Flags` row and never assigns a flag id. The orchestrator numbers every flag. In an auto run, write each candidate block to your own per-task candidates file in the session `Outputs/` folder, and return one `CANDIDATE:` bullet in `KEY_FINDINGS` that names that file. A runner never files a backlog item itself.
 4. Add all Files Modified during this task
 5. Add a Change Log row with date, step number, status, and notes — write a new row after each major step, not one batched row at task end
 6. Update Current Step to the next task number
@@ -242,7 +250,7 @@ In parallel mode you share the Recovery file with sibling runners dispatched in 
    ISSUES:         {one line per issue, or "none"}
    ```
 
-   If an observation names a file or task that a different session owns and that session must act, start its `KEY_FINDINGS` bullet with `FLAG:` and name the owner and the action, so the orchestrator can re-file it as a coordination flag. A runner never assigns a flag id. The orchestrator numbers the flag when it adds the row. In an auto run, write each candidate block to your own per-task candidates file in the session `Outputs/` folder, and return one `CANDIDATE:` bullet in `KEY_FINDINGS` that names that file. A runner never files a backlog item itself.
+   If an observation names a file or task that a different session owns and that session must act, start its `KEY_FINDINGS` bullet with `FLAG:` and name the owner and the action, so the orchestrator can re-file it as a coordination flag. A runner never assigns a flag id. The orchestrator numbers the flag when it adds the row. A name you corrected under section 3 takes its `NAME CORRECTION:` bullet here, because it is no flag and the orchestrator applies it before the next dispatch. In an auto run, write each candidate block to your own per-task candidates file in the session `Outputs/` folder, and return one `CANDIDATE:` bullet in `KEY_FINDINGS` that names that file. A runner never files a backlog item itself.
 
 3. The status block MUST be the last content in your response — no trailing prose, no follow-up paragraphs. The orchestrator parses it by reading your final message.
 4. If you hit a partial-completion ceiling (early stop, edit ceiling, context pressure): emit `TASK_STATUS: PARTIAL` with OUTPUT_FILES listing what was written so far and ISSUES describing what remains. Do NOT write a recovery-style partial-progress note to Recovery — the orchestrator measures the landed state, then resumes you or accepts the work from disk. See `references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.6.

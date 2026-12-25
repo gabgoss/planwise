@@ -152,13 +152,13 @@ Before gathering information, check the user's prompt for **Discovery Mode** and
 | Indicator | Action |
 |-----------|--------|
 | `--plan-mode` flag, and the mode detection below, phrases and implicit indicators included, resolves to Standard, in an interactive session with Auto Mode not active that is no background session | Run the two-turn flow below |
-| `--plan-mode` flag, a Standard result, in a background session (`claude --bg`) or a non-interactive one (`claude -p`), Auto Mode active or not, and the tool list holds both `EnterPlanMode` and `ExitPlanMode` (a name in the deferred-tools list counts as present) | Do turn 2 of the flow below now, in this turn, and print no marker line. In a background session whose working directory is no git worktree yet (`git rev-parse --git-dir` and `--git-common-dir` print the same folder), call `EnterWorktree` first. The hooks module answers both dialogs of this launch prompt |
+| `--plan-mode` flag, a Standard result, in a background session (`claude --bg`) or a non-interactive one (`claude -p`), Auto Mode active or not, and the tool list holds both `EnterPlanMode` and `ExitPlanMode` (deferred tools count) | Do turn 2 of the flow below in this turn, and print no marker line. In a background session whose folder is no git worktree yet (`scripts/worktree_seed.py` prints `not a linked git worktree`), call `EnterWorktree` first and run it there again, with `--project-root` for a project in a subfolder. An exit 1 ends the turn. The hooks module answers both dialogs |
 | `--plan-mode` flag in any other case | Print `--plan-mode ignored: it needs a Standard plan and a session that offers plan mode`, then continue |
-| No `--plan-mode` flag, `context.plan_auto_run` false, a bare prompt by Step 0's input class (a multi-word prompt, never a single-token plan name), and mode detection resolves to Standard in an interactive session with Auto Mode not active | Plan mode is the default entry. When the tool list holds `EnterPlanMode` (a name in the deferred-tools list counts as present), call it in this turn, design, write the plan-mode file and call `ExitPlanMode`. The person answers its dialog. Then continue with Steps 1-9 as turn 2 does |
+| No `--plan-mode` flag, `context.plan_auto_run` false, a bare prompt by Step 0's input class (a multi-word prompt, never a single-token plan name), and mode detection resolves to Standard in an interactive session with Auto Mode not active | Plan mode is the default entry. When the tool list or the deferred-tools list holds `EnterPlanMode`, call it in this turn, design, write the plan-mode file and call `ExitPlanMode`. The person answers its dialog. Then continue with Steps 1-9 as turn 2 does |
 
-The flag runs ahead of mode detection only to be noticed. Turn 1 first finishes the rest of Step 0's mode detection. It runs the flow only when the result is Standard. Any other mode prints the ignored line and continues.
+Turn 1 finishes Step 0's mode detection first and runs the flow only for Standard.
 
-Passing the flag approves this one plan-mode plan: the plugin's hooks module answers both plan dialogs. Without the module the dialogs render and you answer them. Whatever message comes next within 5 minutes is covered, so send nothing else. The limits are in `handlers/backlog-Part-2-LoopMode.md` § Route C in a loop run.
+Passing the flag approves this one plan-mode plan: the plugin's hooks module answers both plan dialogs. Without the module, or where Claude Code's built-in guard `cc-plugin-sec-default` loads, the dialogs render and you answer them. Whatever message comes next within 5 minutes is covered, so send nothing else. The limits are in `handlers/backlog-Part-2-LoopMode.md` § Route C in a loop run.
 
 1. **Turn 1.** Print `Send any message within 5 minutes to start the plan-mode design pass.` Then end the turn on this exact line, unfenced, with nothing after it: `PLANWISE PLAN-MODE: command=plan policy=auto`
 2. **Turn 2.** Call `EnterPlanMode`. Explore and design with foreground agents. Write the plan-mode plan file. Call `ExitPlanMode`, then continue with Steps 1-9, where the [Design Document Step](#design-document-step) adopts the plan file as the approved approach. Keep all of this in one turn.
@@ -169,6 +169,43 @@ When the previous answer ended on that line, this is turn 2.
 
 - **One turn, with no person at the dialog:** go on with Steps 1-9 in the same turn. The flag is the go-ahead, so the note's wait for the person does not apply.
 - **Any attended session:** end the turn and let the person comment in the sidebar. A message that says to start is the go-ahead. Read the file again, because the person may have changed it, and continue with Steps 1-9 from that text.
+
+#### Requirements Capture Step
+
+This freezes the person's request for the release review: `{copy}` = `{bodies_dir}/{Abbrev}-Requirements.md`. `{bodies_dir}` is `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}`. In a plan chain, `register` captures: see `plan-chaining.md` heading "The Requirements Source". With `context.release_review` `off` (exit 3), ask for nothing and bind `{requirements}` to `none`.
+
+1. **Take every source** in one call. Typed text stands last and holds over a file or an item. A design that a session wrote, such as a plan-mode file, is never a source, but each sentence that the person changed or added in it is typed text.
+
+   | Source | Flag |
+   |---|---|
+   | Each backlog item for `**Resolves:**`, never one that the request only mentions | `--item-file {path}` |
+   | Each file, or file of a folder, that the person named as the design or the requirements, also inside a typed prompt | `--design-file {path}` |
+   | Each message and answer of the person that says what to build or limits a file, word for word, in order. Put a blank line between two, and the question on the line before its answer. For a PDF, a Word file or a URL, its exact words: say so | `--request-file -` |
+
+   When typed words or your own text to compare are gone, ask the person. Under Auto Mode, take the "Exact request text (plan.md capture)" row of references/auto-mode-policy.md.
+2. **Capture**, with one `--folder` per folder the work will change, also for each repository in an ignored folder.
+
+   ```bash
+   python -B "{plugin_root}/scripts/release_review.py" capture --config "{planwise_root}/config.yaml" --plan-dir "{bodies_dir}" --abbrev {Abbrev} {source flags} --folder {path} <<'PLANWISE_REQUEST_END'
+   {typed text}
+   PLANWISE_REQUEST_END
+   ```
+
+   Without typed text, leave out the heredoc. Take another delimiter when the text holds it. When the host refuses the call, pass a scratch file outside the project.
+3. **Bind `{requirements}`.** Never delete or edit a copy.
+
+   | Result | Do |
+   |---|---|
+   | Exit 0 | Bind `../Plan-Build/{PlanName}/{Abbrev}-Requirements.md` |
+   | The copy is of an unfinished attempt | Ask whether to continue it (bind it, then item 4) or replace it (item 2 with `--supersede`). Never rename the plan |
+   | It is beside the spec of a plan never built | Ask which plan it is. The same: bind it, then item 4 with the new words. Another: the next row |
+   | The copy is of another plan | Take another plan name and repeat item 2 |
+   | `refused source:`, or another error | Correct a wrong path, else drop that source and name it in the final message. Repeat item 2. Bind `none` only when no source is left or the error stays |
+
+   Under Auto Mode, take the "Unfinished capture (plan.md capture)" row. On `another command works on` or `could not lock`, repeat the call twice at most, also in item 4. Then print the line and go on.
+4. **Keep the copy current** with `release_review.py`, `--config` and `--copy "{copy}"`. A plan has a copy when its `**Requirements:**` line names one, resolved from the Master Plan's folder. A Meta plan, whose line reads `none`, or a plan with no line yet has the `{copy}` above if it exists. With no copy, skip this item.
+   - `add-repo --folder {path}`, when task outputs name a new folder, also in a sprint authored later.
+   - `add-request --request-file -`, when the person later changes what the plan must do, in the form of item 1. An answer about how to plan is no change.
 
 #### Design Document Step
 
@@ -289,7 +326,7 @@ If **no indicators** are detected → proceed to Step 1 (Standard).
 | Sprint Plan | `{Abbrev}-S{XX}-Sprint-Plan.md` | `PI-S01-Sprint-Plan.md` |
 | Orchestration | `{Abbrev}-S{XX}-{YY}-Orchestration.md` | `PI-S01-01-Orchestration.md` |
 | Recovery | `{Abbrev}-S{XX}-{YY}-Recovery.md` | `PI-S01-01-Recovery.md` |
-| Task (Haiku) | `{Abbrev}-S{XX}-{YY}-{##}-Haiku-{Task}.md` | `PI-S01-01-01-Haiku-Verify.md` |
+| Task (Haiku) | `{Abbrev}-S{XX}-{YY}-{##}-Haiku-{Task}.md` | `PI-S01-01-01-Haiku-ListColumns.md` |
 | Task (Sonnet) | `{Abbrev}-S{XX}-{YY}-{##}-Sonnet-{Task}.md` | `PI-S01-01-02-Sonnet-Generate.md` |
 | Task (Opus) | `{Abbrev}-S{XX}-{YY}-{##}-Opus-{Task}.md` | `PI-S01-01-03-Opus-Design.md` |
 | Summary | `{Abbrev}-S{XX}-{YY}-Summary.md` | `PI-S01-01-Summary.md` |

@@ -175,6 +175,31 @@ def main_checkout_root(project_root) -> "Path | None":
     return None
 
 
+def checkout_twins(folder) -> "list[Path]":
+    """`folder`, then the same folder of the main checkout when it sits in a linked worktree.
+
+    A run that starts in the main checkout keeps its state file there after its session enters a
+    worktree, so a reader of run state looks in both, the worktree's own folder first."""
+    main = main_checkout_root(folder)
+    return [Path(folder)] if main is None else [Path(folder), main]
+
+
+def state_file(folder, name: str) -> Path:
+    """The state file `name` in `folder` or in its main-checkout twin, else its path in `folder`."""
+    paths = [twin / name for twin in checkout_twins(folder)]
+    return next((path for path in paths if path.is_file()), paths[0])
+
+
+def state_files(folder) -> "list[Path]":
+    """Every `.json` state file of `folder` and its main-checkout twin, by name. The worktree's
+    own file wins over a twin of the same name."""
+    found: dict[str, Path] = {}
+    for twin in checkout_twins(folder):
+        for path in twin.glob("*.json") if twin.is_dir() else []:
+            found.setdefault(path.name, path)
+    return [found[name] for name in sorted(found)]
+
+
 def _spellings(path) -> "set[str]":
     """The comparison forms of one path: as written, and with links, junctions and short names
     resolved. git records resolved paths, and an install record may hold another spelling."""

@@ -227,6 +227,9 @@ const LINT_LINE = 'The lint prints one LINT: line per error. Then it prints one 
 
 const NO_QUESTIONS = 'You cannot ask the user anything and no step may wait on a user answer. A choice that belongs to the user goes into open_questions in your result, with status BLOCKED.'
 
+// Each agent() call after the preflight adds one, on the line before the call.
+let agentsStarted = 0
+
 // ---- Stage 1: Read. One reader per Required Context cluster, when the caller supplies clusters.
 
 const factSchema = {
@@ -251,6 +254,7 @@ const readerResults = await pipeline(clusters, cluster => {
   const name = cluster && cluster.name ? String(cluster.name) : 'cluster'
   const paths = cluster && Array.isArray(cluster.paths) ? cluster.paths : []
   const focus = cluster && cluster.focus ? String(cluster.focus) : 'the facts a plan task body would need to cite'
+  agentsStarted += 1
   return agent(
     [
       'You are a reader for a plan-authoring run. Read these files and report facts. Do not edit any file.',
@@ -411,6 +415,7 @@ function stopped(session, stage) {
 }
 
 const sessionResults = await pipeline(input.sessions, async session => {
+  agentsStarted += 1
   const author = await agent(authorPrompt(session), { label: 'author ' + session, phase: 'Author', agentType: 'planwise:plan-author', schema: authorSchema, model: 'opus', effort: 'high' })
   if (!author) return stopped(session, 'author')
   const paths = asList(author.bodies_paths).filter(p => typeof p === 'string' && p.length > 0)
@@ -430,6 +435,7 @@ const sessionResults = await pipeline(input.sessions, async session => {
     return Object.assign(base, { status: author.status, stage: 'author' })
   }
 
+  agentsStarted += 1
   const review = await agent(reviewPrompt(session, base.bodies_paths), { label: 'review ' + session, phase: 'Review', schema: reviewSchema, model: 'sonnet', effort: 'high' })
   if (!review) return Object.assign(base, { status: 'PARTIAL', reason: 'agent stopped', stage: 'review' })
   const findings = asList(review.findings)
@@ -438,6 +444,7 @@ const sessionResults = await pipeline(input.sessions, async session => {
     return Object.assign(base, { status: 'COMPLETE', stage: 'review' })
   }
 
+  agentsStarted += 1
   const applied = await agent(applyPrompt(session, base.bodies_paths, findings), { label: 'apply ' + session, phase: 'Apply', schema: applySchema, model: 'sonnet', effort: 'medium' })
   if (!applied) {
     return Object.assign(base, { status: 'PARTIAL', reason: 'agent stopped', stage: 'apply', keys_missing: null, errors: null })
@@ -493,5 +500,6 @@ return {
   preflight,
   reader_facts: facts.length,
   readers_skipped: readersSkipped,
-  next: 'The caller routes each caller action, asks each open question, launches a new run for every session not in clean_sessions, writes the Plan Boundary Note, then runs the whole-plan lint and build.',
+  agents_started_after_preflight: agentsStarted,
+  next: 'The caller routes each caller action and asks each open question. It finishes every session not in clean_sessions through the per-session planwise:plan-author dispatch, never through a new run. Then it writes the Plan Boundary Note and runs the whole-plan lint and build.',
 }

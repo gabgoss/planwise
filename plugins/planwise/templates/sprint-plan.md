@@ -249,9 +249,12 @@ When this sprint reproduces no reference value, delete the section entirely rath
 
 The build's write-back copies each Master Plan `## Contract Keys` row whose Defining Task or Consuming Tasks cell names a task of this sprint.
 
-| Key | Kind | Literal | Defining Task | Consuming Tasks |
-|-----|------|---------|---------------|-----------------|
-| `{writeback:contract_key_name}` | {writeback:contract_key_kind} | `{writeback:contract_key_literal}` | {Abbrev}-S{writeback:contract_defining_sprint}-{writeback:contract_defining_session}-{writeback:contract_defining_task} | {Abbrev}-S{XX}-{writeback:contract_consuming_session}-{writeback:contract_consuming_task} |
+> [!binding] Correct a Row in the Master Plan, Never Here
+> The Source cell reads `requirement: "{quote}"`, `convention: {path}:{line}` or `assumption`, copied with its row.
+
+| Key | Kind | Literal | Source | Defining Task | Consuming Tasks |
+|-----|------|---------|--------|---------------|-----------------|
+| `{writeback:contract_key_name}` | {writeback:contract_key_kind} | `{writeback:contract_key_literal}` | {writeback:contract_key_source} | {Abbrev}-S{writeback:contract_defining_sprint}-{writeback:contract_defining_session}-{writeback:contract_defining_task} | {Abbrev}-S{XX}-{writeback:contract_consuming_session}-{writeback:contract_consuming_task} |
 
 A gate writes the `Literal` cell verbatim, never a census placeholder.
 

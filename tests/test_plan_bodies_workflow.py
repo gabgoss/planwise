@@ -15,15 +15,23 @@ Run from the project root:
 import ast
 import os
 import re
+import sys
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_DIR = REPO_DIR / "plugins" / "planwise"
+
+sys.path.insert(0, str(PLUGIN_DIR / "scripts"))
+
+import plan_preflight
+
 SCRIPT = Path(os.environ.get("PLAN_BODIES_JS") or PLUGIN_DIR / "workflows" / "plan-bodies.js")
 PLAN_BUILD = PLUGIN_DIR / "scripts" / "plan_build.py"
 PREFLIGHT_AGENT = PLUGIN_DIR / "agents" / "plan-preflight.md"
 HANDLER = PLUGIN_DIR / "handlers" / "plan-Part-2-GatherAndGenerate.md"
+PART3 = PLUGIN_DIR / "handlers" / "plan-Part-3-VerifyConfirmAndReview.md"
 PLAN_AUTHOR = PLUGIN_DIR / "agents" / "plan-author.md"
+PLAN_NOTES = PLUGIN_DIR / "templates" / "plan-notes.md"
 
 PHASES_RE = re.compile(r"phases:\s*\[(.*?)\]\s*,?\s*\n\}", re.DOTALL)
 PHASE_TITLE_RE = re.compile(r"\{\s*title:\s*'([^']+)'")
@@ -307,6 +315,32 @@ def test_handler_workflow_mode_launches_without_the_question():
     assert "ask the user once with `AskUserQuestion`" in section
 
 
+def test_handler_size_gate_routes_a_small_plan_inline():
+    section, _bullet = _workflow_section_and_bullet()
+    gate = section[section.index("**Size gate"):section.index("- **`workflow`**")]
+    assert "for every mode" in gate
+    assert "After item 3's `keys`, read its `plan_size` line" in gate
+    assert "`sessions` is at most `context.plan_inline_max_sessions`, the route is `inline`" in gate
+    assert "Before you write any body, print one line" in gate
+    # the preflight card prints the same line and the same agent figures
+    assert gate.count(f"`{plan_preflight.PLANNED_LINE}`") == 1
+    for mode, key in plan_preflight.AGENTS_KEY.items():
+        assert f"`{key}` for `{mode}`" in gate
+    assert "When the opt-in answer or the Fallback sentence changes the route, print the line again" in gate
+    assert "write no notes file" in gate
+    row = next(line for line in section.splitlines() if "[plan-notes.md](../templates/plan-notes.md)" in line and line.startswith("|"))
+    assert "only when the size gate's route is `workflow` or `delegated`" in row
+    assert "or in a plan chain" in row
+
+
+def test_a_later_author_turn_reads_the_size_gate_again():
+    text = (HANDLER.parent / "plan-chaining.md").read_text(encoding="utf-8")
+    item = next(line for line in text.splitlines() if line.startswith("2. **Every sprint.**"))
+    assert "by the route of the size gate of Steps 4-7" in item
+    assert "On a later sprint, run `keys` again for its `plan_size` line" in item
+    assert "print the `Planned:` line only when the route changes" in item
+
+
 def _workflow_section_and_bullet():
     text = HANDLER.read_text(encoding="utf-8")
     start = text.index("#### Plan Authoring Mode")
@@ -336,3 +370,62 @@ def test_handler_states_one_fallback_list():
         assert case in fallback, case
     assert section.count("host refuses the call") == 1  # one list, in one place
     assert "Fallback sentence" in bullet  # the workflow bullet points to it
+
+
+def test_main_result_routes_unclean_sessions_like_the_handler():
+    # The result's `next` text and the handler name one route for a session that is not clean.
+    text = script_text()
+    assert "per-session planwise:plan-author dispatch" in text
+    assert "launches a new run for every session" not in text
+    assert "per-session `planwise:plan-author` dispatch" in HANDLER.read_text(encoding="utf-8")
+    # A lint-clean session that is BLOCKED only by an action is not finished inline.
+    assert "A session whose lint is already clean gets its dispatch too" in HANDLER.read_text(encoding="utf-8")
+
+
+def test_output_confirmation_prints_the_workflow_runs():
+    text = PART3.read_text(encoding="utf-8")
+    step = text[text.index("### Step 9: Output Confirmation"):text.index("### Step 9a:")]
+    fence = step.split("```")[1]
+    assert "\n**Authoring:** {route}; plan-bodies workflow runs: {n}" in fence
+    assert "per-session plan-author dispatches: {d}" in fence
+    for rule in (
+        "`## Authoring Runs` lines, never from memory",
+        "With no notes file, this session wrote every body: print `inline` and 0 for both counts",
+        "With a `route` line, a count that has no line is 0",
+        "print `not recorded` for the route and for each count that has no line",
+    ):
+        assert rule in step, rule
+
+
+def test_a_chain_prints_the_confirmation_block_in_its_final_message():
+    # The marker ends the last author turn, so a block that waits for a later turn is never printed.
+    text = (HANDLER.parent / "plan-chaining.md").read_text(encoding="utf-8")
+    boundary = text[text.index("\n## Final Boundary\n"):text.index("\n## Fix Turn\n")]
+    run = boundary.index("**Run the last-sprint boundary:**")
+    block = boundary.index("open the turn's final message with the whole Step 9 confirmation block")
+    assert run < block < boundary.index("**Take the branch the script printed.**")
+    assert "its `**Authoring:**` line included" in boundary
+    assert "Except on exit 1 with stage `stopped`" in boundary
+    assert "After the confirmation block, print the script's lines and end the turn." in boundary
+
+
+def test_every_run_is_recorded_from_the_workflow_result():
+    # The agent figure goes from the script's result to the notes file, and Step 9 counts the notes lines.
+    assert "agents_started_after_preflight: agentsStarted," in script_text()
+    section, _bullet = _workflow_section_and_bullet()
+    record = section[section.index("record what runs under its `## Authoring Runs`"):section.index("Then follow the bullet of the route:")]
+    for rule in (
+        "right after a launch that the host accepts",
+        "1 plus the result's `agents_started_after_preflight`, or by 1 when the result holds `error`",
+        "Remove the line when `error` reads `invalid args`",
+        "A resume keeps its run id, so it updates its own line",
+        "A `SendMessage` resume of that agent adds no line",
+        "Replace it each time the route changes, whatever the cause",
+    ):
+        assert rule in record, rule
+    template = PLAN_NOTES.read_text(encoding="utf-8")
+    assert "\n## Authoring Runs\n\nnone\n" in template
+    for line in ("- route {route}", "- workflow {run id}: ", "- dispatch S{XX}-{YY}"):
+        assert "`" + line in record, line
+        assert "`" + line in template, line
+    assert "Never edit its `## Authoring Runs` section" in PLAN_AUTHOR.read_text(encoding="utf-8")

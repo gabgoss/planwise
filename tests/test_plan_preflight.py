@@ -36,7 +36,7 @@ from generate_plans_index import TABLE_SEPARATOR, render_plans_index
 PLAN_BEGIN = "<!-- planwise:plan:begin -->"
 PLAN_END = "<!-- planwise:plan:end -->"
 PLAN_FALLBACK = "PLANWISE_PLAN_FALLBACK:"
-NEW_FIELDS = ("context.plan_authoring", "token_saver", "index_shape", "abbreviations_in_use", "fill_inventory")
+NEW_FIELDS = ("context.plan_authoring", "context.plan_inline_max_sessions", "token_saver", "index_shape", "abbreviations_in_use", "fill_inventory")
 NEXT_SENTENCES = (
     ("the config, index gate and abbreviations above are already resolved: "
      "do not re-read config.yaml or the plans index"),
@@ -127,6 +127,25 @@ def numbered_steps(lines):
     return [ln.split(". ", 1)[1] for ln in lines[start + 1:] if re.match(r"^\d\. ", ln)]
 
 
+def assert_size_gate(lines, step, threshold):
+    """`step` is the inline route of the plan size gate at `threshold`, the value the card prints."""
+    assert field(lines, "context.plan_inline_max_sessions") == str(threshold)
+    assert f"plan_size line of keys: when sessions is at most {threshold}, write " in step
+    assert "<bodies-dir>/{Abbrev}-bodies-plan.md" in step
+    assert "<bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md per session inline" in step
+    assert "go to the lint step and skip the steps between" in step
+    # the skipped steps hold the open-question step and the notes file, so the gate names both
+    assert "Settle every open question before you write a body" in step
+    assert "Only a plan chain writes the notes file here" in step
+    # the planned cost prints on both routes, with the agent figure of the configured mode
+    mode = field(lines, "context.plan_authoring")
+    agents = {"delegated": "{agents_delegated}", "workflow": "{agents_workflow_max}"}[mode]
+    assert f"On either route, first print one line: {plan_preflight.PLANNED_LINE}, " in step
+    assert f"with route inline and agents 0, or route {mode} and agents {agents}. " in step
+    # the opt-in answer and the fallback can each change the route after the line printed
+    assert step.endswith("Print it again when a later step changes the route")
+
+
 def run_card_in_process(project, monkeypatch):
     """Run `skill_preflight.run(['plan'])` here with `project` as the working directory. Returns (stdout, stderr)."""
     monkeypatch.chdir(project)
@@ -204,19 +223,24 @@ def test_card_inline_next_mirrors_the_default_path(project):
     assert sum(ln.startswith("NEXT:") for ln in lines) == 1
     assert "NEXT: inline" in lines
     assert lines[lines.index("NEXT: inline") + 1] == NEXT_AFTER_DESIGN  # the scope line follows the NEXT line
+    assert "names sweep" in lines[lines.index("NEXT: inline") + 2]  # before the first numbered step
     steps = numbered_steps(lines)
-    assert len(steps) == 4
+    assert len(steps) == 5
     assert 'plan_build.py" keys --spec ' in steps[0]
-    assert "<bodies-dir>/{Abbrev}-bodies-plan.md" in steps[1]
-    assert "<bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md per session" in steps[1]
-    assert 'plan_build.py" lint --spec <spec.json> --bodies-dir <bodies-dir>' in steps[2]
-    assert "until exit 0" in steps[2]
-    assert 'plan_build.py" build --spec ' in steps[3]
-    assert f'--config "{(project / "planwise" / "config.yaml").as_posix()}"' in steps[3]
+    assert f"{plan_preflight.PLANNED_LINE}, with route inline and agents 0" in steps[1]
+    assert "Settle every open question before you write a body" in steps[1]
+    assert "<bodies-dir>/{Abbrev}-bodies-plan.md" in steps[2]
+    assert "<bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md per session" in steps[2]
+    assert 'plan_build.py" lint --spec <spec.json> --bodies-dir <bodies-dir>' in steps[3]
+    assert "until exit 0" in steps[3]
+    assert 'plan_build.py" build --spec ' in steps[4]
+    assert f'--config "{(project / "planwise" / "config.yaml").as_posix()}"' in steps[4]
     for sentence in NEXT_SENTENCES:
         assert sentence in lines, sentence
     assert any(ln.startswith("when mcp__planwise__build_plan is listed, call it") for ln in lines)
     assert not any(ln.startswith("when the Workflow tool is listed") for ln in lines)  # delegated branch only
+    assert not any("sessions is at most" in step for step in steps)  # the inline mode is already the inline route
+    assert plan_preflight.NEXT_RUNS not in lines  # the inline route starts no agent
 
 
 def test_card_delegated_next_follows_the_delegated_loop(project):
@@ -226,14 +250,16 @@ def test_card_delegated_next_follows_the_delegated_loop(project):
     assert field(lines, "context.plan_authoring") == "delegated"
     assert "NEXT: delegated" in lines
     assert lines[lines.index("NEXT: delegated") + 1] == NEXT_AFTER_DESIGN
+    assert "names sweep" in lines[lines.index("NEXT: delegated") + 2]  # before the first numbered step
     steps = numbered_steps(lines)
-    assert len(steps) == 6
+    assert len(steps) == 7
     assert 'plan_build.py" keys --spec ' in steps[0]
-    assert "{Abbrev}-bodies-plan.md inline" in steps[1]
-    assert "{Abbrev}-PlanNotes.md from templates/plan-notes.md" in steps[2]
-    assert "planwise:plan-author" in steps[3] and "run_in_background: false" in steps[3]
-    assert 'plan_build.py" lint --spec ' in steps[4]
-    assert 'plan_build.py" build --spec ' in steps[5]
+    assert_size_gate(lines, steps[1], 1)  # an absent key reads as 1
+    assert "{Abbrev}-bodies-plan.md inline" in steps[2]
+    assert "{Abbrev}-PlanNotes.md from templates/plan-notes.md" in steps[3]
+    assert "planwise:plan-author" in steps[4] and "run_in_background: false" in steps[4]
+    assert 'plan_build.py" lint --spec ' in steps[5]
+    assert 'plan_build.py" build --spec ' in steps[6]
     assert NEXT_SENTENCES[0] in lines
     assert any(ln.startswith("when mcp__planwise__build_plan is listed, call it") for ln in lines)
     assert NEXT_SENTENCES[1] not in lines  # the delegated loop reads templates/plan-notes.md
@@ -243,6 +269,11 @@ def test_card_delegated_next_follows_the_delegated_loop(project):
     assert len(workflow) == 1
     assert "call the Workflow tool with name planwise:plan-bodies (a workflow, not a skill)" in workflow[0]
     assert "/planwise:plan-bodies" not in workflow[0]  # the slash form sends a caller to the Skill tool
+    # the opt-in question comes right before the dispatch step, and never for a plan the size gate routed inline
+    dispatch = next(n for n, step in enumerate(steps, 1) if "dispatch planwise:plan-author" in step)
+    assert f"before step {dispatch}, " in workflow[0]
+    assert plan_preflight.NEXT_RUNS in lines  # one line for every path of the mode
+    assert "the plan_size step did not route the plan inline" in workflow[0]
 
 
 def test_card_workflow_next_launches_without_the_question(project):
@@ -252,28 +283,43 @@ def test_card_workflow_next_launches_without_the_question(project):
     assert field(lines, "context.plan_authoring") == "workflow"
     assert "NEXT: workflow" in lines
     steps = numbered_steps(lines)
-    assert len(steps) == 8
+    assert len(steps) == 9
     assert 'plan_build.py" keys --spec ' in steps[0]
-    assert "{Abbrev}-bodies-plan.md inline" in steps[1]
-    assert "{Abbrev}-PlanNotes.md from templates/plan-notes.md" in steps[2]
-    assert "Open Question" in steps[3] and "## Decisions" in steps[3]
-    assert "planwise:plan-bodies" in steps[4] and "(a workflow, not a skill)" in steps[4]
-    assert "/planwise:plan-bodies" not in steps[4]
-    assert "scriptPath" in steps[4] and "workflows/plan-bodies.js" in steps[4]
+    assert_size_gate(lines, steps[1], 1)  # an absent key reads as 1
+    assert "{Abbrev}-bodies-plan.md inline" in steps[2]
+    assert "{Abbrev}-PlanNotes.md from templates/plan-notes.md" in steps[3]
+    assert "Open Question" in steps[4] and "## Decisions" in steps[4]
+    assert "planwise:plan-bodies" in steps[5] and "(a workflow, not a skill)" in steps[5]
+    assert "/planwise:plan-bodies" not in steps[5]
+    assert "scriptPath" in steps[5] and "workflows/plan-bodies.js" in steps[5]
     # after the workflow returns, the card points to the plan handler's yes path
-    assert "plan handler's yes path" in steps[5]
+    assert "plan handler's yes path" in steps[6]
     for name in ("clean_sessions", "caller_actions", "open_questions", "Plan Boundary Note"):
-        assert name in steps[5]
-    assert 'plan_build.py" lint --spec ' in steps[6] and "until exit 0" in steps[6]
-    assert 'plan_build.py" build --spec ' in steps[7]
+        assert name in steps[6]
+    assert 'plan_build.py" lint --spec ' in steps[7] and "until exit 0" in steps[7]
+    assert 'plan_build.py" build --spec ' in steps[8]
     assert not any(ln.startswith("when the Workflow tool is listed") for ln in lines)  # the delegated opt-in line
     fallback = [ln for ln in lines if "planwise:plan-author" in ln and not ln[0].isdigit()]
     assert len(fallback) == 1
     assert fallback[0] == plan_preflight.NEXT_WORKFLOW_FALLBACK
+    assert plan_preflight.NEXT_RUNS in lines  # one line for every path of the mode
+    assert plan_preflight.NEXT_RUNS.startswith("when the plan has a notes file, ")  # a small plan writes none
+    assert "the plan_size step did not route the plan inline" in fallback[0]
     assert any(ln.startswith("when mcp__planwise__build_plan is listed, call it") for ln in lines)
     assert "in the numbered steps above, do not Read a template other than templates/plan-notes.md" in lines
     assert lines[lines.index("NEXT: workflow") + 1] == NEXT_AFTER_DESIGN
+    assert "names sweep" in lines[lines.index("NEXT: workflow") + 2]  # before the first numbered step
     assert NEXT_SENTENCES[0] in lines
+
+
+@pytest.mark.parametrize("mode", ["delegated", "workflow"])
+@pytest.mark.parametrize("value", [0, 3])
+def test_card_size_gate_carries_the_configured_threshold(project, mode, value):
+    config = project / "planwise" / "config.yaml"
+    config.write_text(CONFIG_YAML.replace("plan_authoring: inline", f"plan_authoring: {mode}\n  plan_inline_max_sessions: {value}"),
+                      encoding="utf-8")
+    lines = block(run_router(project).stdout)
+    assert_size_gate(lines, numbered_steps(lines)[1], value)
 
 
 def test_card_absent_key_reads_workflow(project):
@@ -435,7 +481,7 @@ def test_chain_key_true_plan_name_keeps_the_part_two_next(project):
     lines = block(run_router(project).stdout)
     text = branch(lines, "a single token")
     assert "follow the NEXT block below" in text and "plan-chaining" not in text
-    assert len(numbered_steps(lines[lines.index("NEXT: inline"):])) == 4
+    assert len(numbered_steps(lines[lines.index("NEXT: inline"):])) == 5
 
 
 def test_chain_key_true_scaffold_flag_keeps_todays_route(project):

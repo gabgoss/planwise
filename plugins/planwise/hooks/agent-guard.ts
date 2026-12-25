@@ -1,4 +1,5 @@
-// Dispatch guard for planwise task-runners. Eight checks, each scoped to a planwise:task-runner:
+// Guard for two planwise agents. Nine checks: eight scoped to a planwise:task-runner, and one, the
+// reviewer check, scoped to a planwise:release-reviewer:
 //
 // - spawn-prompt: an Agent call for planwise:task-runner whose prompt lacks a runner clause
 //   (references/agent-orchestration-delegated.md §1.8; Part-2 §1.17.5; Part-3 §1.23, §1.27.1, §1.29.1).
@@ -21,8 +22,18 @@
 //   --intent-to-add) and commit. Git global options (-C, -c, --git-dir, --work-tree, --no-pager)
 //   are skipped first. A here-document body is not a command, and a command the parser cannot
 //   read passes.
+// - reviewer: a Read, Write, Grep or Glob call made inside a planwise:release-reviewer whose path
+//   is missing or lies outside its packet folder, a Glob pattern that is absolute or holds a `..`,
+//   and a Write of anything but review.md directly in the packet folder. The reviewer judges a
+//   change without the plan, so it must not reach one. The packet is the one its spawn prompt
+//   names. A prompt that names none, or more than one, logs a line and opens any packet folder.
+//   A resumed reviewer keeps its packet.
+//   Limit: where the hooks module does not load, only the agent's prompt holds the boundary.
+//   Limit: the reviewer is not meant for a workflow. One that a workflow starts is held under its
+//   first agent id only: the host retries a stalled workflow agent under a new id and does not
+//   raise agent.spawn again, so nothing holds the retry.
 //
-// Three of them guard a blind runner: one whose spawn prompt holds the BLIND DISPATCH block of
+// Three of the task-runner checks guard a blind runner: one whose spawn prompt holds the BLIND DISPATCH block of
 // handlers/run.md. The task's declaration is the consent, so they refuse at every value:
 // - blind-prompt: the Agent call. The hook writes the prompt into the Output directory and runs the
 //   preflight script's blind check on it. A finding, or an input the check cannot read, refuses. A
@@ -40,17 +51,23 @@
 //   absent, or any value but "deny"  -> report-only: log one line and let the call proceed.
 //   "deny"                           -> refuse a background-call or Bash-verb call with { deny },
 //                                       and block a runner-stop with a resume directive.
-// The spawn-prompt check reports, and the ready-prompt and blind checks refuse, at every value.
+// The spawn-prompt check reports, and the ready-prompt, blind and reviewer checks refuse, at every
+// value. Where the host's built-in guard cc-plugin-sec-default loads, it skips classic.SubagentStop.
+// The runner-stop check is then lost at every value: no block and no log line.
 //
-// Scope: nothing fires outside a planwise:task-runner. Another plugin's Agent call, a workflow
-// agent() spawn and a Bash call outside a runner pass untouched. Every handler fails open: its
-// .catch logs the failure and passes the call on, as the module's other handlers do.
+// Scope: nothing fires outside a planwise:task-runner and a planwise:release-reviewer. Another
+// plugin's Agent call, a workflow agent() spawn of any other agent and a Bash call outside a
+// runner pass untouched. Every handler fails open: its .catch logs the failure and passes the call
+// on, as the module's other handlers do.
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
 
 import { PYTHON_CANDIDATES, START_FAILURE_WINDOW_MS } from './feedback/names.ts'
 import { failureText } from './loop/boundary.ts'
 
 export const RUNNER = 'planwise:task-runner'
+export const REVIEWER = 'planwise:release-reviewer'
+/** The start of a packet folder's name. It equals PACKET_PREFIX of scripts/release_review.py. */
+export const PACKET_PREFIX = 'planwise-release-review-'
 export const OPTION_KEY = 'agent_guard'
 
 export type Mode = 'report' | 'deny'
@@ -263,6 +280,130 @@ export function looksUnfinished(message: unknown): boolean {
   if (dispatchVoice) return true
   if (TERMINAL.test(last)) return false
   return last.endsWith(':') || /^(?:Let me|Now (?:let me|I'll|I will)|Next,? I'll)\b/i.test(last)
+}
+
+// An absolute path, after `\` is read as `/`: a leading slash, or a drive letter, a colon and a slash.
+const ABSOLUTE = /^(?:[A-Za-z]:)?\//
+
+/**
+ * An absolute path with `/` as its separator and `.` and `..` resolved, or null for a relative
+ * path, a `~` path and a path that climbs above its root. A path with a drive letter is lowercased,
+ * because Windows ignores case. The path code is written by hand because the engine loads this
+ * module and a hook imports no node: module.
+ */
+function canonical(path: unknown): string | null {
+  if (typeof path !== 'string') return null
+  const slashed = path.replace(/\\/g, '/')
+  if (!ABSOLUTE.test(slashed)) return null
+  const names: string[] = []
+  for (const name of slashed.replace(ABSOLUTE, '').split('/')) {
+    if (name === '' || name === '.') continue
+    if (name !== '..') names.push(name)
+    else if (names.pop() === undefined) return null
+  }
+  return slashed.startsWith('/') ? `/${names.join('/')}` : `${slashed.slice(0, 2)}/${names.join('/')}`.toLowerCase()
+}
+
+/** The canonical packet folder that `path` is or lies in, or null. */
+function packetOf(path: unknown): string | null {
+  const names = (canonical(path) ?? '').split('/')
+  for (let i = names.length - 1; i >= 0; i--) {
+    const name = names[i]!
+    if (name.startsWith(PACKET_PREFIX) && name.length > PACKET_PREFIX.length) return names.slice(0, i + 1).join('/')
+  }
+  return null
+}
+
+/** True when `path` is `packet` or lies inside it. With no `packet`, any packet folder counts. */
+export function insidePacket(path: unknown, packet: string | null = null): boolean {
+  if (packet === null) return packetOf(path) !== null
+  const full = canonical(path)
+  return full !== null && (full === packet || full.startsWith(`${packet}/`))
+}
+
+// A packet name in running text, then the rest of its path. The name's own part holds the characters
+// of Python's mkdtemp only, so punctuation after it is never part of it. A name that goes on with a
+// hyphen or a dot is another folder or a file, and is no mention.
+const PACKET_MENTION = new RegExp(
+  `${PACKET_PREFIX}[A-Za-z0-9_]+(?![A-Za-z0-9_]|[-.][A-Za-z0-9_])([\\\\/][^\\s"'\`<>|*?:,;()[\\]{}]*)?`,
+  'g',
+)
+// Where an absolute path can start in running text: a drive, or a slash at the line start, after a
+// space or after an opener. An underscore opens only when it follows one of these itself, because a
+// folder name can end in one.
+const PATH_START = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<=(?:^|[\s"'`(<[=,*:\u2014\u2018\u201c])_*)[\\/]/g
+
+// An apostrophe inside a name, such as O'Brien: straight or curly, between two letters or digits.
+const APOSTROPHE = /(?<=[\p{L}\p{N}])['\u2019](?=[\p{L}\p{N}])/gu
+// A character that ends a path in running text, so the text around it is not one path.
+const QUOTE_OR_MARK = /["'`<>|*?:\u2018\u2019\u201c\u201d]/
+
+/**
+ * The one packet folder that a spawn prompt names by absolute path, or null when it names none or
+ * more than one. Two spellings of one folder, and a file inside it, count as that folder. A path
+ * may hold a space, so its start is the nearest one before the packet name on the same line.
+ */
+export function promptPacket(prompt: unknown): string | null {
+  if (typeof prompt !== 'string') return null
+  const found = new Set<string>()
+  for (const mention of prompt.matchAll(PACKET_MENTION)) {
+    const before = prompt.slice(0, mention.index).split(/[\r\n]/).pop()!
+    const start = [...before.matchAll(PATH_START)].pop()
+    if (start === undefined) continue
+    const head = before.slice(start.index)
+    if (QUOTE_OR_MARK.test(head.slice(2).replace(APOSTROPHE, ''))) continue
+    // Underscores that open italics or bold right before the path also close it, after the name.
+    const opened = /_*$/.exec(before.slice(0, start.index))![0]
+    const closes = opened !== '' && mention[1] === undefined && mention[0].endsWith(opened)
+    const packet = packetOf(head + (closes ? mention[0].slice(0, -opened.length) : mention[0]))
+    if (packet !== null) found.add(packet)
+  }
+  return found.size === 1 ? [...found][0]! : null
+}
+
+/**
+ * True when a Glob pattern can reach outside its `path`: it holds a `..`, or it can be absolute.
+ * The tool walks from the literal start of an absolute pattern, so a packet name later in it proves
+ * nothing. `path` already names the packet, so no absolute pattern is needed.
+ */
+function patternLeaves(pattern: unknown): boolean {
+  if (typeof pattern !== 'string') return false
+  const slashed = pattern.replace(/\\/g, '/')
+  // Braces and commas split too, so a `..` inside an alternation such as {../a,b} counts.
+  if (slashed.split(/[/{},]/).includes('..')) return true
+  // A colon can only spell a drive. It counts anywhere, because {C,D}:/x spells one too.
+  if (/^[~/]/.test(slashed) || slashed.includes(':')) return true
+  // A leading brace: an alternative that starts at the root or at home, or an empty one.
+  return slashed.startsWith('{') && /[{,][~/,}]/.test(slashed)
+}
+
+/**
+ * The refusal text for a release reviewer's call, or null when the call may go on. `packet` is the
+ * folder the reviewer is bound to, or null for any packet folder. Only the four file tools are
+ * judged: the agent's tools list withholds the rest, and the host's hand-back tools must pass.
+ */
+export function reviewerRefusal(tool: string, input: Record<string, unknown>, packet: string | null = null): string | null {
+  const shown = (value: unknown): string => (typeof value === 'string' && value !== '' ? value : 'no path')
+  const outside = (value: unknown): string =>
+    `agent guard: the release reviewer works only inside its packet folder, and ${tool} on ${shown(value)} is outside it`
+  const hint = '. Use an absolute path inside the folder that your prompt names'
+  const file = input['file_path']
+  // The folder of a file is judged, so a file that only carries the prefix in its own name is outside.
+  const folder = typeof file === 'string' ? `${file}/..` : undefined
+  if (tool === 'Read') return insidePacket(folder, packet) ? null : outside(file) + hint
+  if (tool === 'Write') {
+    // packet.json and the items are what the report check trusts, so only the report may be written.
+    const home = packet ?? packetOf(folder)
+    if (home !== null && canonical(file) === `${home}/review.md`) return null
+    return `agent guard: the release reviewer writes only review.md, directly in its packet folder, and Write on ${shown(file)} is not that file`
+  }
+  if (tool === 'Grep' || tool === 'Glob') {
+    if (!insidePacket(input['path'], packet)) return outside(input['path']) + hint
+    if (tool === 'Glob' && patternLeaves(input['pattern'])) {
+      return `${outside(input['pattern'])}, or can be absolute. Give the folder as path, and a pattern relative to it`
+    }
+  }
+  return null
 }
 
 export const RESUME_DIRECTIVE =
@@ -679,6 +820,9 @@ export function register(on: On, options: PluginOptions) {
   const mode = modeOf(options)
   // Agent ids started as planwise:task-runner by the Agent tool. A workflow agent() is never one.
   const runners = new Set<string>()
+  // Agent ids started or resumed as planwise:release-reviewer, each with the packet folder it is
+  // bound to, or null for any. The first entry of an id stays: a resume never changes it.
+  const reviewers = new Map<string, string | null>()
   // The blind runners among them, each with the names SendMessage may address it by.
   const blinds = new Map<string, Blind & { addresses: string[] }>()
   // What the check found for a prompt, from the Agent call to the spawn it starts.
@@ -688,7 +832,17 @@ export function register(on: On, options: PluginOptions) {
     host.log(`agent guard: ${where} failed: ${why}`)
   }
 
+  const holdReviewer = (host: Host, agentId: string, prompt: unknown): void => {
+    if (reviewers.has(agentId)) return
+    const packet = promptPacket(prompt)
+    reviewers.set(agentId, packet)
+    if (packet === null) host.log(`agent guard: the prompt of a ${REVIEWER} does not name exactly one packet folder, so any packet folder is open to it`)
+  }
+
   on('agent.spawn', async ($, e, next) => {
+    // A resumed run keeps its id, so it is held before it goes on. This also covers a reviewer that
+    // started before this module was loaded.
+    if (e.subagentType === REVIEWER && e.resume !== undefined) holdReviewer(hostOf($), e.resume.agentId, e.prompt)
     const answer = await next(e)
     if (e.subagentType === RUNNER && e.workflow === undefined && 'agentId' in answer && typeof answer.agentId === 'string') {
       runners.add(answer.agentId)
@@ -706,6 +860,10 @@ export function register(on: On, options: PluginOptions) {
         })
       }
     }
+    // The boundary belongs to the agent and not to its caller, so a workflow spawn counts here.
+    if (e.subagentType === REVIEWER && 'agentId' in answer && typeof answer.agentId === 'string') {
+      holdReviewer(hostOf($), answer.agentId, e.prompt)
+    }
     return answer
   }).catch(($, e, next) => {
     failed(hostOf($), 'agent.spawn hook', failureText(next.error))
@@ -714,6 +872,12 @@ export function register(on: On, options: PluginOptions) {
 
   on('tool.call', async ($, e, next) => {
     const host = hostOf($)
+    // First, and at every option value: the reviewer never leaves its packet folder.
+    const packet = e.agentId === undefined ? undefined : reviewers.get(e.agentId)
+    if (packet !== undefined) {
+      const refusal = reviewerRefusal(e.tool, e, packet)
+      if (refusal !== null) return { deny: refusal }
+    }
     const blind = e.agentId === undefined ? undefined : blinds.get(e.agentId)
     if (blind !== undefined) {
       const why = blindCall(blind, e as unknown as Record<string, unknown>)

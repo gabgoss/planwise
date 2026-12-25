@@ -128,6 +128,7 @@ allowed-tools: >-
   Read(${CLAUDE_PLUGIN_ROOT}/references/plans-schema.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/read-confirm-act-protocol.md)
+  Read(${CLAUDE_PLUGIN_ROOT}/references/release-review.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/review-classification.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/review-finding-format.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/rule-authoring.md)

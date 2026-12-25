@@ -56,6 +56,10 @@ Use this template when generating the session summary at session closeout, writt
 |-----------|--------|
 | {criterion from Orchestration} | Met |
 
+**Release review:** {the `counts:` line of the review} — report `{path}`. Plan's own count (closing session): {m} of {n} criteria Met. Candidates: {n} ({n} gaps), filed as {ids} / skipped: {reason} / waits for {the open earlier sessions}
+
+<!-- `references/release-review.md` says how to write this line. Delete it in a session that is not the last open session of its plan. The counts come from an agent that never saw the plan, so they can differ from the table. After a semicolon, append each of these that applies: `not reviewed: {repos}`, `search incomplete: {repos}`, `start guessed: {repos}`, `not finished: {task ids}`, `uncommitted at the start: {labels}`, `changed after the review: {files}`. -->
+
 ---
 
 ## Context Notes

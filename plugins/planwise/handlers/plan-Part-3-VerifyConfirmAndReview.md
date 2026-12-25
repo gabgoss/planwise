@@ -1,6 +1,6 @@
 # Handler: /planwise plan — Part 3: Verify, Confirm and Review
 
-**Part 3 of 3.** This handler spans three files, split by step range because the combined text exceeds the Read-tool page cap. Each step keeps its own identifier wherever it lands, so an existing `Step N` reference still names exactly one section — only the filename that holds it changes. See [`plan.md`](plan.md) for the full three-part pointer table, the Config Gate, the Required References, the index-shape gate and Step 0. [`plan-Part-2-GatherAndGenerate.md`](plan-Part-2-GatherAndGenerate.md) covers Steps 1-8c.
+**Part 3 of 3.** See [`plan.md`](plan.md) for the full three-part pointer table, the Config Gate, the Required References, the index-shape gate and Step 0. [`plan-Part-2-GatherAndGenerate.md`](plan-Part-2-GatherAndGenerate.md) covers Steps 1-8c.
 
 This file covers **Steps 8d-10**, the **Validation Checklist** and **Deferred Authoring**: update the plans index, populate the Verification Commands, confirm the output, emit the cross-sprint declarations, harmonize the pass, gate the plan review, and check the plan's completeness.
 
@@ -172,6 +172,7 @@ PLAN CREATED: {PlanName}
 
 **Sprints Authored:** {sprint_count}   **Sessions Authored:** {sum of session_count}
 **Task Files Created:** {N} files total (one per task, per session)
+**Authoring:** {route}; plan-bodies workflow runs: {n} (agents {a1} + {a2} ...); per-session plan-author dispatches: {d}
 {In a plan chain only: **Plan Chain:** {chain id}, review {pending at the final boundary, or skipped by context.skip_review}. A fix pass, when one runs, is not reviewed again.}
 {If any sprint or session was deliberately not authored, name it here and point at the Master Plan's `## Deferred Authoring` section.}
 
@@ -181,6 +182,8 @@ PLAN CREATED: {PlanName}
 3. Run `/planwise review {Abbrev}` to validate the plan (recommended before execution)
 4. Execute Sprint-01/Session-01 using `/planwise run` or manually following READ-CONFIRM-ACT
 ```
+
+Take the `**Authoring:**` line from the notes file's `## Authoring Runs` lines, never from memory: `{route}` from the `route` line, `{n}` and each run's agents from the `workflow` lines, and `{d}` from the `dispatch` lines. With no notes file, this session wrote every body: print `inline` and 0 for both counts. With a `route` line, a count that has no line is 0. With a notes file but no `route` line, print `not recorded` for the route and for each count that has no line. Print the parenthesis only for 1 run or more. A scaffold pass leaves out the whole line.
 
 ### Step 9a: Emit the Cross-Sprint File-Touch Declarations
 
@@ -321,6 +324,8 @@ To review this plan, run in a new session:
 ```
 
 **If manual review or skip:** No additional action needed.
+
+A comment or an answer here that changes what the plan must do goes into the requirements copy, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step).
 
 ---
 

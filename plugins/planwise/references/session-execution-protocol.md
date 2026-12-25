@@ -122,12 +122,12 @@ Detailed reference material for this project. Documents with a **Must Read** con
 > ## Step Completion Status
 > | Step | Task                        | Status   | Completed        |
 > |------|-----------------------------|----------|------------------|
-> | 1    | Haiku-ValidateInputs        | COMPLETE | 2026-02-17 13:45 |
+> | 1    | Haiku-ListInputs            | COMPLETE | 2026-02-17 13:45 |
 > | 2    | Haiku-GatherContext         | COMPLETE | 2026-02-17 14:10 |
 > | 3    | Sonnet-ImplementFeature     | PENDING  |                  |
 >
 > ## Key Findings
-> - All input schemas validated; 2 missing fields identified and added
+> - All input schemas listed; 2 missing fields identified and added
 > - Authentication flow confirmed working across all endpoints
 >
 > ## Files Modified

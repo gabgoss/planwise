@@ -55,7 +55,8 @@ Use `AskUserQuestion` to collect:
 3. **Confirm context exceeds `meta_plan_threshold`:** Sum total source tokens and add the expected growth (`references/session-context-budget.md` § Context Accumulation Formula). Resolve the threshold from `context.context_window` in `config.yaml` (100K on Pro, 500K on Max). If that total is below it and an implicit indicator chose Discovery, recommend a Standard plan instead. If an explicit indicator chose Discovery, report the total and keep Discovery unless the user switches
 4. **Group sources by domain/topic:** Each group becomes a discovery sprint or session focus area
 5. **Define expected Consolidated Context Parts:** One part per execution scope (each part < 22K measured tokens), with anticipated `Scope:` values. State the target in bytes beside the token figure, and add a split index when the estimate is within 20% of the ceiling.
-6. **Adopt the design:** run the [Design Document Step](plan.md#design-document-step). A Meta plan writes the copy now, before its first `build`. Create `{plans_dir}/{PlanName}/` for the write when it is absent.
+6. **Freeze the request, before the first write of the plan:** run the [Requirements Capture Step](plan.md#requirements-capture-step). It can still ask for another plan name. Its sources are what the person wants built: the vision, the requirements and each document that states requirements. Leave out every instruction on how to read or consolidate the sources. Leave the key `requirements` out of the meta spec, so the META Master Plan reads `**Requirements:** none`: a Discovery phase changes no code to review. Scaffolding Step 5 names the copy in the Execution Plan.
+7. **Adopt the design:** run the [Design Document Step](plan.md#design-document-step). A Meta plan writes the copy now, before its first `build`. Create `{plans_dir}/{PlanName}/` for the write when it is absent.
 
 ## Discovery Step 3: Create Folder Structure
 

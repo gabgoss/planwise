@@ -22,6 +22,7 @@ context:
   run_layer_stop: off
   verified_cli_version: "2.1.0"
   auto_run_land: on
+  release_review: on
 abbreviations:
   APP: Application features
   BUG: Bug fixes
