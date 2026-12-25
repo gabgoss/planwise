@@ -96,6 +96,7 @@ FROZEN_CONTRACT_FILES = {
 # The log must hold these skips and the allowlisted skip, no fewer and no more.
 REVIEWED_CI_SKIPS = {
     "win32": {
+        ("tests/test_atomic_replace.py", "Windows has no owner, group and other permission bits"),
         ("tests/test_gitignore_entry.py", "POSIX file modes only"),
         ("tests/test_migrate_backlog_index.py", "POSIX permission modes do not apply on Windows"),
         ("tests/test_update_backlog_create_lock.py", "Windows refuses to delete an open lock file"),
