@@ -91,10 +91,10 @@ AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_li
 **Print the verdict.** Write this line into Step 4's Scaffolding Write Confirmation block. The gate is that block's user confirmation, which shows the line beside the file count:
 
 ```
-FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | inline
+FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | fan-out (forced) | inline
 ```
 
-**At or below the threshold, stay inline.** Inline scaffolding stays fully supported. Steps 4 and 5 run in this session as their inline paths state, and no agent is dispatched. An inline pass that authors 2 or more sprints still runs the deviation gate itself at Step 9b, after the Step 7 confirmation block (see Step 7).
+**At or below the threshold, stay inline,** unless the user asked for the fan-out path (`--force-fan-out`). Inline scaffolding stays fully supported. Steps 4 and 5 run in this session as their inline paths state, and no agent is dispatched. An inline pass that authors 2 or more sprints still runs the deviation gate itself at Step 9b, after the Step 7 confirmation block (see Step 7).
 
 **Above the threshold, fix the fan-out inputs here.** The agents copy these facts and never derive them, so the decomposition records them before Step 4:
 
@@ -115,7 +115,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 > Expected outputs: 1 Master Plan + N Execution Inputs + M Sprint Plans
 > Per-sprint session count: Sprint-{XX}: K1 sessions, Sprint-{YY}: K2 sessions, ...
 > Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Deferred logs + Sprint Plans + Sprint Signoffs)
-> FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | inline
+> FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | fan-out (forced) | inline
 > AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over   (fan-out only, one line per sprint)
 > SCAFFOLD_UNITS: {sprint id} U{k} | {session ids, or close} | {sprint files, or none} | <n> files   (fan-out only, one line per unit)
 > Next Action: Write {first file path}

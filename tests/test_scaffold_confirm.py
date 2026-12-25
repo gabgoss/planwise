@@ -142,8 +142,8 @@ def test_a_non_ascii_path_and_name_survive_a_pipe_with_a_byte_order_mark(tmp_pat
     assert result.stdout.splitlines()[1] == f"Plan: {plan['plan']}"
 
 
-@pytest.mark.parametrize("config_text", ["context: max\n", "context:\n\tcontext_window: [1\n"],
-                         ids=["scalar_context", "bad_yaml"])
+@pytest.mark.parametrize("config_text", ["context: max\n", "context:\n\tcontext_window: [1\n", "context:\n  context_window: .inf\n"],
+                         ids=["scalar_context", "bad_yaml", "infinite_window"])
 def test_a_broken_config_exits_2_without_a_traceback(tmp_path, config_text):
     result = _run(tmp_path, _plan(tmp_path), config_text=config_text)
     assert (result.returncode, result.stdout) == (2, ""), result.stderr

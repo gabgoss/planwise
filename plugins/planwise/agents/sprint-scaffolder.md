@@ -218,7 +218,8 @@ The scaffolding rules each file obeys:
 
 With a `unit`, each rule applies to the files the unit writes.
 
-- **Session unit.** Sibling units write the same folder at the same time, so never read or wait for a file another unit fills. No Sprint Plan exists yet. When a task implements a safety promise from the Guardrails rule, write its failing gate into the task.
+- **Whole-sprint unit.** A row that names session ids and sprint files holds the whole sprint. Follow the rules as with no `unit`.
+- **Session unit.** Its sprint files read `none`. Sibling units write the same folder at the same time, so never read or wait for a file another unit fills. No Sprint Plan exists yet. When a task implements a safety promise from the Guardrails rule, write its failing gate into the task.
 - **Close unit.** It holds the Sprint Plan and the Sprint Signoff, and it runs after every session unit of the sprint. Read their Orchestrations and task files for each step number, gate and checklist step the two files cite. A safety promise with no gate in any task file is an `ISSUES` line.
 
 - **Execution Input citations.** Every task file's Required Context cites the sprint's Execution Input by section id, never a Consolidated Context part. It enumerates single sections, each with its purpose, and never a range.

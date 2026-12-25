@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         raw = (sys.stdin.buffer.read().decode("utf-8-sig") if args.input == "-"
                else Path(args.input).read_text(encoding="utf-8-sig"))
         lines = block(*_read_plan(json.loads(raw)), practical_limit(window), args.force_fan_out)
-    except CONFIG_READ_ERRORS as exc:
+    except (*CONFIG_READ_ERRORS, OverflowError) as exc:
         print(f"scaffold_confirm: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print("\n".join(lines))
