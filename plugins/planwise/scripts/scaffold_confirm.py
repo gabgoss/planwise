@@ -5,7 +5,8 @@ Rules computed: handlers/plan-scaffolding.md Step 3.5 (the fan-out rule, the
 per-agent fit and the scaffold units) and references/session-context-budget.md
 §5 (the practical session limit).
 
-Input: --config PATH, and --input PATH or "-" for standard input, holding:
+Input: --config PATH, and --input PATH or "-" for standard input, read as UTF-8
+and holding:
 
     {"plan": "<name (ABBREV)>", "next": "<first file to write>",
      "sprints": [{"id": "S01",
@@ -17,12 +18,14 @@ source two sprints list counts once in S_src and once in each sprint's figure.
 Token figures are measure_files.py estimates.
 
 Output: the block, one line per fact. AGENT_FIT and SCAFFOLD_UNITS lines print
-on a fan-out pass only. A sprint of at most 8 files is one unit. A larger one
-groups whole sessions in order, at most 8 files a unit, and its Sprint Plan and
-Sprint Signoff form the close unit. A session over 8 files is its own unit.
+on a fan-out pass only, which --force-fan-out also plans at or below the
+threshold. A unit row names its sessions, its sprint files and its file count.
+A sprint of at most 8 files is one unit. A larger one groups whole sessions in
+order, at most 8 files a unit, and its Sprint Plan and Sprint Signoff form the
+close unit. A session over 8 files is its own unit.
 
-Exit: 0 printed; 2 on unreadable or malformed input, or a source that cannot be
-measured.
+Exit: 0 printed; 2 on an unreadable or malformed config or input, or a source
+that cannot be measured.
 
 What it cannot see: a source the input leaves out, a part split an extractor
 makes later (the file count holds one Execution Input per sprint), and whether
@@ -40,7 +43,7 @@ import json
 import os
 from pathlib import Path
 
-from config_loader import load_config
+from config_loader import CONFIG_READ_ERRORS, load_config
 from measure_files import measure_file
 
 UNIT_CAP = 8
@@ -52,13 +55,15 @@ def practical_limit(window: int) -> int:
     return 400_000 if window >= 1_000_000 else 100_000
 
 
-def units(sessions: list[tuple[str, int]], close_files: int) -> list[tuple[str, int]]:
-    """``(label, files)`` per scaffold unit of one sprint. A session counts its
-    Orchestration, its Recovery file and its task files."""
+def units(sessions: list[tuple[str, int]], sprint_files: list[str]) -> list[tuple[str, str, int]]:
+    """``(session ids, sprint files, file count)`` per scaffold unit of one sprint.
+    A session counts its Orchestration, its Recovery file and its task files. A
+    scaffolder fills only what its row names, so the sprint files are named."""
     sized = [(number, 2 + tasks) for number, tasks in sessions]
-    total = sum(files for _number, files in sized) + close_files
+    names = ", ".join(sprint_files)
+    total = sum(files for _number, files in sized) + len(sprint_files)
     if total <= UNIT_CAP:
-        return [(", ".join(number for number, _files in sized), total)]
+        return [(", ".join(number for number, _files in sized), names, total)]
     groups: list[list] = []
     for number, files in sized:
         if groups and groups[-1][1] + files <= UNIT_CAP:
@@ -66,7 +71,7 @@ def units(sessions: list[tuple[str, int]], close_files: int) -> list[tuple[str, 
             groups[-1][1] += files
         else:
             groups.append([[number], files])
-    return [(", ".join(numbers), files) for numbers, files in groups] + [("close", close_files)]
+    return [(", ".join(numbers), "none", files) for numbers, files in groups] + [("close", names, len(sprint_files))]
 
 
 def fit_verdict(sources: int, reference: int, limit: int) -> str:
@@ -91,7 +96,7 @@ def _read_plan(data: dict) -> tuple[str, str, list[dict]]:
     return str(data["plan"]), str(data["next"]), sprints
 
 
-def block(plan: str, next_file: str, sprints: list[dict], limit: int) -> list[str]:
+def block(plan: str, next_file: str, sprints: list[dict], limit: int, forced: bool = False) -> list[str]:
     """The confirmation block. Raises ``OSError`` for a source that cannot be measured."""
     sizes: dict[str, int] = {}
 
@@ -103,9 +108,11 @@ def block(plan: str, next_file: str, sprints: list[dict], limit: int) -> list[st
         return sum(sizes[key] for key in keys)
 
     source_tokens = total([p for s in sprints for p in s["primary"] + s["reference"]])
-    fan_out = 2 * source_tokens > limit
+    over = 2 * source_tokens > limit
+    fan_out = over or forced
     signoffs = sum(len(s["sessions"]) > 1 for s in sprints)
-    files = 1 + 2 * len(sprints) + signoffs + sum(2 + tasks for s in sprints for _n, tasks in s["sessions"])
+    # Each sprint has an Execution Input, a Deferred / Out-of-Scope Log and a Sprint Plan.
+    files = 1 + 3 * len(sprints) + signoffs + sum(2 + tasks for s in sprints for _n, tasks in s["sessions"])
     lines = [
         "CONTEXT LOADED",
         f"Plan: {plan}",
@@ -113,7 +120,7 @@ def block(plan: str, next_file: str, sprints: list[dict], limit: int) -> list[st
         "Per-sprint session count: " + ", ".join(f"{s['id']}: {len(s['sessions'])} sessions" for s in sprints),
         f"Total file count: {files} files",
         f"FAN_OUT: S_src={source_tokens} inline_estimate={2 * source_tokens} limit={limit} -> "
-        + ("fan-out" if fan_out else "inline"),
+        + ("fan-out" if over else "fan-out (forced)" if forced else "inline"),
     ]
     if fan_out:
         for s in sprints:
@@ -122,9 +129,9 @@ def block(plan: str, next_file: str, sprints: list[dict], limit: int) -> list[st
             lines.append(f"AGENT_FIT: {s['id']} S_src={sources} estimate={2 * sources + AGENT_OVERHEAD} "
                          f"limit={limit} -> {verdict}")
         for s in sprints:
-            close_files = 2 if len(s["sessions"]) > 1 else 1
-            for k, (label, count) in enumerate(units(s["sessions"], close_files), start=1):
-                lines.append(f"SCAFFOLD_UNITS: {s['id']} U{k} | {label} | {count} files")
+            sprint_files = ["Sprint Plan"] + (["Sprint Signoff"] if len(s["sessions"]) > 1 else [])
+            for k, (ids, names, count) in enumerate(units(s["sessions"], sprint_files), start=1):
+                lines.append(f"SCAFFOLD_UNITS: {s['id']} U{k} | {ids} | {names} | {count} files")
     lines.append(f"Next Action: Write {next_file}")
     return lines
 
@@ -133,15 +140,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print the Scaffolding Write Confirmation block.")
     parser.add_argument("--config", required=True, type=Path, help="the project's config.yaml")
     parser.add_argument("--input", default="-", help='the decomposition JSON, or "-" for standard input')
+    parser.add_argument("--force-fan-out", action="store_true",
+                        help="plan the fan-out path at or below the threshold")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     try:
         if not args.config.is_file():
             raise ValueError(f"--config names no file: {args.config}")
-        context = load_config(config_path=args.config).get("context") or {}
+        config = load_config(config_path=args.config)
+        context = config.get("context") or {}
+        if not isinstance(context, dict):
+            raise TypeError(f"--config holds no context mapping: {args.config}")
         window = int(context.get("context_window") or 200_000)
-        raw = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8-sig")
-        lines = block(*_read_plan(json.loads(raw)), practical_limit(window))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        # A pipe decodes as the console code page on Windows, so read the bytes.
+        raw = (sys.stdin.buffer.read().decode("utf-8-sig") if args.input == "-"
+               else Path(args.input).read_text(encoding="utf-8-sig"))
+        lines = block(*_read_plan(json.loads(raw)), practical_limit(window), args.force_fan_out)
+    except CONFIG_READ_ERRORS as exc:
         print(f"scaffold_confirm: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print("\n".join(lines))

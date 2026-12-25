@@ -76,7 +76,7 @@ This step decides whether Steps 4 and 5 run in this session (inline) or dispatch
 {"plan": "<name (ABBREV)>", "next": "<path>", "sprints": [{"id": "S01", "primary": ["<source>"], "reference": ["<source>"], "sessions": [{"id": "01", "tasks": 3}]}]}
 ```
 
-It prints Step 4's block, with the `FAN_OUT:` line and, on a fan-out pass, the `AGENT_FIT:` and `SCAFFOLD_UNITS:` lines. After a `split` verdict, split that sprint and run it again.
+It prints Step 4's block, with the `FAN_OUT:` line and, on a fan-out pass, the `AGENT_FIT:` and `SCAFFOLD_UNITS:` lines. After a `split` verdict, split that sprint and run it again. To take the fan-out path at or below the threshold, on the user's request, add `--force-fan-out`. The `FAN_OUT:` line then ends `fan-out (forced)`.
 
 **The number.** On a 1M window the pass fans out when `S_src` exceeds **200,000 tokens** (400,000 / 2). On a 200K window it fans out when `S_src` exceeds **50,000 tokens** (100,000 / 2).
 
@@ -114,10 +114,10 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 > Plan: {plan name + abbreviation}
 > Expected outputs: 1 Master Plan + N Execution Inputs + M Sprint Plans
 > Per-sprint session count: Sprint-{XX}: K1 sessions, Sprint-{YY}: K2 sessions, ...
-> Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Sprint Plans + Sprint Signoffs)
+> Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Deferred logs + Sprint Plans + Sprint Signoffs)
 > FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | inline
 > AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over   (fan-out only, one line per sprint)
-> SCAFFOLD_UNITS: {sprint id} U{k} | {session ids, or close} | <n> files   (fan-out only, one line per unit)
+> SCAFFOLD_UNITS: {sprint id} U{k} | {session ids, or close} | {sprint files, or none} | <n> files   (fan-out only, one line per unit)
 > Next Action: Write {first file path}
 > ```
 

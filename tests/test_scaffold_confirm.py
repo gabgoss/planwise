@@ -6,6 +6,7 @@ Source sizes are derived from measure_files' own ratio, so the bounds hold whate
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -30,12 +31,17 @@ def _source(folder: Path, name: str, tokens: int) -> str:
     return str(path)
 
 
-def _run(folder: Path, data, window=1_000_000):
+def _run(folder: Path, data, window=1_000_000, flags=(), config_text=None):
+    """The child's pipes default to cp1252, the Windows case, on every platform."""
     config = folder / "config.yaml"
-    config.write_text(f"project:\n  name: fixture\ncontext:\n  context_window: {window}\n", encoding="utf-8")
-    text = data if isinstance(data, str) else json.dumps(data)
-    return subprocess.run([sys.executable, "-B", str(SCRIPT), "--config", str(config)], input=text,
-                          capture_output=True, text=True, encoding="utf-8", check=False)
+    config.write_text(config_text or f"project:\n  name: fixture\ncontext:\n  context_window: {window}\n",
+                      encoding="utf-8")
+    text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+    done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--config", str(config), *flags],
+                          input=text.encode("utf-8"), capture_output=True, check=False,
+                          env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"})
+    return subprocess.CompletedProcess(done.args, done.returncode, done.stdout.decode("utf-8"),
+                                       done.stderr.decode("utf-8"))
 
 
 def _plan(folder: Path, shared=100_000, own=50_000):
@@ -60,7 +66,7 @@ def test_a_fan_out_pass_prints_one_fit_line_per_sprint_and_every_unit(tmp_path):
         "Plan: Ledger (LDG)",
         "Expected outputs: 1 Master Plan + 2 Execution Inputs + 2 Sprint Plans",
         "Per-sprint session count: S01: 2 sessions, S02: 1 sessions",
-        "Total file count: 20 files",
+        "Total file count: 22 files",
         # The shared source counts once here and once in each sprint below.
         "FAN_OUT: S_src=200000 inline_estimate=400000 limit=400000 -> inline",
         "Next Action: Write Exec-LDG/LDG-Master-Plan.md",
@@ -70,22 +76,27 @@ def test_a_fan_out_pass_prints_one_fit_line_per_sprint_and_every_unit(tmp_path):
         "FAN_OUT: S_src=220000 inline_estimate=440000 limit=400000 -> fan-out",
         "AGENT_FIT: S01 S_src=160000 estimate=374000 limit=400000 -> fits",
         "AGENT_FIT: S02 S_src=160000 estimate=374000 limit=400000 -> fits",
-        "SCAFFOLD_UNITS: S01 U1 | 01 | 5 files",
-        "SCAFFOLD_UNITS: S01 U2 | 02 | 5 files",
-        "SCAFFOLD_UNITS: S01 U3 | close | 2 files",
-        "SCAFFOLD_UNITS: S02 U1 | 01 | 5 files",
+        "SCAFFOLD_UNITS: S01 U1 | 01 | none | 5 files",
+        "SCAFFOLD_UNITS: S01 U2 | 02 | none | 5 files",
+        "SCAFFOLD_UNITS: S01 U3 | close | Sprint Plan, Sprint Signoff | 2 files",
+        # A sprint of one unit names its Sprint Plan, or no scaffolder fills it.
+        "SCAFFOLD_UNITS: S02 U1 | 01 | Sprint Plan | 5 files",
         "Next Action: Write Exec-LDG/LDG-Master-Plan.md",
     ]
 
 
-@pytest.mark.parametrize(("sessions", "close", "expected"), [
-    ([("01", 3), ("02", 3)], 2, [("01", 5), ("02", 5), ("close", 2)]),
-    ([("01", 1), ("02", 1)], 2, [("01, 02", 8)]),
-    ([("01", 1), ("02", 1), ("03", 4)], 2, [("01, 02", 6), ("03", 6), ("close", 2)]),
-    ([("01", 9)], 1, [("01", 11), ("close", 1)]),
+BOTH = ["Sprint Plan", "Sprint Signoff"]
+NAMED = "Sprint Plan, Sprint Signoff"
+
+
+@pytest.mark.parametrize(("sessions", "sprint_files", "expected"), [
+    ([("01", 3), ("02", 3)], BOTH, [("01", "none", 5), ("02", "none", 5), ("close", NAMED, 2)]),
+    ([("01", 1), ("02", 1)], BOTH, [("01, 02", NAMED, 8)]),
+    ([("01", 1), ("02", 1), ("03", 4)], BOTH, [("01, 02", "none", 6), ("03", "none", 6), ("close", NAMED, 2)]),
+    ([("01", 9)], ["Sprint Plan"], [("01", "none", 11), ("close", "Sprint Plan", 1)]),
 ], ids=["twelve_files_split", "eight_is_one_unit", "sessions_grouped", "one_session_over_the_cap"])
-def test_units_group_whole_sessions_under_the_cap(sessions, close, expected):
-    assert scaffold_confirm.units(sessions, close) == expected
+def test_units_group_whole_sessions_under_the_cap(sessions, sprint_files, expected):
+    assert scaffold_confirm.units(sessions, sprint_files) == expected
 
 
 @pytest.mark.parametrize(("sources", "reference", "verdict"), [
@@ -112,3 +123,29 @@ def test_a_source_that_is_not_there_exits_2(tmp_path):
     plan = _plan(tmp_path)
     plan["sprints"][0]["primary"] = [str(tmp_path / "absent.md")]
     assert _run(tmp_path, plan).returncode == 2
+
+
+def test_a_forced_fan_out_prints_the_unit_rows_below_the_threshold(tmp_path):
+    lines = _run(tmp_path, _plan(tmp_path), flags=["--force-fan-out"]).stdout.splitlines()
+    assert lines[5] == "FAN_OUT: S_src=200000 inline_estimate=400000 limit=400000 -> fan-out (forced)"
+    assert sum(line.startswith("AGENT_FIT: ") for line in lines) == 2
+    assert sum(line.startswith("SCAFFOLD_UNITS: ") for line in lines) == 4
+
+
+def test_a_non_ascii_path_and_name_survive_a_pipe_with_a_byte_order_mark(tmp_path):
+    folder = tmp_path / "Jos\u00e9"
+    folder.mkdir()
+    plan = _plan(folder)
+    plan["plan"] = "Caf\u00e9 \u2192 Ledger (LDG)"
+    result = _run(tmp_path, "\ufeff" + json.dumps(plan, ensure_ascii=False))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[1] == f"Plan: {plan['plan']}"
+
+
+@pytest.mark.parametrize("config_text", ["context: max\n", "context:\n\tcontext_window: [1\n"],
+                         ids=["scalar_context", "bad_yaml"])
+def test_a_broken_config_exits_2_without_a_traceback(tmp_path, config_text):
+    result = _run(tmp_path, _plan(tmp_path), config_text=config_text)
+    assert (result.returncode, result.stdout) == (2, ""), result.stderr
+    assert result.stderr.startswith("scaffold_confirm: "), result.stderr
+    assert "Traceback" not in result.stderr

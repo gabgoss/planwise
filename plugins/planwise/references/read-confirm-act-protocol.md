@@ -53,16 +53,7 @@ After outputting, use `AskUserQuestion` tool: "Ready to proceed with [next actio
 > [!binding] READ-CONFIRM-ACT Cannot Be Waived
 > READ-CONFIRM-ACT applies in **every** operating configuration: Auto Mode, background mode, skill-forked contexts, plan mode, `claude --agent` sessions, and any other runtime configuration of Claude Code. There is no mode that exempts a session from CONFIRM. The Auto-Mode directive "prefer action over planning" applies to ad-hoc decisions inside a routine task — it does NOT waive the CONFIRM step for protocol-driven workflows.
 >
-> **For `/planwise plan --scaffold` specifically:** before writing any plan file (Master Plan, Execution Input, Sprint Plan, Orchestration, Recovery, task file, Outputs/), the scaffolding agent MUST emit a confirmation block enumerating expected outputs and wait for user approval. The block MUST list:
->
-> ```
-> CONTEXT LOADED
-> Plan: {plan name + abbreviation}
-> Expected outputs: 1 Master Plan + N Execution Inputs + M Sprint Plans
-> Per-sprint session count: Sprint-{XX}: K1 sessions, Sprint-{YY}: K2 sessions, ...
-> Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Sprint Plans)
-> Next Action: Write {first file path}
-> ```
+> **For `/planwise plan --scaffold` specifically:** before writing any plan file (Master Plan, Execution Input, Sprint Plan, Orchestration, Recovery, task file, Outputs/), the scaffolding agent MUST emit a confirmation block enumerating expected outputs and wait for user approval. The block is the Scaffolding Write Confirmation of [plan-scaffolding.md](../handlers/plan-scaffolding.md) Step 4, and `scripts/scaffold_confirm.py` computes it.
 >
 > Skipping CONFIRM in any of these contexts is a known root-failure pattern: a scaffolder run in Auto Mode that wrote 20+ plan files with no CONFIRM, producing an incoherent plan tree. It is not a stylistic preference; it is the protocol's load-bearing gate.
 
