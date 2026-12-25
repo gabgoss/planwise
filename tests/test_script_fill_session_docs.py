@@ -819,6 +819,19 @@ def raw(tmp_path_factory):
         return build_plan(tmp_path_factory.mktemp("raw"))
 
 
+@pytest.fixture(scope="module")
+def unfilled(tmp_path_factory):
+    """The same plan built with only the Sprint Plan half of the write-back switched off.
+
+    The derived Depends On entries are written, so the task files hold the bytes of the full build.
+    A task file that cites itself takes its size from its own bytes. Use this tree to compare
+    Sprint Plan bytes with the full build.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sp, "sprint_writeback", lambda files, abbrev, master=None: sd.depends_writeback(files, abbrev, master))
+        return build_plan(tmp_path_factory.mktemp("unfilled"))
+
+
 def test_writeback_deliverables_total(wb):
     """Kind: {writeback:deliverables_total}"""
     build, spec, _out = wb
@@ -921,9 +934,9 @@ def test_writeback_a_second_build_writes_the_same_bytes(wb, tmp_path):
     assert sp.sprint_writeback(files, "QZX") == (files, [], [])
 
 
-def test_writeback_function_reads_a_passed_master_text(wb, raw):
+def test_writeback_function_reads_a_passed_master_text(wb, unfilled):
     build, spec, _out = wb
-    raw_build, _spec, _raw_out = raw
+    raw_build, _spec, _raw_out = unfilled
     rel = sp.sprint_plan_path(spec, spec["sprints"][1])
     master = (raw_build.out / "QZX-Master-Plan.md").read_text(encoding="utf-8")
     tree = {path.relative_to(raw_build.out).as_posix(): path.read_text(encoding="utf-8")  # no Master Plan
@@ -933,9 +946,9 @@ def test_writeback_function_reads_a_passed_master_text(wb, raw):
     assert notes == findings == []
 
 
-def test_writeback_command_gives_the_build_bytes_on_a_plan_built_without_it(wb, raw, tmp_path, capsys):
+def test_writeback_command_gives_the_build_bytes_on_a_plan_built_without_it(wb, unfilled, tmp_path, capsys):
     build, spec, _out = wb
-    raw_build, _spec, _raw_out = raw
+    raw_build, _spec, _raw_out = unfilled
     folder = tmp_path / "Exec-QZX"
     shutil.copytree(raw_build.out, folder)
     rels = [sp.sprint_plan_path(spec, sprint) for sprint in spec["sprints"]]

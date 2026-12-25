@@ -191,6 +191,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 from markdown_parser import (
+    ESTIMATE_MARKER_RE,
     Heading,
     extract_headings,
     numbered_heading_index,
@@ -1373,7 +1374,7 @@ def check_paths(task_file, project_root=None, roots: Iterable = ()) -> tuple[lis
     for section, loose in (("Required Context", True), ("Execution Steps", False)):
         col: int | None = None
         for lineno, line in _md_section(text, section):
-            source, projected = line, False
+            source, estimated = line, False
             if loose:
                 if not line.lstrip().startswith("|"):
                     continue
@@ -1384,7 +1385,7 @@ def check_paths(task_file, project_root=None, roots: Iterable = ()) -> tuple[lis
                 if all(set(c) <= set("-: ") for c in cells):
                     continue
                 source = cells[col] if 0 <= col < len(cells) else line
-                projected = "projected" in line.lower()
+                estimated = bool(ESTIMATE_MARKER_RE.search(line))
             for m in _PATH_SPAN_RE.finditer(source):
                 kind, rel = path_token(m.group(1), loose)
                 if kind in skipped:
@@ -1404,8 +1405,8 @@ def check_paths(task_file, project_root=None, roots: Iterable = ()) -> tuple[lis
                     continue
                 note = f"{section}; tried: " + ", ".join(label.split(" ", 1)[0] if label.startswith("--") else label
                                                         for label, _ in bases)
-                if projected:
-                    note += "; row marked projected"
+                if estimated:
+                    note += "; row marked as a plan-time estimate"
                 out.append(ModeFinding("path", shown, lineno, rel, 0, "unresolved", note))
     return out, skipped
 

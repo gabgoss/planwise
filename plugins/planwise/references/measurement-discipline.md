@@ -202,11 +202,11 @@ This is worse than a missing gate. A missing gate is visible in review; a gate t
 >
 > **2. Assert the gate's input was non-empty.** A gate over a diff must prove the diff covered the intended file set — never trust the pattern result alone:
 > ```bash
-> git status --porcelain <scope> | grep -c '^??'    # must be 0, else some file was never registered
-> git diff --name-only $BASE -- <scope> | wc -l     # must equal the expected file count
+> git status --porcelain <scope> | grep -c '^??'    # after git add -N: must be 0
+> { git diff --name-only $BASE -- <scope>; git ls-files --others --exclude-standard -- <scope>; } | sort -u | wc -l     # must equal the expected file count
 > ```
 >
-> For a scope or count gate, use the union form instead of `git add -N`: `{ git diff --name-only $BASE -- <scope>; git ls-files --others --exclude-standard -- <scope>; } | sort -u | wc -l` (`gate-diff-baseline-pinning.md` §8.5). Lint Check 49 in `scripts/lint_gate_checks_measure.py` flags a gate block that pipes `git diff` into a matcher and carries neither of the two counts.
+> For a scope or count gate, use that union instead of `git add -N`. It is the canonical block of `gate-diff-baseline-pinning.md` §8.5. Lint Check 49 in `scripts/lint_gate_checks_measure.py` flags a gate block that pipes `git diff` into a matcher and carries neither of the two counts.
 >
 > **3. Add one unfiltered sweep for pre-existing content.** A whole-tree audit or release battery needs a sweep over files **on disk**, not over a diff — and it must **classify** hits rather than blanket-fail, since legitimate template placeholders and rule text that enumerates the forbidden forms will match. Widening a pattern without widening the classification step converts a silent miss into a noisy blanket-fail, which gets ignored just as fast.
 >
@@ -286,8 +286,8 @@ This is worse than a missing gate. A missing gate is visible in review; a gate t
 > test -n "$BASE" || { echo 'HALT: baseline missing'; exit 1; }
 > git -C <repo> cat-file -e $BASE^{commit} || { echo 'HALT: baseline does not resolve'; exit 1; }
 > # The load-bearing one — prove the pin SPANS the work it must inspect:
-> git -C <repo> diff --name-only $BASE -- <scope> | wc -l    # MUST be >= <expected file count>
-> git -C <repo> status --porcelain <scope> | grep -c '^??'   # MUST be 0
+> { git -C <repo> diff --name-only $BASE -- <scope>; git -C <repo> ls-files --others --exclude-standard -- <scope>; } | sort -u | wc -l    # MUST be >= <expected file count>
+> git -C <repo> status --porcelain <scope> | grep -c '^??'   # after git add -N: MUST be 0
 > ```
 > **Record that spanned-file count in the verification report, beside the gate's own result.** A real empty sweep and an empty sweep over an empty input set produce byte-identical output; the count is the only thing that tells them apart afterwards, and afterwards is when every reader arrives.
 >
@@ -327,7 +327,7 @@ This is worse than a missing gate. A missing gate is visible in review; a gate t
 [ERROR] Diff-derived gate without input-set assertion
 File: {task file path} | Location: Success Criteria / verification step {n}
 Issue: Gate derives input from {git diff | change set} with no {git add -N registration | input-set assertion | unfiltered sweep}; task authors {N} new file(s) whose content never enters the pipeline — empty result is unfalsifiable
-Fix: Add `git add -N` for each new file, or join `git ls-files --others --exclude-standard -- <scope>` to the diff listing. Assert `git status --porcelain <scope> | grep -c '^??'` == 0 and the union listing's `wc -l` == expected count, and dry-run the gate against known-bad input per references/measurement-discipline.md §8.7 | Confidence: HIGH
+Fix: Add `git add -N` for each new file, or join `git ls-files --others --exclude-standard -- <scope>` to the diff listing. Assert the union listing's `wc -l` == expected count, and dry-run the gate against known-bad input per references/measurement-discipline.md §8.7 | Confidence: HIGH
 ```
 
 #### Reviewer Check 075 — Size Gate Without Content-Conservation Gate

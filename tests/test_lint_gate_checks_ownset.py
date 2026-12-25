@@ -218,6 +218,21 @@ def test_item_acceptance_criteria_span_on_the_folder_fires(tmp_path):
     assert [severity for severity, _ in _item_findings(tmp_path, body, ["plugins/x/a.py"])] == ["WARNING"]
 
 
+@pytest.mark.parametrize("above, fires", [
+    # The command above has its own annotation, so the marker is the next command's.
+    (f"{DIFF}plugins/x/   # pre-edit: 2\n# invariant: 2\ngrep -c a plugins/x/a.py", False),
+    # No command follows, so the marker stays with the command above and asserts it.
+    (f"{DIFF}plugins/x/   # pre-edit: 2\n# invariant: 2", True),
+    # No command precedes, so the marker asserts the command below it.
+    (f"# invariant: 2\n{DIFF}plugins/x/", True),
+    # A blank line in the fence keeps the command above, as in a task file.
+    (f"{DIFF}plugins/x/   # pre-edit: 2\n\n# invariant: 2", True),
+])
+def test_item_invariant_marker_goes_to_the_command_the_linter_gives_it(tmp_path, above, fires):
+    found = _item_findings(tmp_path, _item(above), ["plugins/x/a.py"])
+    assert [severity for severity, _ in found] == (["WARNING"] if fires else [])
+
+
 EMPTY = "# empty before and after"
 CONTROL = f"{STATUS}plugins/x/a.py plugins/x/known.py   # control: prints only plugins/x/known.py"
 
@@ -316,6 +331,148 @@ def test_item_continued_gate_keeps_its_first_line_number(tmp_path):
                  if f["check"] == 80]
     assert body.split("\n")[finding["line"] - 1].startswith(STATUS)
     assert "'plugins/x/a.py', 'plugins/x/b.py'" in finding["message"]
+
+
+def _gates(root: Path, verification: str) -> list:
+    item = root / "BB-0001-01-PROC-Sample.md"
+    return [
+        (gate.command, gate.comment)
+        for gate, asserted in ownset_module._item_gates(_item(verification), item, item.name)
+        if asserted is None
+    ]
+
+
+@pytest.mark.parametrize("line, command, comment", [
+    ("grep -c Foo a.py -> 1", "grep -c Foo a.py", "# expect: 1"),
+    ("`grep -c Foo a.py` -> 0 (pre-edit: 2)", "grep -c Foo a.py", "# expect: 0 (pre-edit: 2)"),
+    ("`grep -c Foo a.py`", "grep -c Foo a.py", ""),
+    ("Grep pattern='a -> b' path='x' -> expect 0", "Grep pattern='a -> b' path='x'", "# expect 0"),
+    ("Grep pattern='Foo' path='a.py' (native Grep)", "Grep pattern='Foo' path='a.py'", "# (native Grep)"),
+    ("`Glob pattern='*.py'` (native) -> 2", "Glob pattern='*.py'", "# expect: 2 (native)"),
+    ("grep -c Foo a.py -> 1   # one hit", "grep -c Foo a.py", "# expect: 1 # one hit"),
+    ("grep -c Foo a.py (native) # expect: 1", "grep -c Foo a.py", "# expect: 1 (native)"),
+    ("grep -c '(native)' a.py", "grep -c '(native)' a.py", ""),
+    ("Grep (native) pattern='x' path='a.py'", "Grep pattern='x' path='a.py'", "# (native)"),
+])
+def test_item_gate_line_splits_into_command_and_note(tmp_path, line, command, comment):
+    assert _gates(tmp_path, line) == [(command, comment)]
+
+
+@pytest.mark.parametrize("arrow", ["->", "→"])
+def test_an_arrow_on_its_own_line_is_the_note_of_the_command_above(tmp_path, arrow):
+    item = tmp_path / "BB-0001-01-PROC-Sample.md"
+    body = _item(f"grep -c Foo a.py\n{arrow} 1")
+    [(gate, _)] = ownset_module._item_gates(body, item, item.name)
+    assert (gate.command, gate.annotation) == ("grep -c Foo a.py", "# expect: 1")
+
+
+def test_arrow_form_gate_still_reaches_check_80(tmp_path):
+    found = _item_findings(tmp_path, _item(f"`{STATUS}plugins/x/a.py` -> empty"), ["plugins/x/a.py"], check=80)
+    assert [severity for severity, _ in found] == ["WARNING"]
+
+
+DESIGN = """# Design
+
+```
+DESIGN:            REFINED
+APPROACH:          one approach with `a.py` -> named in prose
+STEPS:             1. `src/a.py` -- edit
+VERIFICATION:      `grep -c Foo src/a.py` -> 1
+                   `Grep pattern='Bar' path='src'` -> 0 (pre-edit: 2)
+user-run: open the app -> it starts
+QUESTIONS:
+SUB_ITEMS:         One | (1) src/b.py -- edit | 1 | `grep -c Foo src/b.py` -> 1; `ls src/b.py` -> src/b.py | -
+                   Two | (1) `src/c.py` -- edit | 1 | `grep 'a|b' src/c.py | wc -l` -> 2 | 1
+NEEDS_PLAN_REASON: `no` -> gate
+```
+"""
+
+
+def test_design_gates_reads_the_verification_block_and_the_criteria_column(tmp_path):
+    design = tmp_path / "12-design.md"
+    found = [
+        (gate.line, gate.command, gate.comment)
+        for gate, asserted in ownset_module.design_gates(DESIGN, design, design.name)
+    ]
+    assert found == [
+        (7, "grep -c Foo src/a.py", "# expect: 1"),
+        (8, "Grep pattern='Bar' path='src'", "# expect: 0 (pre-edit: 2)"),
+        (11, "grep -c Foo src/b.py", "# expect: 1"),
+        (11, "ls src/b.py", "# expect: src/b.py"),
+        (12, "grep 'a|b' src/c.py | wc -l", "# expect: 2"),
+    ]
+
+
+def _design_checks(tmp_path, text):
+    design = tmp_path / "12-design.md"
+    return [(gate.command, gate.comment) for gate, _ in ownset_module.design_gates(text, design, design.name)]
+
+
+@pytest.mark.parametrize("written", [
+    "the `Foo` class: `grep -c Foo src/a.py` -> 1",
+    "``a ` b`` is unchanged; `grep -c Foo src/a.py` -> 1",
+])
+def test_a_backticked_word_before_a_check_does_not_garble_its_command(tmp_path, written):
+    assert _design_checks(tmp_path, f"VERIFICATION: {written}\n") == [("grep -c Foo src/a.py", "# expect: 1")]
+
+
+@pytest.mark.parametrize("written", [
+    "`Grep pattern='Bar' path='src'` (native Grep) -> 0",
+    "`Grep (native) pattern='Bar' path='src'` -> 0",
+    "`Grep pattern='Bar' path='src' (native Grep)` -> 0",
+])
+def test_a_native_tool_tag_leaves_a_design_check_readable(tmp_path, written):
+    [(command, comment)] = _design_checks(tmp_path, f"VERIFICATION: {written}\n")
+    assert command == "Grep pattern='Bar' path='src'"
+    assert comment.startswith("# expect: 0 (native")
+
+
+def test_a_remark_before_the_arrow_of_a_design_check_joins_its_note(tmp_path):
+    found = _design_checks(tmp_path, "VERIFICATION: `grep -c Foo src/a.py` (run from the root) -> 1\n")
+    assert found == [("grep -c Foo src/a.py", "# expect: 1 (run from the root)")]
+
+
+@pytest.mark.parametrize("command", [
+    "Grep pattern='phantom `419`' path='src'",
+    "Grep pattern='line map|\\^## `? first' path='src'",
+    'grep -c "a`b" src/a.py',
+    "grep -c Foo src/a.py",
+])
+def test_a_backtick_inside_a_quoted_argument_stays_in_the_command(tmp_path, command):
+    assert _design_checks(tmp_path, f"VERIFICATION: `{command}` -> 1\n") == [(command, "# expect: 1")]
+
+
+def test_an_apostrophe_in_a_span_of_prose_hides_no_later_check(tmp_path):
+    line = "VERIFICATION: `don't` edit it: `grep -c Foo src/a.py` -> 1\n"
+    assert _design_checks(tmp_path, line) == [("grep -c Foo src/a.py", "# expect: 1")]
+
+
+def test_a_path_named_before_the_arrow_is_no_check(tmp_path):
+    text = "VERIFICATION: `grep -c Foo` over `src/a.py` -> 1\n"
+    assert _design_checks(tmp_path, text) == []
+    assert [line for line, _ in ownset_module.design_unread(text)] == [1]
+
+
+@pytest.mark.parametrize("written, command", [
+    ("grep -c Foo src/a.py -> 1", "grep -c Foo src/a.py"),
+    ("(criterion 2) Grep pattern='a -> b' path='src' -> 1", "Grep pattern='a -> b' path='src'"),
+    ("python -B tools/x.py -> 1", "python -B tools/x.py"),
+])
+def test_a_check_written_with_no_backticks_is_read(tmp_path, written, command):
+    assert _design_checks(tmp_path, f"VERIFICATION: {written}\n") == [(command, "# expect: 1")]
+
+
+def test_design_unread_reports_each_line_whose_check_is_not_read():
+    text = (
+        "VERIFICATION: `grep -c Foo` over the source -> 1\n"
+        "              `grep -c Foo src/a.py` -> 1\n"
+        "              a wrapped remark with no arrow\n"
+        "user-run: open it -> it starts\n"
+        "SUB_ITEMS: One | (1) src/b.py -- edit | 1 | grep -c Foo src/b.py -> 1 | -\n"
+        "SUB_ITEMS: Two | (1) src/c.py -- edit | 1 | `ls src/c.py` -> src/c.py | -\n"
+        "STEPS: 1. `a.py` -- map old -> new\n"
+    )
+    assert [line for line, _ in ownset_module.design_unread(text)] == [1, 5]
 
 
 def test_each_check_is_registered_once():

@@ -186,7 +186,7 @@ See also: §10.1 (the upstream cause — the cited section is empty because the 
 > 1. **Open the cited authority in full**, including any Corrections, Related or Acceptance Criteria section, not only the quoted paragraph.
 > 2. **Check that its current position still matches the claim.** The authority is current if nothing in it revises, reverses or qualifies the claim after the citation's own date.
 > 3. **If it still supports the claim**, compress normally, citing the re-confirmed position and the date checked.
-> 4. **If it revised or reversed the claim**, HALT compression of that row. Never fold the stale conclusion into the EI, an exit criterion or a Signoff anchor. Re-derive the claim from the current position, or drop the row and record why.
+> 4. **If it revised or reversed the claim**, HALT compression of that row. Never fold the stale conclusion into the EI, an exit criterion or a Signoff anchor. Re-derive the claim from the current position. Drop the row only when that position supports no claim the row could carry, and record the correction it cites.
 > 5. **Record the authority state checked**, date and section, inline beside the citation, the way a Required-Context path pointer carries a cost-hint date (see `references/scaffolding-hygiene.md` §12.1 / §12.3).
 >
 > WRONG — a row cites an authority as support without opening its corrections:
@@ -202,7 +202,8 @@ See also: §10.1 (the upstream cause — the cited section is empty because the 
 > Open {authority} in full, including Corrections.
 > Corrections (dated {date}) reverse the "unreferenced" claim.
 > HALT: do not compress this row as stated. Re-derive from {authority}'s current
-> position, or drop the row with a one-line note citing the correction.
+> position. Drop the row only when that position supports no claim, with a one-line
+> note citing the correction.
 > ```
 
 Applies to:
@@ -226,7 +227,7 @@ See also: §10.1 (the tier below this one — whether a cited SECTION carries it
 [BLOCKER] Cited-authority currency violated
 File: {EI/plan file path} | Location: {row/section citing the authority}
 Issue: {authority} has since revised/reversed the cited claim ({correction summary}); the row was compressed without reconciling
-Fix: Re-derive from {authority}'s current position or drop the row, per references/ei-source-promise-integrity.md §10.4 | Confidence: HIGH
+Fix: Re-derive from {authority}'s current position. Drop the row only when that position supports no claim, and cite the correction, per references/ei-source-promise-integrity.md §10.4 | Confidence: HIGH
 ```
 
 ---

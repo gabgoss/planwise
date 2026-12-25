@@ -91,10 +91,10 @@ optional and takes the default shown. Any key not listed here is a lint error.
                numbers, or literal strings such as "cross-session: <id>"),
                outputs* (list of paths), required_context* (list of typed rows,
                below), token_budget (absent: the field line is dropped),
-               cross_sprint_refs (absent: dropped), blind_to (a one-line string;
-               absent: dropped), runs_in (absent: dropped; "main session,
-               because step {n} {cause}" for a task whose step n needs the main
-               session, as lint_plan_strategy.RUNS_IN_RE reads it),
+               cross_sprint_refs ([] - extra Cross-Sprint Refs paths, below), blind_to
+               (a one-line string; absent: dropped), runs_in (absent: dropped;
+               "main session, because step {n} {cause}" for a task whose step n
+               needs the main session, as lint_plan_strategy.RUNS_IN_RE reads it),
                optional_sections ([] - task-file OPTIONAL sections to keep)
 
     Required Context rows. The task-file template carries three row forms (a
@@ -120,13 +120,21 @@ optional and takes the default shown. Any key not listed here is a lint error.
     `outputs`, or below a folder in `outputs`, reads EDIT when it exists under
     the project root and CREATE when it does not. A folder needs no trailing
     slash and need not exist. Every other row, a command row included, reads
-    READ. A CREATE cell also carries the plan-time estimate flag. A trailing qualifier
+    READ. A CREATE cell carries the plan-time estimate flag, and so does a READ
+    cell whose path names one file or folder that is not on disk, a session
+    `Outputs/` path included. A trailing qualifier
     on an output or a row, such as `(new)` or `:10`, is not part of the name. The project
     root of these cells and of the path lint is the one the --config file names. Without
     --config, or when it cannot be read, the root is the working directory.
     The Sprint Plan's Write-Set rows derive their Role and size cells the same way, with each
     row's own task. A row sized by the task's output share also carries the plan-time flag.
     The Master Plan's Write-Sets rows and total line sum those Sprint Plan cells, each path once.
+
+The `**Cross-Sprint Refs:**` line of a task is derived, from each row path under another
+`Sprint-NN` folder of this plan, the path words of a command row included. The
+`cross_sprint_refs` key adds a file that another sprint owns outside such a folder, such as a
+Consolidated Context part. Each entry meets a row path and sits under no `Sprint-NN` folder.
+A path whose folder before `Sprint-NN` names another plan is no sprint of this one.
 
 An `optional_sections` entry is the heading text without `## ` and without its
 marker comment, for example "Out of Scope". Every OPTIONAL section, including
@@ -209,7 +217,9 @@ from scaffold_render import (
     comment_open_after,
     consume,
     context_row,
+    cross_sprint_ref_problems,
     dep_text,
+    derived_cross_sprint_refs,
     extract_body,
     fence_step,
     field_sub,
@@ -233,6 +243,7 @@ from scaffold_render import (
     m_tracking,
     m_writeset_total,
     m_writesets,
+    names_absent_file,
     norm,
     norm_heading,
     o_intersection,
@@ -279,6 +290,7 @@ from scaffold_render import (
     strip_plain_comments,
     sub_line,
     t_context_rows,
+    t_cross_sprint_refs,
     t_depends,
     t_output,
     t_subtotal,
@@ -334,7 +346,9 @@ __all__ = [
     "consume",
     "content_class_for",
     "context_row",
+    "cross_sprint_ref_problems",
     "dep_text",
+    "derived_cross_sprint_refs",
     "estimate_tokens",
     "extract_body",
     "fence_step",
@@ -359,6 +373,7 @@ __all__ = [
     "m_tracking",
     "m_writeset_total",
     "m_writesets",
+    "names_absent_file",
     "norm",
     "norm_heading",
     "o_intersection",
@@ -406,6 +421,7 @@ __all__ = [
     "strip_plain_comments",
     "sub_line",
     "t_context_rows",
+    "t_cross_sprint_refs",
     "t_depends",
     "t_output",
     "t_subtotal",
@@ -624,8 +640,28 @@ def _lint_tasks(tasks, ew, opt, root, errors):
         if is_int(t["number"]):
             seen.add(t["number"])
         if _list_of(t, "required_context", tw, errors, "a list of Required Context rows"):
+            found = len(errors)
             for ri, row in enumerate(t["required_context"]):
                 _lint_rc_row(row, f"{tw}.required_context[{ri}]", root, errors)
+            if len(errors) == found:
+                _lint_cross_sprint_refs(t, tw, errors)
+
+
+def _lint_cross_sprint_refs(task, where, errors):
+    """The extra Cross-Sprint Refs paths of a task whose rows linted clean."""
+    if "cross_sprint_refs" not in task:
+        return
+    if not _list_of(task, "cross_sprint_refs", where, errors, "a list of Required Context paths",
+                    item_ok=lambda v: isinstance(v, str) and bool(v.strip()) and "`" not in v):
+        return
+    reasons = {
+        "sprint folder": "which sits under a Sprint-NN folder: the build derives this plan's, and another "
+                         "plan's sprint is no sprint of this one; delete the entry",
+        "unread": "which no required_context row names; list a file the task reads, and keep a producer's "
+                  "Task ID in depends_on",
+    }
+    for entry, reason in cross_sprint_ref_problems(task):
+        errors.append(f"{where}: cross_sprint_refs names {json.dumps(entry, ensure_ascii=False)}, {reasons[reason]}")
 
 
 def _lint_rc_row(row, where, root, errors):
@@ -1010,7 +1046,8 @@ def cmd_render(args):
         print(f"REFUSED: {len(cap_errors)} name cap error(s). Fix: raise the cap in the config's plan_names block.")
         return 2
     try:
-        files, _rec = render_all(spec, args.templates, args.date, root, load_render_config(args.config))
+        files, _rec = render_all(spec, args.templates, date=args.date, project_root=root, plan_dir=out,
+                                 config=load_render_config(args.config))
     except SPEC_VALUE_ERRORS as exc:  # defence in depth: lint_spec should reject any spec that fails here
         reason = " ".join(f"{type(exc).__name__}: {exc}".split())
         print(f"REFUSED: the render failed on a lint-clean spec ({reason}). Fix: correct the spec; "

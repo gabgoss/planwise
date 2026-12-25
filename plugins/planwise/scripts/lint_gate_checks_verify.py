@@ -15,6 +15,10 @@ the lint context duck-typed -- it reads only ``commands``, ``plan_root`` and
 linter's ``make_finding`` writes. The severity strings equal the linter's
 ``SEVERITY_*`` constants. A test pins both agreements.
 
+This module is also the lint base module. It holds helpers that other lint
+modules import, among them the task-file reader, the project-root finder and the
+session-state reader.
+
 Every check here is static: none runs a command. Checks 30, 31 and 35 to 38 are
 heuristic, because what counts as a gate anchor, a status gate, a documenting
 sentence or an extraction step is a judgment, so they report at WARNING and
@@ -26,9 +30,13 @@ gate-input-set-and-compared-window.md, the section "An Extraction Is Bounded by
 Markers and Asserts Its Parsed Length".
 """
 
+import contextlib
+import functools
+import io
 import re
 from pathlib import Path
 
+import config_loader
 from lint_gate_checks_commands import (
     _grep_pattern_and_target,
     _is_task_file,
@@ -242,6 +250,107 @@ def _unfenced(lines):
     for number, line, fenced in _fence_marked(lines):
         if not fenced:
             yield number, line
+
+
+def _project_root(start: Path):
+    """The nearest directory at or above ``start`` that holds ``cloned-repos`` or
+    ``planwise/config.yaml``, else None."""
+    for base in (start, *start.parents):
+        if (base / "cloned-repos").is_dir() or (base / "planwise" / "config.yaml").is_file():
+            return base
+    return None
+
+
+@functools.lru_cache(maxsize=16)
+def _lint_config(plan_root: Path):
+    """The config above ``plan_root``, or None. The walk lists every parent folder, so it runs
+    once for one plan."""
+    return config_loader.find_config_upward(plan_root)
+
+
+@functools.lru_cache(maxsize=16)
+def _lint_project_root(plan_root: Path) -> Path:
+    """The project root of the config above ``plan_root``, or ``plan_root`` when none reads."""
+    # Imported here for the reason ``_session_state_reader`` gives.
+    from token_saver_scan import config_project_root
+
+    found = _lint_config(plan_root)
+    if found is not None:
+        # A config that cannot be read names no root, and the lint still runs.
+        with contextlib.suppress(Exception, SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            return config_project_root(config_loader.load_config(config_path=found))
+    return plan_root.resolve()
+
+
+_NOT_STARTED_RE = re.compile(r"NOT[\s_-]*STARTED", re.IGNORECASE)
+
+
+def _session_state_reader():
+    """Return a function that says whether Checks 1, 2, 7 and 66 may compare a
+    task's gates with the live tree.
+
+    It reads the Session Completion Tracking tables of the nearest Master Plan
+    and its ``-Master-Plan-Part-N-`` files with the readers
+    ``token_saver_scan`` uses for its COMPLETE-session skip. They
+    are imported here rather than at module load: the import pulls in the
+    Master Plan readers, which only these checks need. Importing it loads no
+    module that imports the linter, so running the linter as ``__main__``
+    never loads it a second time.
+
+    The function returns True when the task's session row reads NOT STARTED,
+    and False for any other status (COMPLETE, IN PROGRESS, BLOCKED): there the
+    live tree need not hold the pre-task state. A task with no session folder,
+    no Master Plan or no row has no recorded state, so it returns True.
+
+    With ``covering`` true, a file that sits in no session folder answers for
+    every session it covers: its sprint's, else the whole plan's. It returns
+    True only while each of them reads NOT STARTED.
+    """
+    from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
+    from token_saver_scan import (
+        _SPRINT_DIR_RE,
+        find_master_plan,
+        session_key,
+        task_session_key,
+    )
+
+    cache: dict = {}
+
+    def statuses(master_plan: Path) -> dict:
+        if master_plan not in cache:
+            table: dict = {}
+            try:
+                # A row duplicated in a Part file and the main file reads
+                # as the main file's copy.
+                rows = read_plan_tracking_rows(plan_group_files(master_plan))
+            except OSError:
+                rows = []
+            for cells in rows or []:
+                if len(cells) >= 3:
+                    key = session_key(cells[0], cells[1])
+                    if key is not None:
+                        table[key] = cells[2]
+            cache[master_plan] = table
+        return cache[master_plan]
+
+    def may_compare(task_path: Path, *, covering: bool = False) -> bool:
+        key = task_session_key(task_path)
+        master_plan = find_master_plan(task_path) if key is not None or covering else None
+        if master_plan is None:
+            return True
+        if key is None:
+            # A Sprint Plan or a Master Plan speaks for every session under it.
+            found = (_SPRINT_DIR_RE.match(part) for part in task_path.parent.parts)
+            sprint = next((int(match.group(1)) for match in found if match), None)
+            return all(
+                _NOT_STARTED_RE.search(status)
+                for (number, _), status in statuses(master_plan).items()
+                if sprint is None or number == sprint
+            )
+        status = statuses(master_plan).get(key)
+        return status is None or bool(_NOT_STARTED_RE.search(status))
+
+    return may_compare
 
 
 def _heading_anchor_commands(context):

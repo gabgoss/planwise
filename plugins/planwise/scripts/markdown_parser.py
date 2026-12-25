@@ -16,6 +16,15 @@ import sys
 from collections.abc import Callable
 from typing import NamedTuple
 
+# The Role cell flag of a Required Context row whose figure is a plan-time estimate.
+PLAN_TIME_FLAG = "(plan-time estimate)"
+# A row that carries the flag, or the word "projected". That word is the spelling
+# plans used before the flag, and a reader still accepts it. Plans wrote it in any
+# cell, so a reader searches the whole row. The word joined to a path or a
+# compound, such as `Outputs/projected-sizes.md`, is no mark.
+ESTIMATE_MARKER_RE = re.compile(
+    rf"{re.escape(PLAN_TIME_FLAG)}|(?<![\w/\\.-])projected(?![\w/\\-]|\.\w)", re.IGNORECASE)
+
 # Matches a pipe that is NOT preceded by a backslash. A cell may legitimately
 # contain an escaped pipe — `` `git diff --name-only \| grep dir` `` is the
 # correct way to write a shell pipeline inside a markdown table cell — and a

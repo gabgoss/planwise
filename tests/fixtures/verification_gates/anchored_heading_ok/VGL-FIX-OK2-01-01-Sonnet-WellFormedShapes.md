@@ -27,8 +27,8 @@ Six Before-block readings whose shapes are each the correct form of a shape Chec
 > ```
 > **After:** *(runner)*
 > ```bash
-> ls Outputs/VGL-FIX-OK2-Summary.md
-> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1
+> grep -c 'Summary of VGL-FIX-OK2' Outputs/VGL-FIX-OK2-Summary.md
+> # pre-edit: no such file; control (sample 'Summary of VGL-FIX-OK2'): 1 → expect 1
 > ```
 
 ---

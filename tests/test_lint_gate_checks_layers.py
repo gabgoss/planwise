@@ -22,6 +22,7 @@ import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -32,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lint_gate_checks_layers as layers_module
 import lint_verification_gates as lint_module
+import plan_build
 import scaffold_depends
 import scaffold_plan
 from lint_verification_gates import lint_plan
@@ -551,7 +553,7 @@ TASK_TWO_ONE = f"{SPRINT_TWO}/Session-01-Extras/QZX-S02-01-01-Sonnet-UseParse.md
 # The cells below are the producer's own rendering of task 2's dependency on task 1.
 INDEX_ROW = "| 2 | IndexRows: Step 2 of the ledger | Opus | ~22K | 01 |"
 USE_ROW_CELL = "| ~21K | cross-sprint: QZX-S01-01-01 |"
-REFS_LINE = f"**Cross-Sprint Refs:** ['{PARSE_REL}']\n"
+REFS_LINE = f"**Cross-Sprint Refs:** `{PARSE_REL}`\n"
 
 
 def _fixture_task(number, name, agent, deps, outputs, rc_path="src/orchard/ledger.py", **extra):
@@ -566,8 +568,8 @@ def _fixture_task(number, name, agent, deps, outputs, rc_path="src/orchard/ledge
 
 def _plan_spec():
     """Invented sample vocabulary: two sprints, one session each. Sprint two's one task reads a
-    file that sprint one's first task produces, so it carries a ``cross-sprint:`` dependency
-    and a ``Cross-Sprint Refs`` field."""
+    file that sprint one's first task produces, so it carries a ``cross-sprint:`` dependency.
+    The build derives its ``Cross-Sprint Refs`` field from that read."""
     return {
         "plan_name": "OrchardLedger", "abbrev": "QZX", "created": "2030-01-15", "ordering": "Sprint one then two",
         "sprints": [
@@ -580,7 +582,7 @@ def _plan_spec():
                 {"number": 1, "name": "Extras", "objective": "Use the parser", "mode": "DELEGATED",
                  "prerequisite": "Sprint one",
                  "tasks": [_fixture_task(1, "UseParse", "Sonnet", ["cross-sprint: QZX-S01-01-01"], ["src/orchard/use.py"],
-                                         rc_path=PARSE_REL, cross_sprint_refs=[PARSE_REL])]}]},
+                                         rc_path=PARSE_REL)]}]},
         ],
     }
 
@@ -594,7 +596,8 @@ class _RenderedPlan(unittest.TestCase):
         assert scaffold_plan.lint_spec(spec, scaffold_plan.DEFAULT_TEMPLATES) == []
         cls._tmp = tempfile.TemporaryDirectory()
         cls.template = Path(cls._tmp.name) / "plan"
-        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES)
+        # An empty project root: the role of each READ row then does not depend on the working directory.
+        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES, project_root=cls._tmp.name)
         scaffold_plan.write_tree(files, cls.template)
 
     @classmethod
@@ -680,6 +683,300 @@ class TestCheck58CrossSprintReadWithoutRefsField(_RenderedPlan):
         own = f"{SPRINT_TWO}/Session-01-Extras/Outputs/QZX-use.md"
         edits = ((TASK_TWO_ONE, REFS_LINE, ""), (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", f"| 1 | `{own}` |"))
         self.assertEqual(self.lint(58, *edits), [])
+
+    def field(self, value):
+        """Findings with the field's value replaced."""
+        return self.lint(58, (TASK_TWO_ONE, REFS_LINE, f"**Cross-Sprint Refs:** {value}\n"))
+
+    def read_from(self, path):
+        """Findings with the field dropped and the one read row pointed at ``path``."""
+        return self.lint(58, (TASK_TWO_ONE, REFS_LINE, ""),
+                         (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", f"| 1 | `{path}` |"))
+
+    def one_warning(self, findings):
+        self.assertEqual([(f["check"], f["severity"]) for f in findings], [(58, "WARNING")])
+
+    def test_bad_a_none_value_lists_no_path(self):
+        findings = self.field("None")
+        self.one_warning(findings)
+        self.assertIn("does not list it", findings[0]["message"])
+
+    def test_bad_a_task_id_value_lists_no_path(self):
+        self.one_warning(self.field("QZX-S01-01-01"))
+
+    def test_good_a_bare_path_value_lists_the_path(self):
+        self.assertEqual(self.field(PARSE_REL), [])
+
+    def test_good_another_plans_sprint_folder_from_the_project_root(self):
+        self.assertEqual(self.read_from(f"planwise/Plans/PearLedger/{PARSE_REL}"), [])
+
+    def test_good_another_plans_sprint_folder_by_name(self):
+        self.assertEqual(self.read_from(f"Meta-QZX/{PARSE_REL}"), [])
+
+    def test_good_a_relative_path_that_leaves_the_plan(self):
+        self.assertEqual(self.read_from(f"../../../PearLedger/{PARSE_REL}"), [])
+
+    def test_bad_a_relative_path_inside_the_plan(self):
+        self.one_warning(self.read_from(f"../../{PARSE_REL}"))
+
+    def test_bad_a_path_that_names_the_plan_folder(self):
+        self.one_warning(self.read_from(f"plan/{PARSE_REL}"))
+
+    def test_bad_a_path_inside_a_command_row(self):
+        self.one_warning(self.read_from(f"grep -n rows '{PARSE_REL}'"))
+
+    def read_and_listed(self, path, value):
+        """Findings with the one read row pointed at ``path`` and the field's value replaced."""
+        return self.lint(58, (TASK_TWO_ONE, REFS_LINE, f"**Cross-Sprint Refs:** {value}\n"),
+                         (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", f"| 1 | `{path}` |"))
+
+    def test_good_a_field_that_spells_the_file_from_the_task_folder(self):
+        self.assertEqual(self.read_and_listed(f"plan/{PARSE_REL}", f"`../../{PARSE_REL}` (the parser)"), [])
+
+    def test_good_a_shorter_path_outside_a_code_span(self):
+        self.assertEqual(self.read_and_listed(f"plan/{PARSE_REL}", f"{PARSE_REL}, from task 01."), [])
+
+    def test_bad_a_field_that_lists_another_file(self):
+        self.one_warning(self.field("`src/orchard/parse.py` and Sprint-01-LedgerCore/Sprint-Signoff.md"))
+
+    def test_good_a_full_stop_after_a_code_span(self):
+        self.assertEqual(self.read_and_listed(f"plan/{PARSE_REL}", f"See `../../{PARSE_REL}`."), [])
+
+    def test_good_a_markdown_link_lists_its_target(self):
+        self.assertEqual(self.read_and_listed(f"plan/{PARSE_REL}", f"[the parser](../../{PARSE_REL})"), [])
+
+    def test_bad_another_plans_file_of_the_same_name_in_the_field(self):
+        self.one_warning(self.field(f"`../../../PearLedger/{PARSE_REL}`"))
+
+    def test_good_a_shorter_spelling_with_no_sprint_folder(self):
+        for value in ("`Outputs/QZX-parse.md` (task QZX-S01-01-01)", "`QZX-parse.md`"):
+            with self.subTest(value=value):
+                self.assertEqual(self.field(value), [])
+
+    def test_bad_a_shorter_path_that_names_another_file(self):
+        self.one_warning(self.field("`Outputs/QZX-index.md`, `x-QZX-parse.md`"))
+
+    def test_bad_a_none_value_lists_nothing_after_it(self):
+        self.one_warning(self.field(f"None, {PARSE_REL} is local"))
+
+    def test_bad_a_path_inside_a_comment_is_not_listed(self):
+        self.one_warning(self.field(f"<!-- {PARSE_REL} -->"))
+
+    def test_good_list_lines_under_the_field(self):
+        self.assertEqual(self.field(f"\n\n- the parser:\n  `{PARSE_REL}`\n- `src/orchard/parse.py`"), [])
+
+    def test_bad_the_next_field_ends_the_value(self):
+        self.one_warning(self.field(f"\n**Note:** x\n- `{PARSE_REL}`"))
+
+    def test_good_a_closing_slash_on_either_side(self):
+        folder = PARSE_REL.rsplit("/", 1)[0]
+        self.assertEqual(self.read_and_listed(f"{folder}/", f"`{folder}`"), [])
+        self.assertEqual(self.read_and_listed(folder, f"`{folder}/`"), [])
+
+    def test_a_space_in_the_folder_names_of_the_own_tree_keeps_one_path(self):
+        tree = "/srv/My Projects/app/plan"
+        task_dir = f"{tree}/Sprint-02-B/Session-01-C"
+        path = f"{tree}/Sprint-01-A/out.md"
+        for cell in (f"`{path}`", f"`cat '{path}'`", f"Grep `path='{path}'`"):
+            with self.subTest(cell=cell):
+                reads = layers_module.cross_sprint_reads("02", [[cell]], own_tree=tree, task_dir=task_dir)
+                self.assertEqual(reads, [(0, path, "01")])
+                self.assertTrue(layers_module._lists_path(f" `{path}`", path, own_tree=tree, task_dir=task_dir))
+
+    def test_a_command_word_drops_its_leading_name(self):
+        tree = "/srv/app/plan"
+        for cell in ("`tool --out=plan/Sprint-01-A/out.md`", "`OUT='plan/Sprint-01-A/out.md' tool`"):
+            with self.subTest(cell=cell):
+                reads = layers_module.cross_sprint_reads(
+                    "02", [[cell]], own_tree=tree, task_dir=f"{tree}/Sprint-02-B/Session-01-C")
+                self.assertEqual(reads, [(0, "plan/Sprint-01-A/out.md", "01")])
+
+
+    def test_a_root_alias_names_this_plans_own_tree(self):
+        for alias in ("{project_root}/plan", "{plan_path}"):
+            with self.subTest(alias=alias):
+                self.assertEqual(self.read_and_listed(f"plan/{PARSE_REL}", f"`{alias}/{PARSE_REL}`"), [])
+        tree = "/srv/app/planwise/Plans/P"
+        read = f"{tree}/{PARSE_REL}"
+        listed = f"`{{planwise_root}}/Plans/P/{PARSE_REL}`"
+        self.assertTrue(layers_module._lists_path(listed, read, own_tree=tree, task_dir=f"{tree}/Sprint-02-B/S"))
+        self.one_warning(self.field(f"`{{planwise_root}}/Plans/PearLedger/{PARSE_REL}`"))
+
+    def test_a_file_named_like_a_sprint_is_no_sprint_folder(self):
+        read = "Sprint-01-A/Outputs/Sprint-01-retro.md"
+        self.assertTrue(layers_module._lists_path("`Sprint-01-retro.md`", read))
+        self.assertEqual(layers_module.cross_sprint_reads("02", [["`docs/Sprint-01-retro.md`"]]), [])
+
+    def test_a_quoted_spaced_path_behind_a_name_stays_one_path(self):
+        tree = "/srv/My Projects/app/plan"
+        path = f"{tree}/Sprint-01-A/out.md"
+        for cell in (f"`tool --out='{path}'`", f'`tool --out="{path}"`'):
+            with self.subTest(cell=cell):
+                reads = layers_module.cross_sprint_reads(
+                    "02", [[cell]], own_tree=tree, task_dir=f"{tree}/Sprint-02-B/S")
+                self.assertEqual(reads, [(0, path, "01")])
+
+    def test_bad_a_row_behind_a_plan_alias_is_still_a_read(self):
+        for alias in ("{plan_path}", "{project_root}/plan"):
+            with self.subTest(alias=alias):
+                self.one_warning(self.read_from(f"{alias}/{PARSE_REL}"))
+
+    def test_good_a_listed_file_with_a_space_in_its_name(self):
+        path = f"{SPRINT_ONE}/Session-01-ReadPath/Outputs/Design Notes.md"
+        self.assertEqual(self.read_and_listed(path, f"`{path}`"), [])
+
+    def test_a_command_that_starts_with_a_relative_script_is_split(self):
+        tree = "/srv/app/plan"
+        reads = layers_module.cross_sprint_reads(
+            "02", [["`../../run.py ../../Sprint-01-A/out.md`"]], own_tree=tree,
+            task_dir=f"{tree}/Sprint-02-B/Session-01-C")
+        self.assertEqual(reads, [(0, "../../Sprint-01-A/out.md", "01")])
+
+    def test_good_a_listed_path_before_a_dash_or_between_underscores(self):
+        for value in (f"{PARSE_REL}\u2014the parser", f"{PARSE_REL}\u2013task 01", f"_{PARSE_REL}_"):
+            with self.subTest(value=ascii(value)):
+                self.assertEqual(self.field(value), [])
+
+    def reads(self, *cells):
+        """The cross-sprint paths of one row, for a task of sprint two."""
+        tree = "/srv/app/plan"
+        found = layers_module.cross_sprint_reads(
+            "02", [list(cells)], own_tree=tree, task_dir=f"{tree}/Sprint-02-B/Session-01-C")
+        return [path for _row, path, _sprint in found]
+
+    def test_a_path_with_spaces_below_the_sprint_folder_stays_whole(self):
+        for path in ("Sprint-01-A/Outputs/Design Notes.md", "Sprint-01-A/Session-01-X/My Folder/out.md",
+                     "Sprint-01-A/Outputs/Run Log.jsonl", "Sprint-01-A/My Reports/"):
+            for cell in (f"`{path}`", f"`python x.py '{path}'`", f'`Grep path="{path}"`'):
+                with self.subTest(cell=cell):
+                    self.assertEqual(self.reads(cell), [path])
+
+    def test_a_command_of_two_words_is_still_split(self):
+        for cell in ("`Sprint-01-A/run.py Sprint-01-A/out.md`", "`cat Sprint-01-A/out.md`",
+                     "`grep -n 'two words' Sprint-01-A/out.md`", "`python x.py '' Sprint-01-A/out.md`",
+                     "`bin/check Sprint-01-A/out.md`", "`../bin/check docs/a.md Sprint-01-A/out.md`"):
+            with self.subTest(cell=cell):
+                self.assertEqual(self.reads(cell)[-1], "Sprint-01-A/out.md")
+
+    def test_a_folder_before_a_pattern_is_still_read(self):
+        self.assertEqual(self.reads("`Sprint-01-A/Outputs/ *.md`"), ["Sprint-01-A/Outputs/"])
+
+    def test_one_file_spelled_with_and_without_an_alias_is_one_read(self):
+        cells = ("`{plan_path}/Sprint-01-A/out.md`", "`Sprint-01-A/out.md`")
+        self.assertEqual(self.reads(*cells), ["{plan_path}/Sprint-01-A/out.md"])
+
+    def test_good_the_whole_path_beside_other_text_is_listed(self):
+        for value in (f"_see {PARSE_REL}_", f"{PARSE_REL}'s schema", f"{PARSE_REL}!"):
+            with self.subTest(value=value):
+                self.assertEqual(self.field(value), [])
+
+    def test_bad_a_longer_name_that_starts_like_the_path_is_not_it(self):
+        for value in (f"see {PARSE_REL}.bak!", f"see {PARSE_REL}x!", f"see other/{PARSE_REL}'s"):
+            with self.subTest(value=value):
+                self.one_warning(self.field(value))
+
+
+class TestCrossSprintRefsDerived(_RenderedPlan):
+    """The build writes the field from the rows, through the predicate Check 58 reads."""
+
+    INDEX_REL = f"{SPRINT_ONE}/Session-01-ReadPath/Outputs/QZX-index.md"
+
+    @staticmethod
+    def row(path):
+        return {"priority": 1, "path": path, "kib": 4.0, "tokens_k": 1.5, "purpose": "the module"}
+
+    @staticmethod
+    def spec(rows=None, refs=None):
+        """The fixture spec, with sprint two's task given ``rows`` and ``refs``."""
+        spec = _plan_spec()
+        task = spec["sprints"][1]["sessions"][0]["tasks"][0]
+        if rows is not None:
+            task["required_context"] = rows
+        if refs is not None:
+            task["cross_sprint_refs"] = refs
+        return spec
+
+    def refs_lines(self, rows=None, refs=None, rel=TASK_TWO_ONE, **render):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, _rec = scaffold_plan.render_all(
+                self.spec(rows, refs), scaffold_plan.DEFAULT_TEMPLATES, project_root=tmp, **render)
+        return [line for line in files[rel].split("\n") if line.startswith("**Cross-Sprint Refs:**")]
+
+    def lint_errors(self, rows=None, refs=None):
+        return scaffold_plan.lint_spec(self.spec(rows, refs), scaffold_plan.DEFAULT_TEMPLATES)
+
+    def line(self, *paths):
+        return ["**Cross-Sprint Refs:** " + ", ".join(f"`{path}`" for path in paths)]
+
+    def test_the_line_is_written_once(self):
+        self.assertEqual(self.refs_lines(), self.line(PARSE_REL))
+
+    def test_a_task_with_no_cross_sprint_row_has_no_line(self):
+        self.assertEqual(self.refs_lines(rel=TASK_ONE_TWO), [])
+
+    def test_two_paths_render_in_row_order(self):
+        rows = [self.row(self.INDEX_REL), self.row(PARSE_REL)]
+        self.assertEqual(self.refs_lines(rows), self.line(self.INDEX_REL, PARSE_REL))
+
+    def test_a_command_row_names_its_script(self):
+        script = f"{SPRINT_ONE}/Session-01-ReadPath/Outputs/QZX-list.py"
+        row = {"priority": 1, "kind": "command", "command": f"python {script} --all", "lines": "12",
+               "bytes": "300", "kib": 0.3, "tokens_k": 0.1, "purpose": "the rows"}
+        self.assertEqual(self.refs_lines([row]), self.line(script))
+
+    def test_the_key_adds_an_off_folder_file_after_the_derived_path(self):
+        part = "docs/QZX-context-Part-2.md"
+        rows = [self.row(part), self.row(PARSE_REL)]
+        self.assertEqual(self.lint_errors(rows, [part]), [])
+        self.assertEqual(self.refs_lines(rows, [part]), self.line(PARSE_REL, part))
+
+    def test_lint_refuses_an_entry_under_a_sprint_folder(self):
+        errors = self.lint_errors(refs=[PARSE_REL])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("sits under a Sprint-NN folder", errors[0])
+
+    def test_lint_refuses_an_entry_no_row_names(self):
+        errors = self.lint_errors(refs=["QZX-S01-01-01"])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("no required_context row names", errors[0])
+
+    def test_lint_refuses_a_string_value(self):
+        errors = self.lint_errors(refs="None")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("a list of Required Context paths", errors[0])
+
+    def test_the_plan_folder_decides_which_tree_is_this_plans(self):
+        other = f"planwise/Plans/PearLedger/{self.INDEX_REL}"
+        own = f"planwise/Plans/OrchardLedger/{self.INDEX_REL}"
+        rows = [self.row(PARSE_REL), self.row(other), self.row(own)]
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_dir = Path(tmp) / "planwise" / "Plans" / "OrchardLedger"
+            self.assertEqual(self.refs_lines(rows, plan_dir=plan_dir), self.line(PARSE_REL, own))
+
+    def test_lint_accepts_an_entry_spelled_as_its_row(self):
+        for path in ("docs/Design Notes/QZX-part.md", "docs/QZX-part.md:10-40", "docs/QZX-part.md#Scope",
+                     "docs/Sprint-01-retro.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.lint_errors([self.row(path)], [path]), [])
+
+    def test_lint_accepts_an_empty_list(self):
+        self.assertEqual(self.lint_errors(refs=[]), [])
+
+    def test_a_row_path_behind_a_plan_alias_is_derived(self):
+        path = f"{{plan_path}}/{PARSE_REL}"
+        self.assertEqual(self.refs_lines([self.row(path)]), self.line(path))
+
+    def test_a_file_name_with_a_space_is_written_whole(self):
+        path = f"{SPRINT_ONE}/Session-01-ReadPath/Outputs/Design Notes.md"
+        self.assertEqual(self.refs_lines([self.row(path)]), self.line(path))
+
+    def test_the_sprint_folder_root_of_a_build(self):
+        root = plan_build.sprint_folder_root
+        meta = {"abbrev": "QZX", "meta": True}
+        self.assertEqual(root(SimpleNamespace(out="build/Orchard"), _plan_spec()), Path("build/Orchard"))
+        self.assertEqual(root(SimpleNamespace(out="build/Orchard"), meta), Path("build/Orchard/Meta-QZX"))
+        self.assertEqual(root(SimpleNamespace(out="build/Meta-QZX"), meta), Path("build/Meta-QZX"))
+        self.assertIsNone(root(SimpleNamespace(), meta))
 
 
 TASK_ONE_ONE = f"{SPRINT_ONE}/Session-01-ReadPath/QZX-S01-01-01-Sonnet-ParseRows.md"
@@ -1102,7 +1399,8 @@ class TestCheck59OnASpecOutputWithText(_RenderedPlan):
         assert scaffold_plan.lint_spec(spec, scaffold_plan.DEFAULT_TEMPLATES) == []
         cls._tmp = tempfile.TemporaryDirectory()
         cls.template = Path(cls._tmp.name) / "plan"
-        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES)
+        # An empty project root: the role of each READ row then does not depend on the working directory.
+        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES, project_root=cls._tmp.name)
         scaffold_plan.write_tree(files, cls.template)
 
     def test_good_the_rendered_plan_agrees(self):
@@ -1140,8 +1438,8 @@ class TestCheck59OnASpecOutputWithText(_RenderedPlan):
         self.assertIn("'src/orchard/other.py'", errors[0]["message"])
 
 
-TASK_ONE_ONE_READ = "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ | the module |"
-PRODUCED_READ = "| 1 | `src/orchard/parse.py` | 4.0 | ~1.5K | READ | the module |"
+TASK_ONE_ONE_READ = "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |"
+PRODUCED_READ = "| 1 | `src/orchard/parse.py` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |"
 PARSE_OUTPUT = "**Output:** `src/orchard/parse.py`, and `Outputs/QZX-parse.md`\n"
 # Task 1.1 declares the folder that holds ledger.py, and keeps the report that sprint two reads.
 FOLDER_OUTPUT = "**Output:** `src/orchard/`, and `Outputs/QZX-parse.md`\n"
@@ -1211,7 +1509,7 @@ class TestCheck60DependsOnMirrorsProducers(_RenderedPlan):
     def test_good_a_producer_folder_on_the_output_line_holds_the_read(self):
         edits = (
             (TASK_ONE_ONE, PARSE_OUTPUT, FOLDER_OUTPUT),
-            (TASK_ONE_TWO, TASK_ONE_ONE_READ, "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ | the module |"),
+            (TASK_ONE_TWO, TASK_ONE_ONE_READ, "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |"),
         )
         self.assertEqual(self.lint(60, *edits), [])
 
@@ -1219,19 +1517,19 @@ class TestCheck60DependsOnMirrorsProducers(_RenderedPlan):
         edits = (
             (TASK_ONE_ONE, PARSE_OUTPUT, FOLDER_OUTPUT),
             (TASK_ONE_TWO, INDEX_DEPENDS, "**Depends On:** -\n"),
-            (TASK_ONE_TWO, TASK_ONE_ONE_READ, "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ | the module |"),
+            (TASK_ONE_TWO, TASK_ONE_ONE_READ, "| 1 | `src/orchard/ledger.py` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |"),
         )
         self.assertEqual([f["severity"] for f in self.lint(60, *edits)], ["ERROR"])
 
     def test_good_a_bare_file_name_is_never_matched(self):
         edits = (
             (TASK_ONE_TWO, INDEX_DEPENDS, "**Depends On:** -\n"),
-            (TASK_ONE_TWO, TASK_ONE_ONE_READ, "| 1 | `parse.py` | 4.0 | ~1.5K | READ | the module |"),
+            (TASK_ONE_TWO, TASK_ONE_ONE_READ, "| 1 | `parse.py` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |"),
         )
         self.assertEqual(self.lint(60, *edits), [])
 
     def test_good_a_later_task_is_not_a_producer(self):
-        edit = (TASK_ONE_ONE, TASK_ONE_ONE_READ, "| 1 | `src/orchard/index.py` | 4.0 | ~1.5K | READ | the module |")
+        edit = (TASK_ONE_ONE, TASK_ONE_ONE_READ, "| 1 | `src/orchard/index.py` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |")
         self.assertEqual(_only_file(self.lint(60, edit), TASK_ONE_ONE), [])
 
     def test_good_an_outputs_path_is_read_under_its_own_session_folder(self):
@@ -1267,7 +1565,8 @@ class TestCheck60CrossSession(_RenderedPlan):
         assert scaffold_plan.lint_spec(spec, scaffold_plan.DEFAULT_TEMPLATES) == []
         cls._tmp = tempfile.TemporaryDirectory()
         cls.template = Path(cls._tmp.name) / "plan"
-        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES)
+        # An empty project root: the role of each READ row then does not depend on the working directory.
+        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES, project_root=cls._tmp.name)
         scaffold_plan.write_tree(files, cls.template)
 
     def test_good_an_earlier_session_producer_listed_with_its_prefix(self):
@@ -1311,7 +1610,7 @@ def rendered():
 
 
 def _read_row(path):
-    return f"| 1 | `{path}` | 4.0 | ~1.5K | READ | the module |"
+    return f"| 1 | `{path}` | 4.0 | ~1.5K | READ (plan-time estimate) | the module |"
 
 
 def _of_task(findings, rel):

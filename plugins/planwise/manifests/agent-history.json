@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-24",
+  "generated_on": "2026-12-25",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, sha256 hex (doctor_sweeps.history_digest)",
   "purpose": "Every body each formerly-mirrored agent has ever shipped with. doctor's orphaned-agent-mirror sweep marks an installed mirror matching any listed digest REMOVABLE (historical-exact). Regenerate with tools/gen_agent_history.py after editing a listed agent; tests/test_agent_history.py enforces it.",
   "agents": {
     "fix-agent.md": [
       "21d5f45c50faedc1681c01e0bd561e85d6f26ecc17a75bc817de14afa53f1b46",
       "310426d359bd264c5c08d0b33ae9dd84b59a2bd68841df280b71d263cbbb61b6",
+      "61a1fa2196d700d35eb0b924da84361c72a9e10d08e8a07194ff848e83626409",
       "76cc085f17b819b671cf037a0339db663aeeea5c2ce0fe8129b50f103370086f",
       "a0bc793aa6625bd21d8d349d5e72e1c9e03df5857971b2fbb66af9c1bac31b73",
       "c103e7f422c51b6c40b56aceb3d98a481989306d6c416d5a47f504e5e66e11e9",
@@ -117,6 +118,7 @@
       "5e0e16789c28e5b269e48f472acce21f68df5a607a0943ff416818221a2f3163",
       "5f26b634e4e8e19173fff493c67dd988543354341c85d5309a2c3b0b24c2abeb",
       "65cfa402df19866f51836bbfbd599b6346714031b63a45ba00bb21f9a2eb98ea",
+      "6a3906531efc4b7b17f8ef58208ee837fe5016162d46556b6a89f066cf2ec167",
       "6b825f1e22de407255e338fb674a7fc7d55523a0142cb9c992438f3f041a7064",
       "6bd0dd0138d23cfc58c0ed177b2f916e4a01b3943bc3ef8101d8c52a7d95a3bd",
       "7e7522ca1e61b901e963507f25f86146eba7ed6acde291d6bdddb9b057a4cad9",

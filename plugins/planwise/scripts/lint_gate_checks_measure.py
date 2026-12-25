@@ -8,7 +8,8 @@ load a second copy that imports this module half-initialised. Each check takes
 the lint context duck-typed and builds its finding with the same six keys the
 linter's ``make_finding`` writes. The sibling modules ``lint_gate_checks_verify``,
 ``lint_gate_checks_commands`` and ``lint_gate_checks_dispatch`` supply the task-file
-reader, the command tokeniser and the Required Context row reader.
+reader, the project-root finder, the command tokeniser and the Required Context row
+reader.
 
 Each docstring states the predicate, the input, the severity and what the check
 cannot see. Exit contract at the linter level: a finding at ERROR exits 2, a finding
@@ -69,20 +70,29 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from lint_gate_checks_commands import (
+    _BASE_OPERAND_RE as _PINNED_OPERAND_RE,
+)
+from lint_gate_checks_commands import (
     _command_pipelines,
     _diff_parts,
     _git_part,
     _git_subcommand,
+    _grep_has,
     _grep_pattern_and_target,
     _is_count_stage,
+    _pipelines,
+    _short_flags,
+    _tokens,
 )
 from lint_gate_checks_dispatch import _required_context_rows
+from lint_gate_checks_ownset import _asserts_empty
 from lint_gate_checks_plan import _output_paths
 from lint_gate_checks_verify import (
     SEVERITY_ERROR,
     SEVERITY_UNCERTAIN,
     SEVERITY_WARNING,
     _finding,
+    _project_root,
     _task_files,
     _unfenced,
 )
@@ -118,13 +128,32 @@ _BASE_TOKEN_RE = re.compile(
 )
 _LITERAL_BASE_RE = re.compile(r"(?<!\$)\{(?:\w*_)?base(?:[-_](?:sha|commit))?\}", re.IGNORECASE)
 _CAT_FILE_RE = re.compile(r"cat-file\s+-\w*e\b")
+# Read over a stage's words joined by spaces, to find a redirect of stdout. A
+# ``<base-sha>`` or ``<write paths>`` placeholder and a redirect of stderr are removed
+# first, so a ``>`` that is left writes the output to a file.
+_PLACEHOLDER_RE = re.compile(r"<[^\s<>](?:[^<>]*[^\s<>])?>")
+_STDERR_REDIRECT_RE = re.compile(r"(?<!\S)2>>?(?:&\d)?")
+# A literal commit id as a diff operand, the form Check 21 accepts as a base.
+_COMMIT_ID_RE = re.compile(r"^[0-9a-f]{7,40}(?:\.\.\.?\S*)?$")
+# A ``tr`` argument that names the newline, and a ``sed`` script that is one substitution.
+_NEWLINE_SPELLINGS = ("\\n", "\\012", ":space:", ":cntrl:")
+_SED_SUBSTITUTION_RE = re.compile(r"^s(\W)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[gIi0-9]*$")
+# The one gate shape Checks 49 and 50 ask for, as their messages quote it.
+_UNION_COUNT_GATE = (
+    "{ git diff --name-only <base-sha> -- <paths>; "
+    "git ls-files --others --exclude-standard -- <paths>; } | sort -u | wc -l"
+)
 # Reading (c) of Check 50: a ``$NAME`` or ``${NAME...}`` operand of a git stage. The
 # third group is the operator of a braced form: ``-``, ``=`` and ``?`` (with or without
 # ``:``) give a default or stop the shell, so that reference is never empty.
 _SHELL_VAR_RE = re.compile(r"\$(\{)?([A-Za-z_]\w*)(:?[-=?])?")
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
-# Names the shell itself sets in every Bash call, so they are never empty.
-_SHELL_SET_NAMES = frozenset({"PWD", "OLDPWD", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "PATH", "SHELL"})
+# Names the shell itself sets in every Bash call, and the names a Windows profile
+# sets that Git Bash passes to every command, so they are never empty.
+_SHELL_SET_NAMES = frozenset({
+    "PWD", "OLDPWD", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "PATH", "SHELL",
+    "LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMDATA", "SYSTEMROOT", "WINDIR",
+})
 # Names the environment of the call sets: the Claude Code harness (``CLAUDE_PROJECT_DIR``,
 # ``CLAUDE_PLUGIN_ROOT``) and a CI runner (``GITHUB_SHA``, ``RUNNER_TEMP``, ``CI``).
 _ENVIRONMENT_NAME_RE = re.compile(r"^(?:CLAUDE_|GITHUB_|RUNNER_)\w+$|^CI$")
@@ -278,15 +307,6 @@ def _column(header, word: str):
     return None
 
 
-def _project_root(start: Path):
-    """The nearest directory at or above ``start`` that holds ``cloned-repos`` or
-    ``planwise/config.yaml``, else None."""
-    for base in (start, *start.parents):
-        if (base / "cloned-repos").is_dir() or (base / "planwise" / "config.yaml").is_file():
-            return base
-    return None
-
-
 def _resolve(task_dir: Path, rel: str):
     """Resolve a cited path against the task file's folder, then the project root."""
     candidate = Path(rel)
@@ -336,7 +356,7 @@ def measure_summary(context) -> dict:
     and ``measured``, and the printable ``line``. ``measured`` of 0 with rows examined
     reads as NOT CHECKED."""
     examined = skipped = 0
-    for _rel, _n, _line, _text, resolved, _kib, _tokens in _size_rows(context):
+    for _rel, _n, _line, _text, resolved, _kib, _count in _size_rows(context):
         examined += 1
         if resolved is None:
             skipped += 1
@@ -434,10 +454,125 @@ def _diff_piped_to_matcher(command) -> bool:
     return False
 
 
+def _redirect_pipelines(command) -> list:
+    """The pipelines of ``command`` with each quoted or escaped ``>`` replaced, so a
+    ``>`` left in a word is a redirect. The tokeniser drops quotes and escapes."""
+    out: list = []
+    quote = None
+    escaped = False
+    for char in command.command:
+        if char == ">" and (quote or escaped):
+            out.append("\ue0a7")
+        else:
+            out.append(char)
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif char == quote:
+            quote = None
+        elif quote is None and char in "'\"":
+            quote = char
+    tokens = _tokens("".join(out))
+    return _pipelines(tokens) if tokens else []
+
+
+def _without_assignments(stage):
+    """A stage from its command word on: ``LC_ALL=C sort`` reads as ``sort``."""
+    start = 0
+    while start < len(stage) - 1 and _ASSIGNMENT_RE.match(stage[start]):
+        start += 1
+    return stage[start:]
+
+
+def _writes_to_file(stage) -> bool:
+    """True when the stage sends its output to a file: a stdout redirect, glued to a
+    word or not, or ``sort -o``."""
+    if stage[0] == "sort" and ("o" in _short_flags(stage) or any(t.startswith("--output") for t in stage)):
+        return True
+    return ">" in _STDERR_REDIRECT_RE.sub("", _PLACEHOLDER_RE.sub("", " ".join(stage)))
+
+
+def _drops_lines(stage) -> bool:
+    """True when a stage behind a listing may hand on fewer lines than it read. A stage
+    of a command this does not know counts as one that may."""
+    word = stage[0]
+    if word in ("sort", "wc", "cat", "tee"):
+        return False
+    if word == "uniq":
+        return bool(set("udD") & set(_short_flags(stage))) or bool({"--unique", "--repeated"} & set(stage))
+    if word == "grep":
+        return not _is_count_stage(stage) or _grep_has(stage, "v", "--invert-match")
+    if word == "tr":
+        return any(spelling in arg for arg in stage[1:] for spelling in _NEWLINE_SPELLINGS)
+    if word == "sed":
+        scripts = [arg for arg in stage[1:] if not arg.startswith("-")]
+        quiet = "n" in _short_flags(stage) or bool({"--quiet", "--silent"} & set(stage))
+        return quiet or not scripts or not all(map(_SED_SUBSTITUTION_RE.match, scripts))
+    return True
+
+
+def _hands_on(listing, later) -> bool:
+    """True when the output of the ``listing`` stage reaches the end of its pipeline
+    whole or counted: no stage up to the first count drops a line, and no stage writes
+    to a file. A stage after the count only shapes the number."""
+    for stage in later:
+        if _drops_lines(stage):
+            return False
+        if _is_count_stage(stage):
+            break
+    return not any(_writes_to_file(stage) for stage in (listing, *later))
+
+
+def _shows_the_span(diff_stage, later, command) -> bool:
+    """True when a listing that is handed on whole says how many files the diff spans.
+    A count always does. A printed listing does when the diff has a recorded base and
+    the note beside it does not expect an empty reading."""
+    if any(_is_count_stage(stage) for stage in later):
+        return True
+    operands = _diff_parts(diff_stage)[1]
+    return any(_PINNED_OPERAND_RE.search(operand) for operand in operands) and not _asserts_empty(command)
+
+
+def _lists_spanned_files(command) -> bool:
+    """True when the command prints or counts the files of a ``git diff --name-only``.
+    The diff feeds only stages that keep every line, up to a count. Inside a ``{ ...; }``
+    group, as in the union with ``git ls-files --others``, the same holds for the stages
+    after the group's closing ``}``."""
+    grouped = False
+    listed: list = []  # (diff stage, the stages behind it) for each listing of the group
+    for stages in _redirect_pipelines(command):
+        head = stages[0]
+        if head[0] == "{":
+            grouped, listed = True, []
+        elif grouped and head[0] == "}":
+            grouped = False
+            after = [_without_assignments(stage) for stage in stages[1:]]
+            if _hands_on(head, after) and any(
+                _shows_the_span(diff, [*inner, *after], command) for diff, inner in listed
+            ):
+                return True
+            continue
+        for index, stage in enumerate(stages):
+            if _diff_parts(stage) is None or "--name-only" not in stage:
+                continue
+            later = [_without_assignments(behind) for behind in stages[index + 1:]]
+            if not _hands_on(stage, later):
+                continue
+            if grouped:
+                listed.append((stage, later))
+            elif _shows_the_span(stage, later, command):
+                return True
+    return False
+
+
 def _carries_count(commands) -> bool:
     """True when a command of the block holds a ``status --porcelain`` untracked count
-    or a ``--name-only`` file count: a diff or status stage followed by a count stage."""
+    or a spanned-file count: a ``--name-only`` listing or count that
+    ``_lists_spanned_files`` accepts."""
     for command in commands:
+        if _lists_spanned_files(command):
+            return True
         for stages in _command_pipelines(command):
             for index, stage in enumerate(stages):
                 later = stages[index + 1:]
@@ -448,17 +583,14 @@ def _carries_count(commands) -> bool:
                     s[0] in _MATCHERS for s in later
                 ):
                     return True
-                if stage[at] == "diff" and "--name-only" in stage and any(
-                    _is_count_stage(s) for s in later
-                ):
-                    return True
     return False
 
 
 def _check49_diff_matcher_without_counts(context) -> list:
     """Check 49 -- a gate block pipes ``git diff`` into a matcher (``grep`` or ``wc``) and
     the same block carries neither a ``git status --porcelain`` untracked count nor a
-    ``--name-only`` file count (measurement-discipline.md §8.7). The matcher then
+    ``--name-only`` file count or listing, plain or in a ``{ ...; } | sort -u`` union
+    with ``git ls-files --others`` (measurement-discipline.md §8.7). The matcher then
     counts lines of a diff that never lists an untracked file and never says how many
     files the diff spanned, so an empty result reads as clean. A block is the Before
     or After group of one task file. ERROR. It overlaps Check 18 and Check 21 only
@@ -477,10 +609,10 @@ def _check49_diff_matcher_without_counts(context) -> list:
                 check=49, severity=SEVERITY_ERROR, file=command.file, line=command.line,
                 command=command.command,
                 message=(
-                    "This gate pipes git diff into a matcher and its block holds no git status "
-                    "--porcelain untracked count and no --name-only file count. An untracked "
-                    "file never reaches the diff, so an empty result reads as clean. Add both "
-                    "counts to the block (measurement-discipline.md, §8.7)"
+                    "This gate pipes git diff into a matcher and its block holds no spanned-file "
+                    "count and no git status --porcelain untracked count. An untracked file never "
+                    "reaches the diff, so an empty result reads as clean. Add the union count to "
+                    f"the block: {_UNION_COUNT_GATE} (gate-diff-baseline-pinning.md, §8.5)"
                 ),
             ))
     return findings
@@ -490,7 +622,9 @@ def _base_diff_command(command) -> bool:
     for stages in _command_pipelines(command):
         for stage in stages:
             parts = _diff_parts(stage)
-            if parts is not None and any(_BASE_TOKEN_RE.match(op) for op in parts[1]):
+            if parts is not None and any(
+                _BASE_TOKEN_RE.match(op) or _COMMIT_ID_RE.match(op) for op in parts[1]
+            ):
                 return True
     return False
 
@@ -502,8 +636,10 @@ def _check50_base_gate_unresolved_or_uncounted(context) -> list:
     holds the literal placeholder ``{BASE}``: the base may not resolve, and a diff
     against an unresolved base reads empty. The lower-case spellings count too:
     ``$base_sha``, ``<base-sha>`` and ``{base_sha}``. A braced shell variable such as
-    ``${BASE}`` is a variable, not a literal placeholder. (b) A block holds a ``$..._BASE`` diff and no
-    spanned-file count (``--name-only`` piped to a count, or a ``status --porcelain``
+    ``${BASE}`` is a variable, not a literal placeholder. (b) A block holds a diff on a
+    ``$..._BASE``, a base slot or a literal commit id and no
+    spanned-file count (a ``--name-only`` listing, printed or counted, alone or in a
+    ``{ ...; } | sort -u`` union with ``git ls-files --others``, or a ``status --porcelain``
     count), so a diff that spans nothing looks like a clean one. A diff already
     reported by Check 49 is not reported again. Check 21 reports an unpinned or
     unscoped diff and Check 29 reports a base nobody pins, so neither is repeated
@@ -570,9 +706,9 @@ def _check50_base_gate_unresolved_or_uncounted(context) -> list:
                     command=command.command,
                     message=(
                         "This base-pinned diff gate sits in a block with no spanned-file count. "
-                        "A diff that spans no file reads like a clean one. Add git diff "
-                        "--name-only piped to wc -l, or a git status --porcelain count, to the "
-                        "block (measurement-discipline.md, §8.7)"
+                        "A diff that spans no file reads like a clean one. Add the union count, "
+                        "or a git status --porcelain count, to the block: "
+                        f"{_UNION_COUNT_GATE} (gate-diff-baseline-pinning.md, §8.5)"
                     ),
                 ))
                 break

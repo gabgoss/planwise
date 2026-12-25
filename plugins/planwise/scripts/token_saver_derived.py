@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import token_saver_writeback as writeback  # for the one settle-pass limit, read at each use
+from markdown_parser import PLAN_TIME_FLAG
 from read_limits import bytes_per_token
 from token_saver_scan import (
     _clean_file_cell,
@@ -118,7 +119,6 @@ def _write_orchestration(buf: _Buffers, report: dict, orch: Path,
                               "Session Task List", total_required=True)
 
 
-PLAN_TIME_FLAG = "(plan-time estimate)"
 _ROLE_RANK = {"READ": 0, "EDIT": 1, "CREATE": 2}
 _SURFACE_COLUMNS = ["path", "role", "kib", "~tokens", "cited by"]
 _SURFACE_LABEL = "**Session surface:**"
@@ -262,7 +262,8 @@ def surface_entries(tasks: list[tuple[Path, str]], plan_files: list[tuple],
     cell, ~Tokens cell) of the Orchestration and Recovery files, with None
     cells for no figure. An entry is {"path", "role", "kib", "tokens", "by"}.
     `tokens` is None when no row carries a figure. A path takes the highest
-    figure any citing row carries, and the KiB cell of that row.
+    figure any citing row carries and the KiB cell of that row. It is flagged as a
+    plan-time estimate only when every row with that figure is flagged.
     """
     numbered = sorted(((_surface_number(text, path), path, text) for path, text in tasks),
                       key=lambda t: (t[0] is None, t[0] or 0, t[1].name))
@@ -272,9 +273,9 @@ def surface_entries(tasks: list[tuple[Path, str]], plan_files: list[tuple],
     entries: dict[str, dict] = {}
 
     def add(key: str, kib: str | None = None, tokens: str | None = None,
-            role: str = "READ", by: str | None = None) -> None:
+            role: str = "READ", by: str | None = None, estimated: bool = False) -> None:
         entry = entries.setdefault(key, {"path": key, "role": "READ", "kib": "0.0",
-                                         "tokens": None, "by": []})
+                                         "tokens": None, "by": [], "estimated": False})
         if by is not None and by not in entry["by"]:
             entry["by"].append(by)
         if _ROLE_RANK.get(role, 0) > _ROLE_RANK[entry["role"]]:
@@ -282,6 +283,9 @@ def surface_entries(tasks: list[tuple[Path, str]], plan_files: list[tuple],
         value = _parse_token_cell(tokens) if tokens is not None else None
         if value is not None and (entry["tokens"] is None or value > entry["tokens"]):
             entry["tokens"], entry["kib"] = value, (kib or "").strip() or "0.0"
+            entry["estimated"] = estimated
+        elif value is not None and value == entry["tokens"] and entry["estimated"] and not estimated:
+            entry["kib"], entry["estimated"] = (kib or "").strip() or "0.0", False
 
     for name, kib, tokens in plan_files:
         add(name, kib, tokens, by="orchestrator")
@@ -308,14 +312,14 @@ def surface_entries(tasks: list[tuple[Path, str]], plan_files: list[tuple],
                 continue
             whole = len(cells) == len(header)  # a shifted row names its path and no figure
             kib, tokens, role = (cells[i] if whole and i is not None else None for i in columns)
-            add(key, kib, tokens, _counted_role(role or ""), label)
+            add(key, kib, tokens, _counted_role(role or ""), label, (role or "").endswith(PLAN_TIME_FLAG))
     out = list(entries.values())
     return out[:fixed] + sorted(out[fixed:], key=lambda e: e["path"])
 
 
 def surface_row(entry: dict) -> str:
     """One table row of the block."""
-    flagged = entry["role"] == "CREATE" or entry["tokens"] is None
+    flagged = entry["role"] == "CREATE" or entry["tokens"] is None or entry["estimated"]
     role = f"{entry['role']} {PLAN_TIME_FLAG}" if flagged else entry["role"]
     path = entry["path"].replace("|", "\\|")
     return (f"| `{path}` | {role} | {entry['kib']} | {_fmt_k(entry['tokens'] or 0)} "

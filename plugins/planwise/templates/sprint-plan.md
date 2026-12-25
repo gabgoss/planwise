@@ -157,7 +157,7 @@ A guardrail is a safety promise this plan makes. Take each one from the Master P
 
 Quote the gate in the Failing Gate cell: the Success Criterion's own text, or the command. Never cite a criterion by its number alone. A number points at a different gate once a criterion is added or reordered.
 
-A row that names no step or no gate is a defect. Add the missing step or gate. Or drop the promise and record why in the Change Log. A promise with no step has no control, and a promise with no gate fails silently. See `references/rule-authoring.md` section 7.6 (Reviewer Check 135).
+A row that names no step or no gate is a defect. Add the missing step or gate. Drop the promise only when a real constraint forces it: an interface external consumers depend on, an irreversible boundary, or a deadline or budget the user confirmed. Record the constraint and the residual risk in the Change Log. A promise with no step has no control, and a promise with no gate fails silently. See `references/rule-authoring.md` section 7.6 (Reviewer Check 135) and `references/do-the-hard-things.md`.
 
 When this sprint states no safety promise, keep the heading and write this one line, so an absent section never reads as clean:
 

@@ -183,6 +183,7 @@ def run_glob_call(params, cwd=None, timeout=DEFAULT_TIMEOUT_SECONDS):
 
     return {
         "executed": True,
+        "searched": seen,
         "returncode": 0 if found else 1,
         "stdout": "".join(line + "\n" for line in sorted(found)),
         "stderr": f"searched {seen} files\n",
