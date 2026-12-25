@@ -25,7 +25,8 @@ the copy and changes nothing. With `--supersede`, the copy of an unfinished atte
 because no repository was there yet. It changes no other byte. A repository that the plan created
 gets the empty tree, so all of it is reviewed. With `--refresh` it also moves each base to the
 current commit, for a plan that starts later than its capture, and names the changes that nobody
-committed. It refuses that once a session of the plan has started.
+committed. It writes its own moment on a `**Refreshed:**` line, and later lookups take that one in
+place of the capture's. It refuses that once a session of the plan has started.
 
 These three commands hold a lock on the copy, so two of them never lose each other's words. The
 system frees the lock when a process ends, also after a crash.
@@ -164,7 +165,7 @@ _BEGIN_RE = re.compile(r"(?:\A|(?<=[\r\n]))[ \t]*" + re.escape(BEGIN_LINE) + r"[
 _ABBREV_RE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
 _BASE_RE = re.compile(r"\*\*Base commit:\*\* `(.+)` (?:([0-9a-f]{40,64})( \(guessed(?:: (.*))?\))?|none \((.*)\))")
 _SOURCE_RE = re.compile(r"\*\*Source:\*\* (request|design|item) `.*`(?: \(added [0-9-]{10}\))?")
-_CAPTURED_RE = re.compile(r"\*\*Captured:\*\* ([0-9]{4}-[0-9]{2}-[0-9]{2})( [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4})?")
+_CAPTURED_RE = re.compile(r"\*\*(Captured|Refreshed):\*\* ([0-9]{4}-[0-9]{2}-[0-9]{2})( [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4})?")
 _HELD_RE = re.compile(r"none \(not a git repository; it held ([0-9]+) files at the start\)")
 _PATH_IN_ERROR_RE = re.compile(r"(?::|\bat|\bin)?\s+(?:['\"]|\S*[\\/]).*")
 _STATUS_RE = re.compile(r"\*\*(?:Session )?Status:\*\*[ \t]*(.*)")
@@ -773,6 +774,12 @@ def _near(path: Path) -> "Path | None":
     return next((folder for folder in (path, *path.parents) if folder.is_dir()), None)
 
 
+def _has_git(folder: Path) -> bool:
+    """True when `folder` holds a `.git`. False too for a folder that the user may not enter, where
+    `Path.exists` raises before Python 3.14."""
+    return os.path.exists(folder / ".git")
+
+
 def _commit_at(path: Path) -> str:
     """The base commit for `path`. A planned folder has the one of its nearest existing parent. A
     path that git ignores has none, because no diff of that repository can show it."""
@@ -782,9 +789,36 @@ def _commit_at(path: Path) -> str:
     return IGNORED if _is_left_out(near, path) else _head_commit(near)
 
 
+# What `_open_repo` found per folder while one command runs, or None outside a command. A command
+# asks for the same folder many times, creates no repository, and each answer costs a process.
+_opened: "dict[Path, tuple[Path | None, str]] | None" = None
+
+
+@contextlib.contextmanager
+def _remembering_repos():
+    """Ask git once per folder for the length of one command."""
+    global _opened
+    before, _opened = _opened, {}
+    try:
+        yield
+    finally:
+        _opened = before
+
+
 def _open_repo(folder: Path) -> "tuple[Path | None, str]":
     """(the top folder of the repository that holds `folder`, the reason why git cannot open it).
     Both are empty for a folder in no repository."""
+    if _opened is None:
+        return _ask_for_repo(folder)
+    if folder not in _opened:
+        found = _ask_for_repo(folder)
+        if found[1]:  # a call that failed may succeed the next time
+            return found
+        _opened[folder] = found
+    return _opened[folder]
+
+
+def _ask_for_repo(folder: Path) -> "tuple[Path | None, str]":
     try:
         done = _git(folder, "rev-parse", "--show-toplevel")
     except GitFailed as exc:
@@ -823,8 +857,16 @@ class _Layout:
             return path.as_posix()
 
     def folder(self, label: str) -> Path:
-        path = (self.root / label).resolve()
-        return path if self.shares(path) else (self.anchor / label).resolve()
+        path, beside = ((root / label).resolve() for root in (self.root, self.anchor))
+        return path if self.shares(path) and not self._is_only_in_main(path, beside) else beside
+
+    def _is_only_in_main(self, path: Path, beside: Path) -> bool:
+        """True for a nested repository of the main checkout that this worktree lacks. A folder of
+        the project itself that the worktree lacks was deleted there, and its label stays."""
+        if self.main_top is None or path.exists() or not beside.is_dir():
+            return False
+        top = _open_repo(beside)[0]
+        return top is not None and top != self.main_top and top.is_relative_to(self.main_top)
 
     def holds(self, path: Path) -> bool:
         """True when a label leads somewhere: to a path that exists, or to a planned or deleted one
@@ -884,7 +926,7 @@ def _find_repos(layout: _Layout, known: "list[Path]", folders) -> "tuple[list[Pa
         top, reason = _open_repo(near)
         if reason:
             notes.append(f"note: git cannot open the repository of {path.as_posix()} ({reason}), so the review cannot see it")
-            target = next((folder for folder in (near, *near.parents) if (folder / ".git").exists()), near)
+            target = next((folder for folder in (near, *near.parents) if _has_git(folder)), near)
             if target not in (*known, *found):
                 found.append(target)
                 tops[target] = target  # no other folder belongs to it
@@ -1434,13 +1476,27 @@ class _Captured:
 
 
 def _capture_time(header) -> _Captured:
-    match = next(filter(None, (_CAPTURED_RE.fullmatch(line.strip()) for line in header)), None)
+    """The moment of the capture, or of the last refresh, which moved every base to its own moment.
+    What anybody did between the two is no work of the plan."""
+    times = list(filter(None, (_CAPTURED_RE.fullmatch(line.strip()) for line in header)))
+    match = next((time for time in times if time.group(1) == "Refreshed"), times[0] if times else None)
     if match is None:
         return _Captured()
-    if not match.group(2):
-        return _Captured(match.group(1))
-    moment = datetime.datetime.strptime("".join(match.groups()), "%Y-%m-%d %H:%M:%S %z")
-    return _Captured(match.group(1), int(moment.timestamp()))
+    _name, day, clock = match.groups()
+    if not clock:
+        return _Captured(day)
+    moment = datetime.datetime.strptime(day + clock, "%Y-%m-%d %H:%M:%S %z")
+    return _Captured(day, int(moment.timestamp()))
+
+
+def _note_refresh(pieces: "list[str]") -> None:
+    """Write the moment of this refresh into the header, in place of the one of an earlier refresh."""
+    line = f"**Refreshed:** {_now()}"
+    at = next((i for i in range(0, len(pieces), 2) if pieces[i].startswith("**Refreshed:**")), None)
+    if at is None:
+        _insert_lines(pieces, [line], "**Captured:**")
+    else:
+        pieces[at] = line
 
 
 def _repo_top(path: Path) -> "Path | None":
@@ -1464,7 +1520,10 @@ def _is_elsewhere(base: _Base, bases: "list[_Base]", layout: _Layout) -> bool:
     if base.is_none or top is None or base.path in (layout.root, top):
         return False
     listed = _git_bytes(top, "ls-files", "-s", "-z", "--", f":(literal){base.path.as_posix()}")
-    if listed.startswith(b"160000 ") or _is_left_out(_near(base.path), base.path):
+    # A submodule is the one entry of its own path. A folder can also hold one, among its files.
+    _mode, _tab, first = listed.split(b"\0")[0].partition(b"\t")
+    here = os.path.normcase(_git_path(first)) == os.path.normcase(base.path.relative_to(top).as_posix())
+    if (listed.startswith(b"160000 ") and here) or _is_left_out(_near(base.path), base.path):
         return True
     if base.commit not in EMPTY_TREES and _holds_commit(top, base.commit):
         return False
@@ -1657,7 +1716,9 @@ def _add_bases(copy: Path, folders, config: dict, refresh: bool) -> "tuple[list[
     if new:
         _insert_lines(pieces, [base.text() for base in new], "**Base commit:**")
     done += [f"added: {base.label} {base.commit}" for base in new]
-    if done or counted:
+    if refresh:
+        _note_refresh(pieces)  # last, because it can add a line, and `base.line` counts the lines
+    if done or counted or refresh:
         _write_copy(copy, pieces, blocks)
     return [*(done or ["nothing was missing"]), *kept, *notes], [*bases, *new]
 
@@ -1875,7 +1936,7 @@ def _is_planwise_repo(folder: Path, config: dict) -> bool:
 def _own_folders(bases: "list[_Base]", path: Path) -> "list[Path]":
     """The folders of the other bases that have a diff or a repository of their own. A folder that
     has neither, such as an ignored one, stays a part of the repository around it."""
-    return [base.path for base in bases if base.path != path and (not base.is_none or (base.path / ".git").exists())]
+    return [base.path for base in bases if base.path != path and (not base.is_none or _has_git(base.path))]
 
 
 def _excluded(folder: Path, config: dict, plan_folder: Path, named: "list[Path]") -> "list[str]":
@@ -1900,7 +1961,7 @@ def _count_files(folder: Path, left_out: "list[Path]") -> int:
     count = 0
     for place, folders, files in os.walk(folder):
         here = Path(place)
-        folders[:] = [name for name in folders if here / name not in left_out and not (here / name / ".git").exists()]
+        folders[:] = [name for name in folders if here / name not in left_out and not _has_git(here / name)]
         count += sum(here / name not in left_out for name in files)
     return count
 
@@ -1918,7 +1979,7 @@ def _at_repo_borders(folder: Path, excluded: "list[str]", index: Path) -> "tuple
         above = ["/".join(parts[:n]) for n in range(1, len(parts))]
         if any(place in excluded for place in above):
             continue
-        border = next((place for place in above if place in tracked or (folder / place / ".git").exists()), None)
+        border = next((place for place in above if place in tracked or _has_git(folder / place)), None)
         borders[border or path] = None
         # An ignored repo is no part of the change, so nobody misses it.
         if border and (border in tracked or not _is_ignored(folder, border, index)):
@@ -2200,16 +2261,19 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
             result.notes.append((base.label, (
                 f"note: the search for nested repositories in the ignored folders of {base.label} "
                 f"stopped after {NESTED_ENTRIES} entries, so one can be missing here")))
-        for path in dict.fromkeys((*open_repos, *ignored)):
+        # The first checkout of a repository stands for it, so its linked worktrees come last.
+        for path in sorted(dict.fromkeys((*open_repos, *ignored)), key=lambda path: not os.path.isdir(path / ".git")):
             if any(other.path == path for other in bases) or any(path.is_relative_to(place) for place in hidden):
                 continue
             label = layout.label(path)
             try:
-                if _common_folder(path) in shared:
+                common = _common_folder(path)
+                if common in shared:
                     continue  # another worktree of a repository that is compared already
                 commit, why = _first_base(path, captured)
                 if commit in EMPTY_TREES and _commit_at(path) not in EMPTY_TREES:
                     bases.append(_Base(-1, label, commit, path, why))
+                    shared.add(common)
                 elif path in ignored and _changed_since(path, captured, _excluded(path, config, plan_folder, [])):
                     result.changed.append((label, IGNORED_REPO))
             except GitFailed as exc:
@@ -2234,7 +2298,7 @@ def _nested_places(folder: Path) -> "tuple[list[Path], list[Path]]":
     seen = [entry[:-1] for entry in listed("--others", "--exclude-standard") if entry.endswith(b"/")]
     seen += [entry.split(b"\t", 1)[1] for entry in listed("-s") if entry.startswith(b"160000 ")]
     ignored = [entry[:-1] for entry in listed("--others", "--ignored", "--exclude-standard", "--directory") if entry.endswith(b"/")]
-    return ([path for path in (folder / _git_path(name) for name in seen) if (path / ".git").exists()],
+    return ([path for path in (folder / _git_path(name) for name in seen) if _has_git(path)],
             [folder / _git_path(name) for name in ignored])
 
 
@@ -2245,7 +2309,7 @@ def _search_repos(folders: "list[Path]", left: int) -> "tuple[list[Path], int]":
     for depth in range(NESTED_DEPTH + 1):
         below = []
         for folder in level:
-            if (folder / ".git").exists():
+            if _has_git(folder):
                 found.append(folder)
                 continue
             if depth == NESTED_DEPTH:
@@ -2841,6 +2905,20 @@ def _run_add_repo(args, config: dict) -> int:
     return DONE
 
 
+@_remembering_repos()
+def _run_command(args, config: dict) -> int:
+    if args.command == "capture":
+        return _run_capture(args, config)
+    if args.command == "add-request":
+        return _run_add_request(args, config)
+    if args.command == "add-repo":
+        return _run_add_repo(args, config)
+    plan = _find_plan(args.plan)
+    if args.command == "packet":
+        return packet(plan, config)
+    return check(plan, config, args.packet, args.source, args.free_slots)
+
+
 def _fix_stdout() -> None:
     encoding = getattr(sys.stdout, "encoding", None)
     if encoding and encoding.lower() != "utf-8" and hasattr(sys.stdout, "reconfigure"):
@@ -2857,16 +2935,7 @@ def main() -> int:
         print(f"error: {reason}")
         return USAGE
     try:
-        if args.command == "capture":
-            return _run_capture(args, config)
-        if args.command == "add-request":
-            return _run_add_request(args, config)
-        if args.command == "add-repo":
-            return _run_add_repo(args, config)
-        plan = _find_plan(args.plan)
-        if args.command == "packet":
-            return packet(plan, config)
-        return check(plan, config, args.packet, args.source, args.free_slots)
+        return _run_command(args, config)
     except CaptureRefused as exc:
         for line in (*exc.details, f"refused: {exc}"):
             print(line)

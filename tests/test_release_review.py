@@ -104,9 +104,9 @@ class Project:
 
     def init(self, repo):
         self.git("init", "-q", repo=repo)
-        for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false"),
-                           ("core.autocrlf", "false")):
-            self.git("config", key, value, repo=repo)
+        with open(Path(repo) / ".git" / "config", "a", encoding="utf-8", newline="\n") as config:
+            # One write in place of four git calls, because each test makes several repositories.
+            config.write("[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n")
         self.commit(repo)
 
     def commit(self, repo=None):
@@ -1054,6 +1054,99 @@ class RepositoriesTest(ReviewCase):
         self.assertEqual(self.add(project)[1][0], f"filled: . {EMPTY_TREE}")
         self.assertEqual(self.add(project), (0, ["nothing was missing"]))
 
+    def test_nested_repository_that_only_the_main_checkout_holds(self):
+        """Its label leads from a worktree to the main checkout, where the repository is."""
+        project = self.project(nested=True)
+        main, kit = project.root, project.nested
+        tree = main / ".claude" / "worktrees" / "one"
+        project.git("worktree", "add", "-q", str(tree))
+        project.root, project.planwise = tree, tree / "planwise"
+        project.plan, project.config = project.planwise / "Plans" / "Sample", project.planwise / "config.yaml"
+        code, lines = project.capture("--folder", kit)
+        self.assertEqual((code, self.bases(project)), (0, [".", "libs/engine"]), lines)
+        self.assertEqual(self.add(project, "--folder", kit), (0, ["nothing was missing"]))
+        (kit / "core.py").write_text("work\n", encoding="utf-8")
+        self.assertEqual(self.packet_files(project), ["engine/core.py"])
+        # A repository of the worktree itself wins, and so does a folder that the worktree deleted.
+        layout = rr._Layout(tree)
+        self.assertEqual(layout.folder("src"), tree / "src")
+        shutil.rmtree(tree / "src")
+        self.assertEqual(layout.folder("src"), tree / "src")
+        (tree / "libs" / "engine").mkdir(parents=True)
+        self.assertEqual(layout.folder("libs/engine"), tree / "libs" / "engine")
+
+    def test_work_between_the_capture_and_the_start_is_no_work_of_the_plan(self):
+        """The refresh at the start of the plan is the moment that later lookups compare with."""
+        project = self.project(nested=True)
+        project.capture()
+        text = project.requirements.read_text(encoding="utf-8")
+        text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000", text)
+        project.requirements.write_bytes(text.encode())
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2026-03-03T09:00:00Z"}):
+            kit = self.outside(project, "kit")
+            project.write("libs/engine/core.py", "committed before the start\n")
+            project.commit(project.nested)
+        self.assertEqual(self.add(project, "--refresh"), (0, ["nothing was missing"]))
+        head = project.git("rev-parse", "HEAD", repo=kit)
+        project.start()
+        project.write("src/app.py", "two\n")
+        self.assertNotIn("libs/engine", "\n".join(project.packet()[1]))
+        self.assertEqual(self.add(project, "--folder", kit)[1], [
+            f"added: ../kit {head}", f"note: ../kit {rr.HEAD_AS_BASE}"])
+
+    def test_second_refresh_moves_the_time_of_the_first(self):
+        project = self.project()
+        project.capture()
+        for moment in ("2026-03-02 09:00:00 +0000", "2026-03-04 09:00:00 +0000"):
+            with mock.patch.object(rr, "_now", return_value=moment):
+                self.assertEqual(self.add(project, "--refresh"), (0, ["nothing was missing"]))
+            times = [line for line in project.requirements.read_text(encoding="utf-8").splitlines() if line.startswith("**Refreshed:**")]
+            self.assertEqual(times, [f"**Refreshed:** {moment}"])
+
+    def test_refresh_of_a_folder_whose_first_file_is_a_submodule(self):
+        project = self.project()
+        top = self.larger(project)
+        inner = top / "shared" / "aaa"
+        inner.mkdir()
+        (inner / "x.py").write_text("x\n", encoding="utf-8")
+        project.init(inner)
+        project.commit(top)  # git records the nested repository as a commit, as it does a submodule
+        project.capture("--folder", top / "shared")
+        old = project.git("rev-parse", "HEAD", repo=top)
+        (top / "shared" / "b.py").write_text("somebody else\n", encoding="utf-8")
+        project.commit(top)
+        new = project.git("rev-parse", "HEAD", repo=top)
+        self.assertEqual(self.add(project, "--refresh")[1][:2], [f"moved: {label} {old} -> {new}" for label in (".", "../shared")])
+
+    def test_new_repository_with_a_second_worktree_is_compared_once(self):
+        for name in ("libs", "vendor"):  # git ignores the first one
+            with self.subTest(name):
+                project = self.project()
+                project.capture()
+                kit = project.root / name / "z-kit"
+                project.write(f"{name}/z-kit/a.py", "a\n")
+                project.init(kit)
+                project.git("worktree", "add", "-q", str(project.root / name / "a-tree"), repo=kit)
+                files = self.packet_files(project)
+                self.assertEqual([file for file in files if file.endswith("a.py")], [f"{name}/z-kit/a.py"], files)
+                # Git shows a folder that it does not ignore as a nested repository, with a line of its own.
+                self.assertEqual(len(files), 1 if name == "libs" else 2, files)
+
+    def test_folder_that_nobody_may_enter_stops_nothing(self):
+        """A container can own a folder below an ignored one, and a stat in it is refused."""
+        for name in ("a repository", "no repository yet"):
+            with self.subTest(name):
+                project = self.project()
+                if name == "no repository yet":
+                    shutil.move(project.root / ".git", project.root.parent / "old-git")
+                project.write("libs/data/pg/base.db", "rows\n")
+                project.capture()
+                with locked_folder(project.root / "libs" / "data" / "pg"):
+                    self.assertEqual(self.add(project, "--refresh")[0], 0)
+                    if name == "a repository":
+                        project.write("src/app.py", "two\n")
+                        self.assertEqual(self.packet_files(project), ["src/app.py"])
+
     def test_refresh_in_a_worktree_without_the_nested_repository(self):
         for name in ("no folder", "an empty folder"):
             with self.subTest(name):
@@ -1068,8 +1161,9 @@ class RepositoriesTest(ReviewCase):
                 project.plan, project.config = project.planwise / "Plans" / "Sample", project.planwise / "config.yaml"
                 if name == "an empty folder":
                     (tree / "libs" / "engine").mkdir(parents=True)
-                self.assertEqual(self.add(project, "--refresh"), (0, [
-                    f"moved: . {old} -> {new}", "note: libs/engine keeps its base, because git finds another repository there"]))
+                # Without a folder of its own, the label leads to the repository of the main checkout.
+                self.assertEqual(self.add(project, "--refresh"), (0, [f"moved: . {old} -> {new}", *(
+                    ["note: libs/engine keeps its base, because git finds another repository there"] if name == "an empty folder" else [])]))
                 self.assertIn(f"**Base commit:** `libs/engine` {kit}", project.requirements.read_text(encoding="utf-8"))
 
     def test_refresh_moves_a_part_of_a_larger_repository(self):
@@ -1539,61 +1633,46 @@ class LaterBaseTest(ReviewCase):
         self.assertIn("  claim: Requirement 1 is PARTIAL: may be in `libs` (it asks for [fenced text: yes]) (not reviewed in libs)",
                       project.check(folder)[1])
 
-    # One test per order of calls, so that they run side by side.
-    def test_same_base_after_the_packet_alone(self):
-        self.assert_same_base()
+    # Every order of calls, at each of three places. One test per pair, so that they run side by side.
+    ORDERS = ((), ("add",), ("refresh",), ("refresh", "add"), ("add", "refresh"))
+    PLACES = ("in", "beside", "ignored")
 
-    def test_same_base_after_add_repo(self):
-        self.assert_same_base("add")
-
-    def test_same_base_after_refresh(self):
-        self.assert_same_base("refresh")
-
-    def test_same_base_after_refresh_and_add_repo(self):
-        self.assert_same_base("refresh", "add")
-
-    def test_same_base_after_add_repo_and_refresh(self):
-        self.assert_same_base("add", "refresh")
-
-    def assert_same_base(self, *order):
-        """Three places, a new and an older repository, and each named whole or in part."""
-        with self.subTest(order=order):
-            project = self.project()
-            repos = {}
-            for place, parent in (("in", project.root / "svc"), ("beside", project.root.parent), ("ignored", project.root / "libs")):
-                for age in ("new", "old"):
-                    for named in ("whole", "part"):
-                        name = f"{place}-{age}-{named}"
-                        repos[name] = parent / name
-            flags = [part for name, repo in repos.items() for part in ("--folder", repo / "src" if name.endswith("part") else repo)]
-            project.capture(*flags)
-            heads = {}
-            for name, repo in repos.items():
-                (repo / "src").mkdir(parents=True)
-                for file in ("README", "src/a"):
-                    (repo / f"{file}-{name}.py").write_text("one\n", encoding="utf-8")
+    def assert_same_base(self, place, order):
+        """A new and an older repository at one place, and each named whole or in part."""
+        project = self.project()
+        parent = {"in": project.root / "svc", "beside": project.root.parent, "ignored": project.root / "libs"}[place]
+        names = [f"{place}-{age}-{named}" for age in ("new", "old") for named in ("whole", "part")]
+        repos = {name: parent / name for name in names}
+        flags = [part for name, repo in repos.items() for part in ("--folder", repo / "src" if name.endswith("part") else repo)]
+        project.capture(*flags)
+        heads = {}
+        for name, repo in repos.items():
+            (repo / "src").mkdir(parents=True)
+            for file in ("README", "src/a"):
+                (repo / f"{file}-{name}.py").write_text("one\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"} if "-old-" in name else {}):
                 project.init(repo)
-                heads[name] = project.age(repo) if "-old-" in name else project.git("rev-parse", "HEAD", repo=repo)
-            for step in order:
-                # The first session of a plan refreshes without a folder.
-                self.assertEqual(self.add(project, *(["--refresh"] if step == "refresh" else flags))[0], 0)
-            for name, repo in repos.items():
-                (repo / f"README-{name}.py").write_text("two\n", encoding="utf-8")
-                (repo / "src" / f"b-{name}.py").write_text("new\n", encoding="utf-8")
-            code, lines = project.packet()
-            self.assertEqual(code, 0, lines)
-            files = json.loads((Path(lines[0].removeprefix("packet: ")) / "packet.json").read_text(encoding="utf-8"))["files"]
-            for name in repos:
-                with self.subTest(name, order=order):
-                    bases = {line.split()[2] for line in lines if line.startswith("base: ") and name in line}
-                    shown = sorted(path.rsplit("/", 1)[1].split("-", 1)[0] for path in files if path.endswith(f"-{name}.py"))
-                    if name.startswith("in-old") and "add" not in order:  # planned inside the project, and cloned later
-                        self.assertEqual((bases, shown), (set(), []))
-                        self.assertIn(f"not copied: svc/{name}: {rr.UNNAMED_REPO}", lines)
-                    elif "-new-" in name and "refresh" not in order:
-                        self.assertEqual((bases, shown), ({EMPTY_TREE}, ["README", "a", "b"]))
-                    else:
-                        self.assertEqual((bases, shown), ({heads[name]}, ["README", "b"]))
+            heads[name] = project.git("rev-parse", "HEAD", repo=repo)
+        for step in order:
+            # The first session of a plan refreshes without a folder.
+            self.assertEqual(self.add(project, *(["--refresh"] if step == "refresh" else flags))[0], 0)
+        for name, repo in repos.items():
+            (repo / f"README-{name}.py").write_text("two\n", encoding="utf-8")
+            (repo / "src" / f"b-{name}.py").write_text("new\n", encoding="utf-8")
+        code, lines = project.packet()
+        self.assertEqual(code, 0, lines)
+        files = json.loads((Path(lines[0].removeprefix("packet: ")) / "packet.json").read_text(encoding="utf-8"))["files"]
+        for name in repos:
+            with self.subTest(name, order=order):
+                bases = {line.split()[2] for line in lines if line.startswith("base: ") and name in line}
+                shown = sorted(path.rsplit("/", 1)[1].split("-", 1)[0] for path in files if path.endswith(f"-{name}.py"))
+                if name.startswith("in-old") and "add" not in order:  # planned inside the project, and cloned later
+                    self.assertEqual((bases, shown), (set(), []))
+                    self.assertIn(f"not copied: svc/{name}: {rr.UNNAMED_REPO}", lines)
+                elif "-new-" in name and "refresh" not in order:
+                    self.assertEqual((bases, shown), ({EMPTY_TREE}, ["README", "a", "b"]))
+                else:
+                    self.assertEqual((bases, shown), ({heads[name]}, ["README", "b"]))
 
     def test_packet_names_a_base_that_add_repo_guessed(self):
         project = self.project(nested=True)
@@ -1608,6 +1687,16 @@ class LaterBaseTest(ReviewCase):
         self.assertEqual(project.packet()[1][-1], (
             "base guessed: libs/engine: it was added after the plan started, so its base is the commit of that moment, "
             "and work done before that is not reviewed"))
+
+
+def _same_base_test(place, order):
+    return lambda self: self.assert_same_base(place, order)
+
+
+for _order in LaterBaseTest.ORDERS:
+    for _place in LaterBaseTest.PLACES:
+        setattr(LaterBaseTest, f"test_same_base_after_{'_and_'.join(_order) or 'the_packet_alone'}_{_place}",
+                _same_base_test(_place, _order))
 
 
 # --------------------------------------------------- requirement items

@@ -57,6 +57,30 @@ def test_the_cited_heading_exists():
     assert f"[{HEADING}]" in read(PROTOCOL)
 
 
+def test_the_rule_agrees_with_what_the_agent_guard_lets_a_blind_runner_get():
+    guard = read("hooks/agent-guard.ts")
+    assert "a blind task-runner gets only the three fixed messages" in guard
+    rule = section(read(RULE), f"\n## {HEADING}\n", "> [!constraint]")
+    blind = section(rule, "**A blind task.**", "\n\n")
+    assert "dispatch a fresh runner with a checked prompt instead" in blind
+    assert "`**Blind To:**`" in blind and "leave out the added line of step 4" in blind
+    assert "resume" in section(rule, "\n1. ", "\n2. ") and "resume" in section(rule, "\n4. ", "\n5. ")
+
+
+def test_the_record_of_a_correction_keeps_the_old_name():
+    rule = section(read(RULE), f"\n## {HEADING}\n", "> [!constraint]")
+    names = section(rule, "**What counts as the old name.**", "\n\n")
+    assert "a line that records the correction itself" in names and "a flag row" in names
+    assert "`NAME CORRECTION applied: {old} -> {new}; evidence: {evidence}`" in section(rule, "\n5. ", "\n6. ")
+
+
+def test_the_register_row_of_the_bodies_file_is_corrected_too():
+    # A forced rebuild renders the register from the MASTER body, so an old row there comes back.
+    step = section(section(read(RULE), f"\n## {HEADING}\n", "> [!constraint]"), "\n3. ", "\n4. ")
+    assert "Correct the register row first: the `MASTER` body in `{Abbrev}-bodies-plan.md` holds it" in step
+    assert step.index("Never touch a `## Contract Keys` table in that pass") < step.index("Correct the register row first")
+
+
 def test_a_task_the_session_executes_itself_reads_the_runner_rule():
     direct = section(read(HANDLER), "#### DIRECT Mode", "#### DELEGATED Mode")
     assert "fourth case in section 3 of `agents/task-runner.md`" in direct

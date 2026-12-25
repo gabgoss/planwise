@@ -7,7 +7,11 @@ build a second, empty project there. This script copies the main checkout's
 planwise folder and `.claude/rules/planwise/` into the worktree, file by file. It
 never overwrites a file, and it writes nothing in the main checkout.
 
-Some files stay behind. A `__pycache__` folder regenerates. The state files of
+A planwise folder that is a git repository of its own is refused, because the
+commits of a copy would be lost with the worktree.
+
+Some files stay behind. A `__pycache__` folder regenerates, and git data below the
+planwise folder would make a second repository. The state files of
 plan runs, plan chains and backlog loops belong to live runs, and a second copy
 would go stale. A file that the worktree's branch deleted or moved stays gone. A
 model-written feedback draft, with the drafts lock beside it, is read
@@ -32,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
@@ -55,10 +60,14 @@ CONFIG_PRESENT = "config present, nothing copied"
 NO_MAIN_CHECKOUT = "this linked git worktree has no main checkout to copy a planwise config from"
 NO_MAIN_CONFIG = "the main checkout holds no planwise config"
 FLAT_LAYOUT = "the main checkout keeps its planwise config at the project root, nothing copied"
-BROKEN_CONFIG = "the worktree's config.yaml is no readable planwise config, nothing copied"
+OWN_REPOSITORY = ("the main checkout keeps its planwise folder in a git repository of its own, nothing copied, because "
+                  "the commits of a copy would go with the worktree")
+REFUSED_LAYOUTS = (FLAT_LAYOUT, OWN_REPOSITORY)
+BROKEN_CONFIG ="the worktree's config.yaml is no readable planwise config, nothing copied"
 COPIED = "copied"
 DEFAULT_ROOT = "planwise"
-SKIPPED_DIRS = ("__pycache__", "Plan-Runs", "Plan-Chains")
+GIT_ENTRY = ".git"
+SKIPPED_DIRS = (GIT_ENTRY, "__pycache__", "Plan-Runs", "Plan-Chains")
 LOOP_RUNS_DIR = "Backlog-Runs"  # its .json files are loop state, its folders are working notes
 GIT_TIMEOUT = 30
 DRAFTS_LOCK = ".feedback-drafts.lock"
@@ -118,7 +127,7 @@ def _files(folder: Path) -> "list[Path]":
                     and Path(os.path.realpath(os.path.join(here, name))) not in above]
         in_drafts = Path(here) == drafts
         files += [Path(here) / name for name in found
-                  if os.path.exists(os.path.join(here, name))
+                  if name != GIT_ENTRY and os.path.exists(os.path.join(here, name))
                   and not (Path(here).name == LOOP_RUNS_DIR and name.endswith(".json"))
                   and not (in_drafts and (name == DRAFTS_LOCK or _MODEL_DRAFT.fullmatch(name)))]
     return sorted(files, key=lambda path: (path == folder / "config.yaml", path))
@@ -126,10 +135,14 @@ def _files(folder: Path) -> "list[Path]":
 
 def _copy_file(source: Path, dest: Path) -> bool:
     """Copy one file under a temporary name, then rename it, so a stopped copy never leaves a
-    partial file at `dest`. False when another process removed the source meanwhile."""
-    partial = dest.with_name(f".{dest.name}.seed.tmp")
+    partial file at `dest`. False when another process removed the source or wrote `dest` meanwhile."""
+    # The name is this process's own, because two sessions can seed one worktree at the same time.
+    partial = dest.with_name(f".{dest.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.seed.tmp")
     try:
         shutil.copy2(source, partial)
+        if os.path.lexists(dest):  # another seed was faster, and this one never overwrites
+            partial.unlink(missing_ok=True)
+            return False
         replace_retrying(partial, dest)
     except OSError:
         partial.unlink(missing_ok=True)
@@ -212,6 +225,8 @@ def _seed(project_root, planwise_root) -> "tuple[str, list[str]]":
     if config.parent == main:
         # The config's folder is the whole checkout, its other worktrees included.
         return FLAT_LAYOUT, []
+    if os.path.lexists(config.parent / GIT_ENTRY):  # a folder, or the file of a submodule
+        return OWN_REPOSITORY, []
     # The rules go first, because the config marks a finished copy.
     shared = _shared_history(main, root)
     # A config that the branch deleted is still what this copy is for.
@@ -243,8 +258,8 @@ def seed(project_root, planwise_root=None) -> "list[str]":
     config that this script does not copy, so the caller never builds a second project.
     """
     state, copied = _seed(project_root, planwise_root)
-    if state == FLAT_LAYOUT:
-        raise OSError(FLAT_LAYOUT)
+    if state in REFUSED_LAYOUTS:
+        raise OSError(state)
     return copied
 
 

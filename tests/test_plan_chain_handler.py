@@ -398,6 +398,17 @@ class ReviewChainTests(unittest.TestCase):
             with self.subTest(hook=hook[:60]):
                 self.assertEqual(_review_chain_lines_without_condition([hook]), [])
 
+    def test_each_boundary_that_can_hand_off_names_the_prompts_denied_flag(self):
+        # The script passes the flag to the auto run, and only the session can see its own tool list.
+        chain = _read(CHAIN)
+        sites = {"author": _section(chain, "Final Boundary"), "review": self._line(REVIEW_EXIT_PREFIX),
+                 "fix": _section(chain, "Fix Turn")}
+        for stage, text in sites.items():
+            with self.subTest(stage=stage):
+                self.assertIn(f"--stage {stage}", text)
+                self.assertRegex(text, r"[Aa]dd `--prompts-denied`")
+        self.assertEqual(_script_text().count("return hand_off("), len(sites), "another stage hands off")
+
     def test_exit_hook_is_the_last_post_report_item(self):
         text = _read(REVIEW)
         tail = [line for line in text[text.index("### Post-Report Actions"):].splitlines() if line.strip()]

@@ -2,15 +2,16 @@
 
 **Purpose:** Create a new plan following structured development best practices.
 
-This handler spans **three files**, split by step range because the combined text exceeds the Read-tool page cap. Each step keeps its own identifier wherever it lands, so an existing `Step N` reference still names exactly one section — only the filename that holds it changes.
+This handler spans **four files**, split by step range because the combined text exceeds the Read-tool page cap. Each step keeps its own identifier wherever it lands, so an existing `Step N` reference still names exactly one section — only the filename that holds it changes.
 
 | Part | File | Steps / Sections | Topic |
 |---|---|---|---|
 | 1 (this file) | `plan.md` | Config Gate, Required References, Status Field, the Workflow gate, Step 0, Naming Conventions | The config gate, the references to load, the index-shape gate, mode detection, and the naming patterns |
-| 2 | [`plan-Part-2-GatherAndGenerate.md`](plan-Part-2-GatherAndGenerate.md) | Steps 1, 2, 3, 4-7, 8, 8b, 8c | Gather and validate the plan details, create the folder structure, generate the plan files and task files, and validate the token estimates |
+| 2 | [`plan-Part-2-GatherAndGenerate.md`](plan-Part-2-GatherAndGenerate.md) | Steps 1, 2, 3, 4-7 | Gather and validate the plan details, create the folder structure, and generate the plan files |
+| 4, read after Part 2 | [`plan-Part-4-TaskFilesAndEstimates.md`](plan-Part-4-TaskFilesAndEstimates.md) | Steps 8, 8b, 8c | Search the lessons, generate the task files, and validate the token estimates |
 | 3 | [`plan-Part-3-VerifyConfirmAndReview.md`](plan-Part-3-VerifyConfirmAndReview.md) | Steps 8d, 8e, 9, 9a, 9b, 10, Validation Checklist, Deferred Authoring | Update the plans index, populate the Verification Commands, confirm the output, harmonize the pass, gate the plan review, and check completeness |
 
-Reading order by mode: Standard mode reads this file, then Part 2, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, and Part 2 when it follows a Step 3, 4-7, 8 or 8c link. A chain turn, as heading "Step 0: Detect Mode" defines it, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3, 4-7, 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
+Reading order by mode: Standard mode reads this file, then Part 2, then Part 4, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, Part 2 when it follows a Step 3 or 4-7 link, and Part 4 when it follows a Step 8 or 8c link. A chain turn, as heading "Step 0: Detect Mode" defines it, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3 and 4-7, Part 4 for Steps 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
 
 ## Table of Contents
 
@@ -30,7 +31,7 @@ Reading order by mode: Standard mode reads this file, then Part 2, then Part 3. 
 ## Config Gate (Auto-Init Fallback)
 
 0. Read the injected block first. `scripts/skill_preflight.py` renders this gate through the skill's shell line, between `<!-- planwise:plan:begin -->` and `<!-- planwise:plan:end -->`. Route by what the block holds:
-   - A `config:` line and the field lines, no fallback line: take the config path, the five fields and the card fields from the block (`context.plan_authoring`, `token_saver`, `index_shape`, `abbreviations_in_use`, `fill_inventory`), and continue to Required References. Read no file. When the block ends in a `NEXT:` list, the default path follows its numbered commands and sentences in place of re-reading `config.yaml` or the plans index. A ` (default)` suffix marks a value `config.yaml` does not set, and ` (missing on disk)` marks a configured `plugin_root` that does not exist.
+   - A `config:` line and the field lines, no fallback line: take the config path, the five fields and the card fields from the block (`context.plan_authoring`, `context.plan_inline_max_sessions`, `token_saver`, `index_shape`, `abbreviations_in_use`, `fill_inventory`), and continue to Required References. Read no file. When the block ends in a `NEXT:` list, the default path follows its numbered commands and sentences in place of re-reading `config.yaml` or the plans index. A ` (default)` suffix marks a value `config.yaml` does not set, and ` (missing on disk)` marks a configured `plugin_root` that does not exist.
    - A `PLANWISE_PLAN_FALLBACK:` line reading `config.yaml not found`: go to step 3.
    - A `PLANWISE_PLAN_FALLBACK:` line reading `parse error`: apply the Config Malformed gate below.
    - Any other fallback line, no block, or `[shell command execution disabled by policy]`: follow steps 1-2 as written.

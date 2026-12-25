@@ -55,7 +55,7 @@ The notes file is this agent's memory between dispatches. Re-read the live repos
 Read the notes file before any other file.
 
 1. Locate `## Open Questions`. If its body is anything other than `none`, return `TASK_STATUS: BLOCKED`. Put each open question in `ISSUES`, one per line, and write no bodies file.
-2. Read `## Authoring Progress`. A row for this session that reads `complete` means the session is already authored. Run the lint in Step 2. If it shows `keys_missing=0` and `errors=0`, return `COMPLETE` with the existing bodies file and its `-part{n}` files, and write nothing. Otherwise author the session again. A row that reads `partial` means an earlier dispatch wrote some blocks. Keep the files that still hold, and author only the document blocks that have no body yet.
+2. Read `## Authoring Progress`. When the spawn prompt names a change to this session's bodies, make it, whatever the row reads. Compose each block that the change touches again, write its file whole, and go on with the lint in Step 2 and with Step 3. Keep the other blocks. Without a named change, a row for this session that reads `complete` means the session is already authored. Run the lint in Step 2. If it shows `keys_missing=0` and `errors=0`, return `COMPLETE` with the existing bodies file and its `-part{n}` files, and write nothing. Otherwise author the session again. A row that reads `partial` means an earlier dispatch wrote some blocks. Keep the files that still hold, and author only the document blocks that have no body yet.
 3. Confirm that the metadata spec, the bodies folder and the plan bodies file exist, and that the `keys` output holds this session. A missing input is a `BLOCKED` return that names the path.
 
 ## Step 2: AUTHOR

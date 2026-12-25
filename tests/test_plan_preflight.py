@@ -168,6 +168,12 @@ def test_card_prints_the_five_new_fields_once_each(project):
     assert field(lines, "abbreviations_in_use") == "AAA, BBB"
 
 
+def test_the_handler_lists_every_card_field():
+    handler = (SCRIPTS_DIR.parent / "handlers" / "plan.md").read_text(encoding="utf-8")
+    listed = handler.split("the card fields from the block (")[1].split(")")[0]
+    assert re.findall(r"`([^`]+)`", listed) == list(NEW_FIELDS)
+
+
 def test_card_keeps_the_eight_gate_lines_first_and_unchanged(project):
     lines = block(run_router(project).stdout)
     assert lines[1:9] == skill_preflight.plan_block_lines(project)

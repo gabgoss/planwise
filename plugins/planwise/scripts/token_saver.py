@@ -20,7 +20,7 @@ through this facade, is re-exported here by explicit name so no caller needs
 to change.
 
 It is also runnable, as the driver for the
-`handlers/plan-Part-2-GatherAndGenerate.md` Step 8c large-file scan:
+`handlers/plan-Part-4-TaskFilesAndEstimates.md` Step 8c large-file scan:
 
     python token_saver.py --scan --plan {plan_path} --config {config}
 
