@@ -190,7 +190,7 @@ When DELEGATED dispatches modify shared files (e.g., a shared algorithm module o
 
 **Orchestrator output-size verification:**
 
-After each dispatch that produces output files, the orchestrator MUST run `measure_files.py` on every output file and compare against the Expected Output token budget declared in the task file. Deviations >20% from the declared budget are a signal to review before proceeding to the next dispatch. `scripts/check_expected_output.py` runs this comparison: it measures each Output file and compares its tokens with the task file's declared output figure at the 20 % threshold.
+After each dispatch that produces output files, the orchestrator MUST run `python "{plugin_root}/scripts/check_expected_output.py" --task {task file} --output {every output file}`. The script sums the Outputs' measured tokens. It compares the sum with the `~N.NK (output)` addend of the task file's `**Context subtotal:**` line at the 20 % threshold. It also prints each file's Read-gate level. Exit 1 means a deviation above 20 %, which is a signal to review before the next dispatch. Exit 2 means the script compared nothing: the task file declares no figure, an output file is missing, or `HEAD` already holds one, or git cannot say whether it does. A whole edited file does not show what the task wrote. On exit 2, record that no figure was compared. Where the script printed no file lines, run `measure_files.py` on the output files. Leave a file that the task deleted out of `--output`. The script treats a file that `HEAD` does not hold as new. When an output file existed before the task ran, record that no figure was compared, whatever the exit code.
 
 **Foreign-dirt classification:**
 
@@ -339,7 +339,7 @@ The paragraphs above tell a reader not to conclude that an idle agent has stoppe
 
 A message sent to a runner is read at the runner's next tool round. A runner that has already returned never reads it in that turn. The reply can also land after a resume has started a new turn. So a reply to a question, or a wake-up, is not a reliable channel.
 
-The runner therefore asks in its return, never by `SendMessage`. It finishes every item that does not depend on the answer, returns PARTIAL, and puts one `QUESTION:` line in ISSUES (the clause in §1.8 constraint 4). The orchestrator answers by resuming the SAME runner. Every resume is self-contained and idempotent:
+The runner therefore asks in its return, never by `SendMessage`. It finishes every item that does not depend on the answer, returns PARTIAL, and puts one `QUESTION:` line in ISSUES (HARD CONSTRAINT 4 of the skeleton in `templates/orchestration.md`). The orchestrator answers by resuming the SAME runner. Every resume is self-contained and idempotent:
 
 - Restate the decision in full. The resumed runner may not hold the earlier reply.
 - State the target count, such as the number of rows or files the finished work holds.
@@ -366,20 +366,7 @@ An idle `result` that predates a resume is an earlier turn's report. It does not
 
 ## 1.8 HARD CONSTRAINTS Spawn-Prompt Skeleton + SCOPE BOUNDARY Clause
 
-Every DELEGATED spawn prompt MUST include a HARD CONSTRAINTS section and a SCOPE BOUNDARY clause:
-
-```markdown
-## HARD CONSTRAINTS (non-negotiable)
-1. Modify ONLY the files named on this task's Output line. Every other Required Context file is read-only. Exception: in sequential mode you may also write this task's own Recovery row, and add this task's Change Log, Key Findings and Files Modified entries and update Current Step in that file. Sequential mode means this prompt has a `Recovery file:` line. You may write that file even though the Output line and the file list leave it out. Read that Recovery file to do it. In parallel mode never touch Recovery.
-2. Do NOT read files not listed in Required Context. The `Base commit:`, `Census:` and `Pinned blocks:` values are authoritative as given: never read them from Recovery or any other file. A step or note that names a pinned block reads it here, never from its file. Read a block that the `Pinned blocks:` line does not carry from its file in Required Context.
-3. Do NOT spawn sub-agents or create teams
-4. If you encounter an ambiguity requiring a file not in Required Context, STOP and report it; do NOT expand scope. Finish every item that does not depend on it, write no placeholder for the held item, and return PARTIAL with one `QUESTION:` line in ISSUES. Never ask by SendMessage and keep working
-
-## SCOPE BOUNDARY
-This task operates within:
-- **In scope:** {list of files/modules this task modifies}
-- **Out of scope:** {list of adjacent files/modules this task must NOT touch}
-```
+Every DELEGATED spawn prompt carries the `## HARD CONSTRAINTS` and `## SCOPE BOUNDARY` blocks of the `## Spawn-Prompt Skeleton` in `templates/orchestration.md`. That skeleton is the one canonical copy, and this section restates none of its items.
 
 A runner that returns a `QUESTION:` line holds one item, not the whole task. The orchestrator answers by resuming the SAME runner, as §1.7.2 describes, and never starts a replacement for the held item.
 
@@ -492,25 +479,11 @@ SendMessage(
 
 ## 1.11 Operational-Ceiling Disclaimers in Spawn Prompts
 
-Spawn prompts for tasks approaching operational ceilings (>25 file edits, >30 HTTP probes, >100K expected context, an estimated task size above about 80K tokens, or more than about eight verification commands) MUST include an operational ceiling disclaimer. This notice is the one turn-budget template for every dispatch. The harness caps a runner by turns, so the notice names the turn limit and the turn-economy rules:
-
-```markdown
-## Operational Ceiling Notice
-This task approaches operational ceilings:
-- **Edit ceiling:** ~{N} file edits expected (ceiling: 25 per dispatch)
-- **Context ceiling:** ~{X}K expected context load
-- **Turn ceiling:** ~{T} tool calls expected; harness limit {maxTurns} turns (for example 50 for task-runner)
-Turn economy:
-- Batch independent shell commands into one call.
-- Run each pinned gate command exactly as pinned. Batching combines pinned commands and never replaces one with your own script or regex. Report a gate you could not run as pinned as not run, with the reason.
-- Edit each notebook with one script, not one call per cell.
-- Read a large file with Grep or offset/limit, not in full pages.
-- Before a heavy step, a live execution or a run-once step, write the checkpoint. Sequential mode: set the task's Recovery row IN_PROGRESS and add a Change Log row naming the remaining steps. Parallel mode: write the pre-step evidence file only and do not touch Recovery (§1.13).
-If you reach a ceiling before completing all steps, STOP, write a partial output file documenting
-what was completed and what remains, then signal completion via your final response.
-```
+Spawn prompts for tasks approaching operational ceilings (>25 file edits, >30 HTTP probes, >100K expected context, an estimated task size above about 80K tokens, or more than about eight verification commands) MUST include an operational ceiling disclaimer. The harness caps a runner by turns, so the notice names the turn limit and the turn-economy rules. Its one home is `## Operational Ceiling Notice` in the Spawn-Prompt Skeleton of [`templates/orchestration.md`](../templates/orchestration.md), and no other file copies the block.
 
 The block costs about 80 tokens per dispatch. The 80K-token and eight-command thresholds come from two sessions. They are observations, not fitted limits.
+
+**Every DELEGATED dispatch carries the write-by line.** `handlers/run.md` adds it on top of the filled skeleton, whether or not a threshold trips and whatever the skeleton's age. The runner cannot see the turn cap, so the line names the tool call by which its files must be on disk. In one measured case, a task estimated at 37 tool calls widened to about 45. Its runner stopped at the 50-turn limit after 72 tool uses, with no output file. Five later tasks of 42 to 54 tool uses were told to write before their 45th tool call, and each finished in one round. `{W}` in the line is by default the `80 percent` figure that `scripts/turn_estimate.py` prints, the line §1.12 splits at.
 
 A turn-economy notice invites a runner to save turns, and a runner may save one by replacing a pinned gate with its own script. When a status block says a gate was "folded", "combined" or "checked with one pass", it reports a gate that did not run as pinned. Re-run the pinned command before acceptance.
 
@@ -518,13 +491,13 @@ A turn-economy notice invites a runner to save turns, and a runner may save one 
 
 When a task requires >25 file edits, an estimated task size above about 80K tokens, or more than about eight verification commands, and cannot be split further, use the N>25 Edit-Task Resume Protocol. The edit count alone under-covers the harness turn cap, because reads, scripts and verification runs spend turns too:
 
-1. Estimate tool-use budget: `({N} edits × 2 tool calls/edit) + {M} reads + {V} verification commands + {K} overhead = {total} tool calls`, then compare the total with the dispatch's turn limit
-2. Declare the estimate in the spawn prompt under Operational Ceiling Notice, on its turn-ceiling line
+1. Estimate tool-use budget with `python -B "{plugin_root}/scripts/turn_estimate.py" {task file}`, not by hand. The formula is `({N} edits × 2 tool calls/edit) + {M} reads + {V} verification commands + {K} overhead = {total} tool calls`. The script takes `{N}` from the task's distinct Output paths, `{M}` from its Required Context rows and `{V}` from its Verification Commands. It takes `{K}` from the extra calls on the `**Turn estimate:**` line, so put further edits to one file there. It prints the total, the per-dispatch figure, and OK or OVER against 80 percent of the task-runner's turn limit
+2. Declare the script's total and per-dispatch figures in the spawn prompt under Operational Ceiling Notice, on its turn-ceiling line
 3. After dispatch, if subagent reports incomplete: spawn continuation dispatch with "Resume from file {N+1}" instruction
 4. Cap continuation dispatches at 3; if still incomplete after 3 dispatches, escalate to orchestrator for redesign
 
 > [!practice] Tool-Use Budget Estimation for Edit-Heavy Tasks
-> Before dispatching >25-edit tasks, estimate: `(edits × 2) + reads + verification commands + overhead`. If the total exceeds 80% of the dispatch's turn limit or of the model tool-budget ceiling, split the task at a natural seam (`session-context-budget.md` § Task Sizing Categories). Example: 30 edits = 60 edit calls + 20 reads + 6 verification commands + 10 overhead = 96 tool calls — review against the turn limit before dispatching.
+> Before dispatching any DELEGATED task, run the step 1 script on its task file. When it prints OVER, split the task at a natural seam (`session-context-budget.md` § Task Sizing Categories), or plan the dispatches on the `**Turn estimate:**` line. Example: 30 edits = 60 edit calls + 20 reads + 6 verification commands + 10 overhead = 96 tool calls — review against the turn limit before dispatching.
 
 ## 1.13 Shared-Edit-Target Strategy Matrix
 
@@ -651,7 +624,7 @@ Reviewer rule: a parallel layer whose task files each instruct a Recovery read i
 #### Reviewer Check 052 — DELEGATED Round-2 Compliance
 
 - **Severity / Role / Type:** BLOCKER (bundled 8 sub-checks) | Design-Extension Reviewer | NEW
-- **Detection:** For each DELEGATED Orchestration spawn prompt verify: (a) orchestrator output-size measurement (`measure_files.py`) between dispatches; (b) HARD CONSTRAINTS skeleton + SCOPE BOUNDARY clause; (c) tier-rank-by-invasiveness ordering; (d) forward-looking-verb detection; (e) operational-ceiling disclaimers; (f) N>25 Edit-task resume protocol with tool-use budget estimation; (g) shared-edit-target parallelism cap; (h) inter-dispatch diagnostics verification.
+- **Detection:** For each DELEGATED Orchestration spawn prompt verify: (a) orchestrator output-size measurement (`check_expected_output.py` or `measure_files.py`) between dispatches; (b) HARD CONSTRAINTS skeleton + SCOPE BOUNDARY clause; (c) tier-rank-by-invasiveness ordering; (d) forward-looking-verb detection; (e) operational-ceiling disclaimers; (f) N>25 Edit-task resume protocol with tool-use budget estimation; (g) shared-edit-target parallelism cap; (h) inter-dispatch diagnostics verification.
 - **Finding template:** `[BLOCKER] DELEGATED dispatch round-2 sub-rule {N} violated | Fix per references/agent-orchestration-delegated.md §1.{N}`
 
 ---

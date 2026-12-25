@@ -62,7 +62,7 @@ Agent(
 )
 ```
 
-Act on each status block by the field names its agent file defines. Never ask an agent for another block shape. A re-dispatch re-runs only that sprint's extractor or that unit's scaffolder, and the layer barrier holds until it returns.
+Act on each status block by the field names its agent file defines. Never ask an agent for another block shape. A re-dispatch re-runs only that sprint's extractor or that unit's scaffolder, and the layer barrier holds until it returns. A launch acknowledgement is not a return: end the turn and wait for the hand-back, per `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30.2. A layer's barrier waits for every hand-back of the layer.
 
 **Extractor gate** (fields from `agents/ei-extractor.md`):
 

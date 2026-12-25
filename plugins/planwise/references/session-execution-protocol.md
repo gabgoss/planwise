@@ -442,7 +442,7 @@ Fix: Add the blast-radius gate matching the edit type per references/session-exe
 > [!binding] Git Discipline
 > - **Commit every repo the session wrote before setting `Session Status: COMPLETE`.** The status is a claim about state on disk, and a successor's base is defined relative to that commit. In a multi-repo project, one repo's clean status is no evidence about another. See [dispatch-preflight-claim-expiry.md](dispatch-preflight-claim-expiry.md) §12.2.
 > - If session produced code changes and `/code-review` has not already been run on all changed files, run `/code-review` before committing
-> - **Push** automatically (no confirmation needed)
+> - **Push** automatically (no confirmation needed). The one hold is a `session end` gate: an Orchestration `## User-Action Gate` row whose Blocks Task names `session end` holds the closeout, the commit and the push until its Recovery row reads `RATIFIED` (`handlers/run.md`, "Session-end gate" under Phase 4)
 > - **git add** specific files (never `git add .` or `git add -A`)
 > - **commit by pathspec**: `git commit -m <msg> -- <paths>`, for a file this session owns whole. `git add` by path alone does not protect the commit, because a bare commit takes the whole index. A file a peer also holds follows §7.1
 > - **Record the commit** — write the SHA and push state into Recovery's session commit pin right after the push succeeds, before any question to the user

@@ -20,7 +20,8 @@ which reports at ERROR because Reviewer Checks 037 and 038 are BLOCKER, and Chec
 reports at ERROR because a count equality over a directory beside a Write-Set fails correct
 work whenever a peer writes under that directory. Checks 72 to 74 read
 one task file for the three turn-cap counts: unpriced proof runs, many write deliverables with
-a suite gate, and a per-item native gate with no call budget. Each docstring states the
+a suite gate, and a per-item native gate with no call budget. Check 90 compares one task file's
+turn estimate per dispatch with the task-runner's turn limit. Each docstring states the
 predicate, the input and what the check cannot see.
 """
 
@@ -37,6 +38,7 @@ sys.dont_write_bytecode = True
 
 import config_loader
 import lint_execution_input_plan
+import turn_estimate
 from dispatch_preflight import (
     _locator_folders,
     _output_value,
@@ -69,6 +71,7 @@ from lint_gate_checks_verify import (
     _finding,
     _task_files,
 )
+from lint_plan_strategy import mode_of, task_marker
 from scaffold_depends import (
     ENTRY_NUMBER_RE,
     MASTER_FILE_RE,
@@ -1654,7 +1657,7 @@ def _check60_depends_on_mirrors_required_context_producers(context) -> list:
     return findings
 
 
-# --- Checks 72-74: a single-task brief sized for the turn cap (§1.23.1 of the delegated-dispatch Part 3) ---
+# --- Checks 72-74 and 90: a single-task brief sized for the turn cap (§1.23.1 of the delegated-dispatch Part 3) ---
 _TURN_CAP_DOCTRINE = (
     "(agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md, "
     "'Size a single-task brief for the turn cap at scaffold')"
@@ -1749,6 +1752,11 @@ def _check72_proof_runs_unpriced(context) -> list:
     return findings
 
 
+def _turn_limit() -> int | None:
+    """The turn limit of the dispatched agent, read from the installed agent file."""
+    return turn_estimate.turn_limit(Path(__file__).resolve().parent.parent)
+
+
 def _check73_deliverables_plus_suite_gate(context) -> list:
     """Check 73 -- a task writes more than four deliverables and also gates on the test suite
     (agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md, "Size a
@@ -1763,6 +1771,9 @@ def _check73_deliverables_plus_suite_gate(context) -> list:
     span, and it counts a code span that is not a path.
     """
     findings = []
+    limit = _turn_limit()
+    article = "an" if str(limit).startswith("8") else "a"
+    cap = f"{article} {limit}-turn cap" if limit else f"the turn cap of {turn_estimate.DISPATCHED_AGENT}"
     for rel, lines in _task_files(context):
         output = next(((n, ln) for n, ln in _unfenced(lines) if _OUTPUT_LINE_RE.match(ln)), None)
         if output is None:
@@ -1774,7 +1785,7 @@ def _check73_deliverables_plus_suite_gate(context) -> list:
             check=73, severity=SEVERITY_WARNING, file=rel, line=output[0], command=output[1].strip(),
             message=(
                 f"The Output line holds {len(spans)} code spans and the task gates on the test suite. A brief "
-                "with more than about four write deliverables plus a suite gate does not fit a 50-turn cap. "
+                f"with more than about four write deliverables plus a suite gate does not fit {cap}. "
                 f"Split the task along its deliverable seams {_TURN_CAP_DOCTRINE}"
             ),
         ))
@@ -1812,6 +1823,77 @@ def _check74_per_item_native_gate_without_budget(context) -> list:
     return findings
 
 
+def _session_is_direct(folder) -> bool:
+    """True when the one Orchestration file in ``folder`` declares DIRECT."""
+    files = sorted(folder.glob(f"*{_ORCHESTRATION_SUFFIX}"))
+    lines = _read_lines(files[0]) if len(files) == 1 else None
+    return lines is not None and mode_of("\n".join(lines))[0] == "DIRECT"
+
+
+def _check90_turn_estimate_over_turn_limit(context) -> list:
+    """Check 90 -- a task's turn estimate per dispatch is above 80 percent of the task-runner's
+    turn limit (agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md, "Size a
+    single-task brief for the turn cap at scaffold", count 4). Predicate:
+    ``turn_estimate.over_limit`` over the count of ``turn_estimate.estimate`` and the
+    ``maxTurns`` of ``agents/task-runner.md``. A task with no estimate line is compared on the
+    count derived from its file. A ``**Turn estimate:**`` header line that reads as neither
+    form is reported whatever the count, because its extra calls are lost. A task whose
+    folder's Orchestration declares DIRECT, or whose own ``**Runs In:** main session`` line is
+    valid, is skipped, because no task-runner runs it. Input:
+    each task file. One finding per task, at the estimate line, or at the Output line when
+    there is no estimate line. When the limit cannot be read, one finding per run says that
+    nothing was compared. WARNING. It cannot see a dispatch split worded in free words, an
+    estimate written in lowercase prose or on a ``Turn budget`` line, or batched commands and
+    scripted writes, which make the derived count run high.
+    """
+    findings = []
+    root = Path(context.plan_root)
+    limit = _turn_limit()
+    direct = {}
+    for rel, lines in _task_files(context):
+        folder = (root / rel).parent
+        if folder not in direct:
+            direct[folder] = _session_is_direct(folder)
+        marker = None if direct[folder] else task_marker("\n".join(lines))
+        if direct[folder] or (marker is not None and not marker[2]):
+            continue
+        if limit is None:
+            return [_finding(
+                check=90, severity=SEVERITY_WARNING, file=rel, line=1, command="",
+                message=(
+                    f"No turn estimate was compared: agents/{turn_estimate.DISPATCHED_AGENT}.md "
+                    f"gives no readable maxTurns {_TURN_CAP_DOCTRINE}"
+                ),
+            )]
+        stated = turn_estimate.read_line(lines)
+        result = turn_estimate.estimate(lines)
+        output = next(((n, ln) for n, ln in _unfenced(lines) if _OUTPUT_LINE_RE.match(ln)), None)
+        line = stated.number if stated else output[0] if output else 1
+        command = lines[line - 1].strip()
+        if stated is not None and stated.kind == "unreadable":
+            findings.append(_finding(
+                check=90, severity=SEVERITY_WARNING, file=rel, line=line, command=command,
+                message=(
+                    "The Turn estimate line is not readable, so its extra calls and dispatches are not "
+                    "counted. Write 'derived count + about <number> tool calls, in <number> "
+                    f"dispatch(es)' {_TURN_CAP_DOCTRINE}"
+                ),
+            ))
+        if not turn_estimate.over_limit(result, limit):
+            continue
+        findings.append(_finding(
+            check=90, severity=SEVERITY_WARNING, file=rel, line=line, command=command,
+            message=(
+                f"The turn estimate is about {result.total} tool calls in {result.dispatches} dispatch(es), "
+                f"about {result.per_dispatch} per dispatch, above 80 percent of the {limit}-turn limit of "
+                f"{turn_estimate.DISPATCHED_AGENT} ({4 * limit // 5} turns). Source: {result.source}. Split "
+                "the task at a natural seam, or plan its dispatches on the estimate line "
+                f"{_TURN_CAP_DOCTRINE}"
+            ),
+        ))
+    return findings
+
+
 CHECKS = [
     _check54_step_reads_path_without_required_context_row,
     _check57_depends_on_layers_disagree,
@@ -1822,4 +1904,5 @@ CHECKS = [
     _check73_deliverables_plus_suite_gate,
     _check74_per_item_native_gate_without_budget,
     _check81_count_equality_over_directory_beside_write_set,
+    _check90_turn_estimate_over_turn_limit,
 ]

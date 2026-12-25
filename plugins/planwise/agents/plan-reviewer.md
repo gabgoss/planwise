@@ -164,7 +164,7 @@ Fix: Re-measure once with measure_files.py, fan the identical value into every c
 - Check 135 — Guardrail With No Implementing Step or No Failing Gate → references/rule-authoring.md §7.6
 - Check 129 — Correction Leaves an Uncorrected Sibling Copy → references/dispatch-edit-surface-sweep.md §14 and §16
 - Check 130 — Unmodified-Tests Criterion Beside a Behaviour-Changing Default → references/verify-caller-before-complete.md §7
-- Check 131 — Authorized Omission (an `<!-- OMITTED: … (spec omit_sections) -->` line in place of a CONDITIONAL section is an authorized omission, not a finding. A section removed with no OMITTED line is template drift.) → references/scaffolding-hygiene.md §8
+- Check 131 — Authorized Omission (an `<!-- OMITTED: … (spec omit_sections) -->` line in place of a CONDITIONAL section is an authorized omission, not a finding. A section removed with no OMITTED line is template drift. One exception: the render drops `### Measured Output-Size Gate` from a task whose Output names no markdown file.) → references/scaffolding-hygiene.md §8
 - Check 142 — Requirement Surface Mapped to a File That Does Not Implement It → references/exit-criteria-fidelity-Part-2-DecisionLeavesCriteriaStale.md §16.20
 
 ### Dependency Reviewer

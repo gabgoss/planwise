@@ -1,5 +1,5 @@
 ---
-description: DELEGATED dispatch discipline, Part 4 of 4. This file holds §1.29–§1.32, delivery, liveness and remediation, including naming a status block's delivery channel (§1.29.1), establishing that a silent runner is dead before dispatching a replacement (§1.30), pinning a target over a stored corpus with a census, a fallback ceiling and a NONE sentinel (§1.31.1), running the repo-wide guard tests between layers (§1.31.2), and deriving a remediation brief's write set from where each fix lands (§1.32), including a review-fix brief that names every function answering the same question (§1.32.1) and a layer-mate's helper bug fixed at its source (§1.32.2). Part 1 of 4 is agent-orchestration-delegated.md.
+description: DELEGATED dispatch discipline, Part 4 of 4. This file holds §1.29–§1.32, delivery, liveness and remediation, including naming a status block's delivery channel (§1.29.1), establishing that a silent runner is dead before dispatching a replacement (§1.30), waiting for the hand-back when a dispatch returns only a launch acknowledgement (§1.30.2), pinning a target over a stored corpus with a census, a fallback ceiling and a NONE sentinel (§1.31.1), running the repo-wide guard tests between layers (§1.31.2), and deriving a remediation brief's write set from where each fix lands (§1.32), including a review-fix brief that names every function answering the same question (§1.32.1) and a layer-mate's helper bug fixed at its source (§1.32.2). Part 1 of 4 is agent-orchestration-delegated.md.
 consult-when: Writing a DELEGATED spawn prompt's delivery channel or lead-resolved conditions, establishing that a silent runner is dead before dispatching a replacement, resolving a precondition a whole dispatch layer shares, pinning a paid or irreversible step's target over a stored corpus with a census, a fallback ceiling and a NONE sentinel, running the repo-wide guard tests between layers, deriving a remediation brief's write set from where each fix lands, writing a review-fix brief, and a layer-mate's helper bug that a runner is tempted to wrap
 ---
 
@@ -204,6 +204,34 @@ Wait for the completion notification, or check the run's live task status. To pr
 > -> wait for the notification, or check live task status
 > -> two-sample transcript-growth check shows no growth -> stop the prior run -> resume it by run id
 > ```
+
+### 1.30.2 A launch acknowledgement is not a return
+
+A dispatch can launch in the background although the call asks for the foreground. The call then returns an acknowledgement at once. The acknowledgement reads "Async agent launched", or it carries `is_backgrounded: true`, and it holds no status block. The agent is still running.
+
+> [!constraint] End the turn and wait for the hand-back
+> A launch acknowledgement is never a return with no status block, never `PARTIAL`, and never a stopped agent. End the turn and wait. Do not sleep, do not poll, do not call `ScheduleWakeup`, do not resume the agent with `SendMessage`, and do not dispatch it a second time.
+>
+> A `SendMessage` resume also returns at once. Its reply is not a return either. End the turn and wait for the resumed agent's hand-back.
+>
+> WRONG — the acknowledgement is read as the agent's return:
+> ```
+> acknowledgement -> no `TASK_STATUS:` line -> read as PARTIAL -> SendMessage resume or a second dispatch
+> -> two writers on one session's files
+> ```
+> CORRECT — the hand-back is the return:
+> ```
+> acknowledgement -> end the turn -> the hand-back arrives -> act on its status block -> next dispatch
+> ```
+
+Four rules follow for the dispatch site:
+
+- Apply the site's return rules to the hand-back. The return of a dispatch is its hand-back or its foreground result.
+- A loop that dispatches in order sends the next dispatch only after it acted on this hand-back.
+- A parallel layer's barrier waits for every hand-back of the layer.
+- Under `claude -p`, the host stops background work at `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`. A headless run raises that ceiling. An agent that the host stopped is unfinished, and the disk gate grades it.
+
+Measured 2026-12-24 on Claude Code 2.1.358. In an interactive session, the Agent tool offered no `run_in_background` property, every dispatch returned a launch acknowledgement at once, and each report arrived later as a hand-back followed by a completion notification. One headless `claude -p` dispatch with `run_in_background: false` stayed in the foreground (one sample).
 
 ## 1.31 A Shared Precondition Belongs to the Orchestrator
 

@@ -309,3 +309,8 @@ def test_orchestration_template_states_the_terminal_separator():
     text = ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8")
     line = next(ln for ln in text.splitlines() if "outputs_coverage.py" in ln and " named " in ln)
     assert "the names after `--terminal`, with spaces, never commas" in line
+
+
+def test_a_blind_prompt_file_is_no_output(tmp_path):
+    out = _outputs(tmp_path, ["a.md", "QZX-S01-01-02-blind-prompt.md"])
+    assert oc.list_outputs(str(out)) == ["a.md"]

@@ -10,10 +10,12 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 **Task ID:** {Abbrev}-S{XX}-{YY}-{##}
 **Agent:** {Haiku|Sonnet|Opus}
 **Estimated Tokens:** ~{X}K
+**Turn estimate:** derived count + about {turn extra calls} tool calls, in {turn dispatches} dispatch(es)  <!-- scripts/turn_estimate.py counts the derived count from this file: (Output paths × 2) + Required Context rows + verification commands, the countable terms of the formula in references/agent-orchestration-delegated.md §1.12. Extra calls are the tool calls the file cannot show: 2 for each edit past one per Output path, rereads, proof runs and fixed overhead. Dispatches is 1, or the number of dispatches a task that cannot be split is planned across. Write each as a plain number. -->
 **Runs In:** main session, because step {n} {cause}  <!-- OPTIONAL — Add only when step {n} needs the main session: it starts agents, runs a skill, or asks the user. The causes read exactly "starts agents", "runs a skill" or "asks the user". The scaffolder writes this line from the spec's `runs_in` value and drops it when the spec gives none. The Opus, size and output-chaining triggers do not count a marked task (references/session-plan-requirements.md § Execution Strategy (Set by Planner)). -->
 **Token Budget:** ~{X}K (exception: {none | 1M (cost) | paged-read (read) | refactor-pending})  <!-- OPTIONAL — Token Saver only. Add only when the warning engine flags this task. `1M (cost)` raises the dispatch to Opus/1M (cost-reason Critical, oversized indivisible file); `paged-read (read)` means a Required Context file trips a Read gate and the runner pages it (read-reason Critical — NOT 1M-resolvable); `refactor-pending` means a core/edited file must be split before this task is safe. -->
 **Depends On:** {task numbers for same-session producers; "cross-session: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier session of the SAME sprint; "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier sprint; or "-"}  <!-- Every Required Context row that cites another task's output is mirrored here with that producer's full Task ID and the prefix its class requires (task-file-and-tracking-requirements.md §9 mirroring table). A same-sprint prior-session read is `cross-session:`, never `cross-sprint:` — the reviewer's Check 038 matches on the literal prefix. Listing the file in Cross-Sprint Refs below does not replace the mirror. -->
 **Cross-Sprint Refs:** {list of cross-sprint files in Required Context, or "None"}  <!-- Add only when Required Context cites cross-sprint files (per task-file-and-tracking-requirements.md cross-sprint dependency convention). This field names the FILES; the producer Task IDs still go in Depends On. -->
+**Blind To:** {each same-session task number, and each census:<name> or consumes:<name>, whose value or findings this task must not see; or "-"}  <!-- OPTIONAL — a blind judging, spot-check or second-labeller task. Absent or "-" means not blind. The run handler runs a blind task in a fresh task-runner with no Recovery file line and no relayed finding, in every execution mode (handlers/run.md Step 3.2). -->
 **Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`  <!-- Write each path in its own code span: the runner-return check reads only code-span paths as the declared set, and lint Check 59 reports a path written outside one. This line names every file the task edits plus its report, matching the task's rows in the Sprint Plan Write-Set and the task's part of the Orchestration "Member write-targets" cell; lint Check 59 reconciles the three surfaces, paths and the text attached to each path, because the overlap check reads this line as the task's write set. When the Change-Surface Census section below applies, this line is the union of the census paths the task edits, not the files the design says change. Put each new definition in its home module and name that module here. Never place a definition in another file because its home is off this line (references/verify-caller-before-complete.md §6.2). -->
 
 ---
@@ -256,6 +258,8 @@ Ambiguous copy-paste of helpers without enumeration = BLOCKER at `/planwise revi
 
 {What the subagent should produce - be specific about format and content}
 
+**Field Source Rule:** Every declared Expected Output field names the Required Context row that supplies it. A field with no such row needs one of two repairs. Either the task carries a Permitted Commands line with the full derivation invocation, or the Required Context is corrected. See references/agent-orchestration-delegated.md §1.8.2 for the mechanism.
+
 <!-- Column-enumerating output: a line figure states its column term, for example `{N} columns × {L} lines + {C}` (references/task-content-fidelity.md §9.A.18). A one-row-per-{entity} output states its measured count and pre-declares `-Part-{N}-` files when the addend crosses ~22,000 tokens (references/discovery-and-exit-criteria.md §15.4). -->
 
 <!-- Structure-as-checklist + template pointer: when this task's output is consumed
@@ -478,6 +482,10 @@ Example success-criteria phrasing:
 - [ ] File line count is ~{body-block-min}-{body-block-max} lines (marked body block only — excludes EI Substitution Log, EI-only Notes, EI-only headers)
 
 EI-section-length estimates for verbatim-copy tasks (instead of body-block estimates) = BLOCKER at `/planwise review`.
+
+### Measured Output-Size Gate (Required when the Output line names a markdown file)
+
+- [ ] Each markdown file this task writes lands OK on all three Read gates: `python "{plugin_root}/scripts/measure_files.py" {size_gate_files}` exits 0 and prints `0 WARN, 0 OVER`. Measure an existing file before the first edit: one that already reads `WARN` or `OVER` passes when its level does not get worse. Leave a file the task deletes or renames away off the command. <!-- lint Check 32, references/verify-before-cite.md §9.B.8. The render writes the paths, and drops this section for a task that writes no markdown file. -->
 
 ---
 

@@ -217,10 +217,10 @@ A sprint's verification gates are only as trustworthy as the tree state they nam
 >
 > **What.**
 > ```bash
-> {ABBREV}_S{NN}_BASE=$(git -C <repo> rev-parse HEAD)
+> git -C <repo> rev-parse HEAD   # record {ABBREV}_S{NN}_BASE=<the printed SHA>
 > ```
 >
-> **Where.** The session Recovery file's Key Findings, as that task's **first** Recovery write — before any file edit, so a compaction or a crash mid-task does not lose the pin. Record the name, the value, and which task recorded it. That record is the orchestrator's own copy. Every later task in the sprint **receives the value as a literal** instead of re-deriving it. Under DELEGATED execution the orchestrator injects it as the `Base commit:` line of each spawn prompt. Under INLINE execution the executing session carries it in its own context and reads Recovery only on a resume. A later task never fetches the value out of Recovery during a delegated run. A `rev-parse HEAD` taken after the first edit is not the baseline, and a gate scoped to it is blind to every change made before it ran. See [agent-orchestration-delegated.md](agent-orchestration-delegated.md) §1.6 for the injection rule.
+> **Where.** The session Recovery file's Key Findings, as that task's **first** Recovery write — before any file edit, so a compaction or a crash mid-task does not lose the pin. Record the name, the value, and which task recorded it. That record is the orchestrator's own copy. Every later task in the sprint **receives the value as a literal** instead of re-deriving it. Under DELEGATED execution the orchestrator injects it as the `Base commit:` line of each spawn prompt. Under INLINE execution the executing session carries it in its own context and reads Recovery only on a resume. A `rev-parse HEAD` taken after the first edit is not the baseline, and a gate scoped to it is blind to every change made before it ran. See [agent-orchestration-delegated.md](agent-orchestration-delegated.md) §1.6 for the injection rule.
 >
 > **Series base.** A multi-sprint plan additionally records `{ABBREV}_SERIES_BASE` at the first task of the first sprint, for the release / whole-series battery that needs one base predating every sprint. **First-to-touch contingency:** a sprint that may not run first — any sprint the plan's ordering declares INDEPENDENT — MUST check the plan's Recovery files for an already-recorded series base before minting one, and **adopt that value verbatim** if it finds one. Only when none exists does its own HEAD become the series base.
 
@@ -237,7 +237,7 @@ A sprint's verification gates are only as trustworthy as the tree state they nam
 > ```
 > {Abbrev}-S{XX}-01   Output: <file A>
 >   Step 1: git -C <repo> status --porcelain -- <this sprint's write paths>   # MUST be empty, else HALT
->           {ABBREV}_S{NN}_BASE=$(git -C <repo> rev-parse HEAD)
+>           git -C <repo> rev-parse HEAD   # record {ABBREV}_S{NN}_BASE=<the printed SHA>
 >           → Recovery Key Findings, as the session's FIRST Recovery write
 >           (first sprint of a series: also check the plan's Recovery files for
 >            {ABBREV}_SERIES_BASE and adopt it verbatim, else record it here too)

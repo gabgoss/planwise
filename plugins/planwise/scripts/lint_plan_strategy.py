@@ -143,13 +143,16 @@ def unfenced_numbered(text: str) -> list[tuple[int, str]]:
     return out
 
 
-def section_span(text: str, title: str) -> tuple[int, int] | None:
-    """1-based ``(first, last)`` body lines of the first heading whose text holds ``title``."""
+def section_span(text: str, title: str, level: int | None = None) -> tuple[int, int] | None:
+    """1-based ``(first, last)`` body lines of the first heading whose text holds ``title``.
+
+    With ``level``, only a heading of that level matches, so a title line that holds the
+    words is not read as the section."""
     want = normalise(title)
     headings = extract_headings(text)
     last_line = len(text.splitlines())
     for i, heading in enumerate(headings):
-        if want in normalise(heading.raw.lstrip("#")):
+        if level in (None, heading.level) and want in normalise(heading.raw.lstrip("#")):
             end = last_line
             for later in headings[i + 1:]:
                 if later.level <= heading.level:

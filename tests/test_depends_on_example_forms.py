@@ -122,9 +122,8 @@ class ShippedDependsOnForms(unittest.TestCase):
         )
 
     def test_each_depends_on_placeholder_names_both_cross_forms(self):
-        for path in (REFERENCE, TASK_TEMPLATE):
-            with self.subTest(path=path.name):
-                self.assertIn("**Depends On:** {", path.read_text(encoding="utf-8"))
+        # A positive control: the scan below reads at least the task template's placeholder line.
+        self.assertIn("**Depends On:** {", TASK_TEMPLATE.read_text(encoding="utf-8"))
         offenders = [
             f"{relative}:{number}"
             for relative, text in shipped_markdown()

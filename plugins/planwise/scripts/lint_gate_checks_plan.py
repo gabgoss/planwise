@@ -25,6 +25,7 @@ markdown file whose first heading starts ``# Task:``.
 """
 
 import re
+import shlex
 from pathlib import Path
 
 from lint_gate_checks_commands import (
@@ -80,6 +81,7 @@ _DIFF_LINE_RE = re.compile(r"\bgit\b.*\bdiff\b")
 _PIN_WORD_RE = re.compile(r"rev-parse|\brecords?\b|\bpin(?:s|ned)?\b", re.IGNORECASE)
 _STATUS_PRECONDITION_RE = re.compile(r"\bstatus\s+--porcelain\b")
 _SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+_PATH_BACKSLASH_RE = re.compile(r"\\(?=\w)")
 
 
 def _finding(*, check, severity, file, line, command, message) -> dict:
@@ -753,6 +755,36 @@ def _pins(lines: list, name: str) -> bool:
     return any(name in line and _PIN_WORD_RE.search(line) for line in lines)
 
 
+def _diff_git_dir(line: str, name: str):
+    """The joined ``git -C`` operands of the line's ``git diff`` command, or
+    None when it has none. The command that names ``name`` wins over another
+    one. Inline code spans are read before the whole line, so a command behind
+    prose is found, and a placeholder operand comes back as written. A
+    backslash path comes back with forward slashes."""
+    commands = []
+    for text in [*_INLINE_CODE_RE.findall(line), line]:
+        # The tokenizer reads a backslash as an escape, which eats a Windows path.
+        text = _PATH_BACKSLASH_RE.sub("/", _COMMENT_RE.sub("", text))
+        for pipeline in _pipelines(_tokens(text) or []):
+            for stage in pipeline:
+                for start, word in enumerate(stage):
+                    if word.lstrip("`$(") != "git":
+                        continue
+                    command = ["git", *stage[start + 1:]]
+                    _, at = _git_subcommand(command)
+                    if at is not None and command[at].rstrip("`)") == "diff":
+                        operands = [command[i + 1].rstrip("`") for i in range(at) if command[i] == "-C"]
+                        commands.append((any(name in w for w in command), operands))
+    operands = max(commands, key=lambda c: c[0], default=(False, []))[1]
+    if not operands:
+        return None
+    joined = Path(*operands).as_posix()
+    if not any(char.isspace() for char in joined):
+        return joined
+    # Single quotes would stop the shell from expanding a variable.
+    return f'"{joined}"' if "$" in joined else shlex.quote(joined)
+
+
 def _check29_sprint_base_not_pinned(context) -> list:
     """Check 29 -- a sprint runs ``git diff`` against a ``*_BASE`` name that no
     task or Orchestration file pins behind an empty-status precondition by
@@ -791,6 +823,8 @@ def _check29_sprint_base_not_pinned(context) -> list:
             )
             if pinned or recorded:
                 continue
+            git_dir = _diff_git_dir(use_text, name)
+            rev_parse = f"git -C {git_dir} rev-parse HEAD" if git_dir else "git rev-parse HEAD"
             findings.append(_finding(
                 check=29, severity=SEVERITY_ERROR, file=_rel(use_path, root), line=use_line,
                 command=use_text,
@@ -798,8 +832,8 @@ def _check29_sprint_base_not_pinned(context) -> list:
                     f"This sprint diffs against {name}, but no task or Orchestration file "
                     "pins it behind an empty git status --porcelain precondition by the "
                     "first repo-touching task, and no Recovery file records its value. "
-                    f"Pin {name}=$(git -C <repo> rev-parse HEAD) before the first edit and "
-                    "record it in Recovery Key Findings"
+                    f'Run "{rev_parse}" before the first edit, record {name}=<the printed SHA> '
+                    "in Recovery Key Findings, and type that SHA into each gate"
                 ),
             ))
     return findings
