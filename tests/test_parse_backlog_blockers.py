@@ -10,13 +10,14 @@ normalize through `normalize_id`, so a prefixed index and a bare index both
 correctly exclude a blocked item.
 
 The file also covers the Dependencies Blocks cell grammar, the row-level Blocks
-cell, archived blockers, `open_blocker_map` and `order_with_blockers`.
+cell, archived blockers, `open_blocker_map`, `order_with_blockers` and `--order`.
 
 Run with:  python -m pytest tests/test_parse_backlog_blockers.py -q
 """
 
 import contextlib
 import io
+import json
 import shutil
 import sys
 import tempfile
@@ -29,6 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ itself, for parse_backlog_fixture
 
 import parse_backlog
+from backlog_questions import append_question
+from item_shape import USER_CHECK_LABEL
 from markdown_parser import normalize_id
 from parse_backlog import (
     FilterCriteria,
@@ -653,6 +656,188 @@ class TestBlockerClosure(unittest.TestCase):
     def test_cycle_members_of_a_three_cycle(self):
         blocked_by = {"a": ["c"], "b": ["a"], "c": ["b"]}
         self.assertEqual(parse_backlog.cycle_members(["a", "b", "c", "d"], blocked_by), {"a", "b", "c"})
+
+
+class TestOrderCli(_ParseBacklogFixtureBase):
+    """`--order IDS` prints the blocker-first order of one session's picks."""
+
+    def write_rows(self, *rows: str) -> None:
+        self.backlog_dir.joinpath("00-Index-Backlog.md").write_text(
+            GENERATED_9COL_HEADER + "".join(rows), encoding="utf-8"
+        )
+
+    def write_item(self, item_id: str, status: str = "NOT_STARTED", body: str = "") -> None:
+        self.backlog_dir.joinpath(f"BB-{item_id}-x.md").write_text(
+            f"---\nid: {int(item_id)}\nstatus: {status}\n---\n\n# Item {item_id}\n\n{body}",
+            encoding="utf-8",
+        )
+
+    def test_a_blocker_that_a_plan_owns_is_not_delivered_a_second_time(self):
+        # The item file says PLANNING while the row still reads NOT_STARTED.
+        self.write_rows(_row9("001", blocks="[002]"), _row9("002"), _row9("003", status="PLANNING"))
+        self.write_item("001", status="PLANNING")
+
+        lines, data = self.order("002,003")
+
+        self.assertEqual(data["order"], [])
+        self.assertEqual(
+            lines,
+            [
+                "Order: (none)",
+                "cannot order: 002 (blocked by 001 (owned by a plan (status PLANNING)))",
+                "cannot order: 003 (owned by a plan (status PLANNING))",
+            ],
+        )
+
+    def test_a_built_blocker_that_waits_for_a_user_check_is_not_built_again(self):
+        self.write_rows(_row9("001", blocks="[002]"), _row9("002"))
+        self.write_item("001", body="## Verification\n\n```\n# user-run: open the page\n```\n")
+        item = self.backlog_dir / "BB-001-x.md"
+        # The block the loop writes when it holds a built item for a check.
+        append_question(item, "20260101-000000", f"{USER_CHECK_LABEL}open the page", check=True)
+
+        _lines, data = self.order("002")
+        self.assertEqual(data["order"], [])
+
+        held = item.read_text(encoding="utf-8")
+        self.assertIn("Answer:", held)
+        item.write_text(held.replace("Answer:", "Answer: passed"), encoding="utf-8")
+        _lines, data = self.order("002")
+        self.assertEqual(data["order"], ["001", "002"])
+
+    def test_a_pick_whose_file_cannot_be_read_is_not_ordered(self):
+        self.write_rows(_row9("001"), _row9("002"))
+        self.write_item("002")
+        self.backlog_dir.joinpath("BB-001-x.md").write_bytes(b"---\nid: 1\ntitle: \x92\n---\n")
+
+        lines, data = self.order("001,002")
+
+        self.assertEqual(data["order"], ["002"])
+        self.assertIn("cannot order: 001 (unreadable item file)", lines)
+
+    def test_ids_separated_by_spaces_are_all_read(self):
+        self.write_rows(_row9("001"), _row9("002"))
+
+        _lines, data = self.order("002 001")
+
+        self.assertEqual(data["order"], ["002", "001"])
+
+    def test_a_pick_archived_after_it_closed_reads_as_closed(self):
+        self.write_rows(_row9("001"))
+        archive = self.backlog_dir / "Archive"
+        archive.mkdir()
+        (archive / "Index-Backlog-001-100.md").write_text(
+            GENERATED_9COL_HEADER + _row9("002", status="COMPLETE", score="-"), encoding="utf-8"
+        )
+
+        lines, _data = self.order("002")
+
+        self.assertEqual(lines, ["Order: (none)", "cannot order: 002 (closed, status COMPLETE)"])
+
+    def order(self, ids: str) -> tuple[list[str], dict]:
+        """(the text lines, the final JSON object) of one `--order` run."""
+        out, err = self.run_parse(["--order", ids])
+        self.assertNotIn("Error", err)
+        lines = out.splitlines()
+        return lines[:-1], json.loads(lines[-1])
+
+    def test_a_chain_named_backwards_runs_blocker_first(self):
+        self.write_rows(_row9("001", blocks="[002]"), _row9("002", blocks="[003]"), _row9("003"))
+
+        lines, data = self.order("003,002,001")
+
+        self.assertEqual(lines, ["Order: 001, 002, 003"])
+        self.assertEqual(data, {"order": ["001", "002", "003"], "added": [], "left_out": []})
+
+    def test_an_unnamed_blocker_is_pulled_in_ahead_of_every_pick_that_waits_for_it(self):
+        self.write_rows(
+            _row9("001", blocks="[002]"), _row9("002", blocks="[003]"), _row9("003"), _row9("004")
+        )
+
+        lines, data = self.order("004,003,002")
+
+        self.assertEqual(
+            lines, ["Order: 004, 001, 002, 003", "note: added blocker 001 ahead of 003, 002."]
+        )
+        self.assertEqual(data["added"], ["001"])
+
+    def test_a_prefixed_or_bare_pick_prints_the_row_spelling(self):
+        self.write_rows(_row9("001", blocks="[002]"), _row9("002"))
+
+        _lines, data = self.order("BB-2")
+
+        self.assertEqual(data["order"], ["001", "002"])
+
+    def test_a_held_blocker_leaves_its_chain_out_and_is_not_worked(self):
+        # The held row has no blocker of its own, so no `accept` call ever sees it.
+        self.write_rows(
+            _row9("001", status="BLOCKED", blocks="[002]"), _row9("002", blocks="[003]"), _row9("003")
+        )
+
+        lines, data = self.order("003,001")
+
+        self.assertEqual(
+            lines,
+            [
+                "Order: (none)",
+                "cannot order: 003 (blocked by 001 (on hold, status BLOCKED))",
+                "cannot order: 001 (on hold, status BLOCKED)",
+            ],
+        )
+        self.assertEqual(data, {"order": [], "added": [], "left_out": ["003", "001"]})
+
+    def test_a_blocker_needed_only_by_a_left_out_pick_is_not_added(self):
+        # 003 waits for 001 and for the held 002, so nothing asks for 001.
+        self.write_rows(
+            _row9("001", blocks="[003]"),
+            _row9("002", status="BLOCKED", blocks="[003]"),
+            _row9("003"),
+            _row9("004"),
+        )
+
+        lines, data = self.order("003,004")
+
+        self.assertEqual(data, {"order": ["004"], "added": [], "left_out": ["003"]})
+        self.assertIn("cannot order: 003 (blocked by 002 (on hold, status BLOCKED))", lines)
+
+    def test_a_cycle_an_unknown_id_and_a_closed_id_are_named(self):
+        self.write_rows(
+            _row9("001", blocks="[002]"),
+            _row9("002", blocks="[001]"),
+            _row9("003"),
+            _row9("004", status="COMPLETE", score="-"),
+        )
+
+        lines, data = self.order("001,099,004,003")
+
+        self.assertEqual(
+            lines,
+            [
+                "Order: 003",
+                "cannot order: 001 (in a blocks: cycle)",
+                "cannot order: 099 (not in the backlog index)",
+                "cannot order: 004 (closed, status COMPLETE)",
+            ],
+        )
+        self.assertEqual(data["left_out"], ["001", "099", "004"])
+
+    def test_a_blocker_that_no_row_holds_is_named(self):
+        self.backlog_dir.joinpath("00-Index-Backlog.md").write_text(
+            HEADER + _row("002") + DEPENDENCIES_HEADER + "| 999 | 002 |\n", encoding="utf-8"
+        )
+
+        lines, data = self.order("002")
+
+        self.assertEqual(lines, ["Order: (none)", "cannot order: 002 (blocked by 999 (not in the backlog index))"])
+        self.assertEqual(data["left_out"], ["002"])
+
+    def test_a_list_that_names_no_id_is_refused(self):
+        self.write_rows(_row9("001"))
+
+        with self.assertRaises(SystemExit) as caught:
+            self.run_parse(["--order", " , "])
+
+        self.assertEqual(caught.exception.code, 2)
 
 
 if __name__ == "__main__":

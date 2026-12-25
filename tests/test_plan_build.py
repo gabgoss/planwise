@@ -26,7 +26,8 @@ TASK_DOC = "S01-01-01"
 ORCH_DOC = "S01-01-ORCH"
 OBJECTIVE = "Clear, specific goal for this task - what must be accomplished"
 TWICE = "1-line purpose"  # occurs twice in a rendered task file
-ESTIMATE_BODIES = {"O": "4", "W": "6"}  # the write-back reads these two markers as numbers
+# the write-back reads {O} and {W} as numbers, and the lint requires numbers for the turn-estimate markers
+ESTIMATE_BODIES = {"O": "4", "W": "6", "turn extra calls": "8", "turn dispatches": "1"}
 SUMMARY_RE = re.compile(r"^session=(\S+) keys_missing=(\d+) errors=(\d+)$", re.MULTILINE)
 PLAN_RE = re.compile(r"^plan missing=(\d+) errors=(\d+)$", re.MULTILINE)
 
@@ -228,7 +229,9 @@ def test_keys_doc_count(tmp_path):
 def test_keys_prints_first_occurrence_order_and_headings(tmp_path):
     out = run_script("keys", "--spec", str(_write_spec(tmp_path))).stdout.splitlines()
     block = out[out.index(next(ln for ln in out if ln.startswith(f"doc {TASK_DOC} "))) + 1:]
-    assert block[0] == f"  marker {OBJECTIVE} count=1"
+    # the header's turn-estimate markers come first in file order
+    assert block[:3] == ["  marker turn extra calls count=1", "  marker turn dispatches count=1",
+                         f"  marker {OBJECTIVE} count=1"]
     assert f"  marker {TWICE} count=2" in block
     heads = next(ln for ln in block if ln.startswith("  headings: "))
     assert heads.startswith("  headings: ## Objective | ## Required Context | ### Comparison-Task Coverage Row (")
@@ -242,6 +245,15 @@ def test_keys_omits_an_h2_inside_a_fence(index):
     assert "### Context Boundary" in heads
     assert "## HARD CONSTRAINTS (non-negotiable)" not in heads
     assert "## SCOPE BOUNDARY" not in heads
+
+
+def test_rendered_skeleton_names_the_sprint_base(rendered):
+    """The renderer fills the sprint name on the base line, so no runner gets the placeholder form."""
+    text = next(t for rel, t in rendered.items() if pb.doc_id(rel) == ORCH_DOC)
+    skeleton = text.split("## Spawn-Prompt Skeleton", 1)[1].split("```markdown\n", 1)[1].split("\n```", 1)[0]
+    assert re.search(r"(?m)^Base commit:\s+\w+_S\d{2}_BASE=", skeleton), skeleton
+    for stub in ("{ABBREV}", "{NN}", "{status-block schema"):
+        assert stub not in skeleton
 
 
 def test_keys_h2_list_equals_the_heading_gate_count(rendered, index):
@@ -578,6 +590,30 @@ def test_build_at_fill_zero_writes_ready_status(tmp_path, capsys, index):
     assert code == 0, out
     assert "fill_remaining=0" in out
     assert _master_status(build) == "READY_TO_EXECUTE"
+
+
+def test_the_turn_estimate_markers_are_author_fills(tmp_path, capsys, index, rendered):
+    names = {m[0] for m in index[TASK_DOC]["markers"] if m[1:] == (None, None)}
+    assert {"turn extra calls", "turn dispatches"} <= names, sorted(names)
+    task = next(text for rel, text in rendered.items() if pb.doc_id(rel) == TASK_DOC)
+    assert "<!-- FILL: {turn extra calls} -->" in task
+    bodies = bodies_set(index, {(TASK_DOC, "turn extra calls"), (TASK_DOC, "turn dispatches")})
+    typed = "<!-- fill: turn extra calls -->\n12\n\n<!-- fill: turn dispatches -->\n1"
+    build = Build(tmp_path, capsys, add_keys(bodies, TASK_DOC, typed))
+    code, out = build.run()
+    assert code == 0, out
+    built = next(p for p in build.out.rglob("QZX-S01-01-01-*.md")).read_text(encoding="utf-8")
+    assert re.search(r"^\*\*Turn estimate:\*\* derived count \+ about 12 tool calls, in 1 dispatch\(es\)",
+                     built, re.MULTILINE), built
+
+
+@pytest.mark.parametrize("name,body", [("turn extra calls", "about 8"), ("turn extra calls", "8-10"),
+                                       ("turn dispatches", "0"), ("turn dispatches", "two")])
+def test_lint_rejects_a_turn_estimate_body_that_is_no_number(tmp_path, capsys, index, name, body):
+    bodies = bodies_set(index, {(TASK_DOC, name)})
+    code, out = run_lint(tmp_path, capsys, add_keys(bodies, TASK_DOC, f"<!-- fill: {name} -->\n{body}"))
+    assert code == 2, out
+    assert f"doc={TASK_DOC} key=fill: {name}: the body is a plain number" in out
 
 
 def test_rebuild_with_all_bodies_flips_planning_back_to_ready(tmp_path, capsys, index):

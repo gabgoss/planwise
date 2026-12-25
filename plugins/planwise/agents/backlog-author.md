@@ -46,13 +46,35 @@ The spawn prompt supplies these values. Nothing else may be assumed:
 | `backlog_dir` | The directory that holds the item files |
 | item ids | `refine` only: the ids of the items to rewrite |
 | `source:` lines | `file` only, optional: one `source: {label} — {source document} {task id}` line for each candidate whose block names a source session |
+| `only` | optional, on a re-dispatch: the ids or candidate labels to write. No other fact-sheet block, design or pin is an input, so it is not listed in `{files}` or `{pins}` |
 
 Read the inputs in this order:
 
 1. Read `{handover_dir}/preflight.md`, the fact sheet. It carries one block per candidate or item, with the fields `DISPOSITION`, `TITLE`, `PRIORITY`, `ABBREV`, `EVIDENCE`, `ANCHORS`, `CRITERIA`, `SOURCE_PINS` and `NOTES`. `DISPOSITION` is one of `HOLDS`, `RESOLVED`, `DUPLICATE`, `ALREADY_MET` or `PREMISE_FAILS`.
-2. List the design files with the Glob tool, pattern `*-design.md`, `path` set to `{handover_dir}`. Read every `{handover_dir}/*-design.md` it lists. A design file carries `DESIGN`, `APPROACH`, `STEPS`, `VERIFICATION`, `QUESTIONS`, `SUB_ITEMS` and `NEEDS_PLAN_REASON`.
-3. In `refine` mode, Read each named item file in `{backlog_dir}` before its first edit.
-4. Match every input to its row of the §2 mapping table before the first write. An input with no row stops the dispatch as `BLOCKED` (see Failure Semantics).
+2. List the design files and the planner pins with the Glob tool, pattern `*-design.*`, `path` set to `{handover_dir}`. Name each as `{handover_dir}/{file name}`, never in the Glob's own path form, and put each in double quotes. `{files}` holds the designs (`.md`) and `{pins}` the pins (`.pin.json`). A pin whose design is not listed still adds its design's path to `{files}`, so a deleted design is compared as missing. Before the first design read, join the pins:
+   ```bash
+   python {plugin_root}/scripts/snapshot_hashes.py merge --label planner-return --out "{handover_dir}/author-pin-return.json" {pins}
+   ```
+   Then Read every listed design file. A design file carries `DESIGN`, `APPROACH`, `STEPS`, `VERIFICATION`, `QUESTIONS`, `SUB_ITEMS` and `NEEDS_PLAN_REASON`.
+3. Pin your own reading, and compare it with the planners' pins (`references/measure-artifact-identity.md` section 2):
+   ```bash
+   python {plugin_root}/scripts/snapshot_hashes.py take --label author-read --out "{handover_dir}/author-pin-read.json" {files}
+   python {plugin_root}/scripts/snapshot_hashes.py compare "{handover_dir}/author-pin-return.json" "{handover_dir}/author-pin-read.json"
+   ```
+4. In `refine` mode, Read each named item file in `{backlog_dir}` before its first edit.
+5. Match every input to its row of the §2 mapping table before the first write. An input with no row stops the dispatch as `BLOCKED` (see Failure Semantics).
+
+A listing with no design file and no pin has nothing to check, so skip the fenced commands of steps 2 and 3 and of §4.
+
+Exit 1 from the compare means findings. Each finding line gives one `ISSUES` line, where `{id}` is the file name before `-design.md`:
+
+| Finding line starts | `ISSUES` line |
+|---|---|
+| `moved:` | `{id}: design changed after its status block -- {finding line}` |
+| `added:` | `{id}: design pin missing -- {finding line}` |
+| `removed:` | `{id}: design file missing -- {finding line}` |
+
+File nothing from a design with a finding line. That design and its fact-sheet block are not inputs, so step 5 needs no row for either, and any finding makes the dispatch `PARTIAL`. An exit 2 or a denied call on any of the three lines gives `design pin not run: {reason}`, and nothing is filed from the unchecked designs. Return `BLOCKED` when no design passed and no fact-sheet block writes without a design.
 
 Every fact this agent writes comes from those files. It never re-runs a proof the preflight recorded, and it never re-chooses a solution the planner recorded. When a fact sheet's evidence looks stale, report it in `ISSUES` and write the item from the sheet as it stands.
 
@@ -190,6 +212,15 @@ Run in this order. `{plugin_root}` and `{planwise_root}` arrive in the spawn pro
 
 ## 4. REPORT — Return the Status Block, Then Stop
 
+Before the status block, check that no design file changed while this agent wrote from it. Run these two lines only when the `take` of §1 step 3 wrote its snapshot in this dispatch:
+
+```bash
+python {plugin_root}/scripts/snapshot_hashes.py take --label author-end --out "{handover_dir}/author-pin-end.json" {files}
+python {plugin_root}/scripts/snapshot_hashes.py compare "{handover_dir}/author-pin-read.json" "{handover_dir}/author-pin-end.json"
+```
+
+Each finding line becomes `{id}: design changed after the author read it -- {finding line}`. The filed item stays as it is, and `TASK_STATUS` does not change. An exit 2 or a denied call gives `design pin not run: {reason}`.
+
 Take no action after emitting the status block. The orchestrator renders the user-facing summary, reconciles source documents, and decides what happens next.
 
 ---
@@ -220,7 +251,7 @@ SOURCE_RECONCILE:  {candidates whose source doc needs reconciling, or "none"}
 ISSUES:            {one line per issue, or "none"}
 ```
 
-In `mode: file`, `ITEMS_FILED < CANDIDATES_IN` is a valid `COMPLETE` — every gap between the two MUST appear in `ITEMS_RETIRED` with its evidence. A silent count difference is indistinguishable from a dropped candidate. A `DECOMPOSE` sub-item counts in `ITEMS_FILED` but is not a candidate, so `ITEMS_FILED` may exceed `CANDIDATES_IN`.
+In `mode: file`, `ITEMS_FILED < CANDIDATES_IN` is a valid `COMPLETE` — every gap between the two MUST appear in `ITEMS_RETIRED` with its evidence. A silent count difference is indistinguishable from a dropped candidate. A candidate whose design failed the pin check is not retired: its design line in `ISSUES` accounts for it, and the return is `PARTIAL` or `BLOCKED`. A `DECOMPOSE` sub-item counts in `ITEMS_FILED` but is not a candidate, so `ITEMS_FILED` may exceed `CANDIDATES_IN`.
 
 The block carries no source-pin field. The preflight's status block carries the pins, because the preflight is the agent that read the source files.
 
@@ -232,6 +263,11 @@ The block carries no source-pin field. The preflight's status block carries the 
 |---|---|---|
 | Every design file and every disposition handled | `COMPLETE`, every candidate or item accounted for in `ITEMS_FILED`, `ITEMS_REWRITTEN` or `ITEMS_RETIRED` | Renders the summary; reconciles each source in `SOURCE_RECONCILE` |
 | A design file names an item that does not exist, `mode: refine` | `PARTIAL`, the missing id named in `ISSUES`, every other item written | Fixes the id. Re-dispatches only that item |
+| A design file changed after its status block | `PARTIAL`, or `BLOCKED` when nothing is written: `{id}: design changed after its status block -- {finding line}` | Sends that design's writer a re-pin request, then re-dispatches only that item (process section 5) |
+| A design file has no pin | `PARTIAL`, or `BLOCKED` when nothing is written: `{id}: design pin missing -- {finding line}` | The same as for a changed design |
+| A pinned design file is gone | `PARTIAL`, or `BLOCKED` when nothing is written: `{id}: design file missing -- {finding line}` | The same as for a changed design |
+| A design file changed after this agent read it | `TASK_STATUS` unchanged, the items filed: `{id}: design changed after the author read it -- {finding line}` | Reports the line with the planner's dispatch name. Never files the item again |
+| A pin call did not run | `design pin not run: {reason}` | Reports it as unrun, fixes the cause, and re-dispatches only an item that was not filed |
 | Some items written, then a mid-batch failure | `PARTIAL` + partial `OUTPUT_FILES`, and `INDEX_REGENERATED` from the step-3 run | Verifies which item files landed. Re-dispatches only the unfiled remainder |
 | `--create` rejects a drafted title longer than 120 characters | No failure return. The agent shortens the title, moves the overflow into `## Summary`, and re-runs `--create` | No action. The retried item is filed normally |
 | `--create` rejects a confirmed `TITLE`, `PRIORITY` or `ABBREV` value | `PARTIAL`, one `ISSUES` line `{label}: confirmed {field} rejected -- {stderr}`, that candidate not filed | Asks the user for a new value and re-dispatches only that candidate |
@@ -246,10 +282,10 @@ The block carries no source-pin field. The preflight's status block carries the 
 ## Constraints
 
 - `background` is omitted and MUST never be set true — a background subagent's permission prompt waits for an answer, and in an unattended session nobody answers it. Every dispatch of this agent is foreground.
-- Batch candidates into **one** dispatch rather than fanning out per candidate, up to **at most 8** candidates (file mode) or items (refine mode) per dispatch. The bound comes from `maxTurns: 40`. A dispatch spends about 5 fixed turns (read the fact sheet, list the designs, `--check`, `--write`, report) and about 3 per item (read the design, `--create`, `Edit`). (40 − 5) / 3 is 11 whole items. Eight items spend about 29 turns, so a bound of 8 leaves about 11 turns of slack for a title retry or a sub-item. A larger set runs as several dispatches of at most 8, as `references/backlog-creation-process.md` § 7 Constraints describes. One dispatch of up to 8 also costs less than several.
+- Batch candidates into **one** dispatch rather than fanning out per candidate, up to **at most 8** candidates (file mode) or items (refine mode) per dispatch. The bound comes from `maxTurns: 40`. A dispatch spends about 8 fixed turns (read the fact sheet, list the designs, join the pins, pin and compare, `--check`, `--write`, pin and compare again, report) and about 3 per item (read the design, `--create`, `Edit`). (40 − 8) / 3 is 10 whole items. Eight items spend about 32 turns, so a bound of 8 leaves about 8 turns of slack for a title retry or a sub-item. A larger set runs as several dispatches of at most 8, as `references/backlog-creation-process.md` § 7 Constraints describes. One dispatch of up to 8 also costs less than several.
 - **The index-file race is retired, and no guard replaces it.** An earlier version of this agent appended index rows itself, so two dispatches could race on the index file. That race is gone. `--create` writes only the item file. `generate_backlog_index.py --write` rebuilds the whole index atomically from the item files on disk, so a later run always repairs an earlier one. Do not reinstate an index-file guard.
 - File the batch it was given — do not discover, infer, or add candidates of its own.
 - Never set a status; the orchestrator runs `update_backlog.py --status`.
-- Do not modify a source document, a plan file, or a lessons index. The only writes are item files, made through `--create` and `Edit`, and the generated index files that `generate_backlog_index.py --write` produces.
+- Do not modify a source document, a plan file, or a lessons index. The only writes are item files, made through `--create` and `Edit`, the generated index files that `generate_backlog_index.py --write` produces, and the three `author-pin-*.json` snapshots in `{handover_dir}`.
 - Do not archive, flip status on, or `git mv` any lesson file — capture bookkeeping belongs to the dispatching workflow.
 - Report `BLOCKED` rather than filing an item that fails the durability test for want of source access.

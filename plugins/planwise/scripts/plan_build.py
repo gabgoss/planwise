@@ -5,7 +5,7 @@ The spec holds metadata and the bodies files hold prose. This script renders the
 skeleton in memory, lists what a bodies author must write, lints the bodies files
 against that list, and writes the tree with the bodies in place. It carries no
 template text of its own, with one exception: FIRST_KEPT_LINES holds the opening of
-two template lines, because no template marker says where those two sections end.
+three template lines, because no template marker says where those three sections end.
 
 Commands (run with `python -B`):
 
@@ -191,6 +191,14 @@ that runs to end of file, for example `**Next Step:**` or `*Last Updated:*`. The
 footer is not section text. The build keeps it, a body never restates it, and a lint
 error names a body that does.
 
+A task document asks for two turn-estimate numbers, `turn extra calls` and `turn
+dispatches`, on its `**Turn estimate:**` line. Each body is a plain number, as the
+`{O}` and `{W}` bodies are. The extra calls are the tool calls the file cannot show: 2
+for each edit past one per Output path, rereads, proof runs and fixed overhead. The
+dispatches are 1, or the number of dispatches a task that cannot be split is planned
+across. `scripts/turn_estimate.py` counts the derived count, so no body types it.
+A body of either key that is not a plain number is a lint error.
+
 Discovery: `--bodies-dir` reads `<ABBREV>-bodies-plan.md` and every
 `<ABBREV>-bodies-SXX-YY*.md`, sorted by name and merged by doc id. A `-part{n}`
 suffix therefore adds documents to its session. Each doc id appears once.
@@ -237,13 +245,15 @@ lint error. A name is a heading without its `#` marks and without its trailing m
 comment or `(Required ...)` tail. Only a template `##` or `###` heading whose marker
 comment says CONDITIONAL, or whose text ends in `(Required when ...)` or
 `(Required for ...)`, can be omitted, and `omittable_names` reads that list from the
-templates at run time. Any other name is a lint error, and every command refuses
+templates at run time. A section in RENDER_OWNED_SECTIONS is the exception: the render
+decides it, so a spec cannot name it. Any other name is a lint error, and every command refuses
 it. A cut runs from the heading to the next heading of equal or higher level, so an
 H2 takes its H3 sections and its trailing `---` with it. An H3 keeps the `---` that
 closes its parent. A cut of a section that runs to end of file stops at the footer's
 `---`, so the footer stays. A cut ends sooner at the section's first kept line, when
 FIRST_KEPT_LINES names one: the template sets text that belongs to the whole task
-file under those headings. The cut leaves one line at the site:
+file under those headings. A section body ends at that line too, so it replaces none
+of that text. The cut leaves one line at the site:
 
     <!-- OMITTED: <heading> (spec omit_sections) -->
 
@@ -377,6 +387,8 @@ AUTO_ESTIMATE = "auto"
 AUTO_ESTIMATE_VALUE = 0  # the stand-in for an auto task whose addends are no numbers, which `estimate_errors` refuses
 ESTIMATE_KEYS = ("output_k", "working_k")
 ESTIMATE_MARKERS = ("O", "W")  # the `{O}` and `{W}` placeholders of the Context subtotal line, in the order of ESTIMATE_KEYS
+# The two markers of a task's `**Turn estimate:**` line, and the plain number each body must be.
+TURN_MARKERS = {"turn extra calls": re.compile(r"[0-9]+"), "turn dispatches": re.compile(r"[1-9][0-9]*")}
 HEADER_RE = re.compile(r"^\*\*Estimated Tokens:\*\*\s*~(\d+(?:\.\d+)?)K", re.MULTILINE)
 PLAN_GROUP = "PLAN"
 PARTIAL_STATUS = "PLANNING"
@@ -392,11 +404,14 @@ CONDITIONAL_RE = re.compile(r"<!--.*\bCONDITIONAL\b")
 REQUIRED_TAIL_RE = re.compile(r"\s*\(Required (?:when|for)\b.*\)\s*$")
 SEPARATOR = sp.SEPARATOR
 footer_separator = sp.footer_separator  # the render, the build and the lint read one footer rule
-# {omittable heading: the start of the first line under it that is not the section's own text}
+# {heading: the start of the first line under it that is not the section's own text}
 FIRST_KEPT_LINES = {
     "Schema Pin": "> [!constraint] No `~?` Placeholders in Token Estimates",
     "Cross-Sprint Prerequisite Grep Gate": "**Mapping Disambiguation:**",
+    "Success Criteria": "### Measured Output-Size Gate",
 }
+# the render adds or drops these sections from the task's own metadata, so a spec cannot omit them
+RENDER_OWNED_SECTIONS = ("Measured Output-Size Gate",)
 # the task-file sections that only a task which writes code, SQL or copied text uses, in template order
 CODE_ONLY_SECTIONS = (
     "Change-Surface Census",
@@ -656,8 +671,8 @@ def omittable_names(templates_dir=sp.DEFAULT_TEMPLATES):
     for kind in OMIT_KINDS:
         lines = sp.extract_body(Path(templates_dir) / sp.TEMPLATE_FILES[kind]).split("\n")
         names[kind] = [heading_name(lines[k]) for k, level in heading_levels(lines, sets[kind][0]).items()
-                       if level > 1 and (CONDITIONAL_RE.search(lines[k])
-                                         or REQUIRED_TAIL_RE.search(heading_text(lines[k])))]
+                       if level > 1 and heading_name(lines[k]) not in RENDER_OWNED_SECTIONS
+                       and (CONDITIONAL_RE.search(lines[k]) or REQUIRED_TAIL_RE.search(heading_text(lines[k])))]
     return names
 
 
@@ -1064,6 +1079,9 @@ def key_errors(doc, body, info, recorded=None, kept=()):
         elif shifted := shift_error(doc, label, k, (recorded or {}).get(name), counts[name],
                                     {i for (n, i), text in body["fills"].items() if n == name and text}):
             errors.append(shifted)
+    errors.extend(f"doc={doc} key={_key_label(name, k)}: the body is a plain number, so write digits only"
+                  for (name, k), text in body["fills"].items()
+                  if name in TURN_MARKERS and text and not TURN_MARKERS[name].fullmatch(text.strip()))
     errors.extend(f"doc={doc} key=section: {heading}: the heading is absent from this doc"
                   for heading in body["sections"] if heading not in info["headings"])
     errors.extend(f"doc={doc} key=section: {heading}: no marker in this doc asks for this section, so the body "

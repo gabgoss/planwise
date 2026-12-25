@@ -31,7 +31,6 @@ skipped, and every refusal writes nothing.
 import argparse
 import os
 import re
-import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +45,7 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 # Import shared config loader
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from atomic_replace import move_retrying
 from backlog_create_lock import CreationLockTimeout, creation_lock
 from config_loader import load_config
 from constants import ARCHIVE_STATUSES, VALID_STATUSES
@@ -55,8 +55,8 @@ from generate_backlog_index import (
     GeneratorError,
     _iter_item_files,
     _read_frontmatter_map,
-    _strip_quotes,
 )
+from item_frontmatter import text_level_value
 from markdown_parser import infer_predominant_id_form, normalize_id, render_id
 from parse_backlog import (
     collect_all_known_ids,
@@ -86,9 +86,9 @@ def archive_item_files(
     """Move item files from backlog_dir to archive_dir.
 
     Refuses to overwrite: a destination that already exists is reported as
-    a failure and left alone, never silently replaced by `shutil.move` (on
-    Windows, a same-name destination made `shutil.move` fall back to its
-    copy+unlink path, which overwrites the destination with no warning).
+    a failure and left alone. The check comes before the move, because a
+    move can overwrite (a POSIX rename does, and so does the copy across two
+    file systems).
 
     Returns list of (filename, success, message) tuples.
     """
@@ -110,7 +110,7 @@ def archive_item_files(
             )
             continue
         try:
-            shutil.move(str(src), str(dst))
+            move_retrying(src, dst)
             results.append((filename, True, "moved to Archive"))
         except OSError as e:
             results.append((filename, False, str(e)))
@@ -148,7 +148,7 @@ def restore_item_files(
             )
             continue
         try:
-            shutil.move(str(src), str(dst))
+            move_retrying(src, dst)
             results.append((filename, True, "moved to Backlog"))
         except OSError as e:
             results.append((filename, False, str(e)))
@@ -293,6 +293,15 @@ def sync_yaml_status(item_file_path: Path, new_status: str) -> SyncStatusResult:
     return SyncStatusResult("changed", item_file_path)
 
 
+def has_closed_frontmatter(path: Path) -> bool:
+    """True when `set_frontmatter_key` can write into the file. Reads only."""
+    if not path.exists():
+        return False
+    content = read_text_preserving_newlines(path).removeprefix("\ufeff")
+    open_match = _OPEN_FENCE_RE.match(content)
+    return bool(open_match) and _CLOSE_FENCE_RE.search(content, open_match.end()) is not None
+
+
 def set_frontmatter_key(path: Path, key: str, value: str) -> SyncStatusResult:
     """Set one `key: value` line in the item file's YAML frontmatter.
 
@@ -394,6 +403,19 @@ def _resolution_bodies(lines: list[str], flags: list[bool], span: tuple[int, int
     return ["\n".join(body).strip() for body in bodies]
 
 
+def resolution_recorded(path: Path, text: str) -> bool:
+    """True when the item file's `## Resolution` section already holds text. Reads only.
+
+    The section's own text counts, and so does each of its `### Closed` blocks.
+    """
+    if not path.exists():
+        return False
+    lf_raw = read_text_preserving_newlines(path).replace("\r\n", "\n")
+    span = _resolution_section_span(lf_raw)
+    plain = text.strip().replace("\r\n", "\n").replace("\r", "\n")
+    return span is not None and plain in _resolution_bodies(lf_raw.split("\n"), fence_flags(lf_raw), span)
+
+
 def append_resolution_section(path: Path, text: str) -> SyncStatusResult:
     """Append a `## Resolution` section holding text to the item file.
 
@@ -418,9 +440,9 @@ def append_resolution_section(path: Path, text: str) -> SyncStatusResult:
     lf_raw = raw.replace("\r\n", "\n")
     span = _resolution_section_span(lf_raw)
     if span is not None:
-        lines = lf_raw.split("\n")
-        if plain in _resolution_bodies(lines, fence_flags(lf_raw), span):
+        if resolution_recorded(path, text):
             return SyncStatusResult("exists", path)
+        lines = lf_raw.split("\n")
         # Insert before the next top heading, after the section's own text.
         head = "\n".join(lines[:span[1]]).rstrip("\n").replace("\n", eol)
         tail = "\n".join(lines[span[1]:]).replace("\n", eol)
@@ -487,7 +509,7 @@ def _find_items_by_id(
         file_id = _frontmatter_id(fm_map)
         if file_id is None or file_id != target:
             continue
-        status = _strip_quotes(fm_map.get("status", "").strip())
+        status = text_level_value("status", fm_map.get("status", "").strip())
         matches.append((path, status))
     return matches
 

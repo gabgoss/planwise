@@ -195,14 +195,14 @@ def test_an_arithmetic_error_in_one_plan_hides_no_later_plan(tmp_path, capsys):
     assert second == "  FIX: no drift (1 session(s) checked)"
 
 
-def test_a_file_error_in_one_plan_hides_no_later_plan(tmp_path, capsys, monkeypatch):
+def test_a_file_error_in_one_plan_hides_no_later_plan(tmp_path, capsys, monkeypatch, simulated):
     root = _project(tmp_path, "BAD", "FIX")
     _plan(root, "BAD")
     _plan(root, "FIX")
 
     def locked(path, project_root):
         if Path(path).name == "BAD":
-            raise PermissionError("locked folder\nsecond line")
+            raise simulated.error(PermissionError("locked folder\nsecond line"))
         return reconcile(path, project_root)
 
     monkeypatch.setattr(stage, "reconcile", locked)

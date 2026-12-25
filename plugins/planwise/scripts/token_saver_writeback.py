@@ -52,7 +52,6 @@ checker uses, so the two read an anchor the same way. In an Execution Input the
 `## Section N:` headings bound the sections, not the copied headings in them.
 """
 
-import contextlib
 import os
 import re
 import shutil
@@ -65,6 +64,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from atomic_replace import discard_temp, replace_retrying
 from markdown_parser import (
     PLAN_TIME_FLAG,
     extract_headings,
@@ -632,25 +632,31 @@ class _Buffers:
         """Write every changed file, or none.
 
         Each new body and a byte backup of each original go to temp files in
-        the target's own directory first. Then each target is replaced. If a
-        replace fails, every file already replaced is restored from its
-        backup, the failing file is named, and `written` stays empty.
+        the target's own directory first. Then each target is replaced. A
+        replace or a restore that Windows refuses is tried again. If a replace
+        still fails, every file already replaced is restored from its backup,
+        the failing file is named, and `written` stays empty. An interrupt
+        restores and cleans up the same way, prints what `report` holds, and
+        goes on up.
         """
         staged: list[tuple[str, str, Path]] = []  # (new body, backup, target)
 
         def temp(path: Path, data: bytes) -> str:
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.",
                                        suffix=".tmp")
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            shutil.copymode(path, tmp)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                shutil.copymode(path, tmp)
+            except BaseException:
+                discard_temp(tmp)
+                raise
             return tmp
 
         def cleanup() -> None:
             for new, bak, _ in staged:
-                for tmp in (new, bak):
-                    with contextlib.suppress(OSError):
-                        os.remove(tmp)
+                discard_temp(new)
+                discard_temp(bak)
 
         path = None
         try:
@@ -658,30 +664,40 @@ class _Buffers:
                 new = temp(path, "\n".join(self.lines[path]).encode("utf-8"))
                 try:
                     bak = temp(path, path.read_bytes())
-                except OSError:
-                    os.remove(new)
+                except BaseException:
+                    discard_temp(new)
                     raise
                 staged.append((new, bak, path))
-        except OSError as exc:
-            report["errors"].append({"file": str(path), "error": str(exc)})
+        except BaseException as exc:
             cleanup()
+            if not isinstance(exc, OSError):
+                raise
+            report["errors"].append({"file": str(path), "error": str(exc)})
             return
-        done: list[tuple[str, Path]] = []
-        for new, bak, path in staged:
-            try:
-                os.replace(new, path)
-            except OSError as exc:
+        try:
+            for new, _bak, path in staged:
+                replace_retrying(new, path)
+        except (OSError, KeyboardInterrupt, SystemExit) as exc:
+            interrupt = None if isinstance(exc, OSError) else exc
+            if interrupt is None:
                 report["errors"].append({"file": str(path), "error": f"replace failed: {exc}"})
-                for b, p in reversed(done):
-                    try:
-                        os.replace(b, p)
-                    except OSError as rexc:
-                        report["errors"].append(
-                            {"file": str(p), "error": f"restore failed, backup kept at {b}: {rexc}"})
-                        staged[:] = [s for s in staged if s[1] != b]
-                cleanup()
-                return
-            done.append((bak, path))
+            for new, b, p in staged[::-1]:
+                if os.path.exists(new):  # still staged, so this file was never replaced
+                    continue
+                try:
+                    replace_retrying(b, p)
+                except (OSError, KeyboardInterrupt, SystemExit) as rexc:  # a second interrupt must not stop the other files
+                    if not isinstance(rexc, OSError):
+                        interrupt = rexc
+                    report["errors"].append({"file": str(p), "error": f"restore failed, backup kept at "
+                                                                     f"{b}: {str(rexc) or type(rexc).__name__}"})
+                    staged[:] = [s for s in staged if s[1] != b]
+            cleanup()
+            if interrupt is not None:
+                for error in report["errors"]:  # no caller gets to print the report
+                    print(f"ERROR: {error['file']}: {error['error']}", file=sys.stderr)
+                raise interrupt
+            return
         cleanup()
         report["written"].extend(str(p) for _, _, p in staged)
 

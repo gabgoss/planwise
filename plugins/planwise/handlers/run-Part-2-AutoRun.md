@@ -100,7 +100,7 @@ Every site below has one disposition in an auto run. Each row of `references/aut
 | Step 1.1g live orchestrator | A matching owner token takes over. A foreign token stops |
 | Step 1.2a structural finding | Stop |
 | Step 1.3 ready to proceed | `--enter` exit 0 is the approval |
-| Step 3.1 user-action gate, token mismatch, `/code-review ultra` owed | Stop |
+| Step 3.1 user-action gate, Phase 4 session-end gate, token mismatch, `/code-review ultra` owed | Stop |
 | Step 3.2a permission denial | Candidate, then continue with independent tasks |
 | Step 3.4 BLOCKED task | Candidate, then continue with independent tasks. The session closes INCOMPLETE |
 | Step 3.5 checkpoint trip | Close with outcome CHECKPOINT |
@@ -160,7 +160,7 @@ The backlog phase of the run files nothing. The loop records its own findings wi
 A session closes with one of three outcomes:
 
 - **COMPLETE.** Steps 4.3 to 4.5 run as in a normal run. The resolver names the next session.
-- **INCOMPLETE.** A task is BLOCKED. The session skips Step 4.3. It writes the Recovery `## Session Boundary Note`, commits its work at Step 4.5 and runs "Boundary" with `--outcome=INCOMPLETE`. The run re-enters the same session after the loop. A second INCOMPLETE of the same session stops the run.
+- **INCOMPLETE.** A task is BLOCKED. An open `session end` gate stops the run first, as "Question and Stop Sites" says. Otherwise the session skips Step 4.3. It writes the Recovery `## Session Boundary Note`, commits its work at Step 4.5 and runs "Boundary" with `--outcome=INCOMPLETE`. The run re-enters the same session after the loop. A second INCOMPLETE of the same session stops the run.
 - **CHECKPOINT.** The session-length checkpoint of Step 3.5 tripped. The session writes the Boundary Note and runs "Boundary" with `--outcome=CHECKPOINT`. The module compacts and resumes the same session. A checkpoint is not an attempt, and it files nothing. The resume keeps the attempt, with its number, its backlog snapshot and its admitted count.
 
 ---

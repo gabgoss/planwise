@@ -1,8 +1,11 @@
-// Dispatch guard for planwise task-runners. Four checks, each scoped to a planwise:task-runner:
+// Dispatch guard for planwise task-runners. Eight checks, each scoped to a planwise:task-runner:
 //
 // - spawn-prompt: an Agent call for planwise:task-runner whose prompt lacks a runner clause
-//   (references/agent-orchestration-delegated.md §1.8; Part-3 §1.23, §1.27.1, §1.29.1).
-//   Always report-only: the shipped handlers/run.md spawn does not carry every clause yet.
+//   (references/agent-orchestration-delegated.md §1.8; Part-2 §1.17.5; Part-3 §1.23, §1.27.1, §1.29.1).
+//   The clause list only reports.
+// - ready-prompt: the same call, when the preflight script's prompt check finds a surviving
+//   placeholder or a missing canonical HARD CONSTRAINT. It is refused at every value. A check
+//   that cannot run logs one line and lets the call proceed.
 // - background-call: an Agent call for planwise:task-runner with run_in_background: true
 //   (references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md §1.21).
 // - runner-stop: a planwise:task-runner that stops with no status block and an ending that looks
@@ -19,17 +22,32 @@
 //   are skipped first. A here-document body is not a command, and a command the parser cannot
 //   read passes.
 //
+// Three of them guard a blind runner: one whose spawn prompt holds the BLIND DISPATCH block of
+// handlers/run.md. The task's declaration is the consent, so they refuse at every value:
+// - blind-prompt: the Agent call. The hook writes the prompt into the Output directory and runs the
+//   preflight script's blind check on it. A finding, or an input the check cannot read, refuses. A
+//   check that cannot run logs one line and lets the call proceed.
+// - blind-call: a tool call by that runner that names a Recovery file or a withheld path, and a Grep
+//   or Glob of it with no path or over a folder that holds such a file, and a command that changes
+//   folder. A file the check reports as released, which the user accepted, stays open. A command or
+//   script that reaches a withheld file without naming it is not seen.
+// - blind-message: a SendMessage to that runner that is neither one of the three fixed messages nor a
+//   bare shutdown request.
+// The blind records live in module memory, so a module reload drops them. They outlast the runner,
+// because a message can resume it.
+//
 // Config key: the plugin option `agent_guard`, read from register()'s options.
 //   absent, or any value but "deny"  -> report-only: log one line and let the call proceed.
 //   "deny"                           -> refuse a background-call or Bash-verb call with { deny },
 //                                       and block a runner-stop with a resume directive.
-// The spawn-prompt check reports at every value.
+// The spawn-prompt check reports, and the ready-prompt and blind checks refuse, at every value.
 //
 // Scope: nothing fires outside a planwise:task-runner. Another plugin's Agent call, a workflow
 // agent() spawn and a Bash call outside a runner pass untouched. Every handler fails open: its
 // .catch logs the failure and passes the call on, as the module's other handlers do.
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
 
+import { PYTHON_CANDIDATES, START_FAILURE_WINDOW_MS } from './feedback/names.ts'
 import { failureText } from './loop/boundary.ts'
 
 export const RUNNER = 'planwise:task-runner'
@@ -51,12 +69,16 @@ export const CLAUSES: readonly string[] = [
   'SendMessage',
   'Do NOT proceed to task',
   'FOREGROUND',
+  'Write by tool call ',
 ]
 
-/** The clauses `prompt` lacks, in CLAUSES order. A prompt that is not a string lacks none. */
+/**
+ * The clauses `prompt` lacks, in CLAUSES order. A clause left with its `{W}` slot unfilled counts
+ * as lacking. A prompt that is not a string lacks none.
+ */
 export function missingClauses(prompt: unknown): string[] {
   if (typeof prompt !== 'string') return []
-  return CLAUSES.filter((c) => !prompt.includes(c))
+  return CLAUSES.filter((c) => !prompt.includes(c) || prompt.includes(`${c}{W}`))
 }
 
 const READ_VERBS = new Set(['cat', 'head', 'tail', 'awk', 'find'])
@@ -247,20 +269,420 @@ export const RESUME_DIRECTIVE =
   'You stopped before your task finished: no status block, and your last message reads as unfinished. ' +
   'Resume the task yourself, with your own tool calls. Do not dispatch another agent.'
 
-type Host = { log: (text: string) => void }
+/** The text before the findings of a refused prompt. */
+export const PROMPT_HOLD =
+  "agent guard: this task-runner prompt is not ready. Fill each PLACEHOLDER with the task's value, or delete " +
+  'its line where the dispatch text says to omit it. A token the task needs literally, such as a quoted ' +
+  'template placeholder, stays: write it inside backticks on one line, as `{task-id}`, and the check passes it. For each ' +
+  "MISSING item, replace the prompt's older wording of that rule with the text in templates/orchestration.md, " +
+  'or add the item when the prompt has none. Then dispatch again.'
+
+const CHECK_TIMEOUT_MS = 30_000
+
+/** A line the prompt check prints for one thing wrong with the prompt. */
+const FINDING = /^(?:PLACEHOLDER|MISSING) /m
+
+type Run = { exitCode: number; stdout: string; stderr: string }
+
+type Host = {
+  log: (text: string) => void
+  pluginRoot: () => string
+  read: (path: string) => Promise<unknown>
+  write: (path: string, text: string) => Promise<void>
+  run: (argv: readonly string[], init: { stdin: string; timeoutMs: number }) => Promise<Run>
+}
 
 /**
  * The closure table over `$`. It sits at module scope because the engine's validator refuses a `$`
  * handed to a function nested inside register(), and that refusal unloads the whole module.
  */
 function hostOf($: EngineInterface): Host {
-  return { log: (text: string) => $.ui.log(text) }
+  return {
+    log: (text: string) => $.ui.log(text),
+    pluginRoot: () => $.plugin.root,
+    read: (path: string) => $.fs.read(path),
+    write: (path: string, text: string) => $.fs.write(path, text),
+    run: (argv, init) => $.process.run(argv, init),
+  }
+}
+
+/** True when a run is the prompt check's own answer: clean, a finding, or an input it could not read. */
+const isAnswer = (run: Run): boolean =>
+  run.exitCode === 0 ||
+  (run.exitCode === 1 && FINDING.test(run.stdout)) ||
+  (run.exitCode === 2 && run.stdout.startsWith('error:'))
+
+/**
+ * Runs one subcommand of the preflight script under each interpreter name in turn.
+ * It moves on when a name gives no answer: the run rejects at once, or it ends some other way, as a
+ * missing or wrong interpreter does. A second run is safe, because the script writes nothing. A run
+ * that is stopped is not retried. A string answer says why no run finished.
+ */
+async function runPreflight(
+  host: Host,
+  args: readonly string[],
+  init: { stdin: string; timeoutMs: number },
+  answers: (run: Run) => boolean,
+): Promise<Run | string> {
+  const script = host.pluginRoot() + '/scripts/dispatch_preflight.py'
+  let why = ''
+  let last: Run | null = null
+  for (const python of PYTHON_CANDIDATES) {
+    const started = Date.now()
+    try {
+      // -X utf8 keeps the script's output UTF-8 on a console with another code page.
+      const run = await host.run([python, '-B', '-X', 'utf8', script, ...args], init)
+      if (answers(run)) return run
+      last = run
+    } catch (err) {
+      why = err instanceof Error ? err.message : String(err)
+      if (Date.now() - started >= START_FAILURE_WINDOW_MS) return why
+    }
+  }
+  return last ?? why
+}
+
+/** Why a finished or unfinished run is no answer, as one line. */
+const noAnswer = (run: Run | string): string =>
+  typeof run === 'string' ? run : `exit ${run.exitCode}: ${(run.stdout.trim() || run.stderr.trim()).split(/\r?\n/).pop()}`
+
+/**
+ * The refusal for a prompt that is not ready, or null. Only a run that exits 1 and names a finding
+ * refuses. Every other failure is logged and passes, a crashed script's exit 1 among them.
+ */
+async function promptRefusal(host: Host, prompt: string): Promise<string | null> {
+  const run = await runPreflight(host, ['prompt', '--prompt', '-'], { stdin: prompt, timeoutMs: CHECK_TIMEOUT_MS }, isAnswer)
+  if (typeof run !== 'string') {
+    if (run.exitCode === 0) return null
+    if (run.exitCode === 1 && FINDING.test(run.stdout)) return `${PROMPT_HOLD}\n${run.stdout.trim()}`
+  }
+  host.log(`agent guard: the prompt check did not run, so the call proceeds: ${noAnswer(run)}`)
+  return null
+}
+
+// --- blind dispatch -----------------------------------------------------------
+
+/** The heading of the block that a blind spawn prompt holds (handlers/run.md Step 3.2). */
+export const BLIND_HEADING = '## BLIND DISPATCH — Recovery Handling'
+
+// A prompt is blind when a line of it opens the block, as the task-runner reads it. A quoted heading
+// inside a line does not, and a heading retyped after the first two words still does.
+const BLIND_BLOCK = new RegExp(`^${BLIND_HEADING.split(' — ')[0]}\\b`, 'm')
+
+/** The status-block re-request of handlers/run.md Step 3.3. */
+export const STATUS_REQUEST =
+  'Deliver your status block now by calling the SendMessage tool with to="main". Plain-text output does not reach me.'
+
+// The third fixed message. The heading must be one of the task file's Required headings.
+const HEADING_REQUEST = /^Your output lacks the required heading ([^\r\n]+)\. Add it, then return your status block\.$/
+
+/** The text before the findings of a refused blind prompt. */
+export const BLIND_HOLD =
+  'agent guard: the blind check refused this task-runner prompt. Settle each line below as handlers/run.md ' +
+  'says for the blind check, then dispatch again.'
+
+const BLIND_TIMEOUT_MS = 60_000
+const BLIND_FINDING = /^(?:withheld|holds|unresolved|relay|conflict): /m
+const TASK_ID = /^([A-Za-z0-9]+(?:-META)?-S\d+-\d+-\d+[A-Za-z]?)-/
+
+const isBlindAnswer = (run: Run): boolean =>
+  run.exitCode === 0 ||
+  (run.exitCode === 1 && BLIND_FINDING.test(run.stdout)) ||
+  (run.exitCode === 2 && run.stdout.startsWith('error:'))
+
+/** The value of the first `Label: value` line of a prompt, its backticks dropped, or ''. */
+export function lineValue(prompt: string, label: string): string {
+  const found = new RegExp(`^${label}:[ \\t]*(.*?)[ \\t]*$`, 'm').exec(prompt)
+  return found === null ? '' : found[1]!.replace(/`/g, '')
+}
+
+const isAbsolute = (path: string): boolean => /^(?:[A-Za-z]:(?:[\\/]|$)|[\\/])/.test(path)
+
+// A drive as a Unix-like shell on Windows spells it: /c/, /mnt/c/ or /cygdrive/c/.
+const SHELL_DRIVE = /^\/+(?:mnt\/|cygdrive\/)?([A-Za-z])(?=\/|$)/
+const hasDrive = (root: string): boolean => /^[A-Za-z]:/.test(root)
+
+/** `path` with forward slashes and no `.`, `..` or empty segment left to resolve. */
+export function normalPath(path: string): string {
+  const parts: string[] = []
+  for (const part of path.replace(/\\/g, '/').split('/')) {
+    if (part === '.' || (part === '' && parts.length > 0)) continue
+    if (part === '..' && parts.length > 0 && parts[parts.length - 1] !== '..' && parts[parts.length - 1] !== '') parts.pop()
+    else parts.push(part)
+  }
+  return parts.join('/')
+}
+
+/** `path` as a full path: a relative one starts at `root`, and a shell drive reads as its letter. */
+function under(root: string, path: string): string {
+  let flat = path.replace(/\\/g, '/')
+  if (hasDrive(root)) flat = flat.replace(SHELL_DRIVE, '$1:')
+  return normalPath(isAbsolute(flat) ? flat : `${root}/${flat}`)
+}
+const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+
+/** The task id a task file's name starts with, or ''. */
+const taskIdOf = (taskFile: string): string => TASK_ID.exec(normalPath(taskFile).split('/').pop() ?? '')?.[1] ?? ''
+
+/** What a blind runner's prompt says it must not reach. Every path is absolute with forward slashes. */
+export type Blind = { taskFile: string; root: string; recovery: string; withheld: string[]; released: string[] }
+
+/** Reads the blind facts from a filled spawn prompt. A missing line leaves its field empty. */
+export function blindOf(prompt: string): Blind {
+  const root = normalPath(lineValue(prompt, 'Project root'))
+  const taskLine = lineValue(prompt, 'Task file')
+  const taskFile = taskLine === '' ? '' : under(root, taskLine)
+  const id = taskIdOf(taskFile)
+  const recovery = id === '' ? '' : `${folderOf(taskFile)}/${id.replace(/-\d+[A-Za-z]?$/, '')}-Recovery.md`
+  const listed = lineValue(prompt, 'Withheld paths')
+  const paths = listed === 'none' ? [] : listed.split(',').map((p) => p.trim()).filter((p) => p !== '')
+  const withheld = [...(recovery === '' ? [] : [recovery]), ...paths.map((p) => under(root, p))]
+  return { taskFile, root, recovery, withheld, released: [] }
+}
+
+/** The paths one line of the blind check names, such as its `withheld paths:` line. */
+function reported(stdout: string, label: string, root: string): string[] {
+  const listed = lineValue(stdout.replace(/\r/g, ''), label)
+  return listed === '' || listed === 'none' ? [] : listed.split(',').map((p) => under(root, p.trim()))
+}
+
+/** What a clean blind check found: the paths it withholds, and the withheld rows the user accepted. */
+type Checked = { withheld: string[]; released: string[] }
+
+/** `path` as whole segments of a lower-case text. `before` and `after` name more that may not touch it. */
+const naming = (path: string, before = '', after = ''): RegExp =>
+  new RegExp(`(?<![\\w.${before}-])${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w${after}-]|\\.\\w)`, 'g')
+
+/** `path` from `base`, or '' when it is not under it. */
+const from = (base: string, path: string): string => (path.startsWith(`${base}/`) ? path.slice(base.length + 1) : '')
+
+/** The spellings a command may hold of a withheld path: in full, from the project root, from the task folder. */
+function spellings(blind: Blind, path: string): RegExp[] {
+  const full = path.toLowerCase()
+  const short = from(blind.root.toLowerCase(), full)
+  const local = from(folderOf(blind.taskFile).toLowerCase(), full)
+  // A one-word name at the project root counts only by what a word resolves to: an inner file may
+  // share it, as a README does.
+  const found = [full, ...(short.includes('/') ? [short] : []), ...(/[./]/.test(local) ? [local] : [])]
+  return found.map((s) => naming(s))
+}
+
+/** The spellings to cut out for a released path: only where no other folder or file name joins it. */
+function releasedSpellings(blind: Blind, path: string): RegExp[] {
+  const full = path.toLowerCase()
+  const short = from(blind.root.toLowerCase(), full)
+  return [naming(full, '', '/'), ...(short === '' ? [] : [naming(short, '/', '/')])]
+}
+
+// What ends one word of a command.
+const WORD_BREAKS = /[\s"'`<>|;&()=,]+/
+
+// A session's Recovery file, or a wildcard over such names, in lower-case text. A file that only ends
+// in "-recovery.md", such as a disaster-recovery note, is an ordinary file.
+const RECOVERY_NAME = /(?:s\d+-\d+-|[*?\]}][\w.-]*)recovery\.md(?![\w-])/
+
+// Verbs besides `cd` that move a shell to another folder.
+const MOVES = /(?:^|[;&|({\n])\s*(?:chdir|pushd|sl|set-location|push-location)(?![\w-])/i
+
+/** The folders a command's words may start at: the given one, and each a `-C` option names. */
+const startsOf = (words: string[], base: string): string[] => [
+  base,
+  ...words.flatMap((word, i) => (words[i - 1] === '-c' ? [under(base, word)] : [])),
+]
+
+/** A word, and the path after its revision when it reads `rev:path`. */
+const pathsIn = (word: string): string[] => {
+  const after = /^[^:/]{2,}:(.+)$/.exec(word)?.[1]
+  return after === undefined ? [word] : [word, after]
+}
+
+/** True when `word`, read from the folder `base`, is `path` or lies under it. Both are lower case. */
+function reaches(blind: Blind, word: string, base: string, path: string): boolean {
+  // Where `~` or a variable leads is unknown, so a word that ends in the path's root spelling counts.
+  if (word.startsWith('~') || word.startsWith('$')) {
+    const short = from(blind.root.toLowerCase(), path)
+    return short !== '' && word.endsWith(`/${short}`)
+  }
+  const at = under(base, word).toLowerCase()
+  return at === path || at.startsWith(`${path}/`)
+}
+
+const PATH_KEYS = ['file_path', 'path', 'notebook_path'] as const
+
+/** A call's value as the name tests read it: lower case, forward slashes, no `./` and no shell drive. */
+function flatText(value: string, root: string): string {
+  const flat = value
+    .replace(/\\/g, '/')
+    .replace(/\/\.(?=\/)/g, '')
+    .replace(/(^|[\s"'=(])(?:\.\/)+/g, '$1')
+    .toLowerCase()
+  return hasDrive(root) ? flat.replace(/(^|[\s"'=(])\/(?:mnt\/|cygdrive\/)?([a-z])\//g, '$1$2:/') : flat
+}
+
+/** The reason a blind runner's tool call is refused, or null. */
+export function blindCall(blind: Blind, call: Record<string, unknown>): string | null {
+  const refused = (what: string) => `this task-runner is blind, and the call ${what}. Leave that file unread and go on with your task.`
+  const tool = call['tool']
+  const command = call['command']
+  // The shell keeps its folder between calls, so a later bare name could not be checked.
+  if (typeof command === 'string' && (bareVerbs(command).includes('cd') || MOVES.test(command))) {
+    return 'this task-runner is blind, and the call changes folder, so the files it names cannot be checked. Give full paths instead.'
+  }
+  const released = new Set(blind.released.map((p) => p.toLowerCase()))
+  const within = typeof call['path'] === 'string' ? under(blind.root, call['path']) : blind.root
+  // A Grep pattern is the text searched for, not a path.
+  const keys = [...PATH_KEYS, 'glob', 'command', ...(tool === 'Glob' ? ['pattern'] : [])]
+  for (const key of keys) {
+    const value = call[key]
+    if (typeof value !== 'string') continue
+    let text = flatText(value, blind.root).replace(/\$\(pwd\)|\$\{pwd\}|\$pwd(?!\w)/g, blind.root.toLowerCase())
+    for (const open of blind.released) {
+      for (const spelled of releasedSpellings(blind, open)) text = text.replace(spelled, ' ')
+    }
+    if (RECOVERY_NAME.test(text)) return refused('names a Recovery file')
+    // A Glob pattern and a Grep glob start at the call's path, a command at the project root.
+    const base = key === 'pattern' || key === 'glob' ? within : blind.root
+    const words = text.split(WORD_BREAKS).filter((w) => w !== '')
+    const starts = startsOf(words, base)
+    const named = words.flatMap(pathsIn)
+    const held = blind.withheld.find((w) => {
+      const path = w.toLowerCase()
+      return (
+        spellings(blind, w).some((s) => text.search(s) !== -1) ||
+        starts.some((start) =>
+          named.some((word) => reaches(blind, word, start, path) && !released.has(under(start, word).toLowerCase())),
+        )
+      )
+    })
+    if (held !== undefined) return refused(`names the withheld path ${held}`)
+  }
+  for (const key of PATH_KEYS) {
+    const value = call[key]
+    if (typeof value !== 'string' || value === '') continue
+    if (value.startsWith('~')) return refused('gives its path with ~, which cannot be compared: give the full path')
+    const at = under(blind.root, value).toLowerCase()
+    if (released.has(at)) continue
+    const held = blind.withheld.find((w) => at === w.toLowerCase() || at.startsWith(`${w.toLowerCase()}/`))
+    if (held !== undefined) return refused(`reads the withheld path ${held}`)
+  }
+  if (tool !== 'Grep' && tool !== 'Glob') return null
+  const path = call['path']
+  if (typeof path !== 'string' || path === '') return refused(`is a ${tool} with no path, which searches the withheld files`)
+  const searched = [under(blind.root, path)]
+  // A Glob pattern can leave its path by `..` or by a full path of its own.
+  const pattern = call['pattern']
+  if (tool === 'Glob' && typeof pattern === 'string') {
+    searched.push(under(searched[0]!, pattern.split(/[*?[{]/)[0]!))
+  }
+  for (const folder of searched.map((s) => s.toLowerCase())) {
+    const held = blind.withheld.find((w) => {
+      const holds = folderOf(w.toLowerCase())
+      return holds === folder || holds.startsWith(`${folder}/`)
+    })
+    if (held !== undefined) return refused(`searches a folder that holds the withheld path ${held}`)
+  }
+  return null
+}
+
+/** The lines outside every fenced block, as batch_gate.py skips them. */
+function unfenced(text: string): string[] {
+  const found: string[] = []
+  let fence = ''
+  for (const line of text.split(/\r?\n/)) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (mark !== null) {
+      const run = mark[1]!
+      if (fence === '') fence = run
+      else if (run[0] === fence[0] && run.length >= fence.length && line.slice(mark[0].length).trim() === '') fence = ''
+    } else if (fence === '') found.push(line)
+  }
+  return found
+}
+
+/** The heading labels a task file lists under `**Required headings:**`, read as batch_gate.py reads them. */
+export function requiredHeadings(task: string): string[] {
+  const lines = unfenced(task)
+  const at = lines.findIndex((l) => l.trimStart().startsWith('**Required headings:**'))
+  if (at === -1) return []
+  const spans = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1]!.trim()).filter((s) => s !== '')
+  const found = spans(lines[at]!.replace(/<!--.*?-->/g, ''))
+  for (const line of lines.slice(at + 1)) {
+    if (!/^\s*[-*+]\s/.test(line)) break
+    found.push(...spans(line).slice(0, 1))
+  }
+  return found
+}
+
+/** True when `message` is one a blind runner may get. An unreadable task file allows no heading. */
+async function fixedMessage(host: Host, message: unknown, taskFiles: string[]): Promise<boolean> {
+  // A bare shutdown request carries no text, so it tells the runner nothing.
+  if (typeof message === 'object' && message !== null) {
+    const fields = message as Record<string, unknown>
+    return fields['type'] === 'shutdown_request' && Object.keys(fields).length === 1
+  }
+  if (typeof message !== 'string') return false
+  const text = message.trim()
+  if (text === STATUS_REQUEST || text === RESUME_DIRECTIVE) return true
+  const asked = HEADING_REQUEST.exec(text)?.[1]!.replace(/`/g, '').trim()
+  if (asked === undefined) return false
+  for (const taskFile of taskFiles) {
+    let task: string
+    try {
+      task = String(await host.read(taskFile))
+    } catch {
+      return false
+    }
+    if (!requiredHeadings(task).some((h) => h === asked || h.replace(/^#+\s+/, '') === asked)) return false
+  }
+  return true
+}
+
+/**
+ * Writes a blind prompt into its Output directory and runs the blind check on it. It refuses on a
+ * finding, on an input the check cannot read, and on a prompt with no task file to check. A check
+ * that cannot run is logged and passes. A clean check also gives what it withholds and releases.
+ */
+async function blindCheck(host: Host, prompt: string): Promise<Checked & { refusal: string | null }> {
+  const refuse = (refusal: string) => ({ refusal, withheld: [], released: [] })
+  const pass = (found: Checked) => ({ refusal: null, ...found })
+  const blind = blindOf(prompt)
+  const id = taskIdOf(blind.taskFile)
+  const outputs = lineValue(prompt, 'Output directory')
+  if (id === '' || blind.root === '' || outputs === '') {
+    return refuse(`${BLIND_HOLD}\nThe prompt needs a Task file: line naming a task file, an Output directory: line and a Project root: line.`)
+  }
+  const written = `${under(blind.root, outputs)}/${id}-blind-prompt.md`
+  const args = ['blind', '--candidate', blind.taskFile, '--recovery', blind.recovery, '--prompt', written]
+  const source = lineValue(prompt, 'Environment source')
+  if (source !== '' && source !== 'none') args.push('--env-source', under(blind.root, source))
+  let run: Run | string
+  try {
+    await host.write(written, prompt)
+    run = await runPreflight(host, args, { stdin: '', timeoutMs: BLIND_TIMEOUT_MS }, isBlindAnswer)
+  } catch (err) {
+    run = err instanceof Error ? err.message : String(err)
+  }
+  if (typeof run !== 'string') {
+    if (run.exitCode === 0) {
+      return pass({
+        withheld: reported(run.stdout, 'withheld paths', blind.root),
+        released: reported(run.stdout, 'released paths', blind.root),
+      })
+    }
+    if (isBlindAnswer(run)) return refuse(`${BLIND_HOLD}\n${run.stdout.trim()}`)
+  }
+  host.log(`agent guard: the blind check did not run, so the call proceeds: ${noAnswer(run)}`)
+  return pass({ withheld: [], released: [] })
 }
 
 export function register(on: On, options: PluginOptions) {
   const mode = modeOf(options)
   // Agent ids started as planwise:task-runner by the Agent tool. A workflow agent() is never one.
   const runners = new Set<string>()
+  // The blind runners among them, each with the names SendMessage may address it by.
+  const blinds = new Map<string, Blind & { addresses: string[] }>()
+  // What the check found for a prompt, from the Agent call to the spawn it starts.
+  const checked = new Map<string, Checked>()
 
   const failed = (host: Host, where: string, why: string): void => {
     host.log(`agent guard: ${where} failed: ${why}`)
@@ -270,6 +692,19 @@ export function register(on: On, options: PluginOptions) {
     const answer = await next(e)
     if (e.subagentType === RUNNER && e.workflow === undefined && 'agentId' in answer && typeof answer.agentId === 'string') {
       runners.add(answer.agentId)
+      if (typeof e.prompt === 'string' && BLIND_BLOCK.test(e.prompt)) {
+        const team = answer.teammateId
+        const addresses = [answer.agentId, e.name, team, team?.split('@')[0], team === undefined ? undefined : '*']
+        const facts = blindOf(e.prompt)
+        const found = checked.get(e.prompt)
+        blinds.set(answer.agentId, {
+          ...facts,
+          // The check computes the list, so it holds even where the prompt's line is laid out otherwise.
+          withheld: [...new Set([...facts.withheld, ...(found?.withheld ?? [])])],
+          released: found?.released ?? [],
+          addresses: addresses.filter((a): a is string => !!a),
+        })
+      }
     }
     return answer
   }).catch(($, e, next) => {
@@ -279,6 +714,25 @@ export function register(on: On, options: PluginOptions) {
 
   on('tool.call', async ($, e, next) => {
     const host = hostOf($)
+    const blind = e.agentId === undefined ? undefined : blinds.get(e.agentId)
+    if (blind !== undefined) {
+      const why = blindCall(blind, e as unknown as Record<string, unknown>)
+      if (why !== null) return { deny: `agent guard: ${why}` }
+    }
+    if (e.tool === 'SendMessage') {
+      // The tool also takes a name with a ` [ref]` after it, or with its `@team`.
+      const to = typeof e['to'] === 'string' ? e['to'].replace(/\s*\[[^\]]*\]\s*$/, '').trim().toLowerCase() : ''
+      const named = to === '' ? [] : [to, to.split('@')[0]!]
+      const told = [...blinds.values()].filter((b) => b.addresses.some((a) => named.includes(a.toLowerCase())))
+      if (told.length > 0 && !(await fixedMessage(host, e['message'], told.map((b) => b.taskFile)))) {
+        return {
+          deny:
+            'agent guard: a blind task-runner gets only the three fixed messages of handlers/run.md Step 3.4. ' +
+            'Do not steer it: dispatch a fresh runner with a checked prompt instead. ' +
+            'For another agent that shares its name, use that agent\'s id.',
+        }
+      }
+    }
     if (e.tool === 'Agent' && e['subagent_type'] === RUNNER) {
       const missing = missingClauses(e['prompt'])
       if (missing.length > 0) host.log(`agent guard (report): a ${RUNNER} spawn prompt lacks: ${missing.join('; ')}`)
@@ -286,6 +740,15 @@ export function register(on: On, options: PluginOptions) {
         const why = `a ${RUNNER} call sets run_in_background: true; dispatch it in the foreground (run_in_background: false)`
         if (mode === 'deny') return { deny: `agent guard: ${why}` }
         host.log(`agent guard (report): ${why}`)
+      }
+      if (typeof e['prompt'] === 'string') {
+        const refusal = await promptRefusal(host, e['prompt'])
+        if (refusal !== null) return { deny: refusal }
+        if (BLIND_BLOCK.test(e['prompt'])) {
+          const check = await blindCheck(host, e['prompt'])
+          if (check.refusal !== null) return { deny: check.refusal }
+          checked.set(e['prompt'], check)
+        }
       }
       return next(e)
     }

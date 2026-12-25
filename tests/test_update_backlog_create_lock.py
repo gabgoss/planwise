@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import backlog_create_lock as lock_module
 import update_backlog
+from simulated_error import simulated_errors
 from update_backlog_fixture import _UpdateBacklogFixtureBase
 
 SCRIPT = (
@@ -204,13 +205,14 @@ class TestCreateNextIdUnderLock(_CreateUnderLockBase):
     def test_permission_error_on_lock_create_is_retried(self):
         # On Windows a lock file another process is still deleting makes
         # os.open raise PermissionError; the lock retries it like a held lock.
+        sim = self.enterContext(simulated_errors())
         real_open = os.open
         calls = []
 
         def flaky_open(path, flags, *args):
             calls.append(path)
             if len(calls) == 1:
-                raise PermissionError(13, "Access is denied", path)
+                raise sim.error(PermissionError(13, "Access is denied", path))
             return real_open(path, flags, *args)
 
         with (
@@ -223,10 +225,11 @@ class TestCreateNextIdUnderLock(_CreateUnderLockBase):
         self.assertFalse(self.lock.exists())
 
     def test_unwritable_folder_names_the_real_cause(self):
+        sim = self.enterContext(simulated_errors())
         self.write_index(THREE_ROWS)
 
         def denied_open(path, flags, *args):
-            raise PermissionError(13, "Access is denied", path)
+            raise sim.error(PermissionError(13, "Access is denied", path))
 
         with (
             mock.patch.object(lock_module.os, "open", side_effect=denied_open),
@@ -242,6 +245,7 @@ class TestCreateNextIdUnderLock(_CreateUnderLockBase):
     def test_lock_removal_is_retried_on_permission_error(self):
         # On Windows another process that holds the lock file open makes
         # unlink raise PermissionError until it lets go.
+        sim = self.enterContext(simulated_errors())
         self.write_index(THREE_ROWS)
         real_unlink = Path.unlink
         calls = []
@@ -250,7 +254,7 @@ class TestCreateNextIdUnderLock(_CreateUnderLockBase):
             if path == self.lock:
                 calls.append(path)
                 if len(calls) == 1:
-                    raise PermissionError(13, "Access is denied", str(path))
+                    raise sim.error(PermissionError(13, "Access is denied", str(path)))
             return real_unlink(path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", flaky_unlink):
@@ -262,12 +266,13 @@ class TestCreateNextIdUnderLock(_CreateUnderLockBase):
         self.assertFalse(self.lock.exists())
 
     def test_unremovable_lock_warns_and_still_prints_the_id(self):
+        sim = self.enterContext(simulated_errors())
         self.write_index(THREE_ROWS)
         real_unlink = Path.unlink
 
         def stuck_unlink(path, *args, **kwargs):
             if path == self.lock:
-                raise PermissionError(13, "Access is denied", str(path))
+                raise sim.error(PermissionError(13, "Access is denied", str(path)))
             return real_unlink(path, *args, **kwargs)
 
         with (
@@ -285,12 +290,13 @@ class TestCreateNextIdUnderLock(_CreateUnderLockBase):
 
     def test_lock_removal_failing_for_another_reason_warns_too(self):
         # The item file is written by now, so the caller must still see its id.
+        sim = self.enterContext(simulated_errors())
         self.write_index(THREE_ROWS)
         real_unlink = Path.unlink
 
         def broken_unlink(path, *args, **kwargs):
             if path == self.lock:
-                raise OSError(errno.EIO, "Input/output error", str(path))
+                raise sim.error(OSError(errno.EIO, "Input/output error", str(path)))
             return real_unlink(path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", broken_unlink):
@@ -407,10 +413,11 @@ class TestStaleCreationLock(_CreateUnderLockBase):
         self.assertEqual(json.loads(self.lock.read_bytes())["pid"], pid)
 
     def test_failed_takeover_write_keeps_the_dead_owner_record(self):
+        sim = self.enterContext(simulated_errors())
         pid = self._leave_dead_owner_lock()
         full = OSError(errno.ENOSPC, "No space left on device")
 
-        with mock.patch.object(lock_module.os, "write", side_effect=full):
+        with mock.patch.object(lock_module.os, "write", side_effect=sim.side_effect(full)):
             self.assertIsNone(lock_module._take_over(self.lock))
 
         # A later create can still prove the owner dead.

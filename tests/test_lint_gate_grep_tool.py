@@ -28,6 +28,7 @@ from lint_verification_gates import (
     lint_plan,
     resolve_argv,
 )
+from simulated_error import simulated_errors
 
 GIT = shutil.which("git")
 
@@ -204,7 +205,8 @@ class TestShellGrepFiles(unittest.TestCase):
 
     def test_a_count_that_cannot_finish_is_no_count(self):
         self.assertEqual(self._count("-rc", "x", "src", timeout=-1), (None, []))
-        with patch.object(grep_tool, "is_link", side_effect=PermissionError(13, "denied")):
+        with simulated_errors() as sim, \
+                patch.object(grep_tool, "is_link", side_effect=sim.side_effect(PermissionError(13, "denied"))):
             self.assertEqual(self._count("-rc", "x", "src"), (None, []))
 
     def _from_text(self, command):
@@ -649,7 +651,8 @@ class TestDirectoryInsideGit(unittest.TestCase):
         self.assertIsNone(git_refusal(["git", "-C", "d", "rev-parse", "--is-inside-work-tree"]))
 
     def test_git_that_cannot_start_refuses_instead_of_walking_ignored_files(self):
-        with patch.object(grep_tool.subprocess, "run", side_effect=OSError("no git")):
+        sim = self.enterContext(simulated_errors())
+        with patch.object(grep_tool.subprocess, "run", side_effect=sim.side_effect(OSError("no git"))):
             result, refusal = run_grep_call(_params("pattern=needle", f"path={self.repo.as_posix()}"))
         self.assertIsNone(result)
         self.assertIn(".gitignore could not be honoured", refusal)

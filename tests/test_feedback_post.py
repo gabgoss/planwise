@@ -528,9 +528,82 @@ def test_a_key_match_on_a_different_subject_gets_a_new_issue_that_names_it(tmp_p
     ("dispatch_preflight siblings misses a second path on one Files Modified line",
      "dispatch_preflight overlap --running none form", ["dispatch_preflight.py"], False),
     ("Add one session to a built plan", "build_plan tool needs the whole spec object", ["build_plan"], False),
-], ids=["same-subject", "same-subject-plural", "shared-file-only", "shared-tool-only"])
+    # A reported pair: two problems whose titles share only "help" and "list".
+    ("List the --meta and --scaffold-per-sprint flags in /planwise help",
+     "Plan handler cites /planwise calibrate, which help does not list", ["plan.md", "SKILL.md"], False),
+    # "Doctor" goes with the words of the key, so one shared stem is left.
+    ("Doctor reports a stale manifest after upgrade", "Doctor sweep misses a stale lesson pointer", ["doctor_cli.py"], False),
+    ("Loop mark fails with PermissionError on Windows", "Loop mark raises PermissionError when the index is open",
+     ["backlog_loop.py"], True),
+    ("Sessions title double counts in the EI lint", "EI lint counts a sessions title twice", ["lint_ei.py"], True),
+    # The candidate has two stems left, so the one shared "fail" is half of them and still not enough.
+    ("Loop mark fails to save the index", "`backlog_loop.py` fails on Windows", ["backlog_loop.py"], False),
+    # One stem is all the shorter title has left, so sharing it is enough.
+    ("build_plan fails", "build_plan fails on Windows", ["build_plan"], True),
+], ids=["same-subject", "same-subject-plural", "shared-file-only", "shared-tool-only", "help-and-list-only",
+        "one-stem-outside-the-key-words", "same-subject-reworded", "same-subject-reordered",
+        "one-shared-of-two-stems", "the-only-stem"])
 def test_shares_subject_ignores_the_words_of_the_matched_keys(draft_title, candidate_title, keys, expected):
     assert fp.shares_subject(draft_title, candidate_title, keys) is expected
+
+
+@pytest.mark.parametrize("kind,labels,route", [
+    ("idea", ["bug"], "issue"),
+    ("bug", ["enhancement"], "issue"),
+    ("idea", [], "comment"),
+    ("bug", ["bug"], "comment"),
+    ("lesson", ["enhancement"], "comment"),
+], ids=["idea-on-a-bug", "bug-on-an-enhancement", "idea-on-an-unlabelled-issue", "bug-on-a-bug", "lesson-on-an-enhancement"])
+def test_a_draft_takes_a_comment_only_on_an_issue_of_its_own_kind(tmp_path, kind, labels, route):
+    config, _draft = post_setup(tmp_path, kind=kind)
+    env, log = url_env(tmp_path, scenario=match_scenario(tmp_path, [{**OPEN_42, "labels": labels}]))
+    result = post(config, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    if route == "comment":
+        assert result.stdout == f"Feedback posted to {REPO} as a comment on #42 \"Queue listing\" (open): {COMMENT_URL}\n"
+        assert posts(log) == (0, 1)
+    else:
+        assert result.stdout == f"Feedback posted to {REPO} as a new issue: {ISSUE_URL} (related to #42, which is open)\n"
+        assert posts(log) == (1, 0)
+    assert len(view_calls(log)) == 1
+
+
+@pytest.mark.parametrize("labels,label,expected", [
+    (["bug"], "enhancement", False),
+    (["enhancement"], "bug", False),
+    (["bug"], "bug", True),
+    ([], "enhancement", True),
+    (["documentation"], "bug", True),
+    (["bug", "enhancement"], "enhancement", True),
+])
+def test_same_kind(labels, label, expected):
+    assert fp.same_kind({"state": "OPEN", "labels": labels}, label) is expected
+
+
+@pytest.mark.parametrize("name,fm,expected", [
+    ("2026-01-01-draft-idea-example.md", {}, "enhancement"),
+    # A promoted or typed report draft carries no frontmatter, so its name states the kind.
+    ("2026-01-01-lesson-example.md", {}, "enhancement"),
+    ("2026-01-01-bug-example.md", {}, "bug"),
+    ("report.md", {"kind": "idea"}, "enhancement"),
+    ("report.md", {}, "bug"),
+    ("report.md", {"kind": ["idea"]}, "bug"),
+])
+def test_draft_label(name, fm, expected):
+    assert fp.draft_label(Path(name), fm) == expected
+
+
+@pytest.mark.parametrize("kind,target", [("idea", None), ("bug", 42)])
+def test_scan_offers_a_comment_only_on_an_issue_of_the_drafts_kind(tmp_path, kind, target):
+    draft = tmp_path / f"2026-01-01-{kind}-list-skips.md"
+    draft.write_bytes(f"# List skips a queued draft\n\n{POST_BODY}".encode())
+    env, _log = url_env(tmp_path, scenario=match_scenario(tmp_path, [{**OPEN_42, "labels": ["bug"]}]))
+    argv = [sys.executable, "-B", str(SCRIPT), "scan", "--config", str(write_config(tmp_path)), "--draft", str(draft), "--json"]
+    result = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=env, cwd=tmp_path, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["comment_target"] == target
+    assert report["related"] == (None if target else {"number": 42, "state": "OPEN"})
 
 
 def test_a_match_on_title_words_alone_never_takes_a_comment(tmp_path):

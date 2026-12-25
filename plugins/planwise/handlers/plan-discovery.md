@@ -2,7 +2,7 @@
 
 **Loaded by:** [`handlers/plan.md`](plan.md) Step 0, when Discovery mode is detected.
 
-**When:** Total context exceeds ~100K tokens, or the user explicitly requests a Meta-Plan. The Discovery phase reads source material, cross-references it, and produces Consolidated Context Parts — structured, full-detail specification documents organized by execution scope.
+**When:** Total context exceeds `meta_plan_threshold` (100K on Pro, 500K on Max — see `references/session-context-budget.md` §5 Threshold Formulas), or the user explicitly requests a Meta-Plan. The Discovery phase reads source material, cross-references it, and produces Consolidated Context Parts — structured, full-detail specification documents organized by execution scope.
 
 **Output:** `Meta-{Abbrev}/Outputs/{Abbrev}-Consolidated-Context-Part-{N}-{Topic}.md` files
 
@@ -52,7 +52,7 @@ Use `AskUserQuestion` to collect:
 
 1. **Validate abbreviation:** 2-4 characters, unique (check `{plans_dir}` for existing). Follow the [Abbreviation Validation Protocol](plan-Part-2-GatherAndGenerate.md#abbreviation-length-validation) — never silently truncate or adjust
 2. **Inventory source files:** List all source files with measured KiB and token costs (`python "{plugin_root}/scripts/measure_files.py" {files...} --md`)
-3. **Confirm context exceeds 100K:** Sum total source tokens. If < 100K, recommend Standard plan instead
+3. **Confirm context exceeds `meta_plan_threshold`:** Sum total source tokens and add the expected growth (`references/session-context-budget.md` § Context Accumulation Formula). Resolve the threshold from `context.context_window` in `config.yaml` (100K on Pro, 500K on Max). If that total is below it and an implicit indicator chose Discovery, recommend a Standard plan instead. If an explicit indicator chose Discovery, report the total and keep Discovery unless the user switches
 4. **Group sources by domain/topic:** Each group becomes a discovery sprint or session focus area
 5. **Define expected Consolidated Context Parts:** One part per execution scope (each part < 22K measured tokens), with anticipated `Scope:` values. State the target in bytes beside the token figure, and add a split index when the estimate is within 20% of the ceiling.
 6. **Adopt the design:** run the [Design Document Step](plan.md#design-document-step). A Meta plan writes the copy now, before its first `build`. Create `{plans_dir}/{PlanName}/` for the write when it is absent.
@@ -103,7 +103,7 @@ Use standard templates with the following overrides:
 **Orchestration overrides:**
 - Execution Strategy: **DELEGATED** (mandatory for META sessions — each agent needs fresh context to read sources)
 - Context Boundary: keep the template's `> [!constraint] Mandatory Context Boundary` callout (Reviewer Check 012). It states that the orchestrator reads plan files only, and task agents read the source material
-- User-Action Gate: when a session stops for the user's answer, the metadata spec keeps `User-Action Gate` in that session's Orchestration and Recovery `optional_sections`. The Orchestration section names where the session stops, what it hands the user and the allowed answers. The Recovery section tracks each gate as `OPEN`, `RATIFIED` or `REJECTED`
+- User-Action Gate: when a session stops for the user's answer, the metadata spec keeps `User-Action Gate` in that session's Orchestration and Recovery `optional_sections`. The Orchestration section names where the session stops, what it hands the user and the allowed answers. Its Blocks Task cell names a task id, or `session end` for a gate that holds the closeout, the commit and the push. The Recovery section tracks each gate as `OPEN`, `RATIFIED` or `REJECTED`
 
 **Task design rules:**
 - Tasks are **reading and consolidation** tasks, not implementation tasks

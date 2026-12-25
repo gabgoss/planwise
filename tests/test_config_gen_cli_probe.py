@@ -50,19 +50,19 @@ def test_claude_cmd_path_runs_when_claude_is_absent(monkeypatch):
     assert calls[0] == ["C:/npm/claude.cmd", "--version"]
 
 
-def test_second_candidate_version_is_returned_after_the_first_raises(monkeypatch):
+def test_second_candidate_version_is_returned_after_the_first_raises(monkeypatch, simulated):
     _patch_which(monkeypatch, {"claude": "/bin/claude", "claude.exe": "/bin/claude.exe"})
 
     def fake_run(cmd, **kwargs):
         if cmd[0] == "/bin/claude":
-            raise FileNotFoundError(cmd[0])
+            raise simulated.error(FileNotFoundError(cmd[0]))
         return SimpleNamespace(stdout="2.1.302\n")
 
     monkeypatch.setattr(config_gen.subprocess, "run", fake_run)
     assert config_gen.probe_cli_version() == "2.1.302"
 
 
-def test_every_candidate_failing_returns_empty_string_without_raising(monkeypatch):
+def test_every_candidate_failing_returns_empty_string_without_raising(monkeypatch, simulated):
     _patch_which(
         monkeypatch,
         {"claude": "/bin/claude", "claude.cmd": "/bin/claude.cmd", "claude.exe": "/bin/claude.exe"},
@@ -70,7 +70,7 @@ def test_every_candidate_failing_returns_empty_string_without_raising(monkeypatc
 
     def fake_run(cmd, **kwargs):
         if cmd[0] == "/bin/claude":
-            raise OSError("cannot start")
+            raise simulated.error(OSError("cannot start"))
         if cmd[0] == "/bin/claude.cmd":
             raise subprocess.TimeoutExpired(cmd, 5.0)
         return SimpleNamespace(stdout="no version here\n")

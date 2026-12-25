@@ -13,6 +13,7 @@ allowed-tools: >-
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/backlog-Part-2-LoopMode.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/backlog-Part-3-Answers.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/backlog-Part-4-Refine.md)
+  Read(${CLAUDE_PLUGIN_ROOT}/handlers/backlog-Part-5-CloseAndFollowUp.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/backlog.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/doctor-Part-2-RecoveryFeedbackAndOperationalAudits.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/doctor-Part-3-TokenSaverAndBookkeepingReadGates.md)

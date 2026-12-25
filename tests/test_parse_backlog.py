@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ itself, for p
 
 import parse_backlog
 import update_backlog
+from backlog_index_schema import _index_naming, _shard_filename, _shard_id_range
 from constants import ARCHIVE_STATUSES, CLOSED_STATUSES
 from parse_backlog import (
     FilterCriteria,
@@ -450,8 +451,9 @@ class TestDuplicateRowIdFailsLoudly(_ParseBacklogFixtureBase):
 
 
 class TestHubShardResolution(unittest.TestCase):
-    """`resolve_closed_item_shard` -- the pure `shard_for`-based guess, and
-    the reported (never silent) fallback scan when that guess misses."""
+    """`resolve_closed_item_shard` reads each Archive shard's id range from
+    the filename the generator wrote. Every shard name here comes from the
+    generator's own namer."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="parse_backlog_shard_test_"))
@@ -464,43 +466,60 @@ class TestHubShardResolution(unittest.TestCase):
             "_backlog_dir": self.backlog_dir,
             "_archive_dir": self.archive_dir,
         }
+        self.naming = _index_naming(self.config["_index_path"])
 
-    def _write_shard(self, filename: str, item_id: str) -> Path:
-        path = self.archive_dir / filename
-        row = (
-            f"| {item_id} | Closed item | Low | CLOSED | DOC | 2024-01-01 |  | - | "
-            f"[{item_id}](Archive/BB-{item_id}-x.md) |\n"
-        )
-        path.write_text(GENERATED_9COL_HEADER + row, encoding="utf-8")
+    def _write_shard(self, lo: int, hi: int, *ids: int) -> Path:
+        path = self.archive_dir / _shard_filename(self.naming, lo, hi)
+        rows = "".join(_row9(f"{i:03d}", status="CLOSED", score="-") for i in ids)
+        path.write_text(GENERATED_9COL_HEADER + rows, encoding="utf-8")
         return path
 
-    def test_computed_guess_hits_a_fully_dense_century_with_no_fallback(self):
-        shard_path = self._write_shard("Index-Backlog-001-100.md", "042")
-        out = io.StringIO()
-        with contextlib.redirect_stderr(out):
-            resolved, used_fallback = resolve_closed_item_shard("042", self.config)
-        self.assertEqual(resolved, shard_path)
-        self.assertFalse(used_fallback)
-        self.assertEqual(out.getvalue(), "")
+    def _resolve(self, item_id: str) -> Path | None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            resolved = resolve_closed_item_shard(item_id, self.config)
+        self.assertEqual(err.getvalue(), "")
+        return resolved
 
-    def test_sparse_century_misses_the_guess_and_falls_back_reported(self):
-        # The shard's real range (data-driven, per generate_backlog_index.py)
-        # doesn't equal the guessed full-century "001-100" filename.
-        shard_path = self._write_shard("Index-Backlog-003-097.md", "042")
-        out = io.StringIO()
-        with contextlib.redirect_stderr(out):
-            resolved, used_fallback = resolve_closed_item_shard("042", self.config)
-        self.assertEqual(resolved, shard_path)
-        self.assertTrue(used_fallback)
-        self.assertIn("falling back", out.getvalue())
+    def test_a_dense_century_resolves(self):
+        shard_path = self._write_shard(1, 100, 1, 42, 100)
+        self.assertEqual(self._resolve("042"), shard_path)
 
-    def test_missing_shard_entirely_reports_fallback_and_returns_none(self):
-        out = io.StringIO()
-        with contextlib.redirect_stderr(out):
-            resolved, used_fallback = resolve_closed_item_shard("999", self.config)
-        self.assertIsNone(resolved)
-        self.assertTrue(used_fallback)
-        self.assertIn("falling back", out.getvalue())
+    def test_a_sparse_century_resolves_with_no_warning(self):
+        # The generator names a shard by its rows' lowest and highest id, not
+        # by the century's edges.
+        shard_path = self._write_shard(3, 97, 3, 42, 97)
+        self.assertEqual(self._resolve("042"), shard_path)
+
+    def test_a_century_split_into_two_shards_resolves_to_the_covering_one(self):
+        low = self._write_shard(1501, 1550, 1501, 1550)
+        high = self._write_shard(1551, 1594, 1551, 1594)
+        for item_id, shard_path in (("1501", low), ("1550", low), ("1551", high), ("1594", high)):
+            with self.subTest(item_id=item_id):
+                self.assertEqual(self._resolve(item_id), shard_path)
+
+    def test_a_leftover_shard_does_not_hide_the_shard_that_holds_the_row(self):
+        # The leftover name sorts first and covers 050, but has no row for it.
+        self._write_shard(1, 97, 1, 97)
+        current = self._write_shard(1, 100, 1, 50, 100)
+        self.assertEqual(self._resolve("050"), current)
+
+    def test_an_id_that_no_shard_holds_returns_none(self):
+        self._write_shard(1, 100, 1, 100)
+        for item_id in ("050", "999"):
+            with self.subTest(item_id=item_id):
+                self.assertIsNone(self._resolve(item_id))
+
+    def test_the_range_reader_inverts_the_shard_namer(self):
+        for span in ((1, 100), (3, 97), (1501, 1594), (1000, 1099)):
+            with self.subTest(span=span):
+                name = _shard_filename(self.naming, *span)
+                self.assertEqual(_shard_id_range(self.naming, name), span)
+
+    def test_the_range_reader_refuses_the_hub_and_its_leaves(self):
+        for name in (self.naming.hub_name, "00-Index-Backlog-002-002.md"):
+            with self.subTest(name=name):
+                self.assertIsNone(_shard_id_range(self.naming, name))
 
 
 class TestNextIdUnionsAcrossHubAndShards(_ParseBacklogFixtureBase):
@@ -590,8 +609,8 @@ class TestHubFamilyUnionAndShardIdLookup(unittest.TestCase):
             + GENERATED_9COL_HEADER + _row9("002"),
             encoding="utf-8",
         )
-        # Archive shard: a closed item, at a range that misses the pure
-        # century guess -- forces the fallback scan, still a live path.
+        # Archive shard: a closed item, in a shard whose name is not its
+        # century's edges -- found by the range the name carries.
         (self.archive_dir / "Index-Backlog-100-100.md").write_text(
             GENERATED_9COL_HEADER + _row9("100", status="CLOSED", score="-"),
             encoding="utf-8",
@@ -632,7 +651,7 @@ class TestHubFamilyUnionAndShardIdLookup(unittest.TestCase):
 
         self.assertEqual([r["id"] for r in shard_records], ["100"])
         self.assertEqual(sorted(hub_records[0].keys()), sorted(shard_records[0].keys()))
-        self.assertIn("falling back", shard_err)
+        self.assertNotIn("Archive shard", shard_err)
 
 
 # --- Item-file flags: --clusters, --cross-cutting, --in-flight ---

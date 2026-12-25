@@ -161,7 +161,9 @@ Fix: Expand per references/session-planning-protocol.md §2 | Confidence: HIGH
 
 ### Folder Structure
 
-#### Standard Plan (< 100K context)
+#### Standard Plan
+
+Use this tree when total context is below `meta_plan_threshold` (100K on Pro, 500K on Max — see [session-context-budget.md](session-context-budget.md) §5 Threshold Formulas).
 
 ```
 Plans/{PlanName}/
@@ -174,7 +176,9 @@ Plans/{PlanName}/
 │       └── Outputs/
 ```
 
-#### With Meta-Plan (> 100K context needed)
+#### With Meta-Plan
+
+Use this tree when total context needed is above `meta_plan_threshold` (100K on Pro, 500K on Max).
 
 Three-phase approach: **Discovery → Scaffolding → Execution**
 
@@ -327,8 +331,8 @@ Before starting ANY session, verify:
 > - [ ] Task files are linked in Orchestration (Task Files table)
 > - [ ] Context accumulation pattern identified (Discovery / Planned / Front-loaded)
 > - [ ] Domain rules estimated (see [Domain Rule Costs](session-context-budget.md#domain-rule-costs))
-> - [ ] Total context estimate: Files + Growth < 100K
-> - [ ] If > 100K needed, Meta-Plan pattern documented
+> - [ ] Total context estimate: Files + Growth < `practical_session_limit` (100K on Pro, 400K on Max)
+> - [ ] If total context is above `meta_plan_threshold` (100K on Pro, 500K on Max), Meta-Plan pattern documented
 > - [ ] All required files will be read in full (no partial reads)
 > - [ ] Dependencies between tasks documented
 > - [ ] Cross-sprint task references use full Task ID format ({Abbrev}-S{XX}-{YY}-{##})
@@ -356,6 +360,8 @@ Before starting ANY session, verify:
 After completing a session:
 
 > [!checklist] Post-Session Validation
+> A `session end` gate holds the closeout, the commit and the push. It is an Orchestration `## User-Action Gate` row whose Blocks Task names `session end`. Until its Recovery row reads `RATIFIED`, set no status to COMPLETE, close no backlog item and do not commit (`handlers/run.md`, "Session-end gate" under Phase 4).
+>
 > - [ ] All tasks marked COMPLETE in Recovery
 > - [ ] If session produced code changes and `/code-review` has not already been run on all changed files, run `/code-review` to review for reuse, quality, and efficiency
 > - [ ] Summary file created in Outputs/
@@ -392,7 +398,7 @@ After completing a session:
 > | Rule | Consequence of Violation |
 > |------|--------------------------|
 > | Recovery updated after EVERY task | Context compaction loses all progress |
-> | Total context (files + growth) < 100K | Session hits ceiling, loses ability to iterate |
+> | Total context (files + growth) < `practical_session_limit` | Session hits ceiling, loses ability to iterate |
 > | Files read in full | Partial reads cause confusion and failures |
 > | Agent assignment per task | Poor quality, token waste |
 > | One task file per task (numbered) | Subagents lack clear instructions |

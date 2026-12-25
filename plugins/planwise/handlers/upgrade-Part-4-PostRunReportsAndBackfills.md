@@ -26,7 +26,7 @@ An old item body that uses its own headings routes to a planning session, becaus
 3. In Auto Mode, ask nothing and write nothing, and dispatch no agent. Print one line: `Action required: {n} backlog item(s) hold headings outside the item template. Run /planwise upgrade interactively to re-parent them.`
 4. In an interactive run, decide whether the items need a map. They need one when any heading reads `(no core section)` or any item carries an `also:` line.
    - **No map needed.** Show the list and go to the consent question below.
-   - **A map is needed.** Dispatch `planwise:backlog-item-classifier` in the foreground. Pass `plugin_root`, `planwise_root`, `backlog_dir` and `map_path`, a new file in the session's scratch folder. The agent drafts the map and writes nothing else.
+   - **A map is needed.** Dispatch `planwise:backlog-item-classifier` in the foreground. Pass `plugin_root`, `planwise_root`, `backlog_dir` and `map_path`, a new file in the session's scratch folder. The agent drafts the map and writes nothing else. A launch acknowledgement is not a return: end the turn and wait for the hand-back, per `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30.2.
    - **The agent returns `BLOCKED`.** Print its `ISSUES` as an action. Continue without a map.
    - **The agent returns `COMPLETE` or `PARTIAL` with a map file.** Run step 1 again with `--map {map_path}`. Show the new list, the drafted map and the agent's `ISSUES`. A title in the map replaces the item's title, and the old title moves into a `Previous title` bullet under `## Notes`.
    - **Every heading is still `(no core section)` and the map holds no title or Summary.** Print the list as an action, skip the question and stop.

@@ -861,10 +861,40 @@ def test_check_headings_grades_a_scaffolding_master_against_its_own_template(tmp
     target.write_text(_scaffolding_master_text(), encoding="utf-8", newline="\n")
     results = sp.check_headings([target], TEMPLATES)
     assert (results[0]["kind"], results[0]["stray"]) == ("scaffolding-master", [])
-    assert results[0]["h2"] == 13
+    assert results[0]["h2"] == 15
     assert sp.main(["check-headings", str(target)]) == 0
     out = capsys.readouterr().out
     assert "kind=scaffolding-master" in out and "stray=0" in out and "stray_h2=0 files=1" in out
+
+
+SHARED_MASTER_SECTIONS = ("## Execution Ordering", "## Decisions (Locked)")
+
+
+def _master_sections_that_differ(master, scaffolding):
+    """The shared headings that either template lacks, or whose two sections differ."""
+    def sections(template):
+        _pre, secs = sp.split_sections(sp.extract_body(template))
+        return {sp.norm_heading(sec[0]): sec for sec in secs}
+
+    a, b = sections(master), sections(scaffolding)
+    return [h for h in SHARED_MASTER_SECTIONS if h not in a or h not in b or a[h] != b[h]]
+
+
+def test_the_two_master_templates_hold_the_same_ordering_and_decisions_sections():
+    assert _master_sections_that_differ(
+        TEMPLATES / "master-plan.md", TEMPLATES / "scaffolding-master-plan.md") == []
+
+
+@pytest.mark.parametrize("heading, old, new", [
+    ("## Execution Ordering", b"**Declared ordering:**", b"**Declared Ordering:**"),
+    ("## Decisions (Locked)", b"| D1 |", b"| D2 |"),
+])
+def test_the_master_section_parity_check_names_a_changed_section(tmp_path, heading, old, new):
+    data = (TEMPLATES / "scaffolding-master-plan.md").read_bytes()
+    assert data.count(old) == 1
+    changed = tmp_path / "scaffolding-master-plan.md"
+    changed.write_bytes(data.replace(old, new))
+    assert _master_sections_that_differ(TEMPLATES / "master-plan.md", changed) == [heading]
 
 
 def test_check_headings_keeps_grading_a_standard_master_as_master(tmp_path, rendered):
@@ -1030,6 +1060,34 @@ def test_a_null_runs_in_is_the_same_as_an_absent_one():
     assert not any("Runs In" in text for rel, text in files.items() if sp.file_kind(rel) == "task")
 
 
+# ---- the blind line
+
+def test_a_spec_with_no_blind_to_renders_no_blind_to_line(rendered):
+    tasks = [text for rel, text in rendered.items() if sp.file_kind(rel) == "task"]
+    assert len(tasks) == 4
+    assert not any("**Blind To:**" in text for text in tasks)
+
+
+def test_a_blind_to_value_renders_its_line():
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][1]["blind_to"] = "01, census:answer_key"
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    files, _ = sp.render_all(spec, TEMPLATES)
+    lines = [line for rel, text in files.items() if sp.file_kind(rel) == "task"
+             for line in text.splitlines() if line.startswith("**Blind To:**")]
+    assert lines == ["**Blind To:** 01, census:answer_key"]
+
+
+@pytest.mark.parametrize("value", ["", "  ", 1, ["01"], "01\n02", "\n01", "01\n"])
+def test_a_malformed_blind_to_fails_lint(value):
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["blind_to"] = value
+    errors = sp.lint_spec(spec, TEMPLATES)
+    assert len(errors) == 1
+    assert "'blind_to' must be a one-line string" in errors[0]
+    assert json.dumps(value) in errors[0]
+
+
 # ---- file set
 
 def test_rendered_paths_equal_the_spec_derived_set(tmp_path, rendered):
@@ -1121,6 +1179,15 @@ def test_meta_plan_sections_render_only_when_opted_in():
     assert "never reads `RATIFIED`" in gated_rec
     assert "| No Answer |" not in other_orch
     assert answers_header not in other_rec
+
+    # An open `session end` gate holds the closeout, the commit and the push. The template says so in the
+    # gate row and the checklist, and the run handler reads the row by that name.
+    assert "task-id, or `session end` to hold the closeout, the commit and the push" in gated_orch
+    for orch in (gated_orch, other_orch):
+        assert "An open `session end` gate holds this item" in orch
+        assert "reads `RATIFIED` in Recovery" in orch
+    run_handler = (TEMPLATES.parent / "handlers" / "run.md").read_text(encoding="utf-8")
+    assert "find each row whose Blocks Task names `session end`" in run_handler
 
 
 def test_schema_pin_fence_parity_is_bounded(rendered):

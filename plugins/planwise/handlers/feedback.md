@@ -165,9 +165,10 @@ shortcut, or duplicate any part of any of them — it supplies inputs and report
 
 On a successful post the engine also marks the draft posted — a sidecar file beside the
 draft, on the issue path and the comment path alike, recording the date and the URL. A comment
-goes only to an issue that a live read shows as open and not yet taken in. Every other match
-takes a new issue that names it, as Comment Target in `references/feedback-submission.md`
-defines. This
+goes only to an issue that meets every condition of Comment Target in
+`references/feedback-submission.md`. A live read must show it open and not yet taken in. It
+must not be of another kind than the draft. The two titles must share their subject. Every
+other match takes a new issue that names it. This
 handler never writes that marker itself and never reports an outcome the engine did not
 return. A draft whose post did not succeed simply stays unmarked. Nothing in the post path
 ever removes or moves a draft or its marker; the only command that relocates one is

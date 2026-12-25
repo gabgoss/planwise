@@ -14,102 +14,7 @@ consult-when: Authoring a task file — template, structure, completion tracking
 
 ### Task File Template
 
-Every Task file MUST follow this structure:
-
-```markdown
-# Task: {Agent}-{TaskName}
-
-**Task ID:** {Abbrev}-S{XX}-{YY}-{##}
-**Agent:** {Haiku|Sonnet|Opus}
-**Estimated Tokens:** ~{X}K
-**Depends On:** {task numbers for same-session producers; "cross-session: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier session of the SAME sprint; "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier sprint; or "-"}
-**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`
-
----
-
-## Objective
-
-{What this task must accomplish - clear, specific goal}
-
----
-
-## Required Context
-
-| Priority | File | KiB | ~Tokens | Role | Purpose |
-|----------|------|----:|--------:|------|---------|
-| 1 | {file path} | {K} | ~{X}K | {Role} | {why needed} |
-
-**Context subtotal:** ~{X}K tokens (reads) + ~{X}K (output) = ~{X}K total
-<!-- Reconciliation: this total MUST match the Estimated Tokens in this task's header. -->
-<!-- Populate KiB/~Tokens via measure_files.py (bytes ÷ the assigned model's bytes-per-token ratio). See planwise plugin reference.md for per-operation costs. -->
-
-**Section Reference Rule (scaffolded plans):** When referencing Execution Inputs, enumerate INDIVIDUAL section numbers with purpose — never ranges.
-
-| Pattern | Acceptable? |
-|---------|-------------|
-| `EI.md (Sections 2-5)` | **NO** — agent doesn't know which section provides what |
-| `EI.md — Section 2 (event types), Section 3 (patterns)` | **YES** — each section annotated with purpose |
-
----
-
-## Execution Steps
-
-1. {Step 1}
-2. {Step 2}
-3. {Step 3}
-
-**Mapping Disambiguation:** When a task creates X→Y mapping logic (enum→domain, type→template, event→category), include either:
-- A complete mapping table in the task file, OR
-- Explicit decision rules with fallback (e.g., "if X matches pattern A → Y1; else → default")
-
-Never leave many-to-many mappings for the agent to infer.
-
-**Interface Consumption:** When a task's input is another module's data model (e.g., reads `ClassifiedChunk` or `HookDetectionResult`), include a field mapping showing which fields are consumed and how:
-
-```
-| Input Field | Used For |
-|-------------|----------|
-| hook_type | Template selection |
-| event_name | Output filename |
-```
-
----
-
-## Expected Output
-
-{What the subagent should produce - be specific}
-
-**Field Source Rule:** Every declared Expected Output field names the Required Context row that supplies it. A field with no such row needs one of two repairs. Either the task carries a Permitted Commands line with the full derivation invocation, or the Required Context is corrected. See `agent-orchestration-delegated.md` §1.8.2 for the mechanism.
-
----
-
-## Success Criteria
-
-- [ ] {Measurable criterion 1}
-- [ ] {Measurable criterion 2}
-
----
-
-## Verification Commands
-
-> [!verify] Pre- and Post-Task Verification
-> Run these commands before and after this task to confirm no regression:
->
-> | Command | Type | When |
-> |---------|------|------|
-> | `{precheck-cmd}` | Connectivity / pre-condition | Before task begins |
-> | `{lint-cmd} {src/module/file.ext}` | Lint check | After each modified file |
-> | `{format-cmd} {src/module/file.ext}` | Format check | After each modified file |
-> | `{exec-cmd}` | Execute / smoke test | After all files modified |
->
-> Consumer fills in commands from project config or convention.
-
----
-
-## Notes for Agent
-
-{Special instructions, edge cases, or context the agent needs}
-```
+Every task file follows [templates/task-file.md](../templates/task-file.md). That template is the one copy of the task-file structure: the scaffolder renders it, the plan build fills it, and a hand-written task file copies it. This reference does not restate it, because a second copy drifts from the first. The rules below govern what the template's sections must hold.
 
 > [!constraint] Verification Commands MUST Be Explicit Shell Invocations
 > WRONG — verification commands are vague or absent:
@@ -384,7 +289,7 @@ Task files MAY include a Declarative Follow-Up block enumerating actionable reco
 > - Recommendation B: {description} (target: {file_path}; severity: {high|medium|low})
 ```
 
-The `> [!followup]` callout type signals to `handlers/backlog.md` Phase 7 that these recommendations should be surfaced for auto-creation as backlog items.
+The `> [!followup]` callout type signals to `handlers/backlog-Part-5-CloseAndFollowUp.md` Phase 7 that these recommendations should be surfaced for auto-creation as backlog items.
 
 ### A User Gate Leads With a Plain-Language Brief
 

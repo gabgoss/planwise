@@ -79,6 +79,7 @@ Before proceeding, read these reference files from `{plugin_root}/references/`:
 - In loop mode, or on `--loop-resume`: Read `handlers/backlog-Part-2-LoopMode.md`
 - With `--answer`: Read `handlers/backlog-Part-3-Answers.md`
 - With `--refine`, or when the Phase 3 refine offer is accepted: Read `handlers/backlog-Part-4-Refine.md`
+- After Phase 5 sets the outcome: Read `handlers/backlog-Part-5-CloseAndFollowUp.md`
 - When filing or refining items: Read `references/backlog-creation-process.md`
 
 ---
@@ -154,7 +155,7 @@ Display the table to the user.
 - Use `AskUserQuestion` to ask: "Which items would you like to triage?"
   - Provide the first 4 item IDs as options (highest priority from selectable items)
   - User can select one or more, or type a custom ID
-  - Do NOT offer blocked items — they cannot be worked until their blockers are resolved
+  - Offer selectable items only. Accept a blocked id the user types: in loop mode, `--init` queues its open blockers ahead of it. In a single session, the order step does the same
 
 **Loop questions (interactive, no `$1`, not `--loop-resume`).** Read `handlers/backlog-Part-2-LoopMode.md` § The three questions for the wording. Ask Q1 first, then Q2, then Q3 in `specific` mode only. Then run `backlog_loop.py --init`.
 <!-- AUTO-MODE: convenience -->
@@ -165,6 +166,16 @@ Display the table to the user.
 - Q2 — which items should the loop cover? (all / specific / top N)
 
 **On `--loop-resume`:** ask nothing. Run `backlog_loop.py --next --run {run-id}` and read its JSON line. Exit 3 means a halted item, so follow Part 2 § Resume model. Exit 2 means the run file is gone, so continue as a normal single-item run.
+
+**Order the picks (selection prompt only, outside loop mode).** Before the status update, run this with the picked ids, comma-separated:
+
+```bash
+python {plugin_root}/scripts/parse_backlog.py --config {planwise_root}/config.yaml --order "{ids}"
+```
+
+The printed `Order:` ids, open blockers included, are now the selected items. Report each `note:` and `cannot order:` line, and ask nothing about the order. An empty order ends the run.
+
+Before any status update, read each added id that the Phase 1 JSON lacks with `parse_backlog.py --id`, and restore its status from that read. Then work the ids one at a time, in the printed order: set one IN_PROGRESS, take it through Phase 6, then start the next. Its blocker is then closed when the open-blocker gate reads it.
 
 **For each selected item**, update status to IN_PROGRESS. After the last one, regenerate the index once:
 
@@ -185,6 +196,8 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
 
 1. Get the item's file paths from the JSON data (the `files` array)
 2. Read each backlog item file (files have YAML frontmatter with `created`, `blocks`, and `status` fields)
+
+   **Body gate (first).** Run step 6a's `--route --id` command. Exit 1 with `body unavailable` means no gate can read the item. Print that line, tell the user to fix the file, and stop for this item. Write no index, because the generator refuses the same file. In loop mode, first run `--mark --outcome SKIPPED --note "unreadable item file"`.
 
    **Open-blocker gate (before the refine offer and every later step).** Run step 6a's `--route --id` command. When its `open_blockers:` line names an id, the item is NOT ROUTABLE: stop for this item, name each blocker, restore the item's `status` from the Phase 1 JSON with `update_backlog.py --status`, regenerate the index, and tell the user to triage the blocker first. In loop mode, ask nothing and record the outcome from the open-blocker row of Part 2 § Per-iteration contract.
 
@@ -368,6 +381,7 @@ Task {
 A backlog item whose deliverable edits the permission configuration is not a Route A item. See references/backlog-triage-pivot-detection.md, section "A Permission-Change Deliverable Is Not Agent-Executable".
 
 **Result handling:**
+- A launch acknowledgement is not a return: end the turn and wait for the hand-back, per `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30.2. Then apply the bullets below to it.
 - If fix-agent returns status FIXED → proceed to Phase 5 (verify + approve)
 - If fix-agent returns status BLOCKED → report blocker to user, offer to route to Session Planning (Route C). Name each file it changed: those edits stay in the tree
 - If fix-agent returns neither status (a turn-limit stop, or a wait on a background command), or status PARTIAL → the main session finishes the item:
@@ -491,167 +505,9 @@ In loop mode, before step 4 run `backlog_loop.py --mark --phase verifying --run 
 
 ---
 
-## Phase 6: CLOSE
+## Phases 6 to 8: CLOSE, FOLLOW-UP AND LESSONS
 
-**Update backlog index status based on Phase 5 decision:**
-
-| Outcome | Status Update |
-|---------|---------------|
-| Fix approved | `--status=COMPLETE` |
-| Fix reverted | `--status NOT_STARTED` |
-| Task list completed | `--status=COMPLETE` |
-| Marked for a planning session | `--status NOT_STARTED`; marker already written |
-| Skipped | No change |
-
-```bash
-python {plugin_root}/scripts/update_backlog.py --config {planwise_root}/config.yaml --id "{item_id}" --status="{new_status}"
-```
-
-**In loop mode,** after the `update_backlog.py --status` call, record the outcome with `backlog_loop.py --mark --outcome={COMPLETE|NOT_STARTED|SKIPPED|CLOSED} --run {run-id} --id {item_id}`. Approved or task list done maps to COMPLETE, reverted to NOT_STARTED, skipped to SKIPPED, an answered close to CLOSED (see Part 2 § Per-iteration contract). An item with a pending user check gets no `--status` call: record `--mark --outcome AWAITING_CHECK` as Part 2 § Hold for a user check says.
-
-**Regenerate the index once after status changes** (skip if outcome was "Skipped" — nothing changed):
-
-```bash
-python {plugin_root}/scripts/generate_backlog_index.py --config {planwise_root}/config.yaml --write
-```
-
-`--write` rebuilds the whole index from every item file's frontmatter and computes the Score column itself — there is no separate re-score step. Exit `0` is clean. Exit `1` is unexpected — record it and keep going. Exit `2` means it refused and wrote nothing; the item's frontmatter is still correct, so fix what it names and re-run `--write` rather than repeating `--status`.
-
-**Automatic archival:** When status is set to COMPLETE or CLOSED, `update_backlog.py` automatically moves the item file(s) to the Archive/ directory within `{backlog_dir}`. It no longer repoints the index link itself — the `--write` run above does that, because it renders each row from wherever the file actually lives.
-
-**Record the fixing commits:** The close runs before the squash-merge commit exists. Once each fixing commit is on the default branch, record it with `update_backlog.py --id "{item_id}" --fixed-in {sha}`, and add `--completes {sha}` for the commit that completes the fix. The command runs alone on an item that is already COMPLETE, archived or not. `references/backlog-schema.md` lists the flags.
-
-**Twin-plan reconciliation (run when the outcome is COMPLETE/CLOSED):** If this item shipped deliverables that a live plan was authored to produce, retire that twin plan in the **same** closeout. Only `/planwise run` closeout writes a plan's status fields, so the plan stays runnable and would re-run idempotency-unsafe steps ("append N rows") against satisfied state.
-
-> [!constraint] Retire or link the twin plan at backlog closeout
-> 1. **Detect the twin.** Grep the plans index (`{plans_dir}/{plans_index}`) and the Master Plans under `{plans_dir}/**` for a plan that names the same deliverables — or targets the same files — this item just shipped.
-> 2. **Reconcile it in this closeout.** For each twin found, set its Master Plan / sprint / orchestration `Status: COMPLETE (superseded — shipped via BB-{item_id} {route} {date})` (and the Master Plan's footer date), then run `generate_plans_index.py --write` (exit 2 wrote nothing; print the `Error:` line verbatim: `hand-authored plans index` means the Phase 1 Index shape gate was bypassed, so run it; `neither a hand-authored nor a generated` means point the user at `migrate_plans_index.py --report`; an over-budget render is written with a warning and exits 0, so pass the warning on) — OR explicitly link the two so the plan is not independently runnable.
-> 3. **If you cannot reconcile now, do not leave it silently runnable** — record the twin plan and the blocker so a later closeout retires it.
->
-> WRONG — close the item, leave the twin plan alone → `/planwise run` starts it → a task step "append N rows" runs against rows that already exist → N duplicate rows, or a duplicate `## N` section colliding with the shipped one.
-> CORRECT — retire/link the twin plan in the same closeout so it is no longer independently runnable.
-
-**Print summary table:**
-
-> [!template] Session Summary
-> ```
-> ID  | Feature                              | Action        | Status
-> ----|--------------------------------------|---------------|--------
-> 002 | Fix login redirect bug               | Direct Fix    | COMPLETE
-> 001 | Setup project CI pipeline            | Marked for planning | NOT_STARTED
-> 003 | Add user profile page                | Skipped       | IN_PROGRESS
-> ```
-
-In loop mode this prints the one row of the session. The cross-run table comes from `--end`, which Phase 9 triggers at the last item.
-
----
-
-## Phase 7: FOLLOW-UP BLI CAPTURE
-
-After closing the triaged items of this session (one, in loop mode), auto-surface actionable recommendations from resolution Outputs as candidate backlog items.
-
-### Step 7.1: Grep Resolution Outputs
-
-Use Grep to scan resolution Outputs in `{plans_dir}/**/Outputs/` for the declarative follow-up block convention:
-
-```
-pattern: > \[!followup\]
-path: {plans_dir}
-output_mode: content
--A: 20
-```
-
-Identify candidate recommendations. Also check task files of recently-closed items for inline `> [!followup]` callouts (per `references/task-file-and-tracking-requirements.md` Declarative Follow-Up Block Convention).
-
-Each `file` and `design` review finding of Phase 5 is a candidate too (`references/backlog-review-tier.md`, heading "Settling findings").
-
-**Field extraction:** Each `> [!followup]` body line has the form `- {Recommendation}: {description} (target: {file_path}; severity: {high|medium|low})`. Read the `target:` value (up to the next whitespace, `;` or `)`) into Target file, and the `severity:` value (case-insensitive) into Severity. When `target:` is absent or malformed, default Target file to the session's source file path. When `severity:` is absent or malformed, default Severity to `medium`.
-
-### Step 7.2: Surface Candidates to User
-
-Present each candidate to the user with the auto-recommendation heuristic:
-
-> [!template] Follow-Up Candidate Block
-> ```
-> ─────────────────────────────────────────────
-> CANDIDATE: from {Outputs/source-file.md}
-> ─────────────────────────────────────────────
->
-> Recommendation: {description}
-> Target file: {file_path}
-> Severity: {high|medium|low}
-> Originating item: {BLI-NNN-..}
-> ─────────────────────────────────────────────
-> ```
-
-**In loop mode:** ask nothing, file nothing, and print each candidate in the iteration summary. Skip the rest of Step 7.
-
-<!-- AUTO-MODE: convenience -->
-<!-- Default: per references/auto-mode-policy.md § Inference Defaults, row "Follow-up candidate filing (backlog.md Phase 7)". -->
-Use `AskUserQuestion`: "Create backlog item from this candidate?"
-- Option 1: Yes — create BLI
-- Option 2: No — skip
-- Option 3: Edit — modify before creating
-- Option 4: Yes — create item + report upstream — creates the BLI as in Option 1, then routes into `references/feedback-submission.md`'s own `critical` gate, where outward consent is actually taken. This convenience-classified site takes no consent language of its own; the skip-all default above is untouched and can never post.
-
-### Step 7.3: Auto-Create BLI Files
-
-The author inlines the content each item depends on, per the "Inline the content the item depends on" callout in `agents/backlog-author.md` §2.
-
-For the accepted candidate set — the gate below applies per candidate, the hand-over after it applies to the set as a whole:
-
-> [!important] Pre-filing re-verification gate (before any file is written)
-> For each candidate, re-prove the condition it asserts against the live repository, per `references/verify-backlog-citation-freshness.md` §10. Candidates sourced from a plan's out-of-scope table, an audit's findings, or a prior session's deferred-work section carry their source's authoring date, not today's state. A candidate whose condition no longer holds is not filed — it is reported with the evidence that retired it, and the source document is reconciled per §10.4.
-
-**Hand-over to the creation process.** File the accepted set (any N ≥ 1) through the filing path of [`references/backlog-creation-process.md`](../references/backlog-creation-process.md) §3, which holds the spawn-prompt shapes. Pass only accepted candidates: no spawned agent has the question tool.
-
-1. Dispatch `backlog-preflight` once in `file` mode, one block per candidate. It runs the pre-filing re-verification gate above, so a candidate that no longer holds returns as a retirement.
-2. Dispatch `backlog-planner` once per `HOLDS` block, named `planner-{id-or-label}`.
-3. On a `QUESTIONS` return, brief the user and ask each question per the Question briefing of `references/backlog-creation-process.md` §5, with the context that its File row names. Then send the answers with `SendMessage` to the planner's dispatch name (`references/backlog-creation-process.md` §5).
-4. Run the gate check of `references/backlog-creation-process.md` § 8 on each design. Then dispatch `backlog-author` once in `file` mode after the last planner returns. It files the batch and regenerates the index. It sets no status: a status change runs through `update_backlog.py --status` here. Then run the post-author index check, `generate_backlog_index.py --check`, per `references/backlog-creation-process.md` § 7 Constraints.
-
-> [!constraint] At most 8 per dispatch
-> One foreground dispatch takes at most 8 candidates. A set over 8 runs as several, per `references/backlog-creation-process.md` § 7 Constraints, with one step 4 check at the end.
-
-**Result handling:** render Step 7.4 from the author's status block. `ITEMS_FILED < CANDIDATES_IN` is a valid COMPLETE — name each retirement the author lists under `ITEMS_RETIRED`, with its evidence, in the summary. Reconcile each source document listed under `SOURCE_RECONCILE` per `references/verify-backlog-citation-freshness.md` §10.4; the author does not touch those files. If the preflight's `SOURCE_PINS` shows a source file whose line count differs from this session's own read, re-read it before trusting the item drafted from it.
-
-### Step 7.4: Output Summary
-
-```
-PHASE 7 — FOLLOW-UP BLIs CAPTURED
-
-Candidates surfaced: {N}
-BLIs created: {M}
-Skipped: {N - M}
-
-New BLI IDs: BLI-{NNN}, BLI-{NNN+1}, ...
-```
-
-`BLIs created` is the author's `ITEMS_FILED`. Name each retired candidate as the result handling above says, because a silent count difference looks like a dropped candidate.
-
----
-
-## Phase 8: LESSON CAPTURE
-
-After closing the triaged items of this session (one, in loop mode), prompt for lessons learned.
-
-**In loop mode:** ask nothing. Decide whether the iteration surfaced a lesson, file it when it did, and record the ids with `backlog_loop.py --mark --lessons`. Follow `handlers/backlog-Part-2-LoopMode.md` § Phase 8 in loop mode, then continue to Phase 9.
-
-<!-- AUTO-MODE: convenience -->
-<!-- Default: per references/auto-mode-policy.md § Inference Defaults, row "Lessons capture acknowledgment". -->
-**Ask the user:** "Were any lessons learned during this triage session? (y/n)"
-
-**If no:** Skip this phase; in loop mode continue to Phase 9, otherwise finish.
-
-**If yes:** Derive the next ID with `python {plugin_root}/scripts/parse_lessons.py --config {planwise_root}/config.yaml --next-id`; take the lesson file template from `templates/lesson.md`. Create a lesson file at `{lessons_dir}/LL-{NNN}-{Domain}-{Name}.md`; run the generator; append the changelog entry.
-
-### Backlog Lesson Categories
-
-| Category | When to Capture | Example |
-|----------|-----------------|---------|
-| `triage-routing` | Routing decision was non-obvious | "Item appeared simple but required planning due to cross-cutting dependencies" |
-| `scope-assessment` | Scope signals were misleading | "Bug keyword but actual issue was architectural" |
-| `resolution-outcome` | Fix succeeded or failed in a noteworthy way | "Direct fix worked but revealed a related issue" |
+After Phase 5 sets the outcome, Read `handlers/backlog-Part-5-CloseAndFollowUp.md`. Run its Phases 6, 7 and 8 in order, then come back for Phase 9.
 
 ---
 

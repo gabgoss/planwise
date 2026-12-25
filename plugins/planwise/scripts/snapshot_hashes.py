@@ -9,27 +9,43 @@ agreeing proves the window was clean. Any disagreement names the file that moved
 Modes
 -----
 ``take --label NAME --out FILE PATH [PATH ...]``
-    Write one JSON snapshot: the label, a UTC timestamp, and per file its path,
-    the SHA-256 of the raw bytes on disk, the byte count and a ``present`` flag.
-    A directory argument expands to every file beneath it, sorted by path. A
-    path that does not exist is recorded with ``present: false``.
+    Write one JSON snapshot: the label, a UTC timestamp, and per file its
+    absolute path, the SHA-256 of the raw bytes on disk, the byte count and a
+    ``present`` flag. A directory argument expands to every file beneath it,
+    sorted by path. A path that does not exist is recorded with
+    ``present: false``.
+
+``merge --label NAME --out FILE [SNAPSHOT ...]``
+    Write one snapshot that holds every file entry of the inputs, sorted by
+    path, with its own label and a UTC timestamp. Two inputs may name one file
+    only with one state (present flag and hash). Zero inputs write an empty
+    file list. Use it to join one pin per writer into one baseline.
 
 ``compare SNAPSHOT SNAPSHOT [SNAPSHOT ...]``
     Read two or more snapshots in the order given. Predicate: every file's
     state (present flag and hash) agrees across all snapshots.
 
+One file, one entry
+-------------------
+``take``, ``merge`` and ``compare`` identify a file by ``os.path.normcase`` of
+its stored path, so two letter cases are one file where the platform says so.
+The stored path is what a report line shows.
+
 Input
 -----
-Files on disk (``take``) or snapshot JSON files that ``take`` wrote (``compare``).
+Files on disk (``take``) or snapshot JSON files that ``take`` or ``merge`` wrote
+(``merge``, ``compare``).
 
 Exit contract
 -------------
-0  ``take`` wrote the snapshot; ``compare`` found every file in agreement.
+0  ``take`` or ``merge`` wrote the snapshot; ``compare`` found every file in
+   agreement.
 1  ``compare`` found a disagreement. One line per file, naming the kind
    (``moved``, ``added`` or ``removed``), the path, and the first label at
    which the file's state differs from the snapshot before it.
-2  Usage error, an unreadable input file, an unwritable output, or a
-   malformed snapshot.
+2  Usage error, an unreadable input file, an unwritable output, a malformed
+   snapshot, or two ``merge`` inputs that give one file different states. A
+   ``merge`` that exits 2 on an input writes no snapshot.
 
 Raw bytes
 ---------
@@ -45,6 +61,12 @@ What this check cannot see
 - A file outside the set given to ``take``. Name every file the read depends on.
 - Which writer moved a file. The report names the file and the window, not the
   cause.
+- That two paths reach one file through a symlink, a junction, a mapped drive, a
+  short (8.3) name, or two letter cases that ``os.path.normcase`` keeps apart.
+  Each spelling is its own entry, so a pin under one reads ``removed`` or
+  ``added`` against a pin under the other. Spell a file one way in every pin.
+- Whether two copies of a tree agree. A stored path is absolute, so a pin of one
+  folder never matches a pin of another.
 - An earlier snapshot file left inside a named directory. ``take`` skips only
   its own ``--out`` path, so an older snapshot there is hashed like any other
   file and a later pin reports it as ``added``. Name the files explicitly, or
@@ -82,32 +104,44 @@ class UnreadableFileError(Exception):
     """A file in the set exists but its bytes cannot be read."""
 
 
+class MergeConflictError(Exception):
+    """Two inputs of a merge give one file different states."""
+
+
 def _norm(path: str) -> str:
     return os.path.normpath(path).replace("\\", "/")
 
 
-def _same_file(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+def _absolute(path: str) -> str:
+    """The one stored form of a taken path."""
+    return _norm(os.path.abspath(path))
+
+
+def _key(path: str) -> str:
+    """What makes two stored paths one file."""
+    return os.path.normcase(path)
+
+
+def _state(entry: dict) -> str | None:
+    return entry["sha256"] if entry["present"] else None
 
 
 def expand_paths(paths: list[str], exclude: str | None = None) -> list[str]:
-    """Expand directories to their files, sorted. Keep other paths as given.
+    """Expand directories to their files, sorted. Return absolute paths, one per file.
 
     ``exclude`` names the current run's own output file, which is never hashed.
     """
     out: list[str] = []
-    seen: set[str] = set()
+    seen: set[str] = set() if exclude is None else {_key(_absolute(exclude))}
     for raw in paths:
         p = Path(raw)
         if p.is_dir():
-            found = sorted(_norm(str(f)) for f in p.rglob("*") if f.is_file())
+            found = sorted(_absolute(str(f)) for f in p.rglob("*") if f.is_file())
         else:
-            found = [_norm(raw)]
+            found = [_absolute(raw)]
         for item in found:
-            if exclude is not None and _same_file(item, exclude):
-                continue
-            if item not in seen:
-                seen.add(item)
+            if _key(item) not in seen:
+                seen.add(_key(item))
                 out.append(item)
     return out
 
@@ -132,13 +166,32 @@ def hash_file(path: str) -> dict:
     return {"path": path, "present": True, "sha256": digest.hexdigest(), "bytes": size}
 
 
-def take(label: str, paths: list[str], exclude: str | None = None) -> dict:
-    files = [hash_file(p) for p in expand_paths(paths, exclude)]
+def _snapshot(label: str, files: list[dict]) -> dict:
     return {
         "label": label,
         "taken_utc": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
         "files": files,
     }
+
+
+def take(label: str, paths: list[str], exclude: str | None = None) -> dict:
+    return _snapshot(label, [hash_file(p) for p in expand_paths(paths, exclude)])
+
+
+def merge(label: str, inputs: list[tuple[str, dict]]) -> dict:
+    """Join zero or more ``(file, snapshot)`` inputs. Raise MergeConflictError on two states."""
+    held: dict[str, tuple[dict, str, str]] = {}
+    for source, snap in inputs:
+        for entry in snap["files"]:
+            first, first_label, first_source = held.setdefault(
+                _key(entry["path"]), (entry, snap["label"], source)
+            )
+            if _state(first) != _state(entry):
+                raise MergeConflictError(
+                    f"{first['path']} differs between '{first_label}' and '{snap['label']}'"
+                    f" ({first_source} and {source})"
+                )
+    return _snapshot(label, sorted((held[k][0] for k in held), key=lambda e: e["path"]))
 
 
 def load_snapshot(path: str) -> dict:
@@ -171,31 +224,30 @@ def load_snapshot(path: str) -> dict:
             raise SnapshotError(f"{path}: files[{i}] 'present' is not a boolean")
         if present and not (isinstance(sha, str) and len(sha) == 64):
             raise SnapshotError(f"{path}: files[{i}] present but 'sha256' is not a hex digest")
-        if fpath in seen:
+        if _key(fpath) in seen:
             raise SnapshotError(f"{path}: duplicate entry for {fpath}")
-        seen.add(fpath)
+        seen.add(_key(fpath))
     return data
+
+
+def _shown_paths(snapshots: list[dict]) -> dict[str, str]:
+    """Map each file's key to the stored path that names it first."""
+    shown: dict[str, str] = {}
+    for snap in snapshots:
+        for entry in snap["files"]:
+            shown.setdefault(_key(entry["path"]), entry["path"])
+    return shown
 
 
 def compare(snapshots: list[dict]) -> list[str]:
     """Return one finding line per file whose state changes across snapshots."""
-    states: list[dict[str, str | None]] = []
-    order: list[str] = []
-    known: set[str] = set()
-    for snap in snapshots:
-        state: dict[str, str | None] = {}
-        for entry in snap["files"]:
-            state[entry["path"]] = entry["sha256"] if entry["present"] else None
-            if entry["path"] not in known:
-                known.add(entry["path"])
-                order.append(entry["path"])
-        states.append(state)
+    states = [{_key(e["path"]): _state(e) for e in snap["files"]} for snap in snapshots]
 
     findings: list[str] = []
-    for fpath in sorted(order):
+    for key, fpath in sorted(_shown_paths(snapshots).items(), key=lambda item: item[1]):
         for i in range(1, len(snapshots)):
-            before = states[i - 1].get(fpath)
-            after = states[i].get(fpath)
+            before = states[i - 1].get(key)
+            after = states[i].get(key)
             if before == after:
                 continue
             if before is None:
@@ -224,9 +276,56 @@ def _build_parser() -> argparse.ArgumentParser:
     p_take.add_argument("--out", required=True, help="path of the JSON snapshot to write")
     p_take.add_argument("paths", nargs="+", help="files or directories to hash")
 
+    p_merge = sub.add_parser("merge", help="join zero or more snapshots into one")
+    p_merge.add_argument("--label", required=True, help="name of the joined pin")
+    p_merge.add_argument("--out", required=True, help="path of the JSON snapshot to write")
+    p_merge.add_argument("snapshots", nargs="*", help="snapshot JSON files to join")
+
     p_cmp = sub.add_parser("compare", help="compare two or more snapshots in order")
     p_cmp.add_argument("snapshots", nargs="+", help="snapshot JSON files, oldest first")
     return parser
+
+
+def _write_snapshot(out: str, snap: dict) -> bool:
+    try:
+        with open(out, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(snap, fh, indent=2)
+            fh.write("\n")
+    except OSError as exc:
+        print(f"error: cannot write {out} ({exc.strerror})", file=sys.stderr)
+        return False
+    return True
+
+
+def _run_take(args: argparse.Namespace) -> int:
+    try:
+        snap = take(args.label, args.paths, exclude=args.out)
+    except UnreadableFileError as exc:
+        print(f"error: unreadable file, no snapshot written: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not _write_snapshot(args.out, snap):
+        return EXIT_USAGE
+    present = sum(1 for f in snap["files"] if f["present"])
+    print(f"took '{args.label}': {len(snap['files'])} files ({present} present) -> {args.out}")
+    return EXIT_OK
+
+
+def _run_merge(args: argparse.Namespace) -> int:
+    try:
+        snap = merge(args.label, [(p, load_snapshot(p)) for p in args.snapshots])
+    except SnapshotError as exc:
+        print(f"error: malformed snapshot: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except MergeConflictError as exc:
+        print(f"error: merge conflict: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not _write_snapshot(args.out, snap):
+        return EXIT_USAGE
+    print(
+        f"merged '{args.label}': {len(snap['files'])} files"
+        f" from {len(args.snapshots)} snapshots -> {args.out}"
+    )
+    return EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -235,26 +334,15 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return EXIT_USAGE if exc.code not in (0, None) else EXIT_OK
+    # A stored path holds every parent folder, so a report must print what the console lacks.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
 
-    if args.mode == "take":
+    if args.mode in ("take", "merge"):
         if not args.label.strip():
             print("error: --label must not be empty", file=sys.stderr)
             return EXIT_USAGE
-        try:
-            snap = take(args.label, args.paths, exclude=args.out)
-        except UnreadableFileError as exc:
-            print(f"error: unreadable file, no snapshot written: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-        try:
-            with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(snap, fh, indent=2)
-                fh.write("\n")
-        except OSError as exc:
-            print(f"error: cannot write {args.out} ({exc.strerror})", file=sys.stderr)
-            return EXIT_USAGE
-        present = sum(1 for f in snap["files"] if f["present"])
-        print(f"took '{args.label}': {len(snap['files'])} files ({present} present) -> {args.out}")
-        return EXIT_OK
+        return _run_take(args) if args.mode == "take" else _run_merge(args)
 
     if len(args.snapshots) < 2:
         print("error: compare needs two or more snapshots", file=sys.stderr)
@@ -265,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: malformed snapshot: {exc}", file=sys.stderr)
         return EXIT_USAGE
     findings = compare(snaps)
-    total = len({e["path"] for s in snaps for e in s["files"]})
+    total = len(_shown_paths(snaps))
     if findings:
         for line in findings:
             print(line)

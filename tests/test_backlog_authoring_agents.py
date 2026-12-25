@@ -10,12 +10,18 @@ states in words, the shared process reference, and the model and effort pins.
 Run with:  python -m pytest tests/test_backlog_authoring_agents.py -q
 """
 
+import contextlib
+import io
 import re
+import shlex
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
+
+import snapshot_hashes
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 AGENTS = PLUGIN / "agents"
@@ -25,6 +31,8 @@ AUTHOR = AGENTS / "backlog-author.md"
 ALL_AGENTS = [PREFLIGHT, PLANNER, AUTHOR]
 
 PROCESS_REFERENCE = "references/backlog-creation-process.md"
+REVIEW_TIER = PLUGIN / "references" / "backlog-review-tier.md"
+PIN_SCRIPT = "snapshot_hashes.py"
 
 # agent file -> (model, effort)
 PINNED = {
@@ -92,6 +100,43 @@ def _section(text: str, heading: str) -> str:
 
 
 DISPOSITIONS = ("HOLDS", "RESOLVED", "DUPLICATE", "ALREADY_MET", "PREMISE_FAILS")
+
+
+def _pin_commands(path: Path) -> list:
+    """Return the fenced lines of a shipped file that call the snapshot script."""
+    lines, fenced = [], False
+    for line in _read(path).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+        elif fenced and f"scripts/{PIN_SCRIPT}" in stripped:
+            lines.append(stripped)
+    return lines
+
+
+def _run_pin_command(command: str, values: dict) -> tuple:
+    """Fill a fenced line's placeholders, run it in process, return (code, stdout)."""
+    for name, value in values.items():
+        command = command.replace("{" + name + "}", value)
+    argv = shlex.split(command.split(PIN_SCRIPT, 1)[1])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        code = snapshot_hashes.main(argv)
+    return code, out.getvalue()
+
+
+def _listed(folder: Path) -> dict:
+    """The author's `{files}` and `{pins}`, from its `*-design.*` listing of the folder."""
+    names = sorted(p.name for p in folder.glob("*-design.*"))
+    pins = [n for n in names if n.endswith(".pin.json")]
+    # A pin whose design is gone still adds that design's path.
+    designs = sorted({n for n in names if n.endswith(".md")}
+                     | {n[: -len(".pin.json")] + ".md" for n in pins})
+
+    def quoted(items):
+        return " ".join(f'"{folder.as_posix()}/{name}"' for name in items)
+
+    return {"files": quoted(designs), "pins": quoted(pins)}
 
 
 class BacklogAuthoringAgentContractTests(unittest.TestCase):
@@ -219,7 +264,7 @@ class BacklogAuthoringAgentContractTests(unittest.TestCase):
             r"(?i)gate check of \[?`(?:references/)?backlog-creation-process\.md`(?:\]\([^)]*\))? § 8"
         )
         for relative in (
-            "handlers/backlog.md",
+            "handlers/backlog-Part-5-CloseAndFollowUp.md",
             "handlers/backlog-Part-2-LoopMode.md",
             "handlers/backlog-Part-4-Refine.md",
             "handlers/harvest.md",
@@ -263,6 +308,95 @@ class BacklogAuthoringAgentContractTests(unittest.TestCase):
             for literal in ("no status block", "section 5", "DESIGN: PENDING"):
                 with self.subTest(path=heading, literal=literal):
                     self.assertIn(literal, body)
+
+    def test_design_file_is_final_after_its_status_block(self):
+        planner, author = _read(PLANNER), _read(AUTHOR)
+        reference = _read(PLUGIN / PROCESS_REFERENCE)
+        final = "does not change after its status block"
+        pins = (
+            ("planner 5", _section(planner, "## 5. RESUME"), (final, "is not a resume")),
+            ("process 5", _section(reference, "## 5."),
+             (final, "-design.pin.json", "design changed after its status block", "design pin missing",
+              "design file missing", "design pin not run", "design changed after the author read it")),
+            ("author 4", _section(author, "## 4. REPORT"), ("design changed after the author read it",)),
+        )
+        for where, body, literals in pins:
+            for literal in literals:
+                with self.subTest(where=where, literal=literal):
+                    self.assertIn(literal, body)
+        # A caller reads the author's ISSUES lines from its own path's steps.
+        for heading in ("## 3.", "## 4."):
+            with self.subTest(path=heading):
+                self.assertIn("line in the author's `ISSUES`", _section(reference, heading))
+        self.assertNotIn("holds no messaging tool", reference)
+        # A handler row that resumes a failed agent sends a pin finding to the process instead.
+        for handler in ("backlog-Part-2-LoopMode.md", "backlog-Part-4-Refine.md"):
+            with self.subTest(handler=handler):
+                self.assertIn("design-pin line", _read(PLUGIN / "handlers" / handler))
+
+    def test_a_redispatched_author_can_be_limited_to_one_design(self):
+        # File mode reads every block and design, so a second dispatch needs a selector.
+        author = _read(AUTHOR)
+        reference = _read(PLUGIN / PROCESS_REFERENCE)
+        self.assertIn("| `only` |", _section(author, "## 1. READ"))
+        self.assertIn("only: {", reference)
+        self.assertIn("one re-pin round", _section(reference, "## 5."))
+
+    def test_every_design_writer_runs_the_same_pin(self):
+        planner = _pin_commands(PLANNER)
+        self.assertEqual(len(planner), 1)
+        # The main session writes a design with no planner, so it pins it too.
+        self.assertEqual(_pin_commands(REVIEW_TIER), [planner[0].replace("{id}", "{label}")])
+
+    def test_pin_commands_detect_every_write_after_the_status_block(self):
+        planner, author = _pin_commands(PLANNER), _pin_commands(AUTHOR)
+        self.assertEqual((len(planner), len(author)), (1, 5))
+        design = "DESIGN:            REFINED\n"
+        rewritten = design + "A later write.\n"
+        arms = (
+            # name, pinned designs, write after the pins, write after the author's read,
+            # expected codes, the finding each named design takes, and its label
+            ("clean", "ab", {}, {}, [0, 0, 0, 0, 0], {}, None),
+            ("rewritten after its pin", "ab", {"b": rewritten}, {}, [0, 0, 1], {"b": "moved:"}, "author-read"),
+            ("no pin", "a", {}, {}, [0, 0, 1], {"b": "added:"}, "author-read"),
+            ("every design deleted", "ab", {"a": None, "b": None}, {}, [0, 0, 1],
+             {"a": "removed:", "b": "removed:"}, "author-read"),
+            ("rewritten after the read", "ab", {}, {"b": rewritten}, [0, 0, 0, 0, 1], {"b": "moved:"},
+             "author-end"),
+        )
+        for name, pinned, after_pin, after_read, expected, found, label in arms:
+            # A project path can hold a space, so every arm runs in a folder that does.
+            with self.subTest(arm=name), tempfile.TemporaryDirectory(prefix="hand over ") as tmp:
+                folder = Path(tmp)
+                base = {"plugin_root": PLUGIN.as_posix(), "handover_dir": folder.as_posix()}
+                for item in "ab":
+                    (folder / f"{item}-design.md").write_text(design, encoding="utf-8")
+                for item in pinned:
+                    self.assertEqual(_run_pin_command(planner[0], {**base, "id": item})[0], 0)
+                    self.assertTrue((folder / f"{item}-design.pin.json").is_file())
+
+                def write(changes, folder=folder):
+                    for item, text in changes.items():
+                        target = folder / f"{item}-design.md"
+                        if text is None:
+                            target.unlink()
+                        else:
+                            target.write_text(text, encoding="utf-8")
+
+                write(after_pin)
+                values = {**base, **_listed(folder)}
+                codes, output = [], ""
+                for index, command in enumerate(author[: len(expected)]):
+                    if index == 3:
+                        write(after_read)
+                    code, output = _run_pin_command(command, values)
+                    codes.append(code)
+                self.assertEqual(codes, expected, output)
+                for item, kind in found.items():
+                    line = next((ln for ln in output.splitlines()
+                                 if ln.startswith(kind) and f"{item}-design.md" in ln), None)
+                    self.assertIsNotNone(line, output)
+                    self.assertIn(f"label '{label}'", line)
 
 
 if __name__ == "__main__":

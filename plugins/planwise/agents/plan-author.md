@@ -75,6 +75,7 @@ Take every marker and heading from the `keys` output. The lint's `MISSING:` line
 3. Keep to the body rules. Each one is a lint error or a build finding when broken:
    - Write a body only for a key `keys` lists. A body for a marker a spec key fills, such as `{O}` or `{W}` on a task with `output_k` and `working_k`, stops the lint with an error.
    - Where `keys` does list `{O}` or `{W}`, the body is a plain number.
+   - Where `keys` lists `turn extra calls` or `turn dispatches`, the body is a plain number. `turn extra calls` is the tool calls the task file cannot show: 2 for each edit past one per Output path, rereads, proof runs and fixed overhead. `scripts/turn_estimate.py` counts the rest. `turn dispatches` is `1`, or the number of dispatches a task that cannot be split is planned across.
    - Write no `##` line outside a fence.
    - Never let a section body overlap another body. Its text replaces every marker under its heading, so a fill inside that span is an error.
    - Never write a section body over a heading with no marker in `keys`, except Verification Commands and Plan-Specific Sections.

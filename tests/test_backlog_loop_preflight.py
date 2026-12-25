@@ -39,6 +39,7 @@ from backlog_loop import (
     NEEDS_PLAN_REASON,
     PLACEMENT_HINT,
     PLACEMENT_REASON,
+    UNREADABLE_BODY_REASON,
 )
 from item_shape import compute_item_shape
 from test_backlog_loop import _LoopFixtureBase, item_filename, item_text
@@ -194,6 +195,71 @@ class TestPlacementHint(_PreflightBase):
         self.assertNotIn(PLACEMENT_HINT, lines)
         lines, _payload = self.dry_run("--mode", "specific", "--items", "001,010")
         self.assertNotIn(PLACEMENT_HINT, lines)
+
+
+class TestUnreadableBody(_PreflightBase):
+    """An item whose file gives no body has no route, so no mode queues it."""
+
+    def add_bodyless(self, item_id: str) -> None:
+        path = self.add_item(item_id, [])
+        path.write_text(f"# Item {item_id}\n\nNo frontmatter block.\n", encoding="utf-8", newline="\n")
+
+    def test_every_mode_leaves_it_out_and_says_why(self):
+        self.add_bodyless("015")
+        everything = self.init("--mode", "all")
+        self.assertEqual(self.reasons(everything)["015"], UNREADABLE_BODY_REASON)
+        self.assertNotIn("015", {q["id"] for q in everything["queue"]})
+
+        code, _text, payload = self.loop("--init", "--mode", "specific", "--items", "001,015", "--dry-run")
+
+        self.assertEqual(code, 0, payload)
+        self.assertIn(f"warning: item 015 dropped: {UNREADABLE_BODY_REASON}", payload["warnings"])
+
+    def test_a_file_that_is_not_utf8_does_not_abort_init(self):
+        self.add_item("015", []).write_bytes(b"---\nid: 015\n---\n\n\xe9\n")
+
+        self.assertEqual(self.reasons(self.init("--mode", "all"))["015"], UNREADABLE_BODY_REASON)
+
+    def test_a_non_utf8_blocker_does_not_abort_init(self):
+        self.add_item("017", []).write_bytes(b"---\nid: 017\n---\n\n\xe9\n")
+        index = self.backlog_dir / "00-Index-Backlog.md"
+        rows = index.read_text(encoding="utf-8")
+        start = rows.index("| 017 |")
+        row = rows[start:].replace("|  | 0 |", "| 001 | 0 |", 1)
+        self.assertNotEqual(row, rows[start:], "the control: row 017 now blocks 001")
+        index.write_text(rows[:start] + row, encoding="utf-8", newline="\n")
+
+        payload = self.init("--mode", "all")
+
+        self.assertEqual(self.reasons(payload)["017"], UNREADABLE_BODY_REASON)
+        self.assertNotIn("001", {entry["id"] for entry in payload["queue"]})
+
+    def test_next_skips_an_item_saved_as_another_encoding_after_init(self):
+        payload = self.init("--mode", "specific", "--items", "001,002")
+        first, second = [entry["id"] for entry in payload["queue"]]
+        (self.backlog_dir / item_filename(first)).write_bytes(b"---\nid: 001\n---\n\n\xe9\n")
+
+        code, _text, popped = self.loop("--next", "--run", payload["run"])
+
+        self.assertEqual((code, popped["next"]), (0, second))
+        record = self.read_run(payload)["items"][first]
+        self.assertEqual((record["outcome"], record["note"]), ("SKIPPED", UNREADABLE_BODY_REASON))
+
+    def test_a_row_in_another_status_is_judged_by_its_own_file(self):
+        path = self.add_item("016", [])
+        index = self.backlog_dir / "00-Index-Backlog.md"
+        rows = index.read_text(encoding="utf-8")
+        start = rows.index("| 016 |")
+        index.write_text(
+            rows[:start] + rows[start:].replace("NOT_STARTED", "DEFERRED", 1), encoding="utf-8", newline="\n"
+        )
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("NOT_STARTED", "DEFERRED", 1), encoding="utf-8", newline="\n"
+        )
+
+        payload = self.init("--mode", "all")
+
+        self.assertNotEqual(self.reasons(payload).get("016"), UNREADABLE_BODY_REASON)
 
 
 class TestClearingActions(_PreflightBase):

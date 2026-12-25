@@ -350,7 +350,7 @@ On any miss, resume the SAME agent to finish (never re-dispatch a fresh one whil
 The harness caps a runner by turns, not by tokens. The cap is invisible to the runner until it fires. Writing is the last step in every brief, so a runner that reads until it is cut off leaves nothing on disk. The stall is a limit-and-brief problem, not a model-tier problem.
 
 > [!constraint] Give the runner the shape of the run, and count the proofs the brief demands
-> - **Every transcript-reading dispatch names a write-by turn.** The number is the harness limit minus the cost of the write phase (for example 50 minus about 15). It goes in the spawn prompt, not the task file, because the limit belongs to the harness the orchestrator chose.
+> - **Every DELEGATED dispatch names a write-by turn.** `handlers/run.md` adds the line to every spawn prompt. The default is the `80 percent` figure of `scripts/turn_estimate.py`. A dispatch whose write phase costs more, such as a transcript sweep, takes the limit minus that cost (for example 50 minus about 15). It goes in the spawn prompt, not the task file, because the limit belongs to the harness the orchestrator chose. `hooks/agent-guard.ts` reports, without blocking, a task-runner spawn prompt that lacks the `Write by tool call ` line, or leaves its `{W}` unfilled.
 > - **`unmeasured (reason)` and `pending (reason)` are licensed values.** A brief that only lists what must be measured leaves the runner no honest way to stop. Naming the fallback turns a stall into a gap the orchestrator can see and route.
 > - **Count the required per-unit proofs at scaffold time.** A brief that demands N per-unit proofs spends at least N x (mutate + run + restore + verify) turns before any authoring. Above about 5 proofs, either split the proofs into their own task or require one script that runs every mutation in a single call. Have the runner write that script itself.
 > - **Order the spawn prompt for the cap.** Write the output file and the Recovery row as soon as the verification data exists, before any polish. Batch independent calls. Write pre-step evidence to disk before any run-once step.
@@ -370,11 +370,12 @@ TURN BUDGET: <= 25 turns of evidence (Grep first, paged Read second),
 WRITE the output row in one Write call by turn 30, then the sheet, then Recovery.
 A figure not found in budget is written `unmeasured (reason)` — never leave
 the file unwritten to keep hunting.
+Write by tool call 30: ...   (the handlers/run.md write-by line, {W} filled)
 ```
 
 **Turns, not tokens, can bind first.** A 95K-token task spent 50 turns on 106 tool calls. Size a brief by tool calls (§1.12) and split it when the runner's estimate exceeds the cap (92 vs 50). In an A/B test (Sonnet, 3 per arm, 70 steps, 50 turns) the old notice delivered 3 of 3 and an added turn-42 hard stop delivered 3 of 3 but stopped about 7 steps earlier. Do not add a hard stop as the fix (unmeasured for Opus and for several tool calls per turn). A runner stopped at the cap stalled mid-action. Resume from its staged Output (§1.17.6).
 
-**Applies to** grade, audit, census, and review dispatches whose Required Context is a transcript, a log, or any file read by paging. It also applies to any DELEGATED brief that pairs authoring with an iterative verify loop, such as test authoring with per-class mutation proofs. Every other dispatch whose estimate trips the §1.12 trigger carries the §1.11 Operational Ceiling Notice with its turn-ceiling and checkpoint lines.
+**Applies to** grade, audit, census, and review dispatches whose Required Context is a transcript, a log, or any file read by paging. It also applies to any DELEGATED brief that pairs authoring with an iterative verify loop, such as test authoring with per-class mutation proofs. Every DELEGATED dispatch carries the `handlers/run.md` write-by line. One whose estimate trips a §1.11 threshold also carries the Notice.
 
 ### 1.17.6 Measure the landed state before resuming a capped runner, or accept it from disk
 
@@ -499,7 +500,7 @@ Applies to every DELEGATED task-runner launch, sequential or parallel.
 >      observed drift 2.1x-2.3x on the header estimate  ->  raise to the 1M tier and log the raise
 >      ```
 >
->    - **Carry a turn budget in the spawn prompt of every edit-heavy or code task.** The first runner hit the 50-turn harness limit with its edits on disk and no Output written. The next two runners had a TURN BUDGET block in their spawn prompts. It said to read by turn ~12, write by turn ~25 and write the Output as soon as verification data exists. Neither hit the limit. §1.17.5 above carries the write-by-turn rule.
+>    - **Carry a turn budget in the spawn prompt of every task.** The first runner hit the 50-turn harness limit with its edits on disk and no Output written. The next two runners had a TURN BUDGET block in their spawn prompts. It said to read by turn ~12, write by turn ~25 and write the Output as soon as verification data exists. Neither hit the limit. §1.17.5 above carries the write-by-turn rule.
 > 4. **Raise and log.** In that case, raise the dispatch `model` to the **1M tier** (Opus, or any 1M-window model) for THIS dispatch only, and emit a one-line log — never silent:
 >    ```
 >    MODEL FLOOR: raised {task-id} {declared}→1M (inputs ~{I}K + plan-path rules ~{R}K + overhead ~54K + output ~{O}K = ~{T}K > {declared} safe budget ~{B}K)
@@ -577,7 +578,7 @@ Governs whether a DELEGATED task-runner launches in foreground or background. Th
 | Shell commands (Bash) | **Foreground** | Bash permission needs interactive approval |
 | Read-only research (Explore) | Background OK | No write permissions needed |
 
-**Read the launch mode from the Agent tool result, not from the call.** An omitted `run_in_background` flag ran in the background on 15 of 15 measured spawns (`is_backgrounded: true`), as `agent-orchestration.md` records. The call shape therefore does not fix the mode. The launch result does. A result that reads "Async agent launched" or carries `is_backgrounded: true` means the runner is in the background, whatever the call said.
+**Read the launch mode from the Agent tool result, not from the call.** An omitted `run_in_background` flag ran in the background on 15 of 15 measured spawns (`is_backgrounded: true`), as `agent-orchestration.md` records. The call shape therefore does not fix the mode. The launch result does. A result that reads "Async agent launched" or carries `is_backgrounded: true` means the runner is in the background, whatever the call said. Such a result is not a return: [Part 4](agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md) §1.30.2 says what to do until the hand-back arrives.
 
 - Record the mode in a Recovery Change Log row at launch.
 - Never describe the launch mode in the spawn prompt. The prompt cannot know it, and a wrong claim misroutes the runner.

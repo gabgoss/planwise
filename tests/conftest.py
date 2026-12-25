@@ -91,6 +91,26 @@ def _no_real_gh(request, monkeypatch):
     assert not spawned, f"a test spawned gh: {spawned}"
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Record whether the test body failed, so the `simulated` fixture adds no second failure."""
+    report = (yield).get_result()
+    if report.when == "call":
+        item._simulated_body_failed = report.failed
+
+
+@pytest.fixture
+def simulated(request):
+    """A `simulated_error.SimulatedErrors` for a pytest-style test. The test fails at teardown when
+    it raised no simulated error. Set `simulated.expect = 0` for a patch that must never fire."""
+    from simulated_error import SimulatedErrors
+
+    sim = SimulatedErrors()
+    yield sim
+    if not getattr(request.node, "_simulated_body_failed", False):
+        sim.check()
+
+
 def _engine():
     """Import (or re-import) the not-yet-implemented token_saver engine module.
 

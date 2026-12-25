@@ -69,6 +69,12 @@ KEEP: dict[tuple[str, str], str] = {
         "The text is a Role cell the render still writes and a sentence the write-back builds from PLAN_TIME_FLAG.",
     ("tests/test_estimate_reconcile.py", "CREATE (plan-time estimate)"):
         "The text is a Role cell value the reconciler still accepts, built from PLAN_TIME_FLAG by the render.",
+    ("tests/test_generate_backlog_index_budget.py", "(century"):
+        "The text is a call argument built from a local name, not an assertion on the reader's old warning.",
+    ("tests/test_migrate_lessons_support.py", "(century"):
+        "The text is a tuple over a local list, not an assertion on the reader's old warning.",
+    ("tests/test_promotion_log.py", "(century"):
+        "The text is a method call on a local path, not an assertion on the reader's old warning.",
 }
 
 

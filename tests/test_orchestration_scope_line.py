@@ -18,6 +18,10 @@ It also pins the skeleton's return line (every Output-line file, not one file)
 and the one exception HARD CONSTRAINT 1 makes for the sequential-mode Recovery
 writes that `agents/task-runner.md` §5.A asks for.
 
+It pins the write-by line that the handler adds to every dispatch too. The line
+has one copy, in `handlers/run.md`, so it reaches an Orchestration scaffolded
+before it and is never typed twice.
+
 Run with:  python -m pytest tests/test_orchestration_scope_line.py -q
 """
 
@@ -99,6 +103,28 @@ class TestSkeletonCarriesTheScopeLine(unittest.TestCase):
         self.assertNotIn("You are dispatched to execute ONE task", block)
         self.assertNotIn("Do NOT proceed to task", block)
 
+    def test_run_handler_adds_the_write_by_line(self):
+        """One copy, in run.md: a second one in the walked folders fails here."""
+        line = "Write by tool call {W}: write every file on this task's Output line"
+        holders = [
+            path.relative_to(PLUGIN_ROOT).as_posix()
+            for folder in ("handlers", "templates", "references")
+            for path in sorted((PLUGIN_ROOT / folder).rglob("*"))
+            if path.is_file()
+            for _ in range(_flat(path.read_text(encoding="utf-8")).count(line))
+        ]
+        self.assertEqual(holders, ["handlers/run.md"])
+
+    def test_ceiling_notice_has_one_copy(self):
+        """An empty walk fails too, because the template must be listed once."""
+        holders = [
+            path.relative_to(PLUGIN_ROOT).as_posix()
+            for folder in ("agents", "handlers", "references", "templates")
+            for path in sorted((PLUGIN_ROOT / folder).rglob("*.md"))
+            for _ in range(path.read_text(encoding="utf-8").count("Turn economy:"))
+        ]
+        self.assertEqual(holders, ["templates/orchestration.md"])
+
 
 def _constraint_one(text: str, fence_pattern: re.Pattern) -> str:
     """The `1. Modify ONLY` line of the first fenced block the pattern finds."""
@@ -132,10 +158,6 @@ def _read(relative: str) -> str:
     return (PLUGIN_ROOT / relative).read_text(encoding="utf-8")
 
 
-# The reference copy is the first fenced block after its section 1.8 heading.
-_REFERENCE_SKELETON_RE = re.compile(
-    r"^## 1\.8 [^\n]*\n.*?^```markdown\n(.*?)^```", re.MULTILINE | re.DOTALL
-)
 # What a sequential runner writes in Recovery, as task-runner section 5.A names it.
 _RECOVERY_ENTRIES = ("Key Findings", "Files Modified", "Change Log", "Current Step")
 
@@ -172,15 +194,6 @@ class TestSkeletonReturnAndCheckpoint(unittest.TestCase):
         self.assertIn("Sequential mode means this prompt has a `Recovery file:` line.", line)
         self.assertIn("even though the Output line and the file list leave it out", line)
 
-    def test_reference_constraint_one_matches_the_template(self):
-        self.assertEqual(
-            _constraint_one(
-                _read("references/agent-orchestration-delegated.md"),
-                _REFERENCE_SKELETON_RE,
-            ),
-            _constraint_one(_read("templates/orchestration.md"), _SKELETON_RE),
-        )
-
     def test_constraint_two_says_a_pinned_block_replaces_the_read(self):
         line = _constraint_two(_read("templates/orchestration.md"), _SKELETON_RE)
         self.assertIn(
@@ -194,16 +207,61 @@ class TestSkeletonReturnAndCheckpoint(unittest.TestCase):
             line,
         )
 
-    def test_reference_constraint_two_matches_the_template(self):
-        template = _constraint_two(_read("templates/orchestration.md"), _SKELETON_RE)
-        # The reference skeleton has no header lines, so it drops "above".
-        self.assertEqual(
-            _constraint_two(
-                _read("references/agent-orchestration-delegated.md"),
-                _REFERENCE_SKELETON_RE,
-            ),
-            template.replace(" values above are ", " values are "),
+
+class TestBlindDispatch(unittest.TestCase):
+    def test_blind_dispatch_heading_matches_the_runner_gate(self):
+        heading = "## BLIND DISPATCH — Recovery Handling"
+        handler = _read("handlers/run.md")
+        self.assertIn("Blind task, any mode", handler)
+        self.assertIn("A blind task never gets the line", handler)
+        self.assertIn(heading, handler)
+        agent = _read("agents/task-runner.md")
+        start = agent.index("Dispatch Mode Gate")
+        rows = [
+            line
+            for line in agent[start : agent.index("### 5.A ", start)].splitlines()
+            if line.startswith("> |")
+        ]
+        self.assertTrue(
+            any(heading in line and "**Blind**" in line for line in rows),
+            f"no Dispatch Mode Gate row holds {heading!r} and the Blind mode",
         )
+
+    def test_the_fixed_resume_message_is_the_agent_guard_one(self):
+        hook = _read("hooks/agent-guard.ts")
+        start = hook.index("export const RESUME_DIRECTIVE =")
+        directive = "".join(re.findall(r"'([^']*)'", hook[start : hook.index("\n\n", start)]))
+        self.assertTrue(directive.startswith("You stopped before"), directive)
+        self.assertIn(f"the resume directive `{directive}`", _read("handlers/run.md"))
+
+
+class TestOneCanonicalConstraintBlock(unittest.TestCase):
+    def test_reference_holds_no_second_constraint_copy(self):
+        reference = _read("references/agent-orchestration-delegated.md")
+        start = reference.index("\n## 1.8 ")
+        section = reference[start : reference.index("\n## 1.9 ", start)]
+        self.assertNotRegex(section, r"(?m)^1\. Modify ONLY")
+        self.assertIn("templates/orchestration.md", section)
+
+    def test_guard_clauses_reach_every_prompt(self):
+        """A clause the guard requires must be in a text every dispatch is built from."""
+        guard = _read("hooks/agent-guard.ts")
+        block = re.search(
+            r"^export const CLAUSES\b[^=]*=\s*\[\n(.*?)^\]", guard, re.MULTILINE | re.DOTALL
+        )
+        self.assertIsNotNone(block, "hooks/agent-guard.ts has no CLAUSES list")
+        clauses = re.findall(r"^\s*'([^'\n]*)',?\s*$", block.group(1), re.MULTILINE)
+        entries = [line for line in block.group(1).splitlines() if line.strip()]
+        self.assertTrue(clauses, "CLAUSES is empty")
+        self.assertEqual(len(clauses), len(entries), "a CLAUSES entry is not a plain string")
+        skeleton = _SKELETON_RE.search(_read("templates/orchestration.md")).group(1)
+        handler = _read("handlers/run.md")
+        for clause in clauses:
+            with self.subTest(clause=clause):
+                self.assertTrue(
+                    clause in skeleton or clause in handler,
+                    f"no spawn-prompt text holds {clause!r}",
+                )
 
 
 if __name__ == "__main__":

@@ -69,10 +69,11 @@ WARN_ALLOWLIST = frozenset({
     "verify-before-cite.md",                                   # about 22,558; crossed the warn line when section 9.B.29 was added
     "agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md",  # about 22,362; crossed the warn line when the launch-mode paragraph was added to section 1.21
     "gate-predicate-discrimination.md",                        # about 23,651; crossed the warn line when section 19 was added
-    "backlog.md",                                              # about 22,600; crossed the warn line when the scoped-rule constraint callout was added to step 7
     "dispatch-preflight-claim-expiry.md",                      # about 22,797; crossed the warn line when sections 4.1 and 13.4 were added
     "00-Reference-Library.md",                                 # about 22,076; crossed the warn line when the plan-chain.md row was added
     "scaffolding-hygiene.md",                                  # about 22,119; crossed the warn line when the skip_review override was added to section 11
+    "destructive-change-requirements.md",                      # about 22,459; crossed the warn line when section 10.13 was added
+    "upgrade-Part-3-BannerAndConflictResolution.md",           # about 22,059; crossed the warn line when the item-findings banner lines were added
 })
 # 2026-11-14: review.md and upgrade.md were added to WARN_ALLOWLIST after the pin above; both measure WARN.
 # 2026-11-18: verify-before-cite.md was added after the pin above; it measures WARN.
@@ -82,6 +83,10 @@ WARN_ALLOWLIST = frozenset({
 # 2026-11-28: dispatch-preflight-claim-expiry.md was added after the pin above; it measures WARN. Split it before the next section.
 # 2026-12-12: 00-Reference-Library.md was added to WARN_ALLOWLIST; the plan-chain.md row took it to 22,076 tokens (WARN).
 # 2026-12-12: scaffolding-hygiene.md was added to WARN_ALLOWLIST; the skip_review override took it over 22,000 tokens (WARN).
+# 2026-12-24: destructive-change-requirements.md was added to WARN_ALLOWLIST; section 10.13 took it to about 22,459 tokens (WARN). Split it before the next section.
+# 2026-12-24: upgrade-Part-3 was added to WARN_ALLOWLIST; two banner lines took it to about 22,059 tokens (WARN). Split it before the next addition.
+
+# 2026-12-25: backlog.md left WARN_ALLOWLIST; Phases 6 to 8 moved to backlog-Part-5-CloseAndFollowUp.md, which took it to about 20,700 tokens.
 
 # OVER_EXEMPTIONS pinned @ becccfe10f08ea60e0abe67cab4fd965b4ca2954 (2026-10-20); tokens from CRLF-normalized bytes (checkout-independent)
 # Guards READ_PAGE_CAP_TOKENS (25,000). An exempted file must still measure OVER.

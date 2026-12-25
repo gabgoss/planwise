@@ -98,6 +98,7 @@ import migrate_backlog_relocate as reloc
 import migrate_backlog_repairs as repairs
 import migrate_backlog_support as sup
 import migration_answers as ans
+from atomic_replace import rename_retrying
 from backlog_index_scan import _strip_inline_comment
 from config_loader import load_config
 from frontmatter_parser import FM_KEY_LINE_RE, split_frontmatter_block
@@ -998,7 +999,7 @@ def settle_interrupted_journal(ledger_path: Path) -> Path:
     while renamed.exists():
         n += 1
         renamed = ledger_path.with_name(f"{ledger_path.stem}-Interrupted-{day}-{n}.json")
-    ledger_path.rename(renamed)
+    rename_retrying(ledger_path, renamed)
     note = {"run_date": day, "mode": "journal-renamed", "journal_renamed_to": str(renamed),
             "parked_units_in_journal": parked, "abbreviations": abbreviations,
             "note":"an earlier run replaced the index and stopped before it wrote its ledger. Its journal is "

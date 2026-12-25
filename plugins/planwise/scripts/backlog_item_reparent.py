@@ -520,8 +520,9 @@ def _banner_lines(report: ReparentReport) -> list:
         lines.append(f"  repaired: {len(report.routes)} item file(s) ({repaired})")
         lines.append("  routes before -> after: " + ", ".join(f"{i}: {b} -> {a}" for i, b, a in report.routes))
         lines.append(f"  backups:  {report.backup_dir} ({len(report.backed_up)} file(s), listed in DISPOSITIONS.md)")
-        lines.append("  generator --check: " + ("clean" if report.generator_check_exit == 0
-                                                else f"exit {report.generator_check_exit}; re-run /planwise upgrade"))
+        lines.append("  generator --check: " + (bm.check_verdict(report)
+                                                or f"exit {report.generator_check_exit}; re-run /planwise upgrade"))
+        lines += bm.item_finding_lines(report, "  ")
     lines += [f"  action: {note}" for note in report.notes]
     return lines
 

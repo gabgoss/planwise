@@ -419,7 +419,7 @@ class TestWrite:
         assert cli(config_path, "--dry-run")[0] == 1
         assert not index_of(config_path).exists()
 
-    def test_a_failed_replace_leaves_the_prior_index_intact(self, two_plans, cli, monkeypatch):
+    def test_a_failed_replace_leaves_the_prior_index_intact(self, two_plans, cli, monkeypatch, simulated):
         cli(two_plans, "--write")
         before = index_of(two_plans).read_bytes()
         write_master_plan(two_plans, "Alpha", "ALP", status="IN_PROGRESS")
@@ -430,7 +430,7 @@ class TestWrite:
         def failing_replace(source, target):
             calls.append(target)
             if len(calls) == 1:
-                raise OSError("simulated replace failure")
+                raise simulated.error(OSError("simulated replace failure"))
             return real_replace(source, target)
 
         monkeypatch.setattr(os, "replace", failing_replace)

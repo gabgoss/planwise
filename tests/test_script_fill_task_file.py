@@ -12,7 +12,10 @@ Every fixture is a real render of a minimal spec through `render_all`, never a h
 import contextlib
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -21,7 +24,8 @@ import pytest
 
 sys.dont_write_bytecode = True
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parent / "plugins" / "planwise" / "scripts"))
+SCRIPTS = TESTS.parent / "plugins" / "planwise" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(TESTS))
 
 import config_loader
@@ -241,6 +245,76 @@ def test_per_type_lint_cmd_is_derived_from_config(tmp_path, no_config_keys):
     none_row = only_line(task_text(None), PY_ROW)
     assert none_row == "| `.py` | `<!-- FILL: {per_type_lint_cmd} --> {run:py_path}` |"
     assert "per_type_lint_cmd" in no_config_keys
+
+
+SIZE_HEADING = "### Measured Output-Size Gate"
+SIZE_ROW = "- [ ] Each markdown file this task writes "
+
+
+def test_size_gate_names_the_markdown_outputs():
+    """Kind: {size_gate_files}. The session `Outputs/` file is named from the run-time plan root,
+    and the code output is not measured."""
+    name, files, rec = render()
+    text = files[name]
+    only_line(text, SIZE_HEADING)
+    row = only_line(text, SIZE_ROW)
+    path = "{run:plan_root}/Sprint-01-LedgerCore/Session-01-ReadPath/Outputs/QZX-parse.md"
+    assert f'measure_files.py" "{path}"` exits 0' in row
+    assert "parse.py" not in row
+    assert rec.classes("task").get("size_gate_files") == "derived"
+
+
+def test_size_gate_is_absent_without_a_markdown_output():
+    _name, files, _rec = render()
+    text = next(t for rel, t in files.items() if rel.endswith("-IndexRows.md"))
+    assert not any(ln.startswith((SIZE_HEADING, SIZE_ROW)) for ln in text.split("\n"))
+    # The section goes with its blank line, so the separator sits where it sat before.
+    assert "review`.\n\n---\n" in text
+
+
+def test_size_gate_leaves_a_glob_for_the_shell():
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][1]["outputs"] = ["docs/*.md", "docs/index.md"]
+    files, _rec = sp.render_all(spec, sp.DEFAULT_TEMPLATES)
+    text = next(t for rel, t in files.items() if rel.endswith("-IndexRows.md"))
+    assert 'measure_files.py" docs/*.md "docs/index.md"` exits 0' in only_line(text, SIZE_ROW)
+
+
+def test_size_gate_declines_a_template_with_another_layout(tmp_path):
+    """A custom template that puts a line between the heading and the row keeps every line."""
+    templates = tmp_path / "templates"
+    shutil.copytree(sp.DEFAULT_TEMPLATES, templates)
+    target = templates / "task-file.md"
+    text = target.read_bytes().decode("utf-8")
+    end = "\r\n" if "\r\n" in text else "\n"
+    heading = next(ln for ln in text.split(end) if ln.startswith(SIZE_HEADING))
+    target.write_bytes(text.replace(heading + end, heading + end + end + "An extra line." + end).encode("utf-8"))
+    files, _rec = sp.render_all(make_spec(), templates)
+    code_only = next(t for rel, t in files.items() if rel.endswith("-IndexRows.md"))
+    for line in (SIZE_HEADING, "An extra line.", SIZE_ROW):
+        only_line(code_only, line)
+
+
+def lint_output(plan):
+    """What the plan lint prints over `plan`, run as a process the way a session runs it."""
+    argv = [sys.executable, "-B", str(SCRIPTS / "lint_verification_gates.py"), str(plan), "--no-execute"]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    run = subprocess.run(argv, capture_output=True, encoding="utf-8", env=env, check=False, timeout=120)
+    assert "Traceback" not in run.stderr, run.stderr
+    return run.stdout
+
+
+def test_size_gate_satisfies_the_plan_lint(tmp_path):
+    """Lint Check 32 reports a markdown-producing task with no measured size gate."""
+    _name, files, _rec = render()
+    plan = tmp_path / "plan"
+    sp.write_tree(files, plan)
+    assert "Check 32" not in lint_output(plan)
+    # Control: the same tree without the row reports it, so the run can see the check.
+    target = next(plan.rglob("*-ParseRows.md"))
+    kept = [ln for ln in target.read_text(encoding="utf-8").split("\n") if not ln.startswith(SIZE_ROW)]
+    target.write_text("\n".join(kept), encoding="utf-8")
+    assert "Check 32" in lint_output(plan)
 
 
 # ---------------------------------------------------------------- control

@@ -38,8 +38,9 @@ class TestReadItemFrontmatter(unittest.TestCase):
     read straight off the returned dict — so a parse discrepancy silently
     reorders the backlog rather than raising. It was a zero-coverage path;
     these tests pin its contract (a `dict`, never `None`; an empty dict for
-    every absence and every malformed shape) so a consolidation onto a shared
-    parser is verifiable rather than taken on inspection.
+    every absence and every shape that is not a mapping; a text-level read for
+    a block YAML cannot load) so a consolidation onto a shared parser is
+    verifiable rather than taken on inspection.
 
     `id`, `created`, and `blocks` are read at the text level (see
     `_text_level_scoring_fields`), never through YAML's implicit resolvers —
@@ -119,9 +120,13 @@ class TestReadItemFrontmatter(unittest.TestCase):
 
         self.assertEqual(fm["blocks"], [])
 
-    def test_malformed_yaml_returns_empty_dict_rather_than_raising(self):
+    def test_malformed_yaml_is_read_at_text_level_rather_than_raising(self):
         path = self._item("---\nid: 081\n  bad: [unclosed\n---\n\n# Body\n")
-        self.assertEqual(score_backlog.read_item_frontmatter(path), {})
+
+        fm = score_backlog.read_item_frontmatter(path)
+
+        self.assertEqual(fm["_body"], "\n# Body\n")
+        self.assertIn("_frontmatter_error", fm)
 
     def test_empty_frontmatter_block_returns_empty_dict(self):
         # "---\n---\n" has no CLOSING "\n---\n" distinct from the opening

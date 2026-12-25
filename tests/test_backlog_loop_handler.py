@@ -15,6 +15,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 BACKLOG_HANDLER = PLUGIN / "handlers" / "backlog.md"
+CLOSE_PART5 = PLUGIN / "handlers" / "backlog-Part-5-CloseAndFollowUp.md"
 LOOP_PART2 = PLUGIN / "handlers" / "backlog-Part-2-LoopMode.md"
 REFINE_PART4 = PLUGIN / "handlers" / "backlog-Part-4-Refine.md"
 AUTO_MODE_POLICY = PLUGIN / "references" / "auto-mode-policy.md"
@@ -32,6 +33,7 @@ HOOK_LITERALS = [
     ("--needs-plan", 1),
     ("§ Refine step", 1),
     ("handlers/backlog-Part-4-Refine.md", 2),
+    ("handlers/backlog-Part-5-CloseAndFollowUp.md", 2),
 ]
 
 
@@ -50,7 +52,7 @@ class BacklogLoopHandlerTests(unittest.TestCase):
         self.assertEqual(text.count("## Phase 9: LOOP BOUNDARY"), 1)
 
     def test_hook_literals_and_loop_resume_present(self):
-        text = _read(BACKLOG_HANDLER)
+        text = _read(BACKLOG_HANDLER) + _read(CLOSE_PART5)
         self.assertGreaterEqual(text.count("--loop-resume"), 3)
         for literal, minimum in HOOK_LITERALS:
             with self.subTest(literal=literal):

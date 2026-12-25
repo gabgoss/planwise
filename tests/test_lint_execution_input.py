@@ -200,6 +200,64 @@ def test_rules_list_holds_the_eight_word_ids():
     ]
 
 
+def test_ranges_titled_skips_the_level_one_title():
+    lines = ["# Demo Sessions Plan", "", "## Sessions", "", "| a |", "|---|", "| 1 |"]
+    assert lint.ranges_titled(lines, re.compile("Sessions")) == [range(2, 7)]
+
+
+def test_ranges_titled_leaves_out_a_nested_match():
+    lines = ["# Demo", "", "## Budget", "", "### Budget rows", "", "| a |", "|---|", "| 1 |", "", "## Other"]
+    assert lint.ranges_titled(lines, re.compile("Budget")) == [range(2, 10)]
+
+
+def test_cross_reference_rows_read_each_nested_table_once():
+    lines = [
+        "# Demo Part",
+        "",
+        "## Cross-References",
+        "",
+        "### Cross-References, Part 1",
+        "",
+        "| Section | Source |",
+        "|---|---|",
+        "| §1 | Spec #1 |",
+        "",
+        "### Cross-References, Part 2",
+        "",
+        "| Section | Source |",
+        "|---|---|",
+        "| §2 | Spec #2 |",
+    ]
+    rows = lint._cross_reference_rows(lint.Doc(Path("Demo-Part.md"), lines))
+    assert [(index, section) for index, section, _source in rows] == [(8, "§1"), (14, "§2")]
+
+
+def test_tables_titled_reads_later_tables_with_the_same_header_only():
+    lines = [
+        "## Cross-References",
+        "",
+        "### Scripts",
+        "",
+        "| Section | Source |",
+        "|---|---|",
+        "| §1 | Spec #1 |",
+        "",
+        "### Tests",
+        "",
+        "| Section | Source |",
+        "|---|---|",
+        "| §2 | Spec #2 |",
+        "",
+        "### Legend",
+        "",
+        "| Flag | Meaning |",
+        "|---|---|",
+        "| A | open |",
+    ]
+    tables = lint.tables_titled(lines, re.compile("Cross-References"))
+    assert [index for _header, rows in tables for index, _cells in rows] == [6, 12]
+
+
 # --------------------------------------------------------------------------- Part-set reader
 
 

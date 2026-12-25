@@ -158,7 +158,12 @@ The size cells sum the Sprint Plans' Write-Set cells. A figure a task's Required
      or (2) qualify the parallelism per-file, naming an explicit task-level
      ordering edge for each shared file (`S0A-01-0x → S0B-01-0y`). A gate
      marker that is an assumption rather than a runnable command (e.g. "n/a —
-     single-writer per sprint") is not a valid Verdict. -->
+     single-writer per sprint") is not a valid Verdict. A sprint pair that the
+     declared-ordering line does not join, and that shares a path, also takes a
+     row `Sprint-M, Sprint-N (no edge)`. Its Verdict is an ordering edge added
+     to the declared-ordering line, or
+     `MUST NOT run concurrently` naming the shared file, per rule 16.6 of
+     `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md`. -->
 
 | Declared pair | Intersection | Verdict |
 |----------------|---------------|---------|

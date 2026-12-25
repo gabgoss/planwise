@@ -4514,6 +4514,14 @@ from lint_gate_checks_aliases import CHECKS as _ALIAS_CHECKS
 
 CHECK_REGISTRY.extend(_ALIAS_CHECKS)
 
+from lint_gate_checks_census import CHECKS as _CENSUS_CHECKS
+
+CHECK_REGISTRY.extend(_CENSUS_CHECKS)
+
+from lint_gate_checks_destructive import CHECKS as _DESTRUCTIVE_CHECKS
+
+CHECK_REGISTRY.extend(_DESTRUCTIVE_CHECKS)
+
 
 # ---------------------------------------------------------------------------
 # CLI

@@ -17,6 +17,7 @@ This module imports nothing from the router.
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
@@ -142,15 +143,169 @@ def _text_level_scoring_fields(raw: str) -> dict:
     return fields
 
 
+# A `key: value` line at the left margin, a complete quoted string, and the rest
+# of a quoted string up to the quote that closes it.
+_KEY_LINE_RE = re.compile(r"[^ \t#\r\n-][^:\r\n]*:(?P<value>[^\r\n]*)")
+_QUOTED_RE = re.compile(r"""\"(?:\\.|[^"\\])*\"|'(?:''|[^'])*'(?!')""")
+_QUOTE_END_RES = {'"': re.compile(r'(?:\\.|[^"\\])*"'), "'": re.compile(r"(?:''|[^'])*'(?!')")}
+# The `|` or `>` line that opens a block value.
+_BLOCK_HEADER_RE = re.compile(r"[|>][0-9+-]*[ \t]*(?:#[^\r\n]*)?(?:\r?\n|\Z)")
+
+
+def strip_comment_lines(raw: str) -> str:
+    """`raw` without its whole-line comments, for a text-level read.
+
+    The text-level map appends any line that is not a key to the key above it,
+    and cannot start on one, so comment lines go first. An indented `#` line
+    under a `|` or `>` value, or a `#` line inside an open quote, is that
+    value's text and stays.
+    """
+    kept = []
+    quote = ""  # the quote a value opened and has not closed
+    block = False  # the lines belong to a `|` or `>` value
+    awaiting = False  # a key line gave no value, so the next line starts it
+    for line in raw.split("\n"):
+        if quote:
+            if _QUOTE_END_RES[quote].match(line):
+                quote = ""
+        else:
+            key = _KEY_LINE_RE.match(line)
+            text = key.group("value").strip() if key else line.strip()
+            if key:
+                block = text.startswith(("|", ">"))
+            elif text.startswith("#") and not (block and line.startswith((" ", "\t"))):
+                continue
+            if (key or awaiting) and text.startswith(("'", '"')) and not _QUOTED_RE.match(text):
+                quote = text[0]
+            awaiting = bool(key) and not text
+        kept.append(line)
+    return "\n".join(kept)
+
+# Keys whose value is one word or one date, so ` #` in it starts a comment. A
+# title or a line of evidence can hold ` #` as text, so those keep it.
+_COMMENT_STRIPPED_KEYS: tuple[str, ...] = (
+    "status", "priority", "abbrev", "created", "closed", "route_hint", "route_dated",
+)
+
+
+def text_level_value(key: str, value: str) -> str:
+    """One text-level value, as close to what YAML would load as text can be.
+
+    A list or a mapping under its key comes back as written.
+    """
+    header = _BLOCK_HEADER_RE.match(value)
+    if header:
+        lines = [line.strip() for line in value[header.end():].split("\n")]
+        return ("\n" if value.startswith("|") else " ").join(lines).strip()
+    first = value.split("\n", 1)[0].strip()
+    if "\n" in value and first and not first.startswith(("[", "{")):
+        # The author wrapped one value over several lines.
+        value = " ".join(part.strip() for part in value.split("\n") if part.strip())
+    quoted = _QUOTED_RE.match(value)
+    if quoted and value[quoted.end():].lstrip().startswith("#"):
+        value = quoted.group(0)  # a comment follows the closing quote
+    elif key in _COMMENT_STRIPPED_KEYS:
+        value = _strip_inline_comment(value).strip()
+        if value.startswith("#"):
+            return ""  # the whole value is a comment, as in `status: # later`
+    return _strip_quotes(value)
+
+
+# Whatever `yaml.safe_load` raises, the block does not load. A date that does
+# not exist raises ValueError, and a value that does not fit an explicit tag,
+# such as `!!bool maybe`, raises KeyError or AttributeError. No narrower tuple
+# keeps one odd item from ending a whole run.
+_YAML_LOAD_ERRORS: tuple = (Exception,)
+
+# The advice beside a load error. Quoting alone would keep a date that does not exist.
+FRONTMATTER_FIX_ADVICE = 'correct that line, and quote a value that holds ": "'
+
+
+def _name_failing_line(raw: str, failure: Exception) -> str:
+    """Name the top-level line of `raw` that fails on its own the way the whole
+    block did, for an error that carries no position."""
+    # The loader saw the block without its opening `---`, so its first line is line 2.
+    for number, line in enumerate(raw.split("\n"), start=2):
+        if line[:1].strip() and ":" in line:
+            try:
+                yaml.safe_load(line)
+            except _YAML_LOAD_ERRORS as exc:
+                # The first line of a value that wraps fails too, in its own way.
+                if type(exc) is type(failure) and str(exc) == str(failure):
+                    return f" in `{line.split(':', 1)[0]}:` at line {number}"
+    return ""
+
+
+def _describe_yaml_error(exc: Exception, raw: str) -> str:
+    """One line for a YAML load failure, with the item file's line."""
+    problem = getattr(exc, "problem", None)
+    mark = getattr(exc, "problem_mark", None)
+    if problem and mark is not None:
+        # The loader counts lines from 0, without the opening `---`.
+        where = f"{problem} at line {mark.line + 2}, column {mark.column + 1}"
+        context = getattr(exc, "context", None) or ""
+        start = getattr(exc, "context_mark", None)
+        # An unclosed quote or bracket is reported where the parser gave up.
+        if start is not None and start.line != mark.line and ("quoted" in context or "flow" in context):
+            where += f", in the value that opens at line {start.line + 2}"
+        return where
+    text = " ".join(str(exc).split())
+    if not isinstance(exc, (yaml.YAMLError, ValueError)):
+        text = f"{type(exc).__name__}: {text}"
+    return text + _name_failing_line(raw, exc)
+
+
+def frontmatter_yaml_error(raw: str) -> "str | None":
+    """Name why the frontmatter text `raw` does not load as YAML, in one line.
+
+    None on a clean load, and None without PyYAML, because nothing can check
+    the block then.
+    """
+    if not HAS_YAML:
+        return None
+    try:
+        yaml.safe_load(raw)
+    except _YAML_LOAD_ERRORS as exc:
+        return _describe_yaml_error(exc, raw)
+    return None
+
+
+def unreadable_reason(filepath: Path) -> str:
+    """Why `read_item_frontmatter` returns no body for `filepath`."""
+    if not filepath.exists():
+        return f"{filepath.name} does not exist"
+    try:
+        content = filepath.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return f"{filepath.name} is not valid UTF-8"
+    parts = split_frontmatter_block(content)
+    if parts is None:
+        return f"{filepath.name} has no readable frontmatter block"
+    error = frontmatter_yaml_error(parts[0])
+    if error:
+        return (
+            f"{filepath.name} has frontmatter that is not valid YAML ({error}) "
+            "and that cannot be read at text level"
+        )
+    return f"{filepath.name} has a frontmatter block that is not a set of `key: value` lines"
+
+
 def read_item_frontmatter(filepath: Path) -> dict:
     """Read YAML frontmatter from an item file. Returns dict or empty dict.
 
     The split is the shared `frontmatter_parser` primitive; only the file I/O
-    and the typed-value parse are this function's own. Absence of any kind —
-    a missing file, no frontmatter block, an unterminated one, or a block YAML
-    cannot parse — is reported the same way, as an empty dict, because every
-    caller here reads scoring inputs off the result and must not have to
-    distinguish "no data" from "bad data" mid-scoring.
+    and the typed-value parse are this function's own. A missing file, no
+    frontmatter block and an unterminated one are reported as an empty dict,
+    and so is a block that is not a mapping. A file that is not UTF-8 raises
+    `UnicodeDecodeError`: a caller that decides something from the item must
+    not read it as an item with no data.
+
+    A block that YAML cannot load, such as one with an unquoted `title:` that
+    holds `: `, is read at the text level instead. Each value is the authored
+    text without its quotes, a one-word value also loses its comment, the body
+    and the line count ride along, and `_frontmatter_error` names the YAML
+    error. When no text-level map can be built either, the result is an empty
+    dict.
 
     `id`, `created`, `blocks`, `refined`, `needs_plan` and `placement_approved`
     are overlaid from `_text_level_scoring_fields` after the YAML load (or read
@@ -172,12 +327,18 @@ def read_item_frontmatter(filepath: Path) -> dict:
     if parts is None:
         return {}
     raw, body = parts
+    text_level = strip_comment_lines(raw)
+    fm: Any
 
     if HAS_YAML:
         try:
             fm = yaml.safe_load(raw) or {}
-        except yaml.YAMLError:
-            return {}
+        except _YAML_LOAD_ERRORS as exc:
+            fm_map = parse_frontmatter_map(text_level)
+            if fm_map is None:
+                return {}
+            fm = {key: text_level_value(key, value) for key, value in fm_map.items()}
+            fm["_frontmatter_error"] = _describe_yaml_error(exc, raw)
         if not isinstance(fm, dict):
             # A frontmatter block that is a bare scalar or a list (e.g. a
             # stray "- one\n- two") parses without error but isn't a
@@ -186,12 +347,15 @@ def read_item_frontmatter(filepath: Path) -> dict:
             # this function's own "reported the same way, as an empty
             # dict" contract.
             return {}
-        overlay = _text_level_scoring_fields(raw)
-        for key in _FLAG_KEYS + _LIST_KEYS:
-            if key in fm:
-                # PyYAML already typed it (`yes` and `on` are True, a list is
-                # a list); the raw text must not replace that typed value.
-                overlay.pop(key, None)
+        overlay = _text_level_scoring_fields(text_level)
+        if "_frontmatter_error" not in fm:
+            for key in _FLAG_KEYS + _LIST_KEYS:
+                if key in fm:
+                    # PyYAML already typed it (`yes` and `on` are True, a list
+                    # is a list); the raw text must not replace that typed
+                    # value. After a failed load nothing is typed, so the
+                    # overlay replaces the raw text and drops its comment.
+                    overlay.pop(key, None)
         fm.update(overlay)
     else:
         # The fallback reads the scoring keys `created`/`blocks` and the route
@@ -199,7 +363,7 @@ def read_item_frontmatter(filepath: Path) -> dict:
         # no-YAML path has ever read.
         fm = {
             key: value
-            for key, value in _text_level_scoring_fields(raw).items()
+            for key, value in _text_level_scoring_fields(text_level).items()
             if key != "id"
         }
 

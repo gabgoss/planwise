@@ -23,11 +23,13 @@ from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lint_gate_checks_layers as layers_module
 import lint_verification_gates as lint_module
@@ -35,6 +37,7 @@ import plan_build
 import scaffold_depends
 import scaffold_plan
 from lint_verification_gates import lint_plan
+from test_turn_estimate import legacy_line, new_line, task
 
 HEADER = "| Priority | File | KiB | ~Tokens | Purpose |\n|---|---|---:|---:|---|\n"
 
@@ -1013,7 +1016,7 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
         self.assertIn("'.claude/hooks/create.py'", findings[0]["message"])
         self.assertIn("QZX-S01-01-02", findings[0]["message"])
-        self.assertEqual(findings[0]["line"], 7)
+        self.assertEqual(findings[0]["line"], 8)
 
     def test_bad_the_output_line_names_only_the_report(self):
         edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `Outputs/QZX-index.md`\n"),)
@@ -1100,7 +1103,7 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
         self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
         self.assertIn('"Member write-targets"', findings[0]["message"])
-        self.assertEqual(findings[0]["line"], 7)
+        self.assertEqual(findings[0]["line"], 8)
 
     def test_bad_a_two_member_cell_gives_each_part_to_its_member(self):
         two = "| L1 | {1, 2} | `src/orchard/parse.py`, `Outputs/QZX-parse.md` / `src/orchard/extra.py` |"
@@ -1345,6 +1348,47 @@ TEXT_WRITE_ROW = "| `src/orchard/index.py (rows 1-2 only)` | QZX-S01-01-02 |"
 TEXT_MEMBER_ROW = "| L2 | {2} | `src/orchard/index.py (rows 1-2 only)` |"
 
 
+TASK_TWO_OUTPUT = "**Output:** `Outputs/QZX-use.md`\n"
+MIXED_TWO_OUTPUT = "**Output:** `Outputs/QZX-use.md`, and `src/orchard/use.py`\n"
+# The producer's own rendering of sprint two's one layer row in the Orchestration write-target table.
+USE_MEMBER_ROW = "| L1 | {1} | `Outputs/QZX-use.md` |"
+MIXED_USE_MEMBER_ROW = "| L1 | {1} | `Outputs/QZX-use.md`, `src/orchard/use.py` |"
+
+
+class TestCheck59NoneOnlyWriteSet(_RenderedPlan):
+    """Sprint two's one task writes only under ``Outputs/``, so the plan writer leaves its
+    Write-Set table with the single ``none`` row."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = copy.deepcopy(_plan_spec())
+        spec["sprints"][1]["sessions"][0]["tasks"][0]["outputs"] = ["Outputs/QZX-use.md"]
+        assert scaffold_plan.lint_spec(spec, scaffold_plan.DEFAULT_TEMPLATES) == []
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.template = Path(cls._tmp.name) / "plan"
+        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES)
+        scaffold_plan.write_tree(files, cls.template)
+
+    def test_good_a_none_only_write_set_with_outputs_only(self):
+        plan = (self.template / SPRINT_TWO_PLAN).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(layers_module._write_set_rows(plan), [])
+        self.assertEqual(self.lint(59), [])
+
+    def test_bad_a_none_only_write_set_beside_a_written_file(self):
+        # The Orchestration cell names the added path too, so only the Write-Set branch fires.
+        orchestration = f"{SPRINT_TWO}/Session-01-Extras/QZX-S02-01-Orchestration.md"
+        edits = ((TASK_TWO_ONE, TASK_TWO_OUTPUT, MIXED_TWO_OUTPUT),
+                 (orchestration, USE_MEMBER_ROW, MIXED_USE_MEMBER_ROW))
+        findings = self.lint(59, *edits)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_TWO_ONE)])
+        self.assertIn("'src/orchard/use.py'", findings[0]["message"])
+        self.assertIn("Write-Set row", findings[0]["message"])
+
+    def test_good_check_81_reads_no_write_set_from_a_none_only_table(self):
+        cache: dict = {}
+        self.assertEqual(layers_module._sprint_plan_in(self.template / SPRINT_TWO, cache)[0], [])
+
+
 class TestCheck59OnASpecOutputWithText(_RenderedPlan):
     """Task 2's spec output carries text, and the plan writer puts that text inside the code span."""
 
@@ -1422,7 +1466,7 @@ class TestCheck60DependsOnMirrorsProducers(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(60, "ERROR", TASK_ONE_TWO)])
         self.assertIn("'src/orchard/parse.py'", findings[0]["message"])
         self.assertIn("has no '01' entry", findings[0]["message"])
-        self.assertEqual(findings[0]["line"], 6)
+        self.assertEqual(findings[0]["line"], 7)
 
     def test_good_a_leading_zero_and_a_bare_number_are_the_same_task(self):
         self.assertEqual(self.reader_of_task_one((TASK_ONE_TWO, INDEX_DEPENDS, "**Depends On:** 1\n")), [])
@@ -2002,6 +2046,97 @@ class TestCheck73OnARenderedTaskFile(_RenderedPlan):
         self.assertEqual(_turn_cap(73, text), [])
 
 
+def _estimate_task(estimate=None, outputs=4, rows=4, commands=3):
+    """A task file whose derived count is ``2 * outputs + rows + commands``, 15 by default."""
+    return "\n".join(task(
+        estimate=estimate,
+        outputs=tuple(f"src/orchard/part{n}.py" for n in range(outputs)),
+        rows=rows,
+        commands=tuple(f"python -B check{n}.py" for n in range(commands)),
+    )) + "\n"
+
+
+class TestCheck90TurnEstimateOverTurnLimit(unittest.TestCase):
+    """The estimate lines come from the template's own line. The limit is patched to 50, so the
+    cases do not move when the agent file does."""
+
+    def findings(self, *texts, limit: "int | None" = 50, orchestration=None, check=90):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(layers_module.turn_estimate, "turn_limit", return_value=limit):
+            for number, text in enumerate(texts, start=1):
+                (Path(tmp) / f"TASK-0{number}-Fixture.md").write_text(text, encoding="utf-8", newline="\n")
+            if orchestration:
+                (Path(tmp) / "ABC-S01-01-Orchestration.md").write_text(orchestration, encoding="utf-8", newline="\n")
+            with redirect_stderr(StringIO()):
+                return [f for f in lint_plan(Path(tmp), execute=False) if f["check"] == check]
+
+    def test_the_count_per_dispatch_against_the_line(self):
+        # 40 of 50 passes and 41 is reported.
+        cases = {
+            "extra 30 + derived 15": (_estimate_task(new_line(30)), "about 45 tool calls"),
+            "extra 26 + derived 15, at 41": (_estimate_task(new_line(26)), "about 41 tool calls"),
+            "extra 25 + derived 15, at 40": (_estimate_task(new_line(25)), None),
+            "90 in 2 dispatches": (_estimate_task(new_line(75, 2)), "about 45 per dispatch"),
+            "70 in 2 dispatches": (_estimate_task(new_line(55, 2)), None),
+            "a legacy total below the derived count": (
+                _estimate_task(legacy_line(20), outputs=15, rows=10, commands=5), "about 45 tool calls"),
+            "no estimate line": (_estimate_task(outputs=15, rows=10, commands=5), "no estimate line"),
+        }
+        for name, (text, expected) in cases.items():
+            with self.subTest(name=name):
+                found = self.findings(text)
+                if expected is None:
+                    self.assertEqual(found, [])
+                    continue
+                self.assertEqual([(f["check"], f["severity"]) for f in found], [(90, "WARNING")])
+                self.assertIn(expected, found[0]["message"])
+                self.assertIn("above 80 percent of the 50-turn limit of task-runner (40 turns)", found[0]["message"])
+
+    def test_the_finding_sits_at_the_estimate_line_or_the_output_line(self):
+        cases = {
+            "estimate line": (_estimate_task(new_line(30)), "**Turn estimate:**"),
+            "output line": (_estimate_task(outputs=15, rows=10, commands=5), "**Output:**"),
+        }
+        for name, (text, start) in cases.items():
+            with self.subTest(name=name):
+                finding = self.findings(text)[0]
+                self.assertTrue(text.split("\n")[finding["line"] - 1].startswith(start))
+
+    def test_an_unreadable_line_is_reported_whatever_the_count(self):
+        found = self.findings(_estimate_task(new_line("{turn extra calls}")))
+        self.assertEqual([f["check"] for f in found], [90])
+        self.assertIn("is not readable", found[0]["message"])
+
+    def test_a_direct_session_is_skipped(self):
+        text = _estimate_task(new_line(30))
+        for mode, expected in (("DIRECT", 0), ("DELEGATED", 1)):
+            with self.subTest(mode=mode):
+                orchestration = f"# ABC-S01-01-Orchestration\n\n**Mode:** {mode}\n"
+                self.assertEqual(len(self.findings(text, orchestration=orchestration)), expected)
+
+    def test_a_task_that_runs_in_the_main_session_is_skipped(self):
+        steps = "\n## Execution Steps\n\n1. Read the module.\n2. Dispatch one agent over the rows.\n"
+        cases = {
+            "a valid marker": ("**Runs In:** main session, because step 2 starts agents", 0),
+            "a marker whose step names no agent": ("**Runs In:** main session, because step 1 starts agents", 1),
+        }
+        for name, (marker, expected) in cases.items():
+            with self.subTest(name=name):
+                text = _estimate_task(new_line(30) + "\n" + marker) + steps
+                self.assertEqual(len(self.findings(text)), expected)
+
+    def test_an_unreadable_limit_gives_one_finding_for_the_run(self):
+        found = self.findings(_estimate_task(new_line(30)), _estimate_task(new_line(30)), limit=None)
+        self.assertEqual([f["check"] for f in found], [90])
+        self.assertIn("agents/task-runner.md", found[0]["message"])
+
+    def test_the_check_73_message_reads_the_limit(self):
+        text = _brief(output=MANY_DELIVERABLES, verification=SUITE_FENCE)
+        for limit, expected in ((40, "does not fit a 40-turn cap"), (None, "does not fit the turn cap of task-runner")):
+            with self.subTest(limit=limit):
+                self.assertIn(expected, self.findings(text, limit=limit, check=73)[0]["message"])
+
+
 # The rendered task file's After fence opener. Each gate below is put on the line after it.
 AFTER_FENCE = "> **After:**\n> ```\n"
 DIRECTORY_GATE = "git -C repo diff --name-only 1a2b3c4 -- src/orchard/ | wc -l   # MUST equal 2"
@@ -2102,7 +2237,7 @@ class TestRegistrationContract(unittest.TestCase):
         names = [check.__name__.split("_")[1] for check in layers_module.CHECKS]
         self.assertEqual(
             names,
-            ["check54", "check57", "check58", "check59", "check60", "check72", "check73", "check74", "check81"],
+            ["check54", "check57", "check58", "check59", "check60", "check72", "check73", "check74", "check81", "check90"],
         )
 
     def test_severity_constants_match_the_linter(self):

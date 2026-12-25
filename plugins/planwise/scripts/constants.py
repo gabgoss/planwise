@@ -18,6 +18,15 @@ CLOSED_STATUSES = frozenset({"COMPLETE", "CLOSED"})
 ARCHIVE_STATUSES = frozenset({"COMPLETE", "CLOSED"})
 # Statuses that hide an item from selectable triage output without archiving it.
 HOLD_STATUSES = frozenset({"BLOCKED"})
+# A ready plan names the item in its Resolves field, and `/planwise run` closeout closes it.
+PLANNING_STATUS = "PLANNING"
+# Why an item cannot be queued or ordered. The loop and `parse_backlog.py --order` both print these.
+PLANNING_REASON = "owned by a plan (status PLANNING)"
+# A run built the item and wrote its `# user-run:` check as a question that has no answer yet.
+AWAITING_CHECK_REASON = "built, waiting for your check"
+NOT_IN_INDEX_REASON = "not in the backlog index"
+IN_A_CYCLE = "in a blocks: cycle"
+UNREADABLE_BODY_REASON = "unreadable item file"
 VALID_STATUSES = OPEN_STATUSES | CLOSED_STATUSES
 
 # The build folder for plan bodies sits inside the plans folder, beside the plan folders. A

@@ -64,8 +64,23 @@ PINS = {
     "references/backlog-schema.md": (("B waits for A", "in A's file", "unlanded_blockers"), ()),
     "references/backlog-creation-process.md": (("prerequisite sibling", "unlanded_blockers"), ()),
     "handlers/backlog-Part-2-LoopMode.md": (
-        ("prerequisite sibling", "unlanded_blockers", "dispatch no author", "first run the Refine step again"),
+        (
+            "prerequisite sibling",
+            "unlanded_blockers",
+            "dispatch no author",
+            "first run the Refine step again",
+            "chose the set and the order",
+            "Accept a blocked id",
+        ),
         (),
+    ),
+    "handlers/backlog.md": (
+        (
+            "Accept a blocked id",
+            "parse_backlog.py --config {planwise_root}/config.yaml --order",
+            "ask nothing about the order",
+        ),
+        ("Do NOT offer blocked items",),
     ),
 }
 

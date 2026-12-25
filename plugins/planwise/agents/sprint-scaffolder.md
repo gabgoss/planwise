@@ -54,9 +54,9 @@ The orchestrator fixes the decomposition, every task id, every Output path, `wri
 
 ## Mandated Headers
 
-Copy these headings byte for byte, in this order, with their markers. Each list was taken from the live template; the line count beside it shows when the template last moved. A heading marked OPTIONAL or CONDITIONAL is kept only when its condition holds, and then in this position. A file never gains a `##` H2 that its list does not hold.
+Copy these headings byte for byte, in this order, with their markers. Each list was taken from the live template. A heading marked OPTIONAL or CONDITIONAL is kept only when its condition holds, and then in this position. A file never gains a `##` H2 that its list does not hold.
 
-### Sprint Plan — `templates/sprint-plan.md` (287 lines)
+### Sprint Plan — `templates/sprint-plan.md`
 
 ```
 ## Sprint Objective <!-- REQUIRED -->
@@ -79,7 +79,7 @@ Copy these headings byte for byte, in this order, with their markers. Each list 
 
 Formatting lines: `**Sprint ID:** {ABBREV}-S{XX}`, `**Status:** PLANNED`, `**Estimated Tokens:** ~{XX}K total across all sessions` (equal to the sum of the Sessions table). Leave the `{writeback:deliverables_total}` and `{writeback:deliverables_total_ref}` lines under the Deliverables table as rendered, because the write-back step counts its rows. The Deliverables table header is `| # | Deliverable | Class | Producer | Description |`, and each row's `Producer` cell names one task id, one Post-Session Checklist step, or `n/a` for a `verified-absent` row. Repeat the `### Session {NN}:` H3 once per session. The OPTIONAL `## Positive-Control Ledger` sits after `## Consumes`.
 
-### Orchestration — `templates/orchestration.md` (490 lines)
+### Orchestration — `templates/orchestration.md`
 
 ```
 ## Session Objective <!-- REQUIRED -->
@@ -119,7 +119,7 @@ The Spawn-Prompt Skeleton's fenced block holds four `##` lines. They are body te
 
 Formatting lines: `**Mode:** {DIRECT | DELEGATED}` as the first line of `## Execution Strategy`, followed by `**Reason:**`. `**Total Estimated:** ~{XX}K tokens` directly after the Session Task List table, equal to that table's sum and to the session's row in the Sprint Plan Sessions table. `**Declared layers:**` opens `## Dispatch Layers`. The four OPTIONAL positions: `## Pre-Known Cross-Task Coordination Flags` sits after `## Task Files`, `## Scaffold Findings` sits after `## Pre-Known Cross-Task Coordination Flags`, `## User-Action Gate` sits after `## Post-Session Checklist`, and `## Plan-Specific Sections` is the last H2.
 
-Columns and slots the headings above do not show. The `### Computed Write-Target Intersection` table carries an `Allocates from` column. The flag table under `## Pre-Known Cross-Task Coordination Flags` carries a `Routed` column, `pending` until the stamp `✅ ROUTED {YYYY-MM-DD} into {task file}` replaces it. The skeleton's `## HARD CONSTRAINTS` holds a `Permitted per Execution Step` line and a deferral line that says `no number assigned`. Its `## SCOPE BOUNDARY` holds a `Decision branches` line. A `Resume clause` with `Findings to fix:` closes the fence. `## Session Start Census` and Step 2 of the checklist carry the `{plugin_root}` caller lines of `dispatch_preflight.py`, `batch_gate.py`, `extract_status_block.py` and `outputs_coverage.py`. The `## User-Action Gate` table of an Orchestration carries a `No Answer` column, and the Recovery `## User-Action Gate` section carries a second table with one row per question.
+Columns and slots the headings above do not show. The `### Computed Write-Target Intersection` table carries an `Allocates from` column. The flag table under `## Pre-Known Cross-Task Coordination Flags` carries a `Routed` column, `pending` until the stamp `✅ ROUTED {YYYY-MM-DD} into {task file}` replaces it. The skeleton's `## HARD CONSTRAINTS` holds a `Permitted per Execution Step` line and a deferral line that says `no number assigned`. Its `## SCOPE BOUNDARY` holds a `Decision branches` line. A `Resume clause` with `Findings to fix:` closes the fence. `## Session Start Census` and Step 2 of the checklist carry the `{plugin_root}` caller lines of `dispatch_preflight.py`, `batch_gate.py`, `extract_status_block.py` and `outputs_coverage.py`. The `## User-Action Gate` table of an Orchestration carries a `No Answer` column, and its Blocks Task cell names a task id, or `session end` for a gate that holds the closeout, the commit and the push, and the Recovery `## User-Action Gate` section carries a second table with one row per question.
 
 `## Post-Session Checklist` carries these six items verbatim, in this order:
 
@@ -129,10 +129,10 @@ Columns and slots the headings above do not show. The `### Computed Write-Target
 - [ ] **Generate session summary** — write `Outputs/{Abbrev}-S{XX}-{YY}-Summary.md` using `templates/summary-template.md`
 - [ ] **Capture lessons** — ask "Were any lessons learned?" If yes, create lesson file and run the generator
 - [ ] **Update plan status** — mark this orchestration COMPLETE; update sprint plan and master plan status fields
-- [ ] **Git commit and push** — stage specific files (`git add` by name, never `git add .`), commit, push
+- [ ] **Git commit and push** — stage specific files (`git add` by name, never `git add .`), commit, push. An open `session end` gate holds this item
 ```
 
-### Recovery — `templates/recovery.md` (214 lines)
+### Recovery — `templates/recovery.md`
 
 ```
 ## Step Completion Status
@@ -160,7 +160,7 @@ The template document also carries three sections after its fenced body. They de
 ## Change Log Status Values
 ```
 
-### Task file — `templates/task-file.md` (511 lines)
+### Task file — `templates/task-file.md`
 
 ```
 ## Objective <!-- REQUIRED -->
@@ -178,12 +178,13 @@ The template document also carries three sections after its fenced body. They de
 ### Per-File-Type Commands
 ## Success Criteria <!-- REQUIRED -->
 ### Verbatim-Copy Line-Count Range (Required when task copies verbatim content from an EI section)
+### Measured Output-Size Gate (Required when the Output line names a markdown file)
 ## Notes for Agent
 ## Pre-Known Cross-Task Coordination Flags <!-- OPTIONAL -->
 ## Plan-Specific Sections <!-- OPTIONAL -->
 ```
 
-Formatting lines: the header lines `**Task ID:**`, `**Agent:**`, `**Estimated Tokens:**`, `**Depends On:**`, `**Output:**`, and `**Context subtotal:**` under the Required Context table, whose total equals `**Estimated Tokens:**`. Keep a "Required when" H3 only when its condition holds. `## Expected Output` holds two slots: `**Required headings:**`, the label list with one literal heading per line, and `**Sweep counts:**`, the sweep-task field (found, corrected, left with reason), kept only for a sweep task.
+Formatting lines: the header lines `**Task ID:**`, `**Agent:**`, `**Estimated Tokens:**`, `**Turn estimate:**`, `**Depends On:**`, `**Output:**`, and `**Context subtotal:**` under the Required Context table, whose total equals `**Estimated Tokens:**`. The two markers on `**Turn estimate:**` take the extra tool calls the file cannot show and the dispatch count, each a plain number. Keep a "Required when" H3 only when its condition holds. Keep the row under `### Measured Output-Size Gate` as rendered: the render wrote its paths. `## Expected Output` holds two slots: `**Required headings:**`, the label list with one literal heading per line, and `**Sweep counts:**`, the sweep-task field (found, corrected, left with reason), kept only for a sweep task.
 
 The template document also carries two sections after its fenced body. They describe the template and are never written into a task file:
 
@@ -238,6 +239,7 @@ With a `unit`, each rule applies to the files the unit writes.
   - `retention-band-class`: an Objective that names algorithm or model work pairs with the EI's algorithm band, not the generic 80 to 120 percent band.
   - `threshold-alignment`: each session's Sessions-row figure and Orchestration total are within 10 percent of the EI Threshold or Budget figure that names it.
 - **Guardrails.** Fill one `## Guardrails` row per safety promise in the Master Plan Decisions, the Risk Mitigation rows and the Execution Input. Name the implementing step and the failing gate from this sprint's own task files. Write the `None` line when the sprint has no promise. Never delete the heading.
+- **Destructive review layer.** Read `references/destructive-change-requirements.md` §10.13 when a task you fill adds or widens a branch that can delete, overwrite, migrate, prune or sweep user data or user customizations. Fill the REVIEW-D, fix-round and re-review task bodies per it, with its `## User-Action Gate` row, and never record the review as run. A layer the spec does not hold is an `ISSUES` line.
 - **Unanticipated sections.** A reference value that a port or recomputation must reproduce goes under `## Positive-Control Ledger` in the Sprint Plan. A scaffold-time finding for the orchestrator goes under `## Scaffold Findings` in the Orchestration. Add each in its template position when the render omitted it. A section no template heading covers goes under `## Plan-Specific Sections` as an `###` H3. Never add any other new `##` H2.
 - **Contract keys.** Leave the data row of the Sprint Plan's `## Contract Keys` as rendered, because the write-back step copies the Master Plan rows into it. Write each row's `Literal` into the consuming task's gate verbatim, never a `{census:}` placeholder. A task that is the first writer of a shared file names every literal routed to it on the Step-1 gate's own line, the line that begins `1.`. Add the section in its template position when the render omitted it and a row involves this sprint. Delete the section when no row involves this sprint. A name a gate needs that no row carries is an `ISSUES` line, never a new `### Contract Keys` H3.
 - **Output folders.** Every session folder keeps `Outputs/.gitkeep`. Never delete it.

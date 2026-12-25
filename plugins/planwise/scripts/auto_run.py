@@ -40,8 +40,9 @@ single-line JSON object:
 The marker is the last text line before the JSON line of --init, --boundary,
 --stop and --land, from MARKER_FORMAT. `seq` is the length of the state's history.
 
-Exit codes: 0 ok; 1 usage error or refusal (a refusal on a live run writes the
-stop into the state and prints the stop summary); 2 state file missing or
+Exit codes: 0 ok; 1 usage error, refusal (a refusal on a live run writes the
+stop into the state and prints the stop summary), a refused write, or an
+unreadable file other than the state file; 2 state file missing, unreadable or
 unparseable (the file is never touched on this path); 4 a finished backlog
 phase left uncommitted paths, which --enter lists.
 
@@ -50,6 +51,7 @@ ever reads it as a plan file.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -61,6 +63,7 @@ from pathlib import Path
 # Import shared helpers from the sibling scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from atomic_replace import remove_retrying, write_text_atomic
 from backlog_loop import RUNS_DIRNAME as LOOP_RUNS_DIRNAME
 from backlog_loop import (
     LoopExit,
@@ -239,7 +242,7 @@ def load_state(path: Path) -> dict:
     """Read and validate a state file. Any failure is exit 2, before any write."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         raise LoopExit(EXIT_STATE_FILE, f"state file missing or unreadable: {state_text(path)}")
     try:
         data = json.loads(text)
@@ -267,13 +270,9 @@ def load_state(path: Path) -> dict:
 
 
 def save_state(path: Path, state: dict) -> None:
-    """The one writer: `<path>.tmp` first, then an atomic replace."""
+    """The one writer: a temporary sibling first, then an atomic replace that retries a refusal."""
     state["seq"] = len(state["history"])
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(state, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps(state, indent=2, ensure_ascii=False) + "\n")
 
 
 def add_history(state: dict, event: str, detail: str) -> None:
@@ -673,7 +672,13 @@ def cmd_init(args, config: dict) -> int:
         "history": [],
     }
     add_history(state, "init", head)
-    save_state(path, state)
+    try:
+        save_state(path, state)
+    except BaseException:
+        # allocate_run_path claimed an empty file. Remove it, so --status never lists it as unreadable.
+        with contextlib.suppress(OSError):
+            remove_retrying(path)
+        raise
     land_setting = get_auto_run_land(config)
     questions_setting = get_auto_run_questions(config)
     lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes,
@@ -1503,6 +1508,10 @@ def main(argv: list[str] | None = None) -> int:
     except LoopExit as exc:
         emit([exc.message], {"error": exc.message, **exc.extra})
         return exc.code
+    except OSError as exc:  # a state or item file that cannot be written gets a line, never a traceback
+        message = f"a file could not be read or written: {exc}"
+        emit([message], {"error": message})
+        return EXIT_USAGE
 
 
 if __name__ == "__main__":
