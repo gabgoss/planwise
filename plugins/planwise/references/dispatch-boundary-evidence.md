@@ -60,6 +60,8 @@ The qualitative twin of this rule — a stated *expectation* or a named cause ra
 
 **Say why you are withholding.** An agent that notices a conspicuous gap in an otherwise thorough briefing may go and find the data itself, by reading a sibling's output file or by asking. Naming the withholding as deliberate closes that path. Telling the runner that a surprising honest number outranks a plausible one licenses it to report the outlier.
 
+**A file is a figure too.** A task that must stay blind runs in a fresh task-runner in every execution mode. It gets no Recovery file line, no relayed finding, and no Required Context row for a Recovery file, for the session Orchestration when it withholds a census value, or for a listed task's Output. Declare what it must not see on its `**Blind To:**` line. `handlers/run.md` Step 3.2, `dispatch_preflight.py blind` and the agent-guard hook enforce the declaration at dispatch. Plan-lint Check 91 (`scripts/lint_gate_checks_layers.py`) warns at scaffold time about a task that reads as blind and has no such line, and about a declared task that lists a Recovery file.
+
 **The sample-size corollary — plan for three or more observations on any surface you intend to call deterministic.** Two blind measurements that agree are corroboration. Two that disagree are only a puzzle. A third observation makes a split legible as non-determinism rather than as one runner's error. When a plan's binding constraints rest on a surface being deterministic, the sample size is a design decision, not an accident of how many tasks happened to touch it.
 
 ---
@@ -242,6 +244,8 @@ A background task's output-file path is not a reliable carrier across agents. Th
 >          Optional context: <review-output-file> (may be empty; the list above is the source).
 >          In your gate file, record which text you worked from."
 > ```
+
+A blind runner gets no findings relay. Where its work needs a fix, dispatch a fresh runner instead (section 1).
 
 The spawn-prompt skeleton in `templates/orchestration.md` carries a `Findings to fix:` line for this list.
 

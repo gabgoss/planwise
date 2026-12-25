@@ -207,7 +207,7 @@ Steps:
 
 1. Run `--mark --phase acting`, then summarize the item's context.
 2. Call `EnterPlanMode`. A local session usually shows no dialog here. The hooks module answers one that appears.
-3. Explore and design with foreground agents only. Write the plan-mode plan file. Do not end the turn: a finished turn disarms the module.
+3. Explore and design in this session, and dispatch no agent. Write the plan-mode plan file. Do not end the turn: a finished turn disarms the module. A dispatch can launch in the background, and then `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30.2 says to end the turn, so the two rules cannot both hold.
 4. Call `ExitPlanMode`. The module answers it without a mode change, so the session returns to the mode it had before plan mode.
 5. Implement the plan in this session, as Route B does. Then run Phase 5 with the loop's defaults.
 6. If a dialog is declined, or either call returns an error, take the documented skip with `--needs-plan`.

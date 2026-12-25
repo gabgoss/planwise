@@ -21,9 +21,8 @@ the sum of the field counts, the same sum §1.28 derives its ceiling from.
 
 Modes (--fields):
     eight  (default) all eight fields are required.
-    six    ROUTE/FLAGS and VERIFY_RESULTS are tolerated when absent. This is
-           the form the task-runner agent and the delegated §1.13 block still
-           emit; use it until those surfaces adopt the eight fields.
+    six    ROUTE/FLAGS and VERIFY_RESULTS are tolerated when absent. A
+           task-runner of an earlier plugin release emits this form.
 
 Input, one of:
     a file path, or "-" for stdin, holding the block as plain text;

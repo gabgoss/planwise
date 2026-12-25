@@ -235,6 +235,8 @@ Update `{Abbrev}-S{XX}-{YY}-Recovery.md` after EACH task completion.
      happened to recall, and the procedural checks are the ones that vanish.
      Full rule: references/agent-orchestration-delegated.md §1.8. -->
 
+Before each dispatch, run the output check of the Orchestrator Post-Dispatch Checklist with `--snapshot`, so its compare counts only what the task wrote.
+
 ```markdown
 You are dispatched to execute ONE task: {task-id}. The session has other tasks;
 you DO NOT execute them.
@@ -368,7 +370,7 @@ A harness `completed` status means the agent stopped with no live children. It i
 
 - [ ] When the return holds a `NAME CORRECTION:` bullet, apply it before the items below, because it also corrects this task's After block (`references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md` "A Name Correction Is Applied Before the Next Dispatch")
 - [ ] Every path in `OUTPUT_FILES` exists on disk
-- [ ] **The orchestrator** runs `python "{plugin_root}/scripts/check_expected_output.py" --task {run:task_file} --output {run:measure_output_files}` (the orchestrator reads `plugin_root` from `config.yaml` at run time). It sums the Output files' measured tokens and compares the sum with the `(output)` addend of the task file's `**Context subtotal:**` line. Exit 1, a deviation over 20%, is a signal to review before the next dispatch (§1.4). Exit 2 means it compared nothing: no declared figure, a missing output file, or an output that `HEAD` already holds, or git cannot say whether it does. Record that no figure was compared, never a pass. Where it printed no file lines, run `measure_files.py` on the output files. Leave a file the task deleted out of `--output`. The script treats a file `HEAD` does not hold as new, so when an output file existed before this task ran, record that no figure was compared, whatever the exit code. The runner's self-reported count is not this check
+- [ ] **The orchestrator** runs `python "{plugin_root}/scripts/check_expected_output.py" --task {run:task_file} --output {run:measure_output_files}` (the orchestrator reads `plugin_root` from `config.yaml` at run time). It sums the Output files' measured tokens and compares the sum with the `(output)` addend of the task file's `**Context subtotal:**` line. Exit 1, a deviation over 20%, is a signal to review before the next dispatch (§1.4). Exit 2 means it compared nothing: no declared figure, a missing output file, or an output outside the snapshot that `HEAD` already holds, or git cannot say whether it does. Record that no figure was compared, never a pass. Where it printed no file lines, run `measure_files.py` on the output files. Leave a file the task deleted out of `--output`. With no snapshot, the script treats a file `HEAD` does not hold as new, so when an output file existed before this task ran, record that no figure was compared, whatever the exit code. The runner's self-reported count is not this check
 - [ ] Grep the edit target for the symbol that was supposed to change — confirm it is present, and that residual references meant to be swept are gone
 - [ ] `git status --short` shows the expected file set dirty and nothing unexpected
 - [ ] Every required status-block field is present and non-empty (a blanked field is not a short one)

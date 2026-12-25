@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
@@ -183,3 +185,151 @@ def test_mutation_bare_output_without_a_tilde_figure_is_not_read():
 def test_declared_budget_reads_the_subtotal_line():
     assert check_expected_output.declared_budget(TASK) == 10000
     assert check_expected_output.declared_budget("~10.0K (output)\n") is None
+
+
+def _lines_at(tokens: int, mark: str) -> str:
+    """About ``tokens`` tokens of distinct lines, at the dense-markdown ratio."""
+    lines, size = [], 0
+    target = tokens * 2.6
+    while size < target:
+        lines.append(f"{mark} line {len(lines):06d} of the section\n")
+        size += len(lines[-1])
+    return "".join(lines)
+
+
+def _snapshot_then_edit(tmp_path, committed: bool, added: int):
+    """A 20K-token file that exists before the task, then the task appends ``added`` tokens."""
+    task = _write(tmp_path / "task.md", TASK)
+    target = tmp_path / "handler.md"
+    _write(target, _lines_at(20000, "old"))
+    if committed:
+        _git(tmp_path, "init", "-q")
+        _git(tmp_path, "add", "handler.md")
+        _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed")
+    taken = _run("--task", task, "--output", str(target), "--snapshot")
+    assert taken.returncode == 0, taken.stderr
+    assert "snapshot: 1 existing, 0 not there yet" in taken.stdout
+    _write(target, target.read_text(encoding="utf-8") + _lines_at(added, "new"))
+    return _run("--task", task, "--output", str(target))
+
+
+@pytest.mark.parametrize("committed", [True, False], ids=["head_holds_it", "uncommitted"])
+def test_an_edited_file_is_compared_by_the_lines_the_task_wrote(tmp_path, committed):
+    result = _snapshot_then_edit(tmp_path, committed, 10000)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "tokens written since the snapshot of" in result.stdout
+    assert "within tolerance" in result.stdout
+
+
+def test_an_edit_over_the_budget_is_reported(tmp_path):
+    result = _snapshot_then_edit(tmp_path, True, 14000)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "review before the next dispatch" in result.stdout
+
+
+def test_an_unchanged_file_counts_nothing_and_a_new_file_counts_whole(tmp_path):
+    task = _write(tmp_path / "task.md", TASK)
+    kept = tmp_path / "kept.md"
+    _write(kept, _lines_at(20000, "old"))
+    new = tmp_path / "new.md"
+    assert _run("--task", task, "--output", str(kept), str(new), "--snapshot").returncode == 0
+    _write(new, _lines_at(10000, "new"))
+    result = _run("--task", task, "--output", str(kept), str(new))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{kept.resolve()}: 0 tokens written" in result.stdout or f"{kept}: 0 tokens written" in result.stdout
+
+
+def _taken(task, target, *flags):
+    result = _run("--task", task, "--output", str(target), "--snapshot", *flags)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_a_second_snapshot_keeps_the_state_before_the_first_dispatch(tmp_path):
+    """A re-dispatch snapshots again over a partial output, and the compare still counts the whole task."""
+    task = _write(tmp_path / "task.md", TASK)
+    target = tmp_path / "handler.md"
+    _write(target, _lines_at(20000, "old"))
+    _taken(task, target)
+    _write(target, target.read_text(encoding="utf-8") + _lines_at(8000, "part"))
+    assert "1 kept from the earlier snapshot" in _taken(task, target)
+    _write(target, target.read_text(encoding="utf-8") + _lines_at(2000, "rest"))
+    result = _run("--task", task, "--output", str(target))
+    assert result.returncode == 0, result.stdout + result.stderr
+    # --reset drops the entry, so the compare then sees only what follows it.
+    assert "kept" not in _taken(task, target, "--reset")
+    assert _run("--task", task, "--output", str(target)).returncode == 1
+
+
+def test_only_a_commit_of_the_output_itself_takes_its_entry_again(tmp_path):
+    task = _write(tmp_path / "task.md", TASK)
+    target = tmp_path / "handler.md"
+    _write(target, "one\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "handler.md")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed")
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q")
+    _taken(task, target)
+    _write(target, "one\ntwo\n")
+    # Another commit moves HEAD and leaves this file's committed version alone.
+    _git(tmp_path, *commit, "--allow-empty", "-m", "bookkeeping")
+    assert "1 kept from the earlier snapshot" in _taken(task, target)
+    _git(tmp_path, "add", "handler.md")
+    _git(tmp_path, *commit, "-m", "accepted")
+    again = _taken(task, target)
+    assert "kept" not in again and "1 taken again because HEAD holds another version" in again
+
+
+def test_an_entry_is_kept_when_git_cannot_answer(tmp_path):
+    """A git failure on the re-dispatch must not replace the held baseline with the partial output."""
+    task = _write(tmp_path / "task.md", TASK)
+    target = tmp_path / "handler.md"
+    _write(target, _lines_at(20000, "old"))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "handler.md")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed")
+    _taken(task, target)
+    (tmp_path / ".git" / "HEAD").write_text("broken\n", encoding="utf-8")
+    _write(target, target.read_text(encoding="utf-8") + _lines_at(8000, "part"))
+    assert "1 kept from the earlier snapshot" in _taken(task, target)
+
+
+def test_reset_without_snapshot_is_a_usage_error(tmp_path):
+    task = _write(tmp_path / "task.md", TASK)
+    result = _run("--task", task, "--output", _output_at(tmp_path, 100), "--reset")
+    assert result.returncode == 2 and "--reset goes with --snapshot" in result.stderr
+
+
+def test_a_change_of_line_endings_alone_is_no_written_line(tmp_path):
+    task = _write(tmp_path / "task.md", TASK)
+    target = tmp_path / "handler.md"
+    target.write_bytes(_lines_at(20000, "old").replace("\n", "\r\n").encode("utf-8"))
+    _taken(task, target)
+    _write(target, _lines_at(20000, "old") + _lines_at(10000, "new"))
+    result = _run("--task", task, "--output", str(target))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("owner", "mode", "private"), [
+    (1000, 0o40700, True),
+    (1000, 0o40750, False),
+    (1000, 0o40701, False),
+    (1001, 0o40700, False),
+], ids=["own", "group_reads", "other_enters", "another_owner"])
+def test_the_snapshot_folder_is_this_users_alone(owner, mode, private):
+    assert check_expected_output.private_to(owner, mode, 1000) is private
+
+
+def test_an_output_the_snapshot_does_not_name_keeps_the_head_test(tmp_path):
+    task = _write(tmp_path / "task.md", TASK)
+    seen = tmp_path / "seen.md"
+    other = tmp_path / "other.md"
+    _write(other, "one\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "other.md")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed")
+    assert _run("--task", task, "--output", str(seen), "--snapshot").returncode == 0
+    _write(seen, _lines_at(10000, "new"))
+    result = _run("--task", task, "--output", str(seen), str(other))
+    assert result.returncode == 2
+    assert f"not compared: HEAD already holds {other}" in result.stderr

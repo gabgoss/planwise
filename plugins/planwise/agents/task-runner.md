@@ -244,8 +244,10 @@ In parallel mode you share the Recovery file with sibling runners dispatched in 
    ```
    TASK_STATUS:    COMPLETE | BLOCKED | PARTIAL
    TASK_ID:        {task-id from spawn prompt}
+   ROUTE/FLAGS:    {a one-line pointer to a coordination flag or a user gate, or "none"}
    OUTPUT_FILES:   {comma-separated absolute paths of files you actually wrote}
    LINES_PRODUCED: {sum of lines across OUTPUT_FILES}
+   VERIFY_RESULTS: {one line per gate category you ran, at most 5, or "none"}
    KEY_FINDINGS:   {2-5 short bullets, one per line, prefixed with "- "}
    ISSUES:         {one line per issue, or "none"}
    ```
@@ -276,8 +278,10 @@ In parallel mode you share the Recovery file with sibling runners dispatched in 
 > (no Recovery edit at all)
 > TASK_STATUS:    COMPLETE
 > TASK_ID:        ABC-S02-03-04
+> ROUTE/FLAGS:    none
 > OUTPUT_FILES:   /abs/path/Outputs/foo.md
 > LINES_PRODUCED: 142
+> VERIFY_RESULTS: lint clean; 12 tests passed
 > KEY_FINDINGS:
 > - Schema field X is nullable in 12% of rows
 > - Migration path is idempotent on second run

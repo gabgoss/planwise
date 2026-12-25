@@ -214,6 +214,17 @@ def _h3_set(text: str) -> set:
     return {heading for heading in headings if "{" not in heading}
 
 
+def _title_section(agent_text: str, template: str) -> str:
+    """The agent's text from the `### ` title of `template` to the next heading outside a fence.
+    A template's H2 lists may be two fences: the Recovery list and the sections after its body."""
+    title = re.search(rf"(?m)^### [^\n]*`templates/{re.escape(template)}`$", agent_text)
+    assert title, f"no heading list title ends at `templates/{template}`"
+    lines = agent_text[title.end():].splitlines()
+    fenced = markdown_parser.fenced_lines(lines)
+    end = next((i for i, line in enumerate(lines) if i not in fenced and re.match(r"#{2,3} ", line)), len(lines))
+    return "\n".join(lines[:end])
+
+
 def _heading_list(agent_text: str, template: str) -> str:
     """Return the fenced heading list under the agent's `### ` title for `template`. The title
     ends at the template path, so it holds no hand-typed line count."""
@@ -252,13 +263,27 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
                 self.assertRegex(_read(path), re.compile(re.escape(field), re.IGNORECASE))
 
     def test_scaffolder_carries_template_headers(self):
-        carried = _h2_set(_read(SCAFFOLDER))
+        """Each template's H2 stands in that template's own section of the agent."""
+        agent = _read(SCAFFOLDER)
         for name in TEMPLATE_FILES:
             wanted = _h2_set(_read(TEMPLATES / name))
+            carried = _h2_set(_title_section(agent, name))
             self.assertTrue(wanted, f"{name} yielded no headings")
             for heading in sorted(wanted):
                 with self.subTest(template=name, heading=heading):
                     self.assertIn(heading, carried)
+
+    def test_h2_parity_reports_a_heading_only_another_list_holds(self):
+        """Control: an H2 two templates share, removed from one list, is missing for that template."""
+        agent = _read(SCAFFOLDER)
+        first, second = "task-file.md", "sprint-plan.md"
+        shared = sorted(_h2_set(_title_section(agent, first)) & _h2_set(_title_section(agent, second)))
+        self.assertTrue(shared, f"{first} and {second} share no H2")
+        section = _title_section(agent, first)
+        line = next(ln for ln in section.splitlines() if _h2_set(ln) == {shared[0]})
+        planted = agent.replace(section, section.replace(line + "\n", "", 1))
+        self.assertNotIn(shared[0], _h2_set(_title_section(planted, first)))
+        self.assertIn(shared[0], _h2_set(planted))
 
     def test_scaffolder_carries_template_h3_headers(self):
         """Each template body's H3 stands in that template's own heading list."""
@@ -409,6 +434,20 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
         with self.subTest(check="the requirements reference agrees"):
             requirements = _read(PLUGIN / "references" / "session-plan-requirements.md")
             self.assertIn("per planned unit", requirements)
+
+    def test_the_write_confirmation_is_computed_and_reaches_the_question(self):
+        """A run skipped a hand-filled block and asked a paraphrase, so no fit or unit line reached the person."""
+        handler = _read(HANDLER)
+        step = handler.split("## Scaffolding Step 3.5", 1)[1].split("## Scaffolding Step 4:", 1)[0]
+        confirm = handler.split("## Scaffolding Step 4:", 1)[1].split("### ", 1)[0]
+        with self.subTest(check="the script computes the lines"):
+            self.assertIn("scripts/scaffold_confirm.py", step)
+        with self.subTest(check="the block is printed"):
+            self.assertIn("write its output, the block below, as your reply text", confirm)
+        with self.subTest(check="the question holds the lines"):
+            ask = next(line for line in confirm.splitlines() if "`AskUserQuestion`" in line)
+            for line_name in ("`FAN_OUT:`", "`AGENT_FIT:`", "`SCAFFOLD_UNITS:`"):
+                self.assertIn(line_name, ask)
 
     def test_the_sprint_wide_files_wait_for_the_session_units(self):
         """The Sprint Plan and the Sprint Signoff cite step numbers and gates from the

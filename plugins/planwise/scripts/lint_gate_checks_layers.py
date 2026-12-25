@@ -21,7 +21,8 @@ reports at ERROR because a count equality over a directory beside a Write-Set fa
 work whenever a peer writes under that directory. Checks 72 to 74 read
 one task file for the three turn-cap counts: unpriced proof runs, many write deliverables with
 a suite gate, and a per-item native gate with no call budget. Check 90 compares one task file's
-turn estimate per dispatch with the task-runner's turn limit. Each docstring states the
+turn estimate per dispatch with the task-runner's turn limit. Check 91 compares one task file's
+wording and Required Context with its ``**Blind To:**`` line. Each docstring states the
 predicate, the input and what the check cannot see.
 """
 
@@ -38,9 +39,16 @@ sys.dont_write_bytecode = True
 import lint_execution_input_plan
 import turn_estimate
 from dispatch_preflight import (
+    _BLIND_LINE_RE,
+    _COMMENT_RE,
+    _QUOTE_RE,
+    _context_cells,
     _locator_folders,
     _output_value,
     bare_path_tokens,
+    blind_entries,
+    blind_findings,
+    header_field,
     looks_like_path,
     normalise_path,
     output_paths,
@@ -2055,6 +2063,74 @@ def _check90_turn_estimate_over_turn_limit(context) -> list:
     return findings
 
 
+# --- Check 91: a task that reads as blind and declares nothing, or declares and lists a Recovery file
+# (dispatch-boundary-evidence.md §1) ---
+_CUE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_CUE_WORD_RE = re.compile(r"\bblind|before you read", re.IGNORECASE)
+_BLIND_DOCTRINE = "(references/dispatch-boundary-evidence.md §1)"
+
+
+def _cue_line(lines, sentence: str) -> int:
+    """The number of the line where the cue ``sentence`` starts, else of the first line that holds a cue word
+    of it, else 1. A line is read as ``blind_cue`` reads it: no quote marks, no HTML comment."""
+    pieces = [(number, piece) for number, line in _unfenced(lines)
+              for piece in _CUE_SPLIT_RE.split(_COMMENT_RE.sub(" ", _QUOTE_RE.sub("", line)).strip()) if piece]
+    starts = (n for n, piece in pieces if sentence.startswith(piece) and len(piece) >= min(12, len(sentence)))
+    holds = (n for n, piece in pieces if piece in sentence and _CUE_WORD_RE.search(piece))
+    return next(starts, next(holds, 1))
+
+
+def _check91_blind_task_declaration(context) -> list:
+    """Check 91 -- a task file reads as a blind judging task and declares no ``**Blind To:**`` line, or declares
+    entries and has a Required Context row for a Recovery file (dispatch-boundary-evidence.md, section 1).
+    Predicate: the first fires when ``dispatch_preflight.blind_findings`` reports ``undeclared:`` and the file
+    holds no ``**Blind To:**`` line at all, so a line that says ``-`` or ``none`` declares the task not blind.
+    The second fires when the line has at least one entry and a Required Context File cell holds
+    ``-Recovery.md``. Input: each task file, and the Recovery file beside it for its ``BLIND`` lines. WARNING.
+    It cannot see a blind task worded without the cue, or a Recovery file that another row's file quotes.
+    """
+    findings = []
+    root = Path(context.plan_root)
+    for rel, lines in _task_files(context):
+        text = "\n".join(lines)
+        session = header_field(text, "Task ID")[0].strip("`* ").rsplit("-", 1)[0]
+        cell = header_field(text, "Blind To")[0]
+        if blind_entries(cell, session):
+            for row in _context_cells(text):
+                if "-Recovery.md" not in row:
+                    continue
+                number = next((n for n, line in enumerate(lines, start=1) if row in line), 1)
+                findings.append(_finding(
+                    check=91, severity=SEVERITY_WARNING, file=rel, line=number, command=lines[number - 1].strip(),
+                    message=(
+                        "This task declares **Blind To:** and its Required Context names a Recovery file. A blind "
+                        "runner gets no Recovery file, so the dispatch check refuses this row. Remove the row, and "
+                        f"put each value the task may see in the task file {_BLIND_DOCTRINE}"
+                    ),
+                ))
+            continue
+        if cell or any(_BLIND_LINE_RE.match(line) for _number, line in _unfenced(lines)):
+            continue
+        recovery = (root / rel).parent / f"{session}-Recovery.md"
+        try:
+            report = blind_findings(root / rel, recovery if recovery.is_file() else None)
+        except (OSError, ValueError):
+            continue
+        sentence = next((line.split(": ", 1)[1] for line in report if line.startswith("undeclared: ")), None)
+        if sentence is None:
+            continue
+        number = _cue_line(lines, sentence)
+        findings.append(_finding(
+            check=91, severity=SEVERITY_WARNING, file=rel, line=number, command=lines[number - 1].strip(),
+            message=(
+                "This task reads as a blind judging task and declares no **Blind To:** field, so no check keeps "
+                "the answer out of its runner. Name what it must not see on a **Blind To:** line, or write "
+                f"'**Blind To:** -' when it is not blind {_BLIND_DOCTRINE}"
+            ),
+        ))
+    return findings
+
+
 CHECKS = [
     _check54_step_reads_path_without_required_context_row,
     _check57_depends_on_layers_disagree,
@@ -2066,4 +2142,5 @@ CHECKS = [
     _check74_per_item_native_gate_without_budget,
     _check81_count_equality_over_directory_beside_write_set,
     _check90_turn_estimate_over_turn_limit,
+    _check91_blind_task_declaration,
 ]

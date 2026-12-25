@@ -6,7 +6,7 @@ consult-when: Checking required files per plan level and the DELEGATED-trigger c
 # Session Plan Requirements
 
 **Purpose:** Required files per plan level and the DELEGATED-trigger canonical (Execution Strategy — the four mandatory triggers).
-**Companion files:** [session-planning-protocol.md](session-planning-protocol.md) (protocol, hierarchy, delegation), [session-context-budget.md](session-context-budget.md) (token budget, context loading), [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) (task file template, completion tracking), [destructive-change-requirements.md](destructive-change-requirements.md) (destructive-path & config-gated change requirements)
+**Companion files:** [session-planning-protocol.md](session-planning-protocol.md) (protocol, hierarchy, delegation), [session-context-budget.md](session-context-budget.md) (token budget, context loading), [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) (task-file section rules, completion tracking), [destructive-change-requirements.md](destructive-change-requirements.md) (destructive-path & config-gated change requirements)
 
 ---
 

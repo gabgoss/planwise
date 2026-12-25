@@ -483,10 +483,10 @@ const pressPluginUpdate = async (host: PressHost, offer: PlanwiseUpdateOffer): P
   const parsed = parseJsonLine(result.stdout)
   const outcome = parsed === null ? null : parsed['result']
   if (result.exitCode === 0 && outcome === 'UPDATED') {
-    const installed = textOrNull(parsed['installed'])
+    const installed = textOrNull(parsed?.['installed'])
     if (installed !== null) {
       const pending = pendingMapOf(await host.storeGet(PENDING_KEY))
-      pending[slashed(textOrNull(parsed['main_root']) ?? projectRoot)] = { target: installed, writtenAt: await host.now() }
+      pending[slashed(textOrNull(parsed?.['main_root']) ?? projectRoot)] = { target: installed, writtenAt: await host.now() }
       await host.storeSet(PENDING_KEY, pending)
     }
     await host.setOffer({ ...offer, verdict: 'RESTART', installed: installed ?? offer.installed })

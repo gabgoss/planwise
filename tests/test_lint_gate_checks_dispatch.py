@@ -19,6 +19,7 @@ import lint_gate_checks_dispatch as dispatch_module
 import lint_verification_gates as lint_module
 import token_saver_writeback as writeback_module
 from lint_verification_gates import lint_plan
+from temp_tree import stop_config_walk
 
 
 def _task(objective="Do the work.", steps="1. Read the file.", output="`out/result.md`",
@@ -39,6 +40,7 @@ def _task(objective="Do the work.", steps="1. Read the file.", output="`out/resu
 
 def _lint(check, text, name="TASK-01-Fixture.md", newline="\n"):
     with tempfile.TemporaryDirectory() as tmp:
+        stop_config_walk(tmp)
         (Path(tmp) / name).write_text(text, encoding="utf-8", newline=newline)
         return [f for f in lint_plan(Path(tmp), execute=False) if f["check"] == check]
 
@@ -464,6 +466,7 @@ class TestCheck47FlagRowWithoutStamp(unittest.TestCase):
 def _lint_tree(check, files):
     """Write ``files`` (relative path -> text) under a temporary plan root and lint it."""
     with tempfile.TemporaryDirectory() as tmp:
+        stop_config_walk(tmp)
         for rel, text in files.items():
             target = Path(tmp) / rel
             target.parent.mkdir(parents=True, exist_ok=True)

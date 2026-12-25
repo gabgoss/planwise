@@ -37,6 +37,7 @@ import plan_build
 import scaffold_depends
 import scaffold_plan
 from lint_verification_gates import lint_plan
+from temp_tree import stop_config_walk
 from test_turn_estimate import legacy_line, new_line, task
 
 HEADER = "| Priority | File | KiB | ~Tokens | Purpose |\n|---|---|---:|---:|---|\n"
@@ -155,6 +156,7 @@ class TestCheck54NotesAndPinnedBlocks(unittest.TestCase):
         if notes:
             text += f"## Notes for Agent\n\n{notes}\n"
         with tempfile.TemporaryDirectory() as tmp:
+            stop_config_walk(tmp)
             for name, body in (("TASK-01-Fixture.md", text), *others):
                 path = Path(tmp) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -609,7 +611,7 @@ class _RenderedPlan(unittest.TestCase):
         and each ``(file, text)`` append. Each ``old`` must occur exactly once, so an edit that
         missed its cell fails loudly."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "plan"
+            root = stop_config_walk(tmp) / "plan"
             shutil.copytree(self.template, root)
             for rel in files:
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -2228,6 +2230,75 @@ class TestCheck81CountEqualityOverDirectoryBesideWriteSet(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"]) for f in self.gate(DIRECTORY_GATE, edit)], [(81, "ERROR")])
 
 
+# The cue sentence of a real blind labelling task, and the step that reads it.
+BLIND_STEP = "1. Label each sampled row blind, then compare with the batch outputs.\n"
+
+
+class TestCheck91BlindTaskDeclaration(_RenderedPlan):
+    """The task files are rendered by the real builder, so the header and the Required Context table are its own."""
+
+    STEPS = "## Execution Steps"
+
+    def blind(self, *edits, field=None, context_row=None):
+        """Findings of Check 91 on task two, with the cue step added, the field line and one more row on request."""
+        task_file = TASK_ONE_TWO
+        path = self.template / task_file
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text.count(self.STEPS), 1)
+        extra = [(task_file, self.STEPS, f"{self.STEPS}\n\n{BLIND_STEP}")]
+        if field is not None:
+            line = next(ln for ln in text.splitlines() if ln.startswith("**Depends On:**"))
+            extra.append((task_file, line + "\n", f"{line}\n**Blind To:** {field}\n"))
+        if context_row is not None:
+            row = next(ln for ln in text.splitlines() if ln.startswith("|") and "src/orchard/" in ln)
+            extra.append((task_file, row + "\n", f"{row}\n{context_row}\n"))
+        return self.lint(91, *extra, *edits)
+
+    def test_good_the_rendered_plan_is_silent(self):
+        self.assertEqual(self.lint(91), [])
+
+    def test_bad_the_cue_with_no_field(self):
+        findings = self.blind()
+        self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(91, "WARNING", TASK_ONE_TWO)])
+        self.assertIn("declares no **Blind To:** field", findings[0]["message"])
+        self.assertIn("Label each sampled row blind", findings[0]["command"])
+
+    def test_bad_a_quoted_or_wrapped_cue_is_reported_where_it_starts(self):
+        cases = {
+            "a blockquote": ("> Judge the ten rows blind.\n", "> Judge the ten rows blind."),
+            "wrapped over two lines": ("Judge the ten rows before you\nread the report.\n",
+                                       "Judge the ten rows before you"),
+        }
+        for name, (added, first) in cases.items():
+            with self.subTest(name=name):
+                findings = self.lint(91, (TASK_ONE_TWO, self.STEPS, f"{self.STEPS}\n\n{added}"))
+                self.assertEqual([f["command"] for f in findings], [first])
+
+    def test_good_the_field_and_no_recovery_row(self):
+        self.assertEqual(self.blind(field="1"), [])
+
+    def test_good_a_field_that_says_not_blind(self):
+        for value in ("-", "none"):
+            with self.subTest(value=value):
+                self.assertEqual(self.blind(field=value), [])
+
+    def test_bad_the_field_and_a_recovery_row(self):
+        row = "| 2 | `QZX-S01-01-Recovery.md` | 2.0 | ~1K | READ | the census |"
+        findings = self.blind(field="1", context_row=row)
+        self.assertEqual([(f["check"], f["file"]) for f in findings], [(91, TASK_ONE_TWO)])
+        self.assertIn("names a Recovery file", findings[0]["message"])
+        self.assertIn("QZX-S01-01-Recovery.md", findings[0]["command"])
+
+    def test_good_a_recovery_row_on_a_task_that_declares_nothing(self):
+        row = "| 2 | `QZX-S01-01-Recovery.md` | 2.0 | ~1K | READ | the census |"
+        self.assertEqual(self.lint(91, (TASK_ONE_TWO, *self._append_row(row))), [])
+
+    def _append_row(self, added):
+        text = (self.template / TASK_ONE_TWO).read_text(encoding="utf-8")
+        row = next(ln for ln in text.splitlines() if ln.startswith("|") and "src/orchard/" in ln)
+        return row + "\n", f"{row}\n{added}\n"
+
+
 class TestRegistrationContract(unittest.TestCase):
     def test_every_check_is_registered_once(self):
         for check in layers_module.CHECKS:
@@ -2237,7 +2308,8 @@ class TestRegistrationContract(unittest.TestCase):
         names = [check.__name__.split("_")[1] for check in layers_module.CHECKS]
         self.assertEqual(
             names,
-            ["check54", "check57", "check58", "check59", "check60", "check72", "check73", "check74", "check81", "check90"],
+            ["check54", "check57", "check58", "check59", "check60", "check72", "check73", "check74", "check81", "check90",
+             "check91"],
         )
 
     def test_severity_constants_match_the_linter(self):
