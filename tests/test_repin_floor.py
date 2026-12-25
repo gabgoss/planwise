@@ -176,6 +176,13 @@ def test_a_pin_line_it_cannot_parse_is_refused(pin_file, capsys, line, argv):
     assert text_of(pin_file) == text
 
 
+def test_a_byte_order_mark_is_accepted_and_kept(pin_file):
+    pin_file.write_bytes(b"\xef\xbb\xbf" + pin_file.read_bytes())
+    assert repin_floor.main([]) == 0
+    assert pin_file.read_bytes().startswith(b'\xef\xbb\xbf"""')
+    assert repin_floor.main(["--check"]) == 0
+
+
 def test_a_pin_file_that_is_not_python_is_refused(pin_file, capsys):
     broken = text_of(pin_file) + "def (:\n"
     pin_file.write_bytes(broken.encode("utf-8"))

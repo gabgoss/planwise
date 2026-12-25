@@ -73,7 +73,7 @@ def read_pins(text):
     found = [(name.lower(), int(pin)) for name, pin in PIN_LINE.findall(text)]
     pins = dict(found)
     try:
-        tree = ast.parse(text)
+        tree = ast.parse(text.encode("utf-8"))  # bytes, so a byte order mark reads as Python reads it
     except SyntaxError as exc:
         raise Refused(f"{PIN_FILE.name} is not valid Python: {exc}") from exc
     # Python decides what the file assigns, so a pin line in a form this tool cannot rewrite never hides.
