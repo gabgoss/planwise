@@ -6,6 +6,10 @@ Why one root per run. A test folder used to sit directly in the system temp fold
 leaked one stayed there for good, and `config_loader.find_config_upward()` lists every child of
 every parent folder. Measured 2026-12-24 on a temp folder of 27,000 entries: 32 tests that call it
 took 170 s, and 15 s with an empty temp folder.
+
+Why one folder per xdist worker below it. The same walk accepts the `config.yaml` of any sibling
+folder. With one folder for all workers, a test without a config of its own could read the config
+that another worker's test had there at that moment, and then it failed.
 """
 
 import contextlib
@@ -20,6 +24,8 @@ from pathlib import Path
 # Holds the run's root. A child process that finds it set, an xdist worker included, uses that root.
 RUN_ROOT_VAR = "PLANWISE_TEST_TEMP_ROOT"
 ROOT_PREFIX = "planwise-test-temp-"
+# Set by pytest-xdist in each worker, such as `gw3`. A child process of a worker inherits it.
+WORKER_VAR = "PYTEST_XDIST_WORKER"
 # A run that was killed leaves its root behind. No run takes this long, so an older root is dead.
 STALE_AFTER_S = 24 * 3600
 
@@ -76,7 +82,8 @@ def _create_root(system_temp: Path) -> Path:
 
 
 def start_run(environ=os.environ):
-    """Point the temp folder of this process and its children at the run's root.
+    """Point the temp folder of this process and its children at the run's root, or at the folder
+    of its xdist worker in that root.
 
     Returns the root when this process created it and so must remove it, or None when it
     inherited one. Every returned or exported path is resolved: on Windows, TEMP can be an 8.3
@@ -89,6 +96,9 @@ def start_run(environ=os.environ):
     else:
         created = root = _create_root(Path(tempfile.gettempdir()).resolve())
         environ[RUN_ROOT_VAR] = str(root)
+    if environ.get(WORKER_VAR):
+        root = root / environ[WORKER_VAR]
+        root.mkdir(exist_ok=True)
     tempfile.tempdir = str(root)
     # tempfile reads TMPDIR first, then TEMP, then TMP. Windows programs read TEMP and TMP.
     always = ("TEMP", "TMP") if os.name == "nt" else ("TMPDIR",)

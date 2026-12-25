@@ -83,6 +83,25 @@ def test_grammar_directives_match_the_plan_build_docstring():
     assert missing == []
 
 
+TURN_KEYS = ("turn extra calls", "turn dispatches")
+
+
+def bodies_format_section():
+    """The docstring text from "Bodies format." up to the next labelled section."""
+    doc = plan_build_docstring()
+    assert doc, "no module docstring in " + str(PLAN_BUILD)
+    return doc[doc.index("Bodies format.") : doc.index("Discovery: ")]
+
+
+def test_grammar_and_docstring_both_name_the_turn_estimate_markers():
+    match = GRAMMAR_RE.search(script_text())
+    assert match, "BODIES_GRAMMAR array not found in " + str(SCRIPT)
+    section = " ".join(bodies_format_section().split())
+    for key in TURN_KEYS:
+        assert key in match.group(1), "BODIES_GRAMMAR does not name " + key
+        assert key in section, "the Bodies format section does not name " + key
+
+
 def phase_titles():
     match = PHASES_RE.search(script_text())
     assert match, "meta.phases array not found in " + str(SCRIPT)

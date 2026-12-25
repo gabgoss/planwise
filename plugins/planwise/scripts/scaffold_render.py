@@ -1223,15 +1223,43 @@ def _t_per_type_lint(lines, i, env):
     return ([sub_line(lines[i], env, {"per_type_lint_cmd": D(value)})], 1)
 
 
+def _t_size_gate(lines, i, env):
+    """The measured output-size gate, with the task's markdown Outputs as its paths.
+
+    The template gives the heading, a blank line and one row. A session `Outputs/` path is
+    written from the run-time plan root, because the gate runs from the project root. A task
+    that writes no markdown file gets no section: the three lines and the blank line after
+    them are dropped. A template with another layout is declined, so no other line is lost.
+    """
+    if i + 2 >= len(lines) or "{size_gate_files}" not in lines[i + 2]:
+        return None
+    folder = f"{_PLAN_ROOT}/{session_dir(env.sprint, env.session)}"
+    paths = []
+    for output in env.task["outputs"]:
+        text = plain_path(_clean_file_cell(output))
+        while m := _QUALIFIER_RE.search(text):
+            text = text[:m.start()].rstrip("/")
+        if text.lower().endswith(".md"):
+            paths.append(f"{folder}/{text}" if is_outputs_path(output) else text)
+    if not paths:
+        consume(env, lines, i, 3, "inert")
+        return ([], 4 if i + 3 < len(lines) and not lines[i + 3].strip() else 3)
+    # The shell must expand a glob, and the script does not, so a glob goes unquoted.
+    files = " ".join(path if set("*?[") & set(path) else f'"{path}"' for path in paths)
+    return ([lines[i], lines[i + 1], sub_line(lines[i + 2], env, {"size_gate_files": D(files)})], 3)
+
+
 TASK = [
     H(r"\*\*Token Budget:\*\*", h_field("token_budget", drop_if_absent=True)),
     H(r"\*\*Runs In:\*\*", h_field("runs_in", drop_if_absent=True)),
     H(r"\*\*Cross-Sprint Refs:\*\*", h_field("cross_sprint_refs", drop_if_absent=True)),
+    H(r"\*\*Blind To:\*\*", h_field("blind_to", drop_if_absent=True)),
     H(r"\*\*Depends On:\*\*", t_depends),
     H(r"\*\*Output:\*\*", t_output),
     H(r"\| 1 \| \{file path\}", t_context_rows),
     H(r"\*\*Context subtotal:\*\*", t_subtotal),
     H(r"\| `\.py` \| `\{per_type_lint_cmd\}", _t_per_type_lint),
+    H(r"### Measured Output-Size Gate", _t_size_gate),
 ]
 
 

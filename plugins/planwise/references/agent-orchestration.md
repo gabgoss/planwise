@@ -368,7 +368,7 @@ A team here means a group of named reviewers that the main conversation spawns. 
 > ```
 > Agent(subagent_type: "planwise:task-runner", prompt: ...)
 > ```
-> CORRECT — pass `run_in_background: false`, which is harmless where a build offers the property, and read the mode from the launch result:
+> CORRECT — pass `run_in_background: false`, which is harmless where a build offers the property, and read the mode from the launch result. A launch acknowledgement is not a return, per [Part 4](agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md) §1.30.2:
 > ```
 > Agent(subagent_type: "planwise:task-runner", run_in_background: false, prompt: ...)
 > ```

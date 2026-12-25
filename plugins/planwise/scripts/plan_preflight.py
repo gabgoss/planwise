@@ -55,7 +55,7 @@ NEXT_WORKFLOW = ("when the Workflow tool is listed and the plan_size step did no
 NEXT_WORKFLOW_FALLBACK = ("if the plan_size step did not route the plan inline and the Workflow tool cannot launch (the plan handler's Fallback sentence lists "
                           "each case), dispatch "
                           "planwise:plan-author once per session in order (Agent tool, run_in_background: false), "
-                          "as the delegated mode does")
+                          "as the delegated mode does, and wait for its hand-back before the next session")
 # Both agent routes, on every path: main, fallback, opt-in and re-dispatch.
 NEXT_RUNS = ("when the plan has a notes file, record under its ## Authoring Runs the route, each plan-bodies workflow launch with its run id "
              "and each plan-author dispatch when it happens, as the plan handler's size gate says. The Output "
@@ -183,7 +183,7 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
                  f"{mode} and agents {{{AGENTS_KEY.get(mode)}}}. Print it again when a later step changes the route")
     if mode == "delegated":
         dispatch = ("for each session in order, dispatch planwise:plan-author once (Agent tool, "
-                    f"run_in_background: false), writing {session_bodies}")
+                    f"run_in_background: false), writing {session_bodies}, and wait for its hand-back before the next session")
         steps = [
             keys,
             size_gate,

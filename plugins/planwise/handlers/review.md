@@ -166,7 +166,7 @@ Agent(
 )
 ```
 
-3. Spawn no reviewer until the agent has returned with a hand-back ending "Discovery complete". `{FactSheetPath}` and every part path its index lists must exist. A notice that the agent stopped with background work still running is not a return: wait, then re-check. If the pass returned without them, re-spawn once; if it fails again, continue the review with `{FactSheetPath}` recorded as **unavailable** and say so in the report — reviewers then measure their own counts and state that they did. Surface a `LEFTOVER_PROCESS:` line other than `none` to the user in the report.
+3. Spawn no reviewer until the agent has returned with a hand-back ending "Discovery complete". `{FactSheetPath}` and every part path its index lists must exist. A notice that the agent stopped with background work still running is not a return: wait, then re-check. A launch acknowledgement is not a return either, per `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30.2. If the hand-back arrived without them, re-spawn once; if it fails again, continue the review with `{FactSheetPath}` recorded as **unavailable** and say so in the report — reviewers then measure their own counts and state that they did. Surface a `LEFTOVER_PROCESS:` line other than `none` to the user in the report.
 
 4. Pass `{FactSheetPath}` into every reviewer spawn prompt (see [Reviewer Prompt Template](#reviewer-prompt-template) element 8).
 

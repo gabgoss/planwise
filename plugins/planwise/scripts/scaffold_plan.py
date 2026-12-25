@@ -93,9 +93,10 @@ optional and takes the default shown. Any key not listed here is a lint error.
                numbers, or literal strings such as "cross-session: <id>"),
                outputs* (list of paths), required_context* (list of typed rows,
                below), token_budget (absent: the field line is dropped),
-               cross_sprint_refs (absent: dropped), runs_in (absent: dropped;
-               "main session, because step {n} {cause}" for a task whose step n
-               needs the main session, as lint_plan_strategy.RUNS_IN_RE reads it),
+               cross_sprint_refs (absent: dropped), blind_to (a one-line string;
+               absent: dropped), runs_in (absent: dropped; "main session,
+               because step {n} {cause}" for a task whose step n needs the main
+               session, as lint_plan_strategy.RUNS_IN_RE reads it),
                optional_sections ([] - task-file OPTIONAL sections to keep)
 
     Required Context rows. The task-file template carries three row forms (a
@@ -440,7 +441,7 @@ SCHEMA = {
                 {"optional_sections"}),
     "task": ({"number", "name", "title", "agent", "estimate_k", "depends_on",
               "outputs", "required_context"},
-             {"token_budget", "cross_sprint_refs", "runs_in", "optional_sections"}),
+             {"token_budget", "cross_sprint_refs", "blind_to", "runs_in", "optional_sections"}),
     "rc:path": ({"priority", "path", "kib", "tokens_k", "purpose"}, {"kind"}),
     "rc:span": ({"kind", "priority", "path", "span", "kib", "tokens_k", "purpose"}, set()),
     "rc:command": ({"kind", "priority", "command", "lines", "bytes", "kib", "tokens_k", "purpose"}, set()),
@@ -607,6 +608,14 @@ def _lint_tasks(tasks, ew, opt, root, errors):
             errors.append(
                 f"{tw}: 'runs_in' must read \"main session, because step {{n}} {{cause}}\" with a cause of "
                 f"{', '.join(RUNS_IN_CAUSES)}, got {json.dumps(runs_in, ensure_ascii=False)}"
+            )
+        blind_to = t.get("blind_to")
+        if blind_to is not None and not (
+            isinstance(blind_to, str) and blind_to.strip() and blind_to.splitlines() == [blind_to]
+        ):
+            errors.append(
+                f"{tw}: 'blind_to' must be a one-line string such as \"01, census:{{name}}\", "
+                f"got {json.dumps(blind_to, ensure_ascii=False)}"
             )
         if t["agent"] not in AGENTS:
             errors.append(f"{tw}: 'agent' must be Opus, Sonnet or Haiku, got {json.dumps(t['agent'])}")

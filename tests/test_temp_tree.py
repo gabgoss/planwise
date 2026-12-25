@@ -72,6 +72,22 @@ def test_a_child_uses_the_inherited_root_and_does_not_own_it(system_temp, tmp_pa
     assert inherited.exists()
 
 
+def test_no_worker_sees_the_config_of_another_worker(system_temp, tmp_path):
+    from config_loader import find_config_upward
+
+    root = tmp_path / "run"
+    root.mkdir()
+    folders = []
+    for worker in ("gw0", "gw1"):
+        environ = {temp_tree.RUN_ROOT_VAR: str(root), temp_tree.WORKER_VAR: worker}
+        assert temp_tree.start_run(environ) is None
+        assert environ[temp_tree.RUN_ROOT_VAR] == str(root)  # a child of the worker joins the same run
+        folders.append(Path(tempfile.mkdtemp()))
+    (folders[0] / "config.yaml").write_text("project:\n  name: other\n", encoding="utf-8")
+    assert find_config_upward(folders[1], stop_at=root) is None
+    assert find_config_upward(Path(tempfile.mkdtemp(dir=folders[0].parent)), stop_at=root)  # the control: a sibling is read
+
+
 def test_a_root_that_is_gone_is_replaced(system_temp, tmp_path):
     environ = {temp_tree.RUN_ROOT_VAR: str(tmp_path / "gone")}
     root = temp_tree.start_run(environ)

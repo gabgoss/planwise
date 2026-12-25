@@ -360,6 +360,8 @@ Before starting ANY session, verify:
 After completing a session:
 
 > [!checklist] Post-Session Validation
+> A `session end` gate holds the closeout, the commit and the push. It is an Orchestration `## User-Action Gate` row whose Blocks Task names `session end`. Until its Recovery row reads `RATIFIED`, set no status to COMPLETE, close no backlog item and do not commit (`handlers/run.md`, "Session-end gate" under Phase 4).
+>
 > - [ ] All tasks marked COMPLETE in Recovery
 > - [ ] If session produced code changes and `/code-review` has not already been run on all changed files, run `/code-review` to review for reuse, quality, and efficiency
 > - [ ] Summary file created in Outputs/

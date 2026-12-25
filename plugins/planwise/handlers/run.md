@@ -215,7 +215,7 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 > [!binding] Re-measure every census row at the session base before CONFIRM
 > When the orchestration file holds a Session Start Census, re-run each row's command at the session base. Write `CENSUS {name} = {value} (scaffold {value}; {artifact} at {commit}; {date})` to Recovery Key Findings for each row.
 >
-> A `halt` row whose value moved is a structural finding (Step 1.2a). A `substitute` row's session-base value goes into the `Census:` line of each spawn prompt whose task gate names it, and a runner never reads Recovery. A `pinned` row's scaffold value goes there instead. Its Recovery line carries that value after the `=` and reads `pinned; re-measure` in place of `scaffold`. A moved `pinned` value is no finding.
+> A `halt` row whose value moved is a structural finding (Step 1.2a). A `substitute` row's session-base value goes into the `Census:` line of each spawn prompt whose task gate names it, and a runner never reads Recovery. A row that a task's `**Blind To:**` names stays out of that task's Census line. A gate of that task that names the row is a Step 1.2a structural finding. A `pinned` row's scaffold value goes there instead. Its Recovery line carries that value after the `=` and reads `pinned; re-measure` in place of `scaffold`. A moved `pinned` value is no finding.
 >
 > Under DIRECT or INLINE execution the session keeps the values in context and reads Recovery only on a resume. See `references/verify-before-cite.md` §9.B.24.
 
@@ -223,7 +223,7 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 
 > [!binding] Read every cross-sprint consumed value from the producing session before CONFIRM
 > For each sprint-plan `## Consumes` row whose Consuming Task is in this session, read the producing session's Recovery `## Session Commit Pin` and `## Files Modified`. Run the row's Read Command against that commit. Write `CONSUMES {Name} = {value} (producer {task} at {commit}; {date})` to Recovery Key Findings.
-> Then put `{Name}={value}` in the `Census:` line of each spawn prompt whose task names `{census:<Name>}`.
+> Then put `{Name}={value}` in the `Census:` line of each spawn prompt whose task names `{census:<Name>}`. A value that a task's `**Blind To:**` names stays out of that task's Census line. A gate of that task that names it is a Step 1.2a structural finding.
 > A `-` pin, a producing task that is not COMPLETE, a read that errors or prints nothing, or a failed Consumer Asserts check is a Step 1.2a structural finding. Do not dispatch and do not default the value. See `references/task-file-and-tracking-requirements.md` §9.
 
 ### Step 1.1f: OUTSIDE-WRITER RE-TAKE
@@ -244,7 +244,7 @@ In an auto run, an `**Orchestrator:**` line that holds this run's owner token ta
 
 ### Step 1.2: CONFIRM
 
-Output the confirmation block. See [examples/confirmation-block.md](../examples/confirmation-block.md) for correctly formatted examples (standard, multiple files, fresh session, recovery, and structural-finding variants).
+Before this block, run the `blind` check for every task (Step 3.2, addendum 1). Then output the confirmation block. See [examples/confirmation-block.md](../examples/confirmation-block.md) for correctly formatted examples (standard, multiple files, fresh session, recovery, and structural-finding variants).
 
 > [!template] Context Confirmation
 > ```
@@ -367,6 +367,7 @@ Read the orchestration's `## Execution Strategy` section.
 > [!decide] Execution Mode Dispatch
 > | Declared Mode | Behavior |
 > |---------------|----------|
+> | **Blind task, any mode** | A task whose `**Blind To:**` header lists an entry, or whose `BLIND {task} = {entries}` line CONFIRM wrote to Recovery, runs in a fresh `planwise:task-runner` as a sequential DELEGATED dispatch with the BLIND DISPATCH block, also under DIRECT or a missing Execution Strategy. Never execute it in this window: Step 1.1d has already put the census values here. A task with a `**Blind To:**` entry and a `**Runs In:** main session` line cannot run blind: the `blind` check prints `conflict:` for it, a Step 1.2a structural finding, and the user removes one of the two lines. Until then, dispatch nothing for that task. |
 > | **DIRECT** | Execute the task yourself. Read all Required Context listed in the task file. Follow the task's Execution Steps. |
 > | **DELEGATED** | You are the ORCHESTRATOR. Launch `planwise:task-runner` agent. Do NOT read task Required Context yourself, except a task whose `**Runs In:**` line says main session: Execute that task yourself, as in DIRECT Mode. |
 > | **Missing** | Treat as DIRECT. Warn user: "Execution Strategy not declared -- defaulting to DIRECT mode." |
@@ -382,7 +383,7 @@ Read the orchestration's `## Execution Strategy` section.
 
 You are the ORCHESTRATOR. Choose dispatch mode for the current dependency layer (tasks whose `Depends On` are all COMPLETE): **Sequential** for 1-2 tasks, or when any task in the layer targets a file another layer task also targets (output-file collision); **Parallel** for 3+ tasks with no inter-dependencies and disjoint output files.
 
-A task whose `**Runs In:**` line says main session is never dispatched: you run it, after the other tasks of its layer return (`references/session-plan-requirements.md` § Execution Strategy (Set by Planner)). Dispatch every other task to `planwise:task-runner`. The choice between Sequential and Parallel counts only the dispatched tasks.
+A task whose `**Runs In:**` line says main session is never dispatched: you run it, after the other tasks of its layer return (`references/session-plan-requirements.md` § Execution Strategy (Set by Planner)). Dispatch every other task to `planwise:task-runner`. The choice between Sequential and Parallel counts only the dispatched tasks. A blind task never joins a parallel batch: dispatch it alone, and leave it out of that count.
 
 Before dispatching, read the DELEGATED dispatch discipline for the sections each part holds:
 
@@ -396,7 +397,7 @@ Before dispatching, read the DELEGATED dispatch discipline for the sections each
 - `references/measure-from-the-record.md` — when a recovered reply is synthesised or a permission result is graded: the synthesis is provisional, and a denial is scored on `permission_denials`, never on `is_error` alone.
 - `references/measure-artifact-identity.md` — when a runner and the orchestrator disagree about what a file says, or a read-only layer runs while another session may write the tree: triangulate line numbers, pin content hashes, and at close commit only what this session wrote.
 
-The spawn prompt is the Orchestration's `## Spawn-Prompt Skeleton`, filled once per task. Replace each `{placeholder}` with the task's value and keep every other line, including the numbered HARD CONSTRAINTS and the SCOPE BOUNDARY. The skeleton states the single-task scope in three positions, so the scope holds against a session-scoped identity that would outrank a single mention. When the Orchestration has no skeleton (a plan scaffolded before the rule), fill the skeleton in `{plugin_root}/templates/orchestration.md` instead. Pass the filled text as `prompt`:
+The spawn prompt is the Orchestration's `## Spawn-Prompt Skeleton`, filled once per task. Replace each `{placeholder}` with the task's value and keep every other line, including the numbered HARD CONSTRAINTS and the SCOPE BOUNDARY. The exception is what the skeleton says to omit: each line whose note says to omit it when that note applies, the Notice's filler line, the Resume clause on a first dispatch, and the whole Operational Ceiling Notice when no threshold applies. Fill `Permitted per Execution Step` and `Decision branches` from the task file's Execution Steps. On the `Base commit:` line, name the base as the task's gates name it, which is `{Abbrev}_S{XX}_BASE` in a plan scaffolded from the current template. Give it the value in force for the session, per `references/gate-diff-baseline-pinning.md` section 8.6. The agent guard refuses a prompt that keeps a placeholder or lacks a canonical HARD CONSTRAINT, so follow its refusal text and dispatch again. The skeleton states the single-task scope in three positions, so the scope holds against a session-scoped identity that would outrank a single mention. When the Orchestration has no skeleton (a plan scaffolded before the rule), fill the skeleton in `{plugin_root}/templates/orchestration.md` instead. When the Orchestration's numbered HARD CONSTRAINTS are older than that template's, use the template's numbered items, filled for the task. Pass the filled text as `prompt`:
 
 ```
 Agent(
@@ -408,11 +409,12 @@ Agent(
 )
 ```
 
-Three addenda go on top of the filled skeleton:
+Four addenda go on top of the filled skeleton:
 
-1. **Recovery file.** On sequential dispatch only, add `Recovery file: {recovery-file-absolute-path}` under `Output directory:`.
+1. **Recovery file.** On sequential dispatch only, add `Recovery file: {recovery-file-absolute-path}` under `Output directory:`. A blind task never gets the line. Give it the BLIND DISPATCH block below in its place, and write its task row IN_PROGRESS before the dispatch. Its prompt relays no earlier task's finding, flag row or Recovery text, and leaves out every value its entries name. Before CONFIRM, run `python -B "{plugin_root}/scripts/dispatch_preflight.py" blind --candidate {task file} --recovery {recovery file}` for every task, after Steps 1.1d and 1.1e. Each `undeclared:`, `withheld:`, `holds:`, `unresolved:` or `conflict:` line is a Step 1.2a structural finding. The user declares the entries (write `BLIND {task} = {entries}` to Recovery), changes the row or the task file, or accepts a row, or one `holds:` line by its `{file}:{line}` (write `BLIND-ACCEPT {task} {row or file:line}` to Recovery Scope-Expansion Decisions). `{task}` is the task id, and the check reads both lines from `--recovery`. Before each blind spawn, write the filled prompt to `{session Outputs}/{task-id}-blind-prompt.md` and run the check again with `--prompt`. Pass `--env-source {file}` when the ENVIRONMENT DISCIPLINE paths came from a file other than `{project root}/CLAUDE.md`, and name the same file on the block's `Environment source:` line. A blind prompt takes no other line: a path rule the task needs and a drifted `Outputs/` name go into the task file as a Required Context row, not into the prompt. Exit 1 means do not dispatch. Exit 2 means the check did not run, so do not dispatch either.
 2. **Environment discipline.** When the project declares an isolated environment (Config Gate), add the block below. Emit the interpreter, linter and runner paths in the platform-matched form (POSIX `./.venv/bin/{tool}` or Windows `.\.venv\Scripts\{tool}.exe`), never both.
 3. **First-spawn diagnostic.** On the session's FIRST dispatch only, add the probe lines below.
+4. **Write-by line.** On every dispatch, add the line below. `{W}` is the `80 percent` figure that `python -B "{plugin_root}/scripts/turn_estimate.py" {task file}` prints, or the limit minus the write phase's cost when that is lower, for a transcript-reading or proof-loop task (`references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.5). The script prints the figure on its error line too, when it cannot read the task's estimate line.
 
 ```
 ## ENVIRONMENT DISCIPLINE
@@ -425,7 +427,7 @@ default, not this project's environment:
   linter:       {env-linter-path}
   test/notebook runner: {env-runner-path}
   (each project-relative, in a form an allow entry grants)
-Confirm connectivity/setup with `{env-interpreter-path} {project-precheck}`
+Confirm connectivity/setup with {env-interpreter-path} {project-precheck}
 BEFORE doing dependent work.
 
 First-spawn diagnostic — run one probe per tool class this task invokes.
@@ -434,6 +436,33 @@ inside the project environment:
   {env-interpreter-path} -c "import sys; print(sys.executable)"
   {env-linter-path} --version
   {env-runner-path} --version
+```
+
+```
+Write by tool call {W}: write every file on this task's Output line, and in
+sequential mode this task's Recovery row, by your {W}th tool call, even if
+steps remain. Write a figure you have not found yet as `unmeasured (reason)`.
+Then finish the remaining steps and update those files.
+```
+
+The BLIND DISPATCH block:
+
+```
+## BLIND DISPATCH — Recovery Handling
+This task must stay blind to: {entries}.
+Withheld paths: {the withheld paths the blind check prints, or none}
+Environment source: {the file the ENVIRONMENT DISCIPLINE paths came from, or none}
+Do NOT read, edit, or write the Recovery file or a withheld path, even where a
+task step tells you to: this block supersedes that step.
+The orchestrator writes this task's Recovery entries from your status block.
+No earlier task's finding is relayed to you, and no later message will relay one.
+Return your completion as the structured status block in your FINAL message.
+
+## Status Block delivery (REQUIRED)
+If your harness returns your final message to the orchestrator (a subagent
+hand-back), make the status block that final message and do not also call SendMessage.
+Otherwise deliver it by calling the SendMessage tool with to="main".
+Plain-text output then does NOT reach the orchestrator.
 ```
 
 **Plugin root:** Read `plugin_root` from `config.yaml` at dispatch and write it as the `Plugin root:` line of every spawn prompt. The value never comes from a path inside a task file.
@@ -474,6 +503,7 @@ After each task completes (DIRECT or DELEGATED, sequential):
 
 1. **Recovery file** -- update immediately:
    - Mark task COMPLETE with timestamp
+   - For a blind task, take its key findings from `KEY_FINDINGS` and its files modified from `OUTPUT_FILES` in its status block
    - Add key findings to "Key Findings" section (re-file a bullet naming another session's file as a `Cross-Task Coordination Flags` row before the next dispatch, and before propagating a finding test its stated mechanism against its count and tag a failing one `CONTESTED`, per `references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md` "A Flag's Stated Mechanism Is Tested Against Its Count")
    - Apply each `NAME CORRECTION:` bullet, and each new name approved through a `BRIEF COLLISION`, to the register row, its Sprint Plan copies and every task file of this session, before the acceptance gates and the next dispatch (same file, "A Name Correction Is Applied Before the Next Dispatch")
    - Add files modified to "Files Modified" section
@@ -481,13 +511,13 @@ After each task completes (DIRECT or DELEGATED, sequential):
    - Update "Current Step" to next task number
    - User-gate `ROUTE/FLAGS`: log `GATE_PENDING: {value}` before any commit, push, or question
 2. **(Track B) Task list** -- update status: `TaskUpdate(taskId: "{id}", status: "completed")`
-3. **Verify output** -- confirm expected output files were written (if applicable), then measure them: `python "{plugin_root}/scripts/measure_files.py" {output files...}` -- compare against the task's declared output token budget (>20% deviation is a review signal per `references/agent-orchestration-delegated.md` §1.4), and any runner-read generated artifact reporting WARN/OVER is split per the Multi-Part convention before the task is accepted
-4. **Verify structure** -- if the task's Expected Output declared required headings or table-column headers, grep the produced file for every one of them; on a miss, resume the same runner with a single corrective instruction rather than accepting and reconciling downstream, unless it is past the size ceiling in `agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.7 (then dispatch a fresh runner per that section)
+3. **Verify output** -- confirm expected output files were written (if applicable), then run `python "{plugin_root}/scripts/check_expected_output.py" --task {task file} --output {output files...}`, leaving out a file the task deleted -- exit 1 means their summed tokens miss the task's Context subtotal `(output)` figure by over 20% (a review signal per `references/agent-orchestration-delegated.md` §1.4). Exit 2 means nothing was compared: record that, never a pass, and where no file lines printed, run `measure_files.py` on the files. When a file existed before the task ran, record that nothing was compared, whatever the exit code. Any runner-read generated artifact reporting WARN/OVER is split per the Multi-Part convention before the task is accepted
+4. **Verify structure** -- if the task's Expected Output declared required headings or table-column headers, grep the produced file for every one of them; on a miss, resume the same runner with a single corrective instruction rather than accepting and reconciling downstream, unless it is past the size ceiling in `agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.7 (then dispatch a fresh runner per that section) (for a blind runner, send only the fixed messages of Step 3.4)
 5. **Resolve gated conditional branches** -- when a gating task completes, resolve every conditional branch it was gating. Runs at post-task reconciliation, not at scaffold time -- the measurement does not exist at scaffold time, which is why the branch was written conditionally. Procedure: (1) re-read the completed task's output against every downstream task file that declared it as a dependency; (2) grep those task files for conditional language:
    ```bash
    grep -nEi "if the probe|expect .* if|unless|otherwise|print rather than assert|if .* found" {session_dir}/*-Task-*.md
    ```
-   (3) resolve each hit from the landed measurement and write the resolved branch in as a binding contract, with the evidence inline. The routed branch survives a session halt.
+   (3) resolve each hit from the landed measurement and write the resolved branch in as a binding contract, with the evidence inline. The routed branch survives a session halt. Write no branch and no evidence into a task file whose `**Blind To:**` names the completed task: a branch that task needs is a Step 1.2a structural finding.
 6. **Self-containment grep gate (BINDING when the task authored or modified a content-bearing artifact):** if the task's declared output touches a rule, agent, skill, or handler file, run the grep from [`references/artifact-self-containment.md` §4](../references/artifact-self-containment.md#4-mechanical-verification) on the produced files. It MUST return zero matches. On a match, do NOT mark the task complete: re-dispatch the runner with the grep output requesting the cited content be inlined, or open a follow-up task. A task whose output touches ONLY bookkeeping artifacts skips this gate (exempt zones: [§4.1](../references/artifact-self-containment.md#41-what-the-grep-deliberately-does-not-cover)).
 7. **Session-length checkpoint** -- evaluate the configured thresholds now that Recovery is current, and on a trip recommend a session boundary. See [Step 3.5](#step-35-session-length-checkpoint). It observes and recommends; it never halts the loop on its own.
 8. **THEN** proceed to next task — after the layer-edge stop gate below, when it applies.
@@ -539,6 +569,9 @@ In an auto run, a BLOCKED task files a candidate in place of item 4, independent
 3. **Alive** → wait, or steer the existing runner with a message (`agent-orchestration-delegated.md` §1.7, §1.10). Do not replace it, and do not write to anything it owns (`agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.26).
 4. **Stalled** → resume the SAME agent per `agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17, never a fresh one, while the runner is inside the size ceiling in §1.17.7. Past the ceiling, or for a new round of work, dispatch a fresh runner per §1.17.7.
 5. **Genuinely dead** → re-dispatch, and put two things in the replacement's brief: an inventory of what the dead runner left on disk marked **UNVERIFIED**, and the frozen-snapshot self-check from `agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30 (compare the inventory against live modification times before the first write, and HOLD if anything moved).
+
+For a blind runner, send only one of three fixed messages: the status-block re-request of Step 3.3; the resume directive `You stopped before your task finished: no status block, and your last message reads as unfinished. Resume the task yourself, with your own tool calls. Do not dispatch another agent.`; or `Your output lacks the required heading {heading}. Add it, then return your status block.` with a heading from the task file's Required headings. Never steer a blind runner with free text: dispatch a fresh one with the checked prompt instead. The UNVERIFIED inventory lists only paths on its Output line, and goes into the task file's Notes for Agent.
+
 6. Record which branch fired in Recovery, with the measurement that settled it — not the conclusion alone.
 
 ### Step 3.5: Session-Length Checkpoint
@@ -578,6 +611,8 @@ In an auto run, a trip writes the resume state of item 2, skips item 3 and close
 ## Phase 4: Post-Session Integration
 
 After all tasks complete (or all non-blocked tasks complete), settle an open name correction first (Step 3.1, item 6). Then:
+
+**Session-end gate.** If the Orchestration carries `## User-Action Gate`, find each row whose Blocks Task names `session end`. That gate holds all of Phase 4: the closeout, the commit and the push. While its row in the Recovery `## User-Action Gate` table reads `OPEN`, or that table holds no row for it, log `GATE_PENDING: {gate}` in the Change Log, hand the user the row's Hands the User document, and stop for the answer before Step 4.0. With no answer, do what the row's No Answer cell says. A row that reads `REJECTED` stops the session and reports the gate. Session Status stays `IN_PROGRESS`, so a later run of this Orchestration enters Phase 4 again.
 
 ### Step 4.0: Prior-Sprint Outputs Guard
 
@@ -782,7 +817,7 @@ git push
 
 **Rules:**
 - Stage specific files -- never use `git add .` or `git add -A`
-- After the push, record SHA and push state in the Session Commit Pin, before any user gate
+- After the push, record SHA and push state in the Session Commit Pin, before any user gate that follows the commit. A `session end` gate comes before Phase 4: see "Session-end gate"
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
 - Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**

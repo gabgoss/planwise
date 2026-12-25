@@ -75,6 +75,7 @@ WARN_ALLOWLIST = frozenset({
     "scaffolding-hygiene.md",                                  # about 22,119; crossed the warn line when the skip_review override was added to section 11
     "destructive-change-requirements.md",                      # about 22,459; crossed the warn line when section 10.13 was added
     "upgrade-Part-3-BannerAndConflictResolution.md",           # about 22,059; crossed the warn line when the item-findings banner lines were added
+    "plan-Part-2-GatherAndGenerate.md",                        # about 22,065; crossed the warn line when the requirements capture and the launch-acknowledgement sentences met in one merge
 })
 # 2026-11-14: review.md and upgrade.md were added to WARN_ALLOWLIST after the pin above; both measure WARN.
 # 2026-11-18: verify-before-cite.md was added after the pin above; it measures WARN.
@@ -86,6 +87,7 @@ WARN_ALLOWLIST = frozenset({
 # 2026-12-12: scaffolding-hygiene.md was added to WARN_ALLOWLIST; the skip_review override took it over 22,000 tokens (WARN).
 # 2026-12-24: destructive-change-requirements.md was added to WARN_ALLOWLIST; section 10.13 took it to about 22,459 tokens (WARN). Split it before the next section.
 # 2026-12-24: upgrade-Part-3 was added to WARN_ALLOWLIST; two banner lines took it to about 22,059 tokens (WARN). Split it before the next addition.
+# 2026-12-25: plan-Part-2-GatherAndGenerate.md was added to WARN_ALLOWLIST; the merge of two changes took it to about 22,065 tokens (WARN). Split it before the next section.
 
 # OVER_EXEMPTIONS pinned @ becccfe10f08ea60e0abe67cab4fd965b4ca2954 (2026-10-20); tokens from CRLF-normalized bytes (checkout-independent)
 # Guards READ_PAGE_CAP_TOKENS (25,000). An exempted file must still measure OVER.

@@ -52,7 +52,7 @@ Throughout this section `$BASE` stands for the sprint's own recorded `{ABBREV}_S
 > # revert at a path this session did not write (read-confirm-act-protocol.md §1.5).
 > # Do NOT pin over a dirty scope — the base would already carry work this sprint did not do,
 > # and every gate scoped to it would inherit that work as its own.
-> {ABBREV}_S{NN}_BASE=$(git -C <repo> rev-parse HEAD)
+> git -C <repo> rev-parse HEAD   # record {ABBREV}_S{NN}_BASE=<the printed SHA>
 > ```
 > Record the name, the value, and the recording task in the session Recovery file's Key Findings. That record is the **first write of the session** — before any edit. A base pinned after an edit already contains it, so every gate scoped to that base is blind to the one change it was written to check, and reports empty for the reason that makes an empty result worthless.
 
@@ -137,7 +137,7 @@ Keep the plain diff for a tracked-only check such as "this file is unchanged". A
 [ERROR] Diff-scoped gate not baseline-pinned
 File: {task file path} | Location: Verification Commands / Success Criteria step {n}
 Issue: Gate runs `git diff` with {no recorded base | `HEAD` as the operand | no `--` path scope | a base no task in the sprint records | a `--name-only` listing with no `git ls-files --others` union, so a never-staged new file never appears}; it reads the whole working tree, so pre-existing uncommitted work fails the sprint (false FAIL) and added lines the sprint never wrote are attributed to it (false PASS)
-Fix: Pin `{ABBREV}_S{NN}_BASE=$(git -C <repo> rev-parse HEAD)` in the sprint's first repo-touching task behind an empty-`git status --porcelain -- <write paths>` precondition, record it in Recovery Key Findings before the first edit, and rewrite the gate as `git diff $BASE -- <paths>` per references/gate-diff-baseline-pinning.md §8, and join `git ls-files --others --exclude-standard -- <paths>` for a `--name-only` listing | Confidence: HIGH
+Fix: Run `git -C <repo> rev-parse HEAD` and record `{ABBREV}_S{NN}_BASE=<the printed SHA>` in the sprint's first repo-touching task behind an empty-`git status --porcelain -- <write paths>` precondition, record it in Recovery Key Findings before the first edit, and rewrite the gate as `git diff <the printed SHA> -- <paths>` per references/gate-diff-baseline-pinning.md §8, and join `git ls-files --others --exclude-standard -- <paths>` for a `--name-only` listing | Confidence: HIGH
 ```
 
 ### 8.6 A Base Is a Statement About One Moment; Commits After It Inside the Gate's Paths Break Every Delta Gate
@@ -175,8 +175,8 @@ git log --oneline <sprint base>..HEAD -- <the gates' pathspecs>
 > CORRECT — check for intervening commits, then pin the session's own start:
 > ```bash
 > git log --oneline <sprint base>..HEAD -- '<dir>/'        # <hash> (3 new files)
-> SESSION_START=$(git rev-parse HEAD)
-> git diff $SESSION_START -- '<dir>/<prefix>-*.md' | grep -E '^[+-](id|title):'   # empty
+> git rev-parse HEAD                                       # record the printed SHA as the session start
+> git diff <session start SHA> -- '<dir>/<prefix>-*.md' | grep -E '^[+-](id|title):'   # empty
 > ```
 
 **Before-command re-run.** At the same preflight, re-run the Before commands each task file carries and compare each reading with the task's `# pre-edit:` annotation. A changed reading is a structural finding. Three probes cover most drift:

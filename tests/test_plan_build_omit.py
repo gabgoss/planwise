@@ -187,10 +187,11 @@ def test_omit_cuts_the_text_above_the_first_kept_line(tmp_path):
 
 @pytest.mark.parametrize("name", sorted(pb.FIRST_KEPT_LINES))
 def test_omit_first_kept_line_is_still_in_its_template_section(name):
-    assert name in pb.omittable_names(TEMPLATES)["task"]
     lines = sp.extract_body(TEMPLATES / sp.TEMPLATE_FILES["task"]).split("\n")
     levels = pb.heading_levels(lines, DOC_PATTERN)
-    k = next(j for j, level in levels.items() if level > 1 and pb.heading_name(lines[j]) == name)
+    # Success Criteria is REQUIRED, so a spec cannot omit it. Every other kept line sits in a section it can.
+    assert (name in pb.omittable_names(TEMPLATES)["task"]) == (name != "Success Criteria")
+    k = next(j for j, level in levels.items() if level in (2, 3) and pb.heading_name(lines[j]) == name)
     section = lines[k + 1:pb.span_end(levels, k, len(lines))]
     assert any(ln.startswith(pb.FIRST_KEPT_LINES[name]) for ln in section), name
 
@@ -425,6 +426,47 @@ def test_apply_a_section_body_stops_at_the_first_kept_line(tmp_path, capsys, ind
     assert any(after in ln for ln in lines[site + 2:])
     assert cut not in text
     assert text.count("<!-- FILL: ") == left
+
+
+SIZE_HEADING = "### Measured Output-Size Gate (Required when the Output line names a markdown file)"
+
+
+def _built_with_a_criteria_body(tmp_path, capsys, index):
+    """A build in which S01-01-01 replaces its whole Success Criteria section."""
+    skip = under(index, TASK_DOC, "## Success Criteria")
+    body = "<!-- section: ## Success Criteria -->\n\n- [ ] The rows parse.\n"
+    build = Build(tmp_path, capsys, add_keys(bodies_set(index, skip=skip), TASK_DOC, body))
+    code, out = build.run()
+    assert code == 0, out
+    return build
+
+
+def test_apply_a_criteria_body_keeps_the_measured_size_gate(tmp_path, capsys, index):
+    build = _built_with_a_criteria_body(tmp_path, capsys, index)
+    lines = build.task_file().read_text(encoding="utf-8").split("\n")
+    assert "- [ ] The rows parse." in lines
+    site = lines.index(SIZE_HEADING)
+    assert lines[site + 2].startswith("- [ ] Each markdown file this task writes ")
+    assert '/Outputs/QZX-parse.md"' in lines[site + 2]
+    # The second task writes no markdown file, so it has no such section.
+    assert SIZE_HEADING not in build.task_file(number=2).read_text(encoding="utf-8").split("\n")
+    assert deviations(build.out) == []
+
+
+def test_apply_without_the_kept_line_a_criteria_body_replaces_the_size_gate(tmp_path, capsys, index, monkeypatch):
+    """Known-bad arm: the section body takes the H3 with it once the kept line is gone."""
+    monkeypatch.delitem(pb.FIRST_KEPT_LINES, "Success Criteria")
+    build = _built_with_a_criteria_body(tmp_path, capsys, index)
+    assert SIZE_HEADING not in build.task_file().read_text(encoding="utf-8").split("\n")
+
+
+def test_omit_refuses_the_size_gate_the_render_owns():
+    """The render adds or drops it from the Outputs, so an omission would only break the lint."""
+    name = "Measured Output-Size Gate"
+    assert name in pb.RENDER_OWNED_SECTIONS
+    assert name not in pb.omittable_names(TEMPLATES)["task"]
+    _plan, errors = pb.omit_plan(spec_with_omits(task_omits=[name]), pb.omittable_names(TEMPLATES))
+    assert len(errors) == 1 and name in errors[0]
 
 
 def test_apply_a_section_at_the_end_of_a_doc():

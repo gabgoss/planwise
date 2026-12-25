@@ -42,7 +42,7 @@ Never open with a session-scoped identity (*"You are a task-runner in session {s
 
 **Recovery from a detected over-run — trust but verify.** Do NOT redo the extra work, which is usually genuine. Verify the landed state, then re-dispatch only the incomplete tail. For a large over-run, dispatch **verification-only** runners that read each output, check it against its source artifacts and report discrepancies. N re-executions become N cheaper reads.
 
-**Hook.** `hooks/agent-guard.ts` reports, without blocking, a spawn prompt that lacks one of the three clauses (`You are dispatched to execute ONE task:`, `Execute ONLY`, `Do NOT proceed to task`).
+**Hook.** `hooks/agent-guard.ts` reports, without blocking, a spawn prompt that lacks one of the runner clauses in its `CLAUSES` list, among them the three scope clauses (`You are dispatched to execute ONE task:`, `Execute ONLY`, `Do NOT proceed to task`). At either `agent_guard` value it refuses a spawn prompt that keeps a placeholder of its Orchestration's skeleton or of a dispatch addendum, or lacks a numbered HARD CONSTRAINT of `templates/orchestration.md`, and names each one. A token written inside backticks is literal and passes. `scripts/dispatch_preflight.py prompt` makes the check.
 
 > [!constraint] One Instruction Stating Scope Is Not Scoping
 > WRONG — scope stated once, under a session-scoped opener that outranks it:
@@ -63,15 +63,15 @@ Never open with a session-scoped identity (*"You are a task-runner in session {s
 
 This is the over-run counterpart to §1.7's idle-mid-step wake-up. Both break the one-task-per-dispatch contract — one by doing too little, one by doing too much — and §1.17's diagnosis table covers only the first.
 
-### 1.23.1 Size a single-task brief for the turn cap at scaffold: price proof runs, count write deliverables, budget per-item gates
+### 1.23.1 Size a single-task brief for the turn cap at scaffold: price proof runs, count write deliverables, budget per-item gates, compare the turn estimate
 
-The harness caps a delegated runner by turns, and every Read, Grep, Edit, script and test run is a turn. An estimate that prices reads, output and a working allowance can sit well inside the token window and still run out of turns. Three counts, made when the task is scaffolded, catch the three omissions that caused cap hits.
+The harness caps a delegated runner by turns, and every Read, Grep, Edit, script and test run is a turn. An estimate that prices reads, output and a working allowance can sit well inside the token window and still run out of turns. Four counts, made when the task is scaffolded, catch the four omissions that caused cap hits.
 
 #### Count 1. Price each proof run in the task estimate
 
 - Count each command the brief makes the runner execute once. Count each before/after test pair as two runs. Count each suite run, each battery and each per-file size projection.
 - Price each run at about 3-5K tokens with its output. Write the total as one addend on the Context subtotal: `+ ~{P}K (proof runs: {n} {kind} x ~{price}K, ...)`.
-- Above about 10 runs, split the proofs into their own task. Or name a write-by turn in the spawn prompt, per §1.17.5.
+- Above about 10 runs, split the proofs into their own task. The write-by line every spawn prompt carries (§1.17.5) keeps the output on disk. It does not make the runs fit.
 - §1.17.5 counts per-unit mutation proofs: mutate, run, restore, verify. This count covers single runs. Both apply to one brief.
 - §1.12 gives the tool-call formula. Do not restate it in the brief.
 - Enforced by: `scripts/lint_gate_checks_layers.py` Check 72. It cannot see whether every run is priced.
@@ -131,6 +131,13 @@ above 20: one reader over the file, and native Grep on a named sample
 ```
 
 The figures here (about 4K tokens per run, four deliverables, 20 items) are observations from one harness, not fitted limits.
+
+#### Count 4. Compare the turn estimate per dispatch with the turn limit
+
+- `scripts/turn_estimate.py` counts (Output paths × 2) + Required Context rows + verification commands from the task file.
+- The `**Turn estimate:**` line adds the extra calls that the file cannot show, and the dispatch count.
+- When a task is above 80 percent of the dispatched agent's `maxTurns` per dispatch, split it at a natural seam. When it cannot be split, declare its dispatches.
+- Enforced by: `scripts/lint_gate_checks_layers.py` Check 90. It reads `maxTurns` from `agents/task-runner.md`, checks a file with no estimate line on its derived count, reports an estimate line it cannot read, skips a DIRECT session and a task with a valid `**Runs In:** main session` line, and cannot see a split worded another way.
 
 ## 1.24 Structure Contracts Need a Literal Template, Not Prose
 
@@ -288,7 +295,7 @@ tool name resolves to the platform default, not this project's environment:
   linter:       {env-linter-path}
   test/notebook runner: {env-runner-path}
   (each project-relative, in a form an allow entry grants)
-Confirm connectivity/setup with `{env-interpreter-path} {project-precheck}` BEFORE
+Confirm connectivity/setup with {env-interpreter-path} {project-precheck} BEFORE
 doing dependent work.
 Run every {suite} invocation in the FOREGROUND, with a timeout up to 600000 ms.
 The full suite takes about {N} minutes. Never background it and wait.

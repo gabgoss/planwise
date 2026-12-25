@@ -219,6 +219,7 @@ const BODIES_GRAMMAR = [
   'Write a body only for a key that keys lists. Write no ## line outside a fence. A section body replaces every marker under its heading, so a fill inside that span is a lint error.',
   'Never write a section body over a heading with no marker in keys, except Verification Commands and Plan-Specific Sections.',
   'Where keys lists {O} or {W}, the body is a plain number. A body for a marker a spec key fills is a lint error.',
+  'Where keys lists turn extra calls or turn dispatches, the body is a plain number, digits only. turn extra calls is the tool calls the task file cannot show: 2 for each edit past one per Output path, rereads, proof runs and fixed overhead. turn dispatches is 1, or the number of dispatches a task that cannot be split is planned across.',
   'A section that no template heading covers goes in the body of ## Plan-Specific Sections as an ### H3, only when keys lists that heading for the document.',
 ].join('\n')
 
