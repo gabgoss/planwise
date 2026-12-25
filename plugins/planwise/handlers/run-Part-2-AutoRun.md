@@ -105,10 +105,11 @@ Every site below has one disposition in an auto run. Each row of `references/aut
 | Step 3.5 checkpoint trip | Close with outcome CHECKPOINT |
 | Step 4.0 prior-sprint guard exit 1 | Stop |
 | Step 4.2 lessons question | Existing default: No |
+| Step 4.2.1 release review denied or failed | Candidate, then continue |
 | Step 4.3 closeout refusal after one repair | Stop (`--stop --reason other`). Filing has run, so it adds no candidate |
 | Step 4.5 push refused | Stop (`--stop --reason push-refused`) |
 
-`handlers/run.md` sends an auto run here from ten hook sites. Each hook is one line behind the condition "In an auto run":
+`handlers/run.md` sends an auto run here from eleven hook sites. Each hook is one line behind the condition "In an auto run":
 
 | Hook site | Heading of this file |
 |---|---|
@@ -119,6 +120,7 @@ Every site below has one disposition in an auto run. Each row of `references/aut
 | Step 3.3 Post-Task Update | "Capture" |
 | Step 3.4 Handle Task Failure | "Capture" and "Outcomes" |
 | Step 3.5 Session-Length Checkpoint | "Outcomes" |
+| Step 4.2.1 Release Review | "Filing" |
 | The filing step, after Step 4.2 and before Step 4.3 | "Filing" |
 | Step 4.5 Git Commit, the include list | "Filing" |
 | Step 4.6 Output Completion | "Boundary" |
@@ -131,7 +133,7 @@ Every site below has one disposition in an auto run. Each row of `references/aut
 
 Capture runs only in an auto run. The candidate block, its seven fields and its `label:` first line are defined in `references/auto-run.md` heading "Candidate Block". Classify each finding by heading "Dispositions" of the same file: a bug or a deterministic error is a candidate, and a transient error is retried and reported only.
 
-1. The orchestrator appends candidate blocks to `Outputs/{Abbrev}-S{XX}-{YY}-Candidates-{n}.md` in the session folder, where `{n}` is the attempt number that `--enter` printed. A checkpoint resume keeps its attempt number, so it keeps writing the same file. The orchestrator writes candidates at Step 3.2a, Step 3.3, Step 3.4 and at a Phase 4 script that fails twice before Step 4.2a. A Phase 4 failure after Step 4.2a adds no candidate, because filing has run: stop the run with `--stop --reason other`. The one exception is a refused push at Step 4.5, which stops with `--stop --reason push-refused`.
+1. The orchestrator appends candidate blocks to `Outputs/{Abbrev}-S{XX}-{YY}-Candidates-{n}.md` in the session folder, where `{n}` is the attempt number that `--enter` printed. A checkpoint resume keeps its attempt number, so it keeps writing the same file. The orchestrator writes candidates at Step 3.2a, Step 3.3, Step 3.4, Step 4.2.1 and at a Phase 4 script that fails twice before Step 4.2a. A Phase 4 failure after Step 4.2a adds no candidate, because filing has run: stop the run with `--stop --reason other`. The one exception is a refused push at Step 4.5, which stops with `--stop --reason push-refused`.
 2. A task-runner returns one `CANDIDATE:` bullet in its status block. The bullet names the runner's own per-task candidates file. At Step 3.3, append that file's blocks to this attempt's candidates file.
 3. Set `blocks-session: yes` only when the finding stops a task of this session from completing.
 4. Never open another line of the candidates file with `label:`. The script counts those lines as candidates.
@@ -159,7 +161,7 @@ The backlog phase of the run files nothing. The loop records its own findings wi
 A session closes with one of three outcomes:
 
 - **COMPLETE.** Steps 4.3 to 4.5 run as in a normal run. The resolver names the next session.
-- **INCOMPLETE.** A task is BLOCKED. The session skips Step 4.3. It writes the Recovery `## Session Boundary Note`, commits its work at Step 4.5 and runs "Boundary" with `--outcome=INCOMPLETE`. The run re-enters the same session after the loop. A second INCOMPLETE of the same session stops the run.
+- **INCOMPLETE.** A task is BLOCKED. The session skips Step 4.2.1 and Step 4.3. It writes the Recovery `## Session Boundary Note`, commits its work at Step 4.5 and runs "Boundary" with `--outcome=INCOMPLETE`. The run re-enters the same session after the loop. A second INCOMPLETE of the same session stops the run.
 - **CHECKPOINT.** The session-length checkpoint of Step 3.5 tripped. The session writes the Boundary Note and runs "Boundary" with `--outcome=CHECKPOINT`. The module compacts and resumes the same session. A checkpoint is not an attempt, and it files nothing. The resume keeps the attempt, with its number, its backlog snapshot and its admitted count.
 
 ---

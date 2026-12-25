@@ -33,6 +33,7 @@ Each class of finding has one disposition.
 | Refused tool call | permission denial on a write | File a candidate that carries an open question |
 | Session cannot start | unfilled session, structural finding, foreign owner token | Stop the run and report only |
 | User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Stop the run and report only |
+| Release review that its script skips | the Master Plan names no requirements file | Write the reason into the Summary and report only |
 | Advisory question | lessons prompt | Take the documented default |
 
 A candidate with an open question is filed with `refined: false`. By default the backlog loop excludes such an item. With `context.auto_run_questions` set to `assume`, the script answers each question that names a recommended option, except for the ids that `--boundary --refused` names. A refused tool call is never assumed, so no loop item ever grants itself a permission.
@@ -78,6 +79,8 @@ The script reads three input shapes at the session boundary, exactly as follows:
 The script does not read the `blocks-session:` line from the candidates file. The run handler maps each `yes` candidate to its filed id and passes the ids with `--boundary --blocking <ids>`.
 
 **Filing.** One closeout step files every candidate once, after Step 4.2 and before Step 4.3 of the run handler. It runs the filing path of [backlog-creation-process.md](backlog-creation-process.md), heading "Filing path", with the unattended branch of its heading "The QUESTIONS round-trip". `auto_run.py --admit --count <n>` checks the item caps before the author dispatch. The step skips when `--enter` printed `Filing: done`, so a resume after a stop never files twice. Each filed item names the session id that found it, and `--boundary` refuses a filed item that does not.
+
+**Release review.** The session that closes the last open session of the plan also files the gaps of the release review. `release_review.py check` prints them as candidate blocks, with the labels `release-review-requirement-{n}` and `release-review-remaining-{k}`. Their `source:` line holds the Orchestration file and the session id, because no task found them. [release-review.md](release-review.md), heading "In an Auto Run", counts the free slots, so that the review never reaches an item cap. A gap is never a lesson, and it never changes the outcome of the session.
 
 **Backlog phase.** The backlog loop of an auto run files nothing. It records each candidate it finds with `auto_run.py --loop-candidate`.
 

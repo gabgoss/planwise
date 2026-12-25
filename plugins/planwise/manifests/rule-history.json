@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-24",
+  "generated_on": "2026-12-25",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, paths: and consult-when: keys removed, sha256 hex (rule_divergence.rule_history_digest)",
   "purpose": "Every body each installed, de-scoped and style rule reference has ever shipped with. rule_divergence._classify_diverged returns SUBSET at exact confidence for an installed body matching any listed digest, so an unedited older rule is adopted without a transfer. Regenerate with tools/gen_rule_history.py after editing a listed reference; tests/test_rule_history.py enforces it.",
   "rules": {
@@ -242,6 +242,7 @@
       "008c9190c1fba195f061d8fc2d0aad5e79ce32a12dd36ae92f490ecf08818add",
       "21d9f6e40e3f6b2ceeb77526412ac966a2c3da0c985c02c8dbfc9efb3761b381",
       "238a7c7acd57c64b8745dcd13317933b0f100f2e1f8ae58922ce550b901a8e7b",
+      "245f94c8fd959150e9b03fb250134f0ac04ce38b2000e4e81f85adcee98c8242",
       "2bdccd1bc4a11ef717835a0a115b39834dec1e6855a691de98625975d1fe2698",
       "2d24712cd408d650e66b77c7c508304817c7695c0222b0255539d7af0c5a9d89",
       "30cd9aa4df304adbbdd3389bf996137e12ab84d162cab239809b0291b5b11420",
@@ -346,6 +347,7 @@
       "c85d08213325dba6976023984c218a7ca1c71881c6853332581a4089b08c09af",
       "d1fbabe27903df753757b921e40af7daa5af132d3c3546f52daf9478b7d512ca",
       "de37314b15c371406ef338cf895113dcad80731b9ef114244e726fcbb2c07551",
+      "e53066b6f8aedb4451af879e5acf17632e8d8894a1a8a63079c1c583eba7148a",
       "f2f9d6090696ad9a7475abb2f0f84cd7cfcc61af19b780863fcbc7bdeb21b270"
     ],
     "skill-authoring.md": [

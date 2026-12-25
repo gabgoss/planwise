@@ -1,8 +1,8 @@
 """Text-pin tests for the auto-run text of the handlers, the status-block contract and the agents.
 
-`handlers/run.md` holds ten one-line hooks that name `handlers/run-Part-2-AutoRun.md`.
+`handlers/run.md` holds eleven one-line hooks that name `handlers/run-Part-2-AutoRun.md`.
 Every hook must carry its flag condition, so a normal run never reads the Part. These
-tests pin the ten hooks, the Part's site table and outcomes, the three auto-run rules of
+tests pin the eleven hooks, the Part's site table and outcomes, the three auto-run rules of
 the backlog loop Part, the `CANDIDATE:` bullet contract and the provenance rule, so a
 later edit cannot silently drop one.
 
@@ -37,7 +37,7 @@ SKILL = PLUGIN / "skills" / "planwise" / "SKILL.md"
 
 PART_FILE_NAME = "run-Part-2-AutoRun.md"
 
-# The ten hook sites of handlers/run.md, in document order:
+# The eleven hook sites of handlers/run.md, in document order:
 # (name the Part's site table holds, heading pattern that opens the site in run.md).
 # The tables are copied here once and never read from a design file at test time.
 HOOK_SITES = (
@@ -48,6 +48,7 @@ HOOK_SITES = (
     ("Step 3.3 Post-Task Update", r"^### Step 3\.3: Post-Task Update"),
     ("Step 3.4 Handle Task Failure", r"^### Step 3\.4: Handle Task Failure"),
     ("Step 3.5 Session-Length Checkpoint", r"^### Step 3\.5: Session-Length Checkpoint"),
+    ("Step 4.2.1 Release Review", r"^### Step 4\.2\.1: Release Review"),
     (
         "The filing step, after Step 4.2 and before Step 4.3",
         r"^### Step 4\.2a: Candidate Filing \(auto run only\)",
@@ -113,7 +114,7 @@ class RunHandlerHookTests(unittest.TestCase):
     def test_every_hook_line_carries_its_flag_condition(self):
         lines = _lines(RUN_HANDLER)
         hooks = _hook_line_indexes(lines)
-        self.assertEqual(len(hooks), 10, "run.md must name the Part on exactly 10 lines")
+        self.assertEqual(len(hooks), 11, "run.md must name the Part on exactly 11 lines")
         for index in hooks:
             with self.subTest(line_text=lines[index][:80]):
                 window = lines[index].lower() + " " + (lines[index - 1].lower() if index else "")

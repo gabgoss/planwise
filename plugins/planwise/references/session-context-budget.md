@@ -364,13 +364,13 @@ Three cases decide it:
 
 | Task Type | Agent | Examples |
 |-----------|-------|----------|
-| Lookups, validation | **Haiku** | Counts, find files, verify |
+| Lookups, counts | **Haiku** | Counts, find files |
 | Code generation | **Sonnet** | Entities, controllers, views |
-| Architecture/decisions | **Opus** | Design, trade-offs, analysis |
+| Architecture/decisions | **Opus** | Design, trade-offs, analysis, grading work against its requirements |
 
 ### Token Estimate Reconciliation (BINDING)
 
-Token estimates appear at three levels. They MUST reconcile arithmetically:
+Token estimates MUST reconcile at three levels:
 
 ```
 Task context subtotal  ──must equal──►  Task header Estimated Tokens

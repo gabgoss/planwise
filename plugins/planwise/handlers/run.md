@@ -285,6 +285,16 @@ Only proceed after user approval. If Step 1.2a surfaced a structural finding, th
 
 In an auto run, `auto_run.py --enter` exit 0 is the approval, and a Step 1.2a structural finding stops the run: see `handlers/run-Part-2-AutoRun.md` heading "Entry".
 
+### Step 1.4: Requirements Copy
+
+Only when the Master Plan's `**Requirements:**` line names a `{copy}`, a path from its folder:
+
+- **First start of the plan.** This Recovery reads `NOT_STARTED`, and no row of the Master Plan's `## Session Completion Tracking` has started. After the approval and before any status changes, run the call below, so that earlier commits do not count as the plan's work. Print a `refused:` or `error:` line and go on. Then set the Recovery to `**Session Status:** IN_PROGRESS`.
+  ```bash
+  python -B "{plugin_root}/scripts/release_review.py" add-repo --config "{planwise_root}/config.yaml" --copy "{copy}" --refresh
+  ```
+- **Later answers.** An answer of the person that changes what the plan must do goes into the copy, its question on the line before it, by item 4 of "Requirements Capture Step" in `handlers/plan.md`.
+
 ---
 
 ## Phase 2: Task List Setup (Track B)
@@ -633,7 +643,7 @@ Read recovery file and orchestration file. Generate the summary document using [
 | 2 | Key Deliverables | Files Modified in Recovery |
 | 3 | Issues Encountered | Issues table in Recovery |
 | 4 | Verification Results | Build/test results from execution. Step 4.5 writes the destructive-diff row |
-| 5 | Success Criteria Status | Orchestration success criteria |
+| 5 | Success Criteria Status | Orchestration success criteria, and the Step 4.2.1 line |
 | 6 | Context Notes | Key Findings in Recovery |
 | 7 | Consumption Record | Orchestrator window accounting for this session, plus the per-task consumption rows in Recovery. Field semantics are defined once in the template's own Consumption Record section — do not restate them here |
 | 8 | Next Session | The resolver output below, as the `**Next run:**` line |
@@ -672,6 +682,12 @@ Ask the user: "Were any lessons learned during this session?"
    - Update the summary's Lessons Learned section with the lesson reference
 
 **If no lessons:** Write "No lessons captured this session." in the summary's Lessons Learned section.
+
+### Step 4.2.1: Release Review
+
+Run it when every task row reads COMPLETE and Step 4.1 printed `NEXT: none` with no `Unfinished earlier:` line. Then read `references/release-review.md` and follow it: `release_review.py` builds a packet, and an agent that never saw the plan judges it. With an `Unfinished earlier:` line, the Summary's `**Release review:**` line reads `waits for {labels}`. Every skip is recorded there as `skipped: {reason}`.
+
+In an auto run, its blocks are filed by `handlers/run-Part-2-AutoRun.md` heading "Filing".
 
 ### Step 4.2a: Candidate Filing (auto run only)
 
@@ -769,7 +785,7 @@ git push
 - After the push, record SHA and push state in the Session Commit Pin, before any user gate
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
-- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
+- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, the release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
 - In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
 - Commit types: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - Step 4.0's prior-sprint Outputs guard MUST have passed (or carry a recorded Recovery override) before staging — a commit is what makes a silent overwrite of a completed sprint's artifact of record permanent
@@ -789,6 +805,7 @@ Summary: Outputs/{Abbrev}-S{XX}-{YY}-Summary.md
 Lessons: {N} captured (or "None")
 Backlog closed: {item ids closed in Step 4.3, or "none"; items held PLANNING behind a user-action gate are named here}
 Plan status: {the Master Plan Status: line that Step 4.3 wrote}
+Release review: {the Summary's line; omit when it has none}
 Unfinished earlier: {the resolver's labels; omit this line when it printed none}
 Destructive-diff review: {one state per diff, e.g. "this diff: N/A; upstream {session} diff: SATISFIED"; DEFERRED (user action required) adds: run {command}, routed to {session}}
 ```
