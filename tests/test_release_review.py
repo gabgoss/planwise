@@ -1198,6 +1198,43 @@ class RepositoriesTest(ReviewCase):
             self.assertEqual(self.packet_files(project), ["src/app.py", "vendor/linked"])
         os.unlink(project.root / "vendor" / "linked")
 
+    def test_link_in_the_place_of_tracked_files_hides_no_deletion(self):
+        project = self.project()
+        project.write("vendor/lib/core.py", "core\n")
+        project.write("vendor/lib/gone.py", "gone\n")
+        project.commit()
+        project.capture()
+        text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000",
+                      project.requirements.read_text(encoding="utf-8"))
+        project.requirements.write_bytes(text.encode())
+        kit = self.outside(project, "kit")
+        project.git("rm", "-q", "-r", "vendor/lib")
+        project.git("commit", "-q", "-m", "move the library out")
+        (project.root / "vendor").mkdir(exist_ok=True)
+        link = project.root / "vendor" / "lib"
+        link_folder(kit, link)
+        files = self.packet_files(project)
+        os.unlink(link)
+        self.assertLessEqual({"vendor/lib/core.py", "vendor/lib/gone.py"}, set(files))
+        self.assertEqual("kit/x.py" in files, os.name == "nt")
+
+    def test_two_links_to_one_changed_repository_give_one_line(self):
+        project = self.project()
+        kit = self.outside(project, "kit")
+        project.age(kit)
+        project.capture()
+        (kit / "x.py").write_text("work\n", encoding="utf-8")
+        project.write("src/app.py", "two\n")
+        (project.root / "libs").mkdir()
+        links = [project.root / "libs" / name for name in "ab"]
+        for link in links:
+            link_folder(kit, link)
+        code, lines = project.packet()
+        for link in links:
+            os.unlink(link)
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(len([line for line in lines if rr.IGNORED_REPO in line]), 1 if os.name == "nt" else 0, lines)
+
     def test_label_of_a_main_repository_that_the_worktree_has_too(self):
         """The short label would lead to the repository of the worktree."""
         project = self.project(nested=True)

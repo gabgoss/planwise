@@ -460,6 +460,16 @@ class TestWorktreeSeed(unittest.TestCase):
                 self.assertEqual(sorted(tree(self.w1 / "planwise")), files)
         self.assertEqual(sorted(tree(self.w1 / ".claude")), ["rules/planwise/r.md"])
 
+    def test_v5b_a_present_config_does_not_keep_the_unfinished_copies(self):
+        self.uncommitted_planwise()
+        self.killed_seed()
+        self.write(self.w1, "planwise/config.yaml", CONFIG)
+        with worktree_seed._seed_lock(self.w1):  # they can be those of a seed that still runs
+            self.assertEqual(worktree_seed.seed(self.w1), [])
+            self.assertEqual(len(tree(self.w1 / "planwise")), 2)
+        self.assertEqual(worktree_seed.seed(self.w1), [])
+        self.assertEqual(sorted(tree(self.w1 / "planwise")), ["config.yaml"])
+
     def test_v6_a_seed_stops_waiting_with_a_reason(self):
         self.uncommitted_planwise()
         with mock.patch.object(worktree_seed, "LOCK_WAIT", 0.1), worktree_seed._seed_lock(self.w1), \

@@ -2237,6 +2237,7 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
     result, left = _Nested(), NESTED_ENTRIES
     hidden = _planwise_paths(config, plan_folder)
     shared = {_common_folder(base.path) for base in bases if not base.is_none and base.path.is_dir()}
+    seen: set[Path] = set()  # two links can lead to one repository
     for base in bases:  # which can grow on the way
         if base.is_none or not base.path.is_dir() or _is_planwise_repo(base.path, config):
             continue
@@ -2255,13 +2256,14 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
             # The search enters a Windows junction. A base has the real path, as `_Layout.folder`
             # gives it, and it keeps the link, which is no change of the repository around it.
             path = place.resolve()
-            links = [place] if place != path else []
+            links = [place] if place != path and not _held_at(base, place) else []
             named = next((other for other in bases if other.path == path), None)
             if named:
                 named.links += links
                 continue
-            if any(path.is_relative_to(folder) for folder in hidden):
+            if path in seen or any(path.is_relative_to(folder) for folder in hidden):
                 continue
+            seen.add(path)
             label = layout.label(path)
             try:
                 common = _common_folder(path)
@@ -2277,6 +2279,15 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
                 if place in ignored:
                     result.changed.append((label, f"git ignores this nested repository, and nobody knows whether it changed ({exc})"))
     return result
+
+
+def _held_at(base: _Base, place: Path) -> bool:
+    """True when the base commit holds files at `place`, so that leaving it out would hide that
+    they are gone. True too when git cannot tell, because a line too many is no loss."""
+    try:
+        return bool(_git_bytes(base.path, "ls-tree", "-z", base.commit, "--", place.relative_to(base.path).as_posix()))
+    except GitFailed:
+        return True
 
 
 def _common_folder(repo: Path) -> "Path | None":

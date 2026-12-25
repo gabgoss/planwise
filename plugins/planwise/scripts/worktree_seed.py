@@ -175,12 +175,13 @@ def _copy_file(source: Path, dest: Path) -> bool:
     return True
 
 
-def _clear_partials(folder: Path) -> None:
+def _clear_partials(root: Path, folder: Path, locked: bool) -> None:
     """Remove the unfinished copies of a seed that was killed. Only the holder of the lock may do
     this, because the same file of a seed that still runs looks no different."""
-    for here, _folders, files in os.walk(folder):
-        for name in filter(_PARTIAL.fullmatch, files):
-            discard_temp(os.path.join(here, name))
+    for rel in (RULES_DIR, folder) if locked else ():
+        for here, _folders, files in os.walk(root / rel):
+            for name in filter(_PARTIAL.fullmatch, files):
+                discard_temp(os.path.join(here, name))
 
 
 def _git(cwd: Path, *args: str) -> "str | None":
@@ -213,21 +214,22 @@ def _has_lock(handle: int) -> "bool | None":
 
 
 @contextlib.contextmanager
-def _seed_lock(root: Path):
+def _seed_lock(root: Path, wait: "float | None" = None):
     """Let one seed at a time copy into this worktree. Yields whether this one has the lock.
 
     The lock is the system's lock on a file in the worktree's own git folder. So the file is no
     part of the project, it goes away with the worktree, and a seed that was killed holds nothing.
     Without a lock file or on a system without locks, the seed goes on without one. Raises OSError
-    after LOCK_WAIT seconds."""
-    handle, deadline = _open_lock_file(root), time.monotonic() + LOCK_WAIT
+    after `wait` seconds, LOCK_WAIT by default."""
+    wait = LOCK_WAIT if wait is None else wait
+    handle, deadline = _open_lock_file(root), time.monotonic() + wait
     if handle is None:
         yield False
         return
     try:
         while (locked := _has_lock(handle)) is False:
             if time.monotonic() >= deadline:
-                raise OSError(f"another copy into this worktree did not end in {LOCK_WAIT} s, so run again")
+                raise OSError(f"another copy into this worktree did not end in {wait} s, so run again")
             time.sleep(LOCK_PAUSE)
         yield bool(locked)
     finally:
@@ -291,6 +293,9 @@ def _seed(project_root, planwise_root) -> "tuple[str, list[str]]":
         return (CONFIG_PRESENT if present else NO_MAIN_CONFIG), []
     folder = config.parent.relative_to(main)
     if _config_in(root / folder) is not None:
+        # A seed that was killed can have left copies here, and no later seed gets past this line.
+        with contextlib.suppress(OSError), _seed_lock(root, wait=0) as locked:
+            _clear_partials(root, folder, locked)
         return CONFIG_PRESENT, []
     if os.path.lexists(root / folder / "config.yaml"):
         return BROKEN_CONFIG, []
@@ -300,8 +305,7 @@ def _seed(project_root, planwise_root) -> "tuple[str, list[str]]":
     if os.path.lexists(config.parent / GIT_ENTRY):  # a folder, or the file of a submodule
         return OWN_REPOSITORY, []
     with _seed_lock(root) as locked:
-        for rel in (RULES_DIR, folder) if locked else ():
-            _clear_partials(root / rel)
+        _clear_partials(root, folder, locked)
         if _config_in(root / folder) is not None:  # another seed ended while this one waited
             return CONFIG_PRESENT, []
         # The rules go first, because the config marks a finished copy.
