@@ -508,12 +508,12 @@ def test_admit_refuses_a_duplicated_frontmatter_key(fdir, capsys):
     assert "duplicate key status" in err
 
 
-def test_write_leaves_no_temp_file_when_the_replace_fails(fdir, monkeypatch):
+def test_write_leaves_no_temp_file_when_the_replace_fails(fdir, monkeypatch, simulated):
     path = make_draft(fdir, "2026-01-01-draft-bug-a.md", draft_id="a1")
     before = path.read_bytes()
 
     def broken_replace(_src, _dst):
-        raise OSError("replace failed")
+        raise simulated.error(OSError("replace failed"))
 
     monkeypatch.setattr(fd.os, "replace", broken_replace)
     with pytest.raises(OSError, match="replace failed"):
@@ -662,9 +662,9 @@ def test_a_lock_its_process_died_holding_blocks_nobody(fdir, tmp_path):
     assert [p.name for p in fdir.iterdir()] == [name]
 
 
-def test_a_directory_that_refuses_the_lock_file_is_not_reported_as_locked(fdir, tmp_path, capsys, monkeypatch):
+def test_a_directory_that_refuses_the_lock_file_is_not_reported_as_locked(fdir, tmp_path, capsys, monkeypatch, simulated):
     def refuse(*args, **kwargs):
-        raise PermissionError(13, "Access is denied")
+        raise simulated.error(PermissionError(13, "Access is denied"))
 
     monkeypatch.setattr(fd, "LOCK_WAIT_SECONDS", 0.2)
     monkeypatch.setattr(fd.os, "open", refuse)
@@ -673,6 +673,30 @@ def test_a_directory_that_refuses_the_lock_file_is_not_reported_as_locked(fdir, 
     assert code == 1
     assert "could not write the draft" in err
     assert "holds the lock" not in err
+
+
+def test_a_lock_file_refusal_that_clears_is_retried_on_windows_only(fdir, monkeypatch, simulated):
+    """Windows can refuse the lock file for the moment in which another process removes it, so
+    `_dir_lock` retries a PermissionError there until its deadline. Elsewhere the refusal is final."""
+    real_open = fd.os.open
+    lock = fdir / fd.LOCK_NAME
+    refused = []
+
+    def refuse_once(path, *args, **kwargs):
+        if Path(path) == lock and not refused:
+            refused.append(path)
+            raise simulated.error(PermissionError(13, "Access is denied"))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(fd, "LOCK_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(fd.os, "open", refuse_once)
+    if fd.os.name == "nt":
+        with fd._dir_lock(fdir):
+            assert lock.exists()
+    else:
+        with pytest.raises(PermissionError), fd._dir_lock(fdir):
+            pass
+    assert len(refused) == 1
 
 
 def test_create_pads_an_early_year_in_the_name(fdir, tmp_path, capsys, monkeypatch):

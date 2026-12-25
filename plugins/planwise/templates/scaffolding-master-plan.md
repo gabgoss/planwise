@@ -96,12 +96,69 @@ Assigns a global number to each spec output for cross-EI traceability. Execution
 
 ---
 
+## Execution Ordering <!-- REQUIRED -->
+
+**Declared ordering:** `Sprint-01 → { Sprint-02 ∥ Sprint-03 }`
+
+<!-- The `∥` symbol marks sprints declared to run in parallel. A parallel claim
+     inferred from cluster names alone (e.g. "agents vs handlers, disjoint
+     files") is not a computed fact — every `∥` pair declared here MUST have
+     its write-sets intersected in the Computed Write-Set Intersection table
+     below before the ordering is treated as binding. -->
+
+### Write-Sets
+
+<!-- Collected from each sprint's own Sprint Plan `## Write-Set` section. A path counts once, at
+     its highest figure. The total counts a path of several sprints once. -->
+
+The size cells sum the Sprint Plans' Write-Set cells. A figure a task's Required Context row supplies is pinned by that task's `**Measured:**` footer. See `references/session-context-budget.md` for the conversion rates.
+
+| Sprint | Write-set | Count | KiB | ~Tokens |
+|--------|-----------|------:|----:|--------:|
+| Sprint-01 | `{path/or/directory}`, `{path/or/directory}` | {F} | {K} | ~{X}K |
+| Sprint-02 | `{path/or/directory}`, `{path/or/directory}` | {F} | {K} | ~{X}K |
+
+**Write-set total:** ~{T}K tokens over {F} distinct paths (information only)
+
+### Computed Write-Set Intersection
+
+<!-- Every declared-parallel pair above MUST appear here with its computed
+     result shown — never asserted, never inferred from cluster names. `∅`
+     means the parallelism stands as declared. A non-empty intersection
+     permits exactly two dispositions: (1) serialize the pair, dropping `∥`;
+     or (2) qualify the parallelism per-file, naming an explicit task-level
+     ordering edge for each shared file (`S0A-01-0x → S0B-01-0y`). A gate
+     marker that is an assumption rather than a runnable command (e.g. "n/a —
+     single-writer per sprint") is not a valid Verdict. A sprint pair that the
+     declared-ordering line does not join, and that shares a path, also takes a
+     row `Sprint-M, Sprint-N (no edge)`. Its Verdict is an ordering edge added
+     to the declared-ordering line, or
+     `MUST NOT run concurrently` naming the shared file, per rule 16.6 of
+     `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md`. -->
+
+| Declared pair | Intersection | Verdict |
+|----------------|---------------|---------|
+| Sprint-02 ∥ Sprint-03 | `{shared/path.ext}` or `∅` | {✅ disjoint — parallel stands / ❌ NOT disjoint — serialized / ⚠ NOT disjoint — qualified per-file: `S0A-01-0x → S0B-01-0y`} |
+
+**Recompute this matrix whenever any sprint's write-set changes.** Last
+recomputed: {today's date}.
+
+---
+
 ## Dependencies
 
 | Dependency | Required For | Status |
 |------------|--------------|--------|
 | Meta-{ABBREV} Consolidated Context Parts | All sprints | ✅ COMPLETE |
 | {Additional dependency} | {Which sprint} | {Status} |
+
+---
+
+## Decisions (Locked)
+
+| ID | Decision | Rationale |
+|----|----------|-----------|
+| D1 | {what was decided, in one sentence} | {why; what the alternative was} |
 
 ---
 

@@ -124,13 +124,22 @@ Where the task's deliverable is a comparison or reconciliation (enumerate discre
 
 Run the four searches against the live tree before writing the `**Output:**` line, and record each search with its hits. The Output line is the union of the paths the change edits. A census path left off the line carries a one-line reason. Pin tests also go into Required Context and the test gate, and the task records a base-commit run of them before the first edit. See `references/verify-caller-before-complete.md` §6. When a new option's default differs from its no-op value, also fill the Default blast radius row. See `references/verify-caller-before-complete.md` §7.
 
-| Surface | Search run | Hits | On Output line? |
-|---------|------------|------|-----------------|
-| Definition site | {Grep pattern and path} | {file:line list} | {yes / no — reason} |
-| Callers | {Grep pattern and path} | {file:line list} | {yes / no — reason} |
-| Tests that reach it, including tests that pin the edited artifact's shape | {Grep pattern and path} | {file:line list} | {yes / no — reason} |
-| Documents and manifests that describe it | {Grep pattern and path} | {file:line list} | {yes / no — reason} |
-| Default blast radius (only when the new default differs from the no-op value) | {Grep for default construction of the type in tests and production} | {test groups needing an explicit opt-out; construction sites that ship the change} | {yes / no — reason} |
+| Surface | Search run | Hits | Control | On Output line? |
+|---------|------------|------|---------|-----------------|
+| Definition site | S1 | {file:line list, or 0} | {hits above, or the control id and its count} | {yes / no — reason} |
+| Callers | S2 | {file:line list, or 0} | {hits above, or the control id and its count} | {yes / no — reason} |
+| Tests that reach it, including tests that pin the edited artifact's shape | S3 | {file:line list, or 0} | {hits above, or the control id and its count} | {yes / no — reason} |
+| Documents and manifests that describe it | S4 | {file:line list, or 0} | {hits above, or the control id and its count} | {yes / no — reason} |
+| Default blast radius (only when the new default differs from the no-op value) | S5 | {test groups needing an explicit opt-out; construction sites that ship the change} | {hits above, or the control id and its count} | {yes / no — reason} |
+
+Write each search below the table as a native `Grep` call on its own list line. Never put a search in a table cell. Write alternation as a bare pipe. A row with 0 hits names a control: the same pattern run on one file known to match, with its count. Add one C line for each zero-hit row. A zero counts as an absence only after its control returns a hit. See `references/verify-caller-before-complete.md` §6.
+
+- S1: `Grep pattern='{definition pattern}' path='{definition path}' output_mode='content'`
+- S2: `Grep pattern='{call pattern}' path='{production path}' output_mode='content'`
+- S3: `Grep pattern='{symbol}|{pin helper or pin test class}' path='{test path}' output_mode='content'`
+- S4: `Grep pattern='{old behaviour wording}' path='{documents and manifests path}' output_mode='content'`
+- S5: `Grep pattern='{type name}\(' path='{tests and production path}' output_mode='content'`
+- C1: `Grep pattern='{pattern of the zero-hit row}' path='{one file known to match}' output_mode='count'`
 
 ### Schema Pin <!-- CONDITIONAL — required when the task touches DB writes -->
 

@@ -223,7 +223,8 @@ def test_a_healed_drift_logs_one_row_per_backed_up_file(tmp_path):
     assert backups == {r[0].split("/")[-1] for r in _disposition_rows(cfg)} == {"00-Index-LessonsLearned.md"}
 
 
-def test_failing_to_list_the_generated_files_skips_the_heal_and_writes_nothing(tmp_path, capsys, monkeypatch):
+def test_failing_to_list_the_generated_files_skips_the_heal_and_writes_nothing(
+        tmp_path, capsys, monkeypatch, simulated):
     cfg, _lessons_dir = _project(tmp_path, STALE_INDEX)
     before = _snapshot(tmp_path)
     real = lm.parse_lessons.generated_index_files
@@ -233,7 +234,7 @@ def test_failing_to_list_the_generated_files_skips_the_heal_and_writes_nothing(t
         if sys._getframe(1).f_code.co_name != "_heal_generated":  # the first check lists the files too
             return real(*args, **kwargs)
         calls.append(1)
-        raise OSError("listing denied")
+        raise simulated.error(OSError("listing denied"))
 
     monkeypatch.setattr(lm.parse_lessons, "generated_index_files", boom)
     monkeypatch.setattr(lm.gen, "_cmd_write_lessons", lambda *_a, **_k: pytest.fail("the heal wrote after a failed listing"))
@@ -301,15 +302,16 @@ def test_a_copy_that_does_not_equal_its_file_is_kept_even_when_the_heal_rewrote_
     assert copy.read_bytes() == b"not the same" and str(copy) in report.backed_up
 
 
-def _copy_fails_on(monkeypatch, nth: int, *, spoil_first: bool = False) -> list:
-    """Make the `nth` backup copy raise a full-disk OSError. With `spoil_first`, the first copy is altered
-    after it is made, so it no longer equals its file. Returns the list of destinations tried."""
+def _copy_fails_on(monkeypatch, simulated, nth: int, *, spoil_first: bool = False) -> list:
+    """Make the `nth` backup copy raise a full-disk OSError, counted by `simulated`. With `spoil_first`, the
+    first copy is altered after it is made, so it no longer equals its file. Returns the list of destinations
+    tried."""
     real, tried = upgrade_io._copy_bytes_exact, []
 
     def copy(src, dst):
         tried.append(Path(dst))
         if len(tried) == nth:
-            raise OSError("simulated full disk")
+            raise simulated.error(OSError("simulated full disk"))
         real(src, dst)
         if spoil_first and len(tried) == 1:
             Path(dst).write_bytes(Path(dst).read_bytes() + b"x")
@@ -328,10 +330,11 @@ def _sharded_stale_project(tmp_path, monkeypatch):
     return cfg, lessons_dir, lessons_dir / "00-Index-LessonsLearned.md", shards
 
 
-def test_a_backup_that_fails_part_way_removes_the_copies_it_made_and_skips_the_heal(tmp_path, capsys, monkeypatch):
+def test_a_backup_that_fails_part_way_removes_the_copies_it_made_and_skips_the_heal(
+        tmp_path, capsys, monkeypatch, simulated):
     cfg, lessons_dir, _hub, _shards = _sharded_stale_project(tmp_path, monkeypatch)
     before = _snapshot(lessons_dir)
-    tried = _copy_fails_on(monkeypatch, 3)
+    tried = _copy_fails_on(monkeypatch, simulated, 3)
     monkeypatch.setattr(lm.gen, "_cmd_write_lessons", lambda *_a, **_k: pytest.fail("the heal wrote after a failed backup"))
     report = _migrate(cfg)
     assert len(tried) == 3  # two copies were made before the third failed
@@ -343,10 +346,10 @@ def test_a_backup_that_fails_part_way_removes_the_copies_it_made_and_skips_the_h
     assert "BACKUP FAILED -- no write was attempted" in capsys.readouterr().out
 
 
-def test_a_partial_backup_copy_that_differs_from_its_file_is_kept_and_logged(tmp_path, monkeypatch):
+def test_a_partial_backup_copy_that_differs_from_its_file_is_kept_and_logged(tmp_path, monkeypatch, simulated):
     cfg, lessons_dir, hub, _shards = _sharded_stale_project(tmp_path, monkeypatch)
     before = _snapshot(lessons_dir)
-    _copy_fails_on(monkeypatch, 3, spoil_first=True)
+    _copy_fails_on(monkeypatch, simulated, 3, spoil_first=True)
     report = _migrate(cfg)
     copy = _pair(cfg) / "lessons" / hub.name
     assert report.state == "backup_failed"
@@ -356,10 +359,10 @@ def test_a_partial_backup_copy_that_differs_from_its_file_is_kept_and_logged(tmp
     assert _snapshot(lessons_dir) == before
 
 
-def test_a_legacy_backup_that_fails_part_way_leaves_no_copy_without_a_ledger_row(tmp_path, monkeypatch):
+def test_a_legacy_backup_that_fails_part_way_leaves_no_copy_without_a_ledger_row(tmp_path, monkeypatch, simulated):
     cfg, lessons_dir = _project(tmp_path)
     before = _snapshot(lessons_dir)
-    tried = _copy_fails_on(monkeypatch, 2)
+    tried = _copy_fails_on(monkeypatch, simulated, 2)
     report = _migrate(cfg)
     assert len(tried) == 2 and report.state == "backup_failed"
     assert report.backed_up == [] and _backup_files(cfg) == set()
@@ -571,14 +574,14 @@ def _marked(n: int) -> str:
     return f"{_FILLER}marker-{n:03d}."
 
 
-def _failing_replace(fail_on: int):
+def _failing_replace(fail_on: int, simulated):
     import os
     calls = {"n": 0}
 
     def fake(src, dst):
         calls["n"] += 1
         if calls["n"] == fail_on:
-            raise PermissionError(13, "simulated: the file is locked", str(dst))
+            raise simulated.error(PermissionError(13, "simulated: the file is locked", str(dst)))
         os.replace(src, dst)
     return fake
 
@@ -609,12 +612,12 @@ def test_orphan_part_after_a_gap_is_backed_up_kept_and_logged_honestly(tmp_path)
     assert rows and all("created" not in ln for ln in rows), rows
 
 
-def test_write_failure_never_deletes_a_file_that_existed_before_the_run(tmp_path, monkeypatch):
+def test_write_failure_never_deletes_a_file_that_existed_before_the_run(tmp_path, monkeypatch, simulated):
     import migrate_backlog_support
     cfg, lessons_dir = _project(tmp_path, GENERATED_INDEX)
     part3 = _seed_gap_family(lessons_dir)
     before = _snapshot(lessons_dir)
-    monkeypatch.setattr(migrate_backlog_support, "_replace", _failing_replace(2))
+    monkeypatch.setattr(migrate_backlog_support, "_replace", _failing_replace(2, simulated))
     report = _migrate(cfg)
     assert report.state == "write_failed", report.detail
     assert (lessons_dir / _PART_03).read_bytes() == part3
@@ -694,12 +697,12 @@ def test_refused_names_the_flag_it_closes(tmp_path):
     assert _snapshot(tmp_path) == before
 
 
-def test_backup_failed_makes_zero_writes(tmp_path, monkeypatch):
+def test_backup_failed_makes_zero_writes(tmp_path, monkeypatch, simulated):
     cfg, _lessons_dir = _project(tmp_path)
     before = _snapshot(tmp_path)
 
     def refuse_copy(_src, _dst):
-        raise OSError("simulated full disk")
+        raise simulated.error(OSError("simulated full disk"))
     monkeypatch.setattr(upgrade_io, "_copy_bytes_exact", refuse_copy)
     report = _migrate(cfg)
     assert report.state == "backup_failed" and "simulated full disk" in report.detail

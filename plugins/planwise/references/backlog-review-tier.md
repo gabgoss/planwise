@@ -81,7 +81,10 @@ A `file` or `design` finding is filed by the filing path of [`references/backlog
 
 A `design` finding is designed in one of two ways:
 
-- The main session may design it in plan mode. Do this only when the session's plan dialogs are answered for it, so no dialog waits for a person. Wait for the preflight to return `HOLDS` for the finding. After plan mode, write `{handover_dir}/{label}-design.md` for that candidate. The file holds the block of [`agents/backlog-planner.md`](../agents/backlog-planner.md), heading "4. WRITE", and it replaces the planner dispatch for that finding.
+- The main session may design it in plan mode. Do this only when the session's plan dialogs are answered for it, so no dialog waits for a person. Wait for the preflight to return `HOLDS` for the finding. After plan mode, write `{handover_dir}/{label}-design.md` for that candidate. The file holds the block of [`agents/backlog-planner.md`](../agents/backlog-planner.md), heading "4. WRITE", and it replaces the planner dispatch for that finding. Then pin the file, because the author files nothing from a design with no pin. Do not change the file after the pin:
+  ```bash
+  python {plugin_root}/scripts/snapshot_hashes.py take --label planner-return --out "{handover_dir}/{label}-design.pin.json" "{handover_dir}/{label}-design.md"
+  ```
 - Otherwise a `backlog-planner` dispatch designs it.
 
 ---

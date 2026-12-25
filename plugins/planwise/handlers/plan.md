@@ -110,6 +110,7 @@ Before proceeding, read these reference files from `{plugin_root}/references/`:
 - If a task's Verification Commands include a match pattern, a count, or a diff filter: Read `references/gate-predicate-discrimination.md` — write each anchor so it can be paired against a known-bad state, scope a negative claim to a query whose positive would be believed, and anchor a diff filter on the sign alone (Step 8e)
 - If a task's Verification Commands include a count, a coverage ratio, an absence criterion, or an `N in = N out` balance: Read `references/gate-denominator-integrity.md` — prove the property on your own hunk or on a literal you authored, not on a count over a shared file, and pair every absence criterion with a positive criterion over the full item set
 - If planning a task with DB writes (SQL INSERT/UPDATE/MERGE) or a module that generates SQL: Read `references/schema-pin-requirement.md`
+- If a task adds or widens a branch that can delete, overwrite, migrate, prune or sweep user data or user customizations: Read `references/destructive-change-requirements.md` (§10.1 interaction matrix, §10.13 planned review layer)
 - For Auto Mode behavior (how a step behaves when `AskUserQuestion` cannot be answered non-interactively): Read `references/auto-mode-policy.md`
 - If a task's deliverable creates or modifies a cross-process boundary (IPC layer, wire-protocol serialization, file-format codec), in-process numeric or codec code, a deploy step, or multi-target runtime code: Read `references/verification-gates.md` (the family index) and `references/gate-runtime-boundary-evidence.md` before populating that task's Verification Commands (Step 8e); `references/gate-exit-verdict-and-smoke-reports.md` governs the Sprint exit verdict and the Verification Commands presence checks
 - If a task's Verification Commands use `git diff`: Read `references/gate-diff-baseline-pinning.md` — record `$..._BASE` before the first edit and scope every gate to it (Step 8e)
@@ -297,7 +298,7 @@ If **no indicators** are detected → proceed to Step 1 (Standard).
 
 ### Meta-Plan File Naming
 
-Files inside `Meta-{Abbrev}/` insert `META` after the abbreviation to distinguish them from Execution Plan files with the same abbreviation. This follows the pattern shown in [session-planning-protocol.md](../references/session-planning-protocol.md#with-meta-plan--100k-context-needed).
+Files inside `Meta-{Abbrev}/` insert `META` after the abbreviation to distinguish them from Execution Plan files with the same abbreviation. This follows the pattern shown in [session-planning-protocol.md](../references/session-planning-protocol.md#with-meta-plan).
 
 | Type | Pattern | Example |
 |------|---------|---------|

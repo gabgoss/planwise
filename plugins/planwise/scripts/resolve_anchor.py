@@ -44,6 +44,7 @@ or I/O failure.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -60,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import install_check
+from atomic_replace import remove_retrying, replace_retrying
 
 LEDGER_NAME = ".anchor-claims.json"
 
@@ -138,7 +140,7 @@ def _read_ledger(ledger: Path) -> dict:
         return {"claims": []}
     try:
         data = json.loads(ledger.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, OSError) as exc:  # ValueError covers bad JSON and bytes that are not UTF-8
         raise ResolveError(f"Claims ledger at {ledger} is unreadable: {exc}")
     if not isinstance(data, dict) or not isinstance(data.get("claims"), list):
         raise ResolveError(f"Claims ledger at {ledger} is malformed: expected a 'claims' list.")
@@ -174,8 +176,13 @@ def _is_live(claim: dict, max_found: int, now: float) -> bool:
 
 def _write_ledger_atomically(ledger: Path, data: dict) -> None:
     tmp = ledger.with_suffix(ledger.suffix + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, ledger)  # atomic within a filesystem
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        replace_retrying(tmp, ledger)  # atomic within a filesystem
+    except BaseException:
+        with contextlib.suppress(OSError):
+            remove_retrying(tmp)  # what refused the replace may still hold this file
+        raise
 
 
 def _acquire_lock(ledger: Path, timeout: float = 10.0) -> Path:
@@ -192,13 +199,23 @@ def _acquire_lock(ledger: Path, timeout: float = 10.0) -> Path:
             fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.close(fd)
             return lock
-        except FileExistsError:
+        except (FileExistsError, PermissionError) as exc:
+            # Windows raises PermissionError, not FileExistsError, while a released lock is still being deleted.
             if time.monotonic() >= deadline:
-                raise ResolveError(
-                    f"Could not acquire the claims lock at {lock} within {timeout:.0f}s. "
-                    f"If no other resolve_anchor.py is running, delete the lock file."
-                )
+                advice = ("If no other resolve_anchor.py is running, delete the lock file."
+                          if os.path.exists(lock) else "Check that its folder can be written.")
+                raise ResolveError(f"Could not acquire the claims lock at {lock} within {timeout:.0f}s ({exc}). {advice}")
             time.sleep(0.05)
+
+
+def _release_lock(lock: Path) -> None:
+    """Remove the lock. A lock that will not go is a warning, so it never hides what the claim did."""
+    try:
+        remove_retrying(lock)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"Warning: could not remove the claims lock {lock}: {exc}. Delete it by hand.", file=sys.stderr)
 
 
 def record_claim(
@@ -252,7 +269,7 @@ def record_claim(
         _write_ledger_atomically(ledger, data)
         return claimed_value, live_values
     finally:
-        lock.unlink(missing_ok=True)
+        _release_lock(lock)
 
 
 def resolve(args) -> dict:
@@ -261,7 +278,7 @@ def resolve(args) -> dict:
         raise ResolveError(f"File not found: {target}")
     try:
         text = target.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ResolveError(f"Could not read {target}: {exc}")
 
     # The prefix is part of the ledger key, so it is normalized away for the
@@ -352,7 +369,7 @@ def main():
 
     try:
         result = resolve(args)
-    except ResolveError as exc:
+    except (ResolveError, OSError) as exc:  # a ledger or lock that cannot be written is an I/O failure
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
 

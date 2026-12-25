@@ -1051,6 +1051,47 @@ TEXT_WRITE_ROW = "| `src/orchard/index.py (rows 1-2 only)` | QZX-S01-01-02 |"
 TEXT_MEMBER_ROW = "| L2 | {2} | `src/orchard/index.py (rows 1-2 only)` |"
 
 
+TASK_TWO_OUTPUT = "**Output:** `Outputs/QZX-use.md`\n"
+MIXED_TWO_OUTPUT = "**Output:** `Outputs/QZX-use.md`, and `src/orchard/use.py`\n"
+# The producer's own rendering of sprint two's one layer row in the Orchestration write-target table.
+USE_MEMBER_ROW = "| L1 | {1} | `Outputs/QZX-use.md` |"
+MIXED_USE_MEMBER_ROW = "| L1 | {1} | `Outputs/QZX-use.md`, `src/orchard/use.py` |"
+
+
+class TestCheck59NoneOnlyWriteSet(_RenderedPlan):
+    """Sprint two's one task writes only under ``Outputs/``, so the plan writer leaves its
+    Write-Set table with the single ``none`` row."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = copy.deepcopy(_plan_spec())
+        spec["sprints"][1]["sessions"][0]["tasks"][0]["outputs"] = ["Outputs/QZX-use.md"]
+        assert scaffold_plan.lint_spec(spec, scaffold_plan.DEFAULT_TEMPLATES) == []
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.template = Path(cls._tmp.name) / "plan"
+        files, _rec = scaffold_plan.render_all(spec, scaffold_plan.DEFAULT_TEMPLATES)
+        scaffold_plan.write_tree(files, cls.template)
+
+    def test_good_a_none_only_write_set_with_outputs_only(self):
+        plan = (self.template / SPRINT_TWO_PLAN).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(layers_module._write_set_rows(plan), [])
+        self.assertEqual(self.lint(59), [])
+
+    def test_bad_a_none_only_write_set_beside_a_written_file(self):
+        # The Orchestration cell names the added path too, so only the Write-Set branch fires.
+        orchestration = f"{SPRINT_TWO}/Session-01-Extras/QZX-S02-01-Orchestration.md"
+        edits = ((TASK_TWO_ONE, TASK_TWO_OUTPUT, MIXED_TWO_OUTPUT),
+                 (orchestration, USE_MEMBER_ROW, MIXED_USE_MEMBER_ROW))
+        findings = self.lint(59, *edits)
+        self.assertEqual([(f["severity"], f["file"]) for f in findings], [("WARNING", TASK_TWO_ONE)])
+        self.assertIn("'src/orchard/use.py'", findings[0]["message"])
+        self.assertIn("Write-Set row", findings[0]["message"])
+
+    def test_good_check_81_reads_no_write_set_from_a_none_only_table(self):
+        cache: dict = {}
+        self.assertEqual(layers_module._sprint_plan_in(self.template / SPRINT_TWO, cache)[0], [])
+
+
 class TestCheck59OnASpecOutputWithText(_RenderedPlan):
     """Task 2's spec output carries text, and the plan writer puts that text inside the code span."""
 

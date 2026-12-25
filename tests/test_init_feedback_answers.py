@@ -72,11 +72,11 @@ def test_the_splice_keeps_the_template_comments(tmp_path):
     assert [ln for ln in after if ln.lstrip().startswith("#")] == comments
 
 
-def test_a_refused_edit_is_reported_as_not_written(tmp_path, monkeypatch, capsys):
+def test_a_refused_edit_is_reported_as_not_written(tmp_path, monkeypatch, capsys, simulated):
     cfg, path = _fresh_config(tmp_path, drafts="quiet")
 
     def locked(config_path, text):
-        raise PermissionError(f"{config_path} is locked")
+        raise simulated.error(PermissionError(f"{config_path} is locked"))
 
     monkeypatch.setattr(config_gen, "write_config_checked", locked)
     line = init_project._apply_init_feedback_answers(cfg, path)

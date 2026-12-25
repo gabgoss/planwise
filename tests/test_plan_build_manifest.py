@@ -333,9 +333,9 @@ def test_write_failure_on_a_rebuild_keeps_the_earlier_entries_of_unreached_files
     assert after[rel] == before[rel]
 
 
-def test_write_failure_in_the_first_manifest_write_exits_3(tmp_path, capsys, index, rendered, monkeypatch):
+def test_write_failure_in_the_first_manifest_write_exits_3(tmp_path, capsys, index, rendered, monkeypatch, simulated):
     def refuse(*_args):
-        raise OSError("disk full")
+        raise simulated.error(OSError("disk full"))
 
     monkeypatch.setattr(pb, "write_manifest", refuse)
     build = Build(tmp_path, capsys, bodies_set(index))

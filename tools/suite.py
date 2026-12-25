@@ -43,8 +43,24 @@ the test harness itself (conftest.py, pytest.ini, this runner) or no map exists.
 --changed is a per-task gate. --full stays the gate before a commit: the map
 misses a test that only reads a module-level constant another file imported.
 
+--linux runs the same command in a Linux container that matches the CI job
+"Tests (ubuntu-latest)": the runner image's Ubuntu release, the CPython build,
+node, git and the pinned packages, as a user who is not root, on a clone with
+full history. The container gets this tree as one snapshot commit (tracked,
+untracked and edited files, as `git add -A` would stage them), so it tests the
+change before it is committed. Every version comes from the files CI reads:
+.python-version, .node-version, tools/requirements-test.txt and the runner
+label in .github/workflows/ci.yml. The log lands in <cache>/linux/. A --full
+run there also refreshes the local dependency map.
+
+A local run prints one notice when this machine's Python, node or a pinned
+package differs from those files. On Windows it gives pytest an 8.3 short temp
+path, as the GitHub Windows runner does, so the code that resolves one runs here
+too.
+
 Exit codes: pytest's own (0 pass, 1 failures, 2+ errors), 0 when --changed
 selects nothing, and 75 when another run held the lock past --wait seconds.
+--linux exits 3 when Docker is missing or the image does not build.
 
 Usage, from anywhere (the runner locates the repo from its own path):
     python -B tools/suite.py                  # affected tests only
@@ -52,17 +68,24 @@ Usage, from anywhere (the runner locates the repo from its own path):
     python -B tools/suite.py --list           # print the --changed selection, run nothing
     python -B tools/suite.py --full --no-cache
     python -B tools/suite.py --since <rev>    # changes since <rev>, not since HEAD
+    python -B tools/suite.py --linux          # affected tests, in the Linux container
+    python -B tools/suite.py --tests tests/test_a.py tests/test_b.py   # exactly these files
+    python -B tools/suite.py --linux --tests tests/test_a.py           # those files on Linux
 """
 
 import argparse
 import ast
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -76,8 +99,22 @@ OUTER = REPO.parent.parent if REPO.parent.name == "cloned-repos" else None
 # The authoring project's instruction files that tests/test_section_citations.py reads.
 OUTER_INSTRUCTIONS = ("CLAUDE.md", "cloned-repos/CLAUDE.md", ".githooks/CLAUDE.md")
 
+# The files that pin the CI versions, which --linux builds its image from.
+PYTHON_PIN = ".python-version"
+NODE_PIN = ".node-version"
+PACKAGE_PINS = "tools/requirements-test.txt"
+CI_WORKFLOW = ".github/workflows/ci.yml"
+LINUX_DOCKERFILE = "tools/linux/Dockerfile"
+LINUX_CACHE = CACHE / "linux"
+EXIT_NO_DOCKER = 3
+# The Ubuntu runner label of the tests job, such as `runner: ubuntu-26.04`. --linux uses its release.
+_UBUNTU_RUNNER = re.compile(r"^\s*runner:\s*ubuntu-(\d+\.\d+)\s*$", re.MULTILINE)
+
 # A change to any of these changes how every test runs, so --changed runs everything.
-HARNESS = frozenset({"conftest.py", "tests/conftest.py", "pytest.ini", "tools/suite.py", "tools/suite_deps.py"})
+HARNESS = frozenset({
+    "conftest.py", "tests/conftest.py", "pytest.ini", "tools/suite.py", "tools/suite_deps.py",
+    PYTHON_PIN, NODE_PIN, PACKAGE_PINS, LINUX_DOCKERFILE,
+})
 
 # True where the file system folds case (Windows): git's index case, a test's own spelling and a
 # dependency map written in another case then all name the same file, so select() compares
@@ -361,6 +398,74 @@ def load_deps():
     return {t: {"files": set(e["files"]), "dirs": set(e["dirs"])} for t, e in raw.items()}
 
 
+# ------------------------------------------------------ CI versions, parity
+
+def ci_versions(root=REPO):
+    """The versions CI pins: python, node, ubuntu (the runner label's release) and packages."""
+    packages = {}
+    for line in (root / PACKAGE_PINS).read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            name, _, version = line.partition("==")
+            packages[name.strip().lower()] = version.strip()
+    runner = _UBUNTU_RUNNER.search((root / CI_WORKFLOW).read_text(encoding="utf-8"))
+    return {
+        "python": (root / PYTHON_PIN).read_text(encoding="utf-8").strip(),
+        "node": (root / NODE_PIN).read_text(encoding="utf-8").strip(),
+        "ubuntu": runner.group(1) if runner else None,
+        "packages": packages,
+    }
+
+
+def _node_version():
+    try:
+        out = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "absent"
+    return out.strip().lstrip("v") or "absent"
+
+
+def version_drift(pins, python=None, node=None, package_version=None):
+    """One "<name> <here> (CI <pin>)" entry for each pinned version this machine does not have."""
+    def installed(name):
+        try:
+            return (package_version or importlib.metadata.version)(name)
+        except importlib.metadata.PackageNotFoundError:
+            return "absent"
+    here = {"python": python or platform.python_version(), "node": node or _node_version()}
+    here.update({name: installed(name) for name in pins["packages"]})
+    wanted = {"python": pins["python"], "node": pins["node"], **pins["packages"]}
+    return [f"{name} {here[name]} (CI {want})" for name, want in wanted.items() if here[name] != want]
+
+
+def _short_path(path):
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+    return buf.value if 0 < size < len(buf) else ""
+
+
+def short_temp_env(env, base=None):
+    """`env` with TEMP and TMP at an 8.3 short path on Windows, when they hold none.
+
+    The GitHub Windows runner's TEMP is C:\\Users\\RUNNER~1\\AppData\\Local\\Temp, and tests/temp_tree.py
+    resolves it. Here the long-named folder `planwise-suite-temp` in LOCALAPPDATA stands in for the
+    system temp folder, under its short name. A run's root sits beside it, in LOCALAPPDATA, as it does
+    beside the usual Temp folder, so every resolved test path keeps its usual length. A deeper stand-in
+    lengthened them by 26 characters and failed a test that holds paths under 200 characters.
+    A volume that makes no 8.3 names leaves `env` as it was.
+    """
+    if os.name != "nt" or "~" in env.get("TEMP", ""):
+        return env
+    temp = Path(base or env.get("LOCALAPPDATA") or tempfile.gettempdir()) / "planwise-suite-temp"
+    try:
+        temp.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return env
+    short = _short_path(temp)
+    return dict(env, TEMP=short, TMP=short) if "~" in short else env
+
+
 # --------------------------------------------------------------------- run
 
 def _have_xdist():
@@ -491,8 +596,9 @@ def run_pytest(targets, workers, record_deps, label):
     # The child and its xdist workers take this interpreter's UTF-8 mode, so each reads the
     # @file in the encoding _argfile_encoding names. The workers re-read the file and start
     # with no -X flag, so the mode travels in the environment, which they inherit.
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8=str(sys.flags.utf8_mode))
-    cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-rfEs", "-c", str(REPO / "pytest.ini")]
+    env = short_temp_env(dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8=str(sys.flags.utf8_mode)))
+    cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-rfEs", "-c", str(REPO / "pytest.ini"),
+           f"--junitxml={CACHE / f'last-{label}.xml'}"]
     if workers >= 2 and _have_xdist():
         cmd += ["-n", str(workers), "--dist", "loadfile"]
     parts_dir = CACHE / "deps-parts"
@@ -560,6 +666,139 @@ def _report(mode, fp, result, note):
         print(f"  {result['unattributed']} failure(s) not matched to a test id; read the log")
 
 
+# ------------------------------------------------------------------- linux
+
+# The container's steps. COMMIT is the snapshot of this tree, HEAD its parent. The mixed reset puts the
+# snapshot back as a working-tree change against HEAD, so --changed selects what it selects here.
+_CONTAINER_SCRIPT = """\
+set -e
+git clone -q --no-checkout /in/repo.bundle planwise
+cd planwise
+git fetch -q /in/repo.bundle '+refs/remotes/origin/*:refs/remotes/origin/*' 2>/dev/null || true
+git checkout -q --detach {commit}
+git reset -q {head}
+mkdir -p .pytest_cache/planwise-suite
+if [ -f /in/deps.json ]; then cp /in/deps.json .pytest_cache/planwise-suite/deps.json; fi
+set +e
+{command}
+code=$?
+cp .pytest_cache/planwise-suite/last-* /out/ 2>/dev/null
+cp .pytest_cache/planwise-suite/deps.json /out/deps.json 2>/dev/null
+exit $code
+"""
+
+
+def _docker(*args, **kwargs):
+    return subprocess.run(["docker", *args], check=False, **kwargs)
+
+
+def linux_image(pins):
+    """The tag of the image for these pins, built when this machine lacks it; None when the build fails."""
+    digest = hashlib.sha256(json.dumps(pins, sort_keys=True).encode())
+    digest.update((REPO / LINUX_DOCKERFILE).read_bytes())
+    tag = f"planwise-ci-linux:{digest.hexdigest()[:12]}"
+    if _docker("image", "inspect", tag, capture_output=True).returncode == 0:
+        return tag
+    print(f"building {tag}: ubuntu {pins['ubuntu']}, python {pins['python']}, node {pins['node']}", flush=True)
+    build_args = [f"UBUNTU={pins['ubuntu']}", f"PYTHON_VERSION={pins['python']}", f"NODE_VERSION={pins['node']}"]
+    cmd = ["build", "-q", "-t", tag, "-f", str(REPO / LINUX_DOCKERFILE)]
+    for arg in build_args:
+        cmd += ["--build-arg", arg]
+    return tag if _docker(*cmd, str(TOOLS)).returncode == 0 else None
+
+
+def snapshot_commit(scratch):
+    """(HEAD, commit): a commit of this tree as `git add -A` would stage it, with HEAD as its parent.
+
+    A separate index file holds the staging, so the repo's own index and working tree never change.
+    """
+    env = dict(os.environ, GIT_INDEX_FILE=str(scratch / "index"),
+               GIT_AUTHOR_NAME="suite", GIT_AUTHOR_EMAIL="suite@localhost",
+               GIT_COMMITTER_NAME="suite", GIT_COMMITTER_EMAIL="suite@localhost")
+
+    def git(*args):
+        done = subprocess.run(["git", "-C", str(REPO), *args], env=env, capture_output=True, check=True)
+        return done.stdout.decode("utf-8", "surrogateescape").strip()
+
+    head = git("rev-parse", "HEAD")
+    git("read-tree", "HEAD")
+    git("add", "-A")
+    tree = git("write-tree")
+    return head, git("commit-tree", tree, "-p", head, "-m", "suite.py --linux snapshot")
+
+
+def run_linux(forward, wait, tool="tools/suite.py"):
+    """Run `<tool> <forward>` in the Linux container on a snapshot of this tree. Returns its exit code.
+
+    `tool` is a repo-relative script, run from the clone's root. tools/mutation_audit.py --linux
+    passes itself. A file the tool writes under /out lands in <cache>/linux/out.
+    """
+    if shutil.which("docker") is None or _docker("info", capture_output=True).returncode != 0:
+        print("suite linux: Docker is not running, so the Linux run cannot start. Start Docker Desktop and retry.")
+        return EXIT_NO_DOCKER
+    pins = ci_versions()
+    if pins["ubuntu"] is None:
+        print(f"suite linux: no `runner: ubuntu-<release>` line in {CI_WORKFLOW}, so the image has no base")
+        return EXIT_NO_DOCKER
+    tag = linux_image(pins)
+    if tag is None:
+        print("suite linux: the image did not build. Read the docker output above.")
+        return EXIT_NO_DOCKER
+    inbox, outbox = LINUX_CACHE / "in", LINUX_CACHE / "out"
+    for folder in (inbox, outbox):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+    head, commit = snapshot_commit(inbox)
+    ref = f"refs/suite-linux/{os.getpid()}"
+    _git(REPO, "update-ref", ref, commit)
+    try:
+        _git(REPO, "bundle", "create", "-q", str(inbox / "repo.bundle"), "--all")
+    finally:
+        _git(REPO, "update-ref", "-d", ref)
+    if DEPS.is_file():
+        shutil.copyfile(DEPS, inbox / "deps.json")
+    command = " ".join(["python", "-B", _shell_quote(tool), *(_shell_quote(a) for a in forward)])
+    script = _CONTAINER_SCRIPT.format(commit=commit, head=head, command=command)
+    lock = MachineLock(CACHE / "run.lock")
+    if not _wait_for_lock(lock, wait, "linux"):
+        return EXIT_BUSY
+    try:
+        start = time.monotonic()
+        code = _docker("run", "--rm", "--init",
+                       "--mount", f"type=bind,src={inbox},dst=/in,readonly",
+                       "--mount", f"type=bind,src={outbox},dst=/out",
+                       tag, "bash", "-c", script).returncode
+    finally:
+        lock.release()
+    fresh = outbox / "deps.json"
+    if tool == "tools/suite.py" and "--full" in forward and code in (0, 1) and fresh.is_file():
+        shutil.copyfile(fresh, DEPS)
+        print(f"  dependency map refreshed from the Linux full run: {DEPS}")
+    print(f"  linux: image {tag} | snapshot {commit[:12]} on {head[:12]} | {round(time.monotonic() - start, 1)} s"
+          f" | logs in {outbox}")
+    return code
+
+
+def _shell_quote(text):
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+def _wait_for_lock(lock, wait, mode_name):
+    """Take the run lock, waiting up to `wait` seconds. False when another run still holds it."""
+    deadline = time.monotonic() + wait
+    announced = False
+    while not lock.try_acquire():
+        if not announced:
+            print(f"waiting for another suite run ({_describe_holder()})", flush=True)
+            announced = True
+        if time.monotonic() >= deadline:
+            print(f"suite {mode_name}: another run still holds the lock after {wait} s. "
+                  "Re-run this command later; a finished run's result is read from the cache.")
+            return False
+        time.sleep(2)
+    return True
+
+
 # -------------------------------------------------------------------- main
 
 def _test_files():
@@ -584,16 +823,29 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--full", action="store_true", help="run every test file")
     mode.add_argument("--changed", action="store_true", help="run only affected test files (default)")
+    mode.add_argument("--tests", nargs="+", metavar="FILE",
+                      help="run exactly these test files (repo-relative), as the by-path gate of a harness change")
     parser.add_argument("--list", action="store_true", help="print the --changed selection and exit")
     parser.add_argument("--since", default="HEAD", help="git revision the change is measured from (default HEAD)")
     parser.add_argument("--no-cache", action="store_true", help="ignore a stored result and run")
     parser.add_argument("--record-deps", action="store_true", help="refresh the dependency map on this full run")
     parser.add_argument("-n", "--workers", type=int, default=DEFAULT_WORKERS, help=f"xdist workers (default {DEFAULT_WORKERS})")
     parser.add_argument("--wait", type=int, default=DEFAULT_WAIT, help=f"seconds to wait for another run's lock (default {DEFAULT_WAIT})")
+    parser.add_argument("--linux", action="store_true", help="run this command in the Linux container that matches CI")
     args = parser.parse_args(argv)
+    if args.linux:
+        given = list(sys.argv[1:] if argv is None else argv)
+        return run_linux([arg for arg in given if arg != "--linux"], args.wait)
 
     full = args.full
-    targets, reason = (None, "requested") if full else plan_changed(args.since)
+    if args.tests:
+        targets, reason = sorted({_rel(REPO / t) for t in args.tests}), "named files"
+        missing = [t for t in targets if not (REPO / t).is_file()]
+        if missing:
+            print(f"suite tests: no such test file: {', '.join(missing)}")
+            return 2
+    else:
+        targets, reason = (None, "requested") if full else plan_changed(args.since)
     if targets is None:
         full = True
     if args.list:
@@ -606,7 +858,7 @@ def main(argv=None):
         return 0
 
     fp = fingerprint()
-    mode_name = "full" if full else "changed"
+    mode_name = "full" if full else "tests" if args.tests else "changed"
     key_full = f"{fp}-full"
     key = key_full if full else f"{fp}-changed-{hashlib.sha256(chr(0).join(targets).encode()).hexdigest()[:16]}"
 
@@ -630,18 +882,17 @@ def main(argv=None):
         _report(mode_name, fp, hit, "cached result for this tree")
         return hit["returncode"]
 
+    try:
+        drift = version_drift(ci_versions())
+    except (OSError, ValueError):
+        drift = []
+    if drift:
+        print(f"this machine differs from the CI pins: {', '.join(drift)}. A result here may differ from CI's.",
+              flush=True)
+
     lock = MachineLock(CACHE / "run.lock")
-    deadline = time.monotonic() + args.wait
-    announced = False
-    while not lock.try_acquire():
-        if not announced:
-            print(f"waiting for another suite run ({_describe_holder()})", flush=True)
-            announced = True
-        if time.monotonic() >= deadline:
-            print(f"suite {mode_name}: another run still holds the lock after {args.wait} s. "
-                  "Re-run this command later; a finished run's result is read from the cache.")
-            return EXIT_BUSY
-        time.sleep(2)
+    if not _wait_for_lock(lock, args.wait, mode_name):
+        return EXIT_BUSY
     try:
         hit = cached()
         if hit is not None:

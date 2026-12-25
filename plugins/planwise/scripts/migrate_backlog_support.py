@@ -9,6 +9,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from atomic_replace import discard_temp, replace_retrying
 from backlog_index_budget import _measure
 from backlog_index_schema import _changelog_filename, _index_naming
 from markdown_parser import split_row_raw
@@ -80,7 +81,7 @@ _SENT_SPLIT_RE = re.compile(r"(?:(?<=[.!?])|(?<=[.!?]\*\*)|(?<=[.!?]`))\s+(?=[A-
 
 # Module-level aliases so a test can inject a failure into one phase.
 _mkstemp = tempfile.mkstemp
-_replace = os.replace
+_replace = replace_retrying
 
 
 # --- table recognition ---
@@ -632,10 +633,7 @@ class ReplaceError(Exception):
 
 def discard(staged: list) -> None:
     for tmp, _target in staged:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+        discard_temp(tmp)
 
 
 def default_mode() -> int:

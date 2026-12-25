@@ -9,17 +9,20 @@ is physically present, and the relocation-redirect warning.
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts")
 )
 
 import resolve_anchor
+from simulated_error import simulated_errors
 from temp_tree import remove_tree
 
 TOPLEVEL_DOC = """# A Reference
@@ -340,6 +343,98 @@ class TestRelocationWarning(_ResolveAnchorFixtureBase):
         # instead of firing on everything.
         self.assertIsNone(code)
         self.assertEqual(err, "")
+
+
+class TestRefusedFiles(_ResolveAnchorFixtureBase):
+    """Windows refuses a file that another process holds or is still deleting."""
+
+    def setUp(self):
+        super().setUp()
+        pause = mock.patch("atomic_replace.time.sleep")
+        pause.start()
+        self.addCleanup(pause.stop)
+        self.lock = self.tmp / ".anchor-claims.json.lock"
+
+    def refuse(self, name: str, suffix: str, times: int | None = None) -> None:
+        """Make `os.<name>` raise PermissionError for a path ending `suffix`, `times` times or always."""
+        sim = self.enterContext(simulated_errors())
+        real, left = getattr(os, name), [times]
+
+        def fake(path, *args, **kwargs):
+            if str(path).endswith(suffix) and left[0] != 0:
+                left[0] = None if left[0] is None else left[0] - 1
+                raise sim.error(PermissionError("held"))
+            return real(path, *args, **kwargs)
+
+        patcher = mock.patch.object(os, name, fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def claim(self) -> tuple[str, str, object]:
+        doc = self.write_doc("ref.md", TOPLEVEL_DOC)  # live max 11
+        return self.run_main(["--file", str(doc), "--scheme", "heading-toplevel", "--claim", "task-a",
+                              "--ledger", str(self.ledger), "--json"])
+
+    def test_a_lock_still_being_deleted_is_waited_for(self):
+        self.refuse("open", ".lock", times=2)
+
+        out, _, code = self.claim()
+
+        self.assertIsNone(code)
+        self.assertEqual(json.loads(out)["claimed"], 12)
+        self.assertFalse(self.lock.exists())
+
+    def test_a_refusal_with_no_lock_file_points_at_the_folder(self):
+        self.refuse("open", ".lock")
+
+        with self.assertRaisesRegex(resolve_anchor.ResolveError, r"held.*Check that its folder can be written"):
+            resolve_anchor._acquire_lock(self.ledger, timeout=0)
+
+    def test_a_lock_that_stays_asks_for_its_removal(self):
+        self.lock.write_bytes(b"")
+
+        with self.assertRaisesRegex(resolve_anchor.ResolveError, "delete the lock file"):
+            resolve_anchor._acquire_lock(self.ledger, timeout=0)
+
+    def test_a_target_or_ledger_that_is_not_utf_8_is_exit_2(self):
+        doc = self.tmp / "cp1252.md"
+        doc.write_bytes(b"## 1. caf\xe9\n")
+        _, err, code = self.run_main(["--file", str(doc), "--scheme", "heading-toplevel"])
+        self.assertEqual(code, 2)
+        self.assertIn("Could not read", err)
+
+        self.ledger.write_bytes(b"\xff\xfe")
+        _, err, code = self.claim()
+        self.assertEqual(code, 2)
+        self.assertIn("is unreadable", err)
+
+    def test_a_release_that_is_refused_once_still_removes_the_lock(self):
+        self.refuse("remove", ".lock", times=1)
+
+        _, err, code = self.claim()
+
+        self.assertIsNone(code)
+        self.assertNotIn("Warning: could not remove", err)
+        self.assertFalse(self.lock.exists())
+
+    def test_a_lock_that_will_not_go_is_a_warning_and_the_claim_stands(self):
+        self.refuse("remove", ".lock")
+
+        out, err, code = self.claim()
+
+        self.assertIsNone(code)
+        self.assertEqual(json.loads(out)["claimed"], 12)
+        self.assertIn("Warning: could not remove the claims lock", err)
+        self.assertTrue(self.lock.exists())
+
+    def test_a_ledger_that_cannot_be_replaced_is_exit_2(self):
+        self.refuse("replace", ".tmp")
+
+        _, err, code = self.claim()
+
+        self.assertEqual(code, 2)
+        self.assertIn("Error: held", err)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["ref.md"])
 
 
 if __name__ == "__main__":

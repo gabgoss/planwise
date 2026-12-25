@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import artifact_upgrade
 import init_project as ip
 import rule_descope_migration
+from simulated_error import simulated_errors
 
 from conftest import (
     _MigrationFixtureBase,
@@ -141,10 +142,11 @@ class TestDestructiveWriteOrderingAndBackupGates(_UpgradeArtifactsFixtureBase):
         before = installed.read_bytes()
 
         original_write_text = Path.write_text
+        sim = self.enterContext(simulated_errors())
 
         def _raising_write_text(self_path, *args, **kwargs):
             if self_path == installed:
-                raise OSError("mock: adoption write failed")
+                raise sim.error(OSError("mock: adoption write failed"))
             return original_write_text(self_path, *args, **kwargs)
 
         with mock.patch.object(

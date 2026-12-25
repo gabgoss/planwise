@@ -90,7 +90,10 @@ BODY_ABOVE = 0.10
 SUM_TOLERANCE_K = 0.5
 
 THRESHOLD_TITLE_RE = re.compile(r"Threshold|Budget", re.IGNORECASE)
-SESSIONS_TITLE_RE = re.compile(r"Sessions\b", re.IGNORECASE)
+SESSIONS_TITLE_RE = re.compile(
+    r"^(?:(?:Section\s+|§\s*)?[0-9]+(?:\.[0-9]+)*[.):]?\s+)?[*_]*Sessions(?![A-Za-z0-9])", re.IGNORECASE
+)
+NO_SESSIONS_NOTE = "no subject for the sessions: no '## Sessions' table with a tokens column in the Sprint Plan"
 WRITE_SET_TITLE_RE = re.compile(r"Write[- ]Set", re.IGNORECASE)
 CROSS_SPRINT_TITLE_RE = re.compile(r"Cross-Sprint File Touches", re.IGNORECASE)
 STEPS_TITLE_RE = re.compile(r"Execution Steps", re.IGNORECASE)
@@ -193,19 +196,6 @@ def _k_figure(text: str) -> float | None:
     return None
 
 
-def _tables(lines: list[str], span: range) -> list[tuple[list[str], list[tuple[int, list[str]]]]]:
-    """Every table in `span`, each as the core's (header cells, (index, cells) rows)."""
-    found = []
-    start = span.start
-    while start < span.stop:
-        header, rows = core.first_table(lines, range(start, span.stop))
-        if not header:
-            break
-        found.append((header, rows))
-        start = (rows[-1][0] if rows else start + 1) + 1
-    return found
-
-
 def _column_index(header: list[str], pattern: str) -> int | None:
     test = re.compile(pattern, re.IGNORECASE)
     return next((i for i, cell in enumerate(header) if test.search(cell)), None)
@@ -252,10 +242,17 @@ def _same_file(left: str, right: str) -> bool:
 
 
 def _session_rows(ctx: Any) -> list[tuple[Any, int, str, str, str, float | None]]:
-    """(plan doc, line index, session number, id, name, est K) per Sessions table row."""
+    """(plan doc, line index, session number, id, name, est K) per Sessions table row.
+
+    Rows come from the level-2 heading whose title starts with Sessions, after any section number or emphasis."""
     rows = []
     for plan in ctx.sprint_plans:
-        for span in core.ranges_titled(plan.lines, SESSIONS_TITLE_RE):
+        spans = [
+            range(start, end)
+            for level, title, start, end in core.sections(plan.lines)
+            if level == 2 and SESSIONS_TITLE_RE.search(title)
+        ]
+        for span in spans:
             header, body = core.first_table(plan.lines, span)
             est_at = _column_index(header, r"tokens")
             if est_at is None:
@@ -332,7 +329,7 @@ def _audit_tables(ctx: Any, column_pattern: str) -> list[tuple[Any, list[str], l
     found = []
     for doc in _non_ei_docs(ctx):
         for _title, start, end in _titled(doc.lines, AUDIT_TITLE_RE):
-            for header, rows in _tables(doc.lines, range(start, end)):
+            for header, rows in core.tables_in(doc.lines, range(start, end)):
                 at = _column_index(header, column_pattern)
                 if at is not None:
                     found.append((doc, header, rows, at))
@@ -354,6 +351,8 @@ def check_threshold_alignment(ctx: Any) -> Any:
     word = "threshold-alignment"
     result = core.RuleResult()
     sessions = _session_rows(ctx)
+    if not sessions:
+        result.notes.append(_note(word, NO_SESSIONS_NOTE))
     for part in _ei_docs(ctx):
         mask = core.fenced_mask(part.lines)
         for span in core.ranges_titled(part.lines, THRESHOLD_TITLE_RE):
@@ -538,6 +537,8 @@ def check_token_reconciliation(ctx: Any) -> Any:
                 )
             )
     sessions = _session_rows(ctx)
+    if not sessions:
+        result.notes.append(_note(word, NO_SESSIONS_NOTE))
     session_sum = 0.0
     for plan, row, number, session_id, name, planned in sessions:
         folder = _session_folder(ctx, number, name)
@@ -807,7 +808,7 @@ def _contract_keys(ctx: Any) -> tuple[list[tuple[str, str, set[str]]], list[str]
     for path in sorted(ctx.sprint.parent.glob("*-Master-Plan*.md")):
         lines = core.read_doc(path).lines
         for _title, start, end in _titled(lines, CONTRACT_KEYS_TITLE_RE):
-            for header, rows in _tables(lines, range(start, end)):
+            for header, rows in core.tables_in(lines, range(start, end)):
                 literal_at = _column_index(header, r"^literal")
                 defining_at = _column_index(header, r"^defining task")
                 consuming_at = _column_index(header, r"^consuming task")
@@ -869,8 +870,7 @@ def check_cross_sprint_touch(ctx: Any) -> Any:
     touch_rows = []
     for plan in ctx.sprint_plans:
         legend = _plan_legend(plan)  # a touch row may use the Write-Set's aliases too
-        for span in core.ranges_titled(plan.lines, CROSS_SPRINT_TITLE_RE):
-            header, rows = core.first_table(plan.lines, span)
+        for header, rows in core.tables_titled(plan.lines, CROSS_SPRINT_TITLE_RE):
             file_at = _column_index(header, r"file|path") or 0
             order_at = _column_index(header, r"order")
             for index, cells in rows:
@@ -954,7 +954,7 @@ def check_repoint_cluster(ctx: Any) -> Any:
     map_rows: list[tuple[Any, int, list[str]]] = []
     for part in _ei_docs(ctx):
         for _title, start, end in _titled(part.lines, REPOINT_TITLE_RE):
-            for _header, rows in _tables(part.lines, range(start, end)):
+            for _header, rows in core.tables_in(part.lines, range(start, end)):
                 map_rows += [(part, index, cells) for index, cells in rows]
     for doc, _header, rows, cluster_at in audits:
         for index, cells in rows:

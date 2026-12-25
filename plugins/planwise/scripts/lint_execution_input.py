@@ -338,7 +338,34 @@ def sections(lines: list[str]) -> list[tuple[int, str, int, int]]:
 
 
 def ranges_titled(lines: list[str], title_re: re.Pattern[str]) -> list[range]:
-    return [range(start, end) for _level, title, start, end in sections(lines) if title_re.search(title)]
+    """Return the range of each outermost heading of level 2 or deeper whose title matches `title_re`.
+    A level-1 heading is the document title and spans the whole file, so a word in it would put every
+    line of the file in scope. A matching heading nested in another matching heading lies inside that
+    heading's range and is left out, so each line is in at most one range. A reader of tables uses
+    tables_titled."""
+    spans: list[range] = []
+    for level, title, start, end in sections(lines):
+        if level >= 2 and title_re.search(title) and not any(start in span for span in spans):
+            spans.append(range(start, end))
+    return spans
+
+
+def tables_titled(lines: list[str], title_re: re.Pattern[str]) -> list[tuple[list[str], list[tuple[int, list[str]]]]]:
+    """Return the tables of each heading of level 2 or deeper whose title matches `title_re`, each table
+    once: the section's first table, and each later table of the section with the same header cells. A
+    later table with other header cells is a legend or another record, so it is left out. A nested
+    matching heading reads its own section the same way. A table with no body row is left out."""
+    tables: list[tuple[list[str], list[tuple[int, list[str]]]]] = []
+    seen: set[int] = set()
+    for level, title, start, end in sections(lines):
+        if level < 2 or not title_re.search(title):
+            continue
+        found = tables_in(lines, range(start, end))
+        for header, rows in found:
+            if header == found[0][0] and rows and rows[0][0] not in seen:
+                seen.add(rows[0][0])
+                tables.append((header, rows))
+    return tables
 
 
 def in_ranges(index: int, spans: list[range]) -> bool:
@@ -362,6 +389,19 @@ def first_table(lines: list[str], span: range) -> tuple[list[str], list[tuple[in
                 return header, rows
         index += 1
     return [], []
+
+
+def tables_in(lines: list[str], span: range) -> list[tuple[list[str], list[tuple[int, list[str]]]]]:
+    """Return every table in `span`, each as `first_table` returns it."""
+    found = []
+    start = span.start
+    while start < span.stop:
+        header, rows = first_table(lines, range(start, span.stop))
+        if not header:
+            break
+        found.append((header, rows))
+        start = (rows[-1][0] if rows else start + 1) + 1
+    return found
 
 
 def column(header: list[str], name: str, default: int) -> int:
@@ -767,10 +807,7 @@ def check_hedge_preservation(ctx: Context) -> RuleResult:
 def _cross_reference_rows(part: Doc) -> list[tuple[int, str, str]]:
     """(index, section cell, source cell) for each row of the part's Cross-References table."""
     rows: list[tuple[int, str, str]] = []
-    for span in ranges_titled(part.lines, CROSS_REF_TITLE_RE):
-        header, body = first_table(part.lines, span)
-        if not header:
-            continue
+    for header, body in tables_titled(part.lines, CROSS_REF_TITLE_RE):
         section_at = column(header, "section", 0)
         source_at = column(header, "source", 1)
         for index, cells in body:

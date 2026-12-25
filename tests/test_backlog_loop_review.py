@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import backlog_loop
+from simulated_error import simulated_errors
 from test_backlog_loop import RUN_ID, _LoopFixtureBase
 
 
@@ -83,10 +84,10 @@ class TestReviewFixes(_LoopFixtureBase):
         self.assertTrue(again["already_ended"])
         self.assertEqual(again["ended"], ended["ended"])
 
-    def test_next_keeps_an_item_whose_frontmatter_cannot_be_read(self):
+    def test_next_skips_an_item_whose_frontmatter_cannot_be_read(self):
         payload = self.init("--mode", "all")
         run_id = payload["run"]
-        # 001 loses its frontmatter: no evidence of a status flip, so it stays.
+        # 001 loses its frontmatter: no status flip, and no body to route either.
         (self.backlog_dir / "001-INFRA-fixture-item.md").write_text(
             "# Item 001\n\nNo frontmatter here.\n", encoding="utf-8"
         )
@@ -94,11 +95,11 @@ class TestReviewFixes(_LoopFixtureBase):
         (self.backlog_dir / "002-INFRA-fixture-item.md").unlink()
 
         code, _text, popped = self.loop("--next", "--run", run_id)
-        self.assertEqual((code, popped["next"], popped["skipped"]), (0, "001", []))
 
-        self.loop("--mark", "--run", run_id, "--id", "001", "--outcome", "COMPLETE")
-        _code, _text, second = self.loop("--next", "--run", run_id)
-        self.assertEqual((second["next"], second["skipped"]), ("006", ["002"]))
+        self.assertEqual((code, popped["next"], popped["skipped"]), (0, "006", ["001", "002"]))
+        items = self.read_run(payload)["items"]
+        self.assertEqual(items["001"]["note"], backlog_loop.UNREADABLE_BODY_REASON)
+        self.assertEqual(items["002"]["note"], backlog_loop.NO_LONGER_SELECTABLE)
 
     def test_init_cannot_take_a_name_another_init_is_about_to_write(self):
         real_save = backlog_loop.save_run
@@ -124,9 +125,10 @@ class TestReviewFixes(_LoopFixtureBase):
         self.assertEqual(len(self.read_run(inner)["queue"]), 1)
 
     def test_failed_init_write_leaves_no_placeholder(self):
+        sim = self.enterContext(simulated_errors())
         with (
             patch.object(backlog_loop, "run_id_now", return_value=RUN_ID),
-            patch.object(backlog_loop, "save_run", side_effect=OSError("disk full")),
+            patch.object(backlog_loop, "save_run", side_effect=sim.side_effect(OSError("disk full"))),
             self.assertRaises(OSError),
         ):
             self.loop("--init", "--mode", "all")

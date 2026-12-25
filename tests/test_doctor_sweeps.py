@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import doctor_cli
 import doctor_sweeps
 import init_project as ip
+from simulated_error import simulated_errors
 
 from conftest import (
     _MigrationFixtureBase,
@@ -664,10 +665,11 @@ class TestDoctorStaleSweep(_MigrationFixtureBase):
         )
 
         original_unlink = Path.unlink
+        sim = self.enterContext(simulated_errors())
 
         def _raising_unlink(self_path, *args, **kwargs):
             if self_path == installed:
-                raise OSError("mock: cannot remove")
+                raise sim.error(OSError("mock: cannot remove"))
             return original_unlink(self_path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", _raising_unlink):
@@ -1099,22 +1101,26 @@ class TestCheckInstalledAgainstShipped(unittest.TestCase):
         self.src.write_text("---\nname: x\n---\nBody one.\n", encoding="utf-8")
         self.dst.write_text("---\nname: x\n---\nBody one.\nExtra line.\n", encoding="utf-8")
 
-    def _check(self, fail_read_of=None, after_reads=0):
-        """Run the check with `Path.read_text` counted. Reads of `fail_read_of` after `after_reads` raise."""
+    def _check(self, fail_read_of=None, after_reads=0, expect=None):
+        """Run the check with `Path.read_text` counted. Reads of `fail_read_of` after `after_reads` raise.
+
+        `expect` is the number of simulated errors the test means to raise: None for at least one,
+        0 for a read that must never happen. With no `fail_read_of`, no error can fire."""
         real = Path.read_text
         reads: list[Path] = []
 
-        def counting(path, *args, **kwargs):
-            if fail_read_of is not None and path == fail_read_of and reads.count(path) >= after_reads:
+        with simulated_errors(expect if fail_read_of is not None else 0) as sim:
+            def counting(path, *args, **kwargs):
+                if fail_read_of is not None and path == fail_read_of and reads.count(path) >= after_reads:
+                    reads.append(path)
+                    raise sim.error(OSError("simulated read failure"))
                 reads.append(path)
-                raise OSError("simulated read failure")
-            reads.append(path)
-            return real(path, *args, **kwargs)
+                return real(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "read_text", counting):
-            finding = doctor_sweeps.check_installed_against_shipped(
-                self.dst, self.src, "rule", doctor_sweeps.normalize_rule_for_diff
-            )
+            with mock.patch.object(Path, "read_text", counting):
+                finding = doctor_sweeps.check_installed_against_shipped(
+                    self.dst, self.src, "rule", doctor_sweeps.normalize_rule_for_diff
+                )
         return finding, reads
 
     def test_the_installed_file_is_read_exactly_once(self):
@@ -1124,7 +1130,7 @@ class TestCheckInstalledAgainstShipped(unittest.TestCase):
         self.assertEqual(reads.count(self.src), 1, reads)
 
     def test_a_second_read_of_the_installed_file_never_happens_so_it_cannot_be_blamed_on_the_shipped_file(self):
-        finding, reads = self._check(fail_read_of=self.dst, after_reads=1)
+        finding, reads = self._check(fail_read_of=self.dst, after_reads=1, expect=0)
         self.assertEqual(reads.count(self.dst), 1, reads)
         self.assertNotEqual(finding["classification"], "UNVERIFIABLE", finding)
 

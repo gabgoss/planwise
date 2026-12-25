@@ -65,6 +65,12 @@ PY, MD = "py", "md"
 # and only for a hit sorted "keep". A test in tests/test_check_removed_literal_pins.py
 # fails on an entry whose module no longer holds its literal.
 KEEP: dict[tuple[str, str], str] = {
+    ("tests/test_generate_backlog_index_budget.py", "(century"):
+        "The text is a call argument built from a local name, not an assertion on the reader's old warning.",
+    ("tests/test_migrate_lessons_support.py", "(century"):
+        "The text is a tuple over a local list, not an assertion on the reader's old warning.",
+    ("tests/test_promotion_log.py", "(century"):
+        "The text is a method call on a local path, not an assertion on the reader's old warning.",
 }
 
 

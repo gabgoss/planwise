@@ -131,6 +131,10 @@ An `**Output:**` line is the author's decomposition of the change. The live tree
 | Tests that reach it | `Grep` the test tree for the symbol and for the folder it globs. Also `Grep` for the pin helper or pin test-class name and keep the files that name the edited artifact | Existing tests that now start a real process, a test that parametrizes one case per file in a folder, which changes a "baseline plus new tests" count, and a test class that parses the artifact and asserts it equals the writer's tuple |
 | Documents and manifests that describe it | `Grep` shipped documents and manifest notes for the old behaviour's wording | A document that a keyword-presence test keeps green after it turns false |
 
+**Where the searches go.** Each search is a native `Grep` call on its own list line below the task's census table, never a table cell. A cell forces a backslash-pipe. `Grep` reads it as a literal pipe, so an alternation from a cell matches nothing (`references/native-tool-use.md` § Grep Pattern Syntax). A row with zero hits names a positive control, which is the same pattern run on one file known to match. A zero is an absence only after the control returns a hit.
+
+Enforced by: plan-lint Check 93. It reads task files and warns on four census shapes: a search cell with a backslash-pipe, a zero-hit search row with no control, an S id that no list line defines, and a table with no Search or Hits column.
+
 **The rule.** The Output line is the union of the census paths the change edits. A census path left off the line carries a one-line reason beside it. A path that a gate finds changed and that no Output line names is a HALT for the orchestrator (`scaffolding-hygiene-Part-2-DerivationAndParallelism.md` §17.3), never another writer's path.
 
 > [!constraint] Derive the Output line from the tree, not from the design
@@ -246,7 +250,8 @@ A default value is shipped behaviour, not only API surface. A record, dataclass 
 > ```
 > CORRECT — the census prices the default, and the criterion names the opt-outs:
 > ```
-> census row: Default blast radius | Grep 'ExportOptions\(' tests/ src/ | tests/test_export.py (3 constructions); src/cli.py:41 ships the filter | yes
+> census row: Default blast radius | S5 | tests/test_export.py (3 constructions); src/cli.py:41 ships the filter | hits above | yes
+> S5 Grep pattern='ExportOptions\(' path='.' output_mode='content'
 > Success Criteria: [ ] Existing tests pass with only the opt-outs the Default blast radius row lists (`min_length_mm=None` in tests/test_export.py)
 > ```
 

@@ -29,6 +29,7 @@ import lessons_changelog
 import lessons_migration
 import migrate_backlog_support
 from lessons_changelog import main
+from simulated_error import SimulatedErrors, simulated_errors
 
 CONFIG_YAML_FIXTURE = (
     b'project:\n'
@@ -352,13 +353,13 @@ def _family_text(lessons_dir: Path) -> str:
     return "".join(p.read_bytes().decode("utf-8") for p in _family_files(lessons_dir))
 
 
-def _failing_replace(fail_on: int):
+def _failing_replace(fail_on: int, sim: SimulatedErrors):
     calls = {"n": 0}
 
     def fake(src, dst):
         calls["n"] += 1
         if calls["n"] == fail_on:
-            raise PermissionError(13, "simulated: the file is locked", str(dst))
+            raise sim.error(PermissionError(13, "simulated: the file is locked", str(dst)))
         os.replace(src, dst)
     return fake
 
@@ -441,7 +442,8 @@ class TestMultiFileWriteSafety(LessonsChangelogTestCase):
         return self.planwise_dir / "upgrade-backups" / f"{kind}-{WRITE_DAY}" / "lessons" / MAIN_NAME
 
     def test_append_second_replace_failure_rolls_back_without_a_traceback(self):
-        with mock.patch.object(migrate_backlog_support, "_replace", _failing_replace(2)):
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(migrate_backlog_support, "_replace", _failing_replace(2, sim)):
             code, out = self._run(["--append", "A new note.", "--date", "2026-03-03"])
         self.assertEqual(code, 1, out)
         self.assertIn("REFUSED", out)
@@ -452,10 +454,12 @@ class TestMultiFileWriteSafety(LessonsChangelogTestCase):
         self.assertEqual(self._backup("manual-append").read_bytes(), self.before)
 
     def test_failed_restore_leaves_entries_duplicated_never_missing(self):
+        sim = self.enterContext(simulated_errors())
+
         def restore_fails(report, _pre, _created, fix):
             report.state, report.fix = "write_failed", fix
             report.detail += "\nrestore failed (simulated)"
-        with mock.patch.object(migrate_backlog_support, "_replace", _failing_replace(2)), \
+        with mock.patch.object(migrate_backlog_support, "_replace", _failing_replace(2, sim)), \
                 mock.patch.object(lessons_migration, "_write_failed", restore_fails):
             code, out = self._run(["--append", "A new note.", "--date", "2026-03-03"])
         self.assertEqual(code, 1, out)
@@ -465,7 +469,8 @@ class TestMultiFileWriteSafety(LessonsChangelogTestCase):
         self.assertEqual(self._backup("manual-append").read_bytes(), self.before)
 
     def test_same_day_rerun_keeps_the_first_pre_image(self):
-        with mock.patch.object(migrate_backlog_support, "_replace", _failing_replace(2)):
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(migrate_backlog_support, "_replace", _failing_replace(2, sim)):
             code, out = self._run(["--split", "--date", "2026-03-04"])
         self.assertEqual(code, 1, out)
         backup = self._backup("manual-split")

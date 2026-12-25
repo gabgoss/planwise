@@ -30,6 +30,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 import upgrade_preflight as pre  # the path insert above makes the siblings importable
 import upgrade_run
+from atomic_replace import write_text_atomic
 
 PRUNABLE = ("safe-to-discard", "inert")
 THRIFTY_KEY, TODO_KEY = "CLAUDE_CODE_THRIFTY_SONIC", "CLAUDE_CODE_ENABLE_TODO_TOOLS"
@@ -92,7 +93,10 @@ def load_settings(path: Path):
 
 
 def write_settings(path: Path, data: dict, ctx: Ctx) -> int:
-    """The one settings writer: guard, pre-image, temp file, os.replace, read-back. Returns 0, 1 or 2."""
+    """The one settings writer: guard, pre-image, atomic write, read-back. Returns 0, 1 or 2.
+
+    The file keeps its permission mode, and the pre-image is owner-only: a settings file can hold tokens.
+    """
     refusal = settings_refusal(path, ctx)
     if refusal:
         print(refusal)
@@ -107,8 +111,8 @@ def write_settings(path: Path, data: dict, ctx: Ctx) -> int:
     body = json.dumps(data, indent=2, ensure_ascii=False).replace("\n", newline)
     if not original or text.endswith("\n"):
         body += newline
-    raw = (BOM if original.startswith(BOM) else b"") + body.encode("utf-8")
-    tmp = Path(f"{path}.tmp")
+    if original.startswith(BOM):
+        body = BOM.decode("utf-8") + body
     try:
         if original:
             digest = hashlib.sha256(original).hexdigest()[:8]
@@ -117,13 +121,12 @@ def write_settings(path: Path, data: dict, ctx: Ctx) -> int:
                 backup = ctx.logs / f"settings-{path.name}-{digest}.bak"
             else:  # a user file can hold tokens, so its pre-image stays in its own folder, outside the project
                 backup = path.parent / f"{path.name}.{digest}.bak"
-            backup.write_bytes(original)
+            with open(backup, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as handle:
+                handle.write(original)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(raw)
-        os.replace(tmp, path)
+        write_text_atomic(path, body)
         back = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        tmp.unlink(missing_ok=True)
         print(f"write failed for {path}: {exc}")
         return 1
     if back != data:

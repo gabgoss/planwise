@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import migrate_backlog_support
 from promotion_log import main
+from simulated_error import simulated_errors
 
 CONFIG_YAML_FIXTURE = (
     b'project:\n'
@@ -286,11 +287,12 @@ class TestCenturyCreationAllOrNothing(PromotionLogTestCase):
         century_path = self.lessons_dir / "Archive" / "PromotionLog-LessonsLearned-001-050.md"
         real_replace = migrate_backlog_support._replace
         calls: list = []
+        sim = self.enterContext(simulated_errors())
 
         def _second_replace_fails(tmp, path):
             calls.append(path)
             if len(calls) == 2:  # the century file's own replace lands first; the hub's fails
-                raise OSError("simulated failure writing the hub")
+                raise sim.error(OSError("simulated failure writing the hub"))
             return real_replace(tmp, path)
 
         with patch("migrate_backlog_support._replace", _second_replace_fails):
@@ -472,11 +474,12 @@ class TestCenturyAppendRepairsHubListing(PromotionLogTestCase):
         before_hub, before_century = hub_path.read_bytes(), century_path.read_bytes()
         real_replace = migrate_backlog_support._replace
         calls: list = []
+        sim = self.enterContext(simulated_errors())
 
         def _second_replace_fails(tmp, path):
             calls.append(path)
             if len(calls) == 2:  # the century file's own replace lands first; the hub's fails
-                raise OSError("simulated failure writing the hub")
+                raise sim.error(OSError("simulated failure writing the hub"))
             return real_replace(tmp, path)
 
         with patch("migrate_backlog_support._replace", _second_replace_fails):
@@ -764,11 +767,12 @@ class TestWritePathFailuresRefuseCleanly(PromotionLogTestCase):
         self.archive_dir.rmdir()
         real_replace = migrate_backlog_support._replace
         calls: list = []
+        sim = self.enterContext(simulated_errors())
 
         def _second_replace_fails(tmp, path):
             calls.append(path)
             if len(calls) == 2:
-                raise OSError("simulated failure writing the hub")
+                raise sim.error(OSError("simulated failure writing the hub"))
             return real_replace(tmp, path)
 
         with patch("migrate_backlog_support._replace", _second_replace_fails):
@@ -782,11 +786,12 @@ class TestWritePathFailuresRefuseCleanly(PromotionLogTestCase):
         self._seed_log(self.HUB)
         real_replace = migrate_backlog_support._replace
         calls: list = []
+        sim = self.enterContext(simulated_errors())
 
         def _second_replace_fails(tmp, path):
             calls.append(path)
             if len(calls) == 2:
-                raise OSError("simulated failure writing the hub")
+                raise sim.error(OSError("simulated failure writing the hub"))
             return real_replace(tmp, path)
 
         with patch("migrate_backlog_support._replace", _second_replace_fails):

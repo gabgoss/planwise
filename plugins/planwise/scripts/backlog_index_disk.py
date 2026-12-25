@@ -4,13 +4,21 @@ line-ending convention, and writes the hub and shards as one atomic unit.
 Re-exported unchanged by the `generate_backlog_index` facade.
 """
 
+import contextlib
 import os
+import shutil
+import stat
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from atomic_replace import (
+    discard_temp,
+    remove_retrying,
+    replace_retrying,
+    write_bytes_retrying,
+)
 from backlog_index_schema import IndexNaming, is_generated_index_file
 from reconcile_common import read_text_preserving_newlines
 
@@ -74,68 +82,117 @@ def detect_line_ending(backlog_dir: Path, archive_dir: Path, naming: IndexNaming
 # --------------------------------------------------------------------------
 
 
+class IncompleteRollback(OSError):
+    """A write failed and at least one file could not be put back. `unrestored` lists those files."""
+
+    def __init__(self, cause: OSError, unrestored: list):
+        super().__init__(f"{cause}. These files could not be restored: {', '.join(map(str, unrestored))}")
+        self.unrestored = unrestored
+
+
+def write_failure_message(exc: OSError) -> str:
+    """The line a generator prints when `_atomic_write_files` raises."""
+    if isinstance(exc, IncompleteRollback):
+        return f"Error: write failed and was not fully rolled back: {exc}"
+    path = getattr(exc, "filename", None) or "unknown path"
+    return f"Error: write failed and was rolled back ({path}): {exc}"
+
+
+def _backup(path: Path) -> tuple | None:
+    """The bytes and permission mode of `path`, or None when there is no file."""
+    if not path.exists():
+        return None
+    return path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
+
+
+def _put_back(path: Path, backup: tuple | None) -> None:
+    """Return `path` to what `backup` holds: its bytes and mode, or no file."""
+    if backup is None:
+        if path.exists():
+            remove_retrying(path)
+        return
+    data, mode = backup
+    with contextlib.suppress(OSError):  # the file may be gone; if it cannot be written, the write says so
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)  # a read-only file refuses a write
+    write_bytes_retrying(path, data)
+    os.chmod(path, mode)
+
+
+def _roll_back(staged: list, files_to_delete: list, backups: dict) -> tuple:
+    """Put back every file the commit changed. Return the files that could not be put back, and
+    the interrupt that arrived meanwhile, or None. Neither a refusal nor a second interrupt stops
+    the other files. What changed is read from disk, so an interrupt between a change and the next
+    line loses nothing: a file was replaced when its temp file is gone, and removed when it had
+    content and is gone."""
+    unrestored, interrupt = [], None
+    candidates = [(final, tmp) for tmp, final in staged] + [(final, None) for final in files_to_delete]
+    for final_path, tmp_path in candidates:
+        try:
+            if tmp_path is None:
+                changed = backups[final_path] is not None and not final_path.exists()
+            else:
+                changed = not tmp_path.exists()
+            if changed:
+                _put_back(final_path, backups[final_path])
+        except (OSError, KeyboardInterrupt, SystemExit) as exc:
+            unrestored.append(final_path)
+            if not isinstance(exc, OSError):
+                interrupt = exc
+    for tmp_path, _final in staged:
+        discard_temp(tmp_path)
+    return unrestored, interrupt
+
+
 def _atomic_write_files(files_to_write: dict, files_to_delete: list) -> None:
     """Write every fresh file and remove every stale one as a single unit:
     hub and every shard together, or not at all.
 
     Phase 1 stages each new file's content into a temp file beside its
-    final location (same directory, so `os.replace` below is atomic on that
-    file). Nothing that already exists is touched during staging. Backups
+    final location (same directory, so the replace below is atomic on that
+    file), with the mode of the file it replaces, or the umask default for a
+    new one. Nothing that already exists is touched during staging. Backups
     of every final path this call is about to touch (write or delete) are
-    captured before the commit phase begins. Phase 2 -- the commit -- calls
-    `os.replace` for every staged file and then removes every stale file.
-    `os.replace` is atomic per file but cannot replace a file another
-    process holds open; if it (or the delete) raises partway through the
-    commit phase, every change this call already committed is rolled back
-    from the captured backups, and any temp file that never reached the
-    rename step is discarded -- so a mid-write failure leaves the prior
-    on-disk state intact rather than a half-regenerated set where the hub
-    lists shards that were never written.
+    captured before the commit phase begins. Phase 2 -- the commit -- replaces
+    every staged file and then removes every stale file. A replace is atomic
+    per file but cannot replace a file another process holds open, so a
+    refused replace or delete is tried again. If it still raises, or an
+    interrupt arrives, every change this call already committed is rolled
+    back from the captured backups and every temp file is discarded -- so a
+    mid-write failure leaves the prior on-disk state intact rather than a
+    half-regenerated set where the hub lists shards that were never written.
+    A file the roll-back cannot restore is named in `IncompleteRollback`.
     """
     staged = []  # (tmp_path, final_path)
+    backups: dict = {}
     try:
         for final_path, content in files_to_write.items():
             final_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(final_path.parent), prefix=final_path.name + ".", suffix=".tmp"
-            )
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            tmp_path = final_path.with_name(f"{final_path.name}.{os.urandom(4).hex()}.tmp")
+            with open(tmp_path, "x", encoding="utf-8", newline="") as f:  # a new file gets the umask default
+                staged.append((tmp_path, final_path))  # before the write, so a failed one is discarded
                 f.write(content)
-            staged.append((Path(tmp_name), final_path))
-    except OSError:
+            if final_path.exists():
+                shutil.copymode(final_path, tmp_path)
+        for final_path in [*(final for _tmp, final in staged), *files_to_delete]:
+            backups[final_path] = _backup(final_path)
+    except BaseException:  # nothing is replaced yet, so only the temp files are left to remove
         for tmp_path, _final in staged:
-            tmp_path.unlink(missing_ok=True)
+            discard_temp(tmp_path)
         raise
 
-    backups: dict = {}
-    for _tmp_path, final_path in staged:
-        backups[final_path] = final_path.read_bytes() if final_path.exists() else None
-    for final_path in files_to_delete:
-        backups[final_path] = final_path.read_bytes() if final_path.exists() else None
-
-    committed_replaces: list = []
-    committed_deletes: list = []
     try:
         for tmp_path, final_path in staged:
-            os.replace(tmp_path, final_path)
-            committed_replaces.append(final_path)
+            replace_retrying(tmp_path, final_path)
         for final_path in files_to_delete:
             if final_path.exists():
-                final_path.unlink()
-            committed_deletes.append(final_path)
-    except OSError:
-        for final_path in committed_replaces:
-            original = backups.get(final_path)
-            if original is None:
-                final_path.unlink(missing_ok=True)
-            else:
-                final_path.write_bytes(original)
-        for final_path in committed_deletes:
-            original = backups.get(final_path)
-            if original is not None:
-                final_path.write_bytes(original)
-        for tmp_path, final_path in staged:
-            if final_path not in committed_replaces:
-                tmp_path.unlink(missing_ok=True)
+                remove_retrying(final_path)
+    except BaseException as exc:
+        unrestored, interrupt = _roll_back(staged, files_to_delete, backups)
+        if unrestored:
+            if isinstance(exc, OSError) and interrupt is None:
+                raise IncompleteRollback(exc, unrestored) from exc
+            print(f"Error: the write was interrupted and these files could not be restored: "
+                  f"{', '.join(map(str, unrestored))}", file=sys.stderr)  # no caller gets to say it
+        if interrupt is not None:
+            raise interrupt
         raise
-

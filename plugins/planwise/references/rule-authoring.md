@@ -302,19 +302,19 @@ The Sprint Plan template carries a required `## Guardrails` table for this reaso
 > ```
 > CORRECT — one Guardrails row resolves the promise to a real step and a real gate:
 > ```
-> | 1 | No existing user file is overwritten | Decision D4, Risk row 3 | {Abbrev}-S{XX}-{YY}-{##} Step 4 | {Abbrev}-S{XX}-{YY}-{##} Success Criterion 3: the fixture's pre-existing file keeps its hash |
+> | 1 | No existing user file is overwritten | Decision D4, Risk row 3 | {Abbrev}-S{XX}-{YY}-{##} Step 4 | {Abbrev}-S{XX}-{YY}-{##} Success Criterion "the fixture's pre-existing file keeps its hash" |
 > ```
 
 #### Reviewer Check 135 — Guardrail With No Implementing Step or No Failing Gate
 
 - **Severity / Role / Type:** WARNING (HIGH confidence) | Task Reviewer | NEW
 - **What:** For each safety promise in the plan, find the Sprint Plan `## Guardrails` row that names its implementing task step and its failing gate. Flag a promise with no row, and a row with no step or no gate.
-- **Detection:** Enumerate the promises in the Master Plan's Decisions (Locked), the Mitigation cells of Risk Mitigation, and the Sprint Plan's prose ("never", "must not", "preserve", "no ... is lost or touched"). Each promise needs a Guardrails row. Each row's step must resolve to a real Execution Step in a task file of the sprint. Each row's gate must resolve to a real Success Criterion or Verification Command. A missing row, a missing step or a missing gate → WARNING. A Sprint Plan with no `## Guardrails` section → WARNING, never a pass. A `None` line passes only when the enumeration above found no promise.
+- **Detection:** Enumerate the promises in the Master Plan's Decisions (Locked), the Mitigation cells of Risk Mitigation, and the Sprint Plan's prose ("never", "must not", "preserve", "no ... is lost or touched"). Each promise needs a Guardrails row. Each row's step must resolve to a real Execution Step in a task file of the sprint. Each row's gate must resolve to a real Success Criterion or Verification Command. A Failing Gate cell that names a criterion by number with no quoted text and no command → WARNING, because the number resolves to another gate once a criterion is added or reordered. A missing row, a missing step or a missing gate → WARNING. A Sprint Plan with no `## Guardrails` section → WARNING, never a pass. A `None` line passes only when the enumeration above found no promise.
 - **Finding template:**
 ```
 [WARNING] Guardrail with no implementing step or no failing gate
 File: {Sprint Plan path} | Location: {Guardrails row, or the Decision/Risk row/sentence with no row}
-Issue: "{promise}" has {no Guardrails row | no implementing step | no failing gate}; nothing implements it or fails when it breaks
+Issue: "{promise}" has {no Guardrails row | no implementing step | no failing gate | a failing gate named by number only}; nothing implements it or fails when it breaks
 Fix: Add the task step and the gate, or drop the promise and record why in the Change Log, per references/rule-authoring.md §7.6 | Confidence: HIGH
 ```
 

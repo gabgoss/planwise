@@ -78,7 +78,7 @@ On keep open, change nothing. The close record stays in the item for the user to
 
 ### Step 7: Resume a stalled agent once
 
-An agent that returns `BLOCKED` or `PARTIAL` is resumed once, with a message that names the missing piece. A second `BLOCKED` or `PARTIAL` return leaves that agent's items untouched. Report each such item with the agent and the reason.
+An agent that returns `BLOCKED` or `PARTIAL` is resumed once, with a message that names the missing piece. A design-pin line in the author's `ISSUES` takes `references/backlog-creation-process.md` § 5 in place of that resume. A second `BLOCKED` or `PARTIAL` return leaves that agent's items untouched. Report each such item with the agent and the reason.
 
 ### Step 8: Report and stop
 

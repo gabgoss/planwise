@@ -20,6 +20,7 @@ from generate_backlog_index import (
     _index_naming,
     _list_disk_generated_files,
     detect_line_ending,
+    write_failure_message,
 )
 from lessons_index_budget import detect_location_anomalies
 from lessons_index_build import build_lessons_index_files
@@ -243,8 +244,7 @@ def _cmd_write_lessons(
     try:
         _atomic_write_files(files_to_write, stale)
     except OSError as exc:
-        path = getattr(exc, "filename", None) or "unknown path"
-        print(f"Error: write failed and was rolled back ({path}): {exc}", file=sys.stderr)
+        print(write_failure_message(exc), file=sys.stderr)
         return LessonsDisposition.REFUSED
 
     _print_truncation_summary(report["truncated_ids"])

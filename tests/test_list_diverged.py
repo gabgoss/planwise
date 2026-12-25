@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import doctor_cli
 import upgrade_io
 from constants import InstallScope
+from simulated_error import simulated_errors
 
 from conftest import _snapshot_tree, _UpgradeArtifactsFixtureBase
 
@@ -89,10 +90,11 @@ class TestListDivergedSets(_ListDivergedBase):
         bad = self.write_pair(self.RULE_FILENAME, "shipped body\n", "edited body\n")
         self.write_pair(self.DESCOPED_FILENAME, "shipped body\n", "edited body\n")
         real_read_text = Path.read_text
+        sim = self.enterContext(simulated_errors())
 
         def fake_read_text(path, *args, **kwargs):
             if path == bad:
-                raise OSError("unreadable")
+                raise sim.error(OSError("unreadable"))
             return real_read_text(path, *args, **kwargs)
 
         with mock.patch.object(Path, "read_text", fake_read_text):

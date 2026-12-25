@@ -28,6 +28,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import config_loader
+from simulated_error import locked_folder, simulated_errors
 from temp_tree import remove_tree
 
 PLANWISE_CONFIG = (
@@ -69,23 +70,62 @@ class TestFindConfigUpward(_ResolutionFixture):
         self.assertIsNone(config_loader.find_config_upward(start, stop_at=self.tmp))
 
     def test_an_unreadable_folder_in_the_chain_is_passed_over(self):
-        # Linux raises PermissionError for a file inside a folder like /root.
+        """A folder this user may not enter, such as /root beside an ancestor, holds a planwise config
+        that sorts first. The walk passes it over and finds the readable one.
+
+        The lock is real: mode 0 on POSIX, an ACL deny entry on Windows. The platforms refuse at
+        different calls. Linux refuses the stat, so `os.path.isfile` reads False. Windows answers the
+        stat and refuses the read, so `_is_planwise_config` meets the PermissionError. A root user
+        ignores the mode, so there the read error is simulated.
+        """
         expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
+        self.write("locked/config.yaml", PLANWISE_CONFIG)  # "locked" sorts before "planwise"
         start = self.tmp / "src"
-        locked = self.tmp / "locked"
-        locked.mkdir()
         start.mkdir()
-        # A real locked folder, where the system has one: Windows ignores the mode, and so does root.
-        locked.chmod(0)
-        self.addCleanup(locked.chmod, 0o755)
-        real = Path.is_file
+        locked = self.tmp / "locked"
+        with locked_folder(locked) as real:
+            if real:
+                found = config_loader.find_config_upward(start, stop_at=self.tmp)
+            else:
+                found = self._find_with_unreadable(start, "locked", "read_text")
+        self.assertEqual(found, expected)
+
+    def _find_with_unreadable(self, start, folder, method):
+        """find_config_upward with `Path.<method>` refused for each file in `folder`, counted."""
+        real = getattr(Path, method)
 
         def guarded(path, *args, **kwargs):
-            if path.parent.name == "locked":
-                raise PermissionError(13, "Permission denied", str(path))
+            if path.parent.name == folder:
+                raise sim.error(PermissionError(13, "Permission denied", str(path)))
             return real(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "is_file", guarded):
+        with simulated_errors() as sim, mock.patch.object(Path, method, guarded):
+            return config_loader.find_config_upward(start, stop_at=self.tmp)
+
+    def test_a_config_this_user_may_not_read_is_passed_over(self):
+        expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
+        self.write("a/config.yaml", PLANWISE_CONFIG)  # "a" sorts first
+        self.assertEqual(self._find_with_unreadable(self.tmp, "a", "read_text"), expected)
+
+    def test_an_existence_check_that_raises_is_passed_over(self):
+        """Before Python 3.14, `Path.is_file` raises for a file in a folder this user may not enter."""
+        expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
+        self.write("a/config.yaml", PLANWISE_CONFIG)
+        self.assertEqual(self._find_with_unreadable(self.tmp, "a", "is_file"), expected)
+
+    def test_a_folder_that_cannot_be_listed_is_passed_over(self):
+        """The start folder cannot be listed. The walk goes on to its parent, where the config is."""
+        expected = self.write("planwise/config.yaml", PLANWISE_CONFIG)
+        start = self.tmp / "src"
+        start.mkdir()
+        real = config_loader.os.scandir
+
+        def guarded(path, *args, **kwargs):
+            if Path(path) == start.resolve():
+                raise sim.error(PermissionError(13, "Permission denied", str(path)))
+            return real(path, *args, **kwargs)
+
+        with simulated_errors() as sim, mock.patch.object(config_loader.os, "scandir", guarded):
             self.assertEqual(config_loader.find_config_upward(start, stop_at=self.tmp), expected)
 
     def test_planwise_config_one_level_down_is_found(self):
@@ -140,6 +180,14 @@ class TestFindConfigUpward(_ResolutionFixture):
         unreadable.parent.mkdir(parents=True)
         unreadable.write_bytes(b"\xff\xfe\x00not text")
         self.assertFalse(config_loader._is_planwise_config(unreadable))
+
+    def test_marker_check_reads_a_config_it_may_not_open_as_foreign(self):
+        """The read refusal is caught in `_is_planwise_config` itself, not only by its caller."""
+        refused = self.write("d/config.yaml", PLANWISE_CONFIG)
+        with simulated_errors() as sim, mock.patch.object(
+            Path, "read_text", side_effect=sim.side_effect(PermissionError(13, "Permission denied"))
+        ):
+            self.assertFalse(config_loader._is_planwise_config(refused))
 
 
 def _git(cwd: Path, *args: str) -> None:

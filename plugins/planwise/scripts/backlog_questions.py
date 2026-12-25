@@ -324,17 +324,28 @@ def append_question(path: Path, run_id: str, text: str, *, check: bool = False) 
     reason = _target_refusal(body)
     if reason is not None:
         raise QuestionError(f"the item file {path.name} {reason}. Repair the file first.")
-    span = _questions_span(body)
-    if span is not None:
-        lines, flags, _ranges = question_blocks(body[span[0]:span[1]])
-        # A decision is written once per run. A check is written once per run and text.
-        same = [_block_tag(run_id, check), *(question.split("\n") if check else [])]
-        if any(
-            not flags[i] and [line.strip() for line in lines[i:i + len(same)]] == same for i in range(len(lines))
-        ):
-            return QUESTION_SAME_RUN
+    if _run_block_stands(body, run_id, question, check):
+        return QUESTION_SAME_RUN
     _write(path, _insert_block(body, run_id, question, check=check), eol)
     return QUESTION_APPENDED
+
+
+def _run_block_stands(body: str, run_id: str, question: str, check: bool) -> bool:
+    """True when `## Open Questions` holds this run's block for the question."""
+    span = _questions_span(body)
+    if span is None:
+        return False
+    lines, flags, _ranges = question_blocks(body[span[0]:span[1]])
+    # A decision is written once per run. A check is written once per run and text.
+    same = [_block_tag(run_id, check), *(question.split("\n") if check else [])]
+    return any(
+        not flags[i] and [line.strip() for line in lines[i:i + len(same)]] == same for i in range(len(lines))
+    )
+
+
+def decision_block_stands(path: Path, run_id: str) -> bool:
+    """True when the item file holds this run's decision block. Reads only."""
+    return _run_block_stands(_read(path)[0], run_id, "", False)
 
 
 def _legacy_parts(section: str) -> tuple[str, str]:

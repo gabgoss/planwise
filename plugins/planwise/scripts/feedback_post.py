@@ -60,7 +60,8 @@ THRESHOLD = 3
 SELF_DUPLICATE_MINUTES = 10
 # A comment goes only to a candidate matched on an identifier key, never on title words alone.
 COMMENT_MIN_KEY_SCORE = 3
-# A comment also needs one word stem, this many characters long, shared by the draft and candidate titles.
+# A comment also needs word stems, this many characters long, shared by the draft and candidate titles.
+# `shares_subject` holds the number they must reach.
 SUBJECT_STEM = 4
 # At most this many candidates get a live `gh issue view` before the route falls back to a new issue.
 CONFIRM_MAX = 3
@@ -563,6 +564,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     try:
         _include_environment, repo = feedback_drafts.read_post_settings(config)
         title, body = read_draft(draft)
+        fm = feedback_drafts._parse_fm(feedback_drafts._read(draft)) or {}
     except feedback_drafts._CONFIG_ERRORS as exc:
         print(f"feedback_post: {exc}", file=sys.stderr)
         return 1
@@ -570,7 +572,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         title = args.title
     gh = resolve_gh()
     report = run_scan(gh, repo, title, body)
-    route, target, related = pick_route(report, gh["argv"] if gh else None, repo)
+    route, target, related = pick_route(report, gh["argv"] if gh else None, repo, draft_label(draft, fm))
     report["comment_target"] = target if route == "comment" else None
     report["related"] = related
     if args.json:
@@ -593,6 +595,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 EXIT_POSTED, EXIT_FAILED, EXIT_NO_DRAFT, EXIT_KEPT, EXIT_POSTING_OFF = 0, 1, 2, 3, 4
 LABELS = {"bug": "bug", "lesson": "enhancement", "idea": "enhancement"}
+# `{date}-draft-{kind}-{slug}.md` for a model draft, `{date}-{kind}-{slug}.md` for a promoted or typed report draft.
+_NAMED_KIND_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}-(?:draft-)?(bug|lesson|idea)-")
 POSTING_OFF_LINE = "Posting is off: config.yaml does not set feedback.enabled to true. The draft was saved and nothing was posted."
 COMMENT_LEAD_IN = ("Filed with `/planwise feedback` as a comment rather than a new issue — this looked like the same "
                    "subject as this thread. **{title}**")
@@ -603,6 +607,17 @@ CARD_PROVENANCE = "Drafted by Claude via planwise feedback drafting; the user ch
 PROVENANCE_BY_CONSENT = {"none": UNATTENDED_PROVENANCE, "card": CARD_PROVENANCE, "review": feedback_drafts.PROVENANCE_LINE}
 # The first line of a new issue whose scan matched an issue that could not take a comment.
 _RELATED_RE = re.compile(r"\APossibly related to #\d+(?: \((?:open|closed)\))?\.\r?\n(?:\r?\n)?")
+
+
+def draft_label(path: Path, fm: dict) -> str:
+    """The kind label a draft posts under, from its file name, else its frontmatter, else `bug`.
+
+    A model draft and a promoted or typed report draft both name the kind after their date. Only
+    the model draft also states it in frontmatter.
+    """
+    named = _NAMED_KIND_RE.match(path.name)
+    kind = named.group(1) if named else fm.get("kind")
+    return LABELS.get(kind if isinstance(kind, str) else "", "bug")
 
 
 def _kept(reason: str, path: Path) -> int:
@@ -748,6 +763,15 @@ def comment_allowed(view: "dict | None") -> bool:
     return view is not None and view["state"] == "OPEN" and not LIFECYCLE_LABELS.intersection(view["labels"])
 
 
+def same_kind(view: dict, label: str) -> bool:
+    """True when the issue carries the draft's kind label, or no kind label at all.
+
+    A missing label is no evidence of another kind.
+    """
+    kinds = set(LABELS.values()).intersection(view["labels"])
+    return not kinds or label in kinds
+
+
 def _subject_stems(text: str) -> "set[str]":
     """The first SUBJECT_STEM characters of each word of 4 or more characters that is not a stopword."""
     words = re.split(r"[^a-z0-9]+", text.lower())
@@ -755,26 +779,32 @@ def _subject_stems(text: str) -> "set[str]":
 
 
 def shares_subject(draft_title: str, candidate_title: str, keys: "list[str]") -> bool:
-    """True when the two titles share a word stem once the words of the matched identifier keys are removed.
+    """True when the two titles share enough word stems once the words of the matched identifier keys are removed.
 
     A shared identifier says the two reports touch the same file or command. It does not say they
-    report the same problem, so the key's own words cannot count as the shared subject.
+    report the same problem, so the key's own words cannot count as the shared subject. One or two
+    common words in two titles do not say it either: the shared stems must number at least half
+    the stems of the title that has fewer, and one is enough only when that title has no other.
     """
     key_stems: set[str] = set()
     for key in keys:
         key_stems |= _subject_stems(key)
-    return bool((_subject_stems(draft_title) - key_stems) & (_subject_stems(candidate_title) - key_stems))
+    draft = _subject_stems(draft_title) - key_stems
+    candidate = _subject_stems(candidate_title) - key_stems
+    shared = draft & candidate
+    fewer = min(len(draft), len(candidate))
+    return bool(shared) and len(shared) >= min(2, fewer) and 2 * len(shared) >= fewer
 
 
-def choose_target(gh: "list[str] | None", repo: str, report: dict) -> "tuple[int | None, dict | None]":
-    """Return (comment target, related issue) for a scan result.
+def choose_target(gh: "list[str] | None", repo: str, report: dict, label: str) -> "tuple[int | None, dict | None]":
+    """Return (comment target, related issue) for a scan result and a draft of kind label `label`.
 
     The ranked candidates are read in order. One matched only on title words is passed over. One
     whose title shares no subject with the draft title (`shares_subject`) gets no live read and can be
     the related issue only. A candidate the scan lists as open gets a live read, for at most
-    CONFIRM_MAX candidates, and the first one `comment_allowed` accepts is the target. With no
-    target, the related issue is the first identifier-matched candidate, as `{"number", "state"}`:
-    the new issue names it.
+    CONFIRM_MAX candidates. The first one that `comment_allowed` and `same_kind` both accept is the
+    target. With no target, the related issue is the first identifier-matched candidate, as
+    `{"number", "state"}`: the new issue names it.
     """
     if gh is None or report.get("outcome") not in ("FOUND", "INCOMPLETE"):
         return None, None
@@ -796,7 +826,7 @@ def choose_target(gh: "list[str] | None", repo: str, report: dict) -> "tuple[int
         if state == "OPEN" and confirmed < CONFIRM_MAX:
             confirmed += 1
             view = confirm_issue(gh, repo, number)
-            if comment_allowed(view):
+            if view is not None and comment_allowed(view) and same_kind(view, label):
                 return number, None
             if view is not None:
                 state = view["state"]
@@ -805,7 +835,7 @@ def choose_target(gh: "list[str] | None", repo: str, report: dict) -> "tuple[int
     return None, related
 
 
-def pick_route(report: dict, gh: "list[str] | None" = None, repo: str = "") -> "tuple[str, int | None, dict | None]":
+def pick_route(report: dict, gh: "list[str] | None", repo: str, label: str) -> "tuple[str, int | None, dict | None]":
     """Unattended Routing, first match wins: self-duplicate, a confirmed comment target, else a new issue.
 
     Returns (route, issue number, related issue). The number is the self-duplicate or the comment
@@ -813,7 +843,7 @@ def pick_route(report: dict, gh: "list[str] | None" = None, repo: str = "") -> "
     """
     if report.get("self_duplicate") is not None:
         return "self-duplicate", report["self_duplicate"], None
-    target, related = choose_target(gh, repo, report)
+    target, related = choose_target(gh, repo, report, label)
     if target is not None:
         return "comment", target, None
     return "issue", None, related
@@ -865,7 +895,7 @@ def cmd_post(args: argparse.Namespace) -> int:
         print(f"feedback_post: no queued draft with id {args.draft_id} ({reason}); nothing was posted.", file=sys.stderr)
         return EXIT_NO_DRAFT
     title = draft.fm.get("title", "")
-    label = LABELS.get(feedback_drafts._name_kind(draft.path.name) or draft.fm.get("kind", ""), "bug")
+    label = draft_label(draft.path, draft.fm)
     if promoted is None:
         promoted, error = _promote(config, args.draft_id)
         if promoted is None:
@@ -887,7 +917,7 @@ def cmd_post(args: argparse.Namespace) -> int:
     # Step 4.5 and Unattended Routing. The scan reads the body without a related line an earlier run left.
     _title, body = read_draft(promoted)
     report = run_scan(gh, repo, title, _RELATED_RE.sub("", body.lstrip("\r\n"), count=1))
-    route, number, related = pick_route(report, gh["argv"], repo)
+    route, number, related = pick_route(report, gh["argv"], repo, label)
     if route == "self-duplicate":
         print(report["notice"])
         return EXIT_KEPT

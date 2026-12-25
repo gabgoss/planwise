@@ -29,6 +29,7 @@ import artifact_upgrade
 import doctor_sweeps
 import init_project as ip
 import rule_descope_migration
+from simulated_error import simulated_errors
 
 from conftest import (
     _MigrationFixtureBase,
@@ -1305,9 +1306,9 @@ class TestUpgradeBannerOrphanedAgentMirrors(unittest.TestCase):
 
     def _run_with_raising_sweep(self):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(
+        with simulated_errors() as sim, mock.patch.object(
             artifact_upgrade, "sweep_orphaned_agent_mirrors",
-            side_effect=PermissionError("denied by fixture"),
+            side_effect=sim.side_effect(PermissionError("denied by fixture")),
         ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = ip._run_upgrade(self.cfg)
         return code, out.getvalue(), err.getvalue()
@@ -1333,10 +1334,11 @@ class TestUpgradeBannerOrphanedAgentMirrors(unittest.TestCase):
         return code, out.getvalue(), err.getvalue(), lint
 
     def test_raising_overscope_advisory_does_not_skip_the_pin_commit(self):
+        sim = self.enterContext(simulated_errors())
         self._pin(self.OLD_VERSION)
 
         code, out, err, _lint = self._run_with_overscope(
-            side_effect=PermissionError("overscope denied by fixture"))
+            side_effect=sim.side_effect(PermissionError("overscope denied by fixture")))
 
         self.assertEqual(code, 0)
         self.assertIn("Upgrade complete.", out)
@@ -1409,10 +1411,12 @@ class TestUpgradeBannerOrphanedAgentMirrors(unittest.TestCase):
         self.assertNotIn("rules/kept.md", out)
 
     def test_up_to_date_branch_never_runs_the_overscope_advisory(self):
+        # A tripwire: the advisory must never run on this branch.
+        sim = self.enterContext(simulated_errors(expect=0))
         self._pin(self.LIVE_VERSION)
 
         code, out, err, lint = self._run_with_overscope(
-            side_effect=PermissionError("must not be reached"))
+            side_effect=sim.side_effect(PermissionError("must not be reached")))
 
         self.assertEqual(code, 0)
         self.assertIn("Already up to date", out)

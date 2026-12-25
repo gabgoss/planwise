@@ -825,18 +825,24 @@ def _sprint_plan(task_path, cache) -> tuple:
 
 def _sprint_plan_in(folder, cache) -> tuple:
     """``(Write-Set rows, Write-Set texts, alias legend)`` of the one Sprint Plan in
-    ``folder``. The rows are None when that file is missing, not unique, unreadable or states
-    no Write-Set rows. The texts and the legend are empty when the file is missing, not unique
-    or unreadable. Cached per Sprint Plan, so each plan is read once however many tasks it
-    holds."""
+    ``folder``. The rows are None when that file is missing, not unique, unreadable or has no
+    Write-Set heading. The rows are empty when the heading's table holds no path row, such as
+    the one ``none`` row. The texts and the legend are empty when the file is missing, not
+    unique or unreadable. Cached per Sprint Plan, so each plan is read once however many tasks
+    it holds."""
+    import lint_execution_input as core
+
     plans = sorted(folder.glob(f"*{_SPRINT_PLAN_SUFFIX}"))
     if len(plans) != 1:
         return None, [], {}
     if plans[0] not in cache:
         lines = _read_lines(plans[0])
-        rows = _write_set_rows(lines) if lines is not None else []
-        texts, legend = _write_set_texts(lines) if lines is not None else ([], {})
-        cache[plans[0]] = (rows or None, texts, legend)
+        if lines is None:
+            cache[plans[0]] = (None, [], {})
+        else:
+            title = lint_execution_input_plan.WRITE_SET_TITLE_RE
+            rows = _write_set_rows(lines) if core.ranges_titled(lines, title) else None
+            cache[plans[0]] = (rows, *_write_set_texts(lines))
     return cache[plans[0]]
 
 
@@ -992,7 +998,8 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     ends in a known file extension or in a slash. ERROR: a Write-Set path given to the task
     that no Output path covers, because ``overlap`` cannot see that write. WARNING: an Output
     path outside an ``Outputs/`` folder that no Write-Set row of the task covers, when the
-    Sprint Plan states Write-Set rows. ERROR: a ``Member write-targets`` path given to the task that no Output
+    Sprint Plan has a Write-Set section, a table holding only the ``none`` row counting as no
+    rows. ERROR: a ``Member write-targets`` path given to the task that no Output
     path covers, unless the Write-Set branch already reported that path. WARNING: an Output
     path outside an ``Outputs/`` folder that the task's ``Member write-targets`` paths do not
     cover. WARNING: a path on the Output line whose attached text differs on two or more of the
@@ -1020,7 +1027,7 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     an alias no legend defines is not compared, and a cell that holds one is not read for the
     Output-path WARNING. It cannot see a Write-Set row
     whose task cell names no full Task ID, a second Write-Set table, a Sprint Plan that is
-    missing or not unique, a write the plan states nowhere, an Expected Output path written
+    missing, not unique or without a Write-Set section, a write the plan states nowhere, an Expected Output path written
     without a code span, or attached text that only one surface states.
     """
     findings = []
@@ -1325,7 +1332,7 @@ def _check81_count_equality_over_directory_beside_write_set(context) -> list:
         if sprint is None:
             continue
         rows = _sprint_plan_in(sprint, cache)[0]
-        if rows is None:
+        if not rows:
             continue
         names = _write_set_names(sprint, name_cache)
         directories = list(dict.fromkeys(
