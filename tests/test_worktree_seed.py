@@ -26,6 +26,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import auto_run
 import install_check
 import worktree_seed
+from simulated_error import simulated_errors
 
 CONFIG = b'project:\r\n  name: "sample"\r\n  plans_dir: "Plans"\r\n'
 SEEDED = "Seeded from the main checkout: "
@@ -204,12 +205,13 @@ class TestWorktreeSeed(unittest.TestCase):
     def test_j_an_interrupted_copy_leaves_no_config_and_a_rerun_finishes(self):
         self.uncommitted_planwise()
         real, calls = shutil.copy2, []
+        sim = self.enterContext(simulated_errors())
 
         def fail_on_third(src, dst):
             calls.append(src)
             if len(calls) == 3:
                 Path(dst).write_bytes(b"pro")  # a real copy stops after some bytes
-                raise OSError("disk full")
+                raise sim.error(OSError("disk full"))
             return real(src, dst)
 
         with mock.patch.object(worktree_seed.shutil, "copy2", fail_on_third), self.assertRaises(OSError):
