@@ -37,6 +37,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import config_loader
+from atomic_replace import replace_retrying
 from config_loader import find_config_upward
 from install_check import main_checkout_root
 
@@ -129,7 +130,7 @@ def _copy_file(source: Path, dest: Path) -> bool:
     partial = dest.with_name(f".{dest.name}.seed.tmp")
     try:
         shutil.copy2(source, partial)
-        os.replace(partial, dest)
+        replace_retrying(partial, dest)
     except OSError:
         partial.unlink(missing_ok=True)
         if os.path.exists(source):
