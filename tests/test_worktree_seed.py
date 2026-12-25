@@ -9,6 +9,8 @@ Run from the project root:
     python -B -m pytest -q -c cloned-repos/planwise/pytest.ini cloned-repos/planwise/tests/test_worktree_seed.py
 """
 
+import contextlib
+import errno
 import json
 import os
 import shutil
@@ -399,22 +401,69 @@ class TestWorktreeSeed(unittest.TestCase):
         self.assertTrue((self.w1 / "planwise/Notes/n.md").is_file())
         self.assertEqual([p for p in (self.w1 / "planwise").rglob("*") if p.name == ".git"], [])
 
-    def test_v4_two_seeds_at_the_same_time_both_finish(self):
+    def test_v4_a_second_seed_waits_for_the_first_one(self):
         self.uncommitted_planwise()
-        real, inner = shutil.copy2, []
+        real, others = shutil.copy2, []
 
-        def other_seed_first(src, dst):
-            done = real(src, dst)
-            if not inner:  # the other process runs between this copy and its rename
-                inner.append(None)
-                inner[0] = worktree_seed.seed(self.w1)
-            return done
+        def start_another(src, dst):
+            if not others:  # the other process starts while this one copies
+                others.append(subprocess.Popen(
+                    [sys.executable, "-B", str(SCRIPTS_DIR / "worktree_seed.py")], cwd=self.w1, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, encoding="utf-8"))
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    others[0].wait(timeout=2)
+            return real(src, dst)
 
-        with mock.patch.object(worktree_seed.shutil, "copy2", other_seed_first):
-            worktree_seed.seed(self.w1)
-        self.assertEqual(inner, [["planwise", ".claude/rules/planwise"]])
+        with mock.patch.object(worktree_seed.shutil, "copy2", start_another):
+            self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
+        out, _none = others[0].communicate(timeout=60)
+        self.assertEqual((others[0].returncode, out.strip()), (0, worktree_seed.CONFIG_PRESENT))
         self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
         self.assertEqual(sorted(tree(self.w1 / ".claude")), ["rules/planwise/r.md"])
+
+    def test_v5_a_seed_that_was_killed_leaves_nothing_after_the_next_one(self):
+        self.uncommitted_planwise()
+        # The process ends between a copy and its rename, and no handler of its own runs.
+        code = ("import os, shutil, sys; sys.path.insert(0, sys.argv[1]); import worktree_seed; real = shutil.copy2\n"
+                "def copy(src, dst):\n    real(src, dst)\n    if src.name == 'p.md': os._exit(7)\n"
+                "worktree_seed.shutil.copy2 = copy\nworktree_seed.seed(sys.argv[2])\n")
+        done = subprocess.run([sys.executable, "-B", "-c", code, str(SCRIPTS_DIR), str(self.w1)], check=False, timeout=60)
+        self.assertEqual(done.returncode, 7)
+        self.assertEqual(len([name for name in tree(self.w1 / "planwise") if name.endswith(".seed.tmp")]), 1)
+        self.assertEqual(self.run_script("worktree_seed.py").returncode, 0)
+        self.assertEqual(sorted(tree(self.w1 / "planwise")), ["Plans/p.md", "config.yaml"])
+
+    def test_v6_a_seed_stops_waiting_with_a_reason(self):
+        self.uncommitted_planwise()
+        with mock.patch.object(worktree_seed, "LOCK_WAIT", 0.1), worktree_seed._seed_lock(self.w1), \
+                self.assertRaisesRegex(OSError, "another copy into this worktree did not end"):
+            worktree_seed.seed(self.w1)
+        self.assertFalse((self.w1 / "planwise").exists())
+        self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
+
+    def test_v7_a_system_without_locks_still_seeds(self):
+        self.uncommitted_planwise()
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(worktree_seed, "try_lock", side_effect=sim.side_effect(OSError(errno.ENOLCK, "no locks"))):
+            self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
+
+    def test_v7b_a_git_folder_that_takes_no_lock_file_stops_no_seed(self):
+        self.uncommitted_planwise()
+        with mock.patch.object(worktree_seed, "LOCK_NAME", "no-such-folder/seed.lock"):
+            self.assertEqual(worktree_seed.seed(self.w1), ["planwise", ".claude/rules/planwise"])
+
+    def test_v8_a_file_that_appears_during_its_copy_keeps_its_bytes(self):
+        self.uncommitted_planwise()
+        real = shutil.copy2
+
+        def a_session_writes(src, dst):
+            real(src, dst)
+            if src.name == "p.md":
+                self.write(self.w1, "planwise/Plans/p.md", b"mine\n")
+
+        with mock.patch.object(worktree_seed.shutil, "copy2", a_session_writes):
+            worktree_seed.seed(self.w1)
+        self.assertEqual(tree(self.w1 / "planwise"), {"Plans/p.md": b"mine\n", "config.yaml": CONFIG})
 
     def test_v_a_file_the_worktree_branch_moved_does_not_come_back(self):
         self.write(self.main, "planwise/Backlog/12.md", b"item\n")

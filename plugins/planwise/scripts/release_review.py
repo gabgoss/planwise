@@ -52,7 +52,6 @@ can correct the report. A refusal line starts with `refused: ` and a skip line w
 import argparse
 import contextlib
 import datetime
-import errno
 import hashlib
 import itertools
 import json
@@ -76,6 +75,8 @@ from atomic_replace import (
     write_text_atomic,
 )
 from config_loader import CONFIG_READ_ERRORS, get_release_review, load_config
+from file_lock import NO_LOCKS
+from file_lock import try_lock as _try_lock
 from install_check import main_checkout_root
 from markdown_parser import split_row_cells
 
@@ -141,8 +142,6 @@ NO_REPO = "none (not a git repository)"
 IGNORED_REPO = "git ignores this nested repository, it changed since the capture, and no folder named it"
 UNREADABLE_LINE = "the line cannot be read"
 ELSEWHERE = "git finds another repository there"
-# What a system answers that has no locks for a file, such as some network folders.
-NO_LOCKS = {getattr(errno, name) for name in ("ENOLCK", "ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL") if hasattr(errno, name)}
 # Why a base is a guess, as the copy stores it. "It" or the label stands before each text.
 ADDED_LATE = ("was added after the plan started, so its base is the commit of that moment, "
               "and work done before that is not reviewed")
@@ -1086,24 +1085,6 @@ def _move_aside(path: Path, config: dict, supersede: bool) -> Path:
     return old
 
 
-def _try_lock(handle: int) -> bool:
-    """Take the system's lock on an open file without waiting. False when another one holds it."""
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
-            return False
-        raise
-    return True
-
-
 def _is_file_at(handle: int, path: Path) -> bool:
     """True while `path` still names the open file. Its last holder may have removed it."""
     try:
@@ -1522,7 +1503,7 @@ def _is_elsewhere(base: _Base, bases: "list[_Base]", layout: _Layout) -> bool:
     listed = _git_bytes(top, "ls-files", "-s", "-z", "--", f":(literal){base.path.as_posix()}")
     # A submodule is the one entry of its own path. A folder can also hold one, among its files.
     _mode, _tab, first = listed.split(b"\0")[0].partition(b"\t")
-    here = os.path.normcase(_git_path(first)) == os.path.normcase(base.path.relative_to(top).as_posix())
+    here = os.path.normcase(top / _git_path(first)) == os.path.normcase(base.path)
     if (listed.startswith(b"160000 ") and here) or _is_left_out(_near(base.path), base.path):
         return True
     if base.commit not in EMPTY_TREES and _holds_commit(top, base.commit):
@@ -2257,6 +2238,8 @@ def _nested_repos(bases: "list[_Base]", layout: _Layout, config: dict, plan_fold
         except GitFailed as exc:
             result.notes.append((base.label, f"note: the nested repositories of {base.label} could not be listed, because {exc}"))
             continue
+        # The search enters a Windows junction. A base has the real path, as `_Layout.folder` gives it.
+        open_repos, ignored = ([path.resolve() for path in paths] for paths in (open_repos, ignored))
         if folders and left <= 0:
             result.notes.append((base.label, (
                 f"note: the search for nested repositories in the ignored folders of {base.label} "

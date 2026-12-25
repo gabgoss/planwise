@@ -44,6 +44,16 @@ def report(rows, header=rr.REPORT_HEADER):
     return "\n".join(["# Review", "", header, SEPARATOR, *rows, "", "Overall: mostly complete.", ""])
 
 
+def link_folder(target: Path, link: Path) -> None:
+    """A folder link this account may create: a junction on Windows, else a symlink."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
 def master_plan(requirements=None):
     """The header of the shipped Master Plan template, with the requirements line filled in."""
     template = (PLUGIN / "templates" / "master-plan.md").read_text(encoding="utf-8").splitlines()
@@ -1131,6 +1141,39 @@ class RepositoriesTest(ReviewCase):
                 self.assertEqual([file for file in files if file.endswith("a.py")], [f"{name}/z-kit/a.py"], files)
                 # Git shows a folder that it does not ignore as a nested repository, with a line of its own.
                 self.assertEqual(len(files), 1 if name == "libs" else 2, files)
+
+    def test_new_repository_behind_a_folder_link_has_its_real_path(self):
+        """The search enters a Windows junction. It enters no symlink, so elsewhere it finds nothing."""
+        for name in ("the main checkout", "a worktree"):
+            with self.subTest(name):
+                project = self.project()
+                if name == "a worktree":
+                    tree = project.root / ".claude" / "worktrees" / "one"
+                    project.git("worktree", "add", "-q", str(tree))
+                    project.root, project.planwise = tree, tree / "planwise"
+                    project.plan, project.config = project.planwise / "Plans" / "Sample", project.planwise / "config.yaml"
+                project.capture()
+                text = re.sub(r"\*\*Captured:\*\* [^\r\n]*", "**Captured:** 2026-03-02 09:00:00 +0000",
+                              project.requirements.read_text(encoding="utf-8"))
+                project.requirements.write_bytes(text.encode())
+                kit = project.temp.parent / "kit"
+                kit.mkdir()
+                (kit / "x.py").write_text("x\n", encoding="utf-8")
+                project.init(kit)
+                (project.root / "libs").mkdir()
+                link_folder(kit, project.root / "libs" / "linked")
+                found = os.name == "nt"
+                expected = [*(["kit/x.py"] if found else []), "src/app.py"]
+                project.write("src/app.py", "two\n")  # so the packet is never empty
+                self.assertEqual(self.packet_files(project), expected)
+                project.write("src/app.py", "one\n")
+                self.assertEqual(self.add(project, "--refresh"), (0, [
+                    f"added: ../kit {project.git('rev-parse', 'HEAD', repo=kit)}" if found else "nothing was missing"]))
+                self.assertEqual(self.bases(project), [".", "../kit"] if found else ["."])
+                (kit / "x.py").write_text("work\n", encoding="utf-8")
+                project.write("src/app.py", "two\n")
+                self.assertEqual(self.packet_files(project), expected)
+                os.unlink(project.root / "libs" / "linked")  # the link only, before the cleanup walks the folder
 
     def test_folder_that_nobody_may_enter_stops_nothing(self):
         """A container can own a folder below an ignored one, and a stat in it is refused."""

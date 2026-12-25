@@ -5,7 +5,8 @@ A linked worktree holds only committed files. When nobody committed the planwise
 folder, a session that enters a worktree finds no `config.yaml`, and init would
 build a second, empty project there. This script copies the main checkout's
 planwise folder and `.claude/rules/planwise/` into the worktree, file by file. It
-never overwrites a file, and it writes nothing in the main checkout.
+never overwrites a file, and it writes nothing in the main checkout. Of two copies
+into one worktree at the same time, the second waits, then finds the config.
 
 A planwise folder that is a git repository of its own is refused, because the
 commits of a copy would be lost with the worktree.
@@ -31,12 +32,13 @@ with one line that names the reason when it has none, and 2 for a usage error.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
-import uuid
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
@@ -44,6 +46,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 import config_loader
 from atomic_replace import replace_retrying
 from config_loader import find_config_upward
+from file_lock import try_lock
 from install_check import main_checkout_root
 
 RULES_DIR = Path(".claude") / "rules" / "planwise"
@@ -63,13 +66,16 @@ FLAT_LAYOUT = "the main checkout keeps its planwise config at the project root, 
 OWN_REPOSITORY = ("the main checkout keeps its planwise folder in a git repository of its own, nothing copied, because "
                   "the commits of a copy would go with the worktree")
 REFUSED_LAYOUTS = (FLAT_LAYOUT, OWN_REPOSITORY)
-BROKEN_CONFIG ="the worktree's config.yaml is no readable planwise config, nothing copied"
+BROKEN_CONFIG = "the worktree's config.yaml is no readable planwise config, nothing copied"
 COPIED = "copied"
 DEFAULT_ROOT = "planwise"
 GIT_ENTRY = ".git"
 SKIPPED_DIRS = (GIT_ENTRY, "__pycache__", "Plan-Runs", "Plan-Chains")
 LOOP_RUNS_DIR = "Backlog-Runs"  # its .json files are loop state, its folders are working notes
 GIT_TIMEOUT = 30
+LOCK_NAME = "planwise-seed.lock"
+LOCK_WAIT = 30  # seconds that a seed waits for another one in the same worktree
+LOCK_PAUSE = 0.05  # seconds between two tries
 DRAFTS_LOCK = ".feedback-drafts.lock"
 
 # `YYYY-MM-DD-draft-<kind>-<slug>.md`, the name gitignore_entry.MODEL_DRAFT_PATTERN ignores.
@@ -136,11 +142,12 @@ def _files(folder: Path) -> "list[Path]":
 def _copy_file(source: Path, dest: Path) -> bool:
     """Copy one file under a temporary name, then rename it, so a stopped copy never leaves a
     partial file at `dest`. False when another process removed the source or wrote `dest` meanwhile."""
-    # The name is this process's own, because two sessions can seed one worktree at the same time.
-    partial = dest.with_name(f".{dest.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.seed.tmp")
+    # The name is always the same, so the next seed takes over the file of one that was killed.
+    # `_seed_lock` keeps a seed that still runs out of its way.
+    partial = dest.with_name(f".{dest.name}.seed.tmp")
     try:
         shutil.copy2(source, partial)
-        if os.path.lexists(dest):  # another seed was faster, and this one never overwrites
+        if os.path.lexists(dest):  # a session wrote its own file, and a seed never overwrites
             partial.unlink(missing_ok=True)
             return False
         replace_retrying(partial, dest)
@@ -160,6 +167,45 @@ def _git(cwd: Path, *args: str) -> "str | None":
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
+
+
+def _open_lock_file(root: Path) -> "int | None":
+    """The open lock file of the worktree, or None when git names no folder or nobody may write in it."""
+    folder = _git(root, "rev-parse", "--absolute-git-dir")
+    try:
+        return os.open(Path(folder.rstrip("\r\n")) / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o666) if folder else None
+    except OSError:
+        return None
+
+
+def _has_lock(handle: int) -> bool:
+    """False while another seed holds the lock. A system that refuses the lock itself never gives it."""
+    try:
+        return try_lock(handle)
+    except OSError:
+        return True
+
+
+@contextlib.contextmanager
+def _seed_lock(root: Path):
+    """Let one seed at a time copy into this worktree.
+
+    The lock is the system's lock on a file in the worktree's own git folder. So the file is no
+    part of the project, it goes away with the worktree, and a seed that was killed holds nothing.
+    Without a lock file or on a system without locks, the seed goes on, and of two seeds at the
+    same time one can fail then. Raises OSError after LOCK_WAIT seconds."""
+    handle, deadline = _open_lock_file(root), time.monotonic() + LOCK_WAIT
+    if handle is None:
+        yield
+        return
+    try:
+        while not _has_lock(handle):
+            if time.monotonic() >= deadline:
+                raise OSError(f"another copy into this worktree did not end in {LOCK_WAIT} s, so run again")
+            time.sleep(LOCK_PAUSE)
+        yield
+    finally:
+        os.close(handle)
 
 
 def _shared_history(main: Path, root: Path) -> "set[str]":
@@ -227,12 +273,15 @@ def _seed(project_root, planwise_root) -> "tuple[str, list[str]]":
         return FLAT_LAYOUT, []
     if os.path.lexists(config.parent / GIT_ENTRY):  # a folder, or the file of a submodule
         return OWN_REPOSITORY, []
-    # The rules go first, because the config marks a finished copy.
-    shared = _shared_history(main, root)
-    # A config that the branch deleted is still what this copy is for.
-    shared.discard((folder / "config.yaml").as_posix())
-    roots = [rel for rel in (RULES_DIR, folder) if _copy_missing(main, root, rel, shared)]
-    return COPIED, [rel.as_posix() for rel in reversed(roots)]
+    with _seed_lock(root):
+        if _config_in(root / folder) is not None:  # another seed ended while this one waited
+            return CONFIG_PRESENT, []
+        # The rules go first, because the config marks a finished copy.
+        shared = _shared_history(main, root)
+        # A config that the branch deleted is still what this copy is for.
+        shared.discard((folder / "config.yaml").as_posix())
+        roots = [rel for rel in (RULES_DIR, folder) if _copy_missing(main, root, rel, shared)]
+        return COPIED, [rel.as_posix() for rel in reversed(roots)]
 
 
 def nearest_project(start) -> Path:
