@@ -42,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from dispatch_preflight import BLIND_PROMPT_SUFFIX
 from markdown_parser import split_row_cells
 
 _NUMBER_WORDS = {
@@ -59,11 +60,14 @@ _HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 
 
 def list_outputs(directory: str) -> list[str]:
-    """Names of regular, non-dot files directly in directory (os.scandir)."""
+    """Names of regular, non-dot files directly in directory (os.scandir).
+
+    The prompt file a blind dispatch leaves there is no task's output, so it is left out.
+    """
     names = []
     with os.scandir(directory) as it:
         for entry in it:
-            if entry.is_file() and not entry.name.startswith("."):
+            if entry.is_file() and not entry.name.startswith(".") and not entry.name.endswith(BLIND_PROMPT_SUFFIX):
                 names.append(entry.name)
     return sorted(names)
 

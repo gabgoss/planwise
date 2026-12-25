@@ -52,7 +52,8 @@ NEXT_WORKFLOW = ("when the Workflow tool is listed, ask the opt-in question in t
 NEXT_WORKFLOW_FALLBACK = ("if the Workflow tool cannot launch (the plan handler's Fallback sentence lists "
                           "each case), dispatch "
                           "planwise:plan-author once per session in order (Agent tool, run_in_background: false), "
-                          "as the delegated mode does")
+                          "as the delegated mode does"
+                          ", and wait for its hand-back before the next session")
 NEXT_AFTER_DESIGN = ("these steps start after the plan handler's Design Document Step, which may Read the "
                      "plan-mode file and Write {Abbrev}-Design-Document.md")
 NEXT_NO_TEMPLATE = "in the numbered steps above, do not Read a template"
@@ -169,7 +170,8 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
             f"Write {plan_bodies} inline (the MASTER and sprint documents)",
             "Write <bodies-dir>/{Abbrev}-PlanNotes.md from templates/plan-notes.md",
             ("for each session in order, dispatch planwise:plan-author once (Agent tool, "
-             "run_in_background: false), writing <bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md"),
+             "run_in_background: false), writing <bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md"
+             ", and wait for its hand-back before the next session"),
             f"{lint}   (repeat until exit 0)",
             build,
         ]

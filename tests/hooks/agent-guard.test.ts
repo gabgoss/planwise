@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 const target = process.env.GUARD_URL ?? new URL('../../plugins/planwise/hooks/agent-guard.ts', import.meta.url).href
 const guard = await import(target)
 const { register, RUNNER, RESUME_DIRECTIVE, bareVerbs, looksUnfinished, missingClauses, modeOf } = guard
+const { STATUS_REQUEST, blindOf, normalPath, requiredHeadings } = guard
 
 // The clauses the spawn-prompt check must report, listed here and not imported, so a check
 // dropped from the module fails this file.
@@ -16,6 +17,7 @@ const CLAUSES = [
   'SendMessage',
   'Do NOT proceed to task',
   'FOREGROUND',
+  'Write by tool call ',
 ]
 
 type Rec = { run: (...a: unknown[]) => unknown; catcher?: (...a: unknown[]) => unknown }
@@ -30,14 +32,20 @@ const GOOD_PROMPT = [
   '- In scope: the Output paths',
   'Deliver your status block by calling the SendMessage tool with to="main".',
   'Return after writing the expected output files. Do NOT proceed to task T-02.',
+  'Write by tool call 40: write every file on your Output line by your 40th tool call.',
 ].join('\n')
 
 // Prompts copied from workflows/plan-bodies.js: the preflight agent and a reader agent.
 const PREFLIGHT_PROMPT = 'Preflight for a plan-bodies run. Report facts only. Write no file and author nothing.'
 const READER_PROMPT = 'You are a reader for a plan-authoring run. Read these files and report facts. Do not edit any file.'
 
-/** Registers the guard against a fake engine: captured hooks and recorded log lines. */
-const harness = (options: Record<string, unknown> = {}) => {
+type Ran = { argv: string[]; init: { stdin: string; timeoutMs: number } }
+type Script = (ran: Ran) => { exitCode: number; stdout: string; stderr: string } | Promise<never>
+
+const passing: Script = () => ({ exitCode: 0, stdout: 'skeleton placeholders: 3\n', stderr: '' })
+
+/** Registers the guard against a fake engine: captured hooks, recorded log lines and process runs. */
+const harness = (options: Record<string, unknown> = {}, script: Script = passing) => {
   const hooks = new Map<string, Rec>()
   const on = (name: string, run: (...a: unknown[]) => unknown) => {
     const rec: Rec = { run }
@@ -45,7 +53,27 @@ const harness = (options: Record<string, unknown> = {}) => {
     return { catch: (c: (...a: unknown[]) => unknown) => void (rec.catcher = c) }
   }
   const logs: string[] = []
-  const $ = { ui: { log: (text: string) => void logs.push(text) } }
+  const runs: Ran[] = []
+  const files = new Map<string, string>()
+  const writes = new Map<string, string>()
+  const $ = {
+    fs: {
+      read: async (path: string) => {
+        const text = files.get(path)
+        if (text === undefined) throw new Error(`ENOENT: ${path}`)
+        return text
+      },
+      write: async (path: string, text: string) => void writes.set(path, text),
+    },
+    ui: { log: (text: string) => void logs.push(text) },
+    plugin: { root: '/plugin' },
+    process: {
+      run: async (argv: string[], init: Ran['init']) => {
+        runs.push({ argv, init })
+        return script({ argv, init })
+      },
+    },
+  }
   register(on, options)
   let nextCalls = 0
   const passed = { passed: true }
@@ -57,7 +85,7 @@ const harness = (options: Record<string, unknown> = {}) => {
   }
   const spawnRunner = (agentId: string, extra: Record<string, unknown> = {}) =>
     run('agent.spawn', { subagentType: RUNNER, prompt: GOOD_PROMPT, ...extra }, () => ({ model: 'm', agentId }))
-  return { run, caught, spawnRunner, logs, passed, nextCount: () => nextCalls }
+  return { run, caught, spawnRunner, logs, runs, files, writes, passed, nextCount: () => nextCalls }
 }
 
 const agentCall = (extra: Record<string, unknown> = {}) => ({
@@ -89,6 +117,13 @@ test('mutation, spawn-prompt: each removed clause is reported by name, and the c
     assert.equal(h.logs.length, 1, clause)
     assert.ok(h.logs[0]!.includes(clause), `${clause} not named in: ${h.logs[0]}`)
   }
+})
+
+test('mutation, spawn-prompt: a write-by line with its figure unfilled is reported', async () => {
+  const h = harness()
+  await h.run('tool.call', agentCall({ prompt: GOOD_PROMPT.replace('Write by tool call 40', 'Write by tool call {W}') }))
+  assert.equal(h.logs.length, 1)
+  assert.ok(h.logs[0]!.endsWith(`lacks: ${CLAUSES[CLAUSES.length - 1]}`), h.logs[0])
 })
 
 test('mutation, background-call: run_in_background true is denied in deny mode', async () => {
@@ -382,6 +417,443 @@ test('manifests: hooks.json and plugin.json describe the git check', async () =>
   assert.match(text, /refuse a git verb that rewrites the shared working tree or index/)
   for (const verb of ['stash', 'checkout', 'switch', 'reset', 'restore', 'clean', 'add', 'commit']) {
     assert.ok(text.includes(verb), `${verb} not named in the agent_guard description`)
+  }
+})
+
+// --- ready-prompt: the preflight script's verdict ---
+
+const FINDINGS = 'skeleton: /plugin/templates/orchestration.md\nPLACEHOLDER {task-id}\nMISSING 3. Do NOT spawn sub-agents or create teams\n'
+const failing: Script = () => ({ exitCode: 1, stdout: FINDINGS, stderr: '' })
+
+test('ready-prompt: exit 1 refuses in report mode and in deny mode, with the findings and the backtick instruction', async () => {
+  for (const options of [{}, { agent_guard: 'deny' }]) {
+    const h = harness(options, failing)
+    const result = (await h.run('tool.call', agentCall())) as { deny?: string }
+    assert.equal(typeof result.deny, 'string', JSON.stringify(options))
+    assert.ok(result.deny!.startsWith('agent guard: this task-runner prompt is not ready'), result.deny)
+    assert.ok(result.deny!.includes('write it inside backticks'), result.deny)
+    assert.ok(result.deny!.endsWith(FINDINGS.trim()), result.deny)
+    assert.equal(h.nextCount(), 0)
+    assert.equal(h.runs.length, 1)
+  }
+})
+
+test('ready-prompt: the script gets the prompt bytes on stdin and a timeout', async () => {
+  const h = harness()
+  const prompt = GOOD_PROMPT + '\nPinned blocks:    rows: a \u2192 b\r\n'
+  await h.run('tool.call', agentCall({ prompt }))
+  assert.deepEqual(h.runs.map((r) => r.argv), [['python', '-B', '-X', 'utf8', '/plugin/scripts/dispatch_preflight.py', 'prompt', '--prompt', '-']])
+  assert.equal(h.runs[0]!.init.stdin, prompt)
+  assert.equal(h.runs[0]!.init.timeoutMs, 30000)
+})
+
+test('ready-prompt: exit 0 passes with no log', async () => {
+  const h = harness({ agent_guard: 'deny' })
+  assert.equal(await h.run('tool.call', agentCall()), h.passed)
+  assert.deepEqual(h.logs, [])
+  assert.equal(h.runs.length, 1)
+})
+
+test('ready-prompt: exit 2, and an exit 1 that names no finding, log one line and pass', async () => {
+  for (const [exitCode, stdout, stderr] of [
+    [2, 'error: the Task file: path names no file', ''],
+    [1, '', 'Traceback (most recent call last):\nModuleNotFoundError: no module'],
+  ] as const) {
+    const h = harness({ agent_guard: 'deny' }, () => ({ exitCode, stdout, stderr }))
+    assert.equal(await h.run('tool.call', agentCall()), h.passed, String(exitCode))
+    assert.equal(h.logs.length, 1, String(exitCode))
+    assert.ok(h.logs[0]!.startsWith('agent guard: the prompt check did not run'), h.logs[0])
+    assert.ok(h.logs[0]!.includes(`exit ${exitCode}: ${(stdout || stderr).split('\n').pop()}`), h.logs[0])
+  }
+})
+
+test('ready-prompt: a launch that rejects at once on every name logs and passes', async () => {
+  const h = harness({ agent_guard: 'deny' }, () => Promise.reject(new Error('spawn ENOENT')))
+  assert.equal(await h.run('tool.call', agentCall()), h.passed)
+  assert.deepEqual(h.runs.map((r) => r.argv[0]), ['python', 'python3'])
+  assert.equal(h.logs.length, 1)
+  assert.ok(h.logs[0]!.includes('spawn ENOENT'), h.logs[0])
+})
+
+test('ready-prompt: a late rejection is a stopped run, so it logs, passes and is not retried', async (t) => {
+  let now = 0
+  t.mock.method(Date, 'now', () => now)
+  const h = harness({ agent_guard: 'deny' }, () => {
+    now += 30_000
+    return Promise.reject(new Error('timed out'))
+  })
+  assert.equal(await h.run('tool.call', agentCall()), h.passed)
+  assert.equal(h.runs.length, 1)
+  assert.equal(h.logs.length, 1)
+  assert.ok(h.logs[0]!.includes('timed out'), h.logs[0])
+})
+
+test('ready-prompt: a name that cannot run the script hands over to the next one', async () => {
+  // The Windows not-found code, a Python 2 that rejects -X, and a version-manager shim.
+  for (const [exitCode, stderr] of [[9009, ''], [2, 'Unknown option: -X'], [127, 'python: command not found']] as const) {
+    const h = harness({}, (ran) => (ran.argv[0] === 'python' ? { exitCode, stdout: '', stderr } : failing(ran)))
+    const result = (await h.run('tool.call', agentCall())) as { deny?: string }
+    assert.equal(typeof result.deny, 'string', String(exitCode))
+    assert.deepEqual(h.runs.map((r) => r.argv[0]), ['python', 'python3'], String(exitCode))
+  }
+})
+
+test('ready-prompt: a background refusal in deny mode runs no script, and no other call does', async () => {
+  const h = harness({ agent_guard: 'deny' }, failing)
+  await h.spawnRunner('a1')
+  const background = (await h.run('tool.call', agentCall({ run_in_background: true }))) as { deny: string }
+  assert.match(background.deny, /run_in_background/)
+  assert.equal(await h.run('tool.call', { tool: 'Agent', subagent_type: 'general-purpose', prompt: '{task-id}' }), h.passed)
+  assert.equal(await h.run('tool.call', { tool: 'Agent', prompt: '{task-id}' }), h.passed)
+  assert.equal(await h.run('tool.call', { tool: 'Bash', agentId: 'a1', command: 'git status' }), h.passed)
+  assert.equal(await h.run('tool.call', { tool: 'Agent', subagent_type: RUNNER }), h.passed)
+  assert.deepEqual(h.runs, [])
+})
+
+// --- blind dispatch ---
+
+// The block and the header lines are read from the files the orchestrator fills, so a change there
+// reaches these cases.
+const { readFile } = await import('node:fs/promises')
+const shipped = async (path: string): Promise<string> =>
+  (await readFile(new URL(`../../plugins/planwise/${path}`, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
+const RUN_HANDLER = await shipped('handlers/run.md')
+const BLIND_FENCE = /```\n(## BLIND DISPATCH[\s\S]*?)\n```/.exec(RUN_HANDLER)![1]!
+const SKELETON = (await shipped('templates/orchestration.md')).split('## Spawn-Prompt Skeleton')[1]!
+const headerLine = (label: string, value: string): string => {
+  const found = new RegExp(`^(${label}:[ \\t]*)\\{[^}\\n]*\\}`, 'm').exec(SKELETON)
+  assert.ok(found, `the skeleton has no ${label}: line`)
+  return found[1] + value
+}
+
+const ROOT = 'C:/proj'
+const SESSION = `${ROOT}/planwise/Plans/Demo/Sprint-01-A/Session-01-B`
+const TASK_FILE = `${SESSION}/QZX-S01-01-02-Task-Judge.md`
+const RECOVERY = `${SESSION}/QZX-S01-01-Recovery.md`
+const OUTPUTS = `${SESSION}/Outputs`
+const PROMPT_FILE = `${OUTPUTS}/QZX-S01-01-02-blind-prompt.md`
+const SHOWN = 'planwise/Plans/Demo/Sprint-01-A/Session-01-B'
+const WITHHELD = `${SHOWN}/Outputs/QZX-parse.md, ${SHOWN}/QZX-S01-01-Orchestration.md, src/orchard/parse.py`
+
+const blindPrompt = (envSource = 'none', withheld = WITHHELD): string =>
+  [
+    GOOD_PROMPT,
+    headerLine('Task file', TASK_FILE),
+    headerLine('Project root', ROOT),
+    headerLine('Output directory', OUTPUTS),
+    BLIND_FENCE.replace('{entries}', '01, census:ref_count')
+      .replace('{the withheld paths the blind check prints, or none}', withheld)
+      .replace('{the file the ENVIRONMENT DISCIPLINE paths came from, or none}', envSource),
+  ].join('\n')
+
+/** The prompt check passes, and the blind check answers as given. */
+const blindAnswer = (exitCode: number, stdout: string, stderr = ''): Script => (ran) =>
+  ran.argv[5] === 'blind' ? { exitCode, stdout, stderr } : passing(ran)
+
+/** A harness with one running blind runner, `b1`, named `judge`, and one other runner, `a1`. */
+const withBlindRunner = async (options: Record<string, unknown> = {}) => {
+  const h = harness(options)
+  await h.spawnRunner('b1', { prompt: blindPrompt(), name: 'judge' })
+  await h.spawnRunner('a1')
+  return h
+}
+
+const denied = async (h: ReturnType<typeof harness>, e: Record<string, unknown>): Promise<string | undefined> =>
+  ((await h.run('tool.call', e)) as { deny?: string }).deny
+
+test('blind-prompt: a finding refuses the spawn at both values, with the check lines', async () => {
+  const stdout = 'blind entries: 2\nholds: planwise/x.md:3 (census:ref_count)\n'
+  for (const options of [{}, { agent_guard: 'deny' }]) {
+    const h = harness(options, blindAnswer(1, stdout))
+    const deny = await denied(h, agentCall({ prompt: blindPrompt() }))
+    assert.ok(deny?.startsWith('agent guard: the blind check refused'), deny)
+    assert.ok(deny!.endsWith(stdout.trim()), deny)
+    assert.equal(h.nextCount(), 0)
+  }
+})
+
+test('blind-prompt: a clean check passes, after the prompt is written and checked', async () => {
+  const h = harness({}, blindAnswer(0, 'blind entries: 2\n'))
+  const prompt = blindPrompt()
+  assert.equal(await h.run('tool.call', agentCall({ prompt })), h.passed)
+  assert.equal(h.writes.get(PROMPT_FILE), prompt)
+  assert.deepEqual(h.runs[1]!.argv, [
+    'python', '-B', '-X', 'utf8', '/plugin/scripts/dispatch_preflight.py', 'blind',
+    '--candidate', TASK_FILE, '--recovery', RECOVERY, '--prompt', PROMPT_FILE,
+  ])
+  assert.deepEqual(h.logs, [])
+})
+
+test('blind-prompt: the Environment source file goes to the check as --env-source', async () => {
+  for (const [named, passed] of [['D:/env/CLAUDE.md', 'D:/env/CLAUDE.md'], ['`docs/env.md`', `${ROOT}/docs/env.md`]]) {
+    const h = harness({}, blindAnswer(0, ''))
+    await h.run('tool.call', agentCall({ prompt: blindPrompt(named) }))
+    assert.deepEqual(h.runs[1]!.argv.slice(-2), ['--env-source', passed], named)
+  }
+})
+
+test('blind-prompt: an input the check cannot read refuses, and a check that cannot run passes', async () => {
+  const refused = harness({}, blindAnswer(2, 'error: [Errno 2] No such file or directory'))
+  assert.match((await denied(refused, agentCall({ prompt: blindPrompt() })))!, /error: \[Errno 2\]/)
+  const crashed = harness({ agent_guard: 'deny' }, blindAnswer(1, '', 'Traceback (most recent call last):\nKeyError: x'))
+  assert.equal(await crashed.run('tool.call', agentCall({ prompt: blindPrompt() })), crashed.passed)
+  assert.deepEqual(crashed.logs, ['agent guard: the blind check did not run, so the call proceeds: exit 1: KeyError: x'])
+})
+
+test('blind-prompt: a blind prompt with no line to check from is refused, and a plain prompt runs no blind check', async () => {
+  for (const label of ['Task file', 'Project root', 'Output directory']) {
+    const h = harness()
+    const deny = await denied(h, agentCall({ prompt: blindPrompt().replace(new RegExp(`^${label}:.*$`, 'm'), '') }))
+    assert.match(deny!, /needs a Task file: line/, label)
+    assert.equal(h.writes.size, 0, label)
+  }
+  const plain = harness()
+  assert.equal(await plain.run('tool.call', agentCall()), plain.passed)
+  assert.equal(plain.runs.length, 1)
+})
+
+test('blind-call: a blind runner reaches no Recovery file and no withheld path, in report mode', async () => {
+  const h = await withBlindRunner()
+  const calls: Record<string, unknown>[] = [
+    { tool: 'Read', file_path: RECOVERY },
+    { tool: 'Read', file_path: 'C:\\proj\\planwise\\Plans\\Demo\\Sprint-01-A\\Session-01-B\\QZX-S01-01-Recovery.md' },
+    { tool: 'Read', file_path: `${ROOT}/planwise/Plans/Demo/Other/ABC-S02-01-Recovery.md` },
+    { tool: 'Read', file_path: `${OUTPUTS}/QZX-parse.md` },
+    { tool: 'Read', file_path: `${SESSION}/../Session-01-B/Outputs/./qzx-parse.md` },
+    { tool: 'Read', file_path: 'src/orchard/parse.py' },
+    { tool: 'Write', file_path: `${ROOT}/src/orchard/parse.py`, content: 'x' },
+    { tool: 'Bash', command: `head -5 ${SHOWN}/QZX-S01-01-Orchestration.md` },
+    { tool: 'Bash', command: 'python -c "open(\'Outputs/QZX-parse.md\')"' },
+    { tool: 'PowerShell', command: 'Get-Content .\\src\\orchard\\parse.py' },
+    { tool: 'Glob', pattern: '**/*-Recovery.md', path: `${ROOT}/docs` },
+    { tool: 'Grep', pattern: 'total', path: SESSION },
+    { tool: 'Grep', pattern: 'total', path: `${ROOT}/src` },
+    { tool: 'Grep', pattern: 'total', path: ROOT },
+    { tool: 'Grep', pattern: 'total' },
+    { tool: 'Glob', pattern: '*.md' },
+    { tool: 'Glob', pattern: '../../**', path: `${ROOT}/docs/a` },
+    { tool: 'Glob', pattern: `${ROOT}/src/**/*.py`, path: `${ROOT}/docs` },
+  ]
+  for (const call of calls) {
+    const deny = await denied(h, { agentId: 'b1', ...call })
+    assert.ok(deny?.startsWith('agent guard: this task-runner is blind'), `${JSON.stringify(call)} -> ${deny}`)
+  }
+  assert.equal(h.nextCount(), 0)
+})
+
+test('blind-call: a blind runner keeps its own reads and writes, and another runner is untouched', async () => {
+  const h = await withBlindRunner()
+  for (const call of [
+    { tool: 'Read', file_path: TASK_FILE },
+    { tool: 'Read', file_path: `${ROOT}/src/orchard/ledger.py` },
+    { tool: 'Read', file_path: `${ROOT}/src/orchard/parse.pyi` },
+    { tool: 'Write', file_path: `${OUTPUTS}/QZX-judge.md`, content: 'the Recovery file was not read' },
+    { tool: 'Grep', pattern: 'total', path: `${ROOT}/src/orchard/ledger.py` },
+    { tool: 'Glob', pattern: '**/*.md', path: `${ROOT}/docs` },
+    { tool: 'Bash', command: 'python -B src/orchard/ledger.py' },
+    { tool: 'SendMessage', to: 'main', message: 'TASK_STATUS: COMPLETE' },
+  ]) {
+    assert.equal(await h.run('tool.call', { agentId: 'b1', ...call }), h.passed, JSON.stringify(call))
+  }
+  for (const agentId of ['a1', undefined]) {
+    assert.equal(await h.run('tool.call', { tool: 'Read', agentId, file_path: RECOVERY }), h.passed)
+    assert.equal(await h.run('tool.call', { tool: 'Grep', agentId, pattern: 'total' }), h.passed)
+  }
+  assert.deepEqual(h.logs, [])
+})
+
+test('blind-message: only the three fixed messages reach a blind runner, by id or by name', async () => {
+  const h = await withBlindRunner()
+  h.files.set(TASK_FILE, '# Task\n\n**Required headings:** <!-- one label per line -->\n- `## Verdicts`\n- `Sample`\n\n## Notes\n')
+  const heading = (name: string) => `Your output lacks the required heading ${name}. Add it, then return your status block.`
+  for (const to of ['b1', 'judge', 'judge@team', 'judge [3fa9c1]', 'Judge']) {
+    for (const message of ['The parser drops the last row.', `${STATUS_REQUEST} Also: 4127.`, heading('## Findings'), heading('Notes'), { type: 'note' }]) {
+      const deny = await denied(h, { tool: 'SendMessage', to, message })
+      assert.ok(deny?.startsWith('agent guard: a blind task-runner gets only'), `${to} ${JSON.stringify(message)}`)
+    }
+    for (const message of [STATUS_REQUEST, RESUME_DIRECTIVE, `${heading('## Verdicts')}\n`, heading('Verdicts'), heading('`Sample`')]) {
+      assert.equal(await h.run('tool.call', { tool: 'SendMessage', to, message }), h.passed, `${to} ${message}`)
+    }
+  }
+  for (const to of ['a1', 'main']) {
+    assert.equal(await h.run('tool.call', { tool: 'SendMessage', to, message: 'The parser drops the last row.' }), h.passed, to)
+  }
+  h.files.clear()
+  assert.ok(await denied(h, { tool: 'SendMessage', to: 'b1', message: heading('## Verdicts') }))
+})
+
+test('blind-message: a broadcast is held while a blind teammate runs', async () => {
+  const h = harness()
+  await h.run('agent.spawn', { subagentType: RUNNER, prompt: blindPrompt(), name: 'judge' }, () => ({ model: 'm', agentId: 'b1', teammateId: 'judge@s' }))
+  assert.ok(await denied(h, { tool: 'SendMessage', to: '*', message: 'row 12 is wrong' }))
+  const subagent = await withBlindRunner()
+  assert.equal(await subagent.run('tool.call', { tool: 'SendMessage', to: '*', message: 'row 12 is wrong' }), subagent.passed)
+})
+
+test('blind literals: the status request and the heading request are the run handler\'s own', () => {
+  assert.ok(RUN_HANDLER.includes(`\`${STATUS_REQUEST}\``))
+  assert.ok(RUN_HANDLER.includes('`Your output lacks the required heading {heading}. Add it, then return your status block.`'))
+})
+
+test('blind helpers: the facts of a prompt, path resolving and the Required headings list', () => {
+  assert.deepEqual(blindOf(blindPrompt('none', 'none')), { taskFile: TASK_FILE, root: ROOT, recovery: RECOVERY, withheld: [RECOVERY], released: [] })
+  assert.deepEqual(blindOf(''), { taskFile: '', root: '', recovery: '', withheld: [], released: [] })
+  assert.equal(normalPath('C:\\a\\.\\b\\..\\c\\'), 'C:/a/c')
+  assert.equal(normalPath('/a//b/../c'), '/a/c')
+  assert.deepEqual(requiredHeadings('**Required headings:** `## A`\n- `B` and `C`\nnot a bullet\n- `D`'), ['## A', 'B'])
+  assert.deepEqual(requiredHeadings('## A'), [])
+  assert.deepEqual(requiredHeadings('```\n**Required headings:** `## Sample`\n```\n**Required headings:** `## Real`'), ['## Real'])
+})
+
+test('blind-call: a file the check released stays open, and only that file', async () => {
+  const older = 'planwise/Plans/Demo/Sprint-01-A/Session-00-Z/QZX-S01-00-Recovery.md'
+  const inside = 'planwise/Plans/Demo/Sprint-01-A/Session-01-B/Outputs/parts/table.md'
+  const prompt = blindPrompt('none', `${SHOWN}/Outputs/parts`)
+  const h = harness({}, blindAnswer(0, `blind entries: 1\r\nreleased paths: ${older}, ${inside}\r\n`))
+  await h.run('tool.call', agentCall({ prompt }))
+  await h.spawnRunner('b1', { prompt })
+  for (const call of [
+    { tool: 'Read', file_path: `${ROOT}/${older}` },
+    { tool: 'Read', file_path: `${ROOT}/${inside}` },
+    { tool: 'Bash', command: `wc -l ${inside}` },
+  ]) {
+    assert.equal(await h.run('tool.call', { agentId: 'b1', ...call }), h.passed, JSON.stringify(call))
+  }
+  for (const call of [
+    { tool: 'Read', file_path: RECOVERY },
+    { tool: 'Read', file_path: `${OUTPUTS}/parts/other.md` },
+    { tool: 'Bash', command: `cat ${inside} ${OUTPUTS}/parts/other.md` },
+    { tool: 'Grep', pattern: 'x', path: `${OUTPUTS}/parts` },
+  ]) {
+    assert.ok(await denied(h, { agentId: 'b1', ...call }), JSON.stringify(call))
+  }
+})
+
+test('blind-call: a shell drive path and a ~ path open no withheld folder or file', async () => {
+  const h = await withBlindRunner()
+  for (const call of [
+    { tool: 'Grep', pattern: 'total', path: `/c/proj/${SHOWN}` },
+    { tool: 'Grep', pattern: 'total', path: '//c/proj' },
+    { tool: 'Grep', pattern: 'total', path: '/mnt/c/proj/src' },
+    { tool: 'Glob', pattern: '/cygdrive/c/proj/**', path: `${ROOT}/docs` },
+    { tool: 'Read', file_path: '/c/proj/src/orchard/parse.py' },
+    { tool: 'Grep', pattern: 'total', path: '~/proj' },
+    { tool: 'Read', file_path: '~/proj/notes.md' },
+  ]) {
+    assert.ok(await denied(h, { agentId: 'b1', ...call }), JSON.stringify(call))
+  }
+})
+
+test('blind-call: a Grep pattern is searched text, and a root file name does not hold its namesakes', async () => {
+  const h = harness()
+  await h.spawnRunner('b1', { prompt: blindPrompt('none', 'README.md') })
+  for (const call of [
+    { tool: 'Grep', pattern: '-Recovery.md', path: `${ROOT}/src/x.py` },
+    { tool: 'Grep', pattern: 'README.md', path: `${ROOT}/src/x.py` },
+    { tool: 'Read', file_path: `${ROOT}/docs/api/README.md` },
+    { tool: 'Bash', command: 'wc -l docs/api/README.md' },
+  ]) {
+    assert.equal(await h.run('tool.call', { agentId: 'b1', ...call }), h.passed, JSON.stringify(call))
+  }
+  for (const command of ['wc -l README.md', 'wc -l ./README.md', 'wc -l "README.md"', 'wc -l /c/proj/README.md']) {
+    assert.ok(await denied(h, { tool: 'Bash', agentId: 'b1', command }), command)
+  }
+})
+
+test('blind-prompt: only a line that opens the block makes a prompt blind', async () => {
+  const quoted = `${GOOD_PROMPT}\nPinned blocks:    heading: \`## BLIND DISPATCH — Recovery Handling\``
+  const plain = harness()
+  assert.equal(await plain.run('tool.call', agentCall({ prompt: quoted })), plain.passed)
+  assert.equal(plain.runs.length, 1)
+  const retyped = harness({}, blindAnswer(1, 'relay: x'))
+  assert.ok(await denied(retyped, agentCall({ prompt: blindPrompt().replace('DISPATCH — Recovery', 'DISPATCH - Recovery') })))
+})
+
+test('blind-message: a bare shutdown request reaches a blind runner, and one with a reason does not', async () => {
+  const h = await withBlindRunner()
+  assert.equal(await h.run('tool.call', { tool: 'SendMessage', to: 'b1', message: { type: 'shutdown_request' } }), h.passed)
+  assert.ok(await denied(h, { tool: 'SendMessage', to: 'b1', message: { type: 'shutdown_request', reason: 'row 12 is wrong' } }))
+})
+
+test('blind-call: a command word is read as the path it resolves to', async () => {
+  const h = harness()
+  await h.spawnRunner('b1', { prompt: blindPrompt('none', 'results, LICENSE, README.md') })
+  for (const command of [
+    'cat results/rows.csv',
+    'grep -r total results',
+    'wc -l LICENSE',
+    'wc -l "$PWD/README.md"',
+    'cat $(pwd)/README.md',
+    'cat <./README.md',
+    'cat src/../README.md',
+    'cat ~/proj/README.md',
+    'cat $HOME/proj/README.md',
+    `cat ${ROOT}/results/a/b.txt`,
+  ]) {
+    assert.ok(await denied(h, { tool: 'Bash', agentId: 'b1', command }), command)
+  }
+  for (const call of [
+    { tool: 'Bash', command: 'cat docs/results.md docs/LICENSE.txt' },
+    { tool: 'Glob', pattern: 'README.md', path: `${ROOT}/docs` },
+    { tool: 'Grep', pattern: 'results', path: `${ROOT}/src`, glob: '*.py' },
+  ]) {
+    assert.equal(await h.run('tool.call', { agentId: 'b1', ...call }), h.passed, JSON.stringify(call))
+  }
+})
+
+test('blind-call: a released file opens no file that shares its name', async () => {
+  const notes = `${SHOWN}/notes.md`
+  const doc = 'docs/a.md'
+  const prompt = blindPrompt('none', `${SHOWN}/Outputs/notes.md, ${SHOWN}/x/${doc}, docs/parts/held.md`)
+  const h = harness({}, blindAnswer(0, `released paths: ${notes}, ${doc}, docs/parts\n`))
+  await h.run('tool.call', agentCall({ prompt }))
+  await h.spawnRunner('b1', { prompt })
+  for (const command of ['cat Outputs/notes.md', `cat x/${doc}`, 'cat docs/parts/held.md']) {
+    assert.ok(await denied(h, { tool: 'Bash', agentId: 'b1', command }), command)
+  }
+  for (const command of [`cat ${notes}`, `wc -l ${ROOT}/${doc} ${doc}`]) {
+    assert.equal(await h.run('tool.call', { tool: 'Bash', agentId: 'b1', command }), h.passed, command)
+  }
+})
+
+test('blind-prompt: the check\'s own withheld list is guarded when the prompt puts it on another line', async () => {
+  const prompt = blindPrompt('none', 'none').replace('Withheld paths: none', 'Withheld paths:\n  src/orchard/parse.py')
+  const h = harness({}, blindAnswer(0, 'blind entries: 1\r\nwithheld paths: src/orchard/parse.py\r\n'))
+  await h.run('tool.call', agentCall({ prompt }))
+  await h.spawnRunner('b1', { prompt })
+  assert.ok(await denied(h, { tool: 'Read', agentId: 'b1', file_path: `${ROOT}/src/orchard/parse.py` }))
+})
+
+test('blind-call: a command that changes folder or names a revision path is held', async () => {
+  const h = await withBlindRunner()
+  for (const command of [
+    'cd src/orchard && cat parse.py',
+    `cd ${OUTPUTS} && head QZX-parse.md`,
+    '(cd docs; ls)',
+    'pushd src/orchard; cat parse.py',
+    'Set-Location src/orchard; Get-Content parse.py',
+    'git -C src/orchard show HEAD:./parse.py',
+    'git -C src/orchard show HEAD:parse.py',
+    `git -C ${SESSION} log -p -- Outputs/QZX-parse.md`,
+  ]) {
+    assert.ok(await denied(h, { tool: 'Bash', agentId: 'b1', command }), command)
+  }
+  for (const command of ['echo "a; cd b"', 'git -C src/orchard show HEAD:./ledger.py', 'python -B -c "print(1)"']) {
+    assert.equal(await h.run('tool.call', { tool: 'Bash', agentId: 'b1', command }), h.passed, command)
+  }
+})
+
+test('blind-call: a name that only ends like a Recovery file is an ordinary file', async () => {
+  const h = await withBlindRunner()
+  for (const file_path of [`${ROOT}/docs/disaster-recovery.md`, `${SESSION}/QZX-S01-01-02-Task-Judge-Recovery.md`]) {
+    assert.equal(await h.run('tool.call', { tool: 'Read', agentId: 'b1', file_path }), h.passed, file_path)
+  }
+  for (const call of [
+    { tool: 'Read', file_path: `${ROOT}/planwise/Plans/M/ABC-META-S1-01-Recovery.md` },
+    { tool: 'Bash', command: 'cat planwise/Plans/*/*/*-Recovery.md' },
+    { tool: 'Glob', pattern: '**/QZX-*-recovery.md', path: `${ROOT}/docs` },
+  ]) {
+    assert.ok(await denied(h, { agentId: 'b1', ...call }), JSON.stringify(call))
   }
 })
 

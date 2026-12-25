@@ -248,7 +248,7 @@ Session ID:       {Abbrev}-S{XX}-{YY}
 Plugin root:      {value of config.yaml plugin_root, read at dispatch}
 Project root:     {project root absolute path, resolved at dispatch}
 Output directory: {output-dir-absolute-path}
-Base commit:      {ABBREV}_S{NN}_BASE={resolved SHA literal}  (omit when no task gate runs git diff)
+Base commit:      {Abbrev}_S{XX}_BASE={resolved SHA literal}  (the base in force for this session, per `references/gate-diff-baseline-pinning.md` section 8.6; omit when no task gate runs git diff)
 Census:           {name}={session-base value}, ...  (a `pinned` row passes its scaffold value. Omit when no task gate names a census row)
 Pinned blocks:    {block name}: {block text, verbatim}, ...  (omit when no step or note names a block outside Required Context)
 Scratch prefix:   {task-id}-  (start every scratch file name with this prefix; never read a scratch file you did not write in this run)
@@ -279,6 +279,13 @@ task file's Output}.
 7. Deferral: a shared identifier you defer (a check number, a catalog row, a
    section number) is returned as draft text with no number assigned. Parallel
    runners read the same live maximum, so a self-assigned number collides
+8. Run every test suite, build or migration command in the FOREGROUND, with a
+   timeout up to 600000 ms. Never background a command and wait for it. A command
+   longer than that timeout: background it, poll its progress every 60 to 90 s,
+   and halt and report after two polls with no advance
+9. Install nothing: never install, update or uninstall a package, a plugin or a
+   tool unless an Execution Step of this task names that exact install. Report a
+   missing dependency as BLOCKED instead of installing it
 
 ## SCOPE BOUNDARY
 This task operates within:
@@ -288,18 +295,18 @@ This task operates within:
   "{condition} → {permitted write, or STOP and escalate}"}
 
 ## Operational Ceiling Notice
-Filler line, delete it from the prompt: at dispatch, keep this block only when this task trips a `references/agent-orchestration-delegated.md` §1.11 threshold: more than 25 file edits, more than 30 HTTP probes, more than 100K expected context, an estimate above about 80K tokens, or more than about eight verification commands. Otherwise omit the whole block. `{T}` is the `references/agent-orchestration-delegated.md` §1.12 estimate `(edits × 2) + reads + verification commands + overhead`. The block is void in DIRECT mode, where no runner is spawned. The scaffolder keeps this block and this line in the skeleton, and `scripts/scaffold_deviations.py` reports a missing skeleton `##` line as Class B.
+Filler line, delete it from the prompt: at dispatch, keep this block only when this task trips a `references/agent-orchestration-delegated.md` §1.11 threshold: more than 25 file edits, more than 30 HTTP probes, more than 100K expected context, an estimate above about 80K tokens, or more than about eight verification commands. Otherwise omit the whole block. `{T}` is the total that `scripts/turn_estimate.py` prints for the task, and `{P}` is its per-dispatch figure. The block is void in DIRECT mode, where no runner is spawned. The scaffolder keeps this block and this line in the skeleton, and `scripts/scaffold_deviations.py` reports a missing skeleton `##` line as Class B.
 This task approaches operational ceilings:
 - **Edit ceiling:** ~{N} file edits expected (ceiling: 25 per dispatch)
 - **Context ceiling:** ~{X}K expected context load
-- **Turn ceiling:** ~{T} tool calls expected; harness limit {maxTurns} turns (for example 50 for task-runner)
+- **Turn ceiling:** ~{T} tool calls expected ({P} per dispatch); harness limit {maxTurns} turns
 Turn economy:
 - Batch independent shell commands into one call.
 - Run each pinned gate command exactly as pinned. Batching combines pinned commands and never replaces one with your own script or regex. Report a gate you could not run as pinned as not run, with the reason.
 - Edit each notebook with one script, not one call per cell.
 - Read a large file with Grep or offset/limit, not in full pages.
 - Before a heavy step, a live execution or a run-once step, write the checkpoint. Sequential mode: set the task's Recovery row IN_PROGRESS and add a Change Log row naming the remaining steps. Parallel mode: write the pre-step evidence file only and do not touch Recovery (`references/agent-orchestration-delegated.md` §1.13).
-If you reach a ceiling before completing all steps, STOP, write a partial output file documenting
+If you reach the edit or context ceiling before completing all steps, STOP, write a partial output file documenting
 what was completed and what remains, then signal completion via your final response.
 
 ## Status Block delivery (REQUIRED)
@@ -307,7 +314,7 @@ If your harness returns your final message to the orchestrator (a subagent
 hand-back), make the status block that final message and do not also call SendMessage.
 Otherwise deliver it by calling the SendMessage tool with to="main".
 Plain-text output then does NOT reach the orchestrator.
-{status-block schema — see the Status Block Return Contract section below}
+Return the status block in the schema of section 5.B of your agent definition, in either dispatch mode.
 
 Return after writing every file on this task's Output line. Do NOT proceed to task
 {n+1}.
@@ -320,10 +327,10 @@ inline. Never cite another task's gate by number: HARD CONSTRAINT 2 bars the
 runner from reading that task file.
 ```
 
-Where a Verification Command in the task file holds the literal `{plugin_root}`, substitute the `Plugin root:` value above. Never copy a plugin path out of the task file. Where a gate holds `{census:<name>}`, substitute that name's value from the `Census:` line above.
+Where a Verification Command in the task file holds the literal `{plugin_root}`, substitute the `Plugin root:` value above. Never copy a plugin path out of the task file. Fill `{maxTurns}` with the `task-runner limit` figure that `python -B "{plugin_root}/scripts/turn_estimate.py" {task file}` prints. Where a gate holds `{census:<name>}`, substitute that name's value from the `Census:` line above.
 
-<!-- Add for a transcript-reading or proof-loop task (Part 2 §1.17.5):
-     the write-by turn.
+<!-- A transcript-reading or proof-loop task takes a lower `{W}` in the
+     handlers/run.md write-by addendum (Part 2 §1.17.5).
      Add when the project declares an isolated environment (§1.27): an
      ENVIRONMENT DISCIPLINE block naming interpreter/linter/runner paths in the
      platform-matched form, plus a first-spawn interpreter diagnostic on the
@@ -360,7 +367,7 @@ Per `references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns
 A harness `completed` status means the agent stopped with no live children. It is **not** a check that the deliverables were produced (§1.17.4). Before marking any task done:
 
 - [ ] Every path in `OUTPUT_FILES` exists on disk
-- [ ] **The orchestrator** runs `python "{plugin_root}/scripts/measure_files.py" {run:measure_output_files}` (the orchestrator reads `plugin_root` from `config.yaml` at run time) and compares against the task's declared Expected Output **token** budget — a deviation over 20% is a signal to review before the next dispatch (§1.4). The runner's self-reported count is not this check
+- [ ] **The orchestrator** runs `python "{plugin_root}/scripts/check_expected_output.py" --task {run:task_file} --output {run:measure_output_files}` (the orchestrator reads `plugin_root` from `config.yaml` at run time). It sums the Output files' measured tokens and compares the sum with the `(output)` addend of the task file's `**Context subtotal:**` line. Exit 1, a deviation over 20%, is a signal to review before the next dispatch (§1.4). Exit 2 means it compared nothing: no declared figure, a missing output file, or an output that `HEAD` already holds, or git cannot say whether it does. Record that no figure was compared, never a pass. Where it printed no file lines, run `measure_files.py` on the output files. Leave a file the task deleted out of `--output`. The script treats a file `HEAD` does not hold as new, so when an output file existed before this task ran, record that no figure was compared, whatever the exit code. The runner's self-reported count is not this check
 - [ ] Grep the edit target for the symbol that was supposed to change — confirm it is present, and that residual references meant to be swept are gone
 - [ ] `git status --short` shows the expected file set dirty and nothing unexpected
 - [ ] Every required status-block field is present and non-empty (a blanked field is not a short one)
@@ -456,21 +463,22 @@ List each finding from the scaffold pass that the orchestrator must act on befor
 
 ## Post-Session Checklist <!-- REQUIRED -->
 
-> Corresponds to Phase 4 of the run handler. Complete these steps after all tasks finish.
+> Corresponds to Phase 4 of the run handler. Complete these steps after all tasks finish, and after every `session end` row in `## User-Action Gate` reads `RATIFIED` in Recovery.
 
 - [ ] **Verify outputs** — confirm all expected output files were written to `Outputs/`
 - [ ] **Finalize recovery** — mark Session Status: COMPLETE, update all task statuses, add final Key Findings
 - [ ] **Generate session summary** — write `Outputs/{Abbrev}-S{XX}-{YY}-Summary.md` using `templates/summary-template.md`
 - [ ] **Capture lessons** — ask "Were any lessons learned?" If yes, create lesson file and run the generator
 - [ ] **Update plan status** — mark this orchestration COMPLETE; update sprint plan and master plan status fields
-- [ ] **Git commit and push** — stage specific files (`git add` by name, never `git add .`), commit, push
+- [ ] **Git commit and push** — stage specific files (`git add` by name, never `git add .`), commit, push. An open `session end` gate holds this item
 
 ---
 
 ## User-Action Gate <!-- OPTIONAL — a session that stops for the user's answer -->
 
 <!-- Include when a task of this session waits on the user's answer. Write one row per gate. A gate that
-     ends the session writes `session end` in Blocks Task. Omit the section otherwise.
+     ends the session writes `session end` in Blocks Task: the run handler asks it before Phase 4, so the
+     closeout, the commit and the push wait for its answer. Omit the section otherwise.
      A Discovery plan's master plan names its gates in its User-Action Gates table. This section holds the
      session's side of each one. The Recovery file tracks each gate by the id in the Gate column.
      A gate the user leaves unanswered, or answers only with deferrals, stays `OPEN` and never reads `RATIFIED`.
@@ -478,7 +486,7 @@ List each finding from the scaffold pass that the orchestrator must act on befor
 
 | Gate | Blocks Task | Hands the User | Allowed Answers | After the Answer | No Answer |
 |------|-------------|----------------|-----------------|------------------|-----------|
-| {gate id} | {task-id, or `session end`} | {document or summary the user reads, with its path} | {answer 1, answer 2} | {what the next session or the Recovery file does with each answer} | {what happens when the user gives no answer or defers every question: the gate stays `OPEN` and the blocked task, or the session end, does not proceed} |
+| {gate id} | {task-id, or `session end` to hold the closeout, the commit and the push} | {document or summary the user reads, with its path} | {answer 1, answer 2} | {what the next session or the Recovery file does with each answer} | {what happens when the user gives no answer or defers every question: the gate stays `OPEN` and the blocked task, or the session end, does not proceed} |
 
 ---
 

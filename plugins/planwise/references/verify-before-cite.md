@@ -7,7 +7,7 @@ consult-when: A task brief cites a lesson ID, schema file, or field name — ope
 
 **Purpose:** Verify-before-cite discipline (§9.B) for task files — when a task brief asserts something about an external artifact (a lesson ID, a schema file, a column name, a notebook path, a helper function), the planner MUST open and skim that artifact at scaffold time rather than deferring verification to the executing subagent. Split sibling of [task-content-fidelity.md](task-content-fidelity.md), which keeps §9.A Required Context Fidelity.
 
-**Companion files:** [task-content-fidelity.md](task-content-fidelity.md) (§9.A Required Context Fidelity — split anchor), [schema-pin-requirement.md](schema-pin-requirement.md) (DB-table-specific verify-before-cite for SQL-bearing tasks), [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) (Task File Template, Interface Consumption guidance).
+**Companion files:** [task-content-fidelity.md](task-content-fidelity.md) (§9.A Required Context Fidelity — split anchor), [schema-pin-requirement.md](schema-pin-requirement.md) (DB-table-specific verify-before-cite for SQL-bearing tasks), [templates/task-file.md](../templates/task-file.md) (Task File Template, Interface Consumption guidance).
 
 ---
 
@@ -256,7 +256,7 @@ Fix: Verify per references/verify-before-cite.md §9.B.14 | Confidence: HIGH
 ### 9.B.8 Field-mapping table for consumed data models; measured output-size gate
 
 > [!constraint] A task consuming another module's data model MUST carry a field-mapping table, and task-file outputs MUST be gated at the measured token budget
-> **Field-mapping table.** When a task's input is another module's data model (a struct / dataclass, a typed record, a deserialized payload), the task file MUST include a field-mapping table showing which fields are consumed and how — per the Interface Consumption guidance in [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) §9. The subagent must not infer the consumed fields from the type's name. For **MERGE / upsert** task briefs specifically, the field-mapping table MUST also state the Row↔DDL alignment strategy — which row field maps to which target column, and how name or position mismatches are resolved.
+> **Field-mapping table.** When a task's input is another module's data model (a struct / dataclass, a typed record, a deserialized payload), the task file MUST include a field-mapping table showing which fields are consumed and how — per the Interface Consumption guidance in [templates/task-file.md](../templates/task-file.md). The subagent must not infer the consumed fields from the type's name. For **MERGE / upsert** task briefs specifically, the field-mapping table MUST also state the Row↔DDL alignment strategy — which row field maps to which target column, and how name or position mismatches are resolved.
 >
 > **Measured output-size gate.** A task whose output is itself a task file (or any plan artifact) MUST be gated so the produced file lands OK on all three Read gates — under 22,000 measured tokens (the reading model's ratio), under 240 KiB, under 2,000 lines. Verify with `measure_files.py`. If the projected output exceeds the token budget, pre-split per `task-content-fidelity.md` §9.A.7.
 >
@@ -264,7 +264,7 @@ Fix: Verify per references/verify-before-cite.md §9.B.14 | Confidence: HIGH
 >
 > CORRECT — `Read {ModelType}; consume only the mapped fields`, with a table of `Input Field | Used For`, then verify each produced file with `python "{plugin_root}/scripts/measure_files.py" {file} --model {reader}`.
 
-Cross-referenced by [templates/task-file.md](../templates/task-file.md) (Interface Consumption block) and [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md) §9 (Task File Template).
+Cross-referenced by [templates/task-file.md](../templates/task-file.md) (Interface Consumption block) and the "Task Content Fidelity (cross-reference)" subsection of [task-file-and-tracking-requirements.md](task-file-and-tracking-requirements.md).
 
 Check 32 in `scripts/lint_gate_checks_verify.py` reports a file-producing task with no measured size gate. The rule `field-mapping` in `scripts/lint_task_file_structure.py` reports a MERGE or upsert task with no `### Field Mapping` subsection. That rule reports at WARNING and does not replace the reviewer check.
 

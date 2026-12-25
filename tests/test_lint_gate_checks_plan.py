@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -405,6 +407,47 @@ def test_check29_silent_when_recovery_records_the_values(tmp_path):
         "- `ABC_S01_SESSION_BASE` = `89abcde`\n"
     ))
     assert _found(plan, 29) == []
+
+
+def _check29_messages(plan: Path) -> list:
+    return [f["message"] for f in lint_plan(plan, execute=False) if f["check"] == 29]
+
+
+def test_check29_fix_text_types_the_sha(tmp_path):
+    plan = _sprint_tree(tmp_path / "with-dir", pin_in_orchestration=False)
+    messages = _check29_messages(plan)
+    assert len(messages) == 2, messages
+    for message in messages:
+        assert 'Run "git -C repo rev-parse HEAD"' in message
+        assert "=<the printed SHA>" in message
+        assert "$(" not in message
+
+    bare = _sprint_tree(tmp_path / "no-dir", pin_in_orchestration=False)
+    task = next(bare.rglob("*-Edit.md"))
+    _write(task, task.read_text(encoding="utf-8").replace("git -C repo ", "git "))
+    messages = _check29_messages(bare)
+    assert len(messages) == 2, messages
+    for message in messages:
+        assert 'Run "git rev-parse HEAD"' in message
+
+
+@pytest.mark.parametrize(
+    ("line", "git_dir"),
+    [
+        ("Sprint gate: `git -C repo diff $ABC_S01_BASE -- src`", "repo"),
+        ("Compare the git diff with `git -C repo diff $ABC_S01_BASE`", "repo"),
+        ("git -C <repo> diff --stat $ABC_S01_BASE -- a.py   # one file", "<repo>"),
+        ("git -C a -C b diff $ABC_S01_BASE", "a/b"),
+        ('git -C "my repo" diff $ABC_S01_BASE', "'my repo'"),
+        ('git -C "$ROOT/my repo" diff $ABC_S01_BASE', '"$ROOT/my repo"'),
+        (r"git -C C:\work\repo diff $ABC_S01_BASE", "C:/work/repo"),
+        ("git -C x diff $XYZ_BASE && git -C y diff $ABC_S01_BASE", "y"),
+        ("{ git -C repo diff $ABC_S01_BASE; } | wc -l", "repo"),
+        ("git diff $ABC_S01_BASE", None),
+    ],
+)
+def test_check29_reads_the_git_dir_of_the_diff_command(line, git_dir):
+    assert plan_module._diff_git_dir(line, "ABC_S01_BASE") == git_dir
 
 
 # ---------------------------------------------------------------------------

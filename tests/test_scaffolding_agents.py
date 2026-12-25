@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import lint_execution_input as lint_ei
 import lint_execution_input_plan as lint_plan
+import markdown_parser
+import scaffold_render
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 AGENTS = Path(os.environ.get("PLANWISE_TEST_AGENTS_DIR") or PLUGIN / "agents")
@@ -201,6 +203,25 @@ def _h2_set(text: str) -> set:
     return found
 
 
+def _h3_set(text: str) -> set:
+    """Return every `### ` heading line of `text` that is outside a fence and holds no `{`
+    placeholder, with its marker comment stripped. A template nests an info-string fence in a
+    bare one, so the plugin's stack-based fence reader decides what is fenced."""
+    lines = text.splitlines()
+    fenced = markdown_parser.fenced_lines(lines)
+    headings = {scaffold_render.norm_heading(line) for i, line in enumerate(lines)
+                if i not in fenced and line.startswith("### ")}
+    return {heading for heading in headings if "{" not in heading}
+
+
+def _heading_list(agent_text: str, template: str) -> str:
+    """Return the fenced heading list under the agent's `### ` title for `template`. The title
+    ends at the template path, so it holds no hand-typed line count."""
+    title = re.search(rf"(?m)^### [^\n]*`templates/{re.escape(template)}`$", agent_text)
+    assert title, f"no heading list title ends at `templates/{template}`"
+    return agent_text[title.end():].split("```")[1]
+
+
 class ScaffoldingAgentContractTests(unittest.TestCase):
     def test_pinned_model_and_effort_per_agent(self):
         for path, (model, effort) in PINNED.items():
@@ -238,6 +259,40 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
             for heading in sorted(wanted):
                 with self.subTest(template=name, heading=heading):
                     self.assertIn(heading, carried)
+
+    def test_scaffolder_carries_template_h3_headers(self):
+        """Each template body's H3 stands in that template's own heading list."""
+        agent = _read(SCAFFOLDER)
+        seen = 0
+        for name in TEMPLATE_FILES:
+            wanted = _h3_set(scaffold_render.extract_body(TEMPLATES / name))
+            seen += len(wanted)
+            missing = wanted - set(map(scaffold_render.norm_heading, _heading_list(agent, name).splitlines()))
+            with self.subTest(template=name):
+                self.assertEqual(sorted(missing), [])
+        self.assertTrue(seen, "the templates yielded no H3 headings")
+
+    def test_h3_parity_reports_a_planted_heading(self):
+        """Control: an H3 the agent lacks is reported, and one inside a fence or with a
+        placeholder is not."""
+        body = scaffold_render.extract_body(TEMPLATES / "task-file.md")
+        # This heading follows the nested fence, where a reader without a fence stack loses it.
+        self.assertTrue(any(h.startswith("### Cross-Sprint Prerequisite Grep Gate") for h in _h3_set(body)))
+        planted =f"{body}\n### Planted Heading <!-- CONDITIONAL -->\n### {{Placeholder}}\n```\n### Planted In A Fence\n```"
+        carried = set(map(scaffold_render.norm_heading, _heading_list(_read(SCAFFOLDER), "task-file.md").splitlines()))
+        self.assertEqual(_h3_set(planted) - carried, {"### Planted Heading"})
+
+    def test_scaffolder_checklist_matches_template(self):
+        """The scaffolder says it carries the Post-Session Checklist verbatim. Its items equal the
+        template's items, in order."""
+
+        def items(text: str) -> list:
+            return [line for line in text.splitlines() if line.startswith("- [ ] **")]
+
+        fence = _read(SCAFFOLDER).split("carries these six items verbatim", 1)[1].split("```")[1]
+        section = _section(_read(TEMPLATES / "orchestration.md"), "## Post-Session Checklist <!-- REQUIRED -->")
+        self.assertEqual(len(items(section)), 6)
+        self.assertEqual(items(fence), items(section))
 
     def test_extractor_and_template_carry_the_retention_header_line(self):
         """Lint rule retention-threshold reads a `Retention:` line from Part 1 and warns when it

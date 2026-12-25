@@ -379,6 +379,7 @@ Task {
 A backlog item whose deliverable edits the permission configuration is not a Route A item. See references/backlog-triage-pivot-detection.md, section "A Permission-Change Deliverable Is Not Agent-Executable".
 
 **Result handling:**
+- A launch acknowledgement is not a return: end the turn and wait for the hand-back, per `references/agent-orchestration-delegated-Part-4-DeliveryLivenessAndRemediation.md` §1.30.2. Then apply the bullets below to it.
 - If fix-agent returns status FIXED → proceed to Phase 5 (verify + approve)
 - If fix-agent returns status BLOCKED → report blocker to user, offer to route to Session Planning (Route C)
 

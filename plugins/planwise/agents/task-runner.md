@@ -202,12 +202,13 @@ Disambiguation when unsure:
 ## 5. RECOVERY — Update State
 
 > [!gate] Dispatch Mode Gate — Read the Spawn Prompt First
-> Before touching Recovery, scan the spawn prompt for a `## PARALLEL DISPATCH` heading.
+> Before touching Recovery, scan the spawn prompt for a `## PARALLEL DISPATCH` or `## BLIND DISPATCH` heading.
 >
 > | Spawn prompt contains | Mode | Recovery handling |
 > |-----------------------|------|-------------------|
-> | A `Recovery file:` parameter AND no `## PARALLEL DISPATCH` heading | **Sequential** | Follow §5.A below — incremental Recovery writes |
+> | A `Recovery file:` parameter AND no `## PARALLEL DISPATCH` or `## BLIND DISPATCH` heading | **Sequential** | Follow §5.A below — incremental Recovery writes |
 > | A `## PARALLEL DISPATCH — Recovery Handling` heading (no `Recovery file:` parameter) | **Parallel** | Follow §5.B below — return a status block; do NOT touch Recovery |
+> | A `## BLIND DISPATCH — Recovery Handling` heading (no `Recovery file:` parameter) | **Blind** | Follow §5.B below — return a status block; do NOT touch Recovery or a withheld path |
 >
 > When in doubt: if the spawn prompt explicitly forbids Recovery writes, that prohibition WINS. Never write Recovery in parallel mode "just to be safe" — concurrent writes from sibling runners will race and silently clobber each other.
 
@@ -224,6 +225,8 @@ Disambiguation when unsure:
 6. Update Current Step to the next task number
 
 ### 5.B Parallel Dispatch — Return a Status Block
+
+A blind dispatch follows these steps too.
 
 In parallel mode you share the Recovery file with sibling runners dispatched in the same batch. Concurrent writes race; one runner's update silently overwrites another's. To stay safe, do NOT read, edit, or write Recovery in any form. Instead, emit the status block specified in the spawn prompt as your final message — the orchestrator reconciles Recovery centrally once the whole batch returns.
 

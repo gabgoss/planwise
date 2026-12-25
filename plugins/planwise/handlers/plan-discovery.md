@@ -103,7 +103,7 @@ Use standard templates with the following overrides:
 **Orchestration overrides:**
 - Execution Strategy: **DELEGATED** (mandatory for META sessions — each agent needs fresh context to read sources)
 - Context Boundary: keep the template's `> [!constraint] Mandatory Context Boundary` callout (Reviewer Check 012). It states that the orchestrator reads plan files only, and task agents read the source material
-- User-Action Gate: when a session stops for the user's answer, the metadata spec keeps `User-Action Gate` in that session's Orchestration and Recovery `optional_sections`. The Orchestration section names where the session stops, what it hands the user and the allowed answers. The Recovery section tracks each gate as `OPEN`, `RATIFIED` or `REJECTED`
+- User-Action Gate: when a session stops for the user's answer, the metadata spec keeps `User-Action Gate` in that session's Orchestration and Recovery `optional_sections`. The Orchestration section names where the session stops, what it hands the user and the allowed answers. Its Blocks Task cell names a task id, or `session end` for a gate that holds the closeout, the commit and the push. The Recovery section tracks each gate as `OPEN`, `RATIFIED` or `REJECTED`
 
 **Task design rules:**
 - Tasks are **reading and consolidation** tasks, not implementation tasks

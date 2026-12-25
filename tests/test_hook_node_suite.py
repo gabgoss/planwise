@@ -35,6 +35,8 @@ NODE_INPUTS = (
     PLUGIN / "scripts" / "atomic_replace.py",
     PLUGIN / "scripts" / "feedback_drafts.py",
     PLUGIN / "scripts" / "feedback_post.py",
+    PLUGIN / "handlers" / "run.md",
+    PLUGIN / "templates" / "orchestration.md",
 )
 TAIL_CHARS = 3000
 NOT_OK = re.compile(r"^\s*not ok ", re.MULTILINE)
