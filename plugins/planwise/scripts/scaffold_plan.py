@@ -74,6 +74,8 @@ optional and takes the default shown. Any key not listed here is a lint error.
     plan:      plan_name*, abbrev* (2-6 of A-Z0-9, letter first), created*
                (YYYY-MM-DD), ordering* (the declared ordering string),
                sprints* (list), token_saver ("inherit"), resolves ("none"),
+               requirements ("none" - the path of the requirements copy, relative to
+               the Master Plan's folder),
                prerequisite_for ("None - standalone project"),
                parallel_pairs ([] - each a [sprint number, sprint number] pair),
                dependencies ([] - rows {dependency, required_for, status}),
@@ -142,7 +144,8 @@ non-empty strings; a `depends_on` that is not a list of integers and strings,
 or whose number is not an earlier task of the same session; a
 `parallel_pairs` entry that is not a list of two different declared sprint
 numbers; a `sprints`, `sessions`, `tasks`, `required_context`, `dependencies`,
-`decisions` or `optional_sections` value that is not a list; an
+`decisions` or `optional_sections` value that is not a list; a `requirements`
+value that is not one non-empty line of text; an
 optional_sections entry that is not an OPTIONAL heading of that document's
 template; a Required Context row with an unknown kind or a missing field of its
 kind (the row is quoted); and a path or span row whose path is prose, not a
@@ -430,7 +433,7 @@ PLAN_MASTER_RE = re.compile(r"^(?:Meta-)?[A-Z][A-Z0-9]{1,5}(?:-META)?-Master-Pla
 
 SCHEMA = {
     "plan": ({"plan_name", "abbrev", "created", "ordering", "sprints"},
-             {"token_saver", "resolves", "prerequisite_for", "parallel_pairs",
+             {"token_saver", "resolves", "requirements", "prerequisite_for", "parallel_pairs",
               "dependencies", "decisions", "optional_sections"}),
     "sprint": ({"number", "name", "purpose", "sessions"}, {"optional_sections"}),
     "session": ({"number", "name", "objective", "mode", "prerequisite", "tasks"},
@@ -543,6 +546,10 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None):
         errors.append(f"plan: 'abbrev' must be 2-6 of A-Z and 0-9, letter first, got {json.dumps(spec['abbrev'])}")
     if not DATE_RE.match(str(spec["created"])):
         errors.append(f"plan: 'created' must be YYYY-MM-DD, got {json.dumps(spec['created'])}")
+    req = spec.get("requirements", DEFAULTS["requirements"])
+    if not (isinstance(req, str) and req.strip() and len(req.splitlines()) == 1):
+        errors.append("plan: 'requirements' must be one line of text, the path of the requirements copy "
+                      f"or \"none\", got {json.dumps(req, ensure_ascii=False)}")
     _optional(spec, ("master",), opt, "plan", errors)
     for key in ("dependencies", "decisions"):
         if _list_of(spec, key, "plan", errors, "a list of rows"):

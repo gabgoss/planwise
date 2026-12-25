@@ -1,14 +1,22 @@
 """The `register` command of `plan_build.py`: register a plan before any task file exists.
 
-`plan_build.py` documents the command line and the report. The command writes the plan
-folder, the bodies folder, the Design Document, a stub Master Plan and the build manifest,
-then runs the index gate. Every refusal is checked before the first write, so a refused
-run writes nothing.
+`plan_build.py` documents the command line and the report. With one or more source flags, the
+command first freezes the person's request in the bodies folder, through `capture` of
+`release_review.py`. The command then writes the plan folder, the Design Document, a stub
+Master Plan and the build manifest, and runs the index gate. The stub names the requirements
+copy on its `**Requirements:**` line. It reads `none` when the call names no source, and when
+the config switches the release review off.
+
+Every refusal comes before the first write, so a refused run writes nothing. Three refusals
+belong to the copy: `--folder` or `--supersede` with no source flag, a `-` that is not one typed
+request, and a capture that refuses. A `refused source:` line then names each source that cannot
+be used. A run with the same sources takes the copy that exists, so a failed registration can run
+again. No run deletes a copy: `--supersede` renames the one of an unfinished attempt.
 
 The manifest lists the stub and no other file. A later `build` into the plan folder then
 finds the manifest, sees the stub unchanged, and replaces it with the built Master Plan.
-The Design Document is not a built file, so the manifest never lists it, and `build`
-leaves it alone.
+The Design Document and the requirements copy are not built files, so the manifest never
+lists them, and `build` leaves them alone.
 """
 
 import datetime
@@ -40,12 +48,14 @@ def stub_name(abbrev):
     return f"{abbrev}-Master-Plan.md"
 
 
-def stub_text(plan_name, abbrev, date):
-    """A Master Plan stub: the status the plans index reads, and a link to the Design Document."""
+def stub_text(plan_name, abbrev, date, requirements="none"):
+    """A Master Plan stub: the status the plans index reads, the path of the requirements copy, and
+    a link to the Design Document."""
     return (f"# {plan_name} - Master Plan\n\n"
             f"**Status:** PLANNING\n"
             f"**Created:** {date}\n"
-            f"**Last Updated:** {date}\n\n"
+            f"**Last Updated:** {date}\n"
+            f"**Requirements:** {requirements}\n\n"
             "This plan is registered and not built yet. The next `build` replaces this file.\n\n"
             f"- [Design Document]({abbrev}-Design-Document.md) - the approved design\n")
 
@@ -139,13 +149,39 @@ def refusal(args, folder, manifest, source):
     return None
 
 
+def source_refusal(args):
+    """The REFUSED line for source flags that name no usable set of sources, or None."""
+    extra = "--folder" if args.folder else "--supersede" if args.supersede else None
+    if extra and not args.sources:
+        return (f"REFUSED: {extra} needs a source of the requirements copy. Fix: pass --request-file, --design-file, "
+                f"--design-is-request or --item-file, or drop {extra}.")
+    if [kind for kind, path in args.sources or [] if path == "-"] not in ([], ["request"]):
+        return "REFUSED: `-` stands for one typed request. Fix: pass it once, with --request-file."
+    return None
+
+
+def freeze_request(args, bodies, config, date):
+    """(path of the requirements copy or None, report lines). Raises `CaptureRefused`."""
+    from release_review import capture
+
+    if not args.sources:
+        return None, ["none, because the call names no source"]
+    # A design source with no path is the --design file. `-` is the text on standard input.
+    sources = [(kind, args.design if path is None else sys.stdin.buffer.read() if path == "-" else path)
+               for kind, path in args.sources]
+    return capture(bodies, args.abbrev, None, sources, config, date=date, folders=args.folder,
+                   supersede=args.supersede)
+
+
 def cmd_register(args):
     from config_loader import load_config
+    from release_review import CaptureRefused
 
     try:
         if not Path(args.config).is_file():
             raise OSError("not a file")
-        plans_dir = Path(load_config(config_path=Path(args.config))["_plans_dir"])
+        config = load_config(config_path=Path(args.config))
+        plans_dir = Path(config["_plans_dir"])
     except Exception as exc:  # noqa: BLE001 - any unreadable config refuses before a write
         print(f"REFUSED: cannot read --config {args.config} ({type(exc).__name__}: {exc}). "
               "Fix: pass the project's config file.")
@@ -156,12 +192,22 @@ def cmd_register(args):
     bodies = plans_dir / BODIES_ROOT / args.plan_name
     manifest = bodies / f"{args.abbrev}-build-manifest.json"
     source = Path(args.design)
-    line = line or refusal(args, folder, manifest, source)
+    line = line or refusal(args, folder, manifest, source) or source_refusal(args)
+    date = args.date or datetime.datetime.now().astimezone().date().isoformat()
+    frozen, captured = None, []
+    if not line:
+        try:
+            frozen, captured = freeze_request(args, bodies, config, date)
+        except CaptureRefused as exc:
+            for detail in exc.details:
+                print(detail)
+            line = (f"REFUSED: the requirements capture refused: {exc}. "
+                    "Fix: do what the reason says, or correct a wrong path, then run register again.")
     if line:
         print(line)
         print("exit=2")
         return 2
-    date = args.date or datetime.datetime.now().astimezone().date().isoformat()
+    requirements = f"../{BODIES_ROOT}/{args.plan_name}/{frozen.name}" if frozen else "none"
     copy = folder / f"{args.abbrev}-Design-Document.md"
     stub = folder / stub_name(args.abbrev)
     try:
@@ -173,22 +219,26 @@ def cmd_register(args):
         eol = line_ending(data)
         header = f"> Source: {source_label(source)}, copied {date}".encode() + eol + eol
         copy.write_bytes(header + data)
-        stub.write_bytes(stub_text(args.plan_name, args.abbrev, date).encode("utf-8"))
+        stub.write_bytes(stub_text(args.plan_name, args.abbrev, date, requirements).encode("utf-8"))
         pb.store_manifest(manifest, {stub.name: pb.file_hash(stub)}, {})
     except OSError as exc:
         reason = " ".join(f"{type(exc).__name__}: {exc}".split())
         # The refusals proved the plan folder empty and the manifest absent, so a file here is this run's.
+        # The requirements copy is no partial file: it is whole, and the next run takes it.
+        kept = f" Keep the requirements copy {frozen}, and pass the same sources again." if frozen else ""
         if any(path.exists() for path in (copy, stub, manifest)):
             print(f"FAILED: the registration stopped after a file write ({reason}). "
-                  "Fix: free the plans folder, remove the partial files, then re-run.")
+                  f"Fix: free the plans folder, remove the partial files, then re-run.{kept}")
         else:
-            print(f"FAILED: the registration wrote no file ({reason}). "
-                  "Fix: free the plans folder, then re-run.")
+            print(f"FAILED: the registration wrote no file{' but the requirements copy' if frozen else ''} ({reason}). "
+                  f"Fix: free the plans folder, then re-run.{kept}")
         print("exit=3")
         return 3
     print(f"registered {args.plan_name} ({args.abbrev}) at {folder}")
     for path in (copy, stub, manifest):
         print(f"WROTE: {path}")
+    for text in captured:
+        print(f"requirements: {text}")
     try:
         gate = ("index", *pb.gate_index(args.config, args.skip_index, args.abbrev, folder))
     except Exception as exc:  # noqa: BLE001 - a gate that raises is a finding, as in `build`

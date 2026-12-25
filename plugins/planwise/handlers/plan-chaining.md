@@ -38,9 +38,10 @@ Step 0 of `handlers/plan.md` sends a chain start here. Ask nothing in this turn.
 1. **Classify the input** by the rule of `handlers/plan.md` Step 0. An argument that names an existing file is `design-file`. Inline text with a markdown heading line, or over 200 words, is `design-text`. Any other text is `prompt`. A plan name, a single token with no spaces, never reaches this turn: Step 0 sends it straight to Step 1.
 2. **Pick the mode.** The mode is `unattended` when the session started with no person present, such as under `claude --bg`. Otherwise it is `attended`.
 3. **Enter the worktree first when unattended.** When the mode is `unattended`, run `python -B {plugin_root}/scripts/worktree_seed.py`. When it prints `not a linked git worktree`, call `EnterWorktree` before `--init`, and run the script there again. Add `--project-root <folder>` when the project sits in a subfolder of the worktree. The script copies the main checkout's uncommitted planwise folder and rules when the worktree lacks them. The state file and the plan then share the worktree's `{plans_dir}` and commit together.
-4. **Derive the plan name and the abbreviation** from the input, by the "Plan name (plan.md Step 0, plan chain)" row of references/auto-mode-policy.md. Check the abbreviation against the plans index, as Step 2 of Part 2 does. Print both on one line.
+4. **Derive the plan name and the abbreviation** from the input, by the "Plan name (plan.md Step 0, plan chain)" row of references/auto-mode-policy.md. Check the abbreviation against the plans index, as Step 2 of Part 2 does. `{bodies_dir}` is `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}`. When that folder already exists, derive another plan name, because its files belong to another plan or chain. Print both on one line.
 5. **Run `plan_chain.py --init --input <class> --mode <mode> --plan-name <name> --abbrev <ABBREV>`.** The state file then records the two values of step 4, and no later turn derives them again. Print its lines.
-6. **End the turn.** Its last line is the marker with stage `design`.
+6. **Save the request.** `Write` the typed text, as item 1 of the [Requirements Capture Step](plan.md#requirements-capture-step) defines it, to `{bodies_dir}/{chain id}-request.md`. Leave out the command name and its flags. Save it once, and never write over an existing file. The design turn can follow a compaction, and only this file still holds the exact text. Skip this item when there is no typed text, or when `context.release_review` is `off`.
+7. **End the turn.** Its last line is the marker with stage `design`.
 
 On exit 1 of either script, print the error line and end the turn. That refusal writes no state. The one exception is the `not a linked git worktree` line of the first run in step 3.
 
@@ -77,9 +78,32 @@ The design turn writes the design source, registers the plan, and ends on the de
 
 Then, in every branch:
 
-1. Run `plan_build.py register` with the plan name and the abbreviation the state file records, or the two derived above, and the design source, in the form `python -B "{plugin_root}/scripts/plan_build.py" register --help` prints. It creates the plan folder and the bodies folder, writes `{Abbrev}-Design-Document.md` with its `> Source:` line, a stub Master Plan with `**Status:** PLANNING`, the build manifest, and the plans-index row. This is the third timing of the [Design Document Step](plan.md#design-document-step): the step writes no copy of its own in a chain.
+1. Run `plan_build.py register` with the plan name and the abbreviation the state file records, or the two derived above, and the design source, in the form `python -B "{plugin_root}/scripts/plan_build.py" register --help` prints. It creates the plan folder and the bodies folder, writes `{Abbrev}-Design-Document.md` with its `> Source:` line, a stub Master Plan with `**Status:** PLANNING`, the build manifest, and the plans-index row. Name every source of the requirements copy in the same call, as heading "The Requirements Source" below says. This is the third timing of the [Design Document Step](plan.md#design-document-step): the step writes no copy of its own in a chain.
 2. Run `plan_chain.py --boundary --run <chain id> --stage design --plan <Master Plan> --design <Design Document>`.
 3. End the turn on its marker, with stage `author`.
+
+### The Requirements Source
+
+`register` freezes the request in `{bodies_dir}/{Abbrev}-Requirements.md` before its other files, and the stub Master Plan names the copy. Item 1 of the [Requirements Capture Step](plan.md#requirements-capture-step) defines the sources. Pass all of them in the one call, with one `--folder` for each folder the design changes:
+
+| Source | Flag of `register` |
+|---|---|
+| The request file that the Start Turn saved, in the checkout that holds the chain state | `--request-file {bodies_dir}/{chain id}-request.md` |
+| What the person typed after the Start Turn, such as a comment on the design, and each sentence that the person changed or added in the review file | `--request-file -`, with the heredoc of item 2 |
+| The `--design` file, for input class `design-file`, unless it is a plan-mode file or another design that a session wrote | `--design-is-request` |
+| Each other file that the request names as the design or the requirements | `--design-file {path}` |
+| Each backlog item that the plan will list in `**Resolves:**` | `--item-file {path}` |
+
+The review file is a design that the session wrote, so `register` refuses it as a source. Compare it with the text that you wrote. When that text is no longer in your context, say in the turn's final message that edits of the file are not in the copy.
+
+With no source, pass no source flag, no `--folder` and no `--supersede`. The stub then reads `**Requirements:** none`, and the review of the plan records a skip.
+
+A line that starts `REFUSED: the requirements capture refused` never stops the chain, and the copy is never deleted or edited:
+
+- **A source cannot be used.** Correct a wrong path. Otherwise leave that source out, run `register` again with the others, and name the dropped source in the turn's final message.
+- **The copy is of an unfinished attempt.** Never rename the plan, because the chain state fixes its name. Run `register` again with `--supersede`, by the "Unfinished capture (plan.md capture)" row of references/auto-mode-policy.md. The old copy stays under another name.
+
+When no source is left, or when the line still refuses for another reason, run `register` with no source flag, no `--folder` and no `--supersede`. Print the refusal in the turn's final message.
 
 ---
 
@@ -148,4 +172,4 @@ Each stop of an unattended chain has one row, by `references/plan-chain.md` head
 | Session BLOCKED or PARTIAL after one re-dispatch | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the session and its status>`. End the turn on the marker the stop printed. |
 | Review finding that needs a user decision | critical | The review turn records verdict `needs-user`, and the script records `review-needs-user`. End the turn on the marker the stop printed. |
 | `auto_run.py --init` refuses the hand-off | critical | The script records `other` with the child's message. End the turn on the marker the stop printed. |
-Every stop prints its resume command, `/planwise plan --auto-resume <chain id>`. The person resumes the chain after the cause is fixed.
+Every stop prints its resume command, `/planwise plan --auto-resume <chain id>`. The person resumes the chain after the cause is fixed. When the person answers with words that change what the plan must do, add them to the requirements copy first, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step).

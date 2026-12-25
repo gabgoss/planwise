@@ -170,6 +170,40 @@ When the previous answer ended on that line, this is turn 2.
 - **One turn, with no person at the dialog:** go on with Steps 1-9 in the same turn. The flag is the go-ahead, so the note's wait for the person does not apply.
 - **Any attended session:** end the turn and let the person comment in the sidebar. A message that says to start is the go-ahead. Read the file again, because the person may have changed it, and continue with Steps 1-9 from that text.
 
+#### Requirements Capture Step
+
+This freezes the person's request for the release review: `{copy}` = `{bodies_dir}/{Abbrev}-Requirements.md`. `{bodies_dir}` is `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}`. In a plan chain, `register` captures: see [`plan-chaining.md`](plan-chaining.md) heading "The Requirements Source". With `context.release_review` `off` (exit 3), ask for nothing and bind `{requirements}` to `none`.
+
+1. **Take every source** in one call. Typed text stands last and holds over a file or an item. A design that a session wrote, such as a plan-mode file, is never a source, but each sentence that the person changed or added in it is typed text.
+
+   | Source | Flag |
+   |---|---|
+   | Each backlog item for `**Resolves:**`, never one that the request only mentions | `--item-file {path}` |
+   | Each file, or file of a folder, that the person named as the design or the requirements, also inside a typed prompt | `--design-file {path}` |
+   | Each message and answer of the person that says what to build or limits a file, word for word, in order. Put a blank line between two, and the question on the line before its answer. For a PDF, a Word file or a URL, its exact words: say so | `--request-file -` |
+
+   When typed words or your own text to compare are gone, ask the person. Under Auto Mode, take the "Exact request text (plan.md capture)" row of references/auto-mode-policy.md.
+2. **Capture**, with one `--folder` per folder the work will change.
+
+   ```bash
+   python -B "{plugin_root}/scripts/release_review.py" capture --config "{planwise_root}/config.yaml" --plan-dir "{bodies_dir}" --abbrev {Abbrev} {source flags} --folder {path} <<'PLANWISE_REQUEST_END'
+   {typed text}
+   PLANWISE_REQUEST_END
+   ```
+
+   Without typed text, leave out the heredoc. Take another delimiter when the text holds it. When the host refuses the call, pass a scratch file outside the project.
+3. **Bind `{requirements}`.** Never delete or edit a requirements copy.
+
+   | Result | Do |
+   |---|---|
+   | Exit 0 | Bind `../Plan-Build/{PlanName}/{Abbrev}-Requirements.md` |
+   | The copy is of an unfinished attempt | Ask whether to continue it (bind it, then item 4) or replace it (item 2 with `--supersede`). Never rename the plan. Under Auto Mode, take the "Unfinished capture (plan.md capture)" row |
+   | The copy is of another plan | Take another plan name and repeat item 2 |
+   | `refused source:`, or another error | Correct a wrong path, else drop that source and name it in the final message. Repeat item 2. Bind `none` only when no source is left or the error stays |
+4. **Keep the copy current**, only when `{requirements}` is not `none`. Run `release_review.py` with `--config`, `--copy "{copy}"` and:
+   - `add-repo --folder {path}`, when task outputs name a new folder, also in a sprint authored later.
+   - `add-request --request-file -`, when the person later changes what the plan must do, in the form of item 1: in an answer, a comment at the plan review or a scaffold command. An answer about how to plan is no change.
+
 #### Design Document Step
 
 This step adopts an approved plan-mode design into the plan folder. [Standard Step 2](plan-Part-2-GatherAndGenerate.md#step-2-validate) and [Discovery Step 2](plan-discovery.md#discovery-step-2-validate-and-design) call it.

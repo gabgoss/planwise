@@ -60,6 +60,8 @@ Give each item exactly one of these four words:
 | MISSING | nothing in the change implements it. The `Difference` cell says what was searched for |
 | N/A | the line states no requirement, or the requirement asks for nothing in the change. The `Difference` cell gives the reason |
 
+When two items contradict each other, the one with the higher number holds, because the text that the person typed, and what they added later, stand last. The earlier item is N/A, and its `Difference` cell names the number that overrides it. An item that only narrows an earlier one, such as "skip the JSON export", overrides the part it names.
+
 An unsure verdict is PARTIAL, with the doubt in the `Difference` cell. Never give DONE on a guess.
 
 When a requirement may be met in a repo or folder of `skipped_repos`, the verdict is PARTIAL, and the `Difference` cell names that repo as not seen. The `File` and `Function` cells are both `none`, and the repo stands in code marks, exactly as its `label` in `skipped_repos`. MISSING is only for a requirement whose place the packet does hold.

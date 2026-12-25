@@ -114,6 +114,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DEFAULTS = {
     "token_saver": "inherit",
     "resolves": "none",
+    "requirements": "none",
     "prerequisite_for": "None - standalone project",
     "parallel_pairs": [],
     "dependencies": [],
@@ -590,6 +591,7 @@ def m_sprint_criteria(lines, i, env):
 MASTER = [
     H(r"\*\*Token Saver:\*\*", h_field("token_saver")),
     H(r"\*\*Resolves:\*\*", h_field("resolves")),
+    H(r"\*\*Requirements:\*\*", h_field("requirements")),
     H(r"\| \d+ \| \{SprintName\}", m_sprint_rows),
     H(r"\*\*Declared ordering:\*\*", m_ordering),
     H(r"\| Sprint-\d+ \| `\{path/or/directory\}`", m_writesets),

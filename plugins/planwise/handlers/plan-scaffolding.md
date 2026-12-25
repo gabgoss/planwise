@@ -147,7 +147,7 @@ Read [plan-scaffolding-Part-2-FanOut.md](plan-scaffolding-Part-2-FanOut.md) now 
 
 ### A Later Decision Amends an Execution Input
 
-**A decision after an Execution Input is written (binding, both paths).** A gap decision at the extractor gate, a user's answer to a `BLOCKED` return, or a later scaffold or review decision (Step 10 of `plan-Part-3-VerifyConfirmAndReview.md`) can supersede what a written EI states. On the fan-out path, pass the decision to a re-dispatched extractor as its `answers` field, with its date and where it is recorded. Otherwise this session edits the EI. Either way, apply `references/ei-fidelity.md` §4.7. Then run the inline path's step 8 consistency gate and `scripts/lint_execution_input.py` on that sprint.
+**A decision after an Execution Input is written (binding, both paths).** A gap decision at the extractor gate, a user's answer to a `BLOCKED` return, or a later scaffold or review decision (Step 10 of `plan-Part-3-VerifyConfirmAndReview.md`) can supersede what a written EI states. When the person's own words change what the plan must do, also add them to the requirements copy, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step). On the fan-out path, pass the decision to a re-dispatched extractor as its `answers` field, with its date and where it is recorded. Otherwise this session edits the EI. Either way, apply `references/ei-fidelity.md` §4.7. Then run the inline path's step 8 consistency gate and `scripts/lint_execution_input.py` on that sprint.
 
 ## Scaffolding Step 4.5: Multi-Tier Discovery Extraction
 
@@ -214,6 +214,14 @@ A lesson sitting correctly indexed and uncited is delivered to nobody.
 The payoff scales with repetition: a plan that repeats one task chain across several sprints misses the same lesson once per repetition unless it is cited.
 
 Use the [scaffolding master plan template](../templates/scaffolding-master-plan.md) for the Master Plan.
+
+**Requirements line.** The work starts here, so the bases of the requirements copy that Discovery wrote move to the current commits. When `{planwise_root}/{plans_dir}/Plan-Build/{PlanName}/{Abbrev}-Requirements.md` exists, run this before you write the Master Plan's `**Requirements:**` line, with one `--folder` for each folder in the write-sets of the sprints:
+
+```bash
+python -B "{plugin_root}/scripts/release_review.py" add-repo --config "{planwise_root}/config.yaml" --copy "{planwise_root}/{plans_dir}/Plan-Build/{PlanName}/{Abbrev}-Requirements.md" --refresh --folder {path}
+```
+
+Then name the copy on the line. A `refused:` line that says the plan has started keeps the bases, so name the copy all the same, and run the command without `--refresh`. When the person typed text with the scaffold command that changes what the plan must do, add it with `add-request`, by item 4 of the [Requirements Capture Step](plan.md#requirements-capture-step). When there is no copy, run neither command and write `none`. Never delete or edit the copy.
 
 Use standard templates for all other files (sprint plans, orchestrations, recovery, task files).
 

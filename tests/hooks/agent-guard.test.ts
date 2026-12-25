@@ -779,3 +779,10 @@ test('helpers: bareVerbs and looksUnfinished', () => {
   assert.equal(looksUnfinished('Step 4 is next. Let me write the handler'), false)
   assert.equal(looksUnfinished('Step 4 is next.\nLet me write the handler'), true)
 })
+
+test('reviewer, contract: the agent file says which of two contradicting items holds', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const agent = await readFile(new URL('../../plugins/planwise/agents/release-reviewer.md', import.meta.url), 'utf8')
+  assert.match(agent, /the one with the higher number holds/)
+  assert.match(agent, /names the number that overrides it/)
+})

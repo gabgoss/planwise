@@ -49,6 +49,8 @@ Both sprints are scaffolded in this same pass — Standard mode does not stop af
         ├── UA-S02-01-01-Sonnet-ImplementPasswordReset.md
         ├── UA-S02-01-02-Sonnet-Implement2FA.md
         └── Outputs/
+
+{plans-dir}/Plan-Build/UserAuthentication/UA-Requirements.md   # the request, word for word
 ```
 
 ---
@@ -96,6 +98,7 @@ PLAN CREATED: UserAuthentication
 **Plan Abbreviation:** UA
 **Status:** READY_TO_EXECUTE
 **Resolves:** none
+**Requirements:** ../Plan-Build/UserAuthentication/UA-Requirements.md
 **Created:** 2026-02-02
 
 ---

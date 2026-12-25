@@ -137,18 +137,29 @@ Commands (run with `python -B`):
 
     register --plan-name NAME --abbrev ABBREV --design FILE --chain ID --config FILE
           [--date YYYY-MM-DD] [--skip-index] [--plan-mode-file]
-        Register a Standard plan before any task file exists. In order, it creates
-        `{plans_dir}/NAME/` and the bodies folder `{plans_dir}/Plan-Build/NAME/`, writes
+          [--request-file FILE|-] ... [--design-is-request] [--design-file FILE] ...
+          [--item-file FILE] ... [--folder DIR] ... [--supersede]
+        Register a Standard plan before any task file exists. The source flags name what the
+        person gave, and all of them combine: the typed text (`-` reads standard input), the
+        --design file when the person wrote it, any other file with requirements, and each
+        backlog item. The first file written is then the requirements copy
+        `ABBREV-Requirements.md` in the bodies folder `{plans_dir}/Plan-Build/NAME/`, by
+        `release_review.capture`. --folder names a folder the work will change, and the copy
+        records its repository. --supersede renames the copy of an unfinished attempt first.
+        In order, the command then creates `{plans_dir}/NAME/` and the bodies folder, writes
         `ABBREV-Design-Document.md` (line 1 `> Source: <path, home folder as ~>, copied
         <date>`, a blank line, then the source bytes), writes the stub `ABBREV-Master-Plan.md`
-        with `**Status:** PLANNING`, writes `ABBREV-build-manifest.json` in the bodies folder
-        listing only the stub, and runs the index gate. A later `build` with its spec in the
-        bodies folder replaces the stub. Before any write it refuses a plan folder that holds
-        a file, an existing manifest, a missing or empty design source, an unreadable --config,
-        and with --plan-mode-file a source whose first non-blank line is not
-        `plan_register.PLAN_MODE_FIRST_LINE` for the chain. Exit 0 registered with the index
-        gate ok or skipped, 1 a gate finding, 2 refused (one `REFUSED:` line, nothing
-        written), 3 a write failed after the first write.
+        with `**Status:** PLANNING` and a `**Requirements:**` line (the path of the copy, or
+        `none`), writes `ABBREV-build-manifest.json` in the bodies folder listing only the
+        stub, and runs the index gate. A later `build` with its spec in the bodies folder
+        replaces the stub. Before any write it refuses a plan folder that holds a file, an
+        existing manifest, a missing or empty design source, an unreadable --config, and with
+        --plan-mode-file a source whose first non-blank line is not
+        `plan_register.PLAN_MODE_FIRST_LINE` for the chain. It also refuses --folder or
+        --supersede with no source flag, and a capture that refuses, such as over the copy of
+        another plan. A `refused source:` line names each source that cannot be used. Exit 0 registered with the index gate ok or skipped, 1 a gate
+        finding, 2 refused (one `REFUSED:` line, nothing written), 3 a write failed after the
+        first write.
 
 Document ids: `MASTER`, `S01` (Sprint Plan), `S01-01-ORCH`, `S01-01-RECOVERY`, and
 `S01-01-03` (task 3 of session 01 of sprint 01).
@@ -1952,6 +1963,18 @@ def main(argv=None):
     r.add_argument("--skip-index", action="store_true", help="do not run generate_plans_index.py --write")
     r.add_argument("--plan-mode-file", action="store_true",
                    help="the design source is a plan-mode file: its first non-blank line must be the fixed line")
+    # The source flags of the requirements copy fill one list of (kind, path) pairs, in the order given.
+    for kind, text in (("request", "the request as the person typed it; `-` reads standard input"),
+                       ("design", "a file with requirements that is not the --design file"),
+                       ("item", "a backlog item that the plan resolves")):
+        r.add_argument(f"--{kind}-file", dest="sources", action="append", type=lambda path, kind=kind: (kind, path),
+                       metavar="FILE", help=f"a source of the requirements copy: {text}; repeatable")
+    r.add_argument("--design-is-request", dest="sources", action="append_const", const=("design", None),
+                   help="a source of the requirements copy: the --design file, because the person wrote it")
+    r.add_argument("--folder", action="append", metavar="DIR",
+                   help="a folder the work will change, existing or not: the requirements copy records its repository; repeatable")
+    r.add_argument("--supersede", action="store_true",
+                   help="rename the requirements copy of an unfinished attempt with another text, and write a new one")
     args = ap.parse_args(argv)
     # Imported here, because those modules import this one.
     from plan_add_sessions import cmd_add_sessions

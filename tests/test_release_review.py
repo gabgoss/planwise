@@ -23,9 +23,11 @@ sys.path.insert(0, str(PLUGIN / "scripts"))
 
 import auto_run
 import release_review as rr
+from plan_register import PLAN_MODE_FIRST_LINE
 from simulated_error import locked_folder, simulated_errors
 
 BEGIN = b"<!-- requirements:begin -->\n"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's name for a tree with no file
 REQUEST = "- The parser reads tabs\n- The parser reads spaces\n- The help text names both\n- Old files still load\n"
 ITEMS = ["The parser reads tabs", "The parser reads spaces", "The help text names both", "Old files still load"]
 GOOD_ROWS = [
@@ -175,6 +177,7 @@ class CaptureTest(ReviewCase):
                 self.assertNotIn(b"\r", header)
                 self.assertRegex(header.decode(), (
                     r"\A# Requirements\n\n\*\*Captured:\*\* \d{4}-\d\d-\d\d\n\*\*Kind:\*\* request\n"
+                    r"\*\*Source:\*\* request `request\.md`\n"
                     rf"\*\*Base commit:\*\* `\.` {head}\n\n\Z"))
 
     def test_byte_order_mark_is_dropped(self):
@@ -184,14 +187,23 @@ class CaptureTest(ReviewCase):
         self.assertEqual(project.requirements.read_bytes().split(BEGIN)[1], b"- a\n")
 
     def test_second_capture_changes_no_byte(self):
-        project = self.project()
-        project.capture()
+        project = self.project(nested=True)
+        _code, first = project.capture()
         before = project.requirements.read_bytes()
-        project.request.write_bytes(b"- other\n")
         path = project.requirements.as_posix()
-        self.assertEqual(project.capture(), (
-            1, [f"refused: {path} already exists, and a requirements copy is never overwritten"]))
+        project.write("src/app.py", "two\n")
+        project.commit()  # the copy keeps the base it has
+        self.assertEqual(project.capture(), (0, [f"exists: {path}", *first[1:]]))
+        self.assertEqual(project.capture("--folder", project.nested), (0, [
+            f"exists: {path}", *first[1:], "note: the copy holds no base of libs/engine, so run add-repo"]))
+        refused = (1, [(f"refused: {path} already exists with another text and belongs to another plan, "  # a Master Plan names it
+                        "so choose another plan name")])
+        self.assertEqual(project.capture(source=("--item-file", project.request)), refused)  # read in another way
+        project.request.write_bytes(REQUEST.encode() + b"\n")
+        self.assertEqual(project.capture(), refused)
         self.assertEqual(project.requirements.read_bytes(), before)
+        project.requirements.write_bytes(b"kept\n")
+        self.assertEqual(project.capture(), refused)
 
     def test_item_files_each_get_a_begin_line(self):
         project = self.project()
@@ -213,7 +225,7 @@ class CaptureTest(ReviewCase):
             f"base: . {project.git('rev-parse', 'HEAD')}",
             f"base: libs/engine {project.git('rev-parse', 'HEAD', repo=project.nested)}",
             f"base: {plain.as_posix()} none (not a git repository)",
-            f"base: {empty.as_posix()} none (no commit)"])
+            f"base: {empty.as_posix()} {EMPTY_TREE}"])
         self.assertIn("**Base commit:** `libs/engine` ", project.requirements.read_text(encoding="utf-8"))
 
     def test_no_item_prints_a_note(self):
@@ -231,20 +243,45 @@ class CaptureTest(ReviewCase):
         project = self.project()
         source = project.request.as_posix()
         gone = project.root / "gone"
-        cases = [
-            ("missing", None, (), f"{source} does not exist or cannot be read"),
-            ("empty", b" \r\n\n", (), f"{source} holds no text"),
-            ("encoding", b"\xff\xfe-\x00", (), f"{source} is not UTF-8"),
-            ("begin line", b"- a\r\n<!-- requirements:begin -->\r\n- b", (), f"{source} holds a requirements:begin line"),
-            ("repo", b"- a\n", ("--repo", gone), f"{gone.as_posix()} is not a folder"),
-        ]
-        for name, data, extra, reason in cases:
+        for name, data, reason in (
+                ("missing", None, "it does not exist"), ("empty", b" \r\n\n", "it holds no text"),
+                ("encoding", b"\xff\xfe-\x00", "it is not UTF-8 text"),
+                ("begin line", b"- a\r\n<!-- requirements:begin -->\r\n- b", "it holds a requirements:begin line")):
             with self.subTest(name):
                 project.request.unlink(missing_ok=True)
                 if data is not None:
                     project.request.write_bytes(data)
-                self.assertEqual(project.capture(*extra), (1, [f"refused: {reason}"]))
+                self.assertEqual(project.capture(), (1, [
+                    f"refused source: {source}: {reason}", f"refused: no source can be used ({source})"]))
                 self.assertFalse(project.requirements.exists())
+        project.request.write_bytes(b"- a\n")
+        self.assertEqual(project.capture("--repo", gone), (1, [f"refused: {gone.as_posix()} is not a folder"]))
+        self.assertFalse(project.requirements.exists())
+
+    def test_every_bad_source_is_named_at_once(self):
+        project = self.project()
+        binary = project.write("shot.png", "")
+        binary.write_bytes(b"\x89PNG\xff")
+        design = project.write(".claude/plans/mine.md", "The design.\n")
+        gone = project.root / "gone.md"
+        sources = ("--request-file", project.request, "--request-file", binary, "--item-file", project.root / "src",
+                   "--design-file", gone, "--design-file", design)
+        names = [path.as_posix() for path in (project.root / "src", gone, design, binary)]  # in the order of the copy
+        reasons = ("it is a folder", "it does not exist",
+                   "it is a design that a session wrote, so pass the person's own text", "it is not UTF-8 text")
+        self.assertEqual(project.capture(source=sources), (1, [
+            *(f"refused source: {name}: {reason}" for name, reason in zip(names, reasons)),
+            f"refused: 4 of 5 sources cannot be used ({', '.join(names)}). Run again without them"]))
+        self.assertFalse(project.requirements.exists())
+        self.assertEqual(project.capture()[0], 0)
+        before = project.requirements.read_bytes()
+        code, lines = project.run("add-request", "--copy", project.requirements, "--item-file", gone, "--request-file", project.request)
+        self.assertEqual((code, lines[0]), (1, f"refused source: {gone.as_posix()}: it does not exist"))
+        self.assertEqual(project.requirements.read_bytes(), before)
+        with simulated_errors() as sim, mock.patch.object(Path, "read_bytes", sim.side_effect(OSError("held"))), \
+                self.assertRaises(rr.CaptureRefused) as stopped:
+            rr.capture(project.plan, "ABD", "request", [project.request], rr.load_config(config_path=project.config))
+        self.assertEqual(stopped.exception.details, [f"refused source: {project.request.as_posix()}: it cannot be read (held)"])
 
     def test_failed_write_leaves_no_file(self):
         project = self.project()
@@ -286,7 +323,8 @@ class CaptureTest(ReviewCase):
         base = ("capture", "--plan-dir", project.plan)
         source = ("--request-file", project.request)
         for name, args in (("no source", (*base, "--abbrev", "ABC")),
-                           ("two kinds", (*base, "--abbrev", "ABC", *source, "--design-file", project.request)),
+                           ("standard input twice", (*base, "--abbrev", "ABC", "--request-file", "-", "--request-file", "-")),
+                           ("nothing to add", ("add-repo", "--copy", project.request)),
                            ("one letter", (*base, "--abbrev", "A", *source)),
                            ("digit first", (*base, "--abbrev", "1AB", *source)),
                            ("too long", (*base, "--abbrev", "ABCDEFG", *source))):
@@ -301,6 +339,613 @@ class CaptureTest(ReviewCase):
                 rr.subprocess, "run", side_effect=sim.side_effect(OSError("no git here"))):
             code, lines = project.capture()
         self.assertEqual((code, lines[2]), (0, "base: . none (git failed: no git here)"))
+
+
+class CaptureSourcesTest(ReviewCase):
+    ITEM = "# Item\n\n## Summary\n\nIt fails.\n\n## Proposed Solution\n\nSecret.\n\n## Acceptance Criteria\n\n- Reads tabs\n"
+    DESIGN = "# Design\n\n## Proposed Solution\n\n- Keep the flag\n"
+
+    def test_mixed_sources_are_read_each_by_its_own_kind(self):
+        project = self.project()
+        item = project.write("docs/item.md", self.ITEM)
+        design = project.root.parent / "design.md"
+        design.write_bytes(self.DESIGN.encode())
+        code, lines = project.capture(source=(
+            "--item-file", item, "--request-file", project.request, "--design-file", design, "--request-file", item))
+        self.assertEqual((code, lines[1]), (0, "items: 9"))
+        text = project.requirements.read_bytes().decode()
+        header = text.split(BEGIN.decode())[0].splitlines()
+        self.assertEqual([line for line in header if line.startswith(("**Kind", "**Source"))], [
+            "**Kind:** mixed", "**Source:** item `docs/item.md`", "**Source:** design `design.md`",
+            "**Source:** request `request.md`", "**Source:** request `docs/item.md`"])
+        self.assertNotIn(project.root.parent.as_posix(), text)
+        items = ["Reads tabs", "Keep the flag", *ITEMS, "It fails.", "Secret.", "Reads tabs"]
+        self.assertEqual(rr.requirement_items("mixed", text), items)
+        project.write("src/app.py", "two\n")
+        folder = project.packed()
+        self.assertEqual((folder / "items.txt").read_text(encoding="utf-8"),
+                         "".join(f"{n}. {text}\n" for n, text in enumerate(items, start=1)))
+        self.assertEqual((folder / "task-statement.txt").read_bytes().decode(), (
+            "# Item\n\n## Summary\n\nIt fails.\n\n## Acceptance Criteria\n\n- Reads tabs\n" + self.DESIGN + REQUEST + self.ITEM))
+
+    def test_typed_text_stands_last_in_any_flag_order(self):
+        project = self.project()
+        config = rr.load_config(config_path=project.config)
+        two = project.write("two.md", "- second item\n")
+        one, design = project.write("one.md", "- first item\n"), project.write("design.md", "- a design\n")
+        typed = ("request", b"- but skip the JSON export\n")
+        given = [typed, ("item", one), ("design", design), ("item", two), ("request", b"- and hurry\n")]
+        path, _lines = rr.capture(project.plan, "ABC", None, given, config)
+        expected = ["first item", "second item", "a design", "but skip the JSON export", "and hurry"]
+        self.assertEqual(rr.requirement_items("mixed", path.read_text(encoding="utf-8")), expected)
+        with self.assertRaises(rr.CaptureRefused):  # the other request last is another decision
+            rr.capture(project.plan, "ABC", None, [given[-1], *given[1:-1], typed], config)
+        path.unlink()
+        project.capture(source=("--request-file", project.request, "--item-file", one))
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(rr.requirement_items("mixed", text), ["first item", *ITEMS])
+        # A copy from before this rule keeps its order, and the same call still finds it.
+        header, item, request = text.split(BEGIN.decode())
+        lines = header.splitlines(keepends=True)
+        at = next(i for i, line in enumerate(lines) if line.startswith("**Source:**"))
+        lines[at], lines[at + 1] = lines[at + 1], lines[at]
+        old = BEGIN.decode().join(["".join(lines), request, item])
+        path.write_bytes(old.encode())
+        code, printed = project.capture(source=("--request-file", project.request, "--item-file", one))
+        self.assertEqual((code, printed[0]), (0, f"exists: {path.as_posix()}"))
+        self.assertEqual(path.read_bytes(), old.encode())
+
+    def test_copy_with_other_line_ends_is_the_same_copy(self):
+        for end in (b"\r\n", b"\r"):
+            with self.subTest(end):
+                project = self.project()
+                project.capture()
+                stored = project.requirements.read_bytes().replace(b"\n", end)
+                project.requirements.write_bytes(stored)
+                code, lines = project.capture()
+                self.assertEqual((code, lines[0]), (0, f"exists: {project.requirements.as_posix()}"))
+                self.assertEqual(project.run("add-request", "--copy", project.requirements, "--request-file", project.request),
+                                 (0, ["nothing to add"]))
+                self.assertEqual(project.requirements.read_bytes(), stored)
+                project.request.write_bytes(REQUEST.replace("\n", "\r\n").encode())  # the source changed its line ends
+                self.assertEqual(project.capture()[0], 0)
+                self.assertEqual(project.requirements.read_bytes(), stored)
+
+    def test_copy_in_the_old_format(self):
+        old = "# Requirements\n\n**Kind:** {}\n**Base commit:** `.` none (no commit)\n\n" + BEGIN.decode() + self.ITEM
+        self.assertEqual(rr.requirement_items("item", old.format("item")), ["Reads tabs"])
+        self.assertEqual(rr.requirement_items("request", old.format("request")), ["It fails.", "Secret.", "Reads tabs"])
+
+    def test_capture_in_process(self):
+        project = self.project()
+        config = rr.load_config(config_path=project.config)
+        item = project.write("item.md", self.ITEM)
+        path, lines = rr.capture(project.plan, "ABC", None, [("request", b"- typed\n"), ("item", item)], config, date="2026-01-02")
+        self.assertEqual((path, lines[1]), (project.requirements, "items: 2"))
+        self.assertIn("**Source:** request `typed request`\n", path.read_text(encoding="utf-8"))
+        for kind, sources in (("mixed", [item]), (None, []), (None, [("other", item)])):
+            with self.subTest(kind), self.assertRaises(ValueError):
+                rr.capture(project.plan, "ABD", kind, sources, config)
+
+    def test_design_of_the_session_is_refused(self):
+        project = self.project()
+        home = project.root.parent / "home"
+        hidden = [home / ".claude" / "plans" / "deep" / "design.md", project.root / ".claude" / "plans" / "design.md",
+                  home / "config" / "plans" / "design.md"]
+        for path in hidden:
+            path.parent.mkdir(parents=True)
+            path.write_bytes(self.DESIGN.encode())
+        chain = project.root.parent / "chain.md"
+        chain.write_bytes(b"\xef\xbb\xbf\r\n" + PLAN_MODE_FIRST_LINE.format(chain="abc-1").encode() + b"\r\n\r\nThe design.\r\n")
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home / "config")}):
+            for path in (*hidden, chain):
+                for flag in ("--design-file", "--request-file"):
+                    with self.subTest(path.name, flag=flag):
+                        self.assertEqual(project.capture(source=(flag, path))[1][0], (
+                            f"refused source: {path.as_posix()}: it is a design that a session wrote, "
+                            "so pass the person's own text"))
+        self.assertFalse(project.requirements.exists())
+        near = project.root.parent / ".claude" / "plans" / "theirs.md"  # another folder, and the chain line further down
+        near.parent.mkdir(parents=True)
+        near.write_bytes(self.DESIGN.encode() + PLAN_MODE_FIRST_LINE.format(chain="abc-1").encode())
+        self.assertEqual(project.capture(source=("--design-file", near))[0], 0)
+
+    def test_planwise_folder_named_claude_holds_no_session_design(self):
+        project = self.project()
+        shutil.move(project.planwise, project.root / ".claude")
+        project.planwise = project.root / ".claude"
+        project.config = project.planwise / "config.yaml"
+        project.plan = project.planwise / "Plans" / "Sample"
+        request = project.write(".claude/Plans/Sample/request.md", REQUEST)
+        self.assertEqual(project.capture(source=("--design-file", request))[0], 0)
+
+    def test_request_from_standard_input(self):
+        project = self.project()
+        body = "- L\u00e4dt \u20ac\r\n- zwei\n- letzte".encode()
+        command = [sys.executable, "-B", str(PLUGIN / "scripts" / "release_review.py"), "capture", "--config", str(project.config),
+                   "--plan-dir", str(project.plan), "--abbrev", "ABC", "--request-file", "-"]
+        done = subprocess.run(command, input=b"\xef\xbb\xbf" + body, capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        header, text = project.requirements.read_bytes().split(BEGIN)
+        self.assertEqual(text, body)
+        self.assertIn(b"**Source:** request `typed request`\n", header)
+        empty = subprocess.run([*command[:-3], "ABD", *command[-2:]], input=b"\r\n", capture_output=True, check=False)
+        self.assertEqual((empty.returncode, empty.stdout.decode().replace("\r\n", "\n").strip()),(
+            1, "refused source: typed request: it holds no text\nrefused: no source can be used (typed request)"))
+
+    def test_switched_off(self):
+        project = self.project()
+        project.config.write_text("project:\n  name: sample\ncontext:\n  release_review: off\n", encoding="utf-8")
+        self.assertEqual(project.capture(), (3, ["skipped: context.release_review is off"]))
+        self.assertFalse(project.requirements.exists())
+        config = rr.load_config(config_path=project.config)
+        self.assertEqual(rr.capture(project.plan, "ABC", "request", [project.request], config),
+                         (None, ["skipped: context.release_review is off"]))
+
+
+class RepositoriesTest(ReviewCase):
+    """The repositories that `--folder` finds, and the bases that `add-repo` adds."""
+
+    def bases(self, project):
+        text = project.requirements.read_text(encoding="utf-8")
+        return [line.split("`")[1] for line in text.splitlines() if line.startswith("**Base commit:**")]
+
+    def add(self, project, *args):
+        return project.run("add-repo", "--copy", project.requirements, *args)
+
+    def outside(self, project, name):
+        folder = project.root.parent / name
+        folder.mkdir()
+        (folder / "x.py").write_text("x\n", encoding="utf-8")
+        project.init(folder)
+        return folder
+
+    def test_folders_name_their_repositories(self):
+        project = self.project(nested=True)
+        kit = self.outside(project, "kit")
+        lost = project.root.parent / "lost" / "deep"
+        code, lines = project.capture(
+            "--folder", project.root / "src", "--folder", project.root / "new" / "part", "--folder", project.root / "src/app.py",
+            "--folder", project.nested / "sub" / "new.py", "--folder", project.nested, "--folder", kit / "x.py",
+            "--folder", lost, "--folder", project.root / "ignored.txt")
+        self.assertEqual((code, self.bases(project)), (0, [".", "libs/engine", "../kit", "../lost/deep"]), lines)
+        self.assertEqual(lines[5], "base: ../lost/deep none (not a git repository)")
+        self.assertEqual(lines[-2:], [
+            f"note: {lost.as_posix()} is in no git repository, so the review cannot see it",
+            f"note: {(project.root / 'ignored.txt').as_posix()} is ignored by git, so the review cannot see it"])
+        (kit / "x.py").write_text("y\n", encoding="utf-8")
+        folder = project.packed()
+        self.assertEqual(json.loads((folder / "packet.json").read_text(encoding="utf-8"))["files"], ["kit/x.py"])
+        self.assertNotIn("../", (folder / "packet.json").read_text(encoding="utf-8"))
+
+    def test_project_in_a_larger_repository(self):
+        project = self.project()
+        top = project.root.parent
+        shutil.rmtree(project.root / ".git", onexc=lambda _call, path, _exc: (Path(path).chmod(0o700), Path(path).unlink()))
+        for name in ("shared/part/a.py", "shared/b.py", "other/c.py"):
+            (top / name).parent.mkdir(parents=True, exist_ok=True)
+            (top / name).write_text("one\n", encoding="utf-8")
+        project.init(top)
+        project.capture("--folder", project.root / "src", "--folder", top / "shared" / "part", "--folder", top / "shared")
+        self.assertEqual(self.bases(project), [".", "../shared"])
+        for name in ("shared/part/a.py", "shared/b.py", "other/c.py", "project/src/app.py"):
+            (top / name).write_text("two\n", encoding="utf-8")
+        files = json.loads((project.packed() / "packet.json").read_text(encoding="utf-8"))["files"]
+        self.assertEqual(sorted(files), ["shared/b.py", "shared/part/a.py", "src/app.py"])
+
+    def test_folder_beside_repo(self):
+        project = self.project(nested=True)
+        project.capture("--repo", project.nested, "--folder", project.nested / "core.py")
+        self.assertEqual(self.bases(project), [".", "libs/engine"])
+
+    def test_add_repo_changes_no_other_byte(self):
+        for end in (b"\n", b"\r\n"):
+            with self.subTest(end):
+                project = self.project(nested=True)
+                project.capture()
+                before = project.requirements.read_bytes().replace(b"\n", end)
+                project.requirements.write_bytes(before)
+                project.write("src/app.py", "two\n")
+                project.commit()
+                head = project.git("rev-parse", "HEAD", repo=project.nested)
+                self.assertEqual(self.add(project, "--folder", project.nested / "core.py", "--folder", project.root / "src"),
+                                 (0, [f"added: libs/engine {head}"]))
+                line = f"**Base commit:** `libs/engine` {head}".encode() + end
+                after = project.requirements.read_bytes()
+                self.assertEqual(after.count(line), 1)
+                self.assertEqual(after.replace(line, b""), before)
+                self.assertEqual(self.bases(project), [".", "libs/engine"])
+                self.assertEqual(self.add(project, "--folder", project.nested), (0, ["nothing was missing"]))
+                self.assertEqual(project.requirements.read_bytes(), after)
+
+    def test_add_repo_refuses_what_is_no_copy(self):
+        project = self.project()
+        name = project.requirements.as_posix()
+        for data in (None, b"no begin line\n", b"\xff\xfe"):
+            with self.subTest(data):
+                if data is not None:
+                    project.requirements.write_bytes(data)
+                self.assertEqual(self.add(project, "--folder", project.root), (
+                    1, [f"refused: {name} cannot be read as a requirements copy"]))
+
+    def test_failed_write_keeps_the_copy(self):
+        project = self.project(nested=True)
+        project.capture()
+        before = project.requirements.read_bytes()
+        with simulated_errors() as sim, mock.patch.object(rr, "write_text_atomic", side_effect=sim.side_effect(OSError("held"))):
+            self.assertEqual(self.add(project, "--folder", project.nested), (
+                1, [f"refused: could not write {project.requirements.as_posix()}: held"]))
+        self.assertEqual(project.requirements.read_bytes(), before)
+
+    def test_refresh_moves_each_base(self):
+        project = self.project(nested=True)
+        project.capture("--folder", project.nested)
+        gone = project.root.parent / "gone"
+        text = project.requirements.read_text(encoding="utf-8")
+        project.requirements.write_bytes(text.replace("\n\n<!--", f"\n**Base commit:** `../gone` {'1' * 40}\n\n<!--").encode())
+        old = project.git("rev-parse", "HEAD")
+        project.write("src/app.py", "two\n")
+        project.commit()
+        new = project.git("rev-parse", "HEAD")
+        kit = self.outside(project, "kit")
+        code, lines = self.add(project, "--refresh", "--folder", kit)
+        self.assertEqual((code, lines), (0, [
+            f"moved: . {old} -> {new}", f"added: ../kit {project.git('rev-parse', 'HEAD', repo=kit)}",
+            "note: ../gone keeps its base, because the folder does not exist"]))
+        self.assertFalse(gone.exists())
+        self.assertEqual(self.bases(project), [".", "libs/engine", "../gone", "../kit"])
+        self.assertEqual(self.add(project, "--refresh"), (0, [
+            "nothing was missing", "note: ../gone keeps its base, because the folder does not exist"]))
+
+    def packet_files(self, project):
+        return sorted(json.loads((project.packed() / "packet.json").read_text(encoding="utf-8"))["files"])
+
+    def larger(self, project):
+        """The project as a part of a larger repository. Returns the top folder."""
+        shutil.rmtree(project.root / ".git", onexc=lambda _call, path, _exc: (Path(path).chmod(0o700), Path(path).unlink()))
+        top = project.root.parent
+        for name in ("package.json", "other.json", "shared/b.py"):
+            (top / name).parent.mkdir(exist_ok=True)
+            (top / name).write_text("one\n", encoding="utf-8")
+        project.init(top)
+        return top
+
+    def test_repository_without_a_commit_is_reviewed_whole(self):
+        project = self.project()
+        young = project.root.parent / "young"
+        young.mkdir()
+        project.git("init", "-q", repo=young)
+        code, lines = project.capture("--folder", young)
+        self.assertEqual((code, lines[3]), (0, f"base: ../young {EMPTY_TREE}"))
+        (young / "a.py").write_text("a\n", encoding="utf-8")
+        self.assertEqual(self.packet_files(project), ["young/a.py"])  # still no commit
+        project.init(young)
+        (young / "b.py").write_text("b\n", encoding="utf-8")
+        self.assertEqual(self.packet_files(project), ["young/a.py", "young/b.py"])
+
+    def test_project_without_a_commit_is_reviewed_whole(self):
+        project = self.project()
+        shutil.rmtree(project.root / ".git", onexc=lambda _call, path, _exc: (Path(path).chmod(0o700), Path(path).unlink()))
+        project.git("init", "-q")
+        project.capture()
+        self.assertEqual(self.packet_files(project), [".gitignore", "src/app.py", "src/old.py"])
+
+    def test_known_names_of_the_empty_tree(self):
+        project = self.project()
+        for name, value in zip(("sha1", "sha256"), rr.EMPTY_TREES, strict=True):
+            repo = project.root.parent / name
+            repo.mkdir()
+            project.git("init", "-q", f"--object-format={name}", repo=repo)
+            self.assertEqual(rr._head_commit(repo), value)
+
+    def test_add_repo_fills_a_base_that_was_none(self):
+        for name, date in (("made after the capture", None), ("older", "2020-01-01T00:00:00Z")):
+            with self.subTest(name):
+                project = self.project()
+                new = project.root.parent / "new"
+                project.capture("--folder", new)
+                before = project.requirements.read_bytes()
+                self.assertEqual(self.add(project, "--folder", new)[1][0], "nothing was missing")
+                new.mkdir()
+                (new / "a.py").write_text("a\n", encoding="utf-8")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": date} if date else {}):
+                    project.init(new)
+                head = project.git("rev-parse", "HEAD", repo=new)
+                base = head if date else EMPTY_TREE
+                notes = [("note: ../new holds commits from before the capture, so its base is the current commit, "
+                          "and work done before now is not reviewed")] if date else []
+                self.assertEqual(self.add(project, "--folder", new), (0, [f"filled: ../new {base}", *notes]))
+                self.assertEqual(project.requirements.read_bytes(), before.replace(b"none (not a git repository)", base.encode()))
+                (new / "b.py").write_text("b\n", encoding="utf-8")
+                self.assertEqual(self.packet_files(project), ["new/b.py"] if date else ["new/a.py", "new/b.py"])
+
+    def test_labels_from_a_worktree_lead_from_the_main_checkout(self):
+        project = self.project()
+        kit = self.outside(project, "kit")
+        tree = project.root / ".claude" / "worktrees" / "one"
+        project.git("worktree", "add", "-q", str(tree))
+        main, project.root = project.root, tree
+        project.planwise = tree / "planwise"
+        project.plan, project.config = project.planwise / "Plans" / "Sample", project.planwise / "config.yaml"
+        code, lines = project.capture("--folder", kit, "--folder", main / "src")
+        self.assertEqual((code, self.bases(project)), (0, [".", "../kit"]), lines)
+        (kit / "x.py").write_text("y\n", encoding="utf-8")
+        project.write("src/app.py", "two\n")
+        self.assertEqual(self.packet_files(project), ["kit/x.py", "src/app.py"])
+        # A label that leads from the worktree itself, as an older copy can hold it.
+        text = project.requirements.read_text(encoding="utf-8")
+        wrong = Path(os.path.relpath(kit, tree)).as_posix()
+        project.requirements.write_bytes(text.replace("`../kit`", f"`{wrong}`").encode())
+        dead = f"note: {wrong} leads to no folder, so the review cannot see it. add-repo --refresh --folder corrects it"
+        self.assertEqual(self.add(project, "--folder", tree)[1], ["nothing was missing", dead])
+        self.assertEqual(self.add(project, "--refresh"), (0, [f"relabeled: {wrong} -> ../kit"]))
+        self.assertEqual(self.bases(project), [".", "../kit"])
+
+    def test_refresh_corrects_a_dead_label_by_its_folder(self):
+        project = self.project()
+        project.capture()
+        kit = self.outside(project, "kit")
+        head = project.git("rev-parse", "HEAD", repo=kit)
+        text = project.requirements.read_text(encoding="utf-8")
+        project.requirements.write_bytes(text.replace("\n\n<!--", f"\n**Base commit:** `../../gone/kit` {head}\n\n<!--").encode())
+        self.assertEqual(self.add(project, "--refresh", "--folder", kit), (0, ["relabeled: ../../gone/kit -> ../kit"]))
+        self.assertEqual(self.bases(project), [".", "../kit"])
+
+    def test_planned_folder_in_a_larger_repository(self):
+        project = self.project()
+        top = self.larger(project)
+        head = project.git("rev-parse", "HEAD", repo=top)
+        code, lines = project.capture("--folder", top / "newpkg", "--folder", top / "shared")
+        self.assertEqual((code, lines[2:]), (0, [f"base: {label} {head}" for label in (".", "../newpkg", "../shared")]))
+        project.write("src/app.py", "two\n")
+        code, lines = project.packet()  # nobody built the folder yet
+        self.assertEqual((code, lines[2], [line for line in lines if "skipped" in line]), (0, "files: 1", []))
+        (top / "newpkg").mkdir()
+        (top / "newpkg" / "a.py").write_text("a\n", encoding="utf-8")
+        shutil.rmtree(top / "shared")
+        self.assertEqual(self.packet_files(project), ["newpkg/a.py", "src/app.py", "top/shared/b.py"]
+                         if top.name == "top" else ["newpkg/a.py", "src/app.py", f"{top.name}/shared/b.py"])
+
+    def test_one_file_of_a_larger_repository(self):
+        project = self.project()
+        top = self.larger(project)
+        project.capture("--folder", top / "package.json", "--folder", top / "planned.toml")
+        self.assertEqual(self.bases(project), [".", "../package.json", "../planned.toml"])
+        for name in ("package.json", "other.json", "shared/b.py", "loose.txt", "planned.toml"):
+            (top / name).write_text("two\n", encoding="utf-8")
+        folder = project.packed()
+        manifest = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(name.rsplit("/", 1)[1] for name in manifest["files"]), ["package.json", "planned.toml"])
+        cell = next(name for name in manifest["files"] if name.endswith("package.json"))
+        rows = [f"| {n} | need | PARTIAL | {cell} | json | a gap |" for n in range(1, 5)]
+        (folder / "review.md").write_text(report(rows), encoding="utf-8")
+        self.assertIn("  paths: ../package.json", project.check(folder)[1])
+
+    def test_repository_that_git_refuses_to_open(self):
+        project = self.project()
+        broken = project.root.parent / "broken"
+        (broken / "src").mkdir(parents=True)
+        (broken / ".git").write_text("garbage\n", encoding="utf-8")
+        code, lines = project.capture("--folder", broken / "src")
+        self.assertEqual((code, lines[3]), (0, "base: ../broken none (git failed: fatal: invalid gitfile format)"))
+        self.assertIn(f"note: git cannot open the repository of {(broken / 'src').as_posix()} (fatal: invalid gitfile format: ", lines[4])
+        self.assertNotIn(project.root.parent.as_posix(), project.requirements.read_text(encoding="utf-8"))
+        project.write("src/app.py", "two\n")
+        self.assertIn("repo skipped: ../broken: no base commit was recorded (git failed: fatal: invalid gitfile format)",
+                      project.packet()[1])
+
+    def test_folder_on_a_drive_that_does_not_exist(self):
+        project = self.project()
+        project.capture()
+        gone = project.root.parent / "drive" / "x"
+        if sys.platform == "win32":
+            letter = next(letter for letter in "QRTUVWXYZ" if not Path(f"{letter}:/").exists())
+            gone = Path(f"{letter}:/x")
+        note = f"note: {gone.as_posix()} leads to no existing folder, so the review cannot see it"
+        real = rr._near
+        with mock.patch.object(rr, "_near", lambda path: None if path == gone else real(path)):
+            self.assertEqual(self.add(project, "--folder", gone), (0, ["nothing was missing", note]))
+            project.requirements.unlink()
+            code, lines = project.capture("--folder", gone)
+        self.assertEqual((code, lines[-1], self.bases(project)), (0, note, ["."]))
+        self.assertIsNone(rr._near(gone) if sys.platform == "win32" else None)
+
+    def test_git_that_fails_midway_is_no_crash(self):
+        project = self.project(nested=True)
+        new = project.root.parent / "new"
+        project.capture("--folder", new)
+        new.mkdir()
+        (new / "a.py").write_text("a\n", encoding="utf-8")
+        project.init(new)
+        before = project.requirements.read_bytes()
+        real = rr._git
+
+        def failing(cwd, *args, **options):
+            if args[0] in ("log", "check-ignore"):
+                raise rr.GitFailed(f"git {args[0]} did not finish in 60 s")
+            return real(cwd, *args, **options)
+
+        with mock.patch.object(rr, "_git", failing):
+            code, lines = self.add(project, "--folder", new / "a.py", "--folder", project.nested / "core.py")
+        self.assertEqual((code, lines), (0, [
+            f"added: libs/engine {project.git('rev-parse', 'HEAD', repo=project.nested)}",
+            "note: ../new keeps its base, because git log did not finish in 60 s"]))
+        self.assertIn(b"`../new` none (not a git repository)", project.requirements.read_bytes())
+        self.assertNotEqual(project.requirements.read_bytes(), before)
+
+    def add_request(self, project, *args):
+        return project.run("add-request", "--copy", project.requirements, *args)
+
+    def test_add_request_appends_blocks(self):
+        today = rr._today()
+        old = "# Requirements\n\n**Captured:** 2026-01-02\n**Kind:** request\n**Base commit:** `.` none (no commit)\n\n"
+        for name, end in (("LF", "\n"), ("CRLF", "\r\n"), ("old format", "\n")):
+            with self.subTest(name):
+                project = self.project()
+                project.capture()
+                if name == "old format":
+                    project.requirements.write_bytes(old.encode() + BEGIN + REQUEST.encode())
+                before = project.requirements.read_bytes().replace(b"\n", end.encode())
+                if name == "CRLF":
+                    before = before.rstrip(b"\r\n")  # a source with no last line end
+                project.requirements.write_bytes(before)
+                item = project.write("item.md", "# Item\n\n## Summary\n\nno\n\n## Acceptance Criteria\n\n- Drop XML\n")
+                late = project.root.parent / "late.md"
+                late.write_bytes(b"- Add JSON\r\n")
+                self.assertEqual(self.add_request(project, "--item-file", item, "--request-file", late), (
+                    0, ["added: item item.md", "added: request late.md"]))
+                after = project.requirements.read_bytes()
+                for kind, source in (("item", "item.md"), ("request", "late.md")):
+                    line = f"**Source:** {kind} `{source}` (added {today}){end}".encode()
+                    self.assertEqual(after.count(line), 1)
+                    after = after.replace(line, b"")
+                gap = b"\n" if name == "CRLF" else b""
+                self.assertEqual(after, before + gap + BEGIN + item.read_bytes() + BEGIN + late.read_bytes())
+                again = project.requirements.read_bytes()
+                self.assertEqual(self.add_request(project, "--request-file", late, "--item-file", item), (0, ["nothing to add"]))
+                self.assertEqual(project.requirements.read_bytes(), again)
+                text = again.decode()
+                self.assertEqual(rr.requirement_items("request", text), [*ITEMS, "Drop XML", "Add JSON"])
+                self.assertEqual(self.add_request(project, "--design-file", late)[1], ["added: design late.md"])
+
+    def test_decision_taken_back_is_added_again(self):
+        project = self.project()
+        first, second = project.write("first.md", "- Use SQLite.\n"), project.write("second.md", "- Use Postgres.\n")
+        project.capture(source=("--request-file", first))
+        self.assertEqual(self.add_request(project, "--request-file", first), (0, ["nothing to add"]))
+        for source in (second, first):
+            self.assertEqual(self.add_request(project, "--request-file", source), (0, [f"added: request {source.name}"]))
+            self.assertEqual(self.add_request(project, "--request-file", source), (0, ["nothing to add"]))
+
+        def items():
+            return rr.requirement_items("request", project.requirements.read_text(encoding="utf-8"))
+
+        self.assertEqual(items(), ["Use SQLite.", "Use Postgres.", "Use SQLite."])
+        # A call that starts with the last block adds the rest, and one that ends with it adds both.
+        self.assertEqual(self.add_request(project, "--request-file", first, "--request-file", second)[1], ["added: request second.md"])
+        self.assertEqual(self.add_request(project, "--request-file", first, "--request-file", second)[1], ["nothing to add"])
+        self.assertEqual(self.add_request(project, "--request-file", second, "--request-file", first)[1], ["added: request first.md"])
+        self.assertEqual(items()[-3:], ["Use SQLite.", "Use Postgres.", "Use SQLite."])
+
+    def test_repository_that_the_plan_creates_is_reviewed_whole(self):
+        for name, date in (("made after the capture", None), ("older", "2020-01-01T00:00:00Z")):
+            with self.subTest(name):
+                project = self.project()
+                tool = project.root.parent / "tool"
+                project.capture("--folder", tool / "src")
+                self.assertEqual(self.bases(project), [".", "../tool/src"])
+                for part in ("src", "docs"):
+                    (tool / part).mkdir(parents=True)
+                    (tool / part / "a.txt").write_text("a\n", encoding="utf-8")
+                with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": date} if date else {}):
+                    project.init(tool)
+                base = project.git("rev-parse", "HEAD", repo=tool) if date else EMPTY_TREE
+                notes = [f"note: {label} holds commits from before the capture, so its base is the current commit, "
+                         "and work done before now is not reviewed" for label in ("../tool/src", "../tool")] if date else []
+                self.assertEqual(self.add(project, "--folder", tool / "src", "--folder", tool / "docs"), (0, [
+                    f"filled: ../tool/src {base}", f"added: ../tool {base}", *notes]))
+                for part in ("src", "docs"):
+                    (tool / part / "b.txt").write_text("b\n", encoding="utf-8")
+                folder = project.packed()
+                parts = [name.split("/", 1)[1] for name in json.loads((folder / "packet.json").read_text(encoding="utf-8"))["files"]]
+                expected = ["b.txt", "docs/b.txt"] if date else ["a.txt", "b.txt", "docs/a.txt", "docs/b.txt"]
+                self.assertEqual(sorted(parts), expected)  # each file once, those of `src` below their own label
+
+    def test_add_request_refusals(self):
+        project = self.project()
+        extra = project.write("extra.md", "- more\n")
+        name = project.requirements.as_posix()
+        self.assertEqual(self.add_request(project, "--request-file", extra), (
+            1, [f"refused: {name} cannot be read as a requirements copy"]))
+        project.capture()
+        before = project.requirements.read_bytes()
+        self.assertEqual(self.add_request(project)[0], 2)
+        project.review.write_bytes(b"# Release Review\n\n**Counts:** DONE 4\n")
+        self.assertEqual(self.add_request(project, "--request-file", extra), (
+            1, [f"refused: {project.review.as_posix()} holds a finished review of the plan, so nothing can be added"]))
+        project.review.unlink()
+        with simulated_errors() as sim, mock.patch.object(rr, "write_text_atomic", side_effect=sim.side_effect(OSError("held"))):
+            self.assertEqual(self.add_request(project, "--request-file", extra), (1, [f"refused: could not write {name}: held"]))
+        self.assertEqual(project.requirements.read_bytes(), before)
+
+    def test_supersede_an_unfinished_attempt(self):
+        project = self.project()
+        project.set_master(None)
+        project.plan = project.planwise / "Plans" / "Plan-Build" / "Sample"
+        path = project.requirements
+        project.capture()
+        for number in (1, 2):
+            before = path.read_bytes()
+            project.request.write_bytes(f"- text {number}\n".encode())
+            old = project.plan / f"ABC-Requirements.superseded-{number}.md"
+            code, lines = project.capture("--supersede")
+            self.assertEqual((code, lines[0], lines[-1]), (0, f"wrote: {path.as_posix()}", f"superseded: {old.as_posix()}"))
+            self.assertEqual(old.read_bytes(), before)
+            self.assertTrue(path.read_bytes().endswith(project.request.read_bytes()))
+        self.assertEqual(project.capture("--supersede")[1][0], f"exists: {path.as_posix()}")  # the same text needs no way
+        project.request.write_bytes(b"- text 3\n")
+        before = path.read_bytes()
+        self.assertEqual(project.capture(), (1, [(
+            f"refused: {path.as_posix()} already exists with another text and is an unfinished attempt, "
+            "so run again with --supersede")]))
+        with simulated_errors() as sim, self.assertRaises(OSError), \
+                mock.patch.object(rr, "_create", side_effect=sim.side_effect(OSError("disk full"))):
+            project.capture("--supersede")
+        self.assertEqual(path.read_bytes(), before)
+        other = (1, [(f"refused: {path.as_posix()} already exists with another text and belongs to another plan, "
+                      "so choose another plan name")])
+        for name in ("ABC-build-manifest.json", "spec.json", "ABC-bodies-plan.md", "ABC-Master-Plan.md"):
+            with self.subTest(name):
+                (project.plan / name).write_text("{}", encoding="utf-8")
+                self.assertEqual(project.capture("--supersede"), other)
+                self.assertEqual(project.capture(), other)
+                (project.plan / name).unlink()
+        (project.planwise / "Plans" / "Sample" / "ABC-Master-Plan.md").write_text(
+            master_plan("../Plan-Build/Sample/ABC-Requirements.md"), encoding="utf-8")
+        self.assertEqual(project.capture("--supersede"), other)
+        self.assertEqual(path.read_bytes(), before)
+
+    def rendered(self, project):
+        """The files of a plan that no session has started, as the plan build writes them."""
+        from scaffold_plan import DEFAULT_TEMPLATES, render_all
+        from test_plan_build import make_spec
+        folder = project.planwise / "Plans" / "Orchard" / "Execution"
+        for name, text in render_all(make_spec(), DEFAULT_TEMPLATES)[0].items():
+            path = folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return folder
+
+    def test_refresh_refuses_a_plan_that_has_started(self):
+        project = self.project()
+        project.capture()
+        project.set_master(None)  # the Discovery plan names no copy, so its state does not count
+        folder = self.rendered(project)
+        master = folder / "QZX-Master-Plan.md"
+        text = master.read_text(encoding="utf-8")
+        self.assertIn("\n**Requirements:** none", text)
+        named = text.replace("\n**Requirements:** none", "\n**Requirements:** ../../Sample/ABC-Requirements.md", 1)
+        master.write_text(named, encoding="utf-8")
+        self.assertEqual(self.add(project, "--refresh"), (0, ["nothing was missing"]))
+        recovery, orchestration = (min(folder.glob(f"*/*/*-{name}.md")) for name in ("Recovery", "Orchestration"))
+        cases = (
+            (master, "| \u23f3 NOT STARTED | - | - |", "| \u2705 COMPLETE | - | - |"),
+            (recovery, "**Session Status:** NOT_STARTED", "**Session Status:** IN_PROGRESS"),
+            (orchestration, "**Status:** PLANNED", "**Status:** BLOCKED"),
+            (master, "**Status:** READY_TO_EXECUTE", "**Status:** IN_PROGRESS"))
+        for path, old, new in cases:
+            with self.subTest(new):
+                clean = path.read_text(encoding="utf-8")
+                self.assertIn(old, clean)
+                path.write_text(clean.replace(old, new, 1), encoding="utf-8")
+                before = project.requirements.read_bytes()
+                code, lines = self.add(project, "--refresh")
+                self.assertEqual(code, 1, lines)
+                self.assertTrue(lines[0].startswith(f"refused: the plan {master.as_posix()} has started ({path.name}: "), lines)
+                self.assertEqual(project.requirements.read_bytes(), before)
+                self.assertEqual(self.add(project, "--folder", project.root)[0], 0)  # adding stays allowed
+                path.write_text(clean, encoding="utf-8")
 
 
 # --------------------------------------------------- requirement items
@@ -528,6 +1173,8 @@ class PacketTest(ReviewCase):
         kit.mkdir(parents=True)
         project.git("init", "-q", repo=kit)  # git refuses to add a repo with no commit
         project.capture("--repo", project.root, "--repo", kit)
+        text = project.requirements.read_text(encoding="utf-8")  # as an older copy records it
+        project.requirements.write_bytes(text.replace(EMPTY_TREE, "none (no commit)").encode())
         project.write("vendor/kit/core.py", "core\n")
         line = "repo skipped: vendor/kit: no base commit was recorded (no commit)"
         self.assertEqual(project.packet()[1][:2], [line, f"skipped: the diff is empty ({line})"])

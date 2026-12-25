@@ -15,6 +15,7 @@ Use this template when creating `{Abbrev}-Master-Plan.md` inside `Exec-{Abbrev}/
 **Type:** Execution Plan (scaffolded from Discovery)
 **Prerequisite:** Meta-{ABBREV} (Discovery Phase) — COMPLETE
 **Resolves:** {BLI-{NNN}, comma-separated, or "none" — carried from the Meta-Plan; `/planwise run` closeout closes each item when Status reaches COMPLETE}
+**Requirements:** {the path of the word-for-word copy of the original request, relative to this file's folder, or "none" — `../../Plan-Build/{PlanName}/{ABBREV}-Requirements.md` when that file exists; `/planwise run` compares it with the finished change when the plan's last open session closes}
 
 ---
 

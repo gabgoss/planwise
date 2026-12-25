@@ -12,6 +12,7 @@ Use this template when creating `{Abbrev}-Master-Plan.md`.
 **Created:** {today's date}
 **Token Saver:** inherit   <!-- optional; "inherit" (or omit) = use config.yaml context.token_saver; "on"/"off" overrides Token Saver for THIS plan only. Overhead numbers are always project-level. -->
 **Resolves:** none   <!-- BLI-{NNN}, comma-separated, or "none": the backlog items this plan was authored to close. `/planwise run` closeout (Step 4.3) closes each one when Status reaches COMPLETE. An item left out of this field stays PLANNING after the plan ships. -->
+**Requirements:** none   <!-- the path of the word-for-word copy of the original request, relative to this file's folder, or "none". `/planwise run` compares the copy with the finished change when the plan's last open session closes. With "none" that review is skipped, and the summary records the skip. -->
 
 ---
 
