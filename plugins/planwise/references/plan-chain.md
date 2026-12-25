@@ -198,7 +198,7 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 An unattended chain turn never waits on a person, unless the built-in guard loads and the deny key is not set:
 
 - **A question.** A convenience question takes its default from the Inference Defaults table of [auto-mode-policy.md](auto-mode-policy.md). A critical question stops the chain with `critical-question` through `--stop`. The hooks module refuses a question the model still asks, from the launch prompt of a background session on.
-- **A permission prompt.** Auto mode approves the work. The hooks module answers each prompt that still opens, including the plan-mode exit dialog. A `build_plan` refusal takes the build's Bash form. Where the built-in guard loads, only the deny key answers one.
+- **A permission prompt.** Auto mode approves the work. The hooks module answers each prompt that still opens, including the plan-mode exit dialog. A `build_plan` refusal takes the build's Bash form. Where the built-in guard loads, only the deny key answers one. A message you type in a chain turn hands its plan dialogs back to you. A message you send by Remote Control does so only in an attended chain.
 - **The hand-off.** `auto_run.py --init` warns that the user settings file does not set the deny key. With no key in the chain's settings file, the session offers plan-mode tools, so the chain passes no `--prompts-denied`. The warning stops nothing. Where the built-in guard loads, a prompt of that auto run waits, so set the key before you launch the chain. The auto run in the same session keeps it.
 - **A worktree.** Under `claude --bg` the session works in a git worktree. The marker's absolute `state=` path stays readable there.
 

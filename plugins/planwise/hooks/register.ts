@@ -82,7 +82,7 @@ type Session = {
   autoRun: { runId: string; statePath: string } | null
   /**
    * The auto-turn flag: the run whose re-entered turn runs now, or null. Set just before the re-entry
-   * command runs; cleared at every main-loop turn end and at session end.
+   * command runs; cleared at every main-loop turn end, at session end and by a prompt from the person.
    */
   autoTurn: AutoTurn | null
   /**
@@ -122,6 +122,10 @@ type Session = {
   launchChain: ChainTurn | null
   /** How many prompts arrived. A chain step that waits on a file read is dropped when this count moved. */
   prompts: number
+  /** How many prompts the person sent, typed or by Remote Control. A boundary arms nothing when this count moved while it ran. */
+  personPrompts: number
+  /** `personPrompts` when the boundary of this token first went ahead. A retry of the same boundary keeps the count. */
+  boundaryStart: { token: number; personPrompts: number } | null
   /**
    * Set when the launch prompt of a session with no person at the dialog carries `--plan-mode`, or null. The flag
    * approves one plan: `armed` answers its plan dialogs, and an ExitPlanMode that ran turns it to `used`. A failed one
@@ -410,6 +414,9 @@ const PLAN_LAUNCH_NOTE =
 
 /** The origins that carry the person's own words: the terminal, a `claude --bg` launch included, and Remote Control. */
 const PERSON_ORIGINS: readonly unknown[] = ['composer', 'bridge']
+
+/** Why an auto-run turn is attended from here on: the person sent a prompt in it, or while its boundary ran. */
+const TYPED_TAKEOVER = 'a typed prompt took over the unattended turn, so this turn is attended'
 
 /** The origins whose `--plan-mode` flag counts: the person's own, and the prompt argument of `claude -p`. */
 const PLAN_LAUNCH_ORIGINS: readonly unknown[] = [...PERSON_ORIGINS, 'sdk']
@@ -724,6 +731,8 @@ export function register(on: On, options: PluginOptions) {
     launchedAt: null,
     launchChain: null,
     prompts: 0,
+    personPrompts: 0,
+    boundaryStart: null,
     planLaunch: null,
     lastStop: null,
     noticeSinceStop: false,
@@ -925,6 +934,21 @@ export function register(on: On, options: PluginOptions) {
     session.chainArmKey = null
   }
 
+  /**
+   * Hands the plan dialogs back to a person who sent a prompt: clears every arming a re-entry set, and takes an auto-run
+   * turn over, so its dialogs reach the person and are not denied. A plan-mode marker's arming stays, because the
+   * person's next message is its trigger. `chainStays` is true when an unattended chain goes on in spite of the prompt.
+   * Its design arming stays then, because without it the dialog would be denied, not left to the person.
+   */
+  const handBack = (host: Host, chainStays: boolean): void => {
+    const reentered = session.planContext === 'loop' || session.planContext === AUTO_RUN_CONTEXT
+    if (reentered || (session.chainArmKey !== null && !chainStays)) disarm()
+    const run = session.autoTurn
+    if (run === null) return
+    setAutoTurn(null)
+    host.uiLog(resumeLine(TYPED_TAKEOVER, run))
+  }
+
   /** Arms the turn after a plan-mode marker. The arming expires when no turn starts in time. */
   const armPlanSession = (host: Host): void => {
     cancelPlanWait()
@@ -1015,6 +1039,8 @@ export function register(on: On, options: PluginOptions) {
     if (!isCurrent(token, session.token)) return
     const step = stepOf({ turnRunning: session.turnRunning, pendingQuestion: session.pendingQuestion, deferrals, max: MAX_DEFERRALS })
     if (step !== 'go') return retry(host, d, token, deferrals, step)
+    if (session.boundaryStart?.token !== token) session.boundaryStart = { token, personPrompts: session.personPrompts }
+    const personPrompts = session.boundaryStart.personPrompts
     if (session.skillName === null) await resolveSkill(host)
     const skillName = session.skillName
     if (skillName === null) {
@@ -1050,11 +1076,14 @@ export function register(on: On, options: PluginOptions) {
     host.uiLog(d.say.compacted(skipped))
     // The only sets of 'loop' and 'auto-run', and only while the session is idle. A run-phase re-entry
     // gets the auto-run context. Otherwise the re-entered turn is armed when the run file holds
-    // plan_exit: true, or for a plan item in an older run file.
+    // plan_exit: true, or for a plan item in an older run file. A person who sent a prompt since this boundary
+    // began is present, so nothing is armed. An unattended chain's design turn is the exception: its flag is set
+    // again below, and an unarmed dialog would be denied there.
     disarm()
     const idle = !session.turnRunning && !session.pendingQuestion
-    if (entry.runPhase === true && idle) session.planContext = AUTO_RUN_CONTEXT
-    else if (entry.planSession === true && idle) {
+    const typed = session.personPrompts !== personPrompts
+    if (entry.runPhase === true && idle && !typed) session.planContext = AUTO_RUN_CONTEXT
+    else if (entry.planSession === true && idle && (!typed || entry.chain?.mode === 'unattended')) {
       // A chain's design turn: its plan dialogs are answered as a plan-mode turn's are.
       session.planContext = 'plan-session'
       session.chainArmKey = d.key
@@ -1064,13 +1093,16 @@ export function register(on: On, options: PluginOptions) {
         if (session.planTimer === timer && session.chainArmKey === key) disarm()
       })
       session.planTimer = timer
-    } else if (entry.arm && session.armKey === d.key && idle) session.planContext = 'loop'
+    } else if (entry.arm && session.armKey === d.key && idle && !typed) session.planContext = 'loop'
     // The handler prints its marker after the work it waits on. An agent still tracked at this
     // re-entry must not hold back the re-entered turn's resume line, so the boundary clears both sets.
     session.liveAgents.clear()
     session.pendingAgents.clear()
-    // The auto-turn flag is set just before the command: its own turn end clears it.
-    const auto = entry.auto ?? null
+    // The auto-turn flag is set just before the command: its own turn end clears it. A prompt the person sent
+    // meanwhile takes the turn over, as it does inside the turn.
+    const autoEntry = entry.auto ?? null
+    const auto = typed ? null : autoEntry
+    if (typed && autoEntry !== null) host.uiLog(resumeLine(TYPED_TAKEOVER, autoEntry))
     setAutoTurn(auto)
     // A chain re-entry sets its chain turn the same way. Its mode decides whether the turn is unattended.
     const chain = entry.chain ?? null
@@ -1206,8 +1238,9 @@ export function register(on: On, options: PluginOptions) {
   // A prompt the person types (`composer`) takes an unattended chain over and clears its flag. In an attended
   // chain it prints a held resume line now, since the person is present, and drops it. Every other prompt keeps
   // the flag and starts a turn whose end decides a held resume line again, so it cancels the settle wait and counts
-  // as a wake. A completion notice (`task-notification`) and the module's own re-entry need nothing more. Any other
-  // origin, another plugin's prompt among them, is logged once.
+  // as a wake. A prompt from the person, typed or sent by Remote Control, also hands the plan dialogs of a re-entered
+  // turn back and takes an auto-run turn over. A completion notice (`task-notification`) and the module's own
+  // re-entry need nothing more. Any other origin, another plugin's prompt among them, is logged once.
   on('prompt.submit', ($, e, next) => {
     // Every way out of this hook goes through here. A chain prompt from the person, or this module's own re-entry,
     // carries the chain note. A `--plan-mode` launch with no person at the dialog carries its own. Text from any other
@@ -1238,6 +1271,10 @@ export function register(on: On, options: PluginOptions) {
     if (kind === 'composer') clearChainLaunch()
     // The flag approved the plan of its own launch prompt. Only a completion notice carries that work on.
     if (kind !== 'task-notification') setPlanLaunch(null)
+    if (PERSON_ORIGINS.includes(kind)) {
+      session.personPrompts += 1
+      handBack(hostOf($), chain !== null && kind !== 'composer')
+    }
     if (launch !== null || planMode) checkLaunch(hostOf($), launch, planMode)
     if (kind === 'composer') {
       const held = session.heldResume

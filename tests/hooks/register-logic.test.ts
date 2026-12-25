@@ -1940,6 +1940,124 @@ test('chain 19: the design arming expires when no turn starts in time', async ()
   assert.equal(nexts.length, 1)
 })
 
+// A prompt from the person hands the plan dialogs back. Each case asserts the armed answer first, so a module that
+// never arms cannot pass. The two plan tools are asked in every case.
+const PLAN_DIALOGS = ['ExitPlanMode', 'EnterPlanMode']
+const TAKEOVER = 'auto run: a typed prompt took over the unattended turn, so this turn is attended'
+const overBridge = (text: string) => ({ ...typed(text), origin: { kind: 'bridge' } })
+const loopReentry = { ...reentryPrompt, text: '/planwise:planwise backlog --loop-resume r1', command: { name: 'planwise:planwise', args: 'backlog --loop-resume r1' } }
+const allAnswered = async (h: Harness) => {
+  for (const tool of PLAN_DIALOGS) await assertAnswered(h, tool)
+}
+const allLeftToUser = async (h: Harness) => {
+  for (const tool of PLAN_DIALOGS) await assertLeftToUser(h, tool)
+}
+
+test('typed disarm 1: a typed message in a re-entered loop turn leaves both plan dialogs to the person', async () => {
+  const h = harness()
+  await armedByBoundary(h)
+  h.run('turn.start', {})
+  await allAnswered(h)
+  submit(h, { ...typed('let me review the plan first'), turnId: 't1' })
+  await allLeftToUser(h)
+})
+
+test('typed disarm 2: the module\'s own re-entry prompt and a completion notice keep both dialogs answered', async () => {
+  const h: Harness = harness({ runCommand: async () => (submit(h, loopReentry), {}) })
+  await armedByBoundary(h)
+  await allAnswered(h)
+  h.run('turn.start', {})
+  submit(h, SHELL_NOTICE)
+  await allAnswered(h)
+})
+
+test('typed disarm 3: a message typed during the compaction leaves the re-entered turn unarmed and attended', async () => {
+  const h: Harness = harness({ compact: async () => (submit(h, typed('wait')), {}) })
+  await armedByBoundary(h)
+  await allLeftToUser(h)
+  // The same in an auto run: the dialog reaches the person and is not denied.
+  const a: Harness = autoHarness({ 'a.json': loopFileFor('A1') }, { compact: async () => (submit(a, typed('wait')), {}) })
+  await armedByBoundary(a)
+  await allLeftToUser(a)
+  assert.equal(a.logs.filter((l) => l.startsWith(TAKEOVER)).length, 1)
+  // A compaction that rejects is tried again. The message of the first try still counts, also after its own turn.
+  let tries = 0
+  const r: Harness = harness({
+    compact: async () => {
+      if (tries++ > 0) return {}
+      submit(r, typed('wait'))
+      r.run('turn.start', {})
+      throw new Error('turn running')
+    },
+  })
+  await r.run('session.start', { isInteractive: true })
+  r.complete(FINAL)
+  await r.fire()
+  assert.equal(r.calls.runCommand, 0, 'the first try is deferred')
+  r.complete('Waiting.')
+  await r.fire()
+  assert.equal(r.calls.runCommand, 1)
+  await allLeftToUser(r)
+  // The next boundary, with no message while it runs, arms again.
+  const n: Harness = harness({ compact: async () => (n.calls.compact === 1 && submit(n, typed('wait')), {}) })
+  await armedByBoundary(n)
+  n.complete('Item closed.\n' + MARKER_B)
+  await n.fire()
+  await allAnswered(n)
+})
+
+test('typed disarm 4: a message after the plan-mode marker keeps the arming, because it is the trigger', async () => {
+  const h = harness()
+  await h.run('session.start', { isInteractive: true })
+  h.complete('Send any message to start.\n' + PLAN_MARKER)
+  submit(h, typed('go'))
+  h.run('turn.start', {})
+  await allAnswered(h)
+})
+
+test('typed disarm 5: a Remote Control message hands both dialogs back as a typed one does', async () => {
+  const h = harness()
+  await armedByBoundary(h)
+  await allAnswered(h)
+  submit(h, overBridge('let me review the plan first'))
+  await allLeftToUser(h)
+})
+
+test('typed disarm 6: a typed message in an auto-run loop turn leaves the dialogs to the person and logs the takeover', async () => {
+  const h = autoHarness({ 'a.json': loopFileFor('A1') })
+  await armedByBoundary(h)
+  await allAnswered(h)
+  submit(h, typed('let me review the plan first'))
+  await allLeftToUser(h)
+  assert.deepEqual(h.logs.filter((l) => l.startsWith(TAKEOVER)), [TAKEOVER + '; resume with /planwise run --auto-resume A1'])
+})
+
+test('typed disarm 7: a typed message in a chain design turn hands its dialogs back', async () => {
+  for (const mode of ['attended', 'unattended']) {
+    const { h } = await intoChain('design', 1, { mode, usage: usageOf(10) })
+    await allAnswered(h)
+    submit(h, typed('let me review the plan first'))
+    await allLeftToUser(h)
+  }
+  const { h: remote } = await intoChain('design', 1, { mode: 'attended', usage: usageOf(10) })
+  submit(remote, overBridge('let me review the plan first'))
+  await allLeftToUser(remote)
+  // A Remote Control message does not take an unattended chain over. An unarmed dialog would be denied there.
+  const { h: goesOn } = await intoChain('design', 1, { mode: 'unattended', usage: usageOf(10) })
+  submit(goesOn, overBridge('status?'))
+  await allAnswered(goesOn)
+})
+
+test('typed disarm 8: a typed message in a run-phase turn hands the dialogs, the questions and the prompts back', async () => {
+  const h = await intoRunPhase()
+  await allAnswered(h)
+  submit(h, typed('let me review the plan first'))
+  await allLeftToUser(h)
+  assert.deepEqual(await askQuestion(h), { answer: 'NEXT', nexts: 1 })
+  assert.equal((await h.ask('Bash')).answer, 'NEXT')
+  assert.deepEqual(h.logs.filter((l) => l.startsWith(TAKEOVER)), [TAKEOVER + RESUME_TAIL])
+})
+
 // The launch prompt of a background session. No marker precedes its turn, so no boundary sets the chain turn. Under
 // `claude --bg` a question asked there waited with no end (measured 2026-12-23 on CLI 2.1.357: the session read `waiting`,
 // `input needed`). The launch prompt reads `composer`, as a typed one does, and comes just after the session start.
