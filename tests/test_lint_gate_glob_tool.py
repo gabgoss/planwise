@@ -79,6 +79,14 @@ class TestListing(_Glob):
         miss, _ = self._run("pattern=*.rs", f"path={self.root.as_posix()}")
         self.assertEqual((miss["executed"], miss["returncode"], miss["stdout"]), (True, 1, ""))
 
+    def test_the_result_counts_every_file_it_walked(self):
+        result, _ = self._run("pattern=*.rs", f"path={self.root.as_posix()}")
+        walked = sum(len(names) for _root, _dirs, names in os.walk(self.root))
+        self.assertEqual((result["searched"], walked), (5, 5))
+        (self.root / "empty").mkdir()
+        result, _ = self._run("pattern=*", "path=empty")
+        self.assertEqual(result["searched"], 0)
+
     def test_the_value_is_the_line_count(self):
         import lint_gate_glob_tool as glob_tool
 

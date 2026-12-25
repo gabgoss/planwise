@@ -41,13 +41,19 @@ maxTurns: 30
 4. If tests are available, run them
 5. A gate script or harness this fix re-tests in scratch runs one scenario per Bash call. Each call prints a short progress line. No call chains more than one long-running scenario.
    A long scenario runs in the foreground with a timeout up to 600000 ms. It is never backgrounded, because a backgrounded command stalls a dispatched agent (`references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.27.1).
+6. Run every command in the foreground, with a timeout up to 600000 ms. Never background a command, whatever the spawn prompt says.
+7. A command that can run longer than 600000 ms is not this agent's to run. Name it under **Deferred:** in the Fix Report with its expected duration. The main session runs it in `handlers/backlog.md` Phase 5.
+8. Run no long comparison or survey run that the item's `## Verification` does not ask for. Reading the audit candidates the spawn prompt lists is part of the fix.
 
 ## 4. REPORT
 
+Return the Fix Report by turn 25, five turns under `maxTurns`. A fix not done by then returns PARTIAL with the files changed and the steps left.
+
 Return a Fix Report with:
-- **Status:** FIXED or BLOCKED
+- **Status:** FIXED, PARTIAL or BLOCKED
 - **Files Modified:** List of files changed with brief description
 - **Verification:** Build result, test result (if applicable)
+- **Deferred:** each command that can run longer than 600000 ms, with its expected duration, or none
 - **Notes:** Any observations relevant to the fix
 
 ---
@@ -57,5 +63,6 @@ Return a Fix Report with:
 - Fix one backlog item at a time
 - Do not modify files unrelated to the issue
 - Do not update the backlog index — the orchestrator handles that
-- Report BLOCKED if the fix scope exceeds 30 turns or requires architectural changes
+- Report BLOCKED if the fix requires architectural changes or a user decision
+- Report PARTIAL if the fix can be done but is not done by turn 25
 - Do not add features or improvements beyond the scope of the issue

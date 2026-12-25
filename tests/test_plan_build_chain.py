@@ -24,8 +24,8 @@ import token_saver_scan as tss
 from test_plan_build import _task, bodies_set, make_spec, under
 
 TEMPLATES = sp.DEFAULT_TEMPLATES
-GATE_NAMES = ["estimates", "headings", "deviations", "scan", "index"]
-GATE_RE = re.compile(r"^gate=(\w+) status=(\w+) files=(\d+)(?: (.*))?$", re.MULTILINE)
+GATE_NAMES = ["estimates", "headings", "deviations", "aliases", "pre-edit", "dependencies", "scan", "index"]
+GATE_RE = re.compile(r"^gate=([\w-]+) status=(\w+) files=(\d+)(?: (.*))?$", re.MULTILINE)
 CHECKLIST = "## Post-Session Checklist"
 SESSION_SIZES = [4, 4, 4, 4, 4, 4, 4, 4, 3]  # 9 sessions, 35 tasks, in one sprint
 REPORT_CAP = 30_000  # a cap the plan chose, not an external limit
@@ -123,29 +123,29 @@ def big(tmp_path_factory):
     return plan, code, report, count
 
 
-# ---- the five gates in order, on the 1/9/35 fixture
+# ---- the eight gates in order, on the 1/9/35 fixture
 
 def test_chain_fixture_has_the_measured_shape():
     sessions = big_spec()["sprints"][0]["sessions"]
     assert (len(big_spec()["sprints"]), len(sessions), sum(len(s["tasks"]) for s in sessions)) == (1, 9, 35)
 
 
-def test_chain_clean_build_exits_0_and_prints_the_five_gates_in_order(big):
+def test_chain_clean_build_exits_0_and_prints_the_eight_gates_in_order(big):
     _plan, code, report, count = big
     assert code == 0, report
     table, order = gates(report)
     assert order == GATE_NAMES
     assert count > 35
     assert {files for _s, files, _r in table.values()} == {count}
-    assert [table[n][0] for n in GATE_NAMES] == ["ok", "ok", "ok", "ok", "skipped"]
+    assert [table[n][0] for n in GATE_NAMES] == ["ok", "ok", "ok", "ok", "ok", "ok", "ok", "skipped"]
     assert report.rstrip().endswith("fill_remaining=0\nexit=0")
 
 
 def test_chain_report_is_under_30000_characters(big):
     _plan, _code, report, _count = big
     assert len(report) < REPORT_CAP, len(report)
-    # measured 2026-11-06 on this clean 1/9/35 build: 1836 characters, about 400 of gate lines plus 35 delta lines of 41 characters each, with a 96-character tmp path in the first line
-    assert len(report) < 2_000, len(report)
+    # measured 2026-12-24 on this clean 1/9/35 build: 2005 characters with eight gate lines, 35 delta lines of 41 characters each and a first line that holds the tmp path
+    assert len(report) < 2_100, len(report)
 
 
 def test_chain_estimates_runs_once_per_session(big):
@@ -334,6 +334,143 @@ def test_chain_detail_lines_are_capped_at_20_with_a_more_line(tmp_path):
     _code, report = Plan(tmp_path / "cap", spec).run("--skip-index")
     lines = detail_lines(report, "headings")
     assert len(lines) == 21 and lines[-1].startswith("+") and lines[-1].endswith("more"), lines
+
+
+LEDGER_GATE = "Grep pattern='x = 1' path='src/orchard/ledger.py' output_mode='count'"
+
+
+def gated_plan(root, block, note, *commands):
+    """A plan whose first task holds gates in `block`, over a file the project holds one match in.
+    With no `commands` the block holds one gate that reads that file."""
+    root.mkdir(parents=True)
+    spec_path = root / "pre.json"
+    spec_path.write_text(json.dumps(make_spec()), encoding="utf-8")
+    index = pb.render_core(str(spec_path), TEMPLATES)[2]
+    doc = "S01-01-01"
+    heading = next(h for h in index[doc]["headings"] if h.startswith("## Verification Commands"))
+    bodies = bodies_set(index, skip=under(index, doc, heading))
+    rows = "".join(f"> {command}\n> # {note}\n" for command in commands or (LEDGER_GATE,))
+    body = f"**Working directory:** `.`\n\n> [!verify] Before / After Commands\n> **{block}:**\n> ```\n{rows}> ```"
+    name = "QZX-bodies-S01-01.md"
+    bodies[name] = bodies[name].replace(f"<!-- doc: {doc} -->\n",
+                                        f"<!-- doc: {doc} -->\n\n<!-- section: {heading} -->\n\n{body}\n", 1)
+    plan = Plan(root / "plan", bodies=bodies)
+    (plan.root / ".git").mkdir()  # `.` is the repository root
+    ledger = plan.root / "src" / "orchard" / "ledger.py"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_bytes(b"x = 1\n")
+    return plan
+
+
+@pytest.mark.parametrize("block,note,check", [("After", "pre-edit: 0 → expect 2", 66), ("Before", "baseline: 0", 7)])
+def test_chain_pre_edit_finding_on_a_gate_the_live_file_contradicts(tmp_path, block, note, check):
+    code, report = gated_plan(tmp_path / "bad", block, note).run("--skip-index")
+    table, _order = gates(report)
+    assert table["pre-edit"][0] == "finding", report
+    assert table["pre-edit"][2] == "error=1 warning=0"
+    (line,) = detail_lines(report, "pre-edit")
+    assert re.match(rf"Sprint-01-\S+/QZX-S01-01-01-\S+\.md:\d+: Check {check} ERROR: ", line), line
+    assert "measures 1" in line
+    assert code == 1 and report.rstrip().endswith("exit=1")
+
+
+def test_chain_pre_edit_ok_when_the_stated_value_matches_the_live_file(tmp_path):
+    _code, report = gated_plan(tmp_path / "good", "After", "pre-edit: 1 → expect 2").run("--skip-index")
+    table, _order = gates(report)
+    assert table["pre-edit"][0] == "ok", report
+    assert table["pre-edit"][2] == "error=0 warning=0"
+
+
+# ---- the dependencies step
+
+def unmirrored_spec(*depends_on):
+    """The sample spec, where the first task of the second session reads a file the first session writes."""
+    spec = make_spec()
+    task = spec["sprints"][0]["sessions"][1]["tasks"][0]
+    task["required_context"].append({"priority": 2, "path": "src/orchard/parse.py", "kib": 4.0, "tokens_k": 1.5,
+                                     "purpose": "the parser"})
+    task["depends_on"] = list(depends_on)
+    return spec
+
+
+def master_status(plan):
+    text = next(plan.out.rglob("*-Master-Plan.md")).read_text(encoding="utf-8")
+    return re.search(r"^\*\*Status:\*\* (\S+)", text, re.MULTILINE).group(1)
+
+
+def test_chain_dependencies_error_writes_planning_and_exits_1(tmp_path):
+    plan = Plan(tmp_path / "unmirrored", unmirrored_spec())
+    code, report = plan.run("--skip-index")
+    table, order = gates(report)
+    assert order == GATE_NAMES
+    assert table["dependencies"][0] == "finding", report
+    assert table["dependencies"][2].startswith("error=1 "), report
+    (line,) = detail_lines(report, "dependencies")
+    assert re.match(r"Sprint-01-\S+/QZX-S01-02-01-\S+\.md:\d+: Check 60 ERROR: ", line), line
+    assert "cross-session: QZX-S01-01-01" in line
+    assert table["pre-edit"][0] == "ok", report
+    assert master_status(plan) == "PLANNING"
+    assert code == 1 and report.rstrip().endswith("exit=1")
+    code, report = plan.run("--skip-index")  # the manifest holds the status as the build left it
+    assert code == 1 and "CHANGED" not in report and gates(report)[1] == GATE_NAMES, report
+    assert master_status(plan) == "PLANNING"
+
+
+def test_chain_dependencies_entry_restores_ready_to_execute(tmp_path):
+    plan = Plan(tmp_path / "mirrored", unmirrored_spec())
+    plan.run("--skip-index")
+    plan.spec.write_text(json.dumps(unmirrored_spec("cross-session: QZX-S01-01-01")), encoding="utf-8")
+    code, report = plan.run("--skip-index")
+    table, _order = gates(report)
+    assert table["dependencies"][0] == "ok", report
+    assert table["dependencies"][2].startswith("error=0 "), report
+    assert detail_lines(report, "dependencies") == []
+    assert master_status(plan) == "READY_TO_EXECUTE"
+    assert code == 0, report
+
+
+def test_chain_dependencies_crash_writes_planning(tmp_path, monkeypatch):
+    import lint_verification_gates
+
+    calls = []
+
+    def broken(*_args, **_kwargs):
+        calls.append(1)
+        raise RuntimeError("no lint")
+
+    monkeypatch.setattr(lint_verification_gates, "lint_plan", broken)
+    plan = Plan(tmp_path / "crash")
+    code, report = plan.run("--skip-index")
+    table, order = gates(report)
+    assert order == GATE_NAMES
+    assert table["pre-edit"][2] == "crashed=1" and table["dependencies"][2] == "crashed=1", report
+    assert master_status(plan) == "PLANNING"
+    assert code == 1 and calls == [1]
+
+
+# ---- the alias step
+
+def test_chain_aliases_finding_on_a_gate_path_that_starts_with_an_alias(tmp_path):
+    plan = gated_plan(tmp_path / "alias", "After", "pre-edit: 0 -> expect 1",
+                      "grep -c 'def parse' SRV/parse.py", "grep -c 'def parse' $SRV/parse.py",
+                      "grep -c 'def parse' ./NEW/parse.py")  # the handler's route for a folder a task creates
+    code, report = plan.run("--skip-index")
+    table, _order = gates(report)
+    assert table["aliases"][0] == "finding", report
+    assert table["aliases"][2] == "aliases=2"
+    lines = detail_lines(report, "aliases")
+    assert [re.match(r"Sprint-01-\S+/QZX-S01-01-01-\S+\.md:\d+: Check 87 (\w+): ", line).group(1)
+            for line in lines] == ["ERROR", "WARNING"], lines
+    assert "'$SRV' in '$SRV/parse.py'" in lines[0], lines  # the ERROR leads the WARNING
+    assert "'SRV' in 'SRV/parse.py'" in lines[1], lines
+    assert code == 1 and report.rstrip().endswith("exit=1")
+
+
+def test_chain_aliases_ok_on_a_path_from_the_working_directory(tmp_path):
+    _code, report = gated_plan(tmp_path / "plain", "After", "pre-edit: 1 → expect 2").run("--skip-index")
+    table, _order = gates(report)
+    assert table["aliases"][0] == "ok", report
+    assert table["aliases"][2] == "aliases=0"
 
 
 # ---- the index step

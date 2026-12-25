@@ -44,7 +44,7 @@ Use this path for candidates from a source document.
 3. Read the fact sheet. A `HOLDS` block goes on to a planner. Every other disposition skips the planner (see section 6).
 4. Dispatch `backlog-planner` once per `HOLDS` block. Independent planners may run in parallel, each under its own dispatch name. A dispatch that returns no status block follows section 5.
 5. On a `QUESTIONS` return, run the round-trip of section 5.
-6. Dispatch `backlog-author` once in `file` mode, after every planner has returned its final design and no design file reads `DESIGN: PENDING`. The author's mapping table has no row for `PENDING`, so such a file makes it return `BLOCKED`. Then run the post-author index check (section 7).
+6. Run the gate check of section 8 on each design. Then dispatch `backlog-author` once in `file` mode, after every planner has returned its final design and no design file reads `DESIGN: PENDING`. The author's mapping table has no row for `PENDING`, so such a file makes it return `BLOCKED`. Then run the post-author index check (section 7).
 7. Render the summary. Name each retirement in `ITEMS_RETIRED` with its evidence. Reconcile each source document in `SOURCE_RECONCILE`. Re-read a source whose `SOURCE_PINS` differ from your own read.
 
 A short count is valid: `ITEMS_FILED` below `CANDIDATES_IN` is a `COMPLETE` return when `ITEMS_RETIRED` accounts for the difference.
@@ -58,7 +58,7 @@ Use this path for existing items that are not yet refined.
 1. Pass the item ids. Dispatch `backlog-preflight` once in `refine` mode.
 2. A `HOLDS` block goes on to a planner. An `ALREADY_MET` block goes straight to the author. Other dispositions follow section 6.
 3. Dispatch `backlog-planner` once per `HOLDS` item, and run the round-trip of section 5 for any `QUESTIONS` return. A dispatch that returns no status block follows section 5.
-4. Dispatch `backlog-author` once in `refine` mode, only when no design file reads `DESIGN: PENDING`. It edits each item in place and keeps the item's `id`, `title`, `created` and `blocks`. Then run the post-author index check (section 7).
+4. Run the gate check of section 8 on each design. Then dispatch `backlog-author` once in `refine` mode, only when no design file reads `DESIGN: PENDING`. It edits each item in place and keeps the item's `id`, `title`, `created` and `blocks`. Then run the post-author index check (section 7).
 
 **The optional `unlanded_blockers` field.** The preflight and planner dispatches of steps 1 and 3 may carry it. It holds the ids of open blockers that carry `refined: true` but are not closed. Their design is written, and their changes are not in the tree. A dispatch without the field says nothing about blockers.
 
@@ -201,3 +201,18 @@ backlog_dir: {absolute path}
 {file mode, one line per candidate whose block names a source session: source: {label} — {source document} {task id}}"
 }
 ```
+
+---
+
+## 8. Gate check before the author dispatch
+
+The planner runs this check on its own design (`agents/backlog-planner.md`, section 4). The caller runs it again after the last planner returns, because a planner can skip it or run out of turns.
+
+1. For each design file whose `DESIGN` is `REFINED` or `DECOMPOSE`, run this from the project root:
+   ```
+   python "{plugin_root}/scripts/lint_item_gates.py" --config "{planwise_root}/config.yaml" --design "{handover_dir}/{id-or-label}-design.md"
+   ```
+2. Exit 0: the design passes.
+3. Exit 1: send the `WARNING` lines to `planner-{id-or-label}` with `SendMessage`, and run the command again when it returns.
+4. After two such rounds, or when the dispatch cannot be reached, go on to the author. Name each design that still fails in the run summary, with its `WARNING` lines. `score_backlog.py --route --id` prints them as `gate_scope:` lines when the item is triaged, so its gates are rewritten then.
+5. Exit 2 or 3: the check did not run. Go on, and say so in the run summary.

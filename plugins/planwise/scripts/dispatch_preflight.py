@@ -351,12 +351,13 @@ def _output_value(text: str) -> list[str] | None:
     return None
 
 
-def write_targets(text: str) -> set[str] | None:
+def write_targets(text: str, keep_locators: bool = False) -> set[str] | None:
     """Every path a task's ``**Output:**`` value can write, for a disjointness check.
 
     Wider than ``output_paths``, which names the declared set: a conditional
     split pair written inside a span counts here, and so does a path written
-    with no code span. ``None`` when no Output line exists.
+    with no code span. ``None`` when no Output line exists. ``keep_locators``
+    keeps a folder that only says where the named files go.
     """
     values = _output_value(text)
     if values is None:
@@ -370,7 +371,7 @@ def write_targets(text: str) -> set[str] | None:
     if not found:
         found = set(words)
     found = {path for path in found if path.casefold() != "n/a"}
-    return found - _locator_folders(found)
+    return found if keep_locators else found - _locator_folders(found)
 
 
 def _locator_folders(targets: set[str]) -> set[str]:

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
@@ -16,6 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import lint_gate_checks_dispatch as dispatch_module
 import lint_verification_gates as lint_module
+import token_saver_writeback as writeback_module
 from lint_verification_gates import lint_plan
 
 
@@ -138,6 +140,138 @@ class TestCheck44FigureWithoutDateAndSource(unittest.TestCase):
     def test_bad_measured_row_beside_a_projected_row_still_fires(self):
         findings = _lint(44, _task(context_rows=[self.PROJECTED, self.BARE]))
         self.assertEqual(len(findings), 1)
+
+    # The footer, the Dry-run record and the estimate flag. These run in a project tree, so a
+    # File cell resolves or does not. `src/a.py` exists there and `src/gone.py` does not.
+    ROW = "| 1 | `src/a.py` | 1.0 | ~1.0K | READ | the shape |"
+    GONE = "| 1 | `src/gone.py` | 1.0 | ~1.0K | READ | the shape |"
+    HAND_FOOTER = "**Measured:** 2026-01-02 by `measure_files.py` · Sonnet · 2.6 B/tok"
+    FOOTER = "**Measured:** 2026-01-02 by token_saver.py --scan --write-estimates · Sonnet · 2.6 B/tok"
+    COMMAND = "| 1 | Grep F1 over src/ — 3 lines / 90 bytes returned | 0.1 | ~0.1K | READ | the hits |"
+    DRY_RUN = "<!-- Dry-run 2026-01-02: F1 over src/ → 3 matched lines / 90 bytes -->"
+
+    def _tree(self, tmp, rows, after=(), status=None, write_back=False, config="planwise"):
+        """The Check 44 messages for one task file in a small project tree."""
+        root = Path(tmp)
+        (root / ".git").mkdir()
+        (root / config).mkdir()
+        (root / config / "config.yaml").write_text("project:\n  name: t\n", encoding="utf-8")
+        (root / "src").mkdir()
+        (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        plan = root / config / "Plans" / "P"
+        session = plan / "Sprint-01-A" / "Session-01-B"
+        session.mkdir(parents=True)
+        table = "| Priority | File | KiB | ~Tokens | Role | Purpose |\n|---|---|---:|---:|---|---|\n"
+        body = "".join(f"{row}\n" for row in rows) + "".join(f"\n{line}\n" for line in after)
+        task = session / "P-S01-01-01-Sonnet-Fixture.md"
+        task.write_text(
+            "# Task: Fixture\n\n**Agent:** Sonnet\n**Estimated Tokens:** ~1K\n\n"
+            f"## Required Context\n\n{table}{body}\n## Execution Steps\n\n1. Read it.\n",
+            encoding="utf-8",
+        )
+        if status is not None:
+            (plan / "P-Master-Plan.md").write_text(
+                "# Master Plan\n\n## Session Completion Tracking\n\n"
+                "| Sprint | Session | Status | Summary File | Completed |\n"
+                "|--------|---------|--------|--------------|-----------|\n"
+                f"| Sprint-01 | Session-01-B | {status} | - | - |\n",
+                encoding="utf-8",
+            )
+        if write_back:
+            writeback_module.write_estimates([task], plan, root, today=date(2026, 1, 2))
+            self.assertIn("**Measured:** 2026-01-02 by ", task.read_text(encoding="utf-8"))
+        return [f["message"] for f in lint_plan(plan, execute=False) if f["check"] == 44]
+
+    def _findings(self, rows, **kwargs):
+        with tempfile.TemporaryDirectory() as tmp:
+            return self._tree(tmp, rows, **kwargs)
+
+    def test_good_footer_the_write_back_wrote_dates_the_row(self):
+        self.assertEqual(self._findings([self.ROW], write_back=True), [])
+
+    def test_good_hand_footer_and_script_footer_date_the_row(self):
+        for footer in (self.HAND_FOOTER, self.FOOTER):
+            with self.subTest(footer=footer):
+                self.assertEqual(self._findings([self.ROW], after=[footer]), [])
+
+    def test_bad_row_with_no_footer_or_an_undated_footer(self):
+        undated = "**Measured:** by token_saver.py --scan --write-estimates"
+        for after in ((), (undated,)):
+            with self.subTest(after=after):
+                self.assertEqual(len(self._findings([self.ROW], after=after)), 1)
+
+    def test_bad_footer_does_not_date_a_row_the_write_back_leaves(self):
+        qualified = "| 1 | `src/a.py` (the first block) | 1.0 | ~1.0K | READ | the shape |"
+        for row in (qualified, self.COMMAND):
+            with self.subTest(row=row):
+                self.assertEqual(len(self._findings([row], after=[self.FOOTER])), 1)
+
+    def test_bad_unmarked_missing_file_in_a_session_not_started(self):
+        stamped = "| 1 | `src/gone.py` — 9 lines, measured 2026-01-02 by `wc -l` | 1.0 | ~1.0K | READ | x |"
+        for status in (None, "⏳ NOT STARTED"):
+            for row, after in ((self.GONE, (self.FOOTER,)), (self.GONE, ()), (stamped, ())):
+                with self.subTest(status=status, row=row, after=after):
+                    found = self._findings([row], after=after, status=status)
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn("(plan-time estimate)", found[0])
+                    self.assertIn("does not exist", found[0])
+
+    def test_good_a_cell_that_names_no_one_file_draws_no_missing_report(self):
+        for cell in ("`https://example.com/docs/page.md`", "`state/observe-<ts>.json`",
+                     "`…/Outputs/Map.md`", "`src/*.py`", "`{the report}`"):
+            row = f"| 1 | {cell} | whole | ~1.0K | READ | the shape |"
+            with self.subTest(cell=cell):
+                self.assertEqual(self._findings([row]), [])
+
+    def test_good_text_after_the_path_of_a_file_that_exists(self):
+        row = "| 1 | `src/a.py` (the first block) | whole | ~1.0K | READ | the shape |"
+        self.assertEqual(self._findings([row]), [])
+
+    def test_bad_missing_file_under_a_footer_in_a_begun_session(self):
+        found = self._findings([self.GONE], after=[self.FOOTER], status="🔄 IN PROGRESS")
+        self.assertEqual(len(found), 1, found)
+        self.assertNotIn("does not exist", found[0])
+
+    def test_bad_estimate_flag_over_a_file_that_exists(self):
+        flagged = self.ROW.replace("| READ |", "| READ (plan-time estimate) |")
+        legacy = "| 1 | `src/a.py` — projected ceiling | 15.0 | ~5.0K | READ | the shape |"
+        for row in (flagged, legacy):
+            with self.subTest(row=row):
+                found = self._findings([row], after=[self.FOOTER])
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("Drop the flag", found[0])
+                self.assertEqual(self._findings([row], status="✅ COMPLETE"), [])
+
+    def test_good_estimate_flag_over_a_missing_file(self):
+        flagged = self.GONE.replace("| READ |", "| READ (plan-time estimate) |")
+        self.assertEqual(self._findings([flagged]), [])
+
+    def test_bad_est_is_no_estimate_marker(self):
+        row = self.ROW.replace("the shape", "est. 40 lines")
+        self.assertEqual(len(self._findings([row])), 1)
+
+    def test_bad_command_row_without_its_dry_run_record(self):
+        other = self.DRY_RUN.replace("F1 over src/", "F2 over src/")
+        for after in ((), (other,), (self.FOOTER,)):
+            with self.subTest(after=after):
+                self.assertEqual(len(self._findings([self.COMMAND], after=after)), 1)
+
+    def test_good_command_row_with_its_dry_run_record(self):
+        script = "| 1 | `python -B tooling/x.py` — 4 lines returned | 0.1 | ~0.1K | READ | the report |"
+        for row, record in ((self.COMMAND, self.DRY_RUN),
+                            (script, "Dry-run 2026-01-02: `python -B tooling/x.py` → 4 lines")):
+            with self.subTest(row=row):
+                self.assertEqual(self._findings([row], after=[record]), [])
+
+    def test_good_root_comes_from_the_config_in_a_folder_of_any_name(self):
+        self.assertEqual(self._findings([self.ROW], after=[self.FOOTER], config="pm"), [])
+        found = self._findings([self.GONE], after=[self.FOOTER], config="pm")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("does not exist", found[0])
+
+    def test_good_no_missing_claim_when_no_folder_names_a_root(self):
+        row = "| 1 | `src/gone.py` | whole | ~1.0K | READ | the shape |"
+        self.assertEqual(_lint(44, _task(context_rows=[row])), [])
 
 
 class TestCheck45RemeasureWithoutClauses(unittest.TestCase):

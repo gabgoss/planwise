@@ -939,6 +939,7 @@ def compute_route_signals(
     *,
     open_blockers: list[str] | None = None,
     blocking_rows: list[tuple[str, str]] | None = None,
+    run_gates: bool = False,
 ) -> dict:
     """The mechanical signal vector for one open item, plus the provisional
     route `decide_route` derives from it.
@@ -993,6 +994,11 @@ def compute_route_signals(
     With `config` and a readable body, the result carries `gate_scope`, the
     Check 79 and Check 80 findings of the item (`gate_scope_findings`); otherwise None. It
     never changes the route letter.
+
+    With `run_gates` too, the item's gates run (`gate_run_findings`), their
+    WARNING findings join `gate_scope`, and `gate_run` holds the coverage counts,
+    or a `not run (...)` string: for an item with an open blocker, or when the run
+    failed. Otherwise `gate_run` is None.
     """
     raw_body = frontmatter.get("_body") or ""
     loop_body, _ = strip_loop_sections(raw_body)
@@ -1096,6 +1102,18 @@ def compute_route_signals(
         )
     )
 
+    gate_scope = gate_run = None
+    if scoped is not None and body_available:
+        gate_scope = gate_scope_findings(item, raw_body, line_count, config, scoped)
+        if run_gates and open_blockers:
+            gate_run = "not run (open blockers)"
+        elif run_gates:
+            try:
+                findings, gate_run = gate_run_findings(item, raw_body, line_count, config)
+                gate_scope = gate_scope + findings
+            except Exception as exc:  # noqa: BLE001 -- the route must print, and never as clean
+                gate_run = f"not run (the gate run failed: {type(exc).__name__}: {exc})"
+
     return {
         "id": item["id"],
         "body_available": body_available,
@@ -1137,11 +1155,8 @@ def compute_route_signals(
         "ready_to_close": ready_to_close_block(frontmatter, blocking_rows),
         "hint": hint,
         "scoped_rules": scoped,
-        "gate_scope": (
-            None
-            if scoped is None or not body_available
-            else gate_scope_findings(item, raw_body, line_count, config, scoped)
-        ),
+        "gate_scope": gate_scope,
+        "gate_run": gate_run,
     }
 
 
@@ -1166,8 +1181,26 @@ def gate_scope_findings(item: dict, raw_body: str, line_count, config: dict, sco
     otherwise. Each finding's `line` counts the lines of the file, so the
     frontmatter lines that `_body` leaves out are added back."""
     rows = [dest["path"] for dest in scoped["destinations"]] if scoped["source"] == "files-touched" else []
-    offset = 0 if line_count is None else line_count - raw_body.count("\n")
     findings = item_findings(raw_body, rows, config["_project_root"], _item_file(item, config))
+    return _file_lines(findings, raw_body, line_count)
+
+
+def gate_run_findings(item: dict, raw_body: str, line_count, config: dict) -> tuple[list[dict], dict]:
+    """``(findings, coverage)`` of a run of the item's gates
+    (`lint_item_gates.item_gate_report`): the WARNING findings, with file line
+    numbers. The run is for an item with no open blocker, so it passes none."""
+    # Local import: the runner imports `parse_backlog`, which imports this module.
+    from lint_item_gates import item_gate_report
+
+    findings, coverage = item_gate_report(raw_body, config["_project_root"], _item_file(item, config))
+    warnings = [finding for finding in findings if finding["severity"] == "WARNING"]
+    return _file_lines(warnings, raw_body, line_count), coverage
+
+
+def _file_lines(findings: list[dict], raw_body: str, line_count) -> list[dict]:
+    """The findings with each `line` counted in the file, not in the body that
+    leaves the frontmatter out."""
+    offset = 0 if line_count is None else line_count - raw_body.count("\n")
     return [{**finding, "line": finding["line"] + offset} for finding in findings]
 
 
@@ -1269,6 +1302,14 @@ def _format_gate_scope(findings: list[dict] | None) -> list[str]:
     ]
 
 
+def _format_gate_run(run: dict | str | None) -> str:
+    """The `gate_run:` line of the `--route --id N` detail: what the gate run read."""
+    if isinstance(run, dict):
+        run = (f"checked {run['ran']} of {run['runnable']} runnable gates ({run['gates']} in all); "
+               f"{run['refused']} refused; {run['placeholders']} placeholders")
+    return f"  {'gate_run:':<19}{run or 'not run'}"
+
+
 def _format_shape(shape: dict) -> list[str]:
     """The three shape-block lines of the `--route --id N` detail."""
     yes_no = lambda flag: "yes" if flag else "no"
@@ -1364,6 +1405,7 @@ def format_route_detail(signals: dict, score: int) -> str:
         )
     lines.extend(_format_scoped_rules(signals.get("scoped_rules")))
     lines.extend(_format_gate_scope(signals.get("gate_scope")))
+    lines.append(_format_gate_run(signals.get("gate_run")))
     if not signals["body_available"]:
         lines.append("  (item body unavailable -- frontmatter did not parse; body signals are empty)")
     return "\n".join(lines)
@@ -1499,7 +1541,7 @@ def main():
             fm = frontmatters.get(matched_item["id"], {})
             signals = compute_route_signals(
                 matched_item, fm, config=config, open_blockers=blocked_by.get(target, []),
-                blocking_rows=blocking_rows.get(target, []),
+                blocking_rows=blocking_rows.get(target, []), run_gates=True,
             )
             print(format_route_detail(signals, breakdown.total))
             if args.json:

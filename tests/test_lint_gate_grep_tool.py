@@ -5,6 +5,8 @@ and the linter end to end for a plan whose only gates are ``Grep`` lines. Every
 tree is built under a temporary directory outside the shipped plugin tree.
 """
 
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -40,6 +42,231 @@ def _params(*parts):
     params, refusal = parse_grep_call(_argv(*parts))
     assert params is not None, refusal
     return params
+
+
+SEARCH_TREE = ("parent/A/A.cs", "parent/B/B.cs")
+SHELL_TREE = ("src/A/a.cs", "src/B/b.cs", "src/B/notes.md", "src/skip/c.cs", "docs/x.md")
+# (arguments, static count, operands that name nothing)
+SHELL_SHAPES = (
+    (("-rc", "", "--include=*.cs", "src"), 3, []),
+    (("-rc", "", "--include={A,B}/*.cs", "src"), 0, []),
+    (("-rc", "", "--include=*.cs", "docs"), 0, []),
+    (("-c", "", "src"), 0, []),
+    (("-c", "", "--include=*.cs", "docs/x.md"), 0, []),
+    (("-rc", "", "--include=*.cs", "--exclude-dir=skip", "src"), 2, []),
+    (("-rc", "", "--exclude=*.md", "src"), 3, []),
+    (("-rc", "", "src/A", "docs"), 2, []),
+    (("-c", "", "src/A/a.cs", "missing.cs"), 1, ["missing.cs"]),
+)
+# GNU grep's option rules beyond the plain shapes: the order of --include and
+# --exclude, a glob that holds a slash, and the spellings of recursion.
+SHELL_OPTION_SHAPES = (
+    (("-rc", "", "--include=*.cs", "--exclude=a*", "src"), 2, []),
+    (("-rc", "", "--exclude=a*", "--include=*.cs", "src"), 4, []),
+    (("-rc", "", "--include=a*", "--exclude=*.cs", "src"), 0, []),
+    (("-rc", "", "--exclude=*.cs", "--include=a*", "src"), 2, []),
+    (("-c", "", "--include=docs/*.md", "docs/x.md"), 1, []),
+    (("-rc", "", "--include=src/*.cs", "src"), 0, []),
+    (("-rc", "", "src", "--include=*.cs"), 3, []),
+    (("-rce", "", "src"), 4, []),
+    (("-c", "-r", "-m", "1", "", "src"), 4, []),
+    (("-c", "-d", "recurse", "", "docs"), 1, []),
+    (("-rc", "", "--exclude-dir", "skip/", "src"), 3, []),
+    (("-rc", "", "--exclude-dir=skip", "src/skip"), 0, []),
+    (("-rc", ""), 5, []),
+    (("-rc", "", "--exclude-dir=.*"), 5, []),
+    (("-rc", "", "--exclude-dir=src/skip", "src/skip"), 0, []),
+)
+
+
+def _search_tree(case, relatives, text):
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    top = Path(tmp.name) / "top"
+    for relative in relatives:
+        target = top / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return top
+
+
+class TestSearchedFiles(unittest.TestCase):
+    def setUp(self):
+        self.top = _search_tree(self, SEARCH_TREE, "class Foo {}\n")
+
+    def _run(self, folder, *parts):
+        result, refusal = run_grep_call(_params(*parts, f"path={folder.as_posix()}"))
+        self.assertIsNone(refusal)
+        return result
+
+    def test_a_brace_glob_below_the_path_searches_both_files(self):
+        result = self._run(self.top / "parent", "pattern=Foo", "glob={A,B}/*.cs")
+        self.assertEqual(result["searched"], 2)
+        self.assertFalse(grep_tool.saw_no_file(result))
+
+    def test_a_path_one_level_high_searches_no_file(self):
+        result = self._run(self.top, "pattern=Foo", "glob={A,B}/*.cs")
+        self.assertEqual((result["stdout"], result["searched"]), ("", 0))
+        self.assertTrue(grep_tool.saw_no_file(result))
+
+    def test_a_recursive_glob_searches_from_the_higher_path(self):
+        result = self._run(self.top, "pattern=Foo", "glob=**/{A,B}/*.cs")
+        self.assertEqual(result["searched"], 2)
+
+    def test_a_clean_search_is_not_an_empty_file_set(self):
+        result = self._run(self.top, "pattern=Absent", "glob=**/{A,B}/*.cs")
+        self.assertEqual((result["stdout"], result["searched"]), ("", 2))
+        self.assertFalse(grep_tool.saw_no_file(result))
+
+    def test_no_result_saw_nothing_to_judge(self):
+        self.assertFalse(grep_tool.saw_no_file(None))
+        self.assertFalse(grep_tool.saw_no_file({"executed": False, "searched": 0}))
+
+    def test_a_refused_call_still_lists_its_files(self):
+        argv = _argv(
+            "pattern=Foo", f"path={(self.top / 'parent').as_posix()}", "glob={A,B}/*.cs", "-o=true",
+        )
+        params, refusal = parse_grep_call(argv)
+        self.assertIsNone(params)
+        self.assertIn("'-o'", refusal)
+        files, reason = grep_tool.grep_call_files(argv, self.top)
+        self.assertIsNone(reason)
+        self.assertEqual([path.name for path in files], ["A.cs", "B.cs"])
+
+    def test_a_call_whose_files_cannot_be_listed_says_why(self):
+        for parts, word in (
+            (("path=absent",), "does not exist"),
+            (("path=parent", "type=cs"), "type"),
+            (("path=parent", "glob=!*.cs"), "negated"),
+        ):
+            with self.subTest(parts=parts):
+                files, reason = grep_tool.grep_call_files(_argv("pattern=Foo", *parts), self.top)
+                self.assertIsNone(files)
+                self.assertIn(word, reason)
+
+
+class TestShellGrepFiles(unittest.TestCase):
+    def setUp(self):
+        self.top = _search_tree(self, SHELL_TREE, "x\n")
+
+    def test_each_shape_counts_its_files_without_running_grep(self):
+        for arguments, count, missing in SHELL_SHAPES + SHELL_OPTION_SHAPES:
+            with self.subTest(arguments=arguments):
+                with patch("subprocess.run", side_effect=AssertionError("spawned")):
+                    found = grep_tool.shell_grep_files(["grep", *arguments], self.top)
+                self.assertEqual(found, (count, missing))
+
+    def _count(self, *arguments, **options):
+        return grep_tool.shell_grep_files(["grep", *arguments], self.top, **options)
+
+    def test_a_redirection_is_no_file_operand(self):
+        for arguments, expected in (
+            (("-c", "x", "src/A/a.cs", "2>/dev/null"), (1, [])),
+            (("-c", "x", "src/A/a.cs", ">", "out.txt"), (1, [])),
+            (("-c", "x", "src/A/a.cs", "2>&1"), (1, [])),
+            (("-c", "x", "/dev/null"), (0, [])),
+            (("-c", "x", "<", "src/A/a.cs"), (1, [])),
+            (("-c", "x", "<absent.cs"), (0, ["absent.cs"])),
+            (("-c", ">", "src/A/a.cs"), (1, [])),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self._count(*arguments), expected)
+
+    def test_a_wildcard_operand_reads_what_the_shell_would_expand(self):
+        for arguments, expected in (
+            (("-c", "x", "src/*/*.cs"), (3, [])),
+            (("-c", "x", "--exclude=c.cs", "src/*/*.cs"), (2, [])),
+            (("-rc", "x", "src/?"), (3, [])),
+            (("-c", "x", "src/*.zz"), (0, ["src/*.zz"])),
+            (("-c", "x", "src/{A,B}/*.cs"), (None, [])),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self._count(*arguments), expected)
+
+    def test_the_globs_of_an_exclude_from_file_apply_in_their_position(self):
+        (self.top / "ignore.txt").write_text("*.cs\n", encoding="utf-8")
+        shapes = (
+            (("-rc", "", "--exclude-from=ignore.txt", "src"), 1),
+            (("-rc", "", "--include=a.cs", "--exclude-from", "ignore.txt", "src"), 0),
+            (("-rc", "", "--exclude-from=ignore.txt", "--include=a.cs", "src"), 2),
+        )
+        for arguments, count in shapes:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self._count(*arguments), (count, []))
+                if shutil.which("grep"):
+                    done = subprocess.run(
+                        [shutil.which("grep"), *arguments], cwd=self.top,
+                        env={**os.environ, "MSYS": "noglob"},
+                        capture_output=True, timeout=60, check=False,
+                    )
+                    self.assertEqual(len(done.stdout.splitlines()), count)
+        self.assertEqual(self._count("-rc", "", "--exclude-from=absent.txt", "src"), (None, []))
+
+    def test_a_count_that_cannot_finish_is_no_count(self):
+        self.assertEqual(self._count("-rc", "x", "src", timeout=-1), (None, []))
+        with patch.object(grep_tool, "is_link", side_effect=PermissionError(13, "denied")):
+            self.assertEqual(self._count("-rc", "x", "src"), (None, []))
+
+    def _from_text(self, command):
+        return grep_tool.shell_grep_files(shlex.split(command), self.top, text=command)
+
+    def test_the_command_text_shows_what_bash_would_rewrite(self):
+        for command, expected in (
+            ("grep -rc x --include='*.{cs,md}' src", (0, [])),
+            ("grep -rc x --include=*.{cs,md} src", (None, [])),
+            ('grep -rc x --include="$GLOB" src', (None, [])),
+            ("grep -rc x src; echo done", (None, [])),
+            ("grep -rc x src && grep -c y docs/x.md", (None, [])),
+            ('grep -c "x$" src/A/a.cs', (1, [])),
+            ("grep -c 'a;b$HOME{1,2}' src/A/a.cs", (1, [])),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._from_text(command), expected)
+
+    def test_only_an_unquoted_redirection_is_dropped(self):
+        for command, expected in (
+            ("grep -c 2>/dev/null x src/A/a.cs", (1, [])),
+            ("grep -c > out.txt x src/A/a.cs", (1, [])),
+            ("grep -c '<div>' src/A/a.cs", (1, [])),
+            ('grep -c ">" src/A/a.cs', (1, [])),
+            ("grep -c x < src/A/a.cs", (1, [])),
+            ("grep -c x <absent.cs", (0, ["absent.cs"])),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._from_text(command), expected)
+
+    def test_a_home_operand_is_read_from_the_home_folder(self):
+        home = str(self.top)
+        with patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            self.assertEqual(self._count("-c", "x", "~/src/A/a.cs"), (1, []))
+            self.assertEqual(self._count("-c", "x", "~/absent.cs"), (None, []))
+
+    def test_a_wildcard_matches_as_bash_matches_it(self):
+        self.assertEqual(self._count("-c", "x", "src/A/[^z].cs"), (1, []))
+        self.assertEqual(self._count("-c", "x", "src/A/*.CS"), (0, ["src/A/*.CS"]))
+
+    def test_a_posix_rooted_operand_is_read_as_git_bash_reads_it(self):
+        if os.name != "nt":
+            self.assertEqual(self._count("-c", "x", "/absent-root/x.cs"), (0, ["/absent-root/x.cs"]))
+            return
+        drive, rest = os.path.splitdrive(str(self.top / "src/A/a.cs"))
+        posix = "/" + drive[0].lower() + rest.replace("\\", "/")
+        self.assertEqual(self._count("-c", "x", posix), (1, []))
+        self.assertEqual(self._count("-c", "x", "/absent-root/x.cs"), (None, []))
+
+    @unittest.skipUnless(shutil.which("grep"), "no grep binary")
+    def test_each_count_matches_the_lines_grep_prints(self):
+        env = {**os.environ, "MSYS": "noglob"}
+        for arguments, count, _missing in SHELL_SHAPES + SHELL_OPTION_SHAPES:
+            with self.subTest(arguments=arguments):
+                done = subprocess.run(
+                    [shutil.which("grep"), *arguments], cwd=self.top, env=env,
+                    capture_output=True, timeout=60, check=False,
+                )
+                if arguments == ("-c", "", "src"):
+                    self.assertEqual(done.returncode, 2)
+                    continue
+                self.assertEqual(len(done.stdout.splitlines()), count)
 
 
 class TestParse(unittest.TestCase):
@@ -358,12 +585,59 @@ class TestDirectoryInsideGit(unittest.TestCase):
     def test_a_subdirectory_is_listed_from_its_own_root(self):
         self.assertEqual(self._files(self.repo / "pkg"), ["pkg/inner.md"])
 
-    def test_an_ignored_directory_yields_nothing(self):
+    def test_an_ignored_directory_that_ignores_itself_yields_nothing(self):
+        # A tool cache holds its own "*" ignore file, which a search of it honours.
+        (self.repo / ".ruff_cache" / ".gitignore").write_text("*\n", encoding="utf-8")
         params = _params("pattern=needle", f"path={(self.repo / '.ruff_cache').as_posix()}", "output_mode=count")
         result, refusal = run_grep_call(params)
         self.assertIsNone(refusal)
         self.assertEqual(measured_value(params, result["stdout"]), 0)
         self.assertIn("searched 0 files", result["stderr"])
+
+    def test_an_ignored_directory_named_as_the_path_is_searched(self):
+        (self.repo / "ignored" / "sub").mkdir()
+        (self.repo / "ignored" / "sub" / "y.txt").write_text("needle\n", encoding="utf-8")
+        self.assertEqual(self._files(self.repo / "ignored"), ["ignored/sub/y.txt", "ignored/x.txt"])
+        self.assertEqual(self._files(self.repo / "ignored" / "sub"), ["ignored/sub/y.txt"])
+
+    def test_a_directory_with_no_file_to_list_is_no_ignored_one(self):
+        (self.repo / "empty").mkdir()
+        self.assertEqual(self._files(self.repo / "empty"), [])
+
+    def test_a_folder_whose_files_a_pattern_ignores_is_not_searched(self):
+        # No rule ignores the folder itself, so the search reads none of its files.
+        (self.repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        (self.repo / "logs").mkdir()
+        (self.repo / "logs" / "a.log").write_text("needle\n", encoding="utf-8")
+        self.assertEqual(self._files(self.repo / "logs"), [])
+
+    def test_an_ignored_directory_is_searched_when_git_hides_untracked_files(self):
+        subprocess.run(
+            [GIT, "-C", str(self.repo), "config", "status.showUntrackedFiles", "no"],
+            check=True, capture_output=True,
+        )
+        self.assertEqual(self._files(self.repo / "ignored"), ["ignored/x.txt"])
+
+    def test_a_git_status_that_fails_refuses_instead_of_reading_no_file(self):
+        run_git = grep_tool._run_git
+
+        def failing(argv, directory, timeout):
+            if argv[0] == "status":
+                return subprocess.CompletedProcess(argv, 128, b"", b"fatal: broken"), None
+            return run_git(argv, directory, timeout)
+
+        with patch.object(grep_tool, "_run_git", failing):
+            params = _params("pattern=needle", f"path={(self.repo / 'ignored').as_posix()}")
+            result, refusal = run_grep_call(params)
+        self.assertIsNone(result)
+        self.assertIn("git status failed (fatal: broken)", refusal)
+
+    def test_a_nested_repository_is_searched(self):
+        nested = self.repo / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        subprocess.run([GIT, "-C", str(nested), "init", "-q"], check=True, capture_output=True)
+        (nested / "in.md").write_text("needle\n", encoding="utf-8")
+        self.assertEqual(self._files(self.repo / "vendor"), ["vendor/lib/in.md"])
 
     def test_a_file_deleted_from_disk_but_still_listed_is_not_counted(self):
         subprocess.run([GIT, "-C", str(self.repo), "add", "tracked.md"], check=True, capture_output=True)

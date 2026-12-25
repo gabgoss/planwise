@@ -26,7 +26,6 @@ predicate, the input and what the check cannot see.
 
 import contextlib
 import functools
-import io
 import os
 import posixpath
 import re
@@ -35,7 +34,6 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-import config_loader
 import lint_execution_input_plan
 from dispatch_preflight import (
     _locator_folders,
@@ -67,6 +65,8 @@ from lint_gate_checks_verify import (
     SEVERITY_WARNING,
     _fence_marked,
     _finding,
+    _lint_config,
+    _lint_project_root,
     _task_files,
 )
 from scaffold_depends import (
@@ -79,7 +79,7 @@ from scaffold_depends import dependency_set as _dependency_set
 from scaffold_depends import describe as _describe
 from scaffold_depends import stated_entries as _stated_entries
 from token_saver_derived import _section_bounds, _token_tables
-from token_saver_scan import config_project_root, resolve_context_path
+from token_saver_scan import resolve_context_path
 from token_saver_writeback import (
     _cells,
     _col,
@@ -329,24 +329,6 @@ def _row_covers(row_path: str, read_path: str) -> bool:
     return row_path.endswith("/") and read_path.startswith(row_path)
 
 
-@functools.lru_cache(maxsize=16)
-def _lint_config(plan_root: Path):
-    """The config above ``plan_root``, or None. The walk lists every parent folder, so it runs
-    once for one plan."""
-    return config_loader.find_config_upward(plan_root)
-
-
-@functools.lru_cache(maxsize=16)
-def _lint_project_root(plan_root: Path) -> Path:
-    """The project root of the config above ``plan_root``, or ``plan_root`` when none reads."""
-    found = _lint_config(plan_root)
-    if found is not None:
-        # A config that cannot be read names no root, and the lint still runs.
-        with contextlib.suppress(Exception, SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            return config_project_root(config_loader.load_config(config_path=found))
-    return plan_root.resolve()
-
-
 def _file_place(token: str, task_path: Path, plan_root: Path):
     """Where ``token`` points, as one comparable path, or None when its spelling differs from
     the disk in letter case. A ``../`` token is read from the task's folder. Any other token is
@@ -528,8 +510,22 @@ def _check54_step_reads_path_without_required_context_row(context) -> list:
 _DEPENDS_HEADER_RE = re.compile(r"^\*\*Depends On:\*\*(.*)$")
 _TASK_ID_HEADER_RE = re.compile(r"^\*\*Task ID:\*\*(.*)$")
 _CROSS_SPRINT_REFS_RE = re.compile(r"^\*\*Cross-Sprint Refs:\*\*")
+# A list item, or an indented line that continues one.
+_LIST_LINE_RE = re.compile(r"\s*(?:[-*+]|\d+\.)\s|\s+\S")
+_NONE_VALUE_RE = re.compile(r"\s*[*_`\"']*none(?![A-Za-z0-9])", re.IGNORECASE)
+_LIST_SEPARATOR_RE = re.compile(r"[\s,;()\[\]\u2013\u2014]+")
+# The end of a path, and what no word inside one path does: start an argument or hold a pattern.
+_PATH_END_RE = re.compile(r"(?:\.[A-Za-z][A-Za-z0-9]{0,7}|/)\Z")
+_ARGUMENT_START_RE = re.compile(r"-|\.{0,2}/|\{|[A-Za-z]:")
+_PATTERN_CHAR_RE = re.compile(r"[*?<>|$]")
+# A quoted string, or a run of text with no space.
+_QUOTED_WORD_RE = re.compile(r"(?:[\w.-]+=)?(?:'[^']*'|\"[^\"]*\")|\S+")
+_ASSIGNMENT_RE = re.compile(r"^[\w.-]+=")
+# A root a listed path can start from, which stands for no folder to compare.
+_PLAN_ALIAS_RE = re.compile(r"^\{(?:project_root|planwise_root|plan_path)\}/*")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
-_SPRINT_FOLDER_RE = re.compile(r"(?:^|/)Sprint-(\d{2})(?=[-/])")
+# A folder, so a last component with an extension, such as ``Sprint-NN-retro.md``, is none.
+_SPRINT_FOLDER_RE = re.compile(r"(?:^|/)Sprint-(\d{2})(?=/|-[^/]*/|-[^/.]*$)")
 _TASK_NUMBER_RE = re.compile(r"-(\d+)\s*$")
 _ORCHESTRATION_SUFFIX = "-Orchestration.md"
 
@@ -657,43 +653,201 @@ def _check57_depends_on_layers_disagree(context) -> list:
     return findings
 
 
+def _norm_folder(text: str) -> str:
+    return os.path.normcase(os.path.normpath(text))
+
+
+def in_own_tree(prefix: str, *, own_tree, task_dir) -> bool:
+    """True when ``prefix``, the text of a path before its ``Sprint-NN`` folder, can name the
+    folder that holds the task's sprint folders. An empty prefix does. A ``.`` or ``..`` prefix
+    is read from the task's folder. Any other prefix must be that folder or end it on a
+    component boundary. A missing ``own_tree`` or ``task_dir`` counts a prefix as the own
+    tree where it cannot be compared."""
+    if not prefix:
+        return True
+    if prefix in (".", "..") or prefix.startswith(("./", "../")):
+        if task_dir is None:
+            return True
+        tree = own_tree if own_tree is not None else "."
+        return _norm_folder(os.path.join(task_dir, prefix)) == _norm_folder(tree)
+    if own_tree is None:
+        return True
+    tree, head = _norm_folder(own_tree), _norm_folder(prefix)
+    return tree == head or tree.endswith(os.sep + head)
+
+
+def _is_spaced_path(text: str, *, own_tree, task_dir) -> bool:
+    """True when ``text`` is one path that holds spaces. It ends in an extension or a slash, no
+    later word starts an argument or a sprint folder or holds a pattern character, and no two words
+    hold a sprint folder. A
+    spaced folder name above the sprint folder must belong to the own tree. Without one, the first
+    word is a folder and no script."""
+    words = text.split()
+    if len(words) < 2 or not _PATH_END_RE.search(words[-1]):
+        return False
+    if any(_ARGUMENT_START_RE.match(word) or _SPRINT_FOLDER_RE.match(word) or _PATTERN_CHAR_RE.search(word)
+           for word in words[1:]):
+        return False
+    if sum(1 for word in words if _SPRINT_FOLDER_RE.search(word)) > 1:
+        return False
+    sprint = _SPRINT_FOLDER_RE.search(text)
+    if sprint is not None and " " in text[:sprint.start()]:
+        prefix = _PLAN_ALIAS_RE.sub("", text[:sprint.start()])
+        return own_tree is not None and in_own_tree(prefix, own_tree=own_tree, task_dir=task_dir)
+    return "/" in words[0] and not _FILE_EXTENSION_RE.search(words[0])
+
+
+def _command_words(command: str, *, own_tree, task_dir):
+    """The words of ``command``. A quoted path with spaces in it stays one word."""
+    for token in _QUOTED_WORD_RE.findall(command):
+        quoted = _ASSIGNMENT_RE.sub("", token).strip("'\",;")
+        if _is_spaced_path(normalise_path(quoted), own_tree=own_tree, task_dir=task_dir):
+            yield quoted
+            continue
+        for word in token.split():
+            yield _ASSIGNMENT_RE.sub("", word.strip("'\",;")).strip("'\"")
+
+
+def row_path_words(cells, *, own_tree=None, task_dir=None) -> list:
+    """The paths of a Required Context row. A code span that holds a space, such as a command,
+    gives its words that look like a path, each without a leading ``name=``. A span that is one
+    path, as ``_is_spaced_path`` reads it, keeps its spaces."""
+    paths = []
+    for path in _row_paths(cells):
+        if " " not in path or _is_spaced_path(path, own_tree=own_tree, task_dir=task_dir):
+            paths.append(_ASSIGNMENT_RE.sub("", path))
+            continue
+        words = _command_words(path, own_tree=own_tree, task_dir=task_dir)
+        paths.extend(_clean_path(word) for word in words
+                     if looks_like_path(word)
+                     or _is_spaced_path(normalise_path(word), own_tree=own_tree, task_dir=task_dir))
+    return paths
+
+
+def cross_sprint_reads(own_sprint: str, rows, *, own_tree=None, task_dir=None) -> list:
+    """``[(row index, path, sprint)]`` for each distinct path of ``rows``, a list of cell lists,
+    that lies under a ``Sprint-NN`` folder of the own plan tree with a number other than
+    ``own_sprint``. A path with a placeholder, a glob, a regex operator or a URL is skipped."""
+    reads, seen = [], set()
+    for index, cells in enumerate(rows):
+        for path in row_path_words(cells, own_tree=own_tree, task_dir=task_dir):
+            bare = _PLAN_ALIAS_RE.sub("", path)
+            other = _SPRINT_FOLDER_RE.search(bare)
+            if other is None or other.group(1) == own_sprint or _UNRESOLVED_RE.search(bare):
+                continue
+            tail = posixpath.normpath(bare[other.start():].lstrip("/"))
+            if tail in seen or not in_own_tree(bare[:other.start()], own_tree=own_tree, task_dir=task_dir):
+                continue
+            seen.add(tail)
+            reads.append((index, path, other.group(1)))
+    return reads
+
+
+def _refs_value(lines):
+    """The ``Cross-Sprint Refs`` value of a task file's header: the text of its line and of the
+    list lines under it, without HTML comments. None when the header has no such line."""
+    value = None
+    for _number, line in _outside_comments(_header_fields(lines)):
+        if value is None:
+            if _CROSS_SPRINT_REFS_RE.match(line):
+                value = [_CROSS_SPRINT_REFS_RE.sub("", line)]
+        elif _LIST_LINE_RE.match(line):
+            value.append(line)
+        elif line.strip():
+            break
+    return None if value is None else "\n".join(value)
+
+
+def _listed_paths(value: str, *, own_tree, task_dir) -> list:
+    """The paths a ``Cross-Sprint Refs`` value writes, in a code span or outside one. A value
+    that starts with ``None`` writes none."""
+    if _NONE_VALUE_RE.match(value):
+        return []
+    paths = row_path_words([value], own_tree=own_tree, task_dir=task_dir)
+    for word in _LIST_SEPARATOR_RE.split(_CODE_SPAN_RE.sub(" ", value)):
+        word = word.strip("`'\":*<>").rstrip(".")
+        if word.startswith("_") and word.endswith("_"):
+            word = word.strip("_")
+        if looks_like_path(word):
+            paths.append(_clean_path(word))
+    return paths
+
+
+def _tree_tail(path: str, *, own_tree, task_dir):
+    """``path`` from its ``Sprint-NN`` folder on, when it is a path of the own tree, else None."""
+    sprint = _SPRINT_FOLDER_RE.search(path)
+    if sprint is None:
+        return None
+    prefix = _PLAN_ALIAS_RE.sub("", path[:sprint.start()])
+    if not in_own_tree(prefix, own_tree=own_tree, task_dir=task_dir):
+        return None
+    return posixpath.normpath(path[sprint.start():].lstrip("/"))
+
+
+def _lists_path(value: str, path: str, *, own_tree=None, task_dir=None) -> bool:
+    """True when a ``Cross-Sprint Refs`` value names ``path``, a path of the own tree. A value
+    that holds ``path`` whole does, whatever text touches it, unless it starts with ``None``. A
+    path it writes with a ``Sprint-NN`` folder must be of the own tree too and read the same from
+    that folder on. A shorter spelling, such as a file name or an ``Outputs/`` path, must end
+    ``path``."""
+    target = _tree_tail(path, own_tree=own_tree, task_dir=task_dir)
+    if target is None:
+        return False
+    # No path or name character before it, and none that makes a longer file name after it.
+    whole = rf"(?<![A-Za-z0-9./-]){re.escape(path)}(?!_*[A-Za-z0-9-]|\.[A-Za-z0-9]|/)"
+    if not _NONE_VALUE_RE.match(value) and re.search(whole, value):
+        return True
+    for listed in _listed_paths(value, own_tree=own_tree, task_dir=task_dir):
+        if _SPRINT_FOLDER_RE.search(listed):
+            if _tree_tail(listed, own_tree=own_tree, task_dir=task_dir) == target:
+                return True
+        elif paths_meet(target, posixpath.normpath(listed)):
+            return True
+    return False
+
+
 def _check58_cross_sprint_read_without_refs_field(context) -> list:
     """Check 58 -- a Required Context row names a path under another sprint's folder, and the
-    task header has no ``**Cross-Sprint Refs:**`` field (Reviewer Check 138). The task-file
-    template makes that field conditional on exactly this trigger. Input: each task file's
-    header block, and the paths named in every cell of its ``## Required Context`` rows. The
-    task's own sprint is the ``Sprint-NN`` folder in its path under the plan root, and a row
-    path is cross-sprint when its own ``Sprint-NN`` folder carries another number. A path with
-    a placeholder, a glob, a regex operator or a URL is skipped. One finding per distinct
-    path. WARNING, because the field is a navigation aid and the dependency itself is Check
-    57's and the ``Depends On`` prefix checks' concern. A task whose path holds no
-    ``Sprint-NN`` folder is skipped, because its own sprint is unknown. It cannot see a field
-    that is present but does not list the file, a cross-sprint read cited without a
-    ``Sprint-NN`` folder in the path, or a path that names a sprint by something other than
-    that folder.
+    task header's ``**Cross-Sprint Refs:**`` field is missing or does not list it (Reviewer
+    Check 138). The task-file template makes that field conditional on such a read. Input: each
+    task file's header block, and the paths named in every cell of its ``## Required Context``
+    rows. ``cross_sprint_reads`` picks the paths: the task's own sprint is the ``Sprint-NN``
+    folder in its path under the plan root, and another plan's ``Sprint-NN`` folder is no
+    cross-sprint read. The field's value is its line and the list lines under it, without HTML
+    comments. ``_lists_path`` decides what it lists. A value that starts with ``None``, a Task ID
+    or prose lists none. One finding per distinct path. WARNING, because the field is a navigation aid and the dependency itself
+    is Check 57's and the ``Depends On`` prefix checks' concern. A task whose path holds no
+    ``Sprint-NN`` folder is skipped, because its own sprint is unknown. It cannot see a
+    cross-sprint read cited without a ``Sprint-NN`` folder in the path, or a path that names a
+    sprint by something other than that folder.
     """
     findings = []
+    root = Path(context.plan_root).resolve()
     for rel, lines in _task_files(context):
         own = _SPRINT_FOLDER_RE.search(rel)
-        if own is None or any(_CROSS_SPRINT_REFS_RE.match(ln) for _n, ln in _header_fields(lines)):
+        if own is None:
             continue
-        seen = set()
-        for number, line, cells, _header in _required_context_rows(lines):
-            for path in _row_paths(cells):
-                other = _SPRINT_FOLDER_RE.search(path)
-                if other is None or other.group(1) == own.group(1) or _UNRESOLVED_RE.search(path) or path in seen:
-                    continue
-                seen.add(path)
-                findings.append(_finding(
-                    check=58, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
-                    message=(
-                        f"This Required Context row names {path!r} under Sprint-{other.group(1)}, "
-                        f"and the task header has no **Cross-Sprint Refs:** field. The template "
-                        "requires the field whenever Required Context cites a cross-sprint file. "
-                        "Add it, and keep the producer's Task ID in Depends On "
-                        "(task-file-and-tracking-requirements.md, Reviewer Check 138)"
-                    ),
-                ))
+        value = _refs_value(lines)
+        rows = list(_required_context_rows(lines))
+        own_tree, task_dir = os.path.join(str(root), rel[:own.start()]), str((root / rel).parent)
+        reads = cross_sprint_reads(
+            own.group(1), [cells for _number, _line, cells, _header in rows],
+            own_tree=own_tree, task_dir=task_dir)
+        for index, path, sprint in reads:
+            if value is not None and _lists_path(value, path, own_tree=own_tree, task_dir=task_dir):
+                continue
+            number, line = rows[index][:2]
+            lack = ("the task header has no **Cross-Sprint Refs:** field" if value is None
+                    else "the **Cross-Sprint Refs:** field does not list it")
+            findings.append(_finding(
+                check=58, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                message=(
+                    f"This Required Context row names {path!r} under Sprint-{sprint}, and {lack}. "
+                    "The template requires the field to list each cross-sprint file that Required "
+                    "Context cites. List the file there, and keep the producer's Task ID in "
+                    "Depends On (task-file-and-tracking-requirements.md, Reviewer Check 138)"
+                ),
+            ))
     return findings
 
 

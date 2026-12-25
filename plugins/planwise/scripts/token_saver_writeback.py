@@ -22,8 +22,9 @@ It also writes one `**Measured:**` footer under the Required Context table:
 the date, the command, the model and the bytes-per-token ratio the rows were
 priced with, so a reader can re-check any row. The date moves only when a row
 cell or the footer's own text changes.
-It never changes a `Role` cell. It names each one that holds no `READ`, `EDIT`
-or `CREATE`, in every task file of a named task's session folder.
+It changes one kind of `Role` cell: `READ (plan-time estimate)` becomes `READ`
+on a row it measured. It names each cell that holds no `READ`, `EDIT` or
+`CREATE`, in every task file of a named task's session folder.
 
 Those derived figures live in `token_saver_derived`: the session surface, the
 task-list and Sprint Plan re-rolls, and the Write-Set sizes. The functions that
@@ -65,6 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 from markdown_parser import (
+    PLAN_TIME_FLAG,
     extract_headings,
     numbered_heading_index,
     retried_cells,
@@ -861,6 +863,7 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
     file_idx = next((i for i, c in enumerate(header) if c.startswith("file")), None)
     kib_idx = _col(header, ("kib",))
     tok_idx = _col(header, _TOKEN_HEADERS)
+    role_idx = _col(header, ("role",))
     if file_idx is None or kib_idx is None or tok_idx is None:
         report["left"].append({"file": where, "row": "table",
                                "reason": "no File, KiB or ~Tokens column "
@@ -890,6 +893,9 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
                       _fmt_kib(price["bytes"]), f"row {n} KiB")
             _set_cell(buf, report, task_path, row_idx, tok_idx, cells,
                       _fmt_k(price["tokens"]), f"row {n} ~Tokens")
+            # A measured row is no estimate, wherever the resolver found its file.
+            if role_idx is not None and " ".join(cells[role_idx].split()) == f"READ {PLAN_TIME_FLAG}":
+                _set_cell(buf, report, task_path, row_idx, role_idx, cells, "READ", f"row {n} Role")
             if price["span"]:
                 report["spans"].append({"file": where, "row": n,
                                         "resolved": price["span"]})
@@ -1074,7 +1080,7 @@ def format_write_report(report: dict) -> str:
         out.append(f"Write-Set rows sized from their task's output share ({len(report['shares'])}):")
         out.extend(f"  {s['file']} row {s['row']}: {s['path']}" for s in report["shares"])
         out.append("  To pin a plan-time size, cite the path in the task's Required Context with the role "
-                   "CREATE (plan-time estimate) and a seed size in the KiB and ~Tokens cells. "
+                   f"CREATE {PLAN_TIME_FLAG} and a seed size in the KiB and ~Tokens cells. "
                    "The Write-Set row then takes that figure, "
                    "and the seed counts in that task's Context subtotal.")
     if report["spans"]:

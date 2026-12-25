@@ -165,11 +165,163 @@ class TestCheck49DiffMatcherWithoutCounts(unittest.TestCase):
     def test_wrong_line_is_skipped(self):
         self.assertEqual(_lint(49, _task(verification=_verification(after=f"# WRONG {self.BAD}"))), [])
 
+    def test_good_with_counted_union(self):
+        union = (
+            "{ git diff --name-only 1bc4e0a -- a.md; "
+            "git ls-files --others --exclude-standard -- a.md; } | sort -u | wc -l"
+        )
+        text = _task(verification=_verification(after=f"{self.BAD}\n{union}"))
+        self.assertEqual(_lint(49, text), [])
+
 
 class TestCheck50BaseGate(unittest.TestCase):
     NUMSTAT = "git diff --numstat $X_BASE -- a.md"
     RESOLVE = "git cat-file -e $X_BASE"
     COUNT = "git diff --name-only $X_BASE -- a.md | wc -l"
+    UNTRACKED = "git ls-files --others --exclude-standard -- a.md"
+    UNION = "{ git diff --name-only $X_BASE -- a.md; " + UNTRACKED + "; }"
+
+    def _findings(self, after):
+        return _lint(50, _task(verification=_verification(before=self.RESOLVE, after=after)))
+
+    def test_good_listing_that_spans_the_files(self):
+        for after in (
+            f"{self.NUMSTAT}\n{self.UNION} | sort -u | wc -l",
+            f"{self.NUMSTAT}\n{self.UNION} | sort -u",
+            f"{self.UNION} | sort -u | wc -l",
+            f"{self.NUMSTAT}\ngit diff --name-only $X_BASE -- a.md",
+            f"{self.NUMSTAT}\ngit diff --name-only $X_BASE -- a.md | sort",
+            f"{self.NUMSTAT}\n{self.UNION} 2>/dev/null | sort -u",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(self._findings(after), [])
+
+    def test_bad_listing_that_is_dropped_or_filtered(self):
+        for after in (
+            "{ " + self.UNTRACKED + "; } | wc -l",
+            f"{self.UNION} | sort -u | grep -v b.md",
+            "git diff --name-only $X_BASE -- a.md | grep -v b.md",
+            "{ git diff --name-only $X_BASE -- a.md | grep -v b.md; " + self.UNTRACKED + "; } | sort -u",
+            "git diff --name-only $X_BASE -- a.md > /dev/null",
+            f"{self.UNION} | sort -u >list.txt",
+            f"{self.UNION} > list.txt",
+        ):
+            with self.subTest(after=after):
+                findings = self._findings(f"{self.NUMSTAT}\n{after}")
+                self.assertEqual(len(findings), 1)
+                self.assertIn("spanned-file count", findings[0]["message"])
+
+    def test_good_listing_beside_redirects_and_placeholders_that_hide_nothing(self):
+        for after in (
+            f"{self.UNION} 2>&1 | sort -u",
+            f"{self.UNION} | sort -u | uniq -c",
+            f"{self.UNION} | sort -u | wc -l | tr -d ' '",
+            "git diff --name-only $X_BASE -- <write paths> | grep -c .",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(self._findings(f"{self.NUMSTAT}\n{after}"), [])
+
+    def test_bad_listing_written_to_a_file_or_thinned(self):
+        for after in (
+            f"{self.UNION} | sort -u>list.txt",
+            f"{self.UNION} | sort -u -o list.txt",
+            f"{self.UNION} | sort -uo list.txt",
+            f"{self.UNION} | sort --output=list.txt",
+            f"{self.UNION} | sort -u | uniq -u",
+            f"{self.UNION} | sort -u | uniq -d",
+            f"{self.UNION} | sort -u | grep -vc b.md",
+            "git diff --name-only $X_BASE -- a.md | grep -v a.md | wc -l",
+            "git diff --name-only $X_BASE -- a.md | wc -l > n.txt",
+        ):
+            with self.subTest(after=after):
+                findings = self._findings(f"{self.NUMSTAT}\n{after}")
+                self.assertEqual(len(findings), 1)
+                self.assertIn("spanned-file count", findings[0]["message"])
+
+    def test_a_literal_commit_id_is_a_base(self):
+        for after in ("git diff --numstat 1bc4e0a -- a.md", "git diff --numstat 1bc4e0a..HEAD -- a.md"):
+            with self.subTest(after=after):
+                findings = self._findings(after)
+                self.assertEqual(len(findings), 1)
+                self.assertIn("spanned-file count", findings[0]["message"])
+        counted = "git diff --numstat 1bc4e0a -- a.md\ngit diff --name-only 1bc4e0a -- a.md"
+        self.assertEqual(self._findings(counted), [])
+        self.assertEqual(self._findings("git diff --numstat main -- a.md"), [])
+
+    def test_good_count_behind_a_stage_that_keeps_every_line(self):
+        listing = "git diff --name-only $X_BASE -- a.md"
+        for after in (
+            f"{listing} | tr -d '\\r' | wc -l",
+            f"{listing} | sed 's#^#  #' | sort -u",
+            f"{self.UNION} | sed -E 's/x/y/g' | tee /dev/stderr | wc -l",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(self._findings(f"{self.NUMSTAT}\n{after}"), [])
+
+    def test_bad_stage_that_can_drop_a_line(self):
+        listing = "git diff --name-only $X_BASE -- a.md"
+        for after in (
+            f"{listing} | tr -d '\\n' | wc -l",
+            f"{listing} | tr '\\n' ' ' | wc -l",
+            f"{listing} | tr -d '[:space:]' | wc -l",
+            f"{listing} | sed '/a.md/d' | wc -l",
+            f"{listing} | sed -n 's/a/b/p' | wc -l",
+            f"{listing} | sed 's/a/b/;/b/d' | wc -l",
+            f"{listing} | head -n 0 | wc -l",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(len(self._findings(f"{self.NUMSTAT}\n{after}")), 1)
+
+    def test_printed_listing_that_shows_no_span(self):
+        for after in (
+            "git diff --name-only $X_BASE -- vendor/   # expect empty",
+            f"{self.UNION} | sort -u   # expect empty",
+            "git diff --name-only -- a.md",
+            "git diff --cached --name-only -- a.md",
+        ):
+            with self.subTest(after=after):
+                findings = self._findings(f"{self.NUMSTAT}\n{after}")
+                self.assertEqual(len([f for f in findings if f["command"] == self.NUMSTAT]), 1)
+
+    def test_good_printed_listing_that_names_its_files(self):
+        for after in (
+            "git diff --name-only $X_BASE..HEAD -- a.md",
+            "git diff --name-only 1bc4e0a -- a.md   # expect: a.md",
+            f"{self.UNION} | sort -u   # printed: the files the diff spans",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(self._findings(f"{self.NUMSTAT}\n{after}"), [])
+
+    def test_good_count_behind_a_prefixed_stage_or_a_quoted_angle(self):
+        listing = "git diff --name-only $X_BASE -- a.md"
+        for after in (
+            f"{listing} | LC_ALL=C sort | wc -l",
+            f"{self.UNION} | LC_ALL=C sort -u | wc -l",
+            f"{listing} | sed 's/^/> /' | sort -u",
+            f"{listing} | sed 's/^/->/' | wc -l",
+            f'{listing} | sed "s/^/> /" | wc -l',
+            f"{listing} | sed 's/^/\\>/' | sort -u",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(self._findings(f"{self.NUMSTAT}\n{after}"), [])
+
+    def test_bad_prefixed_filter_or_redirect_after_a_quoted_word(self):
+        listing = "git diff --name-only $X_BASE -- a.md"
+        for after in (
+            f"{listing} | LC_ALL=C grep -v a.md | wc -l",
+            f"{listing} | sed 's/^/> /' > list.txt",
+        ):
+            with self.subTest(after=after):
+                self.assertEqual(len(self._findings(f"{self.NUMSTAT}\n{after}")), 1)
+
+    def test_messages_name_the_union_and_the_section_that_pins_it(self):
+        for check, after in ((49, TestCheck49DiffMatcherWithoutCounts.BAD), (50, self.NUMSTAT)):
+            with self.subTest(check=check):
+                text = _task(verification=_verification(before=self.RESOLVE, after=after))
+                message = _lint(check, text)[0]["message"]
+                self.assertIn("spanned-file count", message)
+                self.assertIn("{ git diff --name-only <base-sha> -- <paths>; git ls-files", message)
+                self.assertIn("gate-diff-baseline-pinning.md, §8.5", message)
 
     def test_bad_base_without_resolve_step(self):
         findings = _lint(50, _task(verification=_verification(after=f"{self.NUMSTAT}\n{self.COUNT}")))

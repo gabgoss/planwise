@@ -43,9 +43,11 @@ Check all four before a gate ships:
 > ```
 > The same rule binds a task file's Verification Commands block. Its `**Working directory:**` line is the declared base, and `.` (the repo root) is the default. A block that mixes a repo-root tool path with a bare `Outputs/` or `../` path leaves no base that satisfies both.
 >
+> A path whose first segment is an alias runs only when a shell expands it. Write the path from the declared base, or declare `NAME=<path>` in a bash fence of the task file and write `$NAME`. A Write-Set legend and a prose definition reach no shell.
+>
 > Trap 4 is the cheapest of the four to catch and the easiest to miss, because the anchor reads correctly in the task file it was drafted beside.
 
-Traps 1 and 2 are enforced by `scripts/lint_verification_gates.py`: Check 3 (`_check3_bre_ere_and_line_count_absorption`) flags a `grep -c` count measured as occurrences, and Check 14 (`_check14_context_window_counted`) flags a `-B`/`-A`/`-C` window piped into a count. Trap 4 is enforced by `scripts/lint_gate_checks_plan.py`. Check 27 flags a Signoff anchor path that does not resolve from the declared cwd. Check 34 flags a Verification Commands path that does not resolve from the declared `**Working directory:**`, and a block that mixes a repo-root path with a bare `Outputs/` or `../` path and declares no base. Trap 3 has no linter coverage — run it by hand at scaffold close.
+Traps 1 and 2 are enforced by `scripts/lint_verification_gates.py`: Check 3 (`_check3_bre_ere_and_line_count_absorption`) flags a `grep -c` count measured as occurrences, and Check 14 (`_check14_context_window_counted`) flags a `-B`/`-A`/`-C` window piped into a count. Trap 4 is enforced by `scripts/lint_gate_checks_plan.py`. Check 27 flags a Signoff anchor path that does not resolve from the declared cwd. Check 34 flags a Verification Commands path that does not resolve from the declared `**Working directory:**`, and a block that mixes a repo-root path with a bare `Outputs/` or `../` path and declares no base. Check 87 in `scripts/lint_gate_checks_aliases.py` flags a path that starts with an alias no shell expands. Trap 3 has no linter coverage — run it by hand at scaffold close.
 
 ### 10.9 Read the command as a program — four more mismatches between mechanism and claim
 

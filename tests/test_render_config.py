@@ -51,10 +51,7 @@ def spy(monkeypatch):
     seen = []
 
     def record(*args, **kwargs):
-        if "config" in kwargs:
-            seen.append(kwargs["config"])
-        else:
-            seen.append(args[4] if len(args) > 4 else MISSING)
+        seen.append(kwargs.get("config", MISSING))
         return real(*args, **kwargs)
 
     monkeypatch.setattr(sp, "render_all", record)

@@ -256,7 +256,7 @@ In loop mode only the one popped item is set IN_PROGRESS. After that write, run 
 
    > **Placement decision needed:** destination `{path}` would be created under `{rule-file or content tree}`. Confirm the file belongs there before delegating.
 
-   Read the `gate_scope:` lines too. Each names a `## Verification` or Acceptance Criteria gate that asserts on a folder the item's `## Files Touched` table does not name. Before Route B, rewrite that gate over the item's own files, or mark the folder reading as printed. A line on an empty reading with no positive control asks for one more step: add its control beside the gate, over the gate's paths plus one known-dirty path. Name each rewrite in `Reason:`, also under automation, where it needs no prompt.
+   Read the `gate_scope:` lines too. Each names a `## Verification` or Acceptance Criteria gate that asserts on a folder the item's `## Files Touched` table does not name. Before Route B, rewrite that gate over the item's own files, or mark the folder reading as printed. A line on an empty reading with no positive control asks for one more step: add its control beside the gate, over the gate's paths plus one known-dirty path. Name each rewrite in `Reason:`, also under automation, where it needs no prompt. The `--id` report also runs the item's Verification gates and their controls from the project root, read-only commands and `Grep` and `Glob` calls only. It adds a `gate_scope:` line for a gate whose file set is empty or whose path does not exist, for an expect-zero gate with no runnable control that reads its stated value, and for a stated pre-edit count that the live run contradicts. Rewrite each such gate before Route B, and record the measured `pre-edit:` value and a runnable control beside it. The `gate_run:` line counts the gates that ran; `not run` means that nothing checked them.
 
    **Promotion exemption.** An item is exempt from the `placement` verdict when an archived lesson names it in `promoted-to:` and that lesson's `promotion-target:` includes `rule`. The script finds the owning lessons under `{lessons_dir}` and `{lessons_dir}/Archive` and reports them in the block; `promote-batch` already decided the placement of such an item, and its existing-rule check chose between extending a rule and writing a new one. The exemption covers any destination tree.
 
@@ -361,6 +361,7 @@ Task {
     Build command: {build-command-from-config, left empty when build_commands.default is empty}
     Scoped rules (content to honour): {per the scoped_rules block's inject_form: "content" = the content of each file in rules_to_inject; "paths" = each file's absolute path with "Read each one before your first edit"; or "none"}
     Cross-cutting audit candidates (in-scope by default): {list extracted from BLI cross-cutting sections, or "none identified" if absent}
+    Execution: run every command in the FOREGROUND with a timeout up to 600000 ms, and never background one. List a command that can run longer under Deferred: in the Fix Report.
 }
 ```
 
@@ -368,7 +369,13 @@ A backlog item whose deliverable edits the permission configuration is not a Rou
 
 **Result handling:**
 - If fix-agent returns status FIXED → proceed to Phase 5 (verify + approve)
-- If fix-agent returns status BLOCKED → report blocker to user, offer to route to Session Planning (Route C)
+- If fix-agent returns status BLOCKED → report blocker to user, offer to route to Session Planning (Route C). Name each file it changed: those edits stay in the tree
+- If fix-agent returns neither status (a turn-limit stop, or a wait on a background command), or status PARTIAL → the main session finishes the item:
+  1. Stop each background command the return names, by its task or process id.
+  2. Measure the landed state read-only (`references/agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.17.6).
+  3. With no landed edit, treat the return as BLOCKED. Its last line is the blocker.
+  4. Otherwise finish the item's remaining steps here. Run the build command when the config names one. Then go to Phase 5 and run its `## Verification`.
+  5. Fix here what Phase 5 would return to the agent. Never resume the agent.
 
 ### Route B: Task List
 
@@ -428,7 +435,7 @@ authors the plan.
 
 **After Route A (Direct Fix):**
 
-1. Show the diff:
+1. Run each command the Fix Report lists under `Deferred:` (`references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.27.2). Fix a failure and run it again. Do not go to step 4 while one fails or is unfinished. Show the diff:
    ```bash
    git diff --stat
    ```
@@ -601,7 +608,7 @@ For the accepted candidate set — the gate below applies per candidate, the han
 1. Dispatch `backlog-preflight` once in `file` mode, one block per candidate. It runs the pre-filing re-verification gate above, so a candidate that no longer holds returns as a retirement.
 2. Dispatch `backlog-planner` once per `HOLDS` block, named `planner-{id-or-label}`.
 3. On a `QUESTIONS` return, brief the user and ask each question per the Question briefing of `references/backlog-creation-process.md` §5, with the context that its File row names. Then send the answers with `SendMessage` to the planner's dispatch name (`references/backlog-creation-process.md` §5).
-4. Dispatch `backlog-author` once in `file` mode after the last planner returns. It files the batch and regenerates the index. It sets no status: a status change runs through `update_backlog.py --status` here. Then run the post-author index check, `generate_backlog_index.py --check`, per `references/backlog-creation-process.md` § 7 Constraints.
+4. Run the gate check of `references/backlog-creation-process.md` § 8 on each design. Then dispatch `backlog-author` once in `file` mode after the last planner returns. It files the batch and regenerates the index. It sets no status: a status change runs through `update_backlog.py --status` here. Then run the post-author index check, `generate_backlog_index.py --check`, per `references/backlog-creation-process.md` § 7 Constraints.
 
 > [!constraint] At most 8 per dispatch
 > One foreground dispatch takes at most 8 candidates. A set over 8 runs as several, per `references/backlog-creation-process.md` § 7 Constraints, with one step 4 check at the end.

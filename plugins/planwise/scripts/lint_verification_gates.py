@@ -74,20 +74,47 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
+from dispatch_preflight import (
+    _SESSION_ID,
+    depends_entries,
+    header_field,
+    named_producers,
+    runs_on,
+    step_key,
+    write_targets,
+)
 from lint_gate_checks_commands import (
     _EMPTY_EXPECT_RE,
     _WORDED_EXPECT_RE,
     _Expectation,
     _grep_digit_escape_as_letter,
     _is_absence_gate,
+    _is_task_file,
+    _norm,
     _parse_expectation,
 )
-from lint_gate_checks_plan import _gate_bases
+from lint_gate_checks_plan import _gate_bases, _lines, _output_paths, _repo_root
+from lint_gate_checks_verify import _session_state_reader
 from lint_gate_git_policy import git_refusal, hardened_git_argv_env
 from lint_gate_glob_tool import measured_value as glob_tool_measured_value
 from lint_gate_glob_tool import parse_glob_call, run_glob_call
+from lint_gate_grep_tool import (
+    grep_call_files,
+    grep_call_scope,
+    locate_relative_path,
+    name_filter,
+    parse_grep_call,
+    run_grep_call,
+    saw_no_file,
+    shell_grep_files,
+    shell_grep_scope,
+    translate_posix_classes,
+)
 from lint_gate_grep_tool import measured_value as grep_tool_measured_value
-from lint_gate_grep_tool import parse_grep_call, run_grep_call, translate_posix_classes
+
+# The note grammar holds the deferral phrases, so that each is written once.
+from lint_gate_notes import DEFERRAL_RE as _PRE_EDIT_DEFERRAL_RE
+from lint_gate_notes import control_status, parse_control, run_control, shell_stages
 from lint_gate_tool_calls import (
     GLOB_FOLDER_LED_MESSAGE,
     GLOB_TOOL_CALL_RE,
@@ -268,6 +295,10 @@ class ExtractedCommand:
     result: dict | None = None
     resolved: str = ""
     resolve_refusal: str = ""
+    # A marker line written above this command. ``annotation`` holds it too.
+    above: str = ""
+    # The bold block label above the command's fence names it an invariant.
+    label_names_invariant: bool = False
 
     @property
     def executed_text(self) -> str:
@@ -391,6 +422,57 @@ def _quote_closes_in_fence(lines: list, index: int) -> bool:
     return False
 
 
+def _is_labelled(command) -> bool:
+    """True when a command already has its own annotation: a trailing comment, a
+    line below it or a marker above it that records a value, carries the marker or
+    states an expectation. A prose comment is not one."""
+    note = _note_for(command)
+    return bool(
+        _PRE_EDIT_RE.search(note)
+        or _BASELINE_RE.search(note)
+        or _INVARIANT_MARKER_RE.search(note)
+        or _states_expectation(note)
+        or _EXPECT_WORDING_RE.search(note)
+    )
+
+
+def _attach_comment(previous, stripped: str, held: str) -> str:
+    """Give a standalone comment line of a fence to its command, and return the
+    marker text still held for the next command. ``previous`` is the command above,
+    or a backlog item gate of the same shape, or None.
+
+    A comment annotates the command above it. A line that opens with the
+    ``invariant:`` marker belongs to the command below it when no command
+    precedes it, or when the command above has its own annotation. The comment
+    lines under a held marker go with it.
+    """
+    marker = _INVARIANT_MARKER_RE.match(stripped.lstrip("#").lstrip(" *"))
+    if held or (marker and (previous is None or _is_labelled(previous))):
+        return f"{held} {stripped}".strip()
+    if previous is not None:
+        if previous.annotation == previous.above:
+            previous.annotation = f"{stripped} {previous.above}".strip()
+        elif _INVARIANT_MARKER_RE.search(stripped):
+            previous.annotation = f"{previous.annotation} {stripped}"
+    return held
+
+
+def _take_held(command, held: str) -> str:
+    """Give ``command`` the marker text written above it. Returns the empty
+    string, which clears what was held."""
+    if held:
+        command.annotation = command.above = held
+    return ""
+
+
+def _close_held(previous, held: str) -> str:
+    """At the end of a fence, give marker text with no command below it to the
+    command above. Returns the empty string, which clears what was held."""
+    if held and previous is not None:
+        previous.annotation = f"{previous.annotation} {held}".strip()
+    return ""
+
+
 def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
     """Extract every command from one markdown file."""
     rel = _relative_name(path, plan_root)
@@ -406,6 +488,12 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
     # would be linted as a command of its own.
     open_lines: list = []
     open_start = 0
+    # A marker line waiting for the command below it, and whether the label of
+    # the open fence names its gates invariants. Neither outlives its fence.
+    held = ""
+    label_named = fence_named = False
+    # How many commands were found before the open fence.
+    fence_start = 0
 
     lines = text.split("\n")
     for number, raw in enumerate(lines, start=1):
@@ -421,31 +509,37 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
                 command = _build_command(joined, rel, path, open_start, fence_block)
                 open_lines = []
                 if command is not None:
+                    held = _take_held(command, held)
+                    command.label_names_invariant = fence_named
                     found.append(command)
                     previous = command
                 continue
             if stripped.startswith("```"):
                 in_fence = False
                 fence_block = None
+                # A prose line can clear ``previous``, so read the fence's own list.
+                held = _close_held(found[-1] if len(found) > fence_start else None, held)
                 previous = None
                 continue
             if not stripped:
                 continue
             if section == _SECTION_EXIT_CRITERIA:
                 if stripped.startswith("#"):
-                    # A standalone comment line annotates the gate above it,
-                    # as it does in an After block. Only a line that records a
-                    # pre-edit value or states an expectation does: a prose
-                    # comment would turn a command with no stated expectation
-                    # into a gate.
+                    # A standalone comment line annotates a gate, as it does
+                    # in an After block. Only a line that records a pre-edit
+                    # value, states an expectation or carries the marker does: a
+                    # prose comment would turn a command with no stated
+                    # expectation into a gate.
                     if (
-                        previous is not None
-                        and not previous.annotation
-                        and (_PRE_EDIT_RE.search(stripped) or _parse_expectation(stripped) is not None)
+                        _PRE_EDIT_RE.search(stripped)
+                        or _INVARIANT_MARKER_RE.search(stripped)
+                        or _parse_expectation(stripped) is not None
                     ):
-                        previous.annotation = stripped
+                        held = _attach_comment(previous, stripped, held)
                     continue
                 commands = _exit_criterion_commands(line, rel, path, number)
+                if commands:
+                    held = _take_held(commands[0], held)
                 found.extend(commands)
                 previous = commands[-1] if commands else None
                 continue
@@ -453,9 +547,9 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
                 continue
             if stripped.startswith("#"):
                 # A standalone comment line annotates the command above it --
-                # this is where a recorded pre-edit value lives.
-                if previous is not None and not previous.annotation:
-                    previous.annotation = stripped
+                # this is where a recorded pre-edit value lives. A marker line
+                # may belong to the command below instead.
+                held = _attach_comment(previous, stripped, held)
                 continue
             if _scan(line).unterminated and _quote_closes_in_fence(lines, number - 1):
                 open_lines = [line]
@@ -463,6 +557,8 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
                 continue
             command = _build_command(line, rel, path, number, fence_block)
             if command is not None:
+                held = _take_held(command, held)
+                command.label_names_invariant = fence_named
                 found.append(command)
                 previous = command
             continue
@@ -500,19 +596,24 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
                 pending_block = (
                     BLOCK_BEFORE if label.group(1).lower() == "before" else BLOCK_AFTER
                 )
+                bold = _BOLD_SPAN_RE.match(stripped)
+                label_named = bool(bold and _INVARIANT_NAME_RE.search(bold.group()))
                 continue
 
         if stripped.startswith("```"):
             in_fence = True
             previous = None
+            fence_start = len(found)
             if section == _SECTION_VERIFICATION:
                 # A fenced block claims the label above it, once. A block with
                 # no label -- an illustrative aside inside the same section --
                 # carries no Before/After identity and is not a gate.
                 fence_block = pending_block
                 pending_block = None
+                fence_named = label_named
             else:
                 fence_block = BLOCK_EXIT_CRITERION
+                fence_named = False
             continue
 
         if section == _SECTION_EXIT_CRITERIA:
@@ -526,6 +627,8 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
             found.extend(commands)
             previous = commands[-1] if commands else None
 
+    # A fence the file never closes ends with the file.
+    _close_held(found[-1] if len(found) > fence_start else None, held)
     return found
 
 
@@ -541,13 +644,21 @@ def extract_commands(plan_root) -> list:
         if not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            commands.extend(extract_file_commands(path, plan_root))
         except (OSError, UnicodeDecodeError):
             continue
-        found = _extract_from_file(path, plan_root, text)
-        _substitute_variables(found, text)
-        commands.extend(found)
     return commands
+
+
+def extract_file_commands(path, plan_root) -> list:
+    """Return every command one markdown file states a gate for, with its
+    declared variables substituted. Raises OSError or UnicodeDecodeError when
+    the file cannot be read."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    found = _extract_from_file(path, Path(plan_root), text)
+    _substitute_variables(found, text)
+    return found
 
 
 def _is_native_call(command_text: str) -> bool:
@@ -573,12 +684,15 @@ def _substitute_variables(commands: list, text: str) -> None:
             command.resolved = resolved
 
 
+_REFUSAL_TAIL = ", so it was not run and this gate could not be checked"
+
+
 def _refused(detail: str) -> dict:
     """Build the one refusal shape, so every path reports refusal identically."""
     return {
         "executed": False,
         "disposition": DISPOSITION_UNCERTAIN,
-        "reason": f"{detail}, so it was not run and this gate could not be checked",
+        "reason": f"{detail}{_REFUSAL_TAIL}",
     }
 
 
@@ -769,12 +883,17 @@ class LintContext:
 
     def base_of(self, command) -> Path:
         """The folder ``command`` runs from, and the folder a check reads its
-        target from: the one Check 34 resolves for the command's Verification
-        Commands section, else the plan root."""
-        if command.path not in self.bases:
-            self.bases[command.path] = _gate_bases(command.path, self.plan_root)
-        default, by_line = self.bases[command.path]
-        return by_line.get(command.line, default) or self.plan_root
+        target from."""
+        return self.base_at(command.path, command.line)
+
+    def base_at(self, path: Path, line: int) -> Path:
+        """The folder a gate on ``line`` of ``path`` runs from: the one Check 34
+        resolves for that line's Verification Commands section, else the plan
+        root."""
+        if path not in self.bases:
+            self.bases[path] = _gate_bases(path, self.plan_root)
+        default, by_line = self.bases[path]
+        return by_line.get(line, default) or self.plan_root
 
     def markdown_files(self) -> list:
         """Every markdown file in the plan tree, for checks that read siblings."""
@@ -890,6 +1009,11 @@ def none_ran(context: LintContext) -> bool:
     return bool(total) and not checked
 
 
+def placeholder_gates(context: LintContext) -> list:
+    """The gates that are never run because their command holds an authoring slot."""
+    return [c for c in context.commands if c.is_gate and c.is_placeholder]
+
+
 def coverage_line(context: LintContext) -> str:
     """Say how many gates the executor actually ran, in one line.
 
@@ -898,17 +1022,23 @@ def coverage_line(context: LintContext) -> str:
     be confused: ``checked`` counts gates that ran, ``refused`` counts gates
     the allowlist turned away. When gates exist and none ran, the line starts
     with ``NOT CHECKED``.
+
+    A gate whose command holds an authoring slot is never run and is in no
+    count above, so the line ends with the number of those gates. Such a gate
+    never makes the line start with ``NOT CHECKED``.
     """
     total, checked = gate_counts(context)
+    skipped = len(placeholder_gates(context))
+    tail = f"; {skipped} placeholder gates not run." if skipped else "."
     if not context.execute:
-        return f"Coverage: execution disabled; {total} gates not run."
+        return f"Coverage: execution disabled; {total} gates not run{tail}"
     refused = total - checked
     if total and not checked:
         return (
             f"Coverage: NOT CHECKED -- 0 of {total} gates ran; {refused} refused. "
-            "Derive the verification gates by hand."
+            f"Derive the verification gates by hand{tail}"
         )
-    return f"Coverage: checked {checked} of {total} gates; {refused} refused."
+    return f"Coverage: checked {checked} of {total} gates; {refused} refused{tail}"
 
 
 # ---------------------------------------------------------------------------
@@ -921,6 +1051,8 @@ def coverage_line(context: LintContext) -> str:
 # reads only fenced blocks and lowercase shell verbs. A ``Grep`` or ``Glob``
 # call on its own line in a fenced gate block is extracted, and the executor
 # decides it in-process (``lint_gate_grep_tool``, ``lint_gate_glob_tool``).
+# Check 2 is the one check that runs more commands: the controls of the gates
+# it reads, through the same executor.
 # Checks 1, 7 and 66 read the ``result`` the executor already stored on a
 # command in ``_run_gates`` -- they never execute a command themselves, so a
 # refused command they cannot reason about is simply skipped, and its own
@@ -940,28 +1072,50 @@ def coverage_line(context: LintContext) -> str:
 # measurement, so it is accepted too. The note may hold anything except a
 # closing parenthesis. Matching stays case-sensitive.
 _PRE_EDIT_RE = re.compile(r"pre-edit(?:\s*\([^)]*\))?:")
-# A deferral phrase where the measured value belongs records no measurement.
-# It is matched at the start of the text after the ``pre-edit:`` token.
-_PRE_EDIT_DEFERRAL_RE = re.compile(
-    r"\s*(?:measure[ds]?\s+(?:at|during)\s+(?:execution|run[\s-]?time)"
-    r"|(?:at|during)\s+(?:execution|run[\s-]?time)"
-    r"|tbd\b|todo\b|to\s+be\s+(?:measured|determined))",
-    re.IGNORECASE,
-)
 # A gate whose pre-edit reading is empty has never shown that it can see a
 # match: an absence gate that already reads its expected empty result, and a
 # presence gate whose 0 is also what a pattern that can never match reads. A
-# ``control: {value}`` token beside ``pre-edit:`` records the second run, in
-# which the gate found a match that was present. The parenthesised note is
-# optional, as it is on ``pre-edit``.
-_CONTROL_RE = re.compile(r"\bcontrol(?:\s*\([^)]*\))?:\s*(\d+)")
+# control beside ``pre-edit:`` records the second run, in which the gate found
+# a match that was present. ``lint_gate_notes`` reads it. A runnable control
+# runs again in Check 2, so a typed or stale value does not pass.
+_CONTROL_FORMS = (
+    "'control (pattern='…' path='…'): {n}', 'control: `{command}` -> {n}' or "
+    "'control (sample '{line}'): {n}'"
+)
 # The text after the ``pre-edit:`` token, when it records an empty reading.
 _EMPTY_READING_RE = re.compile(
     r"(?i)^\(?\s*(?:0\b|empty|nothing|none\b|no output|no files found|no matches found)"
 )
-_INVARIANT_TOKEN = "invariant:"
-# The token as a whole word, so ``no_invariant:`` does not exempt a presence gate.
-_INVARIANT_WORD_RE = re.compile(r"\binvariant:")
+# The readings of a target that does not exist yet. They are empty too, except
+# on a test runner or a linter, whose reading of an absent file is its own result.
+_ABSENT_START_RE = re.compile(
+    r"(?i)^\(?\s*(?:no such file|no file\b|file not found|(?:file )?does not exist"
+    r"|absent\b|n/?a\b)"
+)
+# The same absence worded later in the reading, such as ``file absent``.
+_ABSENT_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:absent\b|no such file|not found|does not exist|no file\b|no hits?\b"
+    r"|no match(?:es)?\b|prints nothing|ModuleNotFoundError|not yet (?:created|written))"
+)
+# A reading that opens with a number states a count, so a later word about an
+# absence describes what was counted.
+_NUMBER_READING_RE = re.compile(r"^\(?\s*(?:[<>]=?|[≥≤~≈])?\s*\d")
+# Where the reading ends and the expectation begins.
+_READING_END_RE = re.compile(r"(?i)→|->|;|\bexpect\b|\binvariant:")
+# A test runner or a linter named as a program word. A file name that only holds
+# the word, such as ``pytest.ini``, is not one.
+_RUNNER_RE = re.compile(r"(?:^|[\s/])(?:pytest|suite\.py|unittest|ruff)(?![\w.-])")
+# A command that opens with a search or file tool runs no test, whatever it searches for.
+_SEARCH_COMMAND_RE = re.compile(r"^\s*(?:grep|egrep|fgrep|rg|findstr|Grep|Glob|ls|find|wc|cat|test)\b")
+_QUOTED_SPAN_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+# The one marker of a gate that must not move, in any letter case. It is a whole
+# word, so ``no_invariant:`` is no marker.
+_INVARIANT_MARKER_RE = re.compile(r"(?i)\binvariant:")
+# A note or block label that calls a gate an invariant, with or without the marker.
+_INVARIANT_NAME_RE = re.compile(r"(?i)\binvariants?\b")
+_BOLD_SPAN_RE = re.compile(r"\*\*[^*]*\*\*")
+# An expectation in words no number reader parses, such as ``expect: all pass``.
+_EXPECT_WORDING_RE = re.compile(r"(?i:\bexpect:)|\bMUST\b")
 _BASELINE_RE = re.compile(r"baseline:\s*(\d+)", re.IGNORECASE)
 
 _SECTION_ANCHOR_RE = re.compile(r"§(\d+)(?:\.(\d+))?")
@@ -1275,7 +1429,8 @@ def _check1_vacuous_after_gate(context: LintContext) -> list:
     """Check 1 -- a gate whose live pre-edit measurement already satisfies
     its stated expectation cannot tell whether the work happened. Exempt
     when the author marked the gate ``invariant:`` -- ``pre == post`` is the
-    intended outcome there, not a defect.
+    intended outcome there, not a defect. A gate whose note or block label
+    names it an invariant without the marker draws a WARNING, not an ERROR.
 
     Skips a task in a session the Master Plan marks anything but NOT STARTED
     (see ``_session_state_reader``). Once a session has begun, the live tree
@@ -1288,7 +1443,7 @@ def _check1_vacuous_after_gate(context: LintContext) -> list:
     for command in context.commands:
         if command.block != BLOCK_AFTER or command.is_placeholder or not command.is_gate:
             continue
-        if _INVARIANT_TOKEN in _note_for(command):
+        if _INVARIANT_MARKER_RE.search(_note_for(command)):
             continue
         expectation = _parse_expectation(_note_for(command))
         if expectation is None:
@@ -1301,10 +1456,18 @@ def _check1_vacuous_after_gate(context: LintContext) -> list:
                 may_compare = _session_state_reader()
             if not may_compare(command.path):
                 continue
+            near_miss = command.label_names_invariant or bool(
+                _INVARIANT_NAME_RE.search(_note_for(command))
+            )
+            remedy = (
+                "It is called an invariant without the marker: write"
+                if near_miss
+                else "If this value must not move, write"
+            )
             findings.append(
                 make_finding(
                     check=1,
-                    severity=SEVERITY_ERROR,
+                    severity=SEVERITY_WARNING if near_miss else SEVERITY_ERROR,
                     file=command.file,
                     line=command.line,
                     command=command.command,
@@ -1312,7 +1475,9 @@ def _check1_vacuous_after_gate(context: LintContext) -> list:
                         f"This gate's live pre-edit measurement is {measured}, "
                         "which already satisfies its stated expectation -- it "
                         "would pass with zero work done, so it cannot tell "
-                        "whether the work happened"
+                        f"whether the work happened. {remedy} 'invariant:' in "
+                        "place of 'expect' on the annotation line "
+                        "(references/gate-pre-edit-baseline.md section 10.3)"
                     ),
                 )
             )
@@ -1371,47 +1536,195 @@ def _is_presence_gate(note: str) -> bool:
     return bool(_WORDED_EXPECT_RE.search(note)) and not _EMPTY_EXPECT_RE.search(note)
 
 
-def _absence_control_message(subject: str, note: str, reading_start: int):
-    """The Check 2 message for a gate whose measured ``pre-edit:`` reading is
-    empty and that has never shown it can see a match, or None.
+def _empty_reading(reading: str, runner: bool) -> bool:
+    """True when the text after ``pre-edit:`` records no match. A test runner or
+    linter keeps to the plain empty spellings."""
+    text = reading.lstrip()
+    if _EMPTY_READING_RE.match(text):
+        return True
+    if runner:
+        return False
+    if _ABSENT_START_RE.match(text):
+        return True
+    if _NUMBER_READING_RE.match(text):
+        return False
+    return bool(_ABSENT_CLAUSE_RE.search(_READING_END_RE.split(text, maxsplit=1)[0]))
+
+
+def _is_runner_gate(command: str) -> bool:
+    """True when the command runs a test runner or a linter."""
+    if _SEARCH_COMMAND_RE.match(command):
+        return False
+    return bool(_RUNNER_RE.search(_QUOTED_SPAN_RE.sub(" ", command)))
+
+
+def _reads_absent_output(command: str, outputs: list, folder: Path):
+    """The path on the task's Output line that ``command`` names and that does not
+    exist, else None. A token names it when it equals the path or ends with it. A
+    relative token is tested from the first of ``folder`` and its parents that
+    holds the token's first segment. When none holds it, the folder the path is
+    rooted in is unknown, so no claim is made. A token or a path with an
+    expansion, a slot or a wildcard cannot be tested either."""
+    wanted = [
+        _norm(path).rstrip("/") for path in outputs if not any(mark in path for mark in "*{<$")
+    ]
+    for word in command.split():
+        token = _norm(re.sub(r"^\w+=", "", word).strip("'\"`")).rstrip("/")
+        if any(mark in token for mark in "*{<$"):
+            continue
+        output = next((path for path in wanted if token == path or token.endswith("/" + path)), None)
+        if not output:
+            continue
+        target = Path(token)
+        if not target.is_absolute():
+            # A drive-less root path, such as ``/c/repo`` on Windows, names no
+            # place this host can test.
+            if token.startswith("/"):
+                continue
+            base = next(
+                (base for base in (folder, *folder.parents) if (base / target.parts[0]).exists()),
+                None,
+            )
+            if base is None:
+                continue
+            target = base / target
+        if not target.exists():
+            return output
+    return None
+
+
+def _control_runner(context: LintContext, *, path: Path, file: str, line: int,
+                    gate_text: str, may_read):
+    """A callable that runs a gate's control and returns ``(value, reason)``, or
+    None with execution off. The callable returns None once a session that the
+    file covers has started, as ``may_read`` says: the tree then need not hold
+    what the control read."""
+    if not context.execute:
+        return None
+
+    def command_of(text):
+        command = ExtractedCommand(
+            file=file, path=path, line=line, block=BLOCK_AFTER,
+            command=text.replace(_PLUGIN_ROOT_TOKEN, _PLUGIN_ROOT),
+        )
+        # A control reads the variables its file declares, as a gate does.
+        _substitute_variables([command], path.read_text(encoding="utf-8"))
+        return command
+
+    def execute(text, base):
+        return execute_command(command_of(text), plan_root=base)
+
+    def measure(text, result):
+        command = command_of(text)
+        command.result = result
+        return _measured_value(command)
+
+    def run(control):
+        if not may_read(path):
+            return None
+        return run_control(
+            command_of(gate_text).executed_text, control,
+            context.base_at(path, line), execute, measure,
+        )
+
+    return run
+
+
+def _control_message(subject: str, control, run):
+    """``(severity, message)`` for a control that does not show what it states,
+    or None. ``run`` reads a runnable control. It is None with execution off, and
+    it returns None for a control that is not run."""
+    if control.value == 0:
+        return SEVERITY_WARNING, (
+            f"This {subject}'s control run recorded 0, so the control saw nothing; "
+            "run it again with a match present that the gate finds"
+        )
+    if control.form == "bare":
+        return SEVERITY_WARNING, (
+            f"This {subject}'s control is not runnable, so nothing can check its "
+            f"value; write it as {_CONTROL_FORMS}"
+        )
+    found = run(control) if run else None
+    if found is None:
+        return None
+    value, reason = found
+    status = control_status(control, value)
+    if status == "ok":
+        return None
+    stated = f"{'at least ' if control.at_least else ''}{control.value}"
+    if status == "refused":
+        return SEVERITY_UNCERTAIN, (
+            f"This {subject}'s control could not be read: "
+            f"{reason.removesuffix(_REFUSAL_TAIL)}. Run it by hand and check that "
+            f"it reads {stated}"
+        )
+    return SEVERITY_WARNING, (
+        f"This {subject}'s control reads {value} when run, not the stated {stated}; "
+        "run it with a match present and record the value it reads"
+    )
+
+
+def _absence_control_message(
+    subject: str, note: str, reading_start: int, *, runner: bool,
+    absent_output: str | None, run,
+):
+    """``(severity, message)`` of the Check 2 finding for a gate whose measured
+    ``pre-edit:`` reading is empty and that has not shown it can see a match, or
+    None.
 
     Two kinds of gate qualify. An absence gate expects the empty result it
     already reads. A presence gate expects a match, and its empty reading is
     also what a pattern that can never match gives; ``invariant:`` exempts
-    it. Either needs a ``control:`` run in which a match was present. A
-    control of 0 saw nothing and proves nothing."""
-    if not _EMPTY_READING_RE.match(note[reading_start:].lstrip()):
+    it. Either needs a control, a run in which a match was present. A control
+    that reads 0 saw nothing and proves nothing. ``absent_output`` names an
+    Output path the gate reads that does not exist yet, which makes any
+    reading empty."""
+    if absent_output is None and not _empty_reading(note[reading_start:], runner):
         return None
     absence = _is_absence_gate(note)
-    if not absence and (not _is_presence_gate(note) or _INVARIANT_WORD_RE.search(note)):
+    if not absence and (not _is_presence_gate(note) or _INVARIANT_MARKER_RE.search(note)):
         return None
-    control = _CONTROL_RE.search(note)
-    if control is None:
-        if not absence:
-            return (
-                f"This {subject}'s pre-edit reading is empty, the same reading a "
-                "pattern that can never match gives, and it records no control "
-                "run; run it once on a scratch copy of the target with the intended "
-                "line added, and write 'control: {value}' beside 'pre-edit:'"
-            )
-        return (
-            f"This {subject}'s pre-edit reading already equals its expected empty "
-            "result and records no control run; run it once with a match present "
-            "that the gate finds, and write 'control: {value}' beside 'pre-edit:'"
+    control = parse_control(note)
+    if control is not None:
+        return _control_message(subject, control, run)
+    if absent_output is not None:
+        return SEVERITY_WARNING, (
+            f"This {subject}'s target {absent_output} does not exist yet, so its "
+            "pre-edit reading never saw the file, and it records no control run; "
+            "run it once on a scratch file that holds the intended content, and "
+            f"write {_CONTROL_FORMS} beside 'pre-edit:'"
         )
-    if int(control.group(1)) == 0:
-        return (
-            f"This {subject}'s control run recorded 0, so the control saw nothing; "
-            "run it again with a match present that the gate finds"
+    if not absence:
+        return SEVERITY_WARNING, (
+            f"This {subject}'s pre-edit reading is empty, the same reading a "
+            "pattern that can never match gives, and it records no control "
+            "run; run it once on a scratch copy of the target with the intended "
+            "line added, or, when the target does not exist yet, on a scratch "
+            f"file that holds the intended content, and write {_CONTROL_FORMS} "
+            "beside 'pre-edit:'"
         )
-    return None
+    return SEVERITY_WARNING, (
+        f"This {subject}'s pre-edit reading already equals its expected empty "
+        "result and records no control run; run it once with a match present "
+        f"that the gate finds, and write {_CONTROL_FORMS} beside 'pre-edit:'"
+    )
 
 
-def _check2_finding(*, subject: str, note: str, where: str, file: str, line: int, command: str):
+def _check2_finding(
+    *, subject: str, note: str, where: str, file: str, line: int, command: str,
+    absent_output: str | None = None, run=None,
+):
     """The Check 2 finding for one gate or row, or None when its note holds a
-    measured ``pre-edit:`` value. ``subject`` names the kind of gate in the
-    message, and ``where`` says where the annotation may sit."""
+    measured ``pre-edit:`` value and needs no more. ``subject`` names the kind of
+    gate in the message, and ``where`` says where the annotation may sit.
+    ``absent_output`` names an Output path the gate reads that does not exist
+    yet; a test runner or a linter ignores it. ``run`` reads the gate's
+    control."""
+    runner = _is_runner_gate(command)
+    if runner:
+        absent_output = None
     match = _PRE_EDIT_RE.search(note)
+    severity = SEVERITY_WARNING
     if match and _PRE_EDIT_DEFERRAL_RE.match(note, match.end()):
         message = (
             f"This {subject} defers its pre-edit "
@@ -1422,9 +1735,12 @@ def _check2_finding(*, subject: str, note: str, where: str, file: str, line: int
             "counts"
         )
     elif match:
-        message = _absence_control_message(subject, note, match.end())
-        if message is None:
+        found = _absence_control_message(
+            subject, note, match.end(), runner=runner, absent_output=absent_output, run=run
+        )
+        if found is None:
             return None
+        severity, message = found
     else:
         message = (
             f"This {subject} carries no inline pre-edit "
@@ -1434,7 +1750,7 @@ def _check2_finding(*, subject: str, note: str, where: str, file: str, line: int
         )
     return make_finding(
         check=2,
-        severity=SEVERITY_WARNING,
+        severity=severity,
         file=file,
         line=line,
         command=command,
@@ -1596,8 +1912,9 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
     expectation beside a command or a native ``Grep`` or ``Glob`` call. It
     skips an Execution Steps row, because a step may state a value that the
     run itself observes. A gate's annotation is read from the command's
-    trailing comment and the comment line below it together, as every other
-    annotation check reads it. An exit-criterion gate or a Success Criteria
+    trailing comment and the comment line below it together, plus any
+    ``invariant:`` marker line above it, as every other annotation check reads
+    it. An exit-criterion gate or a Success Criteria
     row is read only when it states an expectation, since a comment such as
     "prints the count" gives nothing to check a measurement against. A
     Success Criteria row is read from its own line and the ``#`` line below
@@ -1607,11 +1924,17 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
     A second finding covers an absence gate, whatever its command kind: a Grep
     or Glob call, a single command or a pipeline. When the gate expects an
     empty result and its measured ``pre-edit:`` reading is already empty, the
-    gate has never shown that it can see a match. It then needs a
-    ``control: {value}`` token beside ``pre-edit:``, the value of one more run
-    in which a match was present. A missing control and a control of 0 each
-    draw a WARNING. A gate whose pre-edit reading is not empty needs no
-    control, because that reading already came from a run with a match.
+    gate has never shown that it can see a match. It then needs a control
+    beside ``pre-edit:``, one more run in which a match was present, written so
+    that it can run again: a parameter override, a backticked call or a sample
+    line (``lint_gate_notes``). A missing control, a control of 0 and a control
+    that is not runnable each draw a WARNING. With execution on, the control
+    runs: a reading of 0 or one that differs from the stated value is a WARNING,
+    and a control the executor refuses is UNCERTAIN. A control is not run once a
+    session that its file covers has started, because the tree may hold the
+    work. A gate whose pre-edit
+    reading is not empty needs no control, because that reading already came
+    from a run with a match.
 
     The same finding covers a presence gate, one whose expectation a reading
     of 0 does not satisfy or whose worded expectation is not an empty one
@@ -1619,8 +1942,32 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
     the reading a pattern that can never match gives too, so the gate needs a
     control run on a scratch copy of the target with the intended line added.
     A note that carries ``invariant:`` exempts a presence gate.
+
+    A reading of a target that does not exist, such as ``no such file`` or
+    ``n/a``, is empty too. A gate that names a path on the task's Output line
+    which does not exist, in a session not yet started, is read the same way
+    whatever its reading says. A test runner or a linter is exempt from both.
     """
     findings = []
+    outputs: dict = {}
+    may_compare = None
+
+    def not_started(task_path: Path) -> bool:
+        nonlocal may_compare
+        if may_compare is None:
+            may_compare = _session_state_reader()
+        return may_compare(task_path, covering=True)
+
+    def absent_output(task_path: Path, command_text: str):
+        if task_path not in outputs:
+            outputs[task_path] = (
+                _output_paths(_lines(task_path)) if _is_task_file(task_path) else []
+            )
+        found = _reads_absent_output(command_text, outputs[task_path], task_path.parent.resolve())
+        if found is None:
+            return None
+        return found if not_started(task_path) else None
+
     for command in context.commands:
         if (
             command.block not in _CHECK2_SUBJECTS
@@ -1638,6 +1985,11 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
             file=command.file,
             line=command.line,
             command=command.command,
+            absent_output=absent_output(command.path, command.command),
+            run=_control_runner(
+                context, path=command.path, file=command.file, line=command.line,
+                gate_text=command.executed_text, may_read=not_started,
+            ),
         )
         if finding is not None:
             findings.append(finding)
@@ -1653,6 +2005,11 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
                 file=rel,
                 line=number,
                 command=call_text,
+                absent_output=absent_output(path, call_text),
+                run=_control_runner(
+                    context, path=path, file=rel, line=number, gate_text=call_text,
+                    may_read=not_started,
+                ),
             )
             if finding is not None:
                 findings.append(finding)
@@ -1983,25 +2340,39 @@ def _check7_contradicted_before_baseline(context: LintContext) -> list:
     """Check 7 -- a Before-block gate whose stated baseline disagrees with
     what it measures against the live pre-edit tree. The baseline was
     authored from intent, not from a run.
+
+    Takes Check 66's two guards: a task in a session that has begun is skipped,
+    and a contradiction behind a producer that writes a file the gate reads is
+    a WARNING.
     """
     if not context.execute:
         return []
+    may_compare = None
+    task_files: dict = {}
     findings = []
     for command in context.commands:
         if command.block != BLOCK_BEFORE or command.is_placeholder or not command.is_gate:
             continue
-        match = _BASELINE_RE.search(_note_for(command))
-        if not match:
+        note = _note_for(command)
+        match = _BASELINE_RE.search(note)
+        stated = _leading_int(note, match.start(1)) if match else None
+        if stated is None:
             continue
-        stated = int(match.group(1))
         measured = _measured_value(command)
         if measured is None:
             continue
         if measured != stated:
+            if may_compare is None:
+                may_compare = _session_state_reader()
+            if not may_compare(command.path):
+                continue
+            severity = SEVERITY_ERROR
+            if _producer_may_write(context, command, task_files):
+                severity = SEVERITY_WARNING
             findings.append(
                 make_finding(
                     check=7,
-                    severity=SEVERITY_ERROR,
+                    severity=severity,
                     file=command.file,
                     line=command.line,
                     command=command.command,
@@ -2020,7 +2391,6 @@ def _check7_contradicted_before_baseline(context: LintContext) -> list:
 # separator is read as part of the number (``89,787``), and a decimal or a
 # digit glued to a separator (``2.5``) is not an integer, so it is skipped.
 _LEADING_INT_RE = re.compile(r"\s*(\d{1,3}(?:,\d{3})+|\d+)(?![.,]?\d)")
-_INVARIANT_VALUE_RE = re.compile(r"invariant:")
 
 
 def _leading_int(text: str, start: int):
@@ -2039,8 +2409,9 @@ def _stated_pre_edit(note: str):
 
 def _stated_invariant(note: str):
     """The integer a gate states after ``invariant:``, or None."""
-    match = _INVARIANT_VALUE_RE.search(note)
-    return _leading_int(note, match.end()) if match else None
+    match = _INVARIANT_MARKER_RE.search(note)
+    # The closing ``**`` of a bold marker sits between it and the integer.
+    return _leading_int(note.replace("*", " "), match.end()) if match else None
 
 
 def _on_windows() -> bool:
@@ -2048,8 +2419,6 @@ def _on_windows() -> bool:
     return os.name == "nt"
 
 
-_NOT_STARTED_RE = re.compile(r"NOT[\s_-]*STARTED", re.IGNORECASE)
-_DEPENDS_ON_RE = re.compile(r"^\*\*Depends On:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
 # A Depends On entry that names no producer: empty, or ``none``, ``n/a`` or a
 # dash, followed by the end, whitespace, ``(`` or an HTML comment.
 _NO_PRODUCER_RE = re.compile(r"^(?:$|(?:none|n/a|-+|—|–)(?:$|\s|\(|<!--))", re.IGNORECASE)
@@ -2059,103 +2428,285 @@ _PRODUCER_RE = re.compile(
     r"^(?:cross-session:|cross-sprint:|(?:task\s+)?\d{1,3}\b|[A-Za-z][A-Za-z0-9]*-S\d+-\d+-\d+\b)",
     re.IGNORECASE,
 )
+# A task number or id that prose follows, as ``01: adds the schema`` or
+# ``01 - schema``. A range such as ``01 - 03`` is not one.
+_NOTED_PRODUCER_RE = re.compile(
+    r"^((?:(?:cross-session|cross-sprint):\s*)?(?:task\s+)?"
+    r"(?:[A-Za-z][A-Za-z0-9]*(?:-META)?-S\d+-\d+-\d+|\d{1,3}[a-z]?))"
+    r"(?=\s*:|\s+[-–—]+\s+(?!\d))",
+    re.IGNORECASE,
+)
+# A task file name: ``{session id}-{task number}-{Agent}-{Name}.md``.
+_TASK_NAME_ID_RE = re.compile(rf"^({_SESSION_ID})-(\d+[A-Za-z]?)-")
+# A comment on an Output line can name paths the task does not write.
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+# A root placeholder that opens an Output path.
+_ROOT_PLACEHOLDER_RE = re.compile(r"^\{(?:plugin|project|planwise)_root\}/")
 
 
-def _session_state_reader():
-    """Return a function that says whether Checks 1 and 66 may compare a task's
-    gates with the live tree.
+def _producer_entries(text: str) -> tuple:
+    """``(entries, runs_over)`` of a task file's ``**Depends On:**`` value.
 
-    It reads the Session Completion Tracking tables of the nearest Master Plan
-    and its ``-Master-Plan-Part-N-`` files with the readers
-    ``token_saver_scan`` uses for its COMPLETE-session skip. They
-    are imported here rather than at module load: the import pulls in the
-    Master Plan readers, which only these two checks need. Importing it loads no
-    module that imports this linter, so running the linter as ``__main__``
-    never loads it a second time.
-
-    The function returns True when the task's session row reads NOT STARTED,
-    and False for any other status (COMPLETE, IN PROGRESS, BLOCKED): there the
-    live tree need not hold the pre-task state. A task with no session folder,
-    no Master Plan or no row has no recorded state, so it returns True.
+    ``entries`` holds the entries that name a producer. An entry that starts
+    with ``none``, ``n/a`` or a dash names none, whatever prose follows it, and
+    so does prose of another shape. ``runs_over`` is True when the value
+    continues on the next line, where this reader cannot follow it.
     """
-    from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
-    from token_saver_scan import (
-        find_master_plan,
-        session_key,
-        task_session_key,
-    )
-
-    cache: dict = {}
-
-    def statuses(master_plan: Path) -> dict:
-        if master_plan not in cache:
-            table: dict = {}
-            try:
-                # A row duplicated in a Part file and the main file reads
-                # as the main file's copy.
-                rows = read_plan_tracking_rows(plan_group_files(master_plan))
-            except OSError:
-                rows = []
-            for cells in rows or []:
-                if len(cells) >= 3:
-                    key = session_key(cells[0], cells[1])
-                    if key is not None:
-                        table[key] = cells[2]
-            cache[master_plan] = table
-        return cache[master_plan]
-
-    def may_compare(task_path: Path) -> bool:
-        key = task_session_key(task_path)
-        master_plan = find_master_plan(task_path) if key is not None else None
-        if master_plan is None:
-            return True
-        status = statuses(master_plan).get(key)
-        return status is None or bool(_NOT_STARTED_RE.search(status))
-
-    return may_compare
-
-
-def _split_top_level(value: str) -> list:
-    """Split on ``,`` and ``;`` at parenthesis depth 0 only, so a
-    parenthetical stays with the entry it explains."""
-    items: list = []
-    current: list = []
-    depth = 0
-    for char in value:
-        if char == "(":
-            depth += 1
-        elif char == ")" and depth:
-            depth -= 1
-        elif char in ",;" and not depth:
-            items.append("".join(current))
-            current = []
+    cell, following = header_field(text, "Depends On")
+    entries = []
+    for entry in depends_entries(cell):
+        if _NO_PRODUCER_RE.match(entry):
             continue
-        current.append(char)
-    items.append("".join(current))
-    return items
+        if not named_producers(entry):
+            noted = _NOTED_PRODUCER_RE.match(entry)
+            if noted:
+                entry = noted.group(1)
+            elif not _PRODUCER_RE.match(entry):
+                continue
+        entries.append(entry)
+    return entries, runs_on(following)
 
 
-def _depends_on_producer(path: Path) -> bool:
-    """True when the task's ``**Depends On:**`` names any producer: a task
-    number (``01``, ``01 (writes X)``), a full task id, or a ``cross-sprint:``
-    or ``cross-session:`` entry. An HTML comment is removed first. An entry
-    that starts with ``none``, ``n/a`` or a dash names no producer, whatever
-    prose follows it, and so does any entry of another shape: the ERROR stays."""
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    match = _DEPENDS_ON_RE.search(text)
-    if not match:
-        return False
-    value = _HTML_COMMENT_RE.sub(" ", match.group(1))
-    for item in _split_top_level(value):
-        item = item.strip().strip("`*").strip()
-        if _NO_PRODUCER_RE.match(item):
+def _task_files_by_id(folder: Path, cache: dict) -> dict:
+    """``{(session id, step key): [task files]}`` under ``folder``."""
+    if folder not in cache:
+        index: dict = {}
+        for path in sorted(folder.rglob("*.md")):
+            match = _TASK_NAME_ID_RE.match(path.name)
+            if match and path.parent.name != "Outputs" and _is_task_file(path):
+                index.setdefault((match.group(1), step_key(match.group(2))), []).append(path)
+        cache[folder] = index
+    return cache[folder]
+
+
+def _producer_task_files(task: Path, entry: str, plan_folder: Path, cache: dict):
+    """The task files one Depends On entry names, or None when it does not
+    resolve: it names no task, or a named task has no one file."""
+    found: list = []
+    for _label, session, key in named_producers(entry):
+        if session is None:
+            # A bare task number names a task of the same session folder.
+            hits = [
+                path
+                for (_session, step), paths in _task_files_by_id(task.parent, cache).items()
+                if step == key
+                for path in paths
+                if path.parent == task.parent
+            ]
+        else:
+            hits = _task_files_by_id(plan_folder, cache).get((session, key), [])
+        if len(hits) != 1:
+            return None
+        found.append(hits[0])
+    return found or None
+
+
+def _grep_file_operands(argv) -> list:
+    """The paths a ``grep`` command reads: its file operands and any ``-f``
+    pattern file. A recursive search with no operand reads ``.``."""
+    files: list = []
+    positionals: list = []
+    pattern_given = literal = False
+    tokens = iter(argv[1:])
+    for token in tokens:
+        if literal or token == "-" or not token.startswith("-"):
+            positionals.append(token)
+        elif token == "--":
+            literal = True
+        elif token.startswith("--"):
+            name, separator, value = token.partition("=")
+            if name in ("--regexp", "--file"):
+                value = value if separator else next(tokens, "")
+                pattern_given = True
+                if name == "--file":
+                    files.append(value)
+        else:
+            for index, letter in enumerate(token[1:], 1):
+                if letter in _SHORT_OPTIONS_WITH_ARGUMENT:
+                    value = token[index + 1:] or next(tokens, "")
+                    pattern_given = pattern_given or letter in "ef"
+                    if letter == "f":
+                        files.append(value)
+                    break
+    # Without -e or -f, the first positional is the pattern.
+    files += positionals if pattern_given else positionals[1:]
+    if not files and _has_recursive_flag(argv):
+        files = ["."]
+    return files
+
+
+def _name_admits(regex, anchored: bool):
+    """The file filter of a native tool call, as that tool applies it."""
+    if regex is None:
+        return None
+    return lambda relative: regex.fullmatch(relative if anchored else relative.rsplit("/", 1)[-1]) is not None
+
+
+def _include_admits(argv):
+    """The file filter of ``grep --include=GLOB``, or None without one."""
+    globs = [token.partition("=")[2] for token in argv[1:] if token.startswith("--include=")]
+    if not globs:
+        return None
+    return lambda relative: any(fnmatchcase(relative.rsplit("/", 1)[-1], glob) for glob in globs)
+
+
+def _gate_read_paths(command: ExtractedCommand, base: Path) -> list:
+    """``(path, admits)`` for each file or folder a measured gate reads, the
+    paths from ``base``. ``admits`` says which files under a folder the gate
+    counts, from their path relative to it, or is None when it counts all."""
+    argv = _static_argv(command.executed_text)
+    if not argv:
+        return []
+    tool = argv[0]
+    if tool in _NATIVE_TOOLS:
+        parse = parse_grep_call if tool == "Grep" else parse_glob_call
+        params, _ = parse(argv)
+        if params is None:
+            return []
+        # The same base the in-process tool resolves a relative path against.
+        path = params["path"] or "."
+        if tool == "Grep":
+            admits = _name_admits(params["glob_regex"], params.get("glob_anchored", False))
+        else:
+            admits = _name_admits(params["regex"], params["anchored"])
+        return [((locate_relative_path(path, base) or base) / path, admits)]
+    admits = None
+    if tool == "grep":
+        operands = _grep_file_operands(argv)
+        admits = _include_admits(argv)
+    elif tool in ("wc", "ls"):
+        operands = _positional_tokens(argv) or (["."] if tool == "ls" else [])
+    else:
+        operands = []
+    return [(base / operand, admits) for operand in operands]
+
+
+def _comparable_path(path) -> str:
+    """One spelling for a path on disk, whether or not it exists yet."""
+    return os.path.normcase(os.path.realpath(path)).replace("\\", "/")
+
+
+_OUTPUT_WILDCARD_RE = re.compile(r"[*?\[]")
+_OUTPUT_BRACES_RE = re.compile(r"\{[^{}]*\}")
+
+
+def _output_covers(output: str, read: Path, admits, roots: list, producer_folder: Path,
+                   reads_folder: bool | None = None) -> bool:
+    """True when the ``**Output:**`` path ``output`` writes a file the gate
+    reads at ``read``.
+
+    ``Outputs/`` and ``../`` paths start at the producer's session folder, and
+    any other path at one of ``roots``. A path that holds a folder also covers
+    a longer spelling of itself. A bare file name does not, so it names only
+    the file at a root. A root placeholder is dropped, because ``roots`` holds
+    the folders those names stand for. A folder covers what it holds, with or
+    without a trailing slash. A wildcard or a ``{...}`` placeholder covers every
+    name it can stand for. A file under a folder the gate reads counts only when
+    ``admits`` takes its name. ``reads_folder`` says that ``read`` is a folder,
+    for one the plan has not created yet.
+    """
+    output = _ROOT_PLACEHOLDER_RE.sub("", output)
+    output = _OUTPUT_BRACES_RE.sub("*", output)
+    local = output.startswith(("Outputs/", "../"))
+    anchors = [producer_folder] if local else roots
+    wildcard = _OUTPUT_WILDCARD_RE.search(output) is not None
+    folder = output.endswith("/") or (
+        not wildcard and any((anchor / output).is_dir() for anchor in anchors))
+    target_read = _comparable_path(read)
+    if reads_folder is None:
+        reads_folder = read.is_dir()
+    tail = os.path.normcase(output).replace("\\", "/").rstrip("/")
+    for anchor in anchors:
+        if wildcard:
+            pattern = _comparable_path(anchor) + "/" + tail
+            if fnmatchcase(target_read, pattern):
+                return True
+            fixed = _OUTPUT_WILDCARD_RE.split(pattern, maxsplit=1)[0]
+            if reads_folder and fixed.startswith(target_read + "/"):
+                return True
             continue
-        if _PRODUCER_RE.match(item):
+        target = _comparable_path(anchor / output)
+        if target == target_read:
             return True
+        if folder and target_read.startswith(target + "/"):
+            return True
+        if (reads_folder and target.startswith(target_read + "/")
+                and (folder or admits is None or admits(target[len(target_read) + 1:]))):
+            return True
+    if local or "/" not in tail:
+        return False
+    if wildcard:
+        return fnmatchcase(target_read, "*/" + tail)
+    return f"/{tail}/" in target_read if folder else target_read.endswith("/" + tail)
+
+
+def _producer_outputs(text: str) -> set:
+    """The paths a producer's ``**Output:**`` value writes. ``write_targets``
+    drops a folder that only says where the bare names go, so each such name is
+    joined to it again here."""
+    text = _HTML_COMMENT_RE.sub(" ", text)
+    targets = write_targets(text, keep_locators=True) or set()
+    bare = {name for name in targets if "/" not in name}
+    folders = {name for name in targets if name.endswith("/")}
+    joined = {folder + name for folder in folders for name in bare}
+    return (write_targets(text) or set()) | joined
+
+
+def _output_roots(context: LintContext, command: ExtractedCommand, base: Path) -> list:
+    """The folders an ``**Output:**`` path of this plan can start at."""
+    from lint_gate_checks_layers import _root_places
+    from lint_gate_checks_verify import _lint_project_root
+
+    project_root = _lint_project_root(context.plan_root)
+    roots = [
+        project_root,
+        project_root / _root_places(context.plan_root)[1],
+        context.plan_root,
+        base,
+        _repo_root(command.path),
+    ]
+    return [root for root in roots if root is not None]
+
+
+def _producer_may_write(context: LintContext, command: ExtractedCommand, cache: dict) -> bool:
+    """True when a producer up the task's ``**Depends On:**`` chain writes a
+    file the gate reads, or an entry on that chain resolves to no task file.
+    A task that names no producer, or whose producers write none of the files
+    the gate reads, gives False."""
+    from token_saver_scan import find_master_plan
+
+    base = context.base_of(command)
+    reads = _gate_read_paths(command, base)
+    master_plan = find_master_plan(command.path)
+    plan_folder = master_plan.parent if master_plan else context.plan_root
+    roots = _output_roots(context, command, base)
+
+    queue, seen = [command.path], {command.path}
+    while queue:
+        task = queue.pop()
+        try:
+            text = task.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        entries, runs_over = _producer_entries(text)
+        if runs_over:
+            return True
+        for entry in entries:
+            producers = _producer_task_files(task, entry, plan_folder, cache)
+            if producers is None:
+                return True
+            for producer in producers:
+                if producer in seen:
+                    continue
+                seen.add(producer)
+                queue.append(producer)
+                produced = producer.read_text(encoding="utf-8", errors="replace")
+                if any(
+                    _output_covers(output, read, admits, roots, producer.parent)
+                    for output in _producer_outputs(produced)
+                    for read, admits in reads
+                ):
+                    return True
     return False
 
 
@@ -2175,14 +2726,16 @@ def _check66_stated_value_contradicts_measurement(context: LintContext) -> list:
     Plan marks anything but NOT STARTED -- once a session has begun, the live
     tree need not hold the pre-task state.
 
-    Every contradiction is a WARNING, not an ERROR, when the task's
-    ``**Depends On:**`` names any producer (see ``_depends_on_producer``): the
-    producer may edit the target first, so the stated value may project its
-    edits. A task with no producer keeps ERROR.
+    A contradiction is a WARNING, not an ERROR, when a producer up the task's
+    ``**Depends On:**`` chain writes a file the gate reads (see
+    ``_producer_may_write``): the producer edits the target first, so the stated
+    value may project its edits. An entry that resolves to no task file also
+    gives a WARNING. Every other contradiction keeps ERROR.
     """
     if not context.execute:
         return []
     may_compare = None
+    task_files: dict = {}
     findings = []
     for command in context.commands:
         if command.block not in (BLOCK_BEFORE, BLOCK_AFTER):
@@ -2215,7 +2768,7 @@ def _check66_stated_value_contradicts_measurement(context: LintContext) -> list:
         if not may_compare(command.path):
             continue
         severity = SEVERITY_ERROR
-        if _depends_on_producer(command.path):
+        if _producer_may_write(context, command, task_files):
             severity = SEVERITY_WARNING
         findings.append(
             make_finding(
@@ -2836,7 +3389,7 @@ def _check10_single_term_coverage_count(context: LintContext) -> list:
     for command in context.commands:
         if command.is_placeholder or not command.is_gate:
             continue
-        if _INVARIANT_TOKEN in _note_for(command):
+        if _INVARIANT_MARKER_RE.search(_note_for(command)):
             continue
         stage, stages = _first_grep_stage(command)
         if stage is None or stage[0] != "grep" or len(stages) != 1:
@@ -3633,7 +4186,7 @@ def _check15_anchored_aggregate_threshold(context: LintContext) -> list:
     for command in context.commands:
         if command.is_placeholder or not command.is_gate:
             continue
-        if _INVARIANT_TOKEN in _note_for(command):
+        if _INVARIANT_MARKER_RE.search(_note_for(command)):
             continue
         stage, stages = _first_grep_stage(command)
         if stage is None or stage[0] != "grep" or len(stages) != 1:
@@ -3737,6 +4290,171 @@ def _check16_unscoped_suite_gate(context: LintContext) -> list:
     return findings
 
 
+@dataclass
+class _EmptySet:
+    """A gate that reads no file, and what a task would have to create for it to."""
+
+    reads: list  # (path, admits, reads_folder) for each path the gate names
+    slashed: list  # the --include and --exclude globs that hold a slash
+
+
+def _call_reads(argv, result, base: Path):
+    """The ``_EmptySet`` of a native tool call that read no file, else None."""
+    if result and result.get("executed"):
+        if not saw_no_file(result):
+            return None
+    elif argv[0] != "Grep" or grep_call_files(argv, base)[0] != []:
+        return None
+    if argv[0] == "Grep":
+        scope = grep_call_scope(argv, base)
+    else:
+        params, _ = parse_glob_call(argv)
+        scope = params and (
+            (locate_relative_path(params["path"], base) or base) / params["path"],
+            name_filter(params["regex"], params["anchored"]),
+        )
+    return _EmptySet([(scope[0], scope[1], None)], []) if scope else None
+
+
+def _grep_reads(command: ExtractedCommand, base: Path, roots: list):
+    """The ``_EmptySet`` of a shell ``grep`` stage that reads no file, else None.
+
+    An operand that names nothing under ``base`` is looked for in the task's
+    session folder, where its ``Outputs/`` paths start, and under the parents of
+    ``base``: a gate with no stated folder runs from one of them.
+    """
+    result = command.result
+    if result and result.get("executed") and result.get("returncode") == 0:
+        return None
+    staged = shell_stages(command.executed_text)
+    # After "&&" or ";" the shell may stand in another folder.
+    if staged is None or staged[1]:
+        return None
+    text = staged[0][0]
+    stage = _static_argv(text)
+    if not stage or stage[0] != "grep":
+        return None
+    scope = shell_grep_scope(stage, text=text)
+    if scope is None:
+        return None
+    session = command.path.parent
+    for folder in (base, session, *base.parents):
+        count, missing = shell_grep_files(stage, folder, text=text)
+        if count != 0:
+            return None
+        if not missing:
+            break
+    operands, recursive, admits = scope
+    reads = []
+    for operand, named in operands:
+        for path in dict.fromkeys(root / operand for root in [base, session, *roots]):
+            if path.is_dir():
+                if recursive:
+                    reads.append((path, admits, True))
+            elif named or (recursive and not path.exists()):
+                reads.append((path, admits, not path.exists()))
+    slashed = [
+        token for token in stage[1:]
+        if token.startswith(("--include=", "--exclude=")) and "/" in token.partition("=")[2]
+    ]
+    return _EmptySet(reads, slashed)
+
+
+def _plan_outputs(context: LintContext, is_task_file) -> list:
+    """``(path, session folder)`` for each path a task of the plan writes."""
+    outputs = []
+    for path in context.markdown_files():
+        if path.parent.name != "Outputs" and is_task_file(path):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            outputs.extend((output, path.parent) for output in sorted(_producer_outputs(text)))
+    return outputs
+
+
+def _wildcard_names(output: str, read: Path, roots: list) -> bool:
+    """True when the gate's operand is a wildcard that takes the output's name."""
+    if not _OUTPUT_WILDCARD_RE.search(read.name):
+        return False
+    pattern = os.path.normcase(str(read)).replace("\\", "/")
+    return any(
+        fnmatchcase(os.path.normcase(str(root / output)).replace("\\", "/"), pattern)
+        for root in roots
+    )
+
+
+def _check88_gate_file_set_empty(context: LintContext) -> list:
+    """Check 88 -- a gate whose path or glob admits no file prints the same empty
+    reading as a clean search, so that reading cannot fail. It counts the files a
+    native ``Grep`` or ``Glob`` call read, the files a refused ``Grep`` call's
+    ``path`` and ``glob`` admit, and the files a shell ``grep``'s first stage
+    would read.
+
+    Reads only task files in a session the Master Plan marks NOT STARTED or does
+    not track (see ``_session_state_reader``), and stands down when execution is
+    off. A gate is exempt when a task's ``**Output:**`` line names a file the gate
+    would admit, because the task creates its subject.
+    """
+    if not context.execute:
+        return []
+    task_files: dict = {}
+
+    def is_task_file(path: Path) -> bool:
+        if path not in task_files:
+            task_files[path] = _is_task_file(path)
+        return task_files[path]
+
+    may_compare = outputs = None
+    findings = []
+    for command in context.commands:
+        if command.is_placeholder or not command.is_gate or not is_task_file(command.path):
+            continue
+        argv = _static_argv(command.executed_text)
+        if not argv or argv[0] not in ("grep", *_NATIVE_TOOLS):
+            continue
+        if may_compare is None:
+            may_compare = _session_state_reader()
+        if not may_compare(command.path):
+            continue
+        base = context.base_of(command)
+        roots = _output_roots(context, command, base)
+        empty = (
+            _call_reads(argv, command.result, base)
+            if argv[0] in _NATIVE_TOOLS
+            else _grep_reads(command, base, roots)
+        )
+        if empty is None:
+            continue
+        if outputs is None:
+            outputs = _plan_outputs(context, is_task_file)
+        if any(
+            _output_covers(output, read, admits, roots, folder, reads_folder=is_folder)
+            or _wildcard_names(output, read, roots)
+            for output, folder in outputs
+            for read, admits, is_folder in empty.reads
+        ):
+            continue
+        slashed = "".join(
+            f" The glob in {token} holds a '/', and grep matches it against a base name."
+            for token in empty.slashed
+        )
+        findings.append(
+            make_finding(
+                check=88,
+                severity=SEVERITY_WARNING,
+                file=command.file,
+                line=command.line,
+                command=command.command,
+                message=(
+                    "This gate's path and glob admit no file it can read, so its empty "
+                    f"reading cannot fail: a clean search prints the same.{slashed} Lead a "
+                    "glob that holds a slash with '**/', set 'path' at the folder that holds "
+                    "the files, or use a base-name glob "
+                    "(references/gate-positive-and-mutation-controls.md section 1)"
+                ),
+            )
+        )
+    return findings
+
+
 CHECK_REGISTRY.extend(
     [
         _check1_vacuous_after_gate,
@@ -3759,6 +4477,7 @@ CHECK_REGISTRY.extend(
         _check16_unscoped_suite_gate,
         _check17_glob_folder_led_pattern_with_path,
         _check86_verdict_gate_accepts_fail,
+        _check88_gate_file_set_empty,
     ]
 )
 
@@ -3791,11 +4510,20 @@ from lint_gate_checks_ownset import CHECKS as _OWNSET_CHECKS
 
 CHECK_REGISTRY.extend(_OWNSET_CHECKS)
 
+from lint_gate_checks_aliases import CHECKS as _ALIAS_CHECKS
+
+CHECK_REGISTRY.extend(_ALIAS_CHECKS)
+
 
 # ---------------------------------------------------------------------------
 # CLI
 #
 # Invocation:  python lint_verification_gates.py {plan_root} [--no-execute]
+#                                                [--checks N[,N...]]
+#
+# ``--checks`` keeps only the named checks' findings, for the report lines, the
+# per-check counts and the exit code. A refusal carries no check number, so it
+# is dropped too. The coverage line still counts every gate.
 #
 # Exit codes distinguish the outcomes a caller must be able to tell apart
 # without parsing output text:
@@ -3809,6 +4537,8 @@ CHECK_REGISTRY.extend(_OWNSET_CHECKS)
 #
 # The first line of stdout is always a ``Coverage:`` line. It starts with
 # ``Coverage: NOT CHECKED`` when gates exist and the executor ran none of them.
+# Placeholder gates do not count there. The line ends with their number, and one
+# ``[NOT RUN]`` entry after the findings names each of them.
 # That case exits 4, unless a finding at ERROR exists: an ERROR still exits 2,
 # because the caller should halt on it. The same helper feeds the line and the
 # code, so the two cannot disagree.
@@ -3869,6 +4599,31 @@ def _print_findings(findings) -> None:
         print(f"    {finding['command']}")
 
 
+def _print_placeholder_gates(context: LintContext) -> None:
+    """Name each gate the coverage line counts as a placeholder, so a reader can
+    check it by hand. An entry is not a finding and moves no exit code."""
+    for command in placeholder_gates(context):
+        print(f"[NOT RUN] Placeholder gate: {command.file}:{command.line}")
+        print(f"    {command.command}")
+
+
+def _check_numbers(value: str) -> frozenset:
+    """Read the ``--checks`` value. A number no registered check carries is
+    rejected, because it would give a clean report over checks nobody asked for.
+    Every check function is named ``_check{N}_...``."""
+    known = {
+        int(match.group(1))
+        for check in CHECK_REGISTRY
+        if (match := re.match(r"_check(\d+)_", check.__name__))
+    }
+    parts = [part.strip() for part in value.split(",")]
+    if not all(part.isdecimal() and int(part) in known for part in parts):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a comma-separated list of check numbers this linter runs"
+        )
+    return frozenset(int(part) for part in parts)
+
+
 def main() -> None:
     _use_utf8_stdio()
     try:
@@ -3891,6 +4646,12 @@ def _run_cli() -> None:
         action="store_true",
         help="Disable the read-only executor; only the static checks run",
     )
+    parser.add_argument(
+        "--checks",
+        type=_check_numbers,
+        metavar="N[,N...]",
+        help="Report only the findings of these check numbers",
+    )
     args = parser.parse_args()
 
     plan_root = Path(args.plan_root)
@@ -3899,15 +4660,19 @@ def _run_cli() -> None:
         sys.exit(EXIT_ERROR_PRESENT)
 
     findings, context = _lint(plan_root, execute=not args.no_execute)
+    if args.checks:
+        findings = [finding for finding in findings if finding["check"] in args.checks]
     print(coverage_line(context))
     print(subject_line(context))
 
     if not findings:
         print("No findings.")
+        _print_placeholder_gates(context)
         sys.exit(EXIT_NOT_CHECKED if none_ran(context) else EXIT_NO_FINDINGS)
 
     print(_findings_by_check(findings))
     _print_findings(findings)
+    _print_placeholder_gates(context)
 
     if any(finding["severity"] == SEVERITY_ERROR for finding in findings):
         sys.exit(EXIT_ERROR_PRESENT)

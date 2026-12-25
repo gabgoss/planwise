@@ -33,10 +33,22 @@ from lint_gate_checks_verify import (
     SEVERITY_WARNING,
     _fence_marked,
     _finding,
+    _lint_config,
+    _lint_project_root,
+    _project_root,
+    _session_state_reader,
     _task_files,
     _unfenced,
 )
-from markdown_parser import split_row_cells
+from markdown_parser import ESTIMATE_MARKER_RE, PLAN_TIME_FLAG, split_row_cells
+from token_saver_scan import (
+    _clean_file_cell,
+    find_master_plan,
+    is_command_corpus,
+    resolve_context_path,
+    unresolved_reason,
+)
+from token_saver_writeback import _FOOTER_LABEL, _PATH_HEAD_END_RE, price_row
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*(?:<!--.*)?$")
 _CODE_SPAN_RE = re.compile(r"`[^`]*`")
@@ -59,12 +71,18 @@ _SIZE_HEADER_RE = re.compile(r"\b(?:KiB|KB|bytes|lines)\b", re.IGNORECASE)
 _NUMBER_CELL_RE = re.compile(r"^~?\d[\d,.]*$")
 _DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SOURCE_CMD_RE = re.compile(
-    r"measure_files|\bwc\s+-|\b(?:Grep|grep|Glob|git|python|pytest|suite\.py)\b", re.IGNORECASE
+    r"measure_files|\btoken_saver\.py\b|\bwc\s+-|\b(?:Grep|grep|Glob|git|python|pytest|suite\.py)\b",
+    re.IGNORECASE,
 )
 _SEPARATOR_CELL_RE = re.compile(r"^:?-{2,}:?$")
-# A row that labels its figure a projection describes a file that does not exist yet,
-# so no command can measure it and no measurement date can be stamped.
-_PROJECTED_RE = re.compile(r"\bprojected\b", re.IGNORECASE)
+# The record a command row is priced from: `Dry-run {date}: {command} → {volume}`.
+_DRY_RUN_RE = re.compile(r"\bDry-run\s+\d{4}-\d{2}-\d{2}:", re.IGNORECASE)
+# Row verbs that the record leaves out: it names the pattern family and its scope only.
+_TOOL_VERBS = ("grep", "glob", "read")
+# The two reasons `unresolved_reason` gives when a File cell names a file that is not on disk.
+_ABSENT_REASONS = ("missing", "plan output (not yet created)")
+# A web address, a shortened path and a path with a `<slot>` in it name no one file.
+_NO_ONE_FILE_RE = re.compile(r"://|…|<[^<>]*>")
 
 # --- Check 45: a re-measure instruction without threshold and action (dispatch-preflight-claim-expiry.md §6) ---
 _REMEASURE_RE = re.compile(r"\bre-?measure[sd]?\b", re.IGNORECASE)
@@ -302,43 +320,155 @@ def _states_measured_figure(cells, header) -> bool:
     return False
 
 
+def _resolution_root(plan_root: Path):
+    """The root the write-back resolves a File cell against, or None when no folder names one."""
+    if _lint_config(plan_root) is not None:
+        return _lint_project_root(plan_root)
+    return _project_root(plan_root)
+
+
+def _dated(line: str) -> bool:
+    return _DATE_RE.search(line) is not None and _SOURCE_CMD_RE.search(line) is not None
+
+
+def _command_words(text: str) -> str:
+    return " ".join(text.replace("`", "").split()).casefold()
+
+
+def _dry_run_dates(cell: str, records) -> bool:
+    """True when a ``Dry-run`` record of the section holds the command the row prices."""
+    command = _command_words(_clean_file_cell(cell))
+    verb, _, rest = command.partition(" ")
+    if verb in _TOOL_VERBS and rest:
+        command = rest
+    return any(command in record for record in records)
+
+
+def _file_state(cell, task_path, plan_root, project_root) -> bool | None:
+    """True when the file a File cell names is on disk, False when it is not, and None when
+    the cell names no file: a command, a pattern, a placeholder, a web address or prose."""
+    if is_command_corpus(cell):
+        return None
+    cleaned = _clean_file_cell(cell)
+    # The second spelling drops text after the path, such as `(the first block)`.
+    head = _PATH_HEAD_END_RE.split(cleaned, maxsplit=1)[0]
+    if _NO_ONE_FILE_RE.search(head):
+        return None
+    for text in (cleaned, head):
+        if resolve_context_path(text, task_path, plan_root, project_root) is not None:
+            return True
+    return False if unresolved_reason(cell, project_root) in _ABSENT_REASONS else None
+
+
+def _write_back_prices(cell, task_path, plan_root, project_root) -> bool:
+    try:
+        return price_row(cell, task_path, plan_root, project_root, None)["priced"]
+    except (OSError, ValueError):
+        return False
+
+
+def _figure_finding(rel, number, line, has_date: bool, has_source: bool) -> dict:
+    lacking = " and ".join(
+        part for part, ok in (("a date", has_date), ("a source command", has_source)) if not ok
+    )
+    return _finding(
+        check=44, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+        message=(
+            f"This Required Context row states a measured figure and carries no {lacking} "
+            "beside it. A refresh pass cannot find the figure by search or re-take it "
+            "at dispatch. Stamp it with the measurement date and name the command "
+            "that produced it (dispatch-preflight-claim-expiry.md, \"A Held Plan Re-Takes "
+            "Every Measurement\")"
+        ),
+    )
+
+
 def _check44_figure_without_date_and_source(context) -> list:
     """Check 44 -- a Required Context row states a measured figure (a KiB, byte or line
-    count, or a number in a column headed by one of those units) and the row holds no
-    ISO date or no source command (dispatch-preflight-claim-expiry.md §1). A figure
-    with neither cannot be re-taken when the gate clears. A source command is a
-    measure_files run, a wc, or a named tool such as Grep or git. Advisory, so
-    WARNING. It cannot see a figure stated outside a table, a date that is not the
-    measurement date, or a command that is not the figure's source. A row that
-    carries the word ``projected`` is skipped: its figure is an estimate for a file
-    that does not exist yet. The skip also hides a measured figure on a row that
-    happens to say ``projected``.
+    count, or a number in a column headed by one of those units) with no ISO date or no
+    source command (dispatch-preflight-claim-expiry.md §1). A figure with neither cannot be
+    re-taken when the gate clears. A source command is a measure_files or token_saver.py
+    run, a wc, or a named tool such as Grep or git.
+
+    Three things can date a row. Its own cells can. A ``**Measured:**`` line of the Required
+    Context section dates each row that the write-back prices (``price_row``), and no other
+    row. A ``Dry-run {date}:`` line of that section dates the command row whose command it
+    holds.
+
+    A row with the estimate marker (``markdown_parser.ESTIMATE_MARKER_RE``) states a figure
+    for a file that does not exist yet, so it needs no date. In a session that has not
+    started, or that no Master Plan tracks, the check also reports a row whose file does not
+    exist and carries no marker, and a marked row whose file now exists. It makes neither
+    report about the disk when no folder names a project root.
+
+    Advisory, so WARNING. It cannot see a figure stated outside a table, a date that is not
+    the measurement date, or a command that is not the figure's source. A measured figure on
+    a row that happens to say ``projected`` counts as an estimate.
     """
     findings = []
+    may_compare = _session_state_reader()
+    root = Path(context.plan_root).resolve()
+    named_root = _resolution_root(root)
     for rel, lines in _task_files(context):
+        section = [text for _number, text in _section_lines(lines, ("required context",))]
+        footed = any(text.startswith(_FOOTER_LABEL) and _dated(text) for text in section)
+        records = [
+            _command_words(text[match.start():])
+            for text in section
+            if not text.lstrip().startswith("|") and (match := _DRY_RUN_RE.search(text))
+        ]
+        task_path = root / rel
+        master = find_master_plan(task_path)
+        plan_root = root if master is None else master.parent
+        project_root = named_root or plan_root
         for number, line, cells, header in _required_context_rows(lines):
-            if not _states_measured_figure(cells, header):
-                continue
+            column = next(
+                (i for i, name in enumerate(header) if name.strip("* ").lower().startswith("file")), None
+            )
+            cell = cells[column] if column is not None and column < len(cells) else None
+            # Whether the file is on disk, asked only where the answer can raise a report.
+            state = None
+            if cell is not None and named_root is not None and may_compare(task_path):
+                try:
+                    state = _file_state(cell, task_path, plan_root, project_root)
+                except (OSError, ValueError):
+                    state = None
             row = " ".join(cells)
-            if _PROJECTED_RE.search(_strip_spans(row)):
+            marked = ESTIMATE_MARKER_RE.search(_strip_spans(row)) is not None
+            if marked and state:
+                findings.append(_finding(
+                    check=44, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                    message=(
+                        "This Required Context row is flagged as an estimate, and its file now "
+                        "exists. Drop the flag and re-measure the row "
+                        "(dispatch-preflight-claim-expiry.md, \"A Held Plan Re-Takes Every "
+                        "Measurement\")"
+                    ),
+                ))
+            if marked:
+                continue
+            if state is False:
+                findings.append(_finding(
+                    check=44, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
+                    message=(
+                        "This Required Context row names a file that does not exist, so no command "
+                        "can measure it. Correct the path, or, when a task of this session creates "
+                        f"the file, add {PLAN_TIME_FLAG} after the row's role"
+                    ),
+                ))
+                continue
+            if not _states_measured_figure(cells, header):
                 continue
             has_date = _DATE_RE.search(row) is not None
             has_source = _SOURCE_CMD_RE.search(row) is not None
             if has_date and has_source:
                 continue
-            lacking = " and ".join(
-                part for part, ok in (("a date", has_date), ("a source command", has_source)) if not ok
-            )
-            findings.append(_finding(
-                check=44, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
-                message=(
-                    f"This Required Context row states a measured figure and carries no {lacking} "
-                    "beside it. A refresh pass cannot find the figure by search or re-take it "
-                    "at dispatch. Stamp it with the measurement date and name the command "
-                    "that produced it (dispatch-preflight-claim-expiry.md, \"A Held Plan Re-Takes "
-                    "Every Measurement\")"
-                ),
-            ))
+            if cell is not None:
+                if footed and _write_back_prices(cell, task_path, plan_root, project_root):
+                    continue
+                if is_command_corpus(cell) and _dry_run_dates(cell, records):
+                    continue
+            findings.append(_figure_finding(rel, number, line, has_date, has_source))
     return findings
 
 

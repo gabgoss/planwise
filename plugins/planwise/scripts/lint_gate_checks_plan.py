@@ -12,7 +12,9 @@ the lint context duck-typed -- it reads only ``commands``, ``plan_root`` and
 
 The command-text parsers (``_tokens``, ``_pipelines``, ``_diff_parts``,
 ``_norm``, ``_is_task_file``) come from ``lint_gate_checks_commands``, which
-imports nothing from the linter either, so the import adds no cycle.
+imports nothing from the linter either, so the import adds no cycle. The
+project-root finder comes from ``lint_gate_checks_verify``, the lint base
+module, which imports nothing from this module.
 
 These checks read files the command extractor never opens: a Signoff's anchor
 tables, a sibling task's ``**Output:**`` line, a task file's Verification Commands
@@ -35,6 +37,7 @@ from lint_gate_checks_commands import (
     _pipelines,
     _tokens,
 )
+from lint_gate_checks_verify import _project_root
 
 SEVERITY_ERROR = "ERROR"
 SEVERITY_WARNING = "WARNING"
@@ -1280,6 +1283,8 @@ _PLAN_ID_RE = re.compile(r"^[A-Z]{1,2}\d+$")
 _PLAN_ID_MENTION_RE = re.compile(r"(?<![\w.-])([A-Z]{1,2}\d+)(?![\w-]|\.\w)")
 _REQUIRED_CONTEXT_HEADING_RE = re.compile(r"^##\s+Required Context\b", re.IGNORECASE)
 _ID_TABLE_HEADERS = frozenset({"id", "#"})
+# A markdown link target, without its ``#fragment``.
+_LINK_TARGET_RE = re.compile(r"\]\(([^)#\s]+)")
 
 
 def _outside_fences(lines: list):
@@ -1369,6 +1374,28 @@ def _defines_id(lines: list, ident: str) -> bool:
     return False
 
 
+def _listed_markdown_files(lines: list, task: Path, root: Path, project_root: Path) -> list:
+    """The ``.md`` files the task's ``## Required Context`` section lists. It reads
+    each code span, link target and table cell of the section."""
+    from token_saver_scan import resolve_context_path
+
+    found, inside = [], False
+    for raw in lines:
+        if _H2_RE.match(raw):
+            inside = bool(_REQUIRED_CONTEXT_HEADING_RE.match(raw))
+            continue
+        if not inside:
+            continue
+        cells = _cells(raw.strip()) if raw.strip().startswith("|") else []
+        for candidate in [*_INLINE_CODE_RE.findall(raw), *_LINK_TARGET_RE.findall(raw), *cells]:
+            if ".md" not in candidate.lower():
+                continue
+            path = resolve_context_path(candidate, task, root, project_root)
+            if path is not None and path.suffix.lower() == ".md" and path not in found:
+                found.append(path)
+    return found
+
+
 def _check56_plan_level_id_without_definition(context) -> list:
     """Check 56 -- a task file names a plan-level id (a hypothesis ``H4``, a decision
     ``D2`` or a premise ``PR7``) that only a Master Plan or a plan design file defines
@@ -1378,20 +1405,26 @@ def _check56_plan_level_id_without_definition(context) -> list:
     ``*-Design.md``, ``*-Design-Document.md``, ``*-Design-Spec.md`` and
     ``*-Design-Reference.md``, or a ``-Part-N-`` file of one, in each folder from
     the task's folder up to ``plan_root``. A defining file's ids are the first cells matching
-    ``^[A-Z]{1,2}\\d+$`` in tables whose header's first cell is ``ID`` or ``#``. For
-    each task file, an id is flagged when it is named as a whole word outside fenced
-    blocks, the task's ``## Required Context`` section names none of the files that
-    define it, and the task does not define the id itself (a table row whose first
-    cell is the id, or a line where the id is followed by ``:`` or a dash). The
-    message names the nearest defining file. One finding per task and id, at the
-    first mention. WARNING, because the name may be a coincidence, such as an ``H2``
-    that means a heading. Silent when no defining file is found. It cannot see an id
-    a plan file defines only in prose, an id table whose header's first cell is
-    neither ``ID`` nor ``#``, or a ``Required Context:`` line outside a
-    ``## Required Context`` section.
+    ``^[A-Z]{1,2}\\d+$`` in tables whose header's first cell is ``ID`` or ``#``.
+    It also reads every ``.md`` file that the task's ``## Required Context``
+    section lists, whatever its name. For each task file, an id is flagged when it
+    is named as a whole word outside fenced blocks, the section names none of the
+    files that define it, and neither the task nor a listed file defines the id (a
+    table row whose first cell is the id, or a line where the id is followed by
+    ``:`` or a dash). The message names the nearest defining file. One finding per
+    task and id, at the first mention. WARNING, because the name may be a
+    coincidence, such as an ``H2`` that means a heading. Silent when no defining
+    file is found. It reads a listed file whole, also when the row cites one span
+    of it. It cannot see an id a plan file defines only in prose, an id table whose
+    header's first cell is neither ``ID`` nor ``#``, a ``Required Context:`` line
+    outside a ``## Required Context`` section, or a listed path that does not
+    resolve to a file.
     """
     root = Path(context.plan_root)
+    plan_root = root.resolve()
+    project_root = _project_root(plan_root) or plan_root
     known: dict = {}
+    read: dict = {}
     findings = []
     for path in context.markdown_files():
         if not _is_task_file(path):
@@ -1405,6 +1438,7 @@ def _check56_plan_level_id_without_definition(context) -> list:
         lines = _lines(path)
         rel = _rel(path, root)
         reported = set()
+        listed = None
         for number, text in _outside_fences(lines):
             for match in _PLAN_ID_MENTION_RE.finditer(text):
                 ident = match.group(1)
@@ -1414,6 +1448,13 @@ def _check56_plan_level_id_without_definition(context) -> list:
                 if any(_required_context_names(lines, owner.name) for owner in owners[ident]):
                     continue
                 if _defines_id(lines, ident):
+                    continue
+                if listed is None:
+                    listed = _listed_markdown_files(lines, path.resolve(), plan_root, project_root)
+                    for item in listed:
+                        if item not in read:
+                            read[item] = _lines(item)
+                if any(_defines_id(read[item], ident) for item in listed):
                     continue
                 findings.append(_finding(
                     check=56, severity=SEVERITY_WARNING, file=rel, line=number, command=text,

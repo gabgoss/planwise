@@ -315,7 +315,7 @@ The Sprint Plan template carries a required `## Guardrails` table for this reaso
 [WARNING] Guardrail with no implementing step or no failing gate
 File: {Sprint Plan path} | Location: {Guardrails row, or the Decision/Risk row/sentence with no row}
 Issue: "{promise}" has {no Guardrails row | no implementing step | no failing gate}; nothing implements it or fails when it breaks
-Fix: Add the task step and the gate, or drop the promise and record why in the Change Log, per references/rule-authoring.md §7.6 | Confidence: HIGH
+Fix: Add the task step and the gate. Drop the promise only when a real constraint forces it, and record the constraint and the residual risk in the Change Log, per references/rule-authoring.md §7.6 and references/do-the-hard-things.md | Confidence: HIGH
 ```
 
 ## 8. A Rule That Names a Tool States the Capability, an Instance for Each Actor and the Reason for Each Prohibition

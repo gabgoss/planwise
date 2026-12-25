@@ -21,8 +21,8 @@ Gate the downstream task on the capture snapshot having passed its own gate.
 > ```
 > **After:** *(runner)*
 > ```bash
-> ls Outputs/VGL-FIX-S11-Summary.md
-> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1
+> grep -c 'Summary of VGL-FIX-S11' Outputs/VGL-FIX-S11-Summary.md
+> # pre-edit: no such file; control (sample 'Summary of VGL-FIX-S11'): 1 → expect 1
 > ```
 
 ---

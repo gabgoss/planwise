@@ -32,7 +32,7 @@ rule must survive this edit untouched.
 > **After:** *(runner)*
 > ```bash
 > grep -c 'Names Its Owner' templates/task-file.md   # expect >=1 — the constraint this task adds
-> # pre-edit: 0; control (scratch copy with the line): 1 → expect >=1
+> # pre-edit: 0; control (sample 'Every Verification Command Names Its Owner'): 1 → expect >=1
 > grep -c '_BASE' templates/task-file.md   # the baseline-scoping rule must survive this edit unchanged
 > # pre-edit: 3 → invariant: 3 (this count must NOT move — a revert drops it, a duplicate raises it)
 > ```

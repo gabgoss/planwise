@@ -44,8 +44,9 @@ Output: ``model: <chosen>`` on the first line, then the log line(s).
 
 Exit contract: 0 on a decision, 2 on a usage error or an unreadable input.
 
-What it cannot see: the Required Context rows marked "projected, re-measure at
-dispatch" (step 1 of §1.19). Pass the re-measured figure with ``--input-k``.
+What it cannot see: the Required Context READ rows marked ``(plan-time estimate)``,
+or with the legacy word ``projected`` (step 1 of §1.19). Pass the re-measured
+figure with ``--input-k``.
 It does not run ``--doctor`` itself, and it encodes no project-local model
 policy: only the two shipped sections above.
 """

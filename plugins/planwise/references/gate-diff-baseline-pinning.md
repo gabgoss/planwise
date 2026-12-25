@@ -97,8 +97,12 @@ A scope rule states where a sprint **may** write. Testing it by enumerating the 
 `git diff <commit>` lists tracked paths only, so a never-staged new file never appears in it. A `--name-only` gate over a task that creates a file then reads empty, and a literal reading says the task produced nothing. Every `--name-only` scope, list or count gate therefore takes the union form, which adds the untracked files:
 
 ```bash
-{ git diff --name-only $BASE -- <paths>; git ls-files --others --exclude-standard -- <paths>; } | sort -u
+git -C <repo> cat-file -e <base-sha>^{commit}   # exit 0: the base resolves
+{ git -C <repo> diff --name-only <base-sha> -- <paths>; git -C <repo> ls-files --others --exclude-standard -- <paths>; } | sort -u   # printed: the files the diff spans
+{ git -C <repo> diff --name-only <base-sha> -- <paths>; git -C <repo> ls-files --others --exclude-standard -- <paths>; } | sort -u | wc -l   # expect exactly N
 ```
+
+Checks 21, 49 and 50 accept this block as written, and Check 50 reads the group's `--name-only` listing, counted or printed, as the spanned-file count.
 
 Keep the plain diff for a tracked-only check such as "this file is unchanged". A bare `git status --porcelain -uall` also lists new files, but it stops listing them once a mid-sprint commit holds them. `git add -N` stays the remedy for a pattern-presence content gate only (`gate-baseline-independence.md` §2).
 
@@ -125,7 +129,7 @@ Keep the plain diff for a tracked-only check such as "this file is unchanged". A
 - **What:** Any `git diff` in a task file's Verification Commands or Success Criteria MUST be scoped to a recorded baseline — the sprint's `{ABBREV}_S{NN}_BASE`, or `{ABBREV}_SERIES_BASE` for a whole-series battery — and MUST path-scope with `-- <paths>` rather than by filtering the command's output. A sprint whose first repo-touching task records no baseline at all fails this check for every gate in the sprint, including gates that name a `$..._BASE` operand that is never pinned anywhere. An unpinned gate reads the whole working tree: pre-existing uncommitted work counts against the sprint (false FAIL) and added lines the sprint never wrote are attributed to it (false PASS). A `--name-only` scope, list or count gate MUST also join `git ls-files --others --exclude-standard`, because `git diff <commit>` lists tracked paths only and a never-staged new file reads as absent.
 - **Detection:**
   1. Grep the task file for `git diff`; every hit is a candidate.
-  2. For each hit, assert **(a)** a `$..._BASE` operand is present, **(b)** a `--` path scope is present — a pipe into a path filter does not satisfy this, and **(c)** the operand names a base the sprint's first repo-touching task actually records. Any one absent → ERROR.
+  2. For each hit, assert **(a)** a base operand is present: a `$..._BASE` variable, a `<base-sha>` slot or the recorded commit id typed out, **(b)** a `--` path scope is present — a pipe into a path filter does not satisfy this, and **(c)** the operand names a base the sprint's first repo-touching task actually records. Any one absent → ERROR.
   3. Open that first repo-touching task and confirm it pins the base **before its first edit**, behind a clean-scope precondition (`git status --porcelain -- <write paths>` MUST be empty, else HALT), and records name + value in Recovery Key Findings. Pinned after an edit, or not recorded → ERROR.
   4. On a multi-sprint plan, confirm a `{ABBREV}_SERIES_BASE` is recorded once at the first sprint and **adopted verbatim** by later sprints. A later sprint that re-derives it from its own HEAD → ERROR.
   5. Inspect any scope gate that enumerates forbidden directories rather than asserting the allowed set; the enumerating form permits every directory nobody listed → ERROR.

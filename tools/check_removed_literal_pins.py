@@ -65,6 +65,10 @@ PY, MD = "py", "md"
 # and only for a hit sorted "keep". A test in tests/test_check_removed_literal_pins.py
 # fails on an entry whose module no longer holds its literal.
 KEEP: dict[tuple[str, str], str] = {
+    ("tests/test_derived_surface.py", "CREATE (plan-time estimate)"):
+        "The text is a Role cell the render still writes and a sentence the write-back builds from PLAN_TIME_FLAG.",
+    ("tests/test_estimate_reconcile.py", "CREATE (plan-time estimate)"):
+        "The text is a Role cell value the reconciler still accepts, built from PLAN_TIME_FLAG by the render.",
 }
 
 

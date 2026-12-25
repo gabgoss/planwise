@@ -335,6 +335,15 @@ def test_each_command_reads_the_spec_file_once(tmp_path, capsys, monkeypatch, in
     assert reads == [str(build.spec)]
 
 
+@pytest.mark.parametrize("payload", ["5", '"abbrev"'])
+def test_a_spec_that_is_no_object_is_refused(tmp_path, payload):
+    spec = tmp_path / "spec.json"
+    spec.write_text(payload, encoding="utf-8")
+    result = run_script("keys", "--spec", str(spec))
+    assert result.returncode == 2, (result.stdout, result.stderr)
+    assert "REFUSED: " in result.stdout
+
+
 # A spec that json.loads cannot turn into a value: an integer past the 4,300-digit conversion limit
 # (ValueError), nesting deeper than the recursion limit (RecursionError), and plain malformed text.
 UNPARSEABLE_SPECS = {"huge-int": "1" * 5000, "deep-nesting": "[" * 100000, "bad": "{bad"}
@@ -986,7 +995,7 @@ PLAN_DIR = ("Plans", "OrchardLedger")
 PLAIN_SITES = (f"{META}-Master-Plan", "{Abbrev}-S{XX}-Sprint-Plan")  # the two forms a render prints
 META_SITES = (f"{META}-META-Master-Plan", "{Abbrev}-META-S{XX}-Sprint-Plan")
 META_OUTPUT = f"Outputs/{META}-META-S01-01-01-Parse.md"
-GATE_LINE_RE = re.compile(r"^gate=(\w+) status=(\w+) files=(\d+) ([^\n]*?)(?=\r?$)", re.MULTILINE)
+GATE_LINE_RE = re.compile(r"^gate=([\w-]+) status=(\w+) files=(\d+) ([^\n]*?)(?=\r?$)", re.MULTILINE)
 
 
 def meta_spec(meta=True):
@@ -1029,7 +1038,7 @@ def meta_build(tmp_path, capsys, spec=None, bodies=None):
 
 
 def full_run(build):
-    """Run `build` with all five gates, the index step included."""
+    """Run `build` with all eight gates, the index step included."""
     code = pb.main([arg for arg in build.argv() if arg != "--skip-index"])
     return code, build.capsys.readouterr().out
 

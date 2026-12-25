@@ -88,7 +88,7 @@ def test_meta_full_chain_runs_on_the_renamed_tree_and_exits_0(tmp_path, capsys):
     code, out = full_run(build)
     assert code == 0, out
     found = GATE_LINE_RE.findall(out)
-    assert [g[0] for g in found] == ["estimates", "headings", "deviations", "scan", "index"]
+    assert [g[0] for g in found] == ["estimates", "headings", "deviations", "aliases", "pre-edit", "dependencies", "scan", "index"]
     assert {g[1] for g in found} == {"ok"}, out
     assert {int(g[2]) for g in found} == {len(tree_files(build.root))}
     assert found[0][3] == "sessions=2 tasks=4 failed=0"
