@@ -4,6 +4,7 @@ The built plan comes from a real `build` of a one-session spec. The added sessio
 second session of the sample spec, with its bodies file from the same bodies producer.
 """
 
+import copy
 import json
 import re
 import sys
@@ -96,6 +97,7 @@ def test_add_sessions_writes_the_new_session_and_changes_no_existing_file(grown)
     assert {rel: after[rel] for rel in before} == before
     assert {rel: after[rel] for rel in grown.edited} == grown.edited
     assert f"added {len(added)} files to " in out
+    assert "the status reads READY_TO_EXECUTE" not in out, out  # no dependencies finding, so no status NOTE
     assert [name for name, *_ in GATE_LINE_RE.findall(out)] == list(pb.GATES)
     assert re.search(r"^outside=\d+$", out, re.MULTILINE), out
     assert set(grown.manifest()) == set(hashes) | set(added)
@@ -286,12 +288,62 @@ def test_the_gate_lines_that_name_no_new_file_are_counted_unless_the_gate_could_
                                               "session=S01-02 exit=0: Sprint Plan: session row"]),
         ("deviations", "finding", "A=0 B=0 C=0", ["cannot grade the tree: PlanReadError: bad bytes"]),
         ("headings", "finding", "h2=1 stray=1", ["old/File.md: ## Extra"]),
+        ("pre-edit", "finding", "error=2 warning=0", ["old/Task.md:9: Check 66 ERROR: measures 1",
+                                                      f"{files[0]}:9: Check 66 ERROR: measures 1"]),
         ("scan", "finding", "exit=1", ["src/orchard/ledger.py  (Warn/size)"]),
     ]
     kept, outside = plan_add_sessions.only_new(report, files)
-    assert outside == 2
+    assert outside == 3
     assert [(name, status, len(details)) for name, status, _figures, details in kept] == [
-        ("estimates", "finding", 1), ("deviations", "finding", 1), ("headings", "ok", 0), ("scan", "finding", 1)]
+        ("estimates", "finding", 1), ("deviations", "finding", 1), ("headings", "ok", 0),
+        ("pre-edit", "finding", 1), ("scan", "finding", 1)]
+
+
+def test_an_alias_line_about_an_old_file_is_cut_and_the_gate_reads_ok():
+    files = ["a/b/QZX-S01-02-01-Sonnet-WriteRows.md"]
+    lines = ["old/Task.md:9: A path starts with an alias that no shell expands"]
+    kept, outside = plan_add_sessions.only_new([("aliases", "finding", "aliases=1", lines)], files)
+    assert (outside, kept[0][1], kept[0][3]) == (1, "ok", [])
+
+
+def test_a_pre_edit_warning_on_a_new_file_is_kept_and_reads_ok():
+    files = ["a/b/QZX-S01-02-01-Sonnet-WriteRows.md"]
+    lines = [f"{files[0]}:9: Check 66 WARNING: measures 1", "old/Task.md:9: Check 66 ERROR: measures 1"]
+    kept, outside = plan_add_sessions.only_new([("pre-edit", "finding", "error=1 warning=1", lines)], files)
+    assert (outside, kept[0][1], kept[0][3]) == (1, "ok", lines[:1])
+
+
+@pytest.mark.parametrize("on_new,status", [(True, "finding"), (False, "ok")])
+def test_a_dependencies_error_is_a_finding_only_when_it_names_a_new_file(on_new, status):
+    files = ["a/b/QZX-S01-02-01-Sonnet-WriteRows.md"]
+    lines = [f"{files[0] if on_new else 'old/Task.md'}:9: Check 60 ERROR: no entry"]
+    report = [("dependencies", "finding", "error=1 warning=0", lines)]
+    kept, outside = plan_add_sessions.only_new(report, files)
+    assert (outside, kept[0][1], kept[0][3]) == ((0, status, lines) if on_new else (1, status, []))
+
+
+def test_add_sessions_keeps_the_dependencies_error_on_a_built_task_that_reads_an_added_output(tmp_path, capsys):
+    full = make_spec()
+    full["sprints"][0]["sessions"][1]["tasks"][0]["required_context"].append(
+        {"priority": 2, "path": "src/orchard/parse.py", "kib": 4.0, "tokens_k": 1.5, "purpose": "the parser"})
+    later = copy.deepcopy(full)
+    later["sprints"][0]["sessions"] = later["sprints"][0]["sessions"][1:]
+    every = bodies_set(index_of(tmp_path, full))
+    first = {name: text for name, text in every.items() if name != "QZX-bodies-S01-01.md"}
+    first["QZX-bodies-plan.md"] = bodies_set(index_of(tmp_path, later))["QZX-bodies-plan.md"]
+    build = Build(tmp_path, capsys, first, later)
+    code, out = build.run()
+    assert code == 0, out
+    build.spec.write_text(json.dumps(full), encoding="utf-8")
+    for name in ("QZX-bodies-plan.md", "QZX-bodies-S01-01.md"):
+        (build.bodies / name).write_bytes(every[name].encode("utf-8"))
+    code = pb.main(["add-sessions", "--spec", str(build.spec), "--bodies-dir", str(build.bodies), "--out", str(build.out),
+                    "--config", str(build.config), "--skip-index", "--session", "S01-01"])
+    out = build.capsys.readouterr().out
+    assert re.search(r"^gate=dependencies status=finding ", out, re.MULTILINE), out
+    assert re.search(r"QZX-S01-02-01-[^\n]*: Check 60 ERROR: [^\n]*task QZX-S01-01-01 ", out), out
+    assert re.search(rf"^NOTE: {MASTER}: the status reads READY_TO_EXECUTE", out, re.MULTILINE), out
+    assert code == 1, out
 
 
 def test_a_second_run_refuses_with_exists_and_writes_nothing(grown):

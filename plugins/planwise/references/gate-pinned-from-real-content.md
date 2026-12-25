@@ -153,7 +153,7 @@ A Markdown verdict line's byte form carries emphasis markers between label and v
 A substring pattern answers "does this text occur", not "does this file contain this section", and the plan or reference that introduces a heading is the file most likely to quote it in prose. `gate-absence-and-consistency.md` §8.1 and §8.2 cover scrubbing a token and asserting against the right population.
 
 > [!constraint] Anchor the heading at the start of the line, and record both counts when they differ
-> **Rule.** Test the heading at the start of the line, and on a CRLF file anchor the start of the line and never the end, because a `$` anchor fails before `\r`.
+> **Rule.** Test the heading at the start of the line. On a CRLF file `rg` and `grep` outside Windows never match a `$` anchor before `\r`, while Git Bash `grep` strips the carriage return before it matches. The native `Grep` tool's reading of that anchor has differed between CLI builds. Anchor the start of the line only, or write `\r?$` in a native `Grep` row.
 >
 > 1. **Count per file, not files with a hit.** Only a per-file exact count exposes the extra prose hits.
 > 2. **When the substring count and the anchored count differ, record both beside each other with the cause.** The difference is evidence that the file documents the convention.
@@ -167,7 +167,7 @@ A substring pattern answers "does this text occur", not "does this file contain 
 > grep -cE '^## Index Notes \(harvested ' <plan>.md
 > ```
 
-`scripts/lint_verification_gates.py` Check 12 fires on a pattern that starts with the heading marker and no `^`. Its Check 9 fires on the companion trap in the rule: a `$` anchor with no `\r?` guard, ERROR when the target carries CRLF line endings and WARNING when the target does not exist yet.
+`scripts/lint_verification_gates.py` Check 12 fires on a pattern that starts with the heading marker and no `^`. Its Check 9 reads the companion trap by engine, for shell `grep` and `rg` stages only, and reads no native `Grep` call. An `rg` stage with a `$` anchor and no `\r` guard or `--crlf`, and a shell `grep` stage outside Windows or with `-U` or `--binary`, is an ERROR when the target carries CRLF line endings and a WARNING when the target does not exist yet. A shell `grep` pattern that writes `\r` before the anchor, outside `-P` and `$'...'` quoting, is a WARNING, because `grep` reads it as the letter `r`. A shell `grep` pattern under `-P` or `$'...'` quoting that requires the carriage return is an ERROR where `grep` strips it.
 
 ### 11.6 A post-edit gate is pinned from the file the task's own edits produce
 

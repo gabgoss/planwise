@@ -42,6 +42,7 @@ EQUALS_FORM_FILES = (
     "handlers/backlog.md",
     "handlers/backlog-Part-2-LoopMode.md",
     "handlers/backlog-Part-4-Refine.md",
+    "handlers/backlog-Part-5-CloseAndFollowUp.md",
     "handlers/run.md",
     "references/auto-mode-policy.md",
     "references/backlog-schema.md",

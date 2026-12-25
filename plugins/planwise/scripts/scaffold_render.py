@@ -39,16 +39,23 @@ sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
+from dispatch_preflight import paths_meet
+from lint_gate_checks_layers import (
+    _SPRINT_FOLDER_RE,
+    _clean_path,
+    _row_paths,
+    cross_sprint_reads,
+    row_path_words,
+)
 from lint_plan_strategy import plan_file_cell
+from markdown_parser import PLAN_TIME_FLAG, fence_step, retried_cells, split_row_cells
 from markdown_parser import data_rows as _data_rows
-from markdown_parser import fence_step, retried_cells, split_row_cells
 from markdown_parser import fenced_lines as _fenced
 from markdown_parser import section_span as _section_span
 from read_limits import estimate_tokens
 from scaffold_depends import MASTER_FILE_RE, depends_writeback
 from token_saver_derived import (
     _QUALIFIER_RE,
-    PLAN_TIME_FLAG,
     _names_no_path,
     _write_set_keys,
     joined_outputs,
@@ -67,6 +74,7 @@ from token_saver_derived import (
 from token_saver_scan import (
     _clean_file_cell,
     content_class_for,
+    is_command_corpus,
     substitute_roots,
 )
 from token_saver_writeback import _TOKEN_HEADERS, _fmt_k, _fmt_kib
@@ -1104,10 +1112,32 @@ def role_cell(role, estimated=False):
     return f"{role} {PLAN_TIME_FLAG}" if estimated or role == "CREATE" else role
 
 
+# A bold mark: a `**` pair around a name, with no slash just inside it. Any other `**` is a glob.
+_BOLD_PAIR_RE = re.compile(r"\*\*(?![/\\])([^*]+)(?<![/\\])\*\*")
+
+
+def names_absent_file(path, env):
+    """Whether a row's path names one file or folder that is not on disk.
+
+    A command cell names its own output, `n/a` or `none` names nothing and a
+    pattern names a set, so none of them is one absent file. A session
+    `Outputs/` path is absent, as `role_for` reads it.
+    """
+    # The cell cleaner drops every `**`, so a glob one is kept as `*` before it runs.
+    name = _clean_file_cell(_BOLD_PAIR_RE.sub(r"\1", path).replace("**", "*"))
+    while m := _QUALIFIER_RE.search(name):
+        name = name[:m.start()].rstrip("/")
+    if _names_no_path(path) or is_command_corpus(path) or "*" in name or "?" in name:
+        return False
+    key = role_key(path, env.sprint, env.session, env.project_root)[0]
+    return not os.path.exists(env.project_root / role_spellings(key, env.project_root)[-1])
+
+
 def row_role(row, env):
     if rc_kind(row) == "command":
         return "READ"
-    return role_cell(role_for(row["path"], env.task, env.sprint, env.session, env.project_root))
+    role = role_for(row["path"], env.task, env.sprint, env.session, env.project_root)
+    return role_cell(role, estimated=role == "READ" and names_absent_file(row["path"], env))
 
 
 def header_cells(lines, i):
@@ -1199,6 +1229,51 @@ def self_row(example_rows, env, role_at):
                         _fmt_k(tokens), purpose], role, role_at)
 
 
+def _rc_cells(task):
+    """Each Required Context row of `task` as the cells Check 58 reads paths from: the File cell and the purpose."""
+    return [[row_cell(r), str(r["purpose"])] for r in task["required_context"]]
+
+
+def derived_cross_sprint_refs(task, sprint, session, *, plan_dir=None):
+    """The paths of `task`'s Required Context rows under another sprint's folder of this plan, in row order.
+
+    `plan_dir` is the folder that holds the sprint folders. Without it, a path that names a folder
+    before its `Sprint-NN` one counts as this plan's, unless it is a `./` or `../` path that leaves it.
+    """
+    task_dir = os.path.join(plan_dir or ".", session_dir(sprint, session))
+    reads = cross_sprint_reads(
+        f"{sprint['number']:02d}", _rc_cells(task), own_tree=plan_dir, task_dir=task_dir)
+    return [path for _row, path, _sprint in reads]
+
+
+def cross_sprint_ref_problems(task):
+    """`(entry, reason)` for each `cross_sprint_refs` entry the build refuses: "sprint folder" for one
+    under a `Sprint-NN` folder, "unread" for one that no Required Context row names."""
+    cells = _rc_cells(task)
+    # Whole paths too: an entry can hold a space, which the word split would break.
+    read = [word for row in cells for path in _row_paths(row) for word in (path, *path.split())]
+    read += [path for row in cells for path in row_path_words(row)]
+    problems = []
+    for entry in task.get("cross_sprint_refs", ()):
+        name = _clean_path(entry)
+        if _SPRINT_FOLDER_RE.search(name):
+            problems.append((entry, "sprint folder"))
+        elif not any(paths_meet(name, path) for path in read):
+            problems.append((entry, "unread"))
+    return problems
+
+
+def t_cross_sprint_refs(lines, i, env):
+    """The Cross-Sprint Refs line: the derived paths, then the spec's extra ones. With neither, the line is dropped."""
+    paths = derived_cross_sprint_refs(env.task, env.sprint, env.session, plan_dir=env.plan_dir)
+    paths = dict.fromkeys([*paths, *env.task.get("cross_sprint_refs", ())])
+    if not paths:
+        env.rec.names(env.tmpl, lines[i], "inert")
+        return ([], 1)
+    env.rec.names(env.tmpl, lines[i], "derived")
+    return ([field_sub(lines[i], ", ".join(f"`{path}`" for path in paths))], 1)
+
+
 def t_subtotal(lines, i, env):
     reads = round(sum(r["tokens_k"] for r in env.task["required_context"]) + env.self_k, 1)
     return ([sub_line(lines[i], env, {"R": D(reads), "T": D(env.task["estimate_k"])})], 1)
@@ -1252,7 +1327,7 @@ def _t_size_gate(lines, i, env):
 TASK = [
     H(r"\*\*Token Budget:\*\*", h_field("token_budget", drop_if_absent=True)),
     H(r"\*\*Runs In:\*\*", h_field("runs_in", drop_if_absent=True)),
-    H(r"\*\*Cross-Sprint Refs:\*\*", h_field("cross_sprint_refs", drop_if_absent=True)),
+    H(r"\*\*Cross-Sprint Refs:\*\*", t_cross_sprint_refs),
     H(r"\*\*Blind To:\*\*", h_field("blind_to", drop_if_absent=True)),
     H(r"\*\*Depends On:\*\*", t_depends),
     H(r"\*\*Output:\*\*", t_output),
@@ -1515,10 +1590,12 @@ def render_doc(body, env, handlers, include_optional=()):
     return text.rstrip("\n") + "\n"
 
 
-def render_all(spec, templates_dir=DEFAULT_TEMPLATES, date=None, project_root=None, config=None):
+def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root=None, plan_dir=None,
+               config=None):
     """Return ({relative path: text}, Rec). The spec must already pass lint_spec.
 
     `project_root` (default: the working directory) is where a `Role` cell looks for an output.
+    `plan_dir` is the folder the sprint folders are written into, and the Cross-Sprint Refs line reads it.
     `config` is the loaded project config dict, or None. Each render environment carries it as `config`.
     """
     root = Path(project_root) if project_root else Path.cwd()
@@ -1533,7 +1610,8 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, date=None, project_root=No
 
     def env_for(tmpl, item, **kw):
         e = SimpleNamespace(tmpl=tmpl, rec=rec, spec=spec, item=item, vals=dict(base),
-                            sprint=None, session=None, task=None, project_root=root, config=config)
+                            sprint=None, session=None, task=None, project_root=root, config=config,
+                            plan_dir=str(Path(plan_dir).resolve()) if plan_dir else None)
         for k, v in kw.items():
             setattr(e, k, v)
         return e

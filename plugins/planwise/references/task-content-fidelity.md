@@ -582,24 +582,24 @@ This row type has no size intuition to fall back on, which is why it is the one 
 
 The label decays independently of the file, which is what makes it worse than a stale number: a stale number can be compared against a fresh measurement and found wrong, while "small" stays plausible at any size. Two files carrying the same "full (small)" label routinely differ by 3×.
 
-#### A row citing a same-session output is projected, re-measure at dispatch
+#### A row citing a same-session output carries the plan-time estimate flag
 
-A row can cite a file that an earlier task of the same session produces. The file does not exist at scaffold close, so no measurement can price it. The row carries a projection.
+A row can cite a file that an earlier task of the same session produces. The file does not exist at scaffold close, so no measurement can price it. The row carries an estimate.
 
-Mark that row `projected, re-measure at dispatch`. Never write a split or HALT threshold against its figure. A runner that halts to ask has already spent its dispatch. The orchestrator re-measures before dispatch (`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.19) and decides from three measured numbers:
+Give that row the Role cell `READ (plan-time estimate)`. Older plans mark such a row with the word `projected`, the legacy spelling that readers still accept. Never write a split or HALT threshold against its figure. A runner that halts to ask has already spent its dispatch. The orchestrator re-measures before dispatch (`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.19) and decides from three measured numbers:
 
 - the input bytes of the cited files
 - the dispatched model's window, less the `--doctor` rule surface and the ~54K overhead
 - the expected size of the output
 
-> [!constraint] A threshold against a projected size is a guess
-> WRONG — a HALT threshold written against a projected figure:
+> [!constraint] A threshold against an estimated size is a guess
+> WRONG — a HALT threshold written against an estimated figure:
 > ```markdown
-> | 1 | {same-session output} | ~48 | ~19K | {purpose}. If the total exceeds ~55 KB, HALT and ask for a split. |
+> | 1 | {same-session output} | ~48 | ~19K | READ (plan-time estimate) | {purpose}. If the total exceeds ~55 KB, HALT and ask for a split. |
 > ```
-> CORRECT — the row carries the marker, and the orchestrator decides at dispatch:
+> CORRECT — the row carries the flag and no threshold, and the orchestrator decides at dispatch:
 > ```markdown
-> | 1 | {same-session output}, projected, re-measure at dispatch | ~48 | ~19K | {purpose} |
+> | 1 | {same-session output} | ~48 | ~19K | READ (plan-time estimate) | {purpose} |
 > ```
 
 #### Every Required Context table carries a Measured footer
@@ -630,7 +630,7 @@ A size cell holds a figure and nothing says when, how or at what ratio it was me
   4. **Unmeasured size adjective** — a size adjective appears in a size cell, Purpose column, or Notes-for-Agent line with no measured figure beside it.
   5. **Undated measurement** — the Required Context table has no `**Measured:**` footer, or the footer lacks the date, the command or the ratio.
 - **Detection:**
-  1. For each row naming a file path: run `measure_files.py --model {assigned Agent}` on it and compare against the row's cells. A row marked `projected, re-measure at dispatch` is checked for the marker and is not compared against a live measurement. A row that cites a same-session output without the marker is failure mode 1.
+  1. For each row naming a file path: run `measure_files.py --model {assigned Agent}` on it and compare against the row's cells. A row whose Role cell is `READ (plan-time estimate)`, or a row marked with the legacy word `projected`, is checked for that mark and is not compared against a live measurement. A row that cites a same-session output without either is failure mode 1.
   2. For each row naming a `§` anchor: resolve the heading(s) in the live file, measure the bounded range (to EOF where no next heading exists), and compare.
   3. For each row whose subject is command output: check for a dry-run comment recording scope, returned line count and byte count.
   4. Grep the task file for `\b(small|large|brief|scoped|full)\b` within Required Context rows and Notes-for-Agent; each hit must have a numeric figure on the same line.

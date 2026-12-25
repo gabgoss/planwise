@@ -32,6 +32,8 @@ from typing import ClassVar
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 from markdown_parser import (
+    ESTIMATE_MARKER_RE,
+    PLAN_TIME_FLAG,
     Heading,
     count_cells,
     extract_headings,
@@ -726,6 +728,20 @@ class TestNumberedHeadingIndex(unittest.TestCase):
         h = Heading(2, "## 1. A", "1", "A", 1)
         with self.assertRaises(AttributeError):
             h.number = "2"
+
+
+class TestEstimateMarker(unittest.TestCase):
+    def test_matches_the_flag_and_the_older_word_in_any_case(self):
+        for cell in (PLAN_TIME_FLAG, "READ (Plan-Time Estimate)", "projected, re-measure", "PROJECTED",
+                     "`a/b.md` (projected)", "about 7K projected."):
+            with self.subTest(cell=cell):
+                self.assertTrue(ESTIMATE_MARKER_RE.search(cell))
+
+    def test_does_not_match_a_longer_word_or_the_bare_phrase(self):
+        for cell in ("unprojected", "projected_bytes", "projection", "a plan-time estimate", "READ",
+                     "`Outputs/projected-sizes.md`", "`docs/projected.md`", "`projected.py`", "src/projected/a.py"):
+            with self.subTest(cell=cell):
+                self.assertIsNone(ESTIMATE_MARKER_RE.search(cell))
 
 
 if __name__ == "__main__":

@@ -77,11 +77,19 @@ Commands (run with `python -B`):
         readable file and feeds the Token Saver steps and the index step. --date sets
         every date placeholder.
 
-        After the write, five gates run in this order, and none stops the others:
+        After the write, eight gates run in this order, and none stops the others:
           estimates   `token_saver_scan.main` with --scan --write-estimates, once per
                       session, naming each task file of that session with --task
           headings    `scaffold_plan.check_headings` over the tree
           deviations  `scaffold_deviations.scan` (Class A and B) and `class_c`
+          aliases     the path-alias lint check, so a gate path that starts with an alias
+                      no shell expands is a finding, an ERROR or a WARNING
+          pre-edit    lint Checks 7 and 66, so a stated pre-edit value that the live
+                      file contradicts is a finding. A WARNING alone is ok.
+          dependencies lint Checks 58 and 60, from the same lint run as pre-edit. A Check 60
+                      ERROR, a task that reads another task's file with no Depends On entry
+                      for it, is a finding. A WARNING alone is ok. A finding also sets the
+                      status of each Master Plan this run wrote to PLANNING.
           scan        the Token Saver scan with --config
           index       `generate_plans_index.py --config FILE --write` as a subprocess,
                       because its `main()` takes no argv. --skip-index skips it.
@@ -94,8 +102,9 @@ Commands (run with `python -B`):
         `files` is the number of rendered files the gates were handed. At most 20
         indented detail lines follow a gate line, then `  +<k> more` when cut. The
         figures are `sessions= tasks= failed=` (estimates), `h2= stray=` (headings),
-        `A= B= C=` (deviations), `green= notice= warn= critical= handled= exit=` (scan)
-        and `exit=` (index). `failed` counts the sessions whose write-back exited
+        `A= B= C=` (deviations), `aliases=` (aliases),
+        `error= warning=` (pre-edit and dependencies),
+        `green= notice= warn= critical= handled= exit=` (scan) and `exit=` (index). `failed` counts the sessions whose write-back exited
         non-zero or printed an `ERROR:` line or an unreadable entry, and one detail
         line names each such line. The scan maps its exit code 0 to ok and 1, 2 and 3
         to finding, with the code in the line. The report ends with the lines
@@ -115,10 +124,11 @@ Commands (run with `python -B`):
         bodies. The run writes no existing path, so it has no --force. It refuses a
         rendered path that exists (`EXISTS: <path>`), a session the plan already holds,
         and a spec that renames, renumbers or drops a built session (`MOVED: <path>`).
-        The manifest gains the new files and keeps every earlier hash. The five gates
-        run. The estimates, headings and deviations lines are cut to those that name a
-        new file or report a failed call, and `outside=<n>` counts the rest. The scan
-        and index lines stay whole. A gate line's figures still count the cut lines, so
+        The manifest gains the new files and keeps every earlier hash. The eight gates
+        run. The estimates, headings, deviations, aliases, pre-edit and dependencies lines are cut to those that
+        name a new file or report a failed call, and `outside=<n>` counts the rest. A
+        dependencies line that names a new task as the producer stays too. The
+        scan and index lines stay whole. A gate line's figures still count the cut lines, so
         estimates reads `failed=1` while the Sprint Plan holds no row for the new
         session. A gate that rewrites an existing file gets its bytes put back, and a
         `KEPT: <path>` line says so. The run edits no Sprint Plan and no Master Plan.
@@ -361,7 +371,7 @@ The same renames apply to every link and text, bodies included. A path under
 `Exec-<ABBREV>/` keeps the plain name, because it names the Exec plan of the same
 abbreviation. A longer name such as `<ABBREV>-Master-Plan-Notes.md` stays too. The
 rename runs after the bodies go in, so `keys`, `lint` and the doc ids keep the plain
-names (`MASTER`, `S01`). The manifest paths and the five gates read the meta root.
+names (`MASTER`, `S01`). The manifest paths and the eight gates read the meta root.
 Every command refuses a session whose mode is not DELEGATED and a session
 `Outputs/` file that lacks the prefix `<ABBREV>-META-S<XX>-<YY>-`. An output under
 the plan-level `Meta-<ABBREV>/Outputs/` folder is exempt from the prefix. A relative
@@ -371,7 +381,7 @@ plan keeps its own manifest. Turning `meta` on for a plan already built therefor
 writes a new tree and leaves the old tree and its manifest on disk.
 
 Report. `build` prints, in this order: the `built` line, any SURVIVING and STALE
-lines, any ADDED lines with their `added_since_build=<n>` line, the five gate lines
+lines, any ADDED lines with their `added_since_build=<n>` line, the eight gate lines
 with their detail lines, one delta line per task file, then `fill_remaining=<n>`
 and `exit=<code>`. The ADDED lines are the ones `lint` prints. The delta line reads
   delta task=<doc id> spec=<n> measured=<n>
@@ -869,11 +879,13 @@ def refuse_errors(errors, label, fix):
     print(f"REFUSED: {len(errors)} {label} error(s). Fix: {fix}")
 
 
-def render_core(spec_path, templates_dir, date=None, caps=None, spec=None, project_root=None, config=None):
+def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, project_root=None, plan_dir=None,
+                config=None):
     """Lint the core spec, cut its over-cap names, render it and cut its omissions. Print the refusal and return None on failure.
 
     `caps` is the `plan_names` caps dict, and the shipped defaults apply when it is None. Each cut prints a NOTE line.
     `spec` skips the file read. `project_root` is where the lint and the `Role` cells look for a path (default: the working directory).
+    `plan_dir` is the folder the sprint folders are written into, and the Cross-Sprint Refs line reads it.
     `config` is the loaded project config dict, or None, and the render receives it.
     """
     spec = load_or_refuse(spec_path) if spec is None else spec
@@ -899,7 +911,8 @@ def render_core(spec_path, templates_dir, date=None, caps=None, spec=None, proje
         if errors:
             return refuse_errors(errors, "estimate", "give the task both output_k and working_k as numbers, "
                                  "and each tokens_k a finite figure that is not negative.")
-        rendered, _rec = sp.render_all(core, templates_dir, date, project_root, config)
+        rendered, _rec = sp.render_all(
+            core, templates_dir, date=date, project_root=project_root, plan_dir=plan_dir, config=config)
         files = omit_files(rendered, plan, templates_dir)
         return core, files, mark_cut(doc_index(files, templates_dir), rendered, plan, templates_dir)
     except DocIdError as exc:
@@ -1553,13 +1566,28 @@ def write_built(files, out, landed):
 
 # ---------------------------------------------------------------- CLI
 
+def sprint_folder_root(args, spec):
+    """The folder a build writes the sprint folders into: `--out`, or its `Meta-{abbrev}` child for a
+    meta spec. None when the command takes no `--out`."""
+    if getattr(args, "out", None) is None:
+        return None
+    out = Path(args.out)
+    meta = f"Meta-{spec['abbrev']}" if is_meta(spec) else None
+    return out / meta if meta and out.name != meta else out
+
+
 def render_command(args, date=None):
     """Read the spec once and render it. Return (caps, spec, core, files, index), or None on refusal."""
     caps = name_caps(args)
     spec = load_or_refuse(args.spec)
     root = sp.config_root(getattr(args, "config", None))
     config = render_config(args)
-    built = render_core(args.spec, args.templates, date, caps, spec, root, config) if spec is not None else None
+    built = None
+    if spec is not None:
+        # A spec with no `abbrev` is refused by the lint inside render_core.
+        plan_dir = sprint_folder_root(args, spec) if isinstance(spec, dict) and "abbrev" in spec else None
+        built = render_core(args.spec, args.templates, date=date, caps=caps, spec=spec, project_root=root,
+                            plan_dir=plan_dir, config=config)
     session = getattr(args, "session", None)
     if built and session and session != PLAN_GROUP and session not in {session_of(d) for d in built[2]}:
         print(f"REFUSED: session {session} is not in the spec. Fix: pass a session such as S01-01.")
@@ -1664,7 +1692,7 @@ def build_inputs_refusal(args):
 
 # ---------------------------------------------------------------- gate chain
 
-GATES = ("estimates", "headings", "deviations", "scan", "index")
+GATES = ("estimates", "headings", "deviations", "aliases", "pre-edit", "dependencies", "scan", "index")
 DETAIL_LIMIT = 20
 INDEX_SCRIPT = Path(__file__).resolve().parent / "generate_plans_index.py"
 LEVELS_RE = re.compile(r"(\d+) Green, (\d+) Notice, (\d+) Warn, (\d+) Critical \((\d+) handled")
@@ -1748,6 +1776,66 @@ def gate_deviations(out, templates):
     return ("finding" if found else "ok"), f"A={counts['A']} B={counts['B']} C={counts['C']}", [ln for _k, ln in found]
 
 
+def gate_aliases(out):
+    """The path-alias lint check: a gate path whose first segment is an alias no shell expands. Runs no command."""
+    import lint_verification_gates as lint
+    from lint_gate_checks_aliases import CHECKS
+
+    root = Path(out).resolve()
+    context = lint.LintContext(plan_root=root, execute=False, commands=lint.extract_commands(root))
+    found = [f for check in CHECKS for f in check(context)]
+    found.sort(key=lambda f: f["severity"] != lint.SEVERITY_ERROR)  # the report cuts the list, so errors lead
+    details = [f"{f['file']}:{f['line']}: Check {f['check']} {f['severity']}: {f['message']}" for f in found]
+    return ("finding" if found else "ok"), f"aliases={len(found)}", details
+
+
+def lint_findings(out):
+    """The findings of one lint run over the built tree. The pre-edit and dependencies gates read it."""
+    import contextlib
+    import io
+
+    import lint_verification_gates as lint
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        return lint.lint_plan(Path(out).resolve())
+
+
+def _finding_line(finding):
+    return f"{finding['file']}:{finding['line']}: Check {finding['check']} {finding['severity']}: {finding['message']}"
+
+
+def gate_pre_edit(out, *, findings=None):
+    """Lint Checks 7 and 66: a gate that states a pre-edit value the live file does not hold."""
+    import lint_verification_gates as lint
+
+    found = [f for f in (lint_findings(out) if findings is None else findings) if f["check"] in (7, 66)]
+    found.sort(key=lambda f: f["severity"] != lint.SEVERITY_ERROR)  # the report cuts the list, so errors lead
+    errors = sum(f["severity"] == lint.SEVERITY_ERROR for f in found)
+    details = [_finding_line(f) for f in found]
+    return ("finding" if errors else "ok"), f"error={errors} warning={len(found) - errors}", details
+
+
+def gate_dependencies(out, *, findings=None):
+    """Lint Checks 58 and 60: a task that reads another task's file and does not declare it.
+
+    Only a Check 60 ERROR is a finding. Check 58 and the Check 60 WARNINGs advise, so they are counted and not listed.
+    """
+    import lint_verification_gates as lint
+
+    found = [f for f in (lint_findings(out) if findings is None else findings) if f["check"] in (58, 60)]
+    errors = [f for f in found if f["check"] == 60 and f["severity"] == lint.SEVERITY_ERROR]
+    figures = f"error={len(errors)} warning={len(found) - len(errors)}"
+    return ("finding" if errors else "ok"), figures, [_finding_line(f) for f in errors]
+
+
+def mark_not_ready(out, files):
+    """Set the status of each Master Plan this run wrote to PARTIAL_STATUS. Every other byte stays."""
+    texts = {rel: (Path(out) / rel).read_bytes().decode("utf-8") for rel in files if doc_id(rel) == "MASTER"}
+    for rel, text in partial_status(texts).items():
+        if text != texts[rel]:
+            (Path(out) / rel).write_bytes(text.encode("utf-8"))
+
+
 def gate_scan(out, config):
     """The Token Saver scan. Exit 0 is ok, 1 a Warn file or worse, 2 or 3 a refusal. All but 0 are findings."""
     code, stdout, stderr = _call_scan(["--scan", "--plan", str(out), "--config", str(config)])
@@ -1795,11 +1883,31 @@ def gate_index(config, skip, abbrev, out):
 
 
 def run_chain(args, files, abbrev):
-    """Run the five gates in order after the write. No gate stops the others. Return [(name, status, figures, details)]."""
+    """Run the eight gates in order after the write. No gate stops the others. Return [(name, status, figures, details)].
+
+    A dependencies finding, a crash of that gate included, sets the written Master Plan status to PARTIAL_STATUS
+    before the scan and index gates read the tree.
+    """
+    lint_run = []  # [(findings, None)] or [(None, the exception)]: one lint run feeds both lint gates, a failed one too
+
+    def found():
+        if not lint_run:
+            try:
+                lint_run.append((lint_findings(args.out), None))
+            except Exception as exc:  # noqa: BLE001 - both gates raise it again, and the loop below reports each
+                lint_run.append((None, exc))
+        findings, error = lint_run[0]
+        if error:
+            raise error
+        return findings
+
     calls = {
         "estimates": lambda: gate_estimates(args.out, args.config, files),
         "headings": lambda: gate_headings(args.out, args.templates),
         "deviations": lambda: gate_deviations(args.out, args.templates),
+        "aliases": lambda: gate_aliases(args.out),
+        "pre-edit": lambda: gate_pre_edit(args.out, findings=found()),
+        "dependencies": lambda: gate_dependencies(args.out, findings=found()),
         "scan": lambda: gate_scan(args.out, args.config),
         "index": lambda: gate_index(args.config, args.skip_index, abbrev, args.out),
     }
@@ -1810,6 +1918,13 @@ def run_chain(args, files, abbrev):
         except Exception as exc:  # noqa: BLE001 - a gate that raises is a finding, and the next gate still runs
             reason = " ".join(f"{type(exc).__name__}: {exc}".split())
             result = ("finding", "crashed=1", [f"the gate raised {reason[:300]}"])
+        if name == "dependencies" and result[0] == "finding":
+            try:
+                mark_not_ready(args.out, files)
+            except (OSError, UnicodeDecodeError) as exc:
+                stuck = (f"the Master Plan status is not set to {PARTIAL_STATUS} ({type(exc).__name__}: {exc}). "
+                         "Fix: free the --out folder, then re-run.")
+                result = (result[0], result[1], [stuck, *result[2]])
         report.append((name, *result))
     return report
 

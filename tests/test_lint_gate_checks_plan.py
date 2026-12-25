@@ -958,6 +958,39 @@ def test_check56_silent_when_required_context_lists_the_design_part_that_defines
     assert _id_findings(tmp_path, body, master="# ABC Master Plan\n") == []
 
 
+_ID_DEFINITIONS = "| ID | Meaning |\n|----|---------|\n| H4 | the cache is stale |\n| D2 | keep the old index |\n"
+
+
+def test_check56_silent_when_a_listed_file_defines_the_ids(tmp_path, subtests):
+    """A listed file of any name counts, in each shape a Required Context row
+    takes: a code span, the template's bare path cell and a markdown link."""
+    rows = {
+        "execution input": ("ABC-Execution-Input.md", "| 2 | `ABC-Execution-Input.md` §2 | the decisions |\n\n"),
+        "design folder": ("Design/ABC-Design.md", "| 2 | `Design/ABC-Design.md` | the design |\n\n"),
+        "bare path cell": ("Design/ABC-Design.md", "| 2 | Design/ABC-Design.md | the design |\n\n"),
+        "link": ("Design/ABC-Design.md", "| 2 | [the design](Design/ABC-Design.md) | the design |\n\n"),
+        "bullet": ("Design/ABC-Design.md", "- `Design/ABC-Design.md`\n\n"),
+    }
+    for label, (name, row) in rows.items():
+        with subtests.test(label=label):
+            root = tmp_path / label.replace(" ", "-")
+            _write(root / name, "# Decisions\n\n" + _ID_DEFINITIONS)
+            assert _id_findings(root, _RC_NO_MASTER + row + "## Execution Steps\n\n" + _ID_STEP) == []
+
+
+def test_check56_fires_when_the_listed_file_defines_nothing(tmp_path):
+    _write(tmp_path / "ABC-Execution-Input.md", "# Execution Input\n\nH4 and D2 are settled elsewhere.\n")
+    body = _RC_NO_MASTER + "| 2 | `ABC-Execution-Input.md` | notes |\n\n## Execution Steps\n\n" + _ID_STEP
+    findings = _id_findings(tmp_path, body)
+    assert [f["message"].split()[6].rstrip(",") for f in findings] == ["H4", "D2"]
+
+
+def test_check56_reads_no_file_named_outside_required_context(tmp_path):
+    _write(tmp_path / "ABC-Execution-Input.md", "# Execution Input\n\n" + _ID_DEFINITIONS)
+    body = _RC_NO_MASTER + "## Execution Steps\n\nWrite `ABC-Execution-Input.md`.\n\n" + _ID_STEP
+    assert len(_id_findings(tmp_path, body)) == 2
+
+
 # ---------------------------------------------------------------------------
 # Check 75 -- a requirement surface that no owning task's Output line writes
 # ---------------------------------------------------------------------------

@@ -101,6 +101,8 @@ The `# user-run if {condition}: {step} -> {expected}` line is a fallback, and it
 
 Write every path in a command relative to the project root, because the session runs each command from there. Name a plugin script by its project-relative path when it lies under the project root. Write the literal `{plugin_root}` token for a plugin script outside the project tree. Never write an absolute path or a versioned plugin-cache path.
 
+Record each count from a run on the unedited tree as `pre-edit: {n}` on the `# expect:` line. Give an expect-zero check a runnable control when it reads 0 now, or when the item creates its file: `control (pattern='…' path='…'): {n}` or `control (sample '{line}'): {n}`. `scripts/lint_item_gates.py` runs both, and `--id {N}` prints what each gate reads.
+
 ## Open Questions
 
 None.

@@ -192,7 +192,7 @@ Runs on **both** paths, after Scale Detection and **before any reviewer is spawn
 python "{plugin_root}/scripts/lint_verification_gates.py" "{PlanPath}" > "{GateLintPath}"
 ```
 
-The plan tree is a single positional argument; there is no output-path flag, so stdout is redirected to `{GateLintPath}`. Add `--no-execute` to disable the read-only executor — that skips the three checks that decide by running a command (Checks 1, 7 and 66) and leaves the static checks — when the plan tree sits on a slow or untrusted mount. Check 66 runs the values that must already hold, an After gate's `invariant:` and `pre-edit:` integers and a Before gate's expectation, in a session the Master Plan marks NOT STARTED or does not track. Check 1 reports a vacuous After gate only in those same sessions. Check 66 reports a contradicted value as ERROR, or as WARNING when the task's `**Depends On:**` names any producer. Check 67 runs each After and exit-criterion gate of a task file over the block below that file's `paste-ready` marker in process, so it still runs under `--no-execute`. A marker inside one callout level counts, and a gate with no parseable expectation or a first `rg` stage gives no finding.
+The plan tree is a single positional argument; there is no output-path flag, so stdout is redirected to `{GateLintPath}`. Add `--no-execute` to disable the read-only executor — that skips the three checks that decide by running a command (Checks 1, 7 and 66) and leaves the static checks — when the plan tree sits on a slow or untrusted mount. Check 66 runs the values that must already hold, an After gate's `invariant:` and `pre-edit:` integers and a Before gate's expectation, in a session the Master Plan marks NOT STARTED or does not track. Check 1 reports a vacuous After gate only in those same sessions. Check 66 reports a contradicted value as ERROR. It reports a WARNING only when a producer up the task's `**Depends On:**` chain writes a file the gate reads, or an entry resolves to no task file. Add `--checks 66` to report one check's findings, counts and exit code alone. Check 67 runs each After and exit-criterion gate of a task file over the block below that file's `paste-ready` marker in process, so it still runs under `--no-execute`. A marker inside one callout level counts, and a gate with no parseable expectation or a first `rg` stage gives no finding.
 
 3. Read the exit code as a findings verdict, not a success flag:
 
@@ -205,7 +205,7 @@ The plan tree is a single positional argument; there is no output-path flag, so 
 
 Exit `1` and exit `2` are the **normal findings-present outcomes**. Neither is a failure of this step and neither halts the review — a linter that exits non-zero because it found something is doing its job. A plan tree that does not resolve also exits `2` but writes nothing, so a `2` over an empty findings file is the unavailable case below, not an ERROR case.
 
-The first line of the findings file is always a `Coverage:` line. `Coverage: checked N of M gates; K refused.` means N gates ran and K were turned away by the read-only allowlist. A refused gate appears as an `[UNCERTAIN] Refusal` entry, not as a pass. Record the line in the report so a reader sees the denominator. `Coverage: NOT CHECKED` means gates exist and none ran, and the exit code is `4` unless an ERROR finding makes it `2`: treat that case as **unavailable** (step 4).
+The first line of the findings file is always a `Coverage:` line. `Coverage: checked N of M gates; K refused.` means N gates ran and K were turned away by the read-only allowlist. A line that ends `P placeholder gates not run.` counts P more gates whose command holds an authoring slot, such as `<scratchpad>`. The linter cannot fill the slot. A `[NOT RUN]` entry at the end of the file names each of those gates, so read them by hand. These gates never make the line read `NOT CHECKED`. A refused gate appears as an `[UNCERTAIN] Refusal` entry, not as a pass. Record the line in the report so a reader sees the denominator. `Coverage: NOT CHECKED` means gates exist and none ran, and the exit code is `4` unless an ERROR finding makes it `2`: treat that case as **unavailable** (step 4).
 
 The second line, `Dispatch subjects (Checks 42-47):`, states how many task files, orchestration files and rows Checks 42-47 read. Record it beside the `Coverage:` line. Treat a line ending `-- nothing examined` as those checks having decided nothing, not as a clean result.
 
@@ -366,7 +366,7 @@ Agent(
     findings from scripts/lint_verification_gates.py, already measured against the live
     pre-edit tree. Read them and classify each one into your finding format rather than
     re-deriving the same gates by hand. The first line, `Coverage:`, says how many
-    gates the linter ran. An `[UNCERTAIN] Refusal` entry is a gate it did not run:
+    gates the linter ran. An `[UNCERTAIN] Refusal` or `[NOT RUN]` entry is a gate it did not run:
     derive that gate yourself and say explicitly that you did. If the path reads
     `unavailable`, derive them all yourself and say explicitly that you did.
     You hold no Bash. List each gate self-test you need, one scenario per line, for the lead
@@ -653,7 +653,7 @@ Agent(
     findings from scripts/lint_verification_gates.py, already measured against the live
     pre-edit tree. Read them and classify each one into your finding format rather than
     re-deriving the same gates by hand. The first line, `Coverage:`, says how many
-    gates the linter ran. An `[UNCERTAIN] Refusal` entry is a gate it did not run:
+    gates the linter ran. An `[UNCERTAIN] Refusal` or `[NOT RUN]` entry is a gate it did not run:
     derive that gate yourself and say explicitly that you did. If the path reads
     `unavailable`, derive them all yourself and say explicitly that you did.
     You hold no Bash. List each gate self-test you need, one scenario per line, for the lead

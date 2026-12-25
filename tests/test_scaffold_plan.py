@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import lint_plan_strategy as lps
 import scaffold_plan as sp
+import token_saver_derived as tsd
 import token_saver_scan as tss
 import token_saver_writeback as tsw
 
@@ -273,6 +274,7 @@ def test_unknown_row_kind_fails_lint():
 
 PIPE_COMMAND_ROW = dict(COMMAND_ROW, priority=4, command="Grep 'ledger|index' over src/orchard")
 CREATE_CELL = "CREATE (plan-time estimate)"
+READ_ESTIMATE_CELL = "READ (plan-time estimate)"
 SESSION_REL = "Sprint-01-LedgerCore/Session-01-ReadPath"
 
 
@@ -339,14 +341,15 @@ def test_role_reads_from_outputs_and_the_disk(tmp_path):
     command = "`Grep 'ledger' over src/orchard` — 12 lines / ~900 bytes returned"
     self_cell = f"`{Path(TASK_REL).name}`"
     expected = {"`src/orchard/ledger.py`": "READ", span: "READ", command: "READ", f"`{absent}`": CREATE_CELL,
-                "`src/other.py`": "READ", "`Outputs/QZX-parse.md`": CREATE_CELL, "`Outputs/QZX-peer.md`": "READ",
-                f"`{full_report}`": CREATE_CELL, "`src/orchard/`": "READ", "`src/made/`": "READ", self_cell: "READ"}
+                "`src/other.py`": READ_ESTIMATE_CELL, "`Outputs/QZX-parse.md`": CREATE_CELL,
+                "`Outputs/QZX-peer.md`": READ_ESTIMATE_CELL, f"`{full_report}`": CREATE_CELL, "`src/orchard/`": "READ",
+                "`src/made/`": READ_ESTIMATE_CELL, self_cell: "READ"}
     assert _roles(spec, root) == expected
     # Windows and `./` spellings, an existing and an absent directory, a file below one, a span of an output.
     task["outputs"] = [".\\src\\orchard\\ledger.py", "docs/orchard-guide.md", "./src/orchard", ".\\src\\made"]
     expected.update({"`src/orchard/ledger.py`": "EDIT", span: "EDIT", "`src/orchard/`": "EDIT",
-                     "`src/made/`": CREATE_CELL, f"`{absent}`": CREATE_CELL, "`Outputs/QZX-parse.md`": "READ",
-                     f"`{full_report}`": "READ"})
+                     "`src/made/`": CREATE_CELL, f"`{absent}`": CREATE_CELL,
+                     "`Outputs/QZX-parse.md`": READ_ESTIMATE_CELL, f"`{full_report}`": READ_ESTIMATE_CELL})
     assert _roles(spec, root) == expected
     # The file's own name in `outputs` is the one case where the self row is not READ.
     task["outputs"] = [f"plans/QZX/{TASK_REL}"]
@@ -360,7 +363,100 @@ def test_a_session_output_is_one_file_in_either_spelling(tmp_path):
         spec = _spec_with_rows(_path_row(5, path), _path_row(6, "Outputs/QZX-peer.md"))
         _t0(spec)["outputs"] = [output]
         roles = _roles(spec, root)
-        assert (roles[f"`{path}`"], roles["`Outputs/QZX-peer.md`"]) == (CREATE_CELL, "READ"), output
+        assert (roles[f"`{path}`"], roles["`Outputs/QZX-peer.md`"]) == (CREATE_CELL, READ_ESTIMATE_CELL), output
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("src/orchard/ledger.py", "READ"),
+    ("src/orchard/", "READ"),
+    ("src/orchard/new.py", READ_ESTIMATE_CELL),
+    ("src/made/", READ_ESTIMATE_CELL),
+    # A trailing qualifier is not part of the name, so the file it qualifies decides.
+    ("src/orchard/ledger.py:10", "READ"),
+    ("src/orchard/ledger.py (helpers)", "READ"),
+    ("src/orchard/new.py (helpers)", READ_ESTIMATE_CELL),
+    ("{project_root}/src/orchard/ledger.py", "READ"),
+    ("{project_root}/src/orchard/new.py", READ_ESTIMATE_CELL),
+    # A session output is a file of the plan, which the render reads as absent.
+    ("Outputs/QZX-peer.md", READ_ESTIMATE_CELL),
+    # A pattern names a set and a command names its own output: neither is one absent file.
+    ("src/orchard/*.py", "READ"),
+    ("src/made/**/*.py", "READ"),
+    ("src/made/**", "READ"),
+    ("src/made/**/rows.py", "READ"),
+    ("**/rows.py", "READ"),
+    ("src/**.py", "READ"),
+    ("src/made/** (new)", "READ"),
+    ("src/made/** — all rows", "READ"),
+    ("src\\made\\**", "READ"),
+    ("src/**/made/**", "READ"),
+    # A `?` or a `*` that the cell cleaner or the qualifier cut takes off is no wildcard.
+    ("**src/orchard/new.py**", READ_ESTIMATE_CELL),
+    ("src/orchard/new.py — still new?", READ_ESTIMATE_CELL),
+    ("src/orchard/new.py (new?)", READ_ESTIMATE_CELL),
+    ("Grep 'ledger' over src/orchard/made.py", "READ"),
+])
+def test_a_read_row_of_an_absent_file_carries_the_plan_time_flag(tmp_path, path, expected):
+    sprint, root = make_spec()["sprints"][0], _project(tmp_path)
+    env = SimpleNamespace(task={"outputs": ["src/elsewhere.py"]}, sprint=sprint, session=sprint["sessions"][0],
+                          project_root=root)
+    assert sp.row_role(_path_row(1, path), env) == expected
+
+
+@pytest.mark.parametrize("rel,lands_at", [
+    ("src/orchard/new.py", "src/orchard/new.py"),
+    # The write-back also reads a path from the plan folder, which the render does not know.
+    ("Exec-QZX/QZX-Execution-Input.md", "plans/QZX/Exec-QZX/QZX-Execution-Input.md"),
+])
+def test_a_flagged_read_row_keeps_its_seed_and_flag_until_the_file_is_measured(tmp_path, rel, lands_at):
+    root = _project(tmp_path)
+    spec = _spec_with_rows(_path_row(5, rel))
+    task = sp.render_all(spec, TEMPLATES, project_root=root)[0][TASK_REL]
+    seeded, report = _write_back(root, task.replace("<!-- FILL: {O} -->", "2").replace("<!-- FILL: {W} -->", "1"))
+    assert (report["errors"], report["unreadable"], report["roles"]) == ([], [], [])
+    cells = _context_rows(seeded)[1][f"`{rel}`"]
+    assert cells[2:5] == ["4.0", "~1.5K", READ_ESTIMATE_CELL]
+    (root / lands_at).parent.mkdir(parents=True, exist_ok=True)
+    (root / lands_at).write_text("rows = []\n" * 300, encoding="utf-8")
+    tsw.write_estimates([root / "plans/QZX" / TASK_REL], root / "plans/QZX", root)
+    landed = _context_rows((root / "plans/QZX" / TASK_REL).read_text(encoding="utf-8"))[1][f"`{rel}`"]
+    assert landed[2] != "4.0" and landed[4] == "READ"
+
+
+@pytest.mark.parametrize("roles,expected", [
+    ((READ_ESTIMATE_CELL, "READ"), "READ"),
+    (("READ", READ_ESTIMATE_CELL), "READ"),
+    ((READ_ESTIMATE_CELL, READ_ESTIMATE_CELL), READ_ESTIMATE_CELL),
+])
+def test_two_equal_figures_of_one_path_are_an_estimate_only_when_both_rows_are_flagged(tmp_path, roles, expected):
+    root = _project(tmp_path)
+    folder = root / "plans/QZX" / SESSION_REL
+    header = "## Required Context\n\n| Priority | File | KiB | ~Tokens | Role |\n|---|---|---|---|---|\n"
+    tasks = [(folder / f"QZX-S01-01-{n:02d}-Sonnet-Rows.md", f"{header}| 1 | `src/a.py` | 4.0 | ~1.5K | {role} |\n")
+             for n, role in enumerate(roles, start=1)]
+    entry = next(e for e in tsd.surface_entries(tasks, [], folder, root) if e["path"] == "src/a.py")
+    assert sp.split_row_cells(tsd.surface_row(entry))[1] == expected
+
+
+def test_a_tying_measured_row_gives_the_surface_its_kib(tmp_path):
+    root = _project(tmp_path)
+    folder = root / "plans/QZX" / SESSION_REL
+    header = "## Required Context\n\n| Priority | File | KiB | ~Tokens | Role |\n|---|---|---|---|---|\n"
+    rows = (("4.0", READ_ESTIMATE_CELL), ("5.2", "READ"), ("9.9", READ_ESTIMATE_CELL))
+    tasks = [(folder / f"QZX-S01-01-{n:02d}-Sonnet-Rows.md", f"{header}| 1 | `src/a.py` | {kib} | ~1.5K | {role} |\n")
+             for n, (kib, role) in enumerate(rows, start=1)]
+    entry = next(e for e in tsd.surface_entries(tasks, [], folder, root) if e["path"] == "src/a.py")
+    assert sp.split_row_cells(tsd.surface_row(entry))[1:3] == ["READ", "5.2"]
+
+
+def test_the_session_surface_flags_a_read_path_that_is_not_on_disk(tmp_path):
+    root = _project(tmp_path)
+    spec = _spec_with_rows(_path_row(5, "src/orchard/new.py"), _path_row(6, "src/orchard/ledger.py"))
+    orchestration = sp.render_all(spec, TEMPLATES, project_root=root)[0][f"{SESSION_REL}/QZX-S01-01-Orchestration.md"]
+    surface = orchestration.split("\n## Session Surface", 1)[1].split("\n## ", 1)[0]
+    roles = {cells[0]: cells[1] for cells in
+             (sp.split_row_cells(ln) for ln in surface.split("\n") if ln.startswith("| `"))}
+    assert (roles["`src/orchard/new.py`"], roles["`src/orchard/ledger.py`"]) == (READ_ESTIMATE_CELL, "READ")
 
 
 @pytest.mark.parametrize("output", ["src/orchard/", "src/orchard", "./src/orchard", ".\\src\\orchard\\",
@@ -373,7 +469,7 @@ def test_a_file_below_an_output_folder_takes_its_role_from_its_own_existence(tmp
         (root / rel).write_text("rows = []\n", encoding="utf-8")
     expected = {"src/orchard/ledger.py": "EDIT", "src/orchard/deep/rows.py": "EDIT", "src/orchard/": "EDIT",
                 "src/orchard/new.py": CREATE_CELL, "src/orchard/made/deep/new.py": CREATE_CELL,
-                "src/orchard2/ledger.py": "READ", "src/orchard2/new.py": "READ",
+                "src/orchard2/ledger.py": "READ", "src/orchard2/new.py": READ_ESTIMATE_CELL,
                 "docs/src/orchard/ledger.py": "READ", "src/": "READ"}
     # The spec's own row names the first path.
     spec = _spec_with_rows(*(_path_row(i, p) for i, p in enumerate(list(expected)[1:], 3)))
@@ -1326,7 +1422,7 @@ def test_render_reports_a_residual_failure_in_one_line(tmp_path, capsys, monkeyp
     spec_path = tmp_path / "spec.json"
     spec_path.write_text(json.dumps(make_spec()), encoding="utf-8")
 
-    def boom(*_args):
+    def boom(*_args, **_kwargs):
         raise ValueError("first\nsecond")
 
     monkeypatch.setattr(sp, "render_all", boom)

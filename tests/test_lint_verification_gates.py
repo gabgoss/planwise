@@ -273,7 +273,7 @@ class TestCheck9LineEndingArms(unittest.TestCase):
             "> **After:** *(runner)*\n"
             "> ```bash\n"
             f"> {gate_line}\n"
-            "> # pre-edit: 0; control (scratch copy with the line): 1 → expect 1\n"
+            "> # pre-edit: 0; control: `grep -c Deliverable deliverable.md` -> 1 → expect 1\n"
             "> ```\n"
         )
 
@@ -828,7 +828,7 @@ class TestCheck3AbsorptionFiresOnEscapedMetacharacterPattern(unittest.TestCase):
                 "> **After:** *(runner)*\n"
                 "> ```bash\n"
                 "> grep -c 'foo\\.bar' counts.md   # expect 3\n"
-                "> # pre-edit: 0; control (scratch copy with the line): 1 → expect 3\n"
+                "> # pre-edit: 0; control (pattern='just'): 1 → expect 3\n"
                 "> ```\n",
                 encoding="utf-8",
             )
@@ -936,20 +936,20 @@ class TestCheck3FixedStringGrep(unittest.TestCase):
             "grep -F -c 'foo(bar)' target.txt   # expect 1",
         ):
             with self.subTest(gate=gate):
-                findings = self._lint_gate(gate, annotation="# pre-edit (2026-10-07): 0; control (scratch copy with the line): 1")
+                findings = self._lint_gate(gate, annotation="# pre-edit (2026-10-07): 0; control (pattern='foo(bar)'): 1")
                 self.assertEqual(findings, [])
 
     def test_long_fixed_strings_flag_is_not_flagged(self):
         findings = self._lint_gate(
             "grep -c --fixed-strings 'foo(bar)' target.txt   # expect 1",
-            annotation="# pre-edit: 0; control (scratch copy with the line): 1",
+            annotation="# pre-edit: 0; control (pattern='foo(bar)'): 1",
         )
         self.assertEqual(findings, [])
 
     def test_parenthesis_without_extended_or_fixed_flag_is_still_an_error(self):
         findings = self._lint_gate(
             "grep -c 'foo(bar)' target.txt   # expect 1",
-            annotation="# pre-edit: 0; control (scratch copy with the line): 1",
+            annotation="# pre-edit: 0; control (pattern='foo(bar)'): 1",
         )
         self.assertEqual(_checks_present(findings), [3])
         self.assertEqual(_severities_for_check(findings, 3), ["ERROR"])
@@ -989,7 +989,7 @@ class TestCheck3FixedStringGrep(unittest.TestCase):
         findings = self._lint_gate(
             "grep -cF 'a.b' target.txt   # expect 3",
             target_text=text,
-            annotation="# pre-edit: 0; control (scratch copy with the line): 1",
+            annotation="# pre-edit: 0; control (pattern='xayb'): 1",
         )
         self.assertEqual(_checks_present(findings), [3])
         self.assertEqual(_severities_for_check(findings, 3), ["ERROR"])
@@ -1059,10 +1059,10 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
         return [f for f in findings if f["check"] == 2]
 
     def test_dated_pre_edit_annotation_is_accepted(self):
-        self.assertEqual(self._check2("# pre-edit (2026-10-07): 0; control (scratch copy with the line): 1"), [])
+        self.assertEqual(self._check2("# pre-edit (2026-10-07): 0; control (pattern='foo'): 1"), [])
 
     def test_plain_pre_edit_annotation_is_still_accepted(self):
-        self.assertEqual(self._check2("# pre-edit: 0; control (scratch copy with the line): 1"), [])
+        self.assertEqual(self._check2("# pre-edit: 0; control (pattern='foo'): 1"), [])
 
     def test_missing_annotation_still_warns_and_names_the_canonical_spelling(self):
         findings = self._check2(None)
@@ -1091,10 +1091,10 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
         self.assertEqual(len(self._check2("# pre-edit (matching lines): TBD")), 1)
 
     def test_numeric_value_with_a_shape_note_is_silent(self):
-        self.assertEqual(self._check2("# pre-edit (matching lines): 0; control (scratch copy with the line): 1 -> expect 2"), [])
+        self.assertEqual(self._check2("# pre-edit (matching lines): 0; control (pattern='foo'): 1 -> expect 2"), [])
 
     def test_a_value_that_merely_mentions_execution_is_silent(self):
-        self.assertEqual(self._check2("# pre-edit: 0 (measured before execution); control (scratch copy with the line): 1 -> expect 2"), [])
+        self.assertEqual(self._check2("# pre-edit: 0 (measured before execution); control (pattern='foo'): 1 -> expect 2"), [])
 
     def _check_for_fence_line(self, fence_line, check, execute=False):
         """Lint a task whose After block is the one ``fence_line``, no annotation line."""
@@ -1107,7 +1107,7 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
 
     def test_trailing_comment_pre_edit_is_accepted(self):
         findings = self._check_for_fence_line(
-            "grep -c 'foo' target.txt   # expect 2  pre-edit: 0; control (scratch copy with the line): 1", 2
+            "grep -c 'foo' target.txt   # expect 2  pre-edit: 0; control (pattern='foo'): 1", 2
         )
         self.assertEqual(findings, [])
 
@@ -1136,6 +1136,154 @@ class TestCheck2PreEditSpellings(unittest.TestCase):
             "grep -c 'foo' target.txt   # pre-edit: 1 -> expect 1", 1, execute=True
         )
         self.assertEqual(len(flagged), 1)
+
+
+class TestCheck1InvariantMarker(unittest.TestCase):
+    """One ``invariant:`` marker, in any letter case, above, trailing or below its
+    command. A near-miss spelling draws WARNING, and an unlabelled gate ERROR."""
+
+    # Each gate reads 1 before any edit and states 1, so only a marker exempts it.
+    GATE = "grep -c 'foo' target.txt   # pre-edit: 1 -> expect 1"
+    BARE = "grep -c 'foo' target.txt"
+    BELOW = "# pre-edit: 1 -> expect 1"
+
+    def _lint(self, fence_lines, label="**After:** *(runner)*", section="## Verification Commands"):
+        body = "".join(f"> {line}\n" for line in fence_lines)
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_root = Path(tmp)
+            (plan_root / "target.txt").write_text("foo\n", encoding="utf-8")
+            (plan_root / "TASK-01-Fixture.md").write_text(
+                f"# Task: Fixture\n\n{section}\n\n"
+                "> [!verify] Before / After Commands\n"
+                f"> {label}\n> ```bash\n{body}> ```\n",
+                encoding="utf-8",
+            )
+            findings = lint_plan(plan_root, execute=True)
+        return [(f["line"], f["severity"]) for f in findings if f["check"] == 1]
+
+    def test_the_marker_matches_in_any_position_and_letter_case(self):
+        for name, lines in (
+            ("trailing", [self.GATE + " Invariant: 1"]),
+            ("below", [self.BARE, "# INVARIANT: 1", self.BELOW]),
+            ("first line of the fence", ["# Invariant: 1", self.GATE]),
+            ("above, with the annotation below", ["# invariant: 1", self.BARE, self.BELOW]),
+            ("bold", ["# **Invariant:** 1", self.GATE]),
+            ("below a gate with prose beside it", [self.BARE + "   # rows", "# invariant: 1 rows"]),
+        ):
+            with self.subTest(position=name):
+                self.assertEqual(self._lint(lines), [])
+
+    def test_a_near_miss_label_draws_warning(self):
+        for name, lines, label in (
+            ("comma", [self.GATE + "; invariant, keep it"], "**After:**"),
+            ("words", [self.BARE, "# pre-edit: 1 -> expect 1 (preservation invariant)"], "**After:**"),
+            ("block label", [self.GATE], "**After (invariant):**"),
+        ):
+            with self.subTest(spelling=name):
+                self.assertEqual([severity for _, severity in self._lint(lines, label=label)], ["WARNING"])
+
+    def test_an_unlabelled_gate_draws_error(self):
+        for name, lines, label in (
+            ("no label", [self.GATE], "**After:**"),
+            ("another word ending in invariant", [self.GATE + " no_invariant: 1"], "**After:**"),
+            ("prose after the block label", [self.GATE], "**After:** read the invariant list"),
+        ):
+            with self.subTest(case=name):
+                self.assertEqual([severity for _, severity in self._lint(lines, label=label)], ["ERROR"])
+
+    def test_both_messages_name_the_marker_and_its_section(self):
+        for name, lines in (("error", [self.GATE]), ("warning", [self.GATE + " invariant, 1"])):
+            with self.subTest(severity=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    plan_root = Path(tmp)
+                    (plan_root / "target.txt").write_text("foo\n", encoding="utf-8")
+                    _write_task(plan_root, lines)
+                    (finding,) = [f for f in lint_plan(plan_root, execute=True) if f["check"] == 1]
+                self.assertIn("'invariant:", finding["message"])
+                self.assertIn("gate-pre-edit-baseline.md section 10.3", finding["message"])
+
+    def test_a_marker_after_an_annotated_gate_labels_the_gate_below(self):
+        # Line 8 is gate A. It keeps its own annotation, so the marker is B's.
+        for name, first in (
+            ("trailing", [self.GATE]),
+            ("below", [self.BARE, self.BELOW]),
+        ):
+            with self.subTest(annotation=name):
+                self.assertEqual(
+                    self._lint(first + ["# invariant: 1", self.GATE]), [(8, "ERROR")]
+                )
+
+    def test_a_marker_below_an_unannotated_gate_annotates_that_gate(self):
+        lines = ["grep -c 'foo' target.txt", "# invariant: 1", self.GATE]
+        self.assertEqual(self._lint(lines), [(10, "ERROR")])
+
+    def test_a_held_marker_does_not_leave_its_fence(self):
+        lines = [self.GATE, "# invariant: 1", "```", "", "**After:**", "```bash", self.GATE]
+        self.assertEqual(self._lint(lines), [(14, "ERROR")])
+
+    def test_a_marker_with_no_command_below_marks_the_command_above(self):
+        self.assertEqual(self._lint([self.GATE, "# invariant: 1"]), [])
+
+    def _annotations(self, fence_lines):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_root = Path(tmp)
+            _write_task(plan_root, fence_lines)
+            return [command.annotation for command in extract_commands(plan_root)]
+
+    def test_a_trailing_worded_expectation_or_baseline_is_the_commands_own_annotation(self):
+        for trailing in ("# expect empty", "# MUST print nothing", "# baseline: 3"):
+            with self.subTest(trailing=trailing):
+                lines = [f"grep 'x' target.txt   {trailing}", "# invariant: 3", self.GATE]
+                self.assertEqual(self._annotations(lines), ["", "# invariant: 3"])
+
+    def test_the_comment_lines_under_a_held_marker_go_with_it(self):
+        lines = [self.GATE, "# invariant: 3", "# pre-edit: 3 -> expect 3", self.BARE]
+        self.assertEqual(self._annotations(lines), ["", "# invariant: 3 # pre-edit: 3 -> expect 3"])
+
+    def test_a_marker_under_a_prose_comment_stays_with_that_command(self):
+        lines = [self.BARE, "# counts the rows", "# invariant: 1", self.GATE]
+        self.assertEqual(self._lint(lines), [(11, "ERROR")])
+        self.assertEqual(self._annotations(lines), ["# counts the rows # invariant: 1", ""])
+
+    def test_any_stated_expectation_is_the_commands_own_annotation(self):
+        for trailing in ("# expect: pass", "# expect: all pass", "# MUST exit 0"):
+            with self.subTest(trailing=trailing):
+                lines = [f"ruff check target.txt   {trailing}", "# invariant: 3", self.GATE]
+                self.assertEqual(self._annotations(lines), ["", "# invariant: 3"])
+
+    def test_a_later_comment_line_that_carries_the_marker_stays_with_its_command(self):
+        lines = [self.BARE, "# counts the rows", "# pre-edit: 1 -> invariant: 1"]
+        self.assertEqual(self._lint(lines), [])
+
+    def test_a_held_marker_survives_a_prose_line_of_an_exit_criteria_fence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_root = Path(tmp)
+            (plan_root / "TASK-01-Fixture.md").write_text(
+                "# Task: Fixture\n\n## Exit Criteria\n\n```bash\n"
+                "grep -c 'a' target.txt   # expect 1\n# invariant: 1\n"
+                "- the report is written\n```\n",
+                encoding="utf-8",
+            )
+            commands = extract_commands(plan_root)
+        self.assertEqual([command.annotation for command in commands], ["# invariant: 1"])
+
+    def test_the_value_after_a_bold_marker_is_read(self):
+        self.assertEqual(lint_module._stated_invariant("# **Invariant:** 99"), 99)
+
+    def test_an_exit_criterion_marker_is_read(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_root = Path(tmp)
+            (plan_root / "TASK-01-Fixture.md").write_text(
+                "# Task: Fixture\n\n## Exit Criteria\n\n```bash\n"
+                "grep -c 'a' target.txt\n# Invariant: the three rows\n"
+                "# invariant: 2\ngrep -c 'b' target.txt\n```\n",
+                encoding="utf-8",
+            )
+            commands = extract_commands(plan_root)
+        self.assertEqual(
+            [c.annotation for c in commands], ["# Invariant: the three rows", "# invariant: 2"]
+        )
 
 
 class TestMultiLineQuotedCommand(unittest.TestCase):
@@ -1223,6 +1371,108 @@ class TestCoverageLine(unittest.TestCase):
     def test_execution_disabled_says_so(self):
         line = self._coverage(["grep -c 'X' target.md   # expect >=1"], execute=False)
         self.assertEqual(line, "Coverage: execution disabled; 1 gates not run.")
+
+
+class TestPlaceholderGateCount(unittest.TestCase):
+    """A gate that holds an authoring slot is never run and is in no other
+    count, so the coverage line ends with the number of those gates."""
+
+    RUNNABLE = "grep -c 'X' target.md   # expect >=1"
+    REFUSED = "curl -s http://example.invalid   # expect: empty"
+    PLACEHOLDER = "grep -c x <scratchpad>/notes.md   # expect 1"
+    SUFFIX = "; 1 placeholder gates not run."
+
+    def _lint_fence(self, fence_lines, execute=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_root = Path(tmp)
+            (plan_root / "target.md").write_text("X\n", encoding="utf-8")
+            _write_task(plan_root, fence_lines)
+            findings, context = _lint(plan_root, execute)
+            return findings, context, coverage_line(context)
+
+    def test_each_form_of_the_line_ends_with_the_count(self):
+        cases = (
+            ([self.RUNNABLE, self.PLACEHOLDER], True, "Coverage: checked 1 of 1 gates; 0 refused"),
+            ([self.PLACEHOLDER], True, "Coverage: checked 0 of 0 gates; 0 refused"),
+            (
+                [self.REFUSED, self.PLACEHOLDER],
+                True,
+                (
+                    "Coverage: NOT CHECKED -- 0 of 1 gates ran; 1 refused. "
+                    "Derive the verification gates by hand"
+                ),
+            ),
+            ([self.RUNNABLE, self.PLACEHOLDER], False, "Coverage: execution disabled; 1 gates not run"),
+        )
+        for fence_lines, execute, head in cases:
+            with self.subTest(head=head):
+                _, _, line = self._lint_fence(fence_lines, execute)
+                self.assertEqual(line, head + self.SUFFIX)
+
+    def test_count_covers_every_placeholder_gate(self):
+        _, _, line = self._lint_fence(
+            [self.PLACEHOLDER, "grep -c x {SRV}/parse.py   # expect 1"]
+        )
+        self.assertTrue(line.endswith("; 2 placeholder gates not run."), line)
+
+    def test_placeholder_command_without_an_expectation_is_not_counted(self):
+        _, _, line = self._lint_fence(["grep -c x <scratchpad>/notes.md"])
+        self.assertEqual(line, "Coverage: checked 0 of 0 gates; 0 refused.")
+
+    def test_placeholder_gates_alone_do_not_count_as_unchecked(self):
+        _, context, _ = self._lint_fence([self.PLACEHOLDER])
+        self.assertFalse(lint_module.none_ran(context))
+
+    def _stdout(self, fence_lines, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_root = Path(tmp)
+            (plan_root / "target.md").write_text("X\n", encoding="utf-8")
+            _write_task(plan_root, fence_lines)
+            result = subprocess.run(
+                [sys.executable, "-B", lint_module.__file__, str(plan_root), *extra],
+                capture_output=True,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                check=False,
+            )
+        return result.returncode, result.stdout.decode("utf-8").splitlines()
+
+    def test_cli_names_each_placeholder_gate(self):
+        cases = (
+            ([self.PLACEHOLDER], (), "No findings."),
+            ([self.RUNNABLE, self.PLACEHOLDER], ("--no-execute",), "Findings by check:"),
+            ([self.REFUSED, self.PLACEHOLDER], (), "[UNCERTAIN] Refusal"),
+        )
+        for fence_lines, extra, earlier in cases:
+            with self.subTest(earlier=earlier, extra=extra):
+                _, lines = self._stdout(fence_lines, *extra)
+                self.assertRegex(lines[-2], r"^\[NOT RUN\] Placeholder gate: .+\.md:\d+$")
+                self.assertEqual(lines[-1], "    grep -c x <scratchpad>/notes.md")
+                self.assertIn(earlier, "\n".join(lines[:-2]))
+
+    def test_cli_prints_one_entry_for_each_placeholder_gate(self):
+        _, lines = self._stdout([self.PLACEHOLDER, "grep -c x {SRV}/parse.py   # expect 1"])
+        entries = [number for number, line in enumerate(lines) if line.startswith("[NOT RUN]")]
+        self.assertEqual(len(entries), 2, lines)
+        self.assertEqual(
+            [lines[number] for number in entries],
+            [
+                "[NOT RUN] Placeholder gate: TASK-01-Fixture.md:8",
+                "[NOT RUN] Placeholder gate: TASK-01-Fixture.md:9",
+            ],
+        )
+        self.assertEqual(
+            [lines[number + 1].strip() for number in entries],
+            ["grep -c x <scratchpad>/notes.md", "grep -c x {SRV}/parse.py"],
+        )
+
+    def test_cli_prints_no_entry_without_a_placeholder_gate(self):
+        _, lines = self._stdout([self.RUNNABLE])
+        self.assertNotIn("[NOT RUN]", "\n".join(lines))
+
+    def test_cli_entry_moves_no_exit_code(self):
+        code, lines = self._stdout([self.PLACEHOLDER])
+        self.assertIn("[NOT RUN]", "\n".join(lines))
+        self.assertEqual(code, lint_module.EXIT_NO_FINDINGS)
 
 
 class TestExitNotChecked(unittest.TestCase):
@@ -1557,7 +1807,7 @@ class TestCheck86VerdictGateAcceptsFail(unittest.TestCase):
     MASTER_PLAN = "Demo-Master-Plan.md"
 
     REQUIRES_PASS = "- The review verdict is PASS."
-    NOTE = "# pre-edit: 0; control (scratch copy with the line): 1 → expect 1"
+    NOTE = "# pre-edit: 0; control: `grep -c '^# Task:' Sprint-01-Alpha/Session-01-Do/Tasks/01-Sonnet-ReviewReport.md` -> 1 → expect 1"
 
     def _task(self, command, criterion=REQUIRES_PASS, note=NOTE, siblings=(), before=()):
         lines = []
@@ -1721,7 +1971,7 @@ class TestCheck86VerdictGateAcceptsFail(unittest.TestCase):
     def test_absence_gate_is_silent(self):
         task = self._task(
             'grep -cE "Verdict: (PASS|FAIL)" review-report.md',
-            note="# pre-edit: 1; control: 1 → expect 0",
+            note="# pre-edit: 1; control: `grep -c '^# Task:' Sprint-01-Alpha/Session-01-Do/Tasks/01-Sonnet-ReviewReport.md` -> 1 → expect 0",
         )
         self.assertEqual(self._severities({self.TASK: task}), [])
 

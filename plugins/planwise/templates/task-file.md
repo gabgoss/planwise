@@ -38,7 +38,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 
 **Measured:** {writeback:measured_date} by {writeback:measured_command} · {writeback:measured_model} · {writeback:measured_ratio} B/tok
 
-<!-- The footer above names when, how and at what bytes-per-token ratio the rows were priced, so any row can be re-checked. The build write-back (`token_saver.py --scan --write-estimates`) writes it directly under the table and moves its date only when a row cell or the ratio changes. A hand measurement fills it from the `measure_files.py --model {Agent}` output, which prints the ratio. Keep exactly one footer, directly under the table. -->
+<!-- The footer above names when, how and at what bytes-per-token ratio the rows were priced, so any row can be re-checked. The build write-back (`token_saver.py --scan --write-estimates`) writes it directly under the table and moves its date only when a row cell or the ratio changes. A hand measurement fills it from the `measure_files.py --model {Agent}` output, which prints the ratio. Keep exactly one footer, directly under the table. The footer dates every whole-file and span row the write-back prices. A command row takes its date from its `Dry-run` record. Any other row carries its own date and command. A row whose file does not exist yet carries `(plan-time estimate)` after its role. -->
 
 <!-- Every row needs numbers, not only the Context subtotal (references/task-content-fidelity.md §9.A.2). An em-dash,
      `~?` or blank in a row's KiB or ~Tokens cell fails review, even when the subtotal below is correct.
@@ -307,7 +307,7 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 > ```
 > **After:**
 > ```
-> {cmd_after_1}    # e.g., {lint-cmd} on files from { git diff --name-only $..._BASE -- <paths>; git ls-files --others --exclude-standard -- <paths>; } | sort -u (expect: pass)
+> {cmd_after_1}    # e.g., {lint-cmd} on files from { git diff --name-only <base-sha> -- <paths>; git ls-files --others --exclude-standard -- <paths>; } | sort -u (expect: pass)
 > # pre-edit: {measured value} → expect {post-edit expectation}
 > {cmd_after_2}    # e.g., {test-cmd} on this task's own test files plus the repo-wide guard tests that scan its write directory (Grep the test folder for the directory name) — never the whole suite per task
 > # pre-edit: {measured value} → expect {post-edit expectation}
@@ -322,11 +322,15 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 > below.
 >
 > Run each new command now, once, against the working tree. Check 66 compares a Before
-> expectation, and Check 7 reads `baseline:`. When `**Depends On:**` names no producer, a
-> different observed value means the expectation is wrong: correct the `expect:` or `baseline:`
-> value itself, and write an After gate's observed value after `pre-edit:` (Checks 2 and 66).
-> When it names a producer, keep a value that carries the producer's edits forward as written.
-> Check 66 then reports a contradiction as a WARNING, not an ERROR.
+> expectation, and Check 7 reads `baseline:`. A producer counts for a gate only when it, or one
+> up its `**Depends On:**` chain, names a file the gate reads on its `**Output:**` line. With no
+> such producer, a different observed value means the expectation is wrong: correct the
+> `expect:` or `baseline:` value itself, and write an After gate's observed value after
+> `pre-edit:` (Checks 2 and 66). With such a producer, keep a value that carries its edits
+> forward as written. Checks 7 and 66 then report a contradiction as a WARNING, not an ERROR. It also
+> does so when a `**Depends On:**` entry resolves to no task file.
+> A gate over a file this task creates reads `no such file`, never `n/a`, so run it once on a scratch file that holds the intended line.
+> Then write `control (sample '{the intended line}'): {value}` beside `pre-edit:`, as `references/gate-pre-edit-baseline.md` §10.1 and Check 2 require.
 >
 > Every After gate reports its Actual beside its `expect`, a plain count-equality gate included.
 > When Actual contradicts `expect` per the operator, the verdict is FAIL or `[UNCERTAIN]`, never PASS.
@@ -409,11 +413,14 @@ Run a lint command that takes no file path, such as a build, without the path on
 > ```
 > CORRECT — scoped to the recorded base and to this sprint's own paths:
 > ```bash
-> git diff $<ABBREV>_S<NN>_BASE -- <paths> | grep -E '<pattern>'   # expect empty
-> { git diff --name-only $<ABBREV>_S<NN>_BASE -- <paths>; git ls-files --others --exclude-standard -- <paths>; } | sort -u | wc -l   # expect exactly N
+> git -C <repo> cat-file -e <base-sha>^{commit}   # exit 0: the base resolves
+> git -C <repo> diff <base-sha> -- <paths> | grep -E '<pattern>'   # expect empty
+> { git -C <repo> diff --name-only <base-sha> -- <paths>; git -C <repo> ls-files --others --exclude-standard -- <paths>; } | sort -u   # printed: the files the diff spans
+> { git -C <repo> diff --name-only <base-sha> -- <paths>; git -C <repo> ls-files --others --exclude-standard -- <paths>; } | sort -u | wc -l   # expect exactly N
 > ```
+> Type `<base-sha>` as the recorded `{ABBREV}_S{NN}_BASE` value, never as a shell variable.
 >
-> See `references/gate-diff-baseline-pinning.md` §8.5 for the union form.
+> See `references/gate-diff-baseline-pinning.md` §8.5 for the canonical diff-gate block.
 
 > [!constraint] Anchors and Rewrites Name the Write-Set
 > Other sessions and the user may write to the same repository. A whole-directory anchor then fails on files this plan never touched.
@@ -471,7 +478,7 @@ Run a lint command that takes no file path, such as a build, without the path on
 > CORRECT — the measured pre-edit value sits inline, immediately beside the expectation:
 > ```bash
 > grep -c '{token}' {file}
-> # pre-edit: 0; control (scratch copy with the line): 1 → expect >=1
+> # pre-edit: 0; control (sample '{the line the task adds}'): 1 → expect >=1
 > ```
 
 ---

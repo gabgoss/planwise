@@ -3,8 +3,9 @@
 gate with no positive control, registered into the linter.
 
 ``lint_verification_gates`` imports ``CHECKS`` from this module and extends its
-``CHECK_REGISTRY`` with it. This module imports nothing from the linter, for the
-reason ``lint_gate_checks_commands`` states. The parsers come from that module, and
+``CHECK_REGISTRY`` with it. This module imports nothing from the linter when it
+loads, for the reason ``lint_gate_checks_commands`` states. The backlog item reader
+imports the linter's comment-line helpers when it runs. The parsers come from that module, and
 the Output reader and the finding builder from ``lint_gate_checks_plan``, so neither
 has a second copy. Nothing here runs a command.
 """
@@ -84,6 +85,8 @@ class _Gate:
     line: int
     comment: str = ""
     annotation: str = ""
+    # A marker line written above this command, as the linter's commands hold it.
+    above: str = ""
 
     @property
     def executed_text(self) -> str:
@@ -466,7 +469,8 @@ def _check80_empty_gate_without_positive_control(context) -> list:
     drops, or a Success Criteria span. The linter's extractor reads each line of a task
     file's fence as one command, so a control continued with a trailing ``\\`` is cut at
     the backslash and the gate it covers is reported. A note is read on the line under
-    its command, so a note written above it belongs to the command before.
+    its command, so a note written above it belongs to the command before, except an
+    ``invariant:`` marker line.
     ``item_findings`` runs the same comparison over a backlog item body, where a
     ``\\``-continued line is joined first.
     """
@@ -494,19 +498,230 @@ def _comment_split(line: str) -> tuple:
     return line.rstrip(), ""
 
 
+# A tag that names the tool of a gate line, as ``(native Grep)``. It is no argument.
+_NATIVE_TAG_RE = re.compile(r"\s*\((native(?: (?:Grep|Glob))?)\)\s*$")
+_BACKTICKED_RE = re.compile(r"(`+)(.+?)\1$")
+# The same tag written between the tool's name and its first parameter.
+_LEADING_TAG_RE = re.compile(r"^(Grep|Glob)\s+\((native(?: (?:Grep|Glob))?)\)(?=\s)")
+
+
+def _arrow_split(text: str) -> tuple:
+    """``(command, expected)`` at the first `` -> `` or `` → `` outside quotes,
+    else ``(text, None)``."""
+    quote = None
+    for at, char in enumerate(text):
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        else:
+            for arrow in (" -> ", " \u2192 "):
+                if text.startswith(arrow, at):
+                    return text[:at].rstrip(), text[at + len(arrow):].strip()
+    return text, None
+
+
+def _expectation(expected: str) -> str:
+    """The text after an arrow, worded as the note an expectation reader reads."""
+    if not expected:
+        return ""
+    return expected if expected.casefold().startswith("expect") else f"expect: {expected}"
+
+
+def _untagged(command: str) -> tuple:
+    """``(command, tags)``: the command without the backticks around it and without
+    its native-tool tag, written before the first parameter or at the end."""
+    tag = _NATIVE_TAG_RE.search(command)
+    if tag:
+        command = command[:tag.start()]
+    backticked = _BACKTICKED_RE.match(command.strip())
+    if backticked:
+        command = backticked.group(2).strip()
+    leading = _LEADING_TAG_RE.match(command)
+    if leading:
+        command = leading.group(1) + command[leading.end():]
+    return command, [f"({found.group(group)})" for found, group in ((leading, 2), (tag, 1)) if found]
+
+
+def _gate_line(line: str) -> tuple:
+    """``(command, note)`` of one Verification fence line: ``{command} # {note}``
+    or ``{command} -> {expected}``, where the command may stand in backticks and
+    carry a native-tool tag."""
+    command, comment = _comment_split(line)
+    command, expected = _arrow_split(command)
+    command, tags = _untagged(command)
+    note = " ".join(part for part in (_expectation(expected or ""), comment, *tags) if part)
+    return command, note if not note or note.startswith("#") else f"# {note}"
+
+
+# The fields of a design file's block, and a check written inside one.
+_DESIGN_FIELD_RE = re.compile(r"^([A-Z_]{4,}):\s*(.*)$")
+_TICKS_RE = re.compile(r"`+")
+# What makes a span a check: an arrow after it, with any remark in parentheses
+# between the two.
+_CHECK_ARROW_RE = re.compile(r"\s*((?:\([^()`]*\)\s*)*)(?:->|→)\s*")
+# A "(criterion 2)" label before a design line's check.
+_CHECK_LABEL_RE = re.compile(r"^(?:\([^()]*\)\s*)+")
+_PROGRAM_NAME_RE = re.compile(r"(?:python[\d.]*|pytest|ruff|node)(?:\.exe)?$")
+
+
+def is_command_word(word: str) -> bool:
+    """True when ``word`` opens a command: a native tool, a program the plan
+    linter runs, or ``python``, ``pytest``, ``ruff`` or ``node``."""
+    # The linter imports this module, so its names are imported at call time.
+    from lint_verification_gates import ALLOWED_EXECUTABLES
+
+    return word in ("Grep", "Glob") or word in ALLOWED_EXECUTABLES or bool(_PROGRAM_NAME_RE.match(word))
+
+
+def design_fields(text: str):
+    """Yield ``(field, line number, value)`` for each line of a design file's
+    block. A line that names no field continues the field above it, and a fence
+    or a heading ends it."""
+    field = None
+    for number, raw in enumerate(text.split("\n"), start=1):
+        line = raw.rstrip("\r")
+        found = _DESIGN_FIELD_RE.match(line)
+        if found:
+            field, line = found.group(1), found.group(2)
+        elif _FENCE_RE.match(line) or line.startswith("#"):
+            field = None
+        if field and line.strip():
+            yield field, number, line.strip()
+
+
+def design_cells(value: str) -> list:
+    """The cells of a ``SUB_ITEMS`` line, split at each ``|`` outside backticks."""
+    cells, start, quoted = [], 0, False
+    for at, char in enumerate(value):
+        if char == "`":
+            quoted = not quoted
+        elif char == "|" and not quoted:
+            cells.append(value[start:at])
+            start = at + 1
+    return [cell.strip() for cell in [*cells, value[start:]]]
+
+
+def _design_lines(text: str):
+    """Yield ``(line number, field, value)`` for each line of a design file that may hold
+    checks: a ``VERIFICATION`` line that is no ``user-run`` step, and the criteria
+    cell of a ``SUB_ITEMS`` line."""
+    for field, number, value in design_fields(text):
+        if field == "SUB_ITEMS":
+            cells = design_cells(value)
+            yield number, field, cells[-2] if len(cells) > 1 else ""
+        elif field == "VERIFICATION" and not value.startswith("user-run"):
+            yield number, field, value
+
+
+def _closing_run(value: str, start: int, length: int):
+    """``(start, end)`` of the backtick run that closes the span opened before
+    ``start``, or None. A run inside a quoted argument closes no span, as in
+    ``grep 'a`b'``. With no other run to close it, the first run does."""
+    runs = {run.start(): run.end() for run in _TICKS_RE.finditer(value, start) if len(run.group()) == length}
+    quote = None
+    for at in range(start, len(value)):
+        if quote:
+            quote = None if value[at] == quote else quote
+        # A quote opens an argument. An apostrophe inside a word opens none.
+        elif value[at] in "'\"" and (at == start or value[at - 1] in " \t=("):
+            quote = value[at]
+        elif at in runs:
+            return at, runs[at]
+    return next(iter(runs.items()), None)
+
+
+def _code_spans(value: str):
+    """Yield ``(start, end, content)`` of each code span of ``value``: a run of
+    backticks closed by a run of the same length."""
+    opening = _TICKS_RE.search(value)
+    while opening:
+        closing = _closing_run(value, opening.end(), len(opening.group()))
+        end = opening.end()
+        if closing:
+            yield opening.start(), closing[1], value[opening.end():closing[0]]
+            end = closing[1]
+        opening = _TICKS_RE.search(value, end)
+
+
+def _design_checks(value: str) -> list:
+    """``(start, command, arrow)`` of each check written in ``value``. A span of
+    one word that names a file or folder is no command."""
+    checks = []
+    for start, end, content in _code_spans(value):
+        arrow = _CHECK_ARROW_RE.match(value, end)
+        command = content.strip()
+        path = len(command.split()) == 1 and ("/" in command or "." in command)
+        if arrow and command and not path:
+            checks.append((start, command, arrow))
+    return checks
+
+
+def _bare_check(value: str):
+    """``(command, note)`` of a ``VERIFICATION`` line that writes its command with
+    no backticks, then an arrow and the expected output. None otherwise."""
+    value = _CHECK_LABEL_RE.sub("", value)
+    if not is_command_word(next(iter(value.split()), "")):
+        return None
+    return _gate_line(value) if _arrow_split(_comment_split(value)[0])[1] is not None else None
+
+
+def _line_checks(field: str, value: str) -> list:
+    """``(command, note)`` of each check of one design line."""
+    checks = _design_checks(value)
+    if not checks:
+        bare = _bare_check(value) if field == "VERIFICATION" else None
+        return [bare] if bare else []
+    found = []
+    for (_, written, arrow), following in zip(checks, [*checks[1:], None]):
+        expected = value[arrow.end():following[0] if following else len(value)]
+        expected = expected.split("user-run")[0].strip().rstrip(";").strip()
+        command, tags = _untagged(written)
+        parts = (_expectation(expected), arrow.group(1).strip(), *tags)
+        note = " ".join(part for part in parts if part)
+        found.append((command, f"# {note}" if note else ""))
+    return found
+
+
+def design_gates(text: str, design_file: Path, file: str) -> list:
+    """``(gate, None)`` pairs of a design file, as ``_item_gates`` gives them: each
+    `` `{command}` -> {expected} `` of its ``VERIFICATION`` lines and of the
+    criteria cell of each ``SUB_ITEMS`` line. A ``VERIFICATION`` line with no
+    backticks is read when it opens with a command. A ``user-run`` step has none."""
+    return [
+        (_Gate(command, design_file, file, number, note), None)
+        for number, field, value in _design_lines(text)
+        for command, note in _line_checks(field, value)
+    ]
+
+
+def design_unread(text: str) -> list:
+    """``(line number, value)`` of each line that holds an arrow and from which no
+    check is read, so ``design_gates`` would drop it with no report."""
+    return [
+        (number, value) for number, field, value in _design_lines(text)
+        if ("->" in value or "\u2192" in value) and "user-run" not in value and not _line_checks(field, value)
+    ]
+
+
 def _item_gates(body: str, item_file: Path, file: str) -> list:
     """``(gate, asserted)`` pairs of a backlog item body: each command of its
-    ``## Verification`` fences, with its trailing comment and the ``#`` line under it as
-    the note, and each inline code span of its ``## Acceptance Criteria`` section,
+    ``## Verification`` fences, with its trailing comment or arrow (``_gate_line``) and
+    the ``#`` line under it as the note, and each inline code span of its
+    ``## Acceptance Criteria`` section,
     asserted by position. A criterion line containing WRONG is skipped.
 
     A command line that ends in ``\\`` continues on the next line: the lines are joined
-    into one command that keeps the first line's number. A note is read under its
-    command only, as the linter reads a task file's After block, so a note written
-    above its command is attached to the command before it."""
+    into one command that keeps the first line's number. A comment line of a fence goes
+    to the command the linter's task-file reader gives it, so a note written above its
+    command is attached to the command before it, except an ``invariant:`` marker."""
+    # The linter imports this module, so its helpers are imported at call time.
+    from lint_verification_gates import _attach_comment, _close_held, _take_held
+
     gates: list = []
     section, fence, previous = "", False, None
     held, held_at = "", 0
+    marker = ""
     for number, raw in enumerate(body.split("\n"), start=1):
         line = raw.rstrip("\r")
         if held and not _FENCE_RE.match(line):
@@ -519,6 +734,7 @@ def _item_gates(body: str, item_file: Path, file: str) -> list:
             held, held_at = line.rstrip()[:-1].rstrip(), number
             continue
         if _FENCE_RE.match(line):
+            marker = _close_held(previous, marker)
             fence, previous = not fence, None
             continue
         heading = None if fence else _SECTION_RE.match(line)
@@ -527,14 +743,18 @@ def _item_gates(body: str, item_file: Path, file: str) -> list:
             continue
         if section.startswith("verification"):
             stripped = line.strip()
-            if fence and stripped.startswith("#"):
-                if previous is not None and not previous.annotation:
-                    previous.annotation = stripped
+            if fence and stripped.startswith(("->", "\u2192")):
+                # An expected output written under its command.
+                expected = stripped.removeprefix("->").removeprefix("\u2192").strip()
+                marker = _attach_comment(previous, f"# {_expectation(expected)}", marker)
+            elif fence and stripped.startswith("#"):
+                marker = _attach_comment(previous, stripped, marker)
             elif fence and stripped:
-                command, comment = _comment_split(stripped)
+                command, comment = _gate_line(stripped)
                 previous = _Gate(command, item_file, file, number, comment)
+                marker = _take_held(previous, marker)
                 gates.append((previous, None))
-            else:
+            elif not fence:
                 previous = None
         elif section.startswith("acceptance criteria") and "WRONG" not in line:
             gates.extend(_criterion_gates(item_file, file, number, line))

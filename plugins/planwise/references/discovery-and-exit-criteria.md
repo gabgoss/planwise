@@ -189,7 +189,7 @@ A task whose Expected Output is "one row per {entity}" has an output size set by
 > 2. Measure bytes per row from a sample of real rows, never from a guess.
 > 3. Write the addend as `{N} {entity} rows × {b} bytes per row measured from {sample rows} ÷ {ratio} + {C} fixed`. Take the ratio from `task-content-fidelity.md` §9.A.3.
 > 4. When the addend crosses ~22,000 tokens, pre-declare the `-Part-{N}-` split in the task file, per `task-content-fidelity.md` §9.A.7. Do not leave the runner to improvise it.
-> 5. Size each consumer's Required Context row from the same figure. Mark the row `projected, re-measure at dispatch`, per `task-content-fidelity.md` §9.A.14, because the producing task has not run yet.
+> 5. Size each consumer's Required Context row from the same figure. Give its Role cell `READ (plan-time estimate)`, per `task-content-fidelity.md` §9.A.14, because the producing task has not run yet.
 >
 > WRONG — a flat projection for every Tier 1 output, though the brief asks for one row per deployed index:
 > ```
@@ -204,7 +204,7 @@ A task whose Expected Output is "one row per {entity}" has an output size set by
 > # measured from 20 sample rows ÷ 2.6 + 1.5K fixed
 > - Outputs/{Abbrev}-{artifact}-Part-1-{Topic}.md  (~26K tokens)
 > - Outputs/{Abbrev}-{artifact}-Part-2-{Topic}.md  (~26K tokens)
-> # consumer row: {artifact} Parts 1-2, projected, re-measure at dispatch | ~52K
+> # consumer row: {artifact} Parts 1-2 | ~52K | READ (plan-time estimate)
 > ```
 
 A consolidation task that copies every row inherits the same count. Price it from the same figure, never from a flat projection of its own.

@@ -89,6 +89,21 @@ def _of(findings, check):
     return [f for f in findings if f["check"] == check]
 
 
+TASK_TEMPLATE = SCRIPTS.parent / "templates" / "task-file.md"
+
+
+def _header(task_id, depends, output):
+    """The task template's header lines, each slot filled and each comment kept."""
+    lines = TASK_TEMPLATE.read_text(encoding="utf-8").splitlines()
+    filled = []
+    for name, value in (("Task ID", task_id), ("Depends On", depends), ("Output", output)):
+        label = f"**{name}:**"
+        template = next(line for line in lines if line.startswith(label))
+        comment = template[template.index("<!--"):] if "<!--" in template else ""
+        filled.append(f"{label} {value}  {comment}".rstrip())
+    return "\n".join(filled) + "\n\n"
+
+
 class TestParseExpectation(unittest.TestCase):
     def test_new_spellings(self):
         cases = {
@@ -397,6 +412,26 @@ class TestCheck66MeasuredValues(unittest.TestCase):
         self.assertEqual(_of(findings, 66), [])
         self.assertEqual(len(_of(findings, 7)), 1)
 
+    def test_check7_takes_the_producer_and_session_guards(self):
+        task_name = "Sprint-01-Alpha/Session-01-Beta/TST-S01-01-02-Fixture.md"
+        for depends, status, expected in (("01", "⏳ NOT STARTED", ["WARNING"]),
+                                          ("none", "⏳ NOT STARTED", ["ERROR"]),
+                                          ("none", "🔄 IN PROGRESS", [])):
+            text = _task_text(["grep -c 'X' notes.md   # baseline: 7"], preamble=f"**Depends On:** {depends}\n\n")
+            with self.subTest(depends=depends, status=status), tempfile.TemporaryDirectory() as tmp:
+                root = self._plan(tmp, text, task_name=task_name, row_status=status)
+                self.assertEqual([f["severity"] for f in _of(lint_plan(root), 7)], expected)
+
+    def test_check7_reads_the_whole_baseline_number(self):
+        # notes.md holds 3 matches, so "1,204" is wrong as a whole number and "2.5" is no integer.
+        for baseline, expected in (("1,204", 1), ("2.5", 0), ("3", 0)):
+            gate = f"grep -c 'X' notes.md   # baseline: {baseline}"
+            with self.subTest(baseline=baseline), tempfile.TemporaryDirectory() as tmp:
+                found = _of(lint_plan(self._plan(tmp, _task_text([gate]))), 7)
+                self.assertEqual(len(found), expected, found)
+                if found:
+                    self.assertIn("baseline of 1204,", found[0]["message"])
+
     def test_complete_session_is_silent_and_not_started_fires(self):
         task_name = "Sprint-01-Alpha/Session-01-Beta/TST-S01-01-01-Fixture.md"
         text = _task_text(WRONG_BEFORE, WRONG_AFTER)
@@ -489,6 +524,144 @@ class TestCheck66MeasuredValues(unittest.TestCase):
                 root = self._plan(tmp, text, task_name=task_name, row_status="⏳ NOT STARTED")
                 found = _of(lint_plan(root), 66)
                 self.assertEqual(sorted(f["severity"] for f in found), expected, found)
+
+    SESSION = "Sprint-01-Alpha/Session-02-Gamma/"
+
+    def _severities(self, depends, producers, gates=None, extra=None, task_output="`Outputs/report.md`"):
+        """Check 66 severities for task 03 of session S01-02. ``producers`` maps
+        a task id to its ``(depends, output)`` pair."""
+        gates = gates or ["grep -c 'X' notes.md   # pre-edit: 9 → expect 4"]
+        with tempfile.TemporaryDirectory() as tmp:
+            text = _task_text(after=gates, preamble=_header("TST-S01-02-03", depends, task_output))
+            root = self._plan(tmp, text, task_name=f"{self.SESSION}TST-S01-02-03-Sonnet-Reader.md")
+            for task_id, (needs, output) in producers.items():
+                sprint_session = self.SESSION if task_id.startswith("TST-S01-02-") else (
+                    "Sprint-01-Alpha/Session-01-Beta/")
+                _write(root, "# Task: Producer\n\n" + _header(task_id, needs, output),
+                       name=f"{sprint_session}{task_id}-Sonnet-Writer.md")
+            for name, content in (extra or {}).items():
+                _write(root, content, name=name)
+            return sorted(f["severity"] for f in _of(lint_plan(root), 66))
+
+    def test_only_a_producer_that_writes_the_target_lowers_to_warning(self):
+        cases = {
+            "`notes.md`": ["WARNING"],
+            "`other.md`": ["ERROR"],
+            "`Outputs/TST-report.md`": ["ERROR"],
+            "none": ["ERROR"],
+            # A bare name reads as a file at a root, not as a suffix of the target.
+            "`otes.md`": ["ERROR"],
+            "`other.md`, `notes.md`": ["WARNING"],
+            "`{project_root}/notes.md`": ["WARNING"],
+        }
+        for output, expected in cases.items():
+            with self.subTest(output=output):
+                self.assertEqual(self._severities("01", {"TST-S01-02-01": ("-", output)}), expected)
+
+    def test_a_comment_on_the_output_line_writes_nothing(self):
+        producers = {"TST-S01-02-01": ("-", "`other.md`  <!-- not `notes.md` -->")}
+        self.assertEqual(self._severities("01", producers), ["ERROR"])
+
+    def test_a_chain_reaches_the_writer(self):
+        producers = {
+            "TST-S01-02-02": ("01", "`other.md`"),
+            "TST-S01-02-01": ("cross-session: TST-S01-01-01", "`Outputs/mid.md`"),
+            "TST-S01-01-01": ("-", "`notes.md`"),
+        }
+        self.assertEqual(self._severities("02", producers), ["WARNING"])
+        producers["TST-S01-01-01"] = ("-", "`other.md`")
+        self.assertEqual(self._severities("02", producers), ["ERROR"])
+
+    def test_an_unresolved_entry_up_the_chain_is_a_warning(self):
+        producers = {"TST-S01-02-01": ("cross-sprint: TST-S00-01-04", "`other.md`")}
+        self.assertEqual(self._severities("01", producers), ["WARNING"])
+        for depends in ("04", "cross-session: TST-S01-01"):
+            with self.subTest(depends=depends):
+                self.assertEqual(self._severities(depends, {}), ["WARNING"])
+
+    def test_a_dependency_cycle_ends(self):
+        producers = {
+            "TST-S01-02-01": ("02", "`other.md`"),
+            "TST-S01-02-02": ("01", "`other.md`"),
+        }
+        self.assertEqual(self._severities("01", producers), ["ERROR"])
+
+    def test_each_read_shape_is_matched_against_the_output(self):
+        producers = {"TST-S01-02-01": ("-", "`data/items.md`")}
+        extra = {"data/items.md": "X\n", "data/pattern.txt": "X\n"}
+        gates = (
+            "grep -c -e 'X' data/items.md",
+            "grep -rc 'X' data",
+            "grep -c -f data/items.md notes.md",
+            "wc -l data/items.md",
+            "ls data",
+            "Grep pattern='X' path='data/items.md' output_mode='count'",
+            "Glob pattern='*.md' path='data'",
+        )
+        for gate in gates:
+            with self.subTest(gate=gate):
+                found = self._severities(
+                    "01", producers, gates=[f"{gate}   # pre-edit: 9 → expect 4"], extra=extra)
+                self.assertEqual(found, ["WARNING"])
+        # A file the producer does not write, beside the one it does.
+        gate = "grep -c 'X' data/pattern.txt   # pre-edit: 9 → expect 4"
+        self.assertEqual(self._severities("01", producers, gates=[gate], extra=extra), ["ERROR"])
+
+    def test_output_path_spellings(self):
+        gate = ["grep -c 'X' pkg/scripts/tool.py   # pre-edit: 9 → expect 4"]
+        extra = {"pkg/scripts/tool.py": "X\n"}
+        for output in ("`scripts/tool.py`", "`pkg/`", "`pkg/scripts/`"):
+            with self.subTest(output=output):
+                producers = {"TST-S01-02-01": ("-", output)}
+                self.assertEqual(self._severities("01", producers, gates=gate, extra=extra), ["WARNING"])
+        # An ``Outputs/`` path belongs to the producer's session folder.
+        report = f"{self.SESSION}Outputs/census.md"
+        gate = [f"grep -c 'X' {report}   # pre-edit: 9 → expect 4"]
+        producers = {"TST-S01-02-01": ("-", "`Outputs/census.md`")}
+        self.assertEqual(
+            self._severities("01", producers, gates=gate, extra={report: "X\n"}), ["WARNING"])
+
+    def test_a_folder_or_wildcard_output_covers_what_it_holds(self):
+        gate = ["grep -c 'X' pkg/scripts/tool.py   # pre-edit: 9 → expect 4"]
+        extra = {"pkg/scripts/tool.py": "X\n"}
+        cases = {
+            "`pkg/scripts`": ["WARNING"],
+            "`pkg/scripts/*.py`": ["WARNING"],
+            "`pkg/**/{name}.py`": ["WARNING"],
+            "`scripts/*.py`": ["WARNING"],
+            # A folder that only says where the bare name goes.
+            "`pkg/scripts/`, `tool.py`": ["WARNING"],
+            "`pkg/scripts/*.md`": ["ERROR"],
+            "`pkg/other/`, `tool.py`": ["ERROR"],
+        }
+        for output, expected in cases.items():
+            with self.subTest(output=output):
+                producers = {"TST-S01-02-01": ("-", output)}
+                self.assertEqual(self._severities("01", producers, gates=gate, extra=extra), expected)
+
+    def test_a_folder_read_counts_only_the_names_its_filter_takes(self):
+        extra = {"data/items.md": "X\n"}
+        cases = (
+            ("Glob pattern='*.md' path='data'", "`data/new.txt`", ["ERROR"]),
+            ("Glob pattern='*.md' path='data'", "`data/new.md`", ["WARNING"]),
+            ("Grep pattern='X' path='data' glob='*.md' output_mode='count'", "`data/new.txt`", ["ERROR"]),
+            ("grep -rc --include='*.md' 'X' data", "`data/new.txt`", ["ERROR"]),
+            ("grep -rc --include='*.md' 'X' data", "`data/new.md`", ["WARNING"]),
+        )
+        for gate, output, expected in cases:
+            with self.subTest(gate=gate, output=output):
+                producers = {"TST-S01-02-01": ("-", output)}
+                found = self._severities(
+                    "01", producers, gates=[f"{gate}   # pre-edit: 9 → expect 4"], extra=extra)
+                self.assertEqual(found, expected)
+
+    def test_prose_after_a_task_number_still_resolves(self):
+        for depends in ("01: adds the schema", "01 - schema work", "Task 01 — schema"):
+            with self.subTest(depends=depends):
+                producers = {"TST-S01-02-01": ("-", "`other.md`")}
+                self.assertEqual(self._severities(depends, producers), ["ERROR"])
+                producers = {"TST-S01-02-01": ("-", "`notes.md`")}
+                self.assertEqual(self._severities(depends, producers), ["WARNING"])
 
     def test_no_backslash_still_fires_on_windows(self):
         with tempfile.TemporaryDirectory() as tmp, \
@@ -803,6 +976,47 @@ class TestCliForm(unittest.TestCase):
         self.assertIn("[ERROR] Check 66", stdout, result.stderr.decode("utf-8"))
         self.assertIn("[ERROR] Check 67", stdout)
         self.assertEqual(result.returncode, lint_module.EXIT_ERROR_PRESENT)
+
+    def test_checks_filter_restricts_lines_counts_and_exit_code(self):
+        # Check 66 is a WARNING here (its producer resolves to no task file) and
+        # Check 67 is an ERROR. ``cat`` adds a refusal.
+        text = _task_text(
+            WRONG_BEFORE, [CLASS1_GATE, "cat notes.md   # expect 1"],
+            preamble="**Depends On:** 01\n\n" + _paste_ready("db/orders.sql", TWO_LINE_GUARDS))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, text)
+            (root / "notes.md").write_bytes(b"X\nX\nX\n")
+            everything = self._run(root)
+            only_66 = self._run(root, "--checks", "66")
+            both = self._run(root, "--checks", "66,67")
+            none = self._run(root, "--checks", "1")
+        self.assertIn("Refusal", everything.stdout.decode("utf-8"))
+        lines = only_66.stdout.decode("utf-8").splitlines()
+        self.assertEqual(lines[2], "Findings by check: Check 66 WARNING 1", lines)
+        self.assertEqual(
+            [line.split(":")[0] for line in lines if line.startswith("[")], ["[WARNING] Check 66"])
+        self.assertFalse([line for line in lines if "Refusal" in line or "Check 67" in line], lines)
+        self.assertEqual(only_66.returncode, lint_module.EXIT_ADVISORY_ONLY)
+        self.assertEqual(
+            both.stdout.decode("utf-8").splitlines()[2],
+            "Findings by check: Check 66 WARNING 1, Check 67 ERROR 1")
+        self.assertEqual(both.returncode, lint_module.EXIT_ERROR_PRESENT)
+        self.assertIn("No findings.", none.stdout.decode("utf-8"))
+        self.assertEqual(none.returncode, lint_module.EXIT_NO_FINDINGS)
+
+    def test_checks_filter_rejects_a_number_no_check_carries(self):
+        for value in ("999", "66,x", ""):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                result = self._run(Path(tmp), "--checks", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("comma-separated list of check numbers", result.stderr.decode("utf-8"))
+                self.assertEqual(result.stdout, b"")
+
+    def test_every_registered_check_names_its_number(self):
+        for check in lint_module.CHECK_REGISTRY:
+            with self.subTest(check=check.__name__):
+                self.assertRegex(check.__name__, r"^_check[0-9]+_")
 
 
 if __name__ == "__main__":

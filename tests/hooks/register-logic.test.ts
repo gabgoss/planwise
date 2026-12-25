@@ -53,7 +53,7 @@ const MARKER_B = 'BACKLOG LOOP: run=r1 done=6 remaining=1 state=a.json'
 const COMMANDS = [{ name: 'planwise:planwise', source: 'skill', plugin: 'planwise' }]
 
 // The keys are the run dict of backlog_loop.py --init and its queue_meta entries, copied verbatim.
-const runFile = (disposition: string): string =>
+const runFile = (disposition: string, planExit?: boolean): string =>
   JSON.stringify({
     schema_version: 1,
     run_id: 'r1',
@@ -64,6 +64,8 @@ const runFile = (disposition: string): string =>
     filters: { priority: null, abbrev: null, status: null },
     no_check: false,
     refine_max: 0,
+    // Left out when undefined, as in a run file written before the key.
+    plan_exit: planExit,
     excluded: [],
     warnings: [],
     queue: ['010'],
@@ -543,6 +545,14 @@ test('plan exit 17: the boundary reads the run file at the state path of the mar
 
 test('plan exit 18: a run item next re-enters unarmed', async () => {
   await assertUnarmedReentry(harness({ read: async () => runFile('run') }))
+})
+
+test('plan exit 18b: a plan_exit run arms the re-entry whatever the next item is', async () => {
+  const h = harness({ read: async () => runFile('run', true) })
+  await armedByBoundary(h)
+  await assertAnswered(h, 'EnterPlanMode')
+  assert.ok(h.logs.includes('plan exit: answered EnterPlanMode (context=loop)'))
+  await assertUnarmedReentry(harness({ read: async () => runFile('run', false) }))
 })
 
 test('plan exit 19: an unreadable, unparsable or non-text run file re-enters unarmed', async () => {
@@ -1029,6 +1039,11 @@ test('auto run 9: a backlog-phase loop run file that queues a plan item first ar
 test('auto run 10: a backlog-phase loop run file that queues a run item first leaves the turn unarmed', async () => {
   const { during } = await askDuringBacklogEntry({ [STATE]: autoState('backlog', 4, 'r1'), [CONFIG]: 'project:\n  name: x\n', [LOOP_RUN]: runFile('run') }, '/proj')
   assert.deepEqual(during, { decision: { behavior: 'deny', message: 'ExitPlanMode opens a plan dialog that no one answers in an unattended auto run. Continue without it, or stop the run and give this as the stop reason.' } })
+})
+
+test('auto run 10b: a backlog-phase loop run file with plan_exit arms the turn whatever it queues first', async () => {
+  const { during } = await askDuringBacklogEntry({ [STATE]: autoState('backlog', 4, 'r1'), [CONFIG]: 'project:\n  name: x\n', [LOOP_RUN]: runFile('run', true) }, '/proj')
+  assert.deepEqual(during, { decision: EXIT_LITERAL })
 })
 
 test('auto run 11: a missing config arms nothing, logs one note and still runs the command', async () => {

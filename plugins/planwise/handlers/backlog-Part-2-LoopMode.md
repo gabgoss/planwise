@@ -10,7 +10,7 @@ This file is Part 2 of `handlers/backlog.md`. Read it when loop mode is active o
 
 Without the module the marker line prints and nothing else happens; continue by hand with `/planwise backlog --loop-resume <run-id>`.
 
-The module also answers the plan-mode dialogs of a loop iteration it re-entered, only when the next queued item has disposition `plan`. See § Route C in a loop run.
+The module also answers the plan-mode dialogs of every loop iteration it re-entered in a run started with `--plan-exit`. In an older run file with no `plan_exit` key, it answers only for a next queued item with disposition `plan`. See § Route C in a loop run.
 
 The loop runs only in the interactive REPL. A non-interactive run ends after its first item.
 
@@ -143,7 +143,7 @@ Make three dispatches, in the foreground and one at a time. `references/backlog-
 
 1. Dispatch `planwise:backlog-preflight` once, in `refine` mode, with the item id. Read the `DISPOSITIONS` field of its status block.
 2. For a `HOLDS` sheet, dispatch `planwise:backlog-planner` under the name `planner-{item-id}`. Read the `DESIGN` field of its status block. An `ALREADY_MET` sheet skips the planner and goes straight to the author.
-3. Dispatch `planwise:backlog-author` once, in `refine` mode, with the sheet and the design file. It edits the item in place and reports `ITEMS_REWRITTEN`, `ITEMS_ALREADY_MET` and `ITEMS_RETIRED`. After it returns, with or without a status block, run the post-author index check, `generate_backlog_index.py --config {planwise_root}/config.yaml --check`, then `--write` on exit 1, per `references/backlog-creation-process.md` § 7 Constraints.
+3. Run the gate check of `references/backlog-creation-process.md` § 8 on a `REFINED` or `DECOMPOSE` design. Then dispatch `planwise:backlog-author` once, in `refine` mode, with the sheet and the design file. It edits the item in place and reports `ITEMS_REWRITTEN`, `ITEMS_ALREADY_MET` and `ITEMS_RETIRED`. After it returns, with or without a status block, run the post-author index check, `generate_backlog_index.py --config {planwise_root}/config.yaml --check`, then `--write` on exit 1, per `references/backlog-creation-process.md` § 7 Constraints.
 
 When the `--next` JSON line carries `unlanded_blockers`, pass that list to the preflight and planner dispatches, per `references/backlog-creation-process.md` § 4. Such an item is only designed, and the loop builds nothing while a blocker is open. On a `REFINED` design, run `--mark --refined REFINED`, then `--mark --outcome SKIPPED --note "blocker-open: {ids}"`, and regenerate the index. On an `ALREADY_MET` sheet or a `DECOMPOSE` design, dispatch no author. Run `--mark --outcome SKIPPED --note "blocker-open: {ids}"`, and record no refine outcome. The item stays eligible once its blockers close.
 
@@ -217,7 +217,7 @@ Limits:
 - **Early access.** The hooks surface may change between Claude Code releases without notice. If it does, the plan dialog renders and waits for a person.
 - **Few measurements.** Each behavior rests on single runs. Entering plan mode this way is the less measured half.
 - **Managed installs.** With managed settings, or under a Team or Enterprise login, Claude Code loads its guard `cc-plugin-sec-default` and skips the hook that answers. The dialog then renders and waits for a person. A loop started with `permissions.denyInsteadOfPrompting` skips the item instead.
-- **Only approver.** Inside a loop run the module is the only approver, and its answer replaces yours. It answers only in an iteration it re-entered itself whose next queued item has disposition `plan`, read from the run file at the marker. A missing or unreadable run file means it answers nothing. If that item is skipped for an open blocker or another reason, the item taken instead in the same turn is still covered. It also answers the next message after `/planwise plan --plan-mode`, but only when that message starts within 5 minutes. Any message sent in that time is covered, whatever it says. It never answers for a subagent.
+- **Only approver.** Inside a loop run the module is the only approver, and its answer replaces yours. It answers in every iteration it re-entered itself in a run whose file holds `plan_exit: true`, read from the run file at the marker. In an older run file with no such key, it answers only for a next queued item with disposition `plan`. If that item is skipped for an open blocker or another reason, the item taken instead in the same turn is still covered. A missing or unreadable run file means it answers nothing. It also answers the next message after `/planwise plan --plan-mode`, but only when that message starts within 5 minutes. Any message sent in that time is covered, whatever it says. It never answers for a subagent.
 - **Off your machine.** A cloud or SSH session is not tested.
 - **Permission prompts.** The module answers plan dialogs only. A loop started in `auto` returns to `auto` when auto mode is still available. A loop started in manual mode returns to manual and asks before each edit and command that no allow rule covers.
 
@@ -236,7 +236,7 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Phase 3 premise probe fails | Documented skip |
 | Phase 3 scoped-rule verdict `inject` or `none` | Proceed. An `inject` verdict carries the listed rules into the fix-agent prompt |
 | Phase 3 scoped-rule verdict `placement` | Documented skip. The evidence names the destination, the rule or content tree, and an interactive `/planwise backlog <id>` run as the way to approve the path |
-| Phase 3 `gate_scope:` finding | Proceed. Before Route B, rewrite the named gate over the item's own files, or mark its folder reading as printed. For an empty reading with no positive control, add its control beside the gate. Name each rewrite in `Reason:` and in the close record |
+| Phase 3 `gate_scope:` finding | Proceed. Before Route B, rewrite the named gate over the item's own files, or mark its folder reading as printed. For an empty reading with no positive control, add its control beside the gate. For a finding of the gate run, fix the gate and record its `pre-edit:` value and control. Name each rewrite in `Reason:` and in the close record |
 | Phase 3 acceptance criteria already met | Unattended close (§ Unattended close): every criterion's proving command is run, the record is written under `## Resolution`, and the item is closed `COMPLETE`; the refine step closes an item whose preflight proved every criterion MET the same way, with the close record under `## Resolution` |
 | Phase 3 conditional check resolves to close | Documented skip. The evidence is the item's `Conditional:` lines. Never an unattended close: a resolved conditional is not a met criterion |
 | Disposition `close`, or the Phase 3 ready-to-close gate | § Prove and close: an unattended close when every criterion is proved MET, else a documented skip that names the criterion |
@@ -244,10 +244,11 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Refine step returns `REFINED` | Continue to Phase 3 in the same iteration; no skip note and no `--decision`. There is no stop for design approval. An item with `unlanded_blockers` is skipped as `blocker-open` (§ Refine step) |
 | Phase 4 route | Take the recommended route when it is A or B. A `plan` item that still routes to C follows § Route C in a loop run. Any other Route C result is a documented skip that also writes `needs_plan: true` (`--needs-plan`) |
 | Route A fix-agent returns `BLOCKED` | Documented skip. The evidence is the agent's blocker |
+| Route A fix-agent returns neither status, or `PARTIAL` | Follow `handlers/backlog.md` Route A, **Result handling**. With no landed edit it is a documented skip whose evidence is the return's last line |
 | Phase 4 a `## Resolution` step only the user can run | Documented skip before the build. The question names the step (§ Hold for a user check) |
 | Phase 5 gates pass | Mark `COMPLETE`. While a user check is pending, hold the item instead (§ Hold for a user check) |
 | Phase 5 a gate fails | Documented skip. Revert nothing. The changes stay in the working tree, and the evidence names the failing gate and the changed files |
-| Phase 5 a `build_commands.verify` command fails | Fix it once. Route A returns the command's output to the same fix-agent. Route B fixes it in the main session. A second failure is a documented skip whose evidence names the command |
+| Phase 5 a `build_commands.verify` command fails, or a command under `Deferred:` fails or does not finish | Fix it once. Route A returns the command's output to the same fix-agent. Route B fixes it in the main session. A second failure is a documented skip whose evidence names the command. After `PARTIAL` or a return with neither status, the main session fixes it |
 | Phase 5 `/code-review` findings | Fix, verify and review again while `review_again: yes`, by `references/backlog-review-tier.md` heading "4. Loop mode", then close |
 | Phase 7 follow-up candidates | File none. Print each candidate in the iteration summary. In an auto run, also record each candidate with `auto_run.py --loop-candidate`, and still file none |
 | Phase 8 lessons | Auto-capture (see § Phase 8 in loop mode) |
@@ -378,7 +379,7 @@ Ask each question in its own call, and ask the next only after the previous one 
 
 <!-- AUTO-MODE: convenience -->
 <!-- Default: per references/auto-mode-policy.md § Inference Defaults, row "Loop opt-in (backlog.md Phase 2 Q1)". -->
-**Q1.** Use `AskUserQuestion`: "Loop through the backlog this run? Each session triages one item, then the plugin's hooks module compacts and re-enters `/planwise backlog`. Looping needs the plugin's hooks module; without it this run ends after the first item and you can continue by hand. Starting the loop approves the designs the refine step writes: they are built and verified without a stop for your review. With the module, starting the loop also approves the in-session plans of Route C items with no large-scope signal: they are designed in plan mode and implemented without a plan dialog."
+**Q1.** Use `AskUserQuestion`: "Loop through the backlog this run? Each session triages one item, then the plugin's hooks module compacts and re-enters `/planwise backlog`. Looping needs the plugin's hooks module; without it this run ends after the first item and you can continue by hand. Starting the loop approves the designs the refine step writes: they are built and verified without a stop for your review. With the module, starting the loop also approves the in-session plans of Route C items with no large-scope signal: they are designed in plan mode and implemented without a plan dialog. Starting the loop also approves every plan dialog in an iteration the module re-entered, not only the plan of a Route C item."
 - Option 1: No, single session (default)
 - Option 2: Yes, loop
 

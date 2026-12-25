@@ -28,9 +28,10 @@ import scaffold_plan as sp
 
 # The gates whose detail lines name the file they are about. A scan line names the cited file and never the
 # task that cites it, and the index gate speaks about the whole plan, so neither is cut.
-FILE_GATES = ("estimates", "headings", "deviations")
+FILE_GATES = ("estimates", "headings", "deviations", "aliases", "pre-edit", "dependencies")
 FAILED_CALL_RE = re.compile(r"\bexit=[1-9]|: ERROR:")  # an estimates call that failed may name no file
 UNGRADED = "cannot grade the tree"  # the deviation gate graded nothing
+NAMED_TASK_RE = re.compile(r"\btask [\w-]*?(S\d{2,}-\d{2,}-\d{2,})(?![\w-])")  # a task a lint message names by id
 
 
 def _group(rel):
@@ -212,19 +213,36 @@ def only_new(report, files):
     """(the gate report cut to the lines about a new file, the count of the lines cut).
 
     A line is about a new file when it names one. A line that reports a failed estimates
-    call or an ungraded tree stays, because it may name no file. A finding with no detail
-    line stays too.
+    call or an ungraded tree stays, because it may name no file. A dependencies line that
+    names a new task as the producer stays, because its file is the built task that reads
+    the new output. A finding with no detail line stays too.
     """
     names = tuple(rel.rsplit("/", 1)[-1] for rel in files if pb.doc_id(rel) is not None)
+    new_ids = {pb.doc_id(rel) for rel in files} - {None}
     kept_report, outside = [], 0
     for name, status, figures, details in report:
         if name in FILE_GATES and details and figures != "crashed=1":
             kept = [line for line in details if any(new in line for new in names) or UNGRADED in line
-                    or (name == "estimates" and FAILED_CALL_RE.search(line))]
+                    or (name == "estimates" and FAILED_CALL_RE.search(line))
+                    or (name == "dependencies" and new_ids.intersection(NAMED_TASK_RE.findall(line)))]
             outside += len(details) - len(kept)
-            status, details = ("finding" if kept else "ok"), kept
+            graded = [line for line in kept if " ERROR: " in line] if name in ("pre-edit", "dependencies") else kept
+            status, details = ("finding" if graded else "ok"), kept
         kept_report.append((name, status, figures, details))
     return kept_report, outside
+
+
+def status_notes(report, out, built):
+    """A NOTE for the built Master Plan that still reads ready while the dependencies gate holds a finding.
+
+    `build` sets that status itself. This command changes no existing file, so it names the line to change.
+    """
+    if not any(name == "dependencies" and status == "finding" for name, status, _figures, _details in report):
+        return []
+    return [f"NOTE: {rel}: the status reads READY_TO_EXECUTE, and this command changes no existing file. "
+            f"Fix: set it to {pb.PARTIAL_STATUS} until the dependencies finding is fixed."
+            for rel in built if pb.doc_id(rel) == "MASTER" and (out / rel).is_file()
+            and pb.READY_STATUS_RE.search((out / rel).read_text(encoding="utf-8"))]
 
 
 def hold_bytes(out):
@@ -411,7 +429,7 @@ def cmd_add_sessions(args):
     for rel in plan_files:
         if pb.doc_id(rel) != "MASTER" and not (out / rel).is_file():
             print(f"NOTE: {rel} does not exist under {args.out}. This command writes no Sprint Plan, so add it by hand.")
-    for line in writeback_notes + writeback_findings + drift + migrate:
+    for line in writeback_notes + writeback_findings + drift + migrate + status_notes(report, out, old):
         print(line)
     printed = [*add_row_lines(authored, row_patterns(core, pairs)),
                *block_lines(plan_files, core, pairs, out, args.templates)]

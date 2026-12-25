@@ -75,12 +75,20 @@ Commands Plan-Review Enforcement table; `templates/task-file.md` §Per-File-Type
    §10.1.1 Scope the measurement to the gate's population.
 6. **Run each new gate once.** Before the task is plan-complete, run each new Before
    `# expect:` or `baseline:` command and each new After gate once against the working tree.
-   Check 66 compares the Before expectation, and Check 7 reads `baseline:`. When the task's
-   `**Depends On:**` names no producer, a Before value that differs means the expectation is
-   wrong, so correct the `expect:` or `baseline:` value itself to the observed value. When it names
-   a producer, keep a value that carries that producer's edits forward as written. Check 66 then
-   reports a contradiction as a WARNING. For an After gate of a task with no producer, write the
-   observed value after the `pre-edit:` token, which Checks 2 and 66 read.
+   Check 66 compares the Before expectation, and Check 7 reads `baseline:`. When no producer on
+   the `**Depends On:**` chain writes a file the gate reads, a Before value that differs is wrong:
+   set `expect:` or `baseline:` to the observed value, and write an After gate's observed value
+   after `pre-edit:`, which Checks 2 and 66 read. When one does, or an entry is no one task
+   file, keep a value with its edits. Checks 7 and 66 then report a WARNING.
+   On the default path the build's `pre-edit` gate runs these two checks, and its
+   `dependencies` gate runs Check 60: a task's `Depends On` lists the tasks whose files it
+   reads. For a plan the build did not write, run all three yourself and fix each `ERROR` line:
+   `python -B "{plugin_root}/scripts/lint_verification_gates.py" {plans_dir}/{PlanName} --checks 7,60,66`
+   Add the entry a Check 60 line names, or replace the wrong-form one it quotes, in the task
+   header, the Orchestration `## Session Task List` cell and the Sprint Plan
+   `## Session Details` cell. While a Check 60
+   `ERROR` remains, set the Master Plan to `**Status:** PLANNING`. Set back the earlier value
+   when the last one clears. Run the Step 8d generator after each change of that line.
 
 On the default path, the Per-File-Type rows are bodies, so write and repair them in the session's
 bodies file, then rebuild.

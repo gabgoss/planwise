@@ -243,7 +243,7 @@ With a `unit`, each rule applies to the files the unit writes.
 - **Unanticipated sections.** A reference value that a port or recomputation must reproduce goes under `## Positive-Control Ledger` in the Sprint Plan. A scaffold-time finding for the orchestrator goes under `## Scaffold Findings` in the Orchestration. Add each in its template position when the render omitted it. A section no template heading covers goes under `## Plan-Specific Sections` as an `###` H3. Never add any other new `##` H2.
 - **Contract keys.** Leave the data row of the Sprint Plan's `## Contract Keys` as rendered, because the write-back step copies the Master Plan rows into it. Write each row's `Literal` into the consuming task's gate verbatim, never a `{census:}` placeholder. When a row names a task as its Defining Task, the Execution Step that creates the name states the row's Literal and its Source. Never rename a Literal. A task that is the first writer of a shared file names, on the Step-1 gate's own line, the line that begins `1.`, every literal whose row lists this task as a consumer and an earlier sprint's writer of that file as its Defining Task. Leave every other literal off that line. Give each named literal the check that can find it: `Grep` in the file that defines it, which may be another file of the defining task, or `Glob` for a module path. A check of the wrong file halts the run on a correct tree. When the render omitted the section and a row involves this sprint, add it in its template position with its table copied from `templates/sprint-plan.md`. Delete the section when no row involves this sprint. A name a gate needs that no row carries is an `ISSUES` line, never a new `### Contract Keys` H3.
 - **Output folders.** Every session folder keeps `Outputs/.gitkeep`. Never delete it.
-- **Verification Commands.** Populate every task file's Verification Commands with runnable commands. Each command names its owner, runner or orchestrator, and carries its `# pre-edit:` annotation. A diff-derived command is scoped to the recorded base and to the task's own paths. Write `<!-- NEEDS-COMMAND -->` for a command type that does not apply. Never leave a `{cmd_after_N}` placeholder.
+- **Verification Commands.** Populate every task file's Verification Commands with runnable commands. Each command names its owner, runner or orchestrator, and carries its `# pre-edit:` annotation. Each `# pre-edit:` value comes from a run of the gate on the live tree, never from intent. Step 3 measures it. A diff-derived command is scoped to the recorded base and to the task's own paths. Write `<!-- NEEDS-COMMAND -->` for a command type that does not apply. Never leave a `{cmd_after_N}` placeholder.
 - **Lessons.** Cite each Step 1 lesson hit in the Required Context or the Verification Commands of the task that touches its artifact class.
 - **Task outputs.** Name each task's output file by `naming_scheme`.
 - **Sprint Signoff.** When the sprint has 2 or more sessions, write `Sprint-Signoff.md` in `sprint_folder` from `templates/sprint-signoff.md`. Quote the Execution Input exit criteria verbatim, one row and one mechanical anchor per criterion. A single-session sprint gets no signoff. With a `unit`, write the signoff only when the row names it.
@@ -259,6 +259,14 @@ Take the counts the status block reports, after the last file is written.
 2. For each stray H2 it lists, move the section under `## Plan-Specific Sections` as an H3. Write that file whole again, then run the check once more. Its `stray_h2` total is `STRAY_H2`.
 3. Use `Grep` for `<!-- FILL:` with `path` at `sprint_folder` and `output_mode='count'`. The sum is `FILL_REMAINING`. With a `unit`, sum the counts of the unit's files only.
 4. Count the span rows repointed in Step 2. The count is `SPAN_ROWS_REPOINTED`.
+5. Measure the pre-edit values. Run the gate linter over `sprint_folder`. With a `unit`, run it once over each session folder the unit writes:
+   ```
+   python -B "{plugin_root}/scripts/lint_verification_gates.py" {sprint_folder or session folder} --checks 7,66
+   ```
+6. For each `[ERROR]` line, write the measured value and derive the expectation from it again, or narrow the pattern to what the task adds. Write the file whole again, then run the command again, at most twice. Name each line that remains in `ISSUES`. `PRE_EDIT_CONTRADICTIONS` is the `[ERROR]` count of the last run, summed over the folders, less the lines kept below.
+   - Keep a value that carries an earlier task's edits, as the `write_set` or `cross_sprint_markers` rows show that task writing the file the gate reads. Do not count that line. Name it in `KEY_FINDINGS`, because the caller checks the whole tree after it adds `Depends On` entries.
+   - A close unit writes no task file, so its count is 0.
+   - Exit 3 means the linter crashed: report `unmeasured` and name the error in `ISSUES`. Exit 4 means no gate ran, so name that in `ISSUES`.
 
 ## Step 4: REPORT
 
@@ -298,6 +306,7 @@ LINES_PRODUCED:       {sum across OUTPUT_FILES}
 FILL_REMAINING:       {count of `<!-- FILL:` markers left in sprint_folder, or in the unit's files}
 STRAY_H2:             {stray_h2 total from check-headings over sprint_folder, or over the unit's files}
 SPAN_ROWS_REPOINTED:  {count of span rows whose path moved to an EI part}
+PRE_EDIT_CONTRADICTIONS: {[ERROR] count of the last linter run less the kept lines, or unmeasured}
 OPEN_QUESTIONS:       {count}
 KEY_FINDINGS:         {2 to 5 short bullets}
 ISSUES:               {one line per issue or question, or "none"}
@@ -305,8 +314,8 @@ ISSUES:               {one line per issue or question, or "none"}
 
 Each status applies in one case:
 
-- `COMPLETE` — `FILL_REMAINING` is 0, `STRAY_H2` is 0 and `OPEN_QUESTIONS` is 0.
-- `PARTIAL` — the file cap was reached with files left, or a file could not be finished. `OUTPUT_FILES` lists the files written this dispatch, and `ISSUES` names the files left.
+- `COMPLETE` — `FILL_REMAINING`, `STRAY_H2`, `PRE_EDIT_CONTRADICTIONS` and `OPEN_QUESTIONS` are all 0.
+- `PARTIAL` — the file cap was reached with files left, a file could not be finished, or `PRE_EDIT_CONTRADICTIONS` is not 0. `OUTPUT_FILES` lists the files written this dispatch, and `ISSUES` names the files or lines left.
 - `BLOCKED` — an input path is missing, an `ei_section_map` id does not resolve, or a choice belongs to the user.
 
 ## Failure Semantics

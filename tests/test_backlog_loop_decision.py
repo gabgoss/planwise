@@ -25,6 +25,7 @@ from test_backlog_loop import _LoopFixtureBase
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 BACKLOG_HANDLER = PLUGIN / "handlers" / "backlog.md"
+CLOSE_PART5 = PLUGIN / "handlers" / "backlog-Part-5-CloseAndFollowUp.md"  # Phases 6 to 8 of the same handler
 LOOP_PART2 = PLUGIN / "handlers" / "backlog-Part-2-LoopMode.md"
 AUTO_MODE_POLICY = PLUGIN / "references" / "auto-mode-policy.md"
 README = PLUGIN / "README.md"
@@ -32,6 +33,11 @@ README = PLUGIN / "README.md"
 HEADING = "## Loop Decision Needed"
 QUESTIONS = "## Open Questions"
 DECISION = "Question: route A or B?\nOptions: A, B.\nEvidence: the premise probe found no target."
+
+
+def _handler_text() -> str:
+    """The handler with the Part that holds its Phases 6 to 8."""
+    return BACKLOG_HANDLER.read_text(encoding="utf-8") + CLOSE_PART5.read_text(encoding="utf-8")
 
 
 class TestDocumentedSkip(_LoopFixtureBase):
@@ -230,7 +236,7 @@ class TestNoQuestionsAfterSetup(unittest.TestCase):
                 self.assertTrue(any(anchor in line for anchor in allowed), f"unexpected question site: {line}")
 
     def test_backlog_loop_mode_lines_issue_no_question(self):
-        for line in BACKLOG_HANDLER.read_text(encoding="utf-8").splitlines():
+        for line in _handler_text().splitlines():
             if "In loop mode" in line or "in loop mode" in line:
                 with self.subTest(line=line[:80]):
                     self.assertNotIn("AskUserQuestion", line)
@@ -269,7 +275,7 @@ class TestNoQuestionsAfterSetup(unittest.TestCase):
         self.assertNotIn("It appends a dated", text)
 
     def test_backlog_handler_hooks_point_at_the_contract(self):
-        text = BACKLOG_HANDLER.read_text(encoding="utf-8")
+        text = _handler_text()
         for needle in ("--mark --lessons", "§ No questions after setup", "§ Documented skip"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
@@ -277,11 +283,11 @@ class TestNoQuestionsAfterSetup(unittest.TestCase):
     def test_auto_mode_policy_lists_each_loop_default(self):
         text = AUTO_MODE_POLICY.read_text(encoding="utf-8")
         for row in (
-            "Lessons capture (backlog.md Phase 8, loop mode)",
+            "Lessons capture (backlog-Part-5-CloseAndFollowUp.md Phase 8, loop mode)",
             "Phase 5 approval (backlog.md Phase 5, loop mode)",
             "Phase 3 conflict or failed premise (backlog.md Phase 3, loop mode)",
             "Route C or fix-agent `BLOCKED` (backlog.md Phase 4, loop mode)",
-            "Follow-up candidate filing (backlog.md Phase 7, loop mode)",
+            "Follow-up candidate filing (backlog-Part-5-CloseAndFollowUp.md Phase 7, loop mode)",
             "Held-item notice (backlog.md Phase 2, loop mode)",
             "Refine step (backlog-Part-2-LoopMode.md § Refine step, loop mode)",
         ):
@@ -422,7 +428,7 @@ class TestNoQuestionsAfterSetup(unittest.TestCase):
         contract = self.section("## Per-iteration contract")
         self.assertLess(contract.index("| `AWAITING_CHECK` ("), contract.index("| Every gate passed, or task list done |"))
         # Both Phase 5 spots and the Phase 6 sentence of the handler.
-        self.assertEqual(BACKLOG_HANDLER.read_text(encoding="utf-8").count("Part 2 § Hold for a user check"), 3)
+        self.assertEqual(_handler_text().count("Part 2 § Hold for a user check"), 3)
 
     def test_a_design_behind_an_open_blocker_is_not_built(self):
         text = LOOP_PART2.read_text(encoding="utf-8")

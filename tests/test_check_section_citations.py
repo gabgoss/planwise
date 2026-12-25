@@ -1068,13 +1068,19 @@ def test_path_mode_resolves_every_path_and_counts_skips(tmp_path):
 
 def test_path_mode_exits_1_on_an_unresolved_required_context_path(tmp_path):
     proj = _project(tmp_path)
-    bad = GOOD_RC + "| 2 | `Outputs/later.md` (projected) | next |\n| 2 | `repo/scripts/gone.py` | x |\n"
+    bad = GOOD_RC + ("| 2 | `Outputs/later.md` (Projected) | next |\n"
+                     "| 2 | `Outputs/flagged.md` | READ (plan-time estimate) |\n"
+                     "| 2 | `repo/scripts/gone.py` | x |\n"
+                     "| 2 | `Outputs/projected-sizes.md` | a name, not a mark |\n")
     task = _task(proj, bad, "1. Read the module.\n")
     done = _run("--paths", task, "--project-root", proj, "--root", proj / "repo")
     assert done.returncode == 1
     assert 'unresolved: path "repo/scripts/gone.py"' in done.stdout
-    assert 'unresolved: path "Outputs/later.md"' in done.stdout and "row marked projected" in done.stdout
-    assert "(unresolved=2, expected=0)" in done.stdout
+    assert "(unresolved=4, expected=0)" in done.stdout
+    # A row with the estimate flag or the older word is reported as an estimate, and no other row is.
+    got, _ = csc.check_paths(task, project_root=proj, roots=[proj / "repo"])
+    assert {f.subject for f in got if "row marked as a plan-time estimate" in f.note} == {
+        "Outputs/later.md", "Outputs/flagged.md"}
     # Exit 2 when no project root is found or given.
     lone = _write(tmp_path, "lone/T.md", "## Required Context\n\n| File |\n|---|\n| `a/b.md` |\n")
     assert _run("--paths", lone, "--root", proj / "repo").returncode == 2

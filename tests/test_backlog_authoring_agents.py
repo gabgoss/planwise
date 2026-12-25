@@ -12,6 +12,7 @@ Run with:  python -m pytest tests/test_backlog_authoring_agents.py -q
 
 import contextlib
 import io
+import re
 import shlex
 import sys
 import tempfile
@@ -246,6 +247,43 @@ class BacklogAuthoringAgentContractTests(unittest.TestCase):
         for name in ("SendMessage", "ToolSearch"):
             with self.subTest(planner_denied=name):
                 self.assertIn(name, planner_denied)
+
+    def test_every_design_is_gate_checked_before_filing(self):
+        command = 'lint_item_gates.py" --config "{planwise_root}/config.yaml" --design'
+        planner = _read(PLANNER)
+        self.assertIn(command, _section(planner, "## 4. WRITE"))
+        self.assertIn("`WARNING` lines", _section(planner, "## 5. RESUME"))
+        reference = _read(PLUGIN / PROCESS_REFERENCE)
+        self.assertIn(command, _section(reference, "## 8."))
+        for heading in ("## 3.", "## 4."):
+            with self.subTest(path=heading):
+                self.assertIn("the gate check of section 8", _section(reference, heading))
+
+    def test_every_caller_that_restates_the_dispatches_names_the_gate_check(self):
+        cited = re.compile(
+            r"(?i)gate check of \[?`(?:references/)?backlog-creation-process\.md`(?:\]\([^)]*\))? § 8"
+        )
+        for relative in (
+            "handlers/backlog-Part-5-CloseAndFollowUp.md",
+            "handlers/backlog-Part-2-LoopMode.md",
+            "handlers/backlog-Part-4-Refine.md",
+            "handlers/harvest.md",
+            "references/lessons-promote-batch-workflow-Part-2-DraftAndWrite.md",
+        ):
+            with self.subTest(caller=relative):
+                self.assertRegex(_read(PLUGIN / relative), cited)
+
+    def test_the_item_template_says_how_to_record_a_count_and_a_control(self):
+        template = _read(PLUGIN / "templates" / "backlog-item.md")
+        guidance = template.split("\n## Verification\n", 1)[1].split("\n## Open Questions\n", 1)[0]
+        for literal in (
+            "`pre-edit: {n}`",
+            "`control (pattern='…' path='…'): {n}`",
+            "`control (sample '{line}'): {n}`",
+            "scripts/lint_item_gates.py",
+        ):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, guidance)
 
     def test_planner_writes_a_provisional_design_and_the_process_routes_no_status_block(self):
         planner = _read(PLANNER)

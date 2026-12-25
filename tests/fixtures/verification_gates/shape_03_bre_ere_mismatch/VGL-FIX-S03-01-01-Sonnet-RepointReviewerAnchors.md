@@ -29,7 +29,7 @@ Repoint the reviewer's §-anchors and normalize the skill-authoring tag forms.
 > **After:** *(runner)*
 > ```bash
 > grep -rn 'session-plan-requirements\.md.*§(9\|10)' agents/plan-reviewer.md   # expect 2 (both anchors present)
-> # pre-edit: 0; control (scratch copy with the line): 1 → expect 2
+> # pre-edit: 0; control (pattern='session-plan-requirements\.md.*§[19]'): 2 → expect 2
 > grep -c 'AUTO-MODE' references/skill-authoring.md   # expect 3 (the three tag mentions)
 > # pre-edit: 2 → expect 3
 > ```
