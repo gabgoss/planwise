@@ -765,5 +765,33 @@ class BrokenArchiveTests(_InProcess):
         self.assertEqual(lesson.read_bytes(), lesson_text())
 
 
+class RivalFileTests(_InProcess):
+    """Another process can create a target after the refusals ran and before the copy starts."""
+
+    def test_an_attach_leaves_a_file_that_it_did_not_create(self):
+        self.lesson()
+        sources = [self.source("a.py", b"a\n"), self.source("b.py", b"b\n")]
+        rival = self.folder / "b.py"
+        before = self.snapshot()
+        with simulated_errors(expect=1) as sim:
+            def rival_first(path, mode="r", *args, **kwargs):
+                if mode == "xb" and Path(path) == rival:
+                    rival.write_bytes(b"from another process\n")
+                    raise sim.error(FileExistsError("simulated file of another process"))
+                return open(path, mode, *args, **kwargs)
+
+            with mock.patch("lesson_scripts.open", rival_first, create=True):
+                code, text, _raised = self.main("--attach", *sources)
+        self.assertEqual(code, 1, text)
+        self.assertEqual(rival.read_bytes(), b"from another process\n")
+        # The message names the two folders of this call, and not the file of the other process.
+        self.assertEqual(self.refused(text), "REFUSED: the attach failed (simulated file of another process); "
+                         f"still on disk: {self.scripts}, {self.folder}")
+        rival.unlink()
+        self.folder.rmdir()
+        self.scripts.rmdir()
+        self.assertEqual(self.snapshot(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
