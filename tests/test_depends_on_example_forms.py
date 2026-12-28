@@ -15,8 +15,9 @@ Three predicates:
 - A Detection pattern is the first ``cross-...:`` code span of a
   ``**Detection:**`` bullet in any shipped ``.md`` file. It must match a full Task
   ID and no sprint or session id.
-- A ``**Depends On:** {...}`` placeholder line of a task template must name both
-  cross-prefix forms.
+- A ``**Depends On:** {...}`` placeholder line in any shipped ``.md`` file must name
+  both cross-prefix forms. ``OWN_PART_PLACEHOLDERS`` lists the exempt files, each
+  with its exact count of exempt lines.
 
 The test cannot see a form stated in words, such as "the session id", or a token
 written without the ``{Abbrev}`` placeholder.
@@ -42,6 +43,11 @@ DETECTION_RE = re.compile(r"^- \*\*Detection:\*\*.*?`(cross-(?:sprint|session):[
 FILL = {"{Abbrev}": "QZX", "{ABBREV}": "QZX", "{XX}": "01", "{YY}": "02", "{##}": "03"}
 FULL_ID = "QZX-S01-02-03"
 SHORT_IDS = ("QZX-S01-02", "QZX-S01")
+
+# Relative path -> exact count of placeholder lines that omit the cross-prefix forms.
+# A work item of a Consolidated Context Part depends only on work items of its own
+# part, so a cross-session or cross-sprint form would be wrong on its line.
+OWN_PART_PLACEHOLDERS = {"templates/consolidated-context-part.md": 1}
 
 
 def examples(text):
@@ -124,12 +130,19 @@ class ShippedDependsOnForms(unittest.TestCase):
     def test_each_depends_on_placeholder_names_both_cross_forms(self):
         # A positive control: the scan below reads at least the task template's placeholder line.
         self.assertIn("**Depends On:** {", TASK_TEMPLATE.read_text(encoding="utf-8"))
+        incomplete = {
+            relative: incomplete_placeholders(text) for relative, text in shipped_markdown()
+        }
         offenders = [
             f"{relative}:{number}"
-            for relative, text in shipped_markdown()
-            for number in incomplete_placeholders(text)
+            for relative, numbers in incomplete.items()
+            if relative not in OWN_PART_PLACEHOLDERS
+            for number in numbers
         ]
         self.assertEqual(offenders, [])
+        for relative, count in OWN_PART_PLACEHOLDERS.items():
+            with self.subTest(path=relative):
+                self.assertEqual(len(incomplete.get(relative, [])), count)
 
 
 class KnownBadForms(unittest.TestCase):
