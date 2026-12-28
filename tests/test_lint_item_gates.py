@@ -113,6 +113,27 @@ class TestTheFourReadings(_Project):
         files = [("tools/missing.py", "READ")]
         self.assertEqual(self.readings("python -B tools/missing.py", files=files), ["b"])
 
+    def test_a_fenced_heading_hides_no_path_the_item_writes(self):
+        gate = "python -B tools/missing.py"
+        step = "`tools/missing.py` -- CREATE."
+        shown = "1. Show the table:\n\n```\n## Files Touched\n```\n"
+        cases = {
+            "a row of the real table": ({"resolution": shown, "files": [("tools/missing.py", "CREATE")]}, []),
+            "a later numbered step": ({"resolution": f"{shown}\n2. {step}"}, []),
+            "a numbered step inside a fence": ({"resolution": f"1. Show a step:\n\n```\n2. {step}\n```"}, ["b"]),
+            "a step after a fence that closes at a smaller indent": (
+                {"resolution": f"1. Show it:\n\n      ```\n      code\n   ```\n2. {step}"}, []),
+            "a step after a fence on the marker's line": (
+                {"resolution": f"1. ```\n   code\n   ```\n2. {step}"}, []),
+            "a step after a fence that never closes": (
+                {"resolution": f"1. Show it:\n\n      ```\n2. {step}"}, []),
+            "a table row below a fence that never closes": (
+                {"resolution": "1. Show it:\n\n```", "files": [("tools/missing.py", "CREATE")]}, []),
+        }
+        for name, (item, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.readings(gate, **item), expected)
+
     def test_a_word_that_is_no_path_is_not_looked_for(self):
         for gate in (
             "python -B tools/x.py --diff origin/main --range HEAD~1..HEAD",

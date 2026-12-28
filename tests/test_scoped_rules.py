@@ -17,6 +17,8 @@ from scoped_rules import (
     INJECT_CONTENT_MAX_BYTES,
     LOOP_WRITTEN_HEADINGS,
     SIGNAL_EXCLUDED_HEADINGS,
+    _table_destinations,
+    example_lines,
     expand_braces,
     extract_destinations,
     glob_to_regex,
@@ -265,6 +267,94 @@ class TestDestinations(_ScratchProject):
         dests, source, _ = extract_destinations(empty, self.root)
         self.assertEqual(source, "body")
         self.assertEqual([d.path for d in dests], ["lib/x.py"])
+
+    def test_a_fenced_files_touched_example_is_not_the_table(self):
+        def paths(body):
+            """What the table reader and the public reader each return for body."""
+            dests, source, _ = extract_destinations(body, self.root)
+            return ([d.path for d in _table_destinations(body, self.root)], [d.path for d in dests], source)
+
+        real = (["src/real.py"], ["src/real.py"], "files-touched")
+        table = self.table(("src/real.py", "EDIT"))
+        examples = {
+            "heading only": ["## Files Touched"],
+            "heading and a fake row": ["## Files Touched", "| `src/fake.py` | EDIT | example |"],
+        }
+        for indent in (0, 3, 6):
+            for mark in ("```", "~~~"):
+                for name, example in examples.items():
+                    with self.subTest(indent=indent, mark=mark, example=name):
+                        fence = [" " * indent + line for line in (mark, *example, mark)]
+                        body = "\n".join(["- An item shows its table like this:", "", *fence, "", table])
+                        self.assertEqual(paths(body), real)
+
+        fake_row = "```\n| `src/fake.py` | EDIT | example |\n```\n\n"
+        below = table.replace("## Files Touched\n\n", "## Files Touched\n\n" + fake_row)
+        self.assertIn(fake_row, below)
+        self.assertEqual(paths(below), real)
+
+    def test_a_stray_fence_hides_no_table(self):
+        deep = " " * 6 + "```"
+        # The second value says whether the public reader finds the table too. It blanks the text
+        # below a stray fence at 0 to 3 spaces, so that a loop section there names no destination.
+        strays = {
+            "a list fence": ([deep], True),
+            "a list fence above a code block": ([deep, "", "```", "code", "```"], True),
+            "a list fence above a step with a code block": ([deep, "2. Run:", "   ```", "   x", "   ```"], True),
+            "a list fence that a loop section cuts": ([deep, "## Loop Decision Needed", deep], True),
+            "a list fence above a fence on a marker's line": ([deep, "2. ```", "   code", "   ```"], False),
+            "a fence at column 0": (["```"], False),
+        }
+        blocks = {
+            "no block": [],
+            "a bare block": ["## Verification", "", "```", "python x.py", "```"],
+            "a named block": ["## Verification", "", "```bash", "python x.py", "```"],
+            "a block in a list": ["## Verification", "", "- Run:", "", deep, "      python x.py", deep],
+            "a block that closes at a smaller indent": ["## Verification", "", "- Run:", "", deep, "      x", "   ```"],
+            "a second stray list fence": ["## Verification", "", "- Run:", "", deep],
+        }
+        table = self.table(("src/real.py", "CREATE"))
+        real = [("src/real.py", "CREATE")]
+        for name, (stray, public) in strays.items():
+            for below, block in blocks.items():
+                with self.subTest(name, below=below):
+                    body = "\n".join(["1. An item shows this:", "", *stray, "", table, *block, ""])
+                    self.assertEqual([(d.path, d.role) for d in _table_destinations(body, self.root)], real)
+                    if public:
+                        dests, source, _ = extract_destinations(body, self.root)
+                        self.assertEqual(([(d.path, d.role) for d in dests], source), (real, "files-touched"))
+
+    def test_a_loop_section_below_a_stray_fence_names_no_destination(self):
+        for name, opening in (("a stray fence", ["1. x", "", "```"]),
+                              ("a fence on a marker's line", ["1. ```", "   code", "   ```"])):
+            with self.subTest(name):
+                body = "\n".join([
+                    *opening, "", "## Loop Decision Needed", "", "## Files Touched", "", "| `src/loop.py` | CREATE |",
+                    "", "<!-- loop-decision-end -->", "", self.table(("src/real.py", "CREATE")),
+                ])
+                self.assertNotIn("src/loop.py", [d.path for d in extract_destinations(body, self.root)[0]])
+
+    def test_example_lines_holds_only_fences_that_are_no_guess(self):
+        cases = {
+            "a plain fence": (["a", "```py", "x", "```", "b"], {1, 2, 3}),
+            "a fence in a list": (["- a", "", "\t~~~", "\tx", "", "\t~~~", "b"], {2, 3, 4, 5}),
+            "a quoted item with several sections": (["```", "## Resolution", "1. x", "## Files Touched", "```"],
+                                                    {0, 1, 2, 3, 4}),
+            "the other mark and a shorter run inside": (["````", "~~~", "```py", "x", "````"], {0, 1, 2, 3, 4}),
+            "a code span at the start of a line": (["```a``` b", "```", "x", "```"], {1, 2, 3}),
+            "no closing line": (["```", "x", "```", "y", "```"], set()),
+            "an opening line on a list marker": (["```", "x", "```", "1. ~~~", "   x", "   ~~~"], set()),
+            "a line indented less than the fence": (["   ```", "x", "   ```"], set()),
+            "a closing line indented less than the fence": (["      ```", "      x", "   ```", "```"], set()),
+            "a closing line indented more than the fence": (["```", "  ```", "```"], set()),
+            "a longer run inside": (["```", "x", "````", "```", "````"], set()),
+            "a named fence inside": (["```md", "```py", "x", "```", "```"], set()),
+            "a fence on a list marker inside": (["```", "- ```", "```"], set()),
+        }
+        for name, (lines, expected) in cases.items():
+            for end in ("", "\r"):
+                with self.subTest(name, crlf=bool(end)):
+                    self.assertEqual(example_lines([line + end for line in lines]), expected)
 
     def test_body_paths_strip_line_suffix_and_skip_globs_urls_and_fences(self):
         lines = [
