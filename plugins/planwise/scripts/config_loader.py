@@ -51,6 +51,12 @@ DEFAULT_PLAN_STATUSES = (
 # `lesson_check_kinds:` block carries the same four values.
 DEFAULT_LESSON_CHECK_KINDS = ("hook", "test", "lint", "script")
 
+# The defaults of the `lessons:` block, read through get_lessons_config. The
+# template's `lessons:` block carries the same values.
+DEFAULT_LESSONS_AUTO_CAPTURE_SCRIPTS = True
+DEFAULT_LESSONS_SCRIPT_EXTENSIONS = (".py", ".ps1", ".sh", ".ts", ".js", ".mjs", ".cjs")
+DEFAULT_LESSONS_SCRIPT_DIRS = ()
+
 # The folder `load_config` uses for each `project.<key>` directory when the
 # key is absent, null or empty. This table is the one place those fallbacks
 # live: the loader reads it, and the upgrade backfill writes the same values
@@ -652,6 +658,9 @@ def load_config(script_path: Path | None = None, *, config_path: Path | None = N
                     break
         config["lesson_check_kinds"] = list(DEFAULT_LESSON_CHECK_KINDS)
 
+    for key, value, instead in _read_lessons_block(config)[1]:
+        print(f"Warning: {key} cannot be {value!r}, so {instead}. Correct it in config.yaml.", file=sys.stderr)
+
     # Resolve lessons paths (optional)
     lessons_dir = _nonempty_str(project.get("lessons_dir"))
     if lessons_dir:
@@ -1112,6 +1121,50 @@ def get_plan_chain_config(config: dict) -> dict:
         "token_saver_session_checkpoint"
     ]
     return {**flags, "gate_limit": checkpoint["window"]}
+
+
+def get_lessons_config(config: dict) -> dict:
+    """The settings of session-script capture, with defaults.
+
+    * auto_capture_scripts -> `lessons.auto_capture_scripts`, default True. A
+      value that is no YAML boolean reads as False, and so does the key when
+      `lessons:` is no mapping: capture then never runs unattended.
+    * script_extensions    -> `lessons.script_extensions`, the suffixes to
+      enumerate.
+    * script_dirs          -> `lessons.script_dirs`, extra folders to walk,
+      default none.
+
+    A list replaces its default. Any other value reads as the default, and so
+    does a suffix list that holds no string. `load_config` names each replaced
+    setting. Each list is a fresh copy.
+    """
+    return _read_lessons_block(config)[0]
+
+
+def _read_lessons_block(config) -> tuple[dict, list]:
+    """The settings of get_lessons_config, and a (key, value, what applies) row for each replaced one."""
+    lessons = config.get("lessons") if isinstance(config, dict) else None
+    lists, replaced = {}, []
+    if lessons is not None and not isinstance(lessons, dict):
+        replaced.append(("lessons", lessons, "auto_capture_scripts reads as false and the default lists apply"))
+        lessons = {"auto_capture_scripts": False}
+    lessons = lessons or {}
+    for key, default in (
+        ("script_extensions", DEFAULT_LESSONS_SCRIPT_EXTENSIONS),
+        ("script_dirs", DEFAULT_LESSONS_SCRIPT_DIRS),
+    ):
+        value = lessons.get(key)
+        usable = isinstance(value, list) and (key == "script_dirs" or any(isinstance(v, str) for v in value))
+        lists[key] = list(value if usable else default)
+        if value is not None and not usable:
+            replaced.append((f"lessons.{key}", value, "the default list applies"))
+    capture = lessons.get("auto_capture_scripts")
+    if capture is None:
+        capture = DEFAULT_LESSONS_AUTO_CAPTURE_SCRIPTS
+    elif not isinstance(capture, bool):
+        replaced.append(("lessons.auto_capture_scripts", capture, "it reads as false"))
+        capture = False
+    return {"auto_capture_scripts": capture, **lists}, replaced
 
 
 def get_auto_run_land(config: dict) -> str:

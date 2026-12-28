@@ -569,10 +569,22 @@ class TestGeneratedConfigNoUnsubstitutedPlaceholder(unittest.TestCase):
             config_path = project_root / config_rel
             text = config_path.read_text(encoding="utf-8")
 
-            leftover = re.findall(r"\{[a-z]+(?:-[a-z]+)*\}", text)
+            # "{session}" is literal text in a template comment, not a
+            # placeholder. It is excepted by name, and only in comment lines.
+            leftover = [
+                token
+                for token in re.findall(r"\{[a-z]+(?:-[a-z]+)*\}", text)
+                if token != "{session}"
+            ]
             self.assertEqual(
                 leftover, [],
                 f"unsubstituted placeholder(s) remain in generated config.yaml: {leftover}",
+            )
+            session_lines = [line for line in text.splitlines() if "{session}" in line]
+            self.assertTrue(session_lines, "no line of config.yaml holds {session}")
+            self.assertEqual(
+                [line for line in session_lines if not line.lstrip().startswith("#")], [],
+                "{session} stands outside a comment line in generated config.yaml",
             )
             self.assertIn('feedback_dir: "Feedback"', text)
 

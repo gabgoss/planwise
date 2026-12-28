@@ -34,6 +34,9 @@ such script lives in this module:
     and any refusal writes nothing. `prose_mentions` lists the `*.md`
     lines that still name a token, for a caller that reports instead of
     rewriting prose.
+  - `run_then(action, steps, errors)`: run one write and then the steps
+    behind it, such as an undo or a report. Neither a failed write nor an
+    interrupt skips a step.
 
 Stdlib-only.
 """
@@ -45,8 +48,10 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+import traceback
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,20 +78,33 @@ def write_text_preserving_newlines(path: Path, content: str) -> None:
     `.{name}.tmp-*` so no `*.md` glob matches it, and a replace, retried
     while Windows refuses it, then swaps it onto the target. A failure at
     any step removes the temp file and re-raises, leaving the target's
-    original bytes untouched.
+    original bytes untouched. The temp file is created exclusively, so a
+    file that already has its name stops the write and stays. The name adds
+    14 characters at most, because Windows can limit the length of a path.
     """
     path = Path(path)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.tmp-", dir=path.parent)
-    try:
-        with open(fd, "w", encoding="utf-8", newline="") as f:
+    temp = path.with_name(f".{path.name}.tmp-{os.urandom(4).hex()}")
+    nothing_left: list[bool] = []  # filled when this call has no temp file to remove
+
+    def create(name: str, flags: int) -> int:
+        try:
+            return os.open(name, flags | os.O_EXCL, 0o600)  # a new file, for its owner only
+        except OSError:
+            nothing_left.append(True)  # a file with this name came from somewhere else
+            raise
+
+    def write() -> None:
+        with open(temp, "w", encoding="utf-8", newline="", opener=create) as f:
             f.write(content)
         if path.exists():
-            # mkstemp creates the temp file owner-only; keep the target's mode.
-            os.chmod(tmp_name, stat.S_IMODE(path.stat().st_mode))
-        replace_retrying(tmp_name, path)
-    except BaseException:
-        discard_temp(tmp_name)
-        raise
+            os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+        replace_retrying(temp, path)
+        nothing_left.append(True)
+
+    errors: list[BaseException] = []
+    run_then(write, lambda: [] if nothing_left else [partial(discard_temp, temp)], errors)
+    if errors:
+        raise _to_raise(errors)
 
 
 class AnchoredWriteError(Exception):
@@ -95,8 +113,8 @@ class AnchoredWriteError(Exception):
     Raised by `apply_anchored_edits` for a zero-match or multi-match anchor,
     an anchor not at its pinned offset, a failed pre-state or invariant
     check, an overlapping edit, a missing rename source or an existing
-    rename target. It is also re-raised after an I/O failure, once the
-    helper has rolled every written file and rename back.
+    rename target, or two edited paths that are one file. An I/O failure is
+    raised as itself, after the undo: see `not_undone`.
     """
 
 
@@ -171,6 +189,21 @@ def _plan_edits(edits: Sequence[AnchoredEdit]) -> tuple[dict[Path, str], dict[Pa
     return originals, planned
 
 
+def _write_targets(paths: Iterable[Path]) -> dict[Path, Path]:
+    """The path to write for each edited path. A replace would turn a symbolic link into a plain
+    file, so a link gives the file behind it, and any other path gives itself. Raise when two
+    paths are one file, because the second write would drop the first."""
+    targets: dict[Path, Path] = {}
+    seen: dict[str, Path] = {}
+    for path in paths:
+        real = os.path.realpath(path)
+        other = seen.setdefault(os.path.normcase(real), path)
+        if other is not path:
+            raise AnchoredWriteError(f"{other} and {path} are the same file; edit it through one path")
+        targets[path] = Path(real) if os.path.islink(path) else path
+    return targets
+
+
 def _check_renames(renames: Sequence[Rename]) -> None:
     targets: set[str] = set()
     for rename in renames:
@@ -183,6 +216,93 @@ def _check_renames(renames: Sequence[Rename]) -> None:
         if key in targets:
             raise AnchoredWriteError(f"{dst}: two renames share this target")
         targets.add(key)
+
+
+# How often the steps of `run_then` go on after an exception.
+_ATTEMPTS = 5
+
+
+def run_then(action: Callable[[], object], steps: Callable[[], list], errors: list[BaseException]) -> list:
+    """Run `action` at most once, and then each step that `steps()` returns. Return the
+    results of the steps, fewer than there are steps when exceptions came again and again.
+
+    Up to `_ATTEMPTS` exceptions skip no step, and `errors` takes each one, in order. An
+    interrupt can come at any moment, also while another exception is handled. So the calls are
+    nested, and the action runs in the innermost one. What escapes a call, its handler included,
+    reaches the handler of the call around it, and that call goes on with the steps. A step that
+    was stopped runs again, so it must look at the disk first. A step that returned does not.
+    `steps()` is read after the action ended, and must then give the same list each time. An
+    interrupt that comes before the action keeps it from starting."""
+    results: list = []
+
+    def level(number: int) -> None:
+        try:
+            if number:
+                level(number - 1)
+            else:
+                action()
+            todo = steps()
+            while len(results) < len(todo):
+                results.append(todo[len(results)]())
+        except BaseException as exc:  # noqa: BLE001 - the caller raises it again
+            # An interrupt can stop the `with` that closes a file. The stopped calls hold that file
+            # open, and Windows moves, replaces or deletes no open file.
+            traceback.clear_frames(exc.__traceback__)
+            errors.append(exc)
+
+    level(_ATTEMPTS)
+    return results
+
+
+def _to_raise(errors: list[BaseException]) -> BaseException:
+    """The last interrupt in `errors`, or the first error when there is none."""
+    return next((exc for exc in reversed(errors) if not isinstance(exc, Exception)), errors[0])
+
+
+def not_undone(exc: BaseException) -> list[str]:
+    """What `apply_anchored_edits` could not put back before it raised `exc`, one text
+    for each path. Empty when every path is back."""
+    return list(getattr(exc, "not_undone", ()))
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """What tells a file or folder apart from another one at the same path, or None when
+    nothing is there."""
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _undo_rename(rename: Rename, moved: tuple[int, int]) -> str | None:
+    """Move `rename.dst` back when it is what this call moved and `rename.src` is free.
+    Return what is not back, or None."""
+    try:
+        if _identity(rename.src) is None and _identity(rename.dst) == moved:
+            rename_retrying(rename.dst, rename.src)
+    except OSError:
+        pass
+    try:
+        back = _identity(rename.src) == moved
+    except OSError:
+        back = False
+    return None if back else f"{rename.dst} did not go back to {rename.src}"
+
+
+def _undo_write(path: Path, target: Path, original: str, planned: str) -> str | None:
+    """Write `original` back when `target` holds the text of this call. Another text came from
+    somewhere else and stays. Return what is not back, or None. `path` is the name to report."""
+    try:
+        now = read_text_preserving_newlines(target)
+        if now == planned:
+            write_text_preserving_newlines(target, original)
+            now = read_text_preserving_newlines(target)
+        if now == original:
+            return None
+    except (OSError, ValueError):
+        pass
+    return f"{path} does not hold its first text"
 
 
 def apply_anchored_edits(
@@ -201,46 +321,66 @@ def apply_anchored_edits(
     `AnchoredWriteError` having written nothing.
 
     Phase 3 writes each changed file once through
-    `write_text_preserving_newlines`, then runs the renames. On an I/O
-    error the helper reverses the renames, restores each written file from
-    memory and re-raises the error. Cross-file atomicity is therefore
-    per-file `os.replace` plus in-memory rollback, not one OS transaction.
+    `write_text_preserving_newlines`, then runs the renames. A symbolic
+    link stays a link: the write and its undo go to the file behind it. Two
+    edited paths that are one file are refused. On an I/O
+    error or an interrupt the helper reverses the renames, restores each
+    written file from memory and re-raises. Each step is recorded before it
+    runs, and the undo looks at the disk, so a step that was interrupted
+    after its write is undone too. The undo leaves a file or folder that came
+    from somewhere else alone. `not_undone` reads from the raised exception
+    what is not back. An interrupt is raised after the undo, also when it came
+    while an I/O error was handled.
+    Cross-file atomicity is therefore per-file `os.replace` plus in-memory
+    rollback, not one OS transaction.
 
     Returns one report line per changed file and per rename.
     """
     originals, planned = _plan_edits(edits)
+    targets = _write_targets(planned)
     _check_renames(renames)
     if invariant is not None:
         problem = invariant(dict(planned))
         if problem:
             raise AnchoredWriteError(f"invariant failed: {problem}")
 
-    written: list[Path] = []
-    renamed: list[Rename] = []
+    writes: list[Callable[[], str | None]] = []
+    moves: list[Callable[[], str | None]] = []
     report: list[str] = []
-    try:
+    finished: list[bool] = []
+
+    def write() -> None:
         for path, text in planned.items():
             if text == originals[path]:
                 continue
-            write_text_preserving_newlines(path, text)
-            written.append(path)
+            writes.append(partial(_undo_write, path, targets[path], originals[path], text))
+            write_text_preserving_newlines(targets[path], text)
             report.append(f"{path}: edited")
         for rename in renames:
+            moved = _identity(rename.src)
+            if moved is None:
+                raise FileNotFoundError(f"{rename.src}: rename source does not exist")
+            if os.path.lexists(rename.dst):  # POSIX would replace it
+                raise FileExistsError(f"{rename.dst}: rename target already exists")
+            moves.append(partial(_undo_rename, rename, moved))
             rename_retrying(rename.src, rename.dst)
-            renamed.append(rename)
             report.append(f"{rename.src} -> {rename.dst}")
-    except BaseException:
-        for rename in reversed(renamed):
-            try:
-                rename_retrying(rename.dst, rename.src)
-            except OSError:
-                pass
-        for path in written:
-            try:
-                write_text_preserving_newlines(path, originals[path])
-            except OSError:
-                pass
-        raise
+        finished.append(True)
+
+    def undo() -> list:
+        # The renames go back first, the last one first: a file is edited at its old path.
+        return [] if finished else [*reversed(moves), *writes]
+
+    errors: list[BaseException] = []
+    results = run_then(write, undo, errors)
+    if errors:
+        raised = _to_raise(errors)
+        raised.not_undone = [result for result in results if result]
+        if len(results) < len(undo()):
+            raised.not_undone.append("the undo was interrupted again and again, so look at every path of this call")
+        if raised is not errors[0]:
+            raise raised from errors[0]
+        raise raised
     return report
 
 

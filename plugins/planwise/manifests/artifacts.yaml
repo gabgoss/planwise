@@ -264,6 +264,26 @@ artifacts:
       --migrate adds a missing key with false and never rewrites a value
       the person set.
 
+  - id: lessons_block
+    on_disk: "{planwise_root}/config.yaml (block: lessons)"
+    config_keys:
+      - "lessons.auto_capture_scripts"
+      - "lessons.script_extensions"
+      - "lessons.script_dirs"
+    producer: "generate_config() / --migrate"
+    consumers:
+      - "/planwise lessons (Capture Mode, session scripts)"
+    missing_key_behavior: migrate_only
+    upgrade_behavior: preserve
+    notes: >
+      auto_capture_scripts defaults to true. A value that is no YAML boolean
+      reads as false, and so does the key when the block is no mapping.
+      script_extensions and script_dirs are lists, and any other value reads
+      as the default. The loader prints a warning for each replaced setting.
+      Read by config_loader.get_lessons_config().
+      --migrate adds a missing block and never rewrites a block the person
+      set.
+
   - id: plugin_root_key
     on_disk: "{planwise_root}/config.yaml (key: plugin_root)"
     config_keys:
@@ -550,6 +570,20 @@ artifacts:
       in its '## Shards' directory. Deterministically rebuilt from lesson
       frontmatter by --write; upgrade never migrates or refreshes these
       directly, because they hold no hand-authored content.
+
+  - id: lesson_scripts_dir
+    on_disk: "{planwise_root}/{lessons_dir}/Scripts/"
+    config_keys:
+      - "project.lessons_dir"
+    producer: "scripts/lesson_scripts.py --attach"
+    consumers:
+      - "/planwise lessons"
+    missing_key_behavior: warn_loud
+    upgrade_behavior: preserve
+    notes: >
+      Holds the scripts attached to lessons. Created on the first attach, so
+      a project with no attached script has no folder. The files are the
+      project's own, so upgrade never rewrites or removes them.
 
   - id: lessons_migration_ledger
     on_disk: "{planwise_root}/{lessons_dir}/00-Lessons-Migration-Ledger.json"

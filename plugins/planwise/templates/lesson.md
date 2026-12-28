@@ -22,6 +22,7 @@ origin: {planwise | owned-tool | foreign-tool | model-call | own-rules | own-cod
 enforced-by: "{kind}: {what fires when this failure recurs}"                                # or "none: {one-line reason}"; quoted, because the value holds a colon; kinds are lesson_check_kinds in config.yaml
 # promoted-to:                                                  # owning backlog item id(s), e.g. BB-{NNN}; set at capture-archive
 # superseded-by:                                                # the newer lesson's id, LL-{NNN}; set when a newer lesson replaces this one
+# scripts:                                                      # Scripts/LL-{NNN}/{name} entries, relative to {lessons_dir}; written at capture by lesson_scripts.py --attach
 # rule-as:                                                      # DEPRECATED alias for applied-as — read for back-compat, never written
 ---
 
@@ -38,6 +39,10 @@ enforced-by: "{kind}: {what fires when this failure recurs}"                    
 ## Applies To
 
 {When this lesson is relevant — technologies, file patterns, scenarios.}
+
+## Session Script
+
+{Only for a lesson captured from a session helper script. Purpose in one sentence. The exact invocation. The inputs the script hardcodes (from the enumerator's flags). Classification: REUSABLE or FEATURE-CANDIDATE. The investigation ask: "Investigate whether this script can be reused or generalized. Inputs to parameterize: …". The file is attached under Scripts/LL-{NNN}/ and listed in `scripts:`.}
 ```
 
 The frontmatter pointer fields' semantics are defined once, in `references/lessons-schema.md § Pointer Fields — Authoritative Definition`. The `promotion-target:`, `origin:` and `enforced-by:` values are defined once, in the same file, under `Promotion Target — Authoritative Definition`, `Resolution Matrix` and `Enforcement Answer`. Do not restate them here.

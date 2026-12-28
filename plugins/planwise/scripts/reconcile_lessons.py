@@ -22,7 +22,7 @@ lesson exists anywhere. All three sources are unioned — a lesson archived at
 capture is absent from the working directory, and a Master-Table row can outlive
 a deleted file, so no single source is authoritative alone.
 
-Three operations:
+Four operations:
   - compute_next_id(config): read-only. Returns the true next ID plus the
     per-source breakdown behind it. Delegates to `parse_lessons.compute_next_id`.
   - detect_drift(config): read-only. Reports a counter that is BEHIND the true
@@ -34,6 +34,11 @@ Three operations:
     writer that may have bumped the counter since a prior detect call) and
     rewrites the counter line's value only when it is still behind and the
     index is a legacy Master Table; a generated index is never edited here.
+  - renumber(config, old, new): moves one lesson to a new id. The frontmatter
+    `id:`, the H1, the filename, the lesson's `Scripts/LL-{NNN}/` folder and its
+    `scripts:` entries change in one verified transaction. An error puts them
+    all back. The rules for that folder and those entries are defined once, in
+    `lesson_scripts.py`, and imported here.
 
 The ID-cell regex (`MASTER_ROW_RE`) and the lesson-filename regex
 (`LESSON_FILE_RE`) are defined once, in `parse_lessons.py`, and imported here
@@ -48,6 +53,7 @@ rather than carried as a near-duplicate.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -64,6 +70,21 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from config_loader import load_config
+from lesson_scripts import (
+    LIST_KEY,
+    SCRIPTS_DIR,
+    Lesson,
+    _claimants,
+    _may_list_scripts,
+    _on_disk,
+    _other_lessons,
+    _others_problem,
+    _own_name,
+    _points_into,
+    location_problem,
+    parse_lesson,
+    read_lesson,
+)
 from parse_lessons import (
     LESSON_FILE_RE,
     LESSON_ROW_RE,
@@ -81,6 +102,7 @@ from reconcile_common import (
     AnchoredWriteError,
     Rename,
     apply_anchored_edits,
+    not_undone,
     prose_mentions,
     read_text_preserving_newlines,
     regenerate_index,
@@ -384,6 +406,9 @@ def reconcile(config: dict) -> dict:
     return {"written": True, "from": format_id(stated), "to": format_id(expected)}
 
 
+_MOVED_ONLY = "every file moved, and the index may be stale; run generate_lessons_index.py --write"
+
+
 class RenumberRefused(Exception):
     """A renumber was refused before any file changed. `main()` exits 2."""
 
@@ -414,19 +439,104 @@ def _lesson_id_fields(text: str) -> tuple[re.Match | None, re.Match | None, int 
     return id_match, _H1_ID_RE.match(h1.group(0)), h1.start()
 
 
-def _plan_lesson_renumber(path: Path, old: int, new: int) -> tuple[list[AnchoredEdit], Rename, Callable]:
-    """Plan the edits, the rename and the invariant that move one lesson file."""
-    # Raw read: the pinned offsets below must match the bytes the helper reads.
-    text = read_text_preserving_newlines(path)
+def _plan_folder_move(lessons_dir: Path, lesson: Lesson, old: int, new: int) -> Rename | None:
+    """The move of the scripts folder of `lesson`, or None when no folder moves.
+
+    Every refusal that concerns the folder or the `scripts:` entries is here, so it runs
+    before the first write. When the folder exists, every other lesson file must be readable,
+    so only claimants that were read decide who owns the folder. Only reads.
+    """
+    old_id, new_id = format_id(old), format_id(new)
+    folder = lessons_dir / SCRIPTS_DIR / old_id
+    target = lessons_dir / SCRIPTS_DIR / new_id
+    name = lesson.path.name
+    if _on_disk(target):
+        raise RenumberRefused(f"{target} already exists; move or remove it first")
+    present = _on_disk(folder)
+    entries = [entry for entry in lesson.entries if _points_into(entry, old_id)]
+    if lesson.problem is not None and (present or entries or _may_list_scripts(lesson.path)):
+        raise RenumberRefused(f"{name} cannot be read ({lesson.problem}), so its {LIST_KEY} list cannot follow the new id")
+    foreign = [entry for entry in entries if _own_name(entry, old_id) is None]
+    if foreign:
+        raise RenumberRefused(
+            f"{name} lists {', '.join(foreign)}, which is not a {SCRIPTS_DIR}/{old_id}/{{name}} path; correct the entry first"
+        )
+    if not present and not entries:
+        return None
+    problem = location_problem(lessons_dir, folder)
+    if problem:
+        raise RenumberRefused(problem)
+    if not present:
+        return None
+
+    others = _other_lessons(_claimants(lessons_dir), lesson.path)
+    problem = _others_problem(others, old, "correct that lesson first")
+    if problem:
+        raise RenumberRefused(problem)
+    rivals = [other for number, other in others if number == old]
+    if not rivals:
+        return Rename(folder, target)
+    listing = [rival for rival in rivals if any(_points_into(entry, old_id) for entry in rival.entries)]
+    if entries and not listing:
+        return Rename(folder, target)
+    if len(listing) == 1 and not entries:
+        return None  # the folder belongs to the claimant that keeps the old id
+    names = ", ".join(f"{path.parent.name}/{path.name}" for path in [lesson.path, *(rival.path for rival in rivals)])
+    who = "more than one of them lists" if listing else "none of them lists"
+    raise RenumberRefused(f"several files claim {old_id} ({names}), and {who} files of {folder}; resolve that first")
+
+
+def _plan_entry_edits(lesson: Lesson, old: int, new: int) -> tuple[list[AnchoredEdit], list[str]]:
+    """The pinned edits that give each own `scripts:` entry of `lesson` the new id, and the
+    entries as they read afterwards. An edit covers the id only, so the quotes, the
+    comments and the line endings stay."""
+    found = lesson.listing
+    if found is None:
+        return [], []
+    old_id, new_id = format_id(old), format_id(new)
+    starts = [0]
+    for line in lesson.text.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+
+    edits, after = [], []
+    id_at = len(SCRIPTS_DIR) + 1  # where the id starts in an own entry
+    id_end = id_at + len(old_id)
+    for index, column, raw, entry in found.items:
+        if _own_name(entry, old_id) is None:
+            after.append(entry)
+            continue
+        quote = 1 if raw[0] in "'\"" else 0
+        written = raw[quote + id_at : quote + id_end]
+        if written != entry[id_at:id_end]:
+            raise RenumberRefused(f"{lesson.path.name}: the entry {raw} is written with an escape; write it plain first")
+        edits.append(AnchoredEdit(lesson.path, written, new_id, at=starts[index] + column + quote + id_at))
+        after.append(entry[:id_at] + new_id + entry[id_end:])
+    return edits, after
+
+
+def _plan_lesson_renumber(lesson: Lesson, old: int, new: int) -> tuple[list[AnchoredEdit], int, Rename, Callable]:
+    """Plan the edits, the number of rewritten `scripts:` entries, the rename and the
+    invariant that move one lesson file."""
+    path = lesson.path
+    # Raw text: the pinned offsets below must match the bytes the helper reads.
+    text = lesson.text if lesson.problem is None else read_text_preserving_newlines(path)
     id_match, h1_match, h1_start = _lesson_id_fields(text)
     if id_match is None or int(id_match.group(2)) != old:
         raise RenumberRefused(f"{path.name}: frontmatter has no `id: LL-{old:03d}` line")
     if h1_match is None or h1_start is None or int(h1_match.group(1)) != old:
         raise RenumberRefused(f"{path.name}: the first H1 does not start `# LL-{old:03d}`")
     new_name = LESSON_FILE_RE.sub(format_id(new), path.name, count=1)
+    entry_edits, entries_after = _plan_entry_edits(lesson, old, new)
     edits = [
-        AnchoredEdit(path, id_match.group(0), id_match.group(1) + format_id(new), at=id_match.start()),
+        AnchoredEdit(
+            path,
+            id_match.group(0),
+            id_match.group(1) + format_id(new),
+            at=id_match.start(),
+            expect_pre=lambda now: now == text,
+        ),
         AnchoredEdit(path, h1_match.group(0), "# " + format_id(new), at=h1_start),
+        *entry_edits,
     ]
 
     def invariant(planned: dict) -> str | None:
@@ -438,9 +548,41 @@ def _plan_lesson_renumber(path: Path, old: int, new: int) -> tuple[list[Anchored
             "filename": int(filename.group(1)) if filename else None,
         }
         wrong = [field for field, number in numbers.items() if number != new]
-        return f"{path.name}: {', '.join(wrong)} would not equal {format_id(new)}" if wrong else None
+        if wrong:
+            return f"{path.name}: {', '.join(wrong)} would not equal {format_id(new)}"
+        if entry_edits:
+            after = parse_lesson(path.with_name(new_name), planned[path])
+            if after.problem is not None or list(after.entries) != entries_after:
+                return f"{path.name}: its {LIST_KEY} entries would not read back"
+        return None
 
-    return edits, Rename(path, path.with_name(new_name)), invariant
+    return edits, len(entry_edits), Rename(path, path.with_name(new_name)), invariant
+
+
+def _failed_write_report(path: Path, before: bytes, renames: list[Rename], exc: BaseException) -> str:
+    """What the disk holds after a renumber that failed or was interrupted."""
+    reason = str(exc) or type(exc).__name__
+    left = not_undone(exc)
+    if not left and all(_on_disk(rename.dst) and not _on_disk(rename.src) for rename in renames):
+        return f"the renumber stopped ({reason}) after its last move: {_MOVED_ONLY}"
+    if not left:
+        left = [f"{rename.dst} did not go back to {rename.src}" for rename in renames if not _on_disk(rename.src)]
+    if not left:
+        try:
+            restored = path.read_bytes() == before
+        except OSError:
+            restored = False
+        if not restored:
+            left.append(f"{path} does not hold its first text")
+    if left:
+        return f"the renumber failed ({reason}) and was not fully undone: {'; '.join(left)}"
+    return f"the renumber failed and every file is back as it was: {reason}"
+
+
+def _say_state(text: str) -> None:
+    """Name the state of the disk on stderr before an interrupt is raised again."""
+    with contextlib.suppress(OSError, ValueError):
+        print(f"Error: {text}", file=sys.stderr, flush=True)
 
 
 def renumber(config: dict, old: int, new: int, file_name: str | None = None) -> list[str]:
@@ -449,9 +591,13 @@ def renumber(config: dict, old: int, new: int, file_name: str | None = None) -> 
     Refuses, writing nothing, when the index is a legacy Master Table, when
     `new` is below the next free id or already claimed, when `old` matches
     no file, or when several files claim `old` and `file_name` does not pick
-    one. Rewrites the frontmatter `id:`, the H1 and the filename, then
-    regenerates the index. Returns the moved-location lines followed by the
-    prose-mention rows that still name the old id.
+    one. Refuses too when the lesson's scripts folder or its `scripts:`
+    entries cannot move with it: see `_plan_folder_move`. Rewrites the
+    frontmatter `id:`, the H1, the filename and each `scripts:` entry of the
+    lesson's folder, moves that folder, then regenerates the index. Returns
+    the moved-location lines followed by the prose-mention rows that still
+    name the old id. Raises `RuntimeError` when a write failed, and says there
+    whether every file is back. An interrupt prints that on stderr and is raised again.
     """
     lessons_dir = config.get("_lessons_dir")
     index_path = config.get("_lessons_index")
@@ -481,18 +627,39 @@ def renumber(config: dict, old: int, new: int, file_name: str | None = None) -> 
         raise RenumberRefused(f"{len(claimants)} files claim {format_id(old)}: {names}. Name one with --file")
 
     chosen = claimants[0]
-    edits, rename, invariant = _plan_lesson_renumber(chosen, old, new)
+    lesson = read_lesson(chosen)
     try:
-        apply_anchored_edits(edits, [rename], invariant)
+        folder_move = _plan_folder_move(lessons_dir, lesson, old, new)
+        before = chosen.read_bytes()
+    except OSError as exc:
+        raise RenumberRefused(f"the scripts folder of {format_id(old)} cannot be checked ({exc})") from exc
+    edits, entry_count, rename, invariant = _plan_lesson_renumber(lesson, old, new)
+    # The folder goes first: it is the move that an open file or a shell can block.
+    renames = [folder_move, rename] if folder_move else [rename]
+    try:
+        apply_anchored_edits(edits, renames, invariant)
     except AnchoredWriteError as exc:
         raise RenumberRefused(str(exc)) from exc
+    except OSError as exc:
+        raise RuntimeError(_failed_write_report(chosen, before, renames, exc)) from exc
+    except BaseException as exc:
+        _say_state(_failed_write_report(chosen, before, renames, exc))
+        raise
 
     moved = [
         f"{rename.dst}: id: {format_id(old)} -> {format_id(new)}",
         f"{rename.dst}: H1 {format_id(old)} -> {format_id(new)}",
         f"{rename.src.name} -> {rename.dst.name}: filename",
     ]
-    code = regenerate_index("generate_lessons_index.py", config)
+    if folder_move:
+        moved.append(f"{SCRIPTS_DIR}/{folder_move.src.name} -> {SCRIPTS_DIR}/{folder_move.dst.name}: scripts folder")
+    if entry_count:
+        moved.append(f"{rename.dst}: {entry_count} {LIST_KEY} entries {format_id(old)} -> {format_id(new)}")
+    try:
+        code = regenerate_index("generate_lessons_index.py", config)
+    except BaseException as exc:
+        _say_state(f"the renumber stopped ({str(exc) or type(exc).__name__}): {_MOVED_ONLY}")
+        raise
     if code != 0:
         raise RuntimeError(f"the files moved, but generate_lessons_index.py --write exited {code}")
     mentions = prose_mentions(config["_planwise_root"], format_id(old))
@@ -551,7 +718,7 @@ def main():
     parser.add_argument("--json", action="store_true", help="Additionally write a JSON temp file and print its path.")
     parser.add_argument("--next-id", action="store_true", help="Print the true next lesson ID (computed from the union of all sources, NOT read from the counter line) and exit.")
 
-    parser.add_argument("--renumber", nargs=2, metavar=("OLD", "NEW"), default=None, help="Move lesson OLD to the free id NEW (NEW must be at or above the next id): frontmatter id, H1 and filename in one verified transaction, then regenerate the index.")
+    parser.add_argument("--renumber", nargs=2, metavar=("OLD", "NEW"), default=None, help="Move lesson OLD to the free id NEW (NEW must be at or above the next id): frontmatter id, H1, filename, scripts folder and scripts: entries in one verified transaction, then regenerate the index.")
     parser.add_argument("--file", type=str, default=None, help="With --renumber: the filename to move when several files claim OLD.")
 
     args = parser.parse_args()

@@ -86,9 +86,68 @@ def _strip_comment_from_line(line: str) -> str:
     return _TRAILING_COMMENT_RE.sub("", line)
 
 
+def _flow_events(text: str):
+    """Yield `(kind, start, end, depth)` for each comment (`#`), comma, closing bracket
+    (`]`) and quote that never closes (`open`) of the flow text that starts at `text[0]`.
+
+    A quote opens a string only where a token starts, as in YAML: after a bracket, a
+    comma or a `: `. Anywhere else, as in `it's`, it is text. `depth` is the nesting
+    after the event, and the text behind a bracket that closes nothing is still walked."""
+    depth, fresh, key_end, i, n = 0, True, -1, 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if ch == "#" and (fresh or text[i - 1 : i] in ("", " ", "\t", "\n")):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            yield "#", i, end, depth
+            i = end
+            continue
+        if fresh and ch in "&!":  # an anchor or a tag stands before the token
+            while i < n and text[i] not in " \t\r\n,[]{}":
+                i += 1
+            continue
+        if fresh and ch in "'\"":
+            close = _find_closing_quote(text[i:], ch)
+            if close is None:
+                yield "open", i, n, depth
+            else:
+                i += close
+                key_end = i + 1
+            fresh = False
+        elif ch in "[{":
+            depth, fresh = depth + 1, True
+        elif ch in "]}":
+            depth, fresh, key_end = depth - 1, False, i + 1
+            yield "]", i, i + 1, depth
+        elif ch == ",":
+            yield ",", i, i + 1, depth
+            fresh = True
+        elif ch == ":" and (i == key_end or i + 1 == n or text[i + 1] in " \t\r\n,[]{}"):
+            fresh = True
+        else:
+            fresh = fresh and ch == "?" and text[i + 1 : i + 2] in (" ", "\n")
+        i += 1
+
+
 def _strip_inline_comment(raw: str) -> str:
     """Strip a trailing YAML inline comment from each line of `raw`,
-    quote-aware (see the module comment above this function)."""
+    quote-aware (see the module comment above this function). A flow value is
+    walked as a whole, because each of its items can be quoted."""
+    lead = len(raw) - len(raw.lstrip())
+    out, done = raw[:lead], lead
+    if raw[lead : lead + 1] in ("[", "{"):
+        for kind, start, end, depth in _flow_events(raw[lead:]):
+            if kind == "open":
+                break
+            if kind == "#":
+                out += raw[done : lead + start].rstrip(" \t")
+                done = lead + end
+            elif kind == "]" and depth == 0:
+                out += raw[done : lead + end]
+                return out + "\n".join(_strip_comment_from_line(line) for line in raw[lead + end :].split("\n"))
     return "\n".join(_strip_comment_from_line(line) for line in raw.split("\n"))
 
 
@@ -144,26 +203,15 @@ _LIST_ITEM_RE = re.compile(r"^-\s*(.+)$")
 
 
 def _split_flow_list_items(inner: str) -> list:
-    """Split a flow-list's bracket-stripped inner text on top-level commas,
-    quote-aware: a comma inside a `'...'`/`"..."` item is text, never a
-    separator, per the same `_find_closing_quote` rule the comment strip
-    uses."""
+    """Split a flow-list's bracket-stripped inner text on its top-level commas.
+    A comma inside a quoted item or a nested collection is text, never a separator.
+    A quote opens an item only at its start, so the one in `it's` is text too."""
     items = []
-    i = 0
-    n = len(inner)
     start = 0
-    while i < n:
-        ch = inner[i]
-        if ch in ("'", '"'):
-            close = _find_closing_quote(inner[i:], ch)
-            i = i + close + 1 if close is not None else i + 1
-            continue
-        if ch == ",":
-            items.append(inner[start:i])
-            i += 1
-            start = i
-            continue
-        i += 1
+    for kind, at, end, depth in _flow_events("[" + inner):
+        if kind == "," and depth <= 1:
+            items.append(inner[start : at - 1])
+            start = end - 1
     items.append(inner[start:])
     return items
 
@@ -184,7 +232,9 @@ def _parse_list_field(raw: str) -> list:
     if not text or text == "[]":
         return []
     if text.startswith("["):
-        inner = text.strip("[]\n ")
+        # What stands behind the closing bracket is no item of the list.
+        ends = (end for kind, _at, end, depth in _flow_events(text) if kind == "]" and depth == 0)
+        inner = text[: next(ends, len(text))].strip("[]\n ")
         if not inner:
             return []
         return [

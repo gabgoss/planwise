@@ -113,6 +113,7 @@ MIGRATABLE_TOP_LEVEL_KEYS = [
     "lesson_statuses",  # declarative lesson lifecycle vocabulary, paired with `statuses:`
     "plan_statuses",    # Master Plan status vocabulary the plans index generator reads
     "lesson_check_kinds",  # kinds a lesson's enforced-by answer may name; read at run time
+    "lessons",          # session-script capture settings read at session close
     "style",            # global always-on style rules install toggles (plain_language, plain_presentation)
     "plan_names",       # length caps of generated plan folder, file and path names
     "review_tier",      # extra code globs for the /code-review tier script
