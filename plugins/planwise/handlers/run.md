@@ -699,6 +699,8 @@ Write to: `Outputs/{Abbrev}-S{XX}-{YY}-Summary.md` in the sprint folder.
 
 ### Step 4.2: Lesson Capture
 
+**Session scripts first.** Run `handlers/lessons.md` Capture Mode Step 1a: enumerate the scripts this session wrote, classify each, and capture a lesson for every kept row (Steps 2-4 there). Then continue with the question below for lessons that are not scripts. In the summary's Lessons Learned section, list each script lesson by id and, under `lessons.auto_capture_scripts: false`, paste the enumeration table under `Session scripts (unclassified): {N}`. Write the no-lessons line of this step only when no script lesson was captured either.
+
 <!-- AUTO-MODE: convenience -->
 <!-- Default: No (proceed without confirmation; user can invoke /planwise lessons capture separately). -->
 Ask the user: "Were any lessons learned during this session?"
@@ -822,7 +824,7 @@ git push
 - After the push, record SHA and push state in the Session Commit Pin, before any user gate that follows the commit. A `session end` gate comes before Phase 4: see "Session-end gate"
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
-- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), the regenerated plans index, each release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
+- Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), their `Scripts/LL-*/` folders, the regenerated lessons index files and the changelog (if a lesson was created), the regenerated plans index, each release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
 - In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
 - Commit types: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - Step 4.0's prior-sprint Outputs guard MUST have passed (or carry a recorded Recovery override) before staging — a commit is what makes a silent overwrite of a completed sprint's artifact of record permanent

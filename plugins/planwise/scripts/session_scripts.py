@@ -27,6 +27,10 @@ folders share a name, parent folders are added until the two differ. The
 Attached column names the lesson that stores the same script. It reads CRLF as
 LF, and it counts a stored folder only when a lesson file has its id.
 
+The flag `secret` names a file that holds a value shaped like a credential. It
+knows common forms only, so its absence is no proof. The value is never printed:
+a first line that holds one, or that may hold one, reads as empty.
+
 Lines printed before the table:
 
     Auto capture: on|off   the `lessons.auto_capture_scripts` setting (--config only)
@@ -80,6 +84,8 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 DEFAULT_EXTENSIONS = (".py", ".ps1", ".sh", ".ts", ".js", ".mjs", ".cjs")
 PYTHON_SUFFIXES = (".py", ".pyw")
+POWERSHELL_SUFFIXES = (".ps1", ".psm1")
+SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
 SESSION_TOKEN = "{session}"
 FIRST_LINE_MAX = 80
 
@@ -108,20 +114,162 @@ _JAVASCRIPT_ARGUMENTS = re.compile(r"\b(?:process\.argv|parseArgs|Deno\.args|Bun
 # What takes arguments, by file suffix. Any other suffix uses every pattern.
 ARGUMENT_PATTERNS = (
     (PYTHON_SUFFIXES, _PYTHON_ARGUMENTS),
-    ((".ps1", ".psm1"), _POWERSHELL_ARGUMENTS),
-    ((".sh", ".bash", ".zsh"), _SHELL_ARGUMENTS),
+    (POWERSHELL_SUFFIXES, _POWERSHELL_ARGUMENTS),
+    (SHELL_SUFFIXES, _SHELL_ARGUMENTS),
     ((".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"), _JAVASCRIPT_ARGUMENTS),
 )
+
+# Values that look like a credential. The patterns lean toward a hit. Each one reads a
+# long line in linear time: a name is tried from its first character only, an unquoted
+# value and a search for a digit have a bound, and a quoted value ends at the next quote
+# of its kind.
+_PASSWORD_WORDS = frozenset(["password", "passwd", "passphrase"])  # the value may hold spaces
+_LAST_WORDS = frozenset(["pass", "pwd"])  # such a word counts as the last part of a name only
+_OTHER_WORDS = frozenset(["secret", "token", "apikey", "accesskey", "privatekey", "credential"])
+# A name with such a last part describes a secret and does not hold one.
+_HARMLESS_ENDS = frozenset(["file", "path", "dir", "name", "count", "type", "prefix", "pattern", "re", "id"])
+_NAME = re.compile(r"(?<![\w-])(?=[\w-]*?(?:pass|pwd|secret|token|key|credential))[\w-]+", re.IGNORECASE)
+_NAME_BREAK = re.compile(r"[-_]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+# `$ecret123456` is a value, so a plain `$NAME` has capitals only. A nested `${NAME}` is
+# the whole default and has none of its own, because a default may hold the secret.
+_PLACEHOLDER = re.compile(
+    r"\$[A-Z_][A-Z0-9_]*|\$(?i:env):\w+|\$\{(?:[^{}\r\n]*|\w+:?[-=]\$\{\w+\})\}|\$\((?:[^()\r\n]|\([^()\r\n]*\))*\)"
+    r"|\{[A-Za-z_][\w.-]*\}|<[A-Za-z_][\w.-]*>|%\w+%"
+)
+# A closing quote or bracket may follow the name, and a type may stand before the `=`.
+# `==`, `!=`, `<=` and `>=` compare, so they do not match.
+_ASSIGN = r"""[\\"'`\])}]{0,4}[ \t]*(?::[\w.\[\]|, \t]{1,60}=|:=|=>|[:=])(?![:=>])[ \t]*"""
+_NO_CALL = r"(?![\w.]+\([^\r\n]{0,200}\))"
+# An operator of the shell ends the value, unless it is escaped.
+_SHELL_VALUE = _NO_CALL + r"""(?P<value>[^\s;&|()<>"'`](?:\\[;&|()<>]|[^\s;&|()<>]){7,199})"""
+_TEXT_VALUE = _NO_CALL + r"""(?P<value>[^\s"'`]\S{7,199})"""
+
+
+def _quoted(character: str, least: int) -> str:
+    return (
+        r"""[a-z]{0,2}(?P<quote>\\?(?:"{3}|'{3}|["'`]))"""
+        rf"(?P<value>(?:(?!(?P=quote)){character}){{{least},}})(?P=quote)"
+    )
+
+
+def _tails(before: str) -> dict:
+    """{is_password: the pattern of a quoted value}, for the text that follows a name."""
+    forms = {True: r"(?:\\[^\r\n]|[^\r\n\\])", False: r"(?:\\\S|[^\s\\])"}
+    return {key: re.compile(before + _quoted(form, 8), re.IGNORECASE) for key, form in forms.items()}
+
+
+_LITERAL = _tails(_ASSIGN + r"(?:\(\s*)?")
+_ARGUMENT = _tails("")
+_OPTION = _tails(r"(?:[ \t]+|=)")
+_OPTION_UNQUOTED = re.compile(r"(?:[ \t]+|=)(?=[^\s;&|()<>]{0,99}?[0-9])" + _SHELL_VALUE)
+_SHELL_ASSIGNMENT = re.compile(r"\+?=" + _SHELL_VALUE)
+_COMMENT_VALUE = re.compile(_ASSIGN + r"(?=\S{0,99}?[0-9])" + _TEXT_VALUE)
+# The table prints the first line, so there every value counts.
+_ANY_QUOTED = re.compile(_ASSIGN + r"(?:\(\s*)?" + _quoted(r"(?:\\[^\r\n]|[^\r\n\\])", 1), re.IGNORECASE)
+_ANY_UNQUOTED = re.compile(_ASSIGN + r"(?:\(\s*)?" + _NO_CALL + r"(?P<value>\S{1,200})")
+
+_COMMENT = re.compile(r"(?:^|(?<=[ \t]))(?:#|//)[^\r\n]*", re.MULTILINE)
+_NAME_ARGUMENT = re.compile(
+    r"""(?P<quote>\\?["'`])(?:[\w-]+\.)*(?P<name>[\w-]+)(?P=quote)[ \t]*,\s*"""
+)
+_KNOWN_SECRETS = (
+    re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
+    re.compile(
+        r"(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{22}|glpat-[\w-]{20}"
+        r"|AIza[\w-]{35}|xox[abprs]-[A-Za-z0-9-]{10}"
+        # `task-` ends in the same three characters, and `\n` in a string may stand before a key.
+        r"|(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))(?:sk-[\w-]{20}|(?:sk_live|sk_test|rk_live)_[A-Za-z0-9]{16})"
+    ),
+    re.compile(r"Bearer[ \t]+[\w.~+/=-]{20}", re.IGNORECASE),
+    re.compile(r"(?i:Basic)[ \t]+(?=[a-z0-9+/]*[A-Z])(?=[A-Z+/]*[a-z0-9])[A-Za-z0-9+/]{12}"),
+)
+_URL_PASSWORD = re.compile(r"(?<=[A-Za-z0-9+.-])://[^\s/?#:@\"'`]*:(?P<value>[^\s/?#@\"'`]+)@")
+_SECURE_STRING = re.compile(
+    r"ConvertTo-SecureString(?:[ \t]+-\w+)*:?[ \t]*(?:\([ \t]*)?" + _quoted(r"[^\r\n]", 1), re.IGNORECASE
+)
+_CURL = re.compile(r"(?<![\w-])curl(?![\w-])(?:[\\`]\r?\n|[^\r\n])*", re.IGNORECASE)  # with its continued lines
+_CURL_OPTION = r"(?:-u|--user(?![\w-]))"
+_CURL_USER = r"(?<![\w-])" + _CURL_OPTION + r"""(?:\\?["'])?(?:[\\`]\r?\n|[ \t])*(?:[=,](?:[\\`]\r?\n|[ \t])*)?"""
+_CURL_PASSWORDS = (
+    re.compile(
+        _CURL_USER + r"""(?P<quote>\\?["'])[^\s:"']{1,200}:(?P<value>(?:(?!(?P=quote))[^\r\n]){4,})(?P=quote)"""
+    ),
+    re.compile(
+        _CURL_USER + r"""[^\s:"']{1,200}:(?P<quote>\\?["'])(?P<value>(?:(?!(?P=quote))[^\r\n]){4,})(?P=quote)"""
+    ),
+    re.compile(
+        r"""(?P<quote>\\?["'])""" + _CURL_OPTION
+        + r"""[ \t]*(?:=[ \t]*)?[^\s:"']{1,200}:(?P<value>(?:(?!(?P=quote))[^\r\n]){4,})(?P=quote)"""
+    ),
+    re.compile(_CURL_USER + r"""[^\s:"']{1,200}:(?:\\?["'])?(?P<value>(?:[\\`][;&|()<>]|[^\s"';&|()<>]){4,200})"""),
+)
+
+
+def _is_password(name: str) -> bool | None:
+    """True for the name of a password, False for the name of another secret, None for any other name."""
+    parts = [part for part in _NAME_BREAK.split(name) if part]
+    if not parts or parts[-1].lower() in _HARMLESS_ENDS:
+        return None
+    parts = [part.lower().rstrip("0123456789") for part in parts]
+    # `api_key`, `apiKey` and `apikey` are one word.
+    words = {"".join(parts[i:i + size]) for i in range(len(parts)) for size in (1, 2)}
+    if parts[-1] in _LAST_WORDS or words & _PASSWORD_WORDS:
+        return True
+    return False if words & _OTHER_WORDS else None
+
+
+def _secret_names(text: str):
+    """Yield (name, end, is_password) for each name of a secret."""
+    for found in _NAME.finditer(text):
+        name = found.group()
+        names = [name]
+        if text[found.start() - 1:found.start()] == "\\" and name[0] in "nrt":
+            names.append(name[1:])  # the letter belongs to a string escape such as `\n`
+        for name in names:
+            password = _is_password(name)
+            if password is not None:
+                yield name, found.end(), password
+                break
+
+
+def _is_value(found) -> bool:
+    """True when a pattern matched and its value is no whole placeholder."""
+    if not found:
+        return False
+    placeholder = _PLACEHOLDER.match(found.string, found.start("value"))
+    # The text of `$(...)` and `${...}` may hold a space or a quote, where the match ends too early.
+    rest = found.string[placeholder.end():found.end("value")] if placeholder else ""
+    if "quote" not in found.re.groupindex and found.re is not _URL_PASSWORD:
+        # Such a value has no closing sign, so it may take in the quote or the punctuation behind it.
+        rest = rest.strip("\\\"'`(),.;:]}&|<>")
+    return not placeholder or bool(rest)
+
+
+def _option_secret(text: str, name: str, end: int, password: bool) -> bool:
+    if not re.match(r"--?[A-Za-z]", name):
+        return False
+    return _is_value(_OPTION[password].match(text, end)) or _is_value(_OPTION_UNQUOTED.match(text, end))
+
+
+def _may_print_secret(line: str) -> bool:
+    """The wider test for the `First line` column."""
+    return any(
+        _is_value(_ANY_QUOTED.match(line, end) or _ANY_UNQUOTED.match(line, end))
+        or _option_secret(line, name, end, password)
+        for name, end, password in _secret_names(line)
+    )
+
 
 FLAG_PATTERNS = (
     ("abs-path", _ABS_PATH_RE),
     ("session-id", re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")),
     ("bookkeeping-id", re.compile(r"\b(?:LL|BB|BLI)-\d")),
+    ("secret", None),  # holds_secret decides, by file suffix
     ("argparse", None),  # takes_arguments decides, by file suffix
     ("main-guard", re.compile(r"""if __name__ == ["']__main__["']""")),
 )
 ENTRY_FLAGS = {"argparse", "main-guard"}
-BLOCKING_FLAGS = {"abs-path", "session-id", "bookkeeping-id"}
+BLOCKING_FLAGS = {"abs-path", "session-id", "bookkeeping-id", "secret"}
 
 _SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SUFFIX_RE = re.compile(r"""\*?\.?([^\s.*?\[\]{}/\\:,;"'<>|]+)""")
@@ -346,7 +494,10 @@ def _docstring_line(lines: list) -> str:
 
 
 def first_line(text: str, suffix: str) -> str:
-    """The docstring line of a Python file, else the first `#` comment line. A shebang is neither."""
+    """The docstring line of a Python file, else the first `#` comment line. A shebang is neither.
+
+    A line that holds a secret, or that may hold one, is left out, because the table prints this text.
+    """
     lines = text.splitlines()
     found = _docstring_line(lines) if suffix in PYTHON_SUFFIXES else ""
     if not found:
@@ -355,7 +506,39 @@ def first_line(text: str, suffix: str) -> str:
             (c for c in comments if c.startswith("#") and not c.startswith("#!") and c.strip("# \t")),
             "",
         )
+    if holds_secret(found, suffix) or _may_print_secret(found):
+        return ""
     return " ".join(found.split())[:FIRST_LINE_MAX].rstrip()
+
+
+def holds_secret(text: str, suffix: str) -> bool:
+    """True when a value in the text looks like a credential."""
+    shell = suffix in SHELL_SUFFIXES
+    if shell:
+        text = re.sub(r"`([^`\r\n]*)`", r"$(\1)", text)  # both forms run a command
+    if any(pattern.search(text) for pattern in _KNOWN_SECRETS):
+        return True
+    if any(_is_value(found) for pattern in (_URL_PASSWORD, _SECURE_STRING) for found in pattern.finditer(text)):
+        return True
+    for command in _CURL.finditer(text):
+        if any(_is_value(found) for pattern in _CURL_PASSWORDS for found in pattern.finditer(command.group())):
+            return True
+    for name, end, password in _secret_names(text):
+        if _is_value(_LITERAL[password].match(text, end)):
+            return True
+        if shell and _is_value(_SHELL_ASSIGNMENT.match(text, end)):
+            return True
+        if (shell or suffix in POWERSHELL_SUFFIXES) and _option_secret(text, name, end, password):
+            return True
+    for argument in _NAME_ARGUMENT.finditer(text):
+        password = _is_password(argument["name"])
+        if password is not None and _is_value(_ARGUMENT[password].match(text, argument.end())):
+            return True
+    return any(
+        _is_value(_COMMENT_VALUE.match(comment.group(), end))
+        for comment in _COMMENT.finditer(text)
+        for _, end, _ in _secret_names(comment.group())
+    )
 
 
 def takes_arguments(text: str, suffix: str) -> bool:
@@ -365,9 +548,10 @@ def takes_arguments(text: str, suffix: str) -> bool:
 
 
 def find_flags(text: str, suffix: str) -> list:
+    by_suffix = {"argparse": takes_arguments, "secret": holds_secret}
     return [
         name for name, pattern in FLAG_PATTERNS
-        if (takes_arguments(text, suffix) if pattern is None else pattern.search(text))
+        if (by_suffix[name](text, suffix) if pattern is None else pattern.search(text))
     ]
 
 

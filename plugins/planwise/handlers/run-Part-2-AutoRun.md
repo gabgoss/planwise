@@ -105,6 +105,7 @@ Every site below has one disposition in an auto run. Each row of `references/aut
 | Step 3.5 checkpoint trip | Close with outcome CHECKPOINT |
 | Step 4.0 prior-sprint guard exit 1 | Stop |
 | Step 4.2 lessons question | Existing default: No |
+| Step 4.2 session scripts | Capture by the "Session-script capture" row of `references/auto-mode-policy.md`. Ask nothing and file nothing |
 | Step 4.2.1 release review denied or failed | Candidate, then continue |
 | Step 4.3 closeout refusal after one repair | Stop (`--stop --reason other`). Filing has run, so it adds no candidate |
 | Step 4.5 push refused | Stop (`--stop --reason push-refused`) |
