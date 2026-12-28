@@ -34,6 +34,7 @@ MAIN_PARSE_SCRIPTS = [
     ("generate_plans_index", []),
     ("generate_backlog_index", []),
     ("generate_lessons_index", []),
+    ("lint_context_part", ["part.md"]),
     ("lint_verification_gates", ["."]),
     ("parse_backlog", []),
     ("parse_lessons", ["--config", "config.yaml"]),
