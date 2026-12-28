@@ -22,7 +22,8 @@ list of proposed destination paths with no backlog item, for a plan task
 that names where its files will live (`match_destinations`). It reads files
 and never writes them. The backlog router imports this module, and this
 module imports nothing from the router. This module owns the fence scanner (`fence_flags`) that the loop
-writers share, so they agree on which lines are fenced.
+writers share, so they agree on which lines are fenced. It also owns `example_lines`, for a reader
+that must not lose the item's own text to a stray fence line.
 """
 
 import argparse
@@ -81,6 +82,9 @@ _FORBIDDEN_SPAN_CHARS = set("*{}$<>|()")
 _TRAILING_PUNCT = ".,;:)"
 # A fence line: 0-3 spaces, then a run of 3+ backticks or 3+ tildes, then the rest.
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+# A fence line at any indent: leading whitespace, the list markers before the
+# fence if any, a run of 3+ backticks or 3+ tildes, then the rest of the line.
+_LIST_FENCE_RE = re.compile(r"^([ \t]*)((?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})(.*)$")
 # A heading of level 1 or 2, which bounds the search for a section's end
 # marker. The loop's decision guard refuses a line it matches.
 TOP_HEADING_RE = re.compile(r"^#{1,2}(?:[ \t]|\r?$)")
@@ -356,6 +360,49 @@ def fence_left_open(text: str) -> bool:
     return _scan_fences(text)[1]
 
 
+def example_lines(lines: list[str]) -> set[int]:
+    """Indexes of the fenced lines, at any indent, of a text whose every fence is certain.
+
+    A stray fence line can pair with a line of a later code block, and the
+    item's own text between them then reads as an example. So the function
+    returns the empty set when one fence of the text is a guess:
+
+    - it never closes, or it opens on the line of a list marker;
+    - a line inside it is indented less than its opening line;
+    - a line inside it could be a fence line of the same mark, such as an
+      opening line with a name, a longer run or a closing line at another indent.
+
+    Two bare fence lines with one run and one indent are a code block, whatever
+    headings stand between them: an example often quotes several sections.
+    """
+    inside: set[int] = set()
+    opener: tuple[int, int, str] | None = None  # (index, indent, run) of the open fence
+    for index, line in enumerate(lines):
+        match = _LIST_FENCE_RE.match(line)
+        if match and match.group(3)[0] == "`" and "`" in match.group(4):
+            match = None  # a code span, not a fence
+        if opener is None:
+            if match and match.group(2):
+                return set()
+            if match:
+                opener = (index, _indent_width(line), match.group(3))
+            continue
+        start, indent, run = opener
+        if line.strip() and _indent_width(line) < indent:
+            return set()
+        if match and match.group(3).startswith(run):
+            if match.group(2) or match.group(3) != run or match.group(4).strip() or _indent_width(line) != indent:
+                return set()
+            inside.update(range(start, index + 1))
+            opener = None
+    return set() if opener else inside
+
+
+def _indent_width(line: str) -> int:
+    """Column width of a line's leading spaces and tabs (a tab stop every 4 columns)."""
+    return len(line[:len(line) - len(line.lstrip(" \t"))].expandtabs(4))
+
+
 def _blank_fenced_blocks(body: str) -> str:
     """Blank every fenced block's lines, keeping line positions."""
     lines = body.split("\n")
@@ -568,8 +615,15 @@ def _normalize_path(raw: str, project_root: Path) -> str | None:
 
 
 def _table_destinations(text: str, project_root: Path) -> list[Destination]:
-    """Read `| path | ROLE | ...` rows under a `## Files Touched` heading."""
+    """Read `| path | ROLE | ...` rows under a `## Files Touched` heading.
+
+    A line that `example_lines` finds is read as a blank line, so a heading
+    or a row that an example quotes is not the item's own table. In a text
+    with a fence that is a guess, every line is read.
+    """
     lines = text.split("\n")
+    quoted = example_lines(lines)
+    lines = ["" if index in quoted else line for index, line in enumerate(lines)]
     start = next((i for i, ln in enumerate(lines) if _FILES_TOUCHED_RE.match(ln.strip())), None)
     if start is None:
         return []

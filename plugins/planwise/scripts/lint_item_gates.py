@@ -65,7 +65,7 @@ from lint_gate_notes import (
 )
 from markdown_parser import normalize_id
 from parse_backlog import ITEM_FILE_PREFIXES, find_item_file, open_blocker_map
-from scoped_rules import _table_destinations
+from scoped_rules import _table_destinations, example_lines
 
 _NATIVE = ("Grep", "Glob")
 _PROGRAM_RE = re.compile(r"(?:python[\d.]*|pytest|ruff|node)(?:\.exe)?$")
@@ -122,10 +122,14 @@ def _written_path(token: str, root: Path):
 
 
 def _item_writes(body: str, root: Path) -> set:
-    """The paths an item's Files Touched rows and Resolution steps name."""
+    """The paths an item's Files Touched rows and Resolution steps name, without those of a fenced example."""
     writes = {row.path for row in _table_destinations(body, root) if row.role != "READ"}
     section = ""
-    for line in body.split("\n"):
+    lines = body.split("\n")
+    quoted = example_lines(lines)
+    for index, line in enumerate(lines):
+        if index in quoted:
+            continue
         heading = _HEADING_RE.match(line.rstrip("\r"))
         if heading:
             section = heading.group(1).casefold()
