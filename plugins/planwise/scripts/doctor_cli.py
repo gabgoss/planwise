@@ -1025,8 +1025,9 @@ def _run_doctor(cfg: "InitConfig", verbose: bool = False) -> int:
     keys advisory (run_lesson_keys_stage()) — always-on, read-only, and never
     a change to the exit status. Then runs Stage 27, the backlog item shape
     advisory (run_item_shape_stage()), and Stage 28, the estimate drift
-    advisory (run_estimate_drift_stage()), under the same rules. Always exits
-    0 (diagnostic, not a gate).
+    advisory (run_estimate_drift_stage()), under the same rules. Then runs
+    Stage 29, the lesson scripts advisory (run_lesson_scripts_stage()), under
+    the same rules. Always exits 0 (diagnostic, not a gate).
 
     Runs the plugin version-state gate FIRST (always-on, independent of Token
     Saver): an uninitialized or version-drifted install is surfaced with a
@@ -1362,6 +1363,18 @@ def _run_doctor(cfg: "InitConfig", verbose: bool = False) -> int:
         run_estimate_drift_stage(cfg)
     except Exception as exc:  # noqa: BLE001 -- the estimate-drift stage must never change doctor's exit status
         print(f"Estimate drift: the check failed: {exc}")
+
+    # Stage 29: lesson scripts — read-only, advisory. Reports each drift between a lesson's
+    # `scripts:` list and its script folder.
+    print()
+    print("planwise doctor — lesson scripts")
+    print()
+    try:
+        from doctor_lesson_scripts_stage import run_lesson_scripts_stage
+
+        run_lesson_scripts_stage(cfg)
+    except Exception as exc:  # noqa: BLE001 -- the lesson-scripts stage must never change doctor's exit status
+        print(f"Lesson scripts: the check failed: {exc}")
     return 0
 
 

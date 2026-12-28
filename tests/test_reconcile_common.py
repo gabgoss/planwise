@@ -27,10 +27,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Allow imports whether pytest is launched from the repo root or scripts/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+import reconcile_common
 from reconcile_common import (
     format_drift_report,
     read_text_preserving_newlines,
@@ -127,6 +129,39 @@ class TestPreservingNewlines(unittest.TestCase):
         raw = path.read_bytes()
         self.assertEqual(raw, b"a\nb\n")
         self.assertNotIn(b"\r\n", raw)
+
+    def temp_name(self, path):
+        """The name of the temporary file of one write to `path`."""
+        real, names = reconcile_common.replace_retrying, []
+
+        def replace(src, dst):
+            names.append(Path(src).name)
+            real(src, dst)
+
+        with mock.patch.object(reconcile_common, "replace_retrying", replace):
+            write_text_preserving_newlines(path, "text\n")
+        self.assertEqual(len(names), 1)
+        return names[0]
+
+    def test_the_temp_name_adds_at_most_14_characters(self):
+        # Windows can limit the length of a path, so a longer name refuses a file near the limit.
+        for name in ("a.md", "LL-001-A-Longer-Name.md"):
+            with self.subTest(name=name):
+                temp = self.temp_name(self.tmp / name)
+                self.assertTrue(temp.startswith(f".{name}.tmp-"), temp)
+                self.assertLessEqual(len(temp) - len(name), 14)
+
+    def test_a_file_that_already_has_the_temp_name_stays(self):
+        path = self.tmp / "a.md"
+        with mock.patch("os.urandom", lambda count: b"\0" * count):
+            other = self.tmp / self.temp_name(path)
+            self.assertFalse(other.exists())
+            other.write_bytes(b"other\n")
+            with self.assertRaises(FileExistsError):
+                write_text_preserving_newlines(path, "new\n")
+        self.assertEqual(other.read_bytes(), b"other\n")
+        self.assertEqual(path.read_bytes(), b"text\n")
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), [other.name, "a.md"])
 
 
 class _CliFixtureBase(unittest.TestCase):

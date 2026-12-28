@@ -311,6 +311,28 @@ lesson_check_kinds:
   - lint
   - script
 
+# Session-script capture at session close (handlers/lessons.md Capture Mode Step 1a).
+# auto_capture_scripts: true (also the default when the key is absent) — in Auto Mode,
+# capture a lesson for each reusable-shaped script without asking. false — enumerate,
+# list the table in the session summary, capture nothing. Any other value, such as a
+# quoted "false", reads as false and prints a warning.
+# script_extensions: the suffixes session_scripts.py enumerates.
+# script_dirs: extra folders session_scripts.py walks, for a project that keeps its
+# scratch files outside the session scratchpad. Absolute paths, or paths relative to
+# the project root. An entry may hold {session}: the script replaces it with the
+# session's subfolder name, so each session reads only its own subfolder.
+lessons:
+  auto_capture_scripts: true
+  script_extensions:
+    - .py
+    - .ps1
+    - .sh
+    - .ts
+    - .js
+    - .mjs
+    - .cjs
+  script_dirs: []
+
 # Unlike `lesson_statuses`, `plan_statuses` IS read at run time: the plans
 # index generator renders its Status Legend from this list and reports any
 # Master Plan status outside it as unknown. When the key is absent the loader

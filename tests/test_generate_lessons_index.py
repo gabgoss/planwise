@@ -22,6 +22,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
+import yaml
+
 # Allow imports whether pytest is launched from the repo root or tests/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
@@ -225,6 +227,13 @@ class TestStripInlineComment(_GenerateLessonsIndexFixtureBase):
         raw = "\n- python  # lang one\n- yaml  # lang two"
         self.assertEqual(_strip_inline_comment(raw), "\n- python\n- yaml")
 
+    def test_keeps_a_hash_inside_a_quoted_flow_item(self):
+        raw = "['C #1', \"F #2\",  # it's, one\n  'D # 3'] # two"
+        self.assertEqual(_strip_inline_comment(raw), "['C #1', \"F #2\",\n  'D # 3']")
+
+    def test_a_title_that_starts_with_a_bracket_keeps_the_plain_rule(self):
+        self.assertEqual(_strip_inline_comment("[WIP] Fix it's # note"), "[WIP] Fix it's")
+
 
 class TestQuoteAwareTitleCommentStrip(_GenerateLessonsIndexFixtureBase):
     """F3 remediation (BIR-S05-03-05 design review): the Title reader is
@@ -272,6 +281,16 @@ class TestParseListField(_GenerateLessonsIndexFixtureBase):
 
     def test_empty_flow_form(self):
         self.assertEqual(_parse_list_field("[]"), [])
+
+    def test_flow_items_split_where_yaml_splits_them(self):
+        for raw in ("[it's.py, bob's.py]", "[say \"a, b\", c]", "[a, 'it''s, b', c's]", "['a]', b]",
+                    "[a, 'b # c', d]  # e", "[a, b]\n# promoted-to:  # an id"):
+            with self.subTest(raw=raw):
+                self.assertEqual(_parse_list_field(_strip_inline_comment(raw)), yaml.safe_load(raw))
+
+    def test_a_comma_inside_a_nested_map_does_not_split(self):
+        self.assertEqual(_parse_list_field("[{a, b}, c]"), ["{a, b}", "c"])
+        self.assertEqual(_parse_list_field("[{python | csharp}]"), ["{python | csharp}"])
 
 
 class TestQuoteAwareListFieldItems(_GenerateLessonsIndexFixtureBase):

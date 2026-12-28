@@ -129,19 +129,20 @@ Adapted from the seed for the generated shape — the `Create new lesson` row no
 
 ## Archive
 
-A lesson is moved to `Archive/` when **fully captured** — either single-promote (→ `applied`/`rule`) or promote-batch (→ `promoted`). Archived lessons remain searchable via `/lessons <terms>` (search globs recurse into `Archive/`).
+A lesson is moved to `Archive/` when **fully captured** — either single-promote (→ `applied`/`rule`) or promote-batch (→ `promoted`). Archived lessons remain searchable via `/lessons <terms>` (search globs recurse into `Archive/`). A lesson's `Scripts/LL-{NNN}/` folder does not move with the lesson. Its paths are relative to `{lessons_dir}`, so they stay valid from either directory.
 
 **Location:** `{lessons-dir}/Archive/`
 
 ## Pointer Fields — Authoritative Definition
 
-Three frontmatter fields answer three different questions. This table is the single source of truth for their meaning; every other document that mentions them defers here rather than restating the semantics.
+Four frontmatter fields answer four different questions. This table is the single source of truth for their meaning; every other document that mentions them defers here rather than restating the semantics.
 
 | Field | Answers | Value form | Written when |
 |-------|---------|-----------|--------------|
 | `promoted-to:` | **Who owns the work?** | Backlog item id(s) — `BB-{NNN}`, listing every owner when a lesson decomposed across several items | At capture-archive, when the lesson becomes owned |
 | `applied-as:` | **Where did it land?** | Path(s) to the artifact(s) actually created — a scalar, or a YAML list when a lesson landed in several files | At landing, replacing `null` or a `PENDING:BB-{NNN}` marker |
 | `superseded-by:` | **What replaced this lesson?** | One lesson id — `LL-{NNN}` | When a newer lesson replaces it |
+| `scripts:` | **What session artifacts does this lesson carry?** | YAML list of paths relative to `{lessons_dir}` — `Scripts/LL-{NNN}/{name}`; unlike `applied-as:`, never project-root-relative | At capture, by the attach writer; removed at landing by the detach writer |
 
 `applied-as:` is the artifact pointer for **both** terminal statuses (`rule` and `applied`) — the `status:` field, not a second pointer key, records which kind of landing it was.
 
@@ -243,6 +244,10 @@ enforced-by: "none: a check would have to judge whether a summary fits its chang
 ```
 
 The question applies the principle in the section "A Rule Is Not a Control" of [rule-authoring.md](rule-authoring.md): a rule that only a model reads is not a control on the failure it describes.
+
+## Session Scripts
+
+A lesson captured from a session's helper script carries the script under `{lessons_dir}/Scripts/LL-{NNN}/` and lists it in its `scripts:` field. The folder is written by `scripts/lesson_scripts.py --attach`, proven by `--check`, and deleted by `--detach` when the lesson lands (`rule` or `applied`) or is superseded. `--attach` and `--detach` edit the `scripts:` field themselves, and nobody edits it by hand. `scripts/reconcile_lessons.py --renumber` gives a lesson a new id, and it moves the folder and rewrites the entries with it. Neither `--detach` nor `--renumber` touches an existing folder while any other lesson file cannot be read: repair that file first. The folder stays through archive-on-capture. The index generator never reads the folder: discovery is non-recursive and `.md`-only, so a script file never scans as a lesson. `/planwise doctor` runs the check as an advisory stage.
 
 ## Title Cap
 
