@@ -81,14 +81,17 @@ class _TreeBase(unittest.TestCase):
         (row,) = self.run_json("--scratchpad", self.scratch)["scripts"]
         return row
 
-    def flags_of(self, suffix, samples):
-        """{sample: flags} from one run over a folder that holds one file for each sample."""
+    def rows_of(self, suffix, samples):
+        """{sample: row} from one run over a folder that holds one file for each sample."""
         folder = Path(tempfile.mkdtemp(dir=self.tmp))
         for number, sample in enumerate(samples):
             self.write(folder / f"{number:03d}{suffix}", sample)
         rows = self.run_json("--scratchpad", folder, "--ext", suffix)["scripts"]
         self.assertEqual(len(rows), len(samples))
-        return {sample: row["flags"] for sample, row in zip(samples, rows, strict=True)}
+        return dict(zip(samples, rows, strict=True))
+
+    def flags_of(self, suffix, samples):
+        return {sample: row["flags"] for sample, row in self.rows_of(suffix, samples).items()}
 
 
 class _RepoBase(_TreeBase):
@@ -186,9 +189,34 @@ FLAG_CASES = {
     "abs-path": ("a.sh", "cat /tmp/x\n"),
     "session-id": ("b.sh", "echo 01234567-89ab-cdef-0123-456789abcdef\n"),
     "bookkeeping-id": ("c.sh", "echo LL-001\n"),
+    "secret": ("f.sh", "echo Bearer " + "a1" * 10 + "\n"),
     "argparse": ("d.py", ENTRY),
     "main-guard": ("e.py", 'if __name__ == "__main__":\n    pass\n'),
 }
+
+# Every sample value is built here, so this file holds no text that a secret scanner reports.
+VALUE = "x7" * 4
+LETTERS = "xy" * 4
+PHRASE = "two words " + VALUE
+KEY_LINE = "-----BEGIN {}PRIVATE " + "KEY-----"
+TOKENS = (
+    ("AK" + "IA", 16, "A1"), ("AS" + "IA", 16, "A1"),
+    *((f"gh{letter}" + "_", 36, "a1") for letter in "pousr"),
+    ("github" + "_pat_", 22, "a1"), ("gl" + "pat-", 20, "a1"), ("sk" + "-", 20, "a1"), ("AI" + "za", 35, "a1"),
+    *((f"xox{letter}" + "-", 10, "a1") for letter in "abprs"),
+    ("sk" + "_live_", 16, "a1"), ("sk" + "_test_", 16, "a1"), ("rk" + "_live_", 16, "a1"),
+)
+SECRET_WORDS = (
+    "password", "passwd", "secret", "token", "api_key", "apikey", "access_key", "private_key", "credential",
+    "passphrase", "pass", "pwd",
+)
+PLACEHOLDERS = (
+    "$DB_VALUE1", "$env:DbValue1", "${DB_VALUE1}", "$(db_value1)", "{db_value1}", "<db-value1>", "%DB_VALUE1%",
+)
+
+
+def token(prefix, length, pair):
+    return prefix + (pair * length)[:length]
 
 
 class TestFlags(_TreeBase):
@@ -246,11 +274,309 @@ class TestFlags(_TreeBase):
         self.assertFalse(self.describe("x.py", "print(1)\n")["reusable_shaped"])
 
     def test_each_blocking_flag_clears_reusable_shaped(self):
-        for flag in ("abs-path", "session-id", "bookkeeping-id"):
+        for flag in ("abs-path", "session-id", "bookkeeping-id", "secret"):
             with self.subTest(flag=flag):
                 row = self.describe("x.py", ENTRY + FLAG_CASES[flag][1])
                 self.assertEqual(set(row["flags"]), {"argparse", flag})
                 self.assertFalse(row["reusable_shaped"])
+
+
+class TestSecretFlag(_TreeBase):
+    def check(self, suffix, secrets, others):
+        self.assertEqual(self.flags_of(suffix, secrets), {text: ["secret"] for text in secrets})
+        self.assertEqual(self.flags_of(suffix, others), {text: [] for text in others})
+
+    def test_a_private_key(self):
+        kinds = ("", "RSA ", "ENCRYPTED ", "OPENSSH ", "TWO WORDS ")
+        self.check(
+            ".py",
+            [f"x = 1\n{KEY_LINE.format(kind)}\n" for kind in kinds],
+            [KEY_LINE.replace("PRIVATE", "PUBLIC").format(""), KEY_LINE.format("rsa ")],
+        )
+
+    def test_a_known_token_prefix(self):
+        secrets = [f"use {token(*parts)}\n" for parts in TOKENS]
+        secrets.append("print('a\\n" + token("sk" + "-", 20, "a1") + "')\n")
+        near_misses = [f"use {token(prefix, length - 1, pair)}\n" for prefix, length, pair in TOKENS]
+        near_misses += ["ta" + token("sk" + ending, 30, "a1") + "\n" for ending in ("-", "_test_")]
+        self.check(".py", secrets, near_misses)
+
+    def test_a_named_literal(self):
+        names = [
+            *SECRET_WORDS, *(word.upper() for word in SECRET_WORDS), "api-key", "accessKey", "Private-Key",
+            "my_token_2", "client-secret", "self.dbPassword",
+            "DB_PASS", "db-pwd", "dbPass", "userPwd", "$env:PASS",
+        ]
+        secrets = [f'{name} = "{VALUE}"\n' for name in names]
+        secrets += [
+            f"password:'{VALUE}'\n", f'{{"token": "{VALUE}"}}\n', f"os.environ['TOKEN'] = '{VALUE}'\n",
+            f'$Password="{VALUE}"\n', f"f(password=b'{VALUE}')\n", f"token = `{VALUE}`\n",
+            f"def f(token: str | None = '{VALUE}'): pass\n", f'token = """{VALUE}"""\n',
+            f'"{{\\"token\\": \\"{VALUE}\\"}}"\n', f'token = "a\\"{VALUE}"\n', f"token := '{VALUE}'\n",
+            f"password = '{VALUE}$'\r\n", f"print('a\\npass: \"{VALUE}\"')\n",
+            *(f'{name} = "{PHRASE}"\n' for name in ("password", "passwd", "passphrase", "DB_PASS", "pwd")),
+        ]
+        near_misses = [
+            f'token = "{VALUE[:-1]}"\n', f'token = "{PHRASE}"\n', f'passport = "{VALUE}"\n',
+            f"token = {VALUE}\n", f'print("{VALUE}")\n', f'token, "{VALUE}"\n',
+            *(f'{name} = "{VALUE}"\n' for name in ("bypass", "COMPASS", "passes", "pass_count", "oldpwd")),
+            f'password = "{PHRASE}\n"\n',
+        ]
+        self.check(".py", secrets, near_misses)
+
+    def test_a_fallback_literal(self):
+        self.check(
+            ".py",
+            [
+                f'os.environ.get("TOKEN", "{VALUE}")\n', f"getenv('DB_PASS','{VALUE}')\n",
+                f'get("api.token",\n    "{VALUE}")\n', f'get("password", "{PHRASE}")\n',
+                f'["--token", "{VALUE}"]\n', f'"get(\\"TOKEN\\", \\"{VALUE}\\")"\n',
+            ],
+            [
+                f'get("TOKEN", "{VALUE[:-1]}")\n', f'get("TOKEN", {VALUE})\n', f'get("NAME", "{VALUE}")\n',
+                f'get("bypass", "{VALUE}")\n', f'get("TOKEN", "{PHRASE}")\n', f'get("a token", "{VALUE}")\n',
+                f'get("TOKEN", get("{VALUE}"))\n',
+            ],
+        )
+
+    def test_a_named_option(self):
+        secrets = [
+            f"run --token {VALUE}\n", f"run -Token  {VALUE}\r\n", f"run --db-password={VALUE}\n", f"run --pass {VALUE}\n",
+            f'run --token "{LETTERS}"\n', f"run -ApiKey '{LETTERS}'\n", f"run --password '{PHRASE}'\n",
+        ]
+        near_misses = [
+            f"run --token {LETTERS}\n", f"run --token {VALUE[:-1]}\n", f'run --token "{LETTERS[:-1]}"\n',
+            f"run --bypass {VALUE}\n", f"run --name {VALUE}\n", f"run token {VALUE}\n", f'run --token "{PHRASE}"\n',
+            "run --token (Get-Token1)\n", "run --token get_token1()\n",
+        ]
+        for suffix in (".sh", ".bash", ".zsh", ".ps1", ".psm1"):
+            with self.subTest(suffix=suffix):
+                self.check(suffix, secrets, near_misses)
+        self.check(".py", [], secrets)
+
+    def test_a_named_comment_value(self):
+        secrets = [
+            f"# token: {VALUE}\n", f"x = 1\r\n  // api_key = {VALUE}\r\n", f"#DB_PASS={VALUE}\n",
+            f"# use the password: a&(b{VALUE}\n",
+            f"x = 1  # token: {VALUE}\n", f"x = 1;\t// token: {VALUE}\n",
+        ]
+        near_misses = [
+            f"# token: {LETTERS}\n", f"# token: {VALUE[:-1]}\n", f"# name: {VALUE}\n", f"# bypass: {VALUE}\n",
+            f"# token {VALUE}\n", f"x = 1#token: {VALUE}\n", "# token: get_token1()\n",
+        ]
+        for suffix in (".py", ".js", ".ps1", ".sh"):
+            with self.subTest(suffix=suffix):
+                self.check(suffix, secrets, near_misses)
+
+    def test_the_first_line_column_leaves_out_more_values(self):
+        names = ("token", "DB_PASS", "passphrase")
+        hidden = [f"# {name}{sign}{value}\n" for name in names for sign in ("=", ": ") for value in (LETTERS, VALUE)]
+        hidden += [f"# {name}{value}\n" for name in names for value in ("=x", ": x7", " = 'x'", ': "x y"', ": (x)")]
+        hidden += [f"# token: {value}x\n" for value in ("$DB_VALUE-", "${DB_VALUE}", "%DB_VALUE%")]
+        hidden += [f"# see db://user:{VALUE[:3]}@host\n", f"# token: $ecret{VALUE}\n"]
+        hidden += [f"# tool --token {VALUE}\n", f"# tool --password '{LETTERS} {LETTERS}'\n"]
+        shown = [
+            f"# bypass: {LETTERS}", f"# count each token {LETTERS}", "# token: get_token()", "# token == x", "# tokens: x",
+            "# token-count: x", "# see db://user:$DB_VALUE@host", '# token: "$DB_VALUE"', "# token: $(get x)",
+            "# tool --token TOKEN_NAME", "# tool --token-file path",
+            *(f"# token: {value}" for value in PLACEHOLDERS),
+        ]
+        cases = {".ps1": hidden, ".py": hidden + [f'"""\nUse token={LETTERS}\n"""\n']}
+        for suffix, leave_out in cases.items():
+            with self.subTest(suffix=suffix):
+                rows = self.rows_of(suffix, leave_out + shown)
+                self.assertEqual(
+                    {text: row["first_line"] for text, row in rows.items()},
+                    {**dict.fromkeys(leave_out, ""), **{text: text for text in shown}},
+                )
+                self.assertEqual(rows[f"# token: {LETTERS}\n"]["flags"], [])  # the flag needs a digit
+
+    def test_a_named_shell_value(self):
+        secrets = [
+            f"TOKEN={VALUE}\n", f"export DB_PASSWORD={VALUE}\n", f"A=1 api_key={VALUE} run\n",
+            f"  local secret={VALUE}\r\n", f"PASS={VALUE}\n", f"DB_PWD={VALUE}\n",
+        ]
+        near_misses = [
+            f"TOKEN={VALUE[:-1]}\n", f"NAME={VALUE}\n", f"TOKEN = {VALUE}\n", "TOKEN=`get_value`\n", "TOKEN=\n",
+            f"COMPASS={VALUE}\n",
+        ]
+        for suffix in (".sh", ".bash", ".zsh"):
+            with self.subTest(suffix=suffix):
+                self.check(suffix, secrets, near_misses)
+        self.check(".py", [], secrets)
+
+    def test_a_url_with_a_password(self):
+        self.check(
+            ".py",
+            [f"postgres://user:{VALUE}@host/db\n", f"get('https://user:{VALUE}@host')\n", f"redis://:{VALUE}@host\n"],
+            ["https://user@host/x\n", "https://host:8080/a@b\n", "https://host/user:name@x\n", "a:b@c\n"],
+        )
+
+    def test_a_bearer_header(self):
+        self.check(
+            ".py",
+            [f"Authorization: Bearer {VALUE * 3}\n", f"bearer  {VALUE}-._~+/={VALUE}\n"],
+            [f"Bearer {'a' * 19}\n", f"Bearer: {VALUE * 3}\n", "the bearer of the token shall not pass\n"],
+        )
+
+    def test_a_placeholder_or_a_call_is_no_secret(self):
+        texts = ["token = get_token()\n", "token = os.environ['MY_TOKEN_NAME']\n"]
+        for value in PLACEHOLDERS:
+            texts += [f'token = "{value}"\n', f"https://user:{value}@host\n", f"Bearer {value * 3}\n"]
+            texts += [f'get("TOKEN", "{value}")\n', f"# token: {value}\n"]
+        self.check(".py", [], texts)
+        self.check(".sh", [], ["TOKEN=get_token()\n", "TOKEN=$(get_token)\n", *(f"TOKEN={v}\n" for v in PLACEHOLDERS)])
+        options = [f"run --token {quote}{v}{quote}\n" for v in PLACEHOLDERS for quote in ("", '"')]
+        for suffix in (".sh", ".ps1"):
+            self.check(suffix, [], options)
+
+    def test_a_value_with_more_than_a_placeholder_is_a_secret(self):
+        parts = [f"$ecret{VALUE}", f"$DB_VALUE-{VALUE}", "$DB_VALUE$DB_VALUE"]
+        for value in PLACEHOLDERS:
+            parts += [f"{value}-x", f"x-{value}"]
+        secrets = [f'token = "{part}"\n' for part in parts] + [f"db://user:{part}@host\n" for part in parts]
+        secrets += [f'get("TOKEN", "{part}")\n' for part in parts]
+        self.check(".py", secrets, [])
+        options = [f'run --token "{part}"\n' for part in parts]
+        self.check(".ps1", options, [])
+        self.check(".sh", [*options, f"TOKEN=$ecret{VALUE}\n"], ['PASSWORD="$(get "$NAME" (x))"\n'])
+
+    def test_a_secret_word_is_a_whole_part_of_a_name(self):
+        ends = ("file", "path", "dir", "name", "count", "type", "prefix", "pattern", "re", "id")
+        names = ["tokenizer", "tokens", "max_tokens", "TOKENS", "secretary", "monkey_api_keys", "tokenFile", "passwordId"]
+        names += [f"token_{end}" for end in ends] + [f"API_KEY_{end.upper()}" for end in ends]
+        others = [f'{name} = "{VALUE}"\n' for name in names]
+        others += [f'get("{name}", "{VALUE}")\n' for name in names] + [f"# {name}: {VALUE}\n" for name in names]
+        kept = ("DBPassword", "AWSSecretKey", "APIKey", "password1", "token_value", "file_token", "xApiKey", "accesskey")
+        self.check(".py", [f'{name} = "{VALUE}"\n' for name in kept], others)
+        self.check(".sh", [f"{name}={VALUE}\n" for name in kept], [f"{name}={VALUE}\n" for name in names])
+        self.check(
+            ".ps1", [f"run --{name} {VALUE}\n" for name in kept], [f"run --{name} {VALUE}\n" for name in names]
+        )
+
+    def test_a_comparison_is_no_assignment(self):
+        signs = ("==", "===", "!=", "!==", "<=", ">=")
+        others = [f'if token {sign} "{VALUE}":\n' for sign in signs] + [f'password{sign}"{VALUE}"\n' for sign in signs]
+        others += [f"# token {sign} {VALUE}\n" for sign in signs]
+        secrets = [f'token {sign} "{VALUE}"\n' for sign in ("=", ":", ":=", "=>", ": str =")]
+        self.check(".py", secrets, others)
+
+    def test_a_parenthesis_before_the_quoted_value(self):
+        self.check(
+            ".py",
+            [f'token = ("{VALUE}")\n', f"token=( '{VALUE}')\n", f'password: ("{PHRASE}")\n', f'token = (\n  "{VALUE}"\n)\n'],
+            [f'token = ("{VALUE[:-1]}")\n', f'token = get("{VALUE}")\n', 'token = ("$DB_VALUE")\n', f"token = ({VALUE})\n"],
+        )
+
+    def test_a_basic_header(self):
+        self.check(
+            ".py",
+            [f"Authorization: Basic {part}\n" for part in ("Ab" * 6, "A1" * 6, "aB+/" * 4 + "==")],
+            [f"Basic {part}\n" for part in ("Ab" * 5 + "A", "ab" * 6, "a1" * 6, "AB" * 6, "$DB_VALUE1234")]
+            + [f"Basic: {'Ab' * 6}\n"],
+        )
+
+    def test_command_credentials(self):
+        curl = "cu" + "rl"
+        users = [
+            f"-u name:{VALUE}", f"-u 'name:{VALUE[:4]}'", f'--user "name:{PHRASE}"', f"--user=name:{VALUE}",
+            f"-s https://host -u name:{VALUE}", f"-s \\\n  -u name:{VALUE}", f'-u name:"{VALUE}"',
+        ]
+        others = [
+            f"-u name:{VALUE[:3]}", "-u name", "-u name:$DB_VALUE", "-u 'name:${DB_VALUE}'", '-u "$NAME:$(get x)"',
+            f"--user-agent name:{VALUE}", f"-H name:{VALUE}", f"-s\n-u name:{VALUE}",
+        ]
+        secrets = [f"{curl} {user}\n" for user in users]
+        near_misses = [f"{curl} {user}\n" for user in others] + [f"run -u name:{VALUE}\n", f"my{curl} -u name:{VALUE}\n"]
+        for suffix in (".sh", ".ps1", ".py"):
+            with self.subTest(suffix=suffix):
+                self.check(suffix, secrets, near_misses)
+        self.check(".py", [f'["{curl}", "-u", "name:{VALUE}"]\n'], [f'["{curl}", "-u", name, "{VALUE}"]\n'])
+
+    def test_a_secure_string(self):
+        command = "ConvertTo-" + "SecureString"
+        self.check(
+            ".ps1",
+            [
+                f'{command} "{VALUE}" -AsPlainText\n', f"{command} -String '{VALUE[:4]}'\n",
+                f'{command} -AsPlainText -Force "{PHRASE}"\n', f'{command.lower()} ("{VALUE}")\n',
+            ],
+            [
+                f"{command} $value -AsPlainText\n", f'{command} "$env:DbValue"\n', f'{command} ""\n',
+                f'ConvertFrom-SecureString "{VALUE}"\n', f'{command} (Read-Host "{VALUE}")\n',
+            ],
+        )
+
+    def test_the_value_is_printed_nowhere(self):
+        for name, content in (("a.sh", f"# TOKEN={VALUE}\n"), ("b.py", f'"""\npassword: "{VALUE}"\n"""\n')):
+            self.write(self.scratch / name, content)
+        for extra in ((), ("--json",)):
+            result = self.run_cli("--scratchpad", self.scratch, *extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("secret"), 2, result.stdout)
+            self.assertNotIn(VALUE, result.stdout + result.stderr)
+
+    def test_a_placeholder_before_a_quote_or_an_operator_is_no_secret(self):
+        self.check(".sh", [f"curl https://h -u name:{VALUE}; x\n", f'docker run -e "API_KEY={VALUE}" img\n'], [
+            'docker run -e "API_KEY=$API_KEY" img\n', 'docker run -e "API_KEY=${API_KEY}" img\n',
+            'echo "token=${TOKEN}" >> "$OUT"\n', 'bash -c "run --token $TOKEN1"\n',
+            "R=$(curl https://h -u $USER:$PASS)\n", "curl https://h -u $USER:$PASS|jq .\n",
+            "curl https://h -u $USER:$PASS; x\n", 'TOKEN="${TOKEN:-${OTHER_TOKEN}}"\n', "TOKEN=${TOKEN:-${OTHER_TOKEN}}\n",
+        ])
+        self.check(".ps1", [], ['iex "run --token $env:TOKEN1"\n'])
+        self.check(".py", [], ["# set TOKEN=$TOKEN1, then run\n", "# (token: <your-token-1>)\n"])
+
+    def test_a_curl_password_may_hold_an_operator(self):
+        curl = "cu" + "rl"
+        secrets, others = [], []
+        for sign in ";&|()<>":
+            word = f"x7{sign}{VALUE}"
+            secrets += [f'{curl} -u name:"{word}"\n', f"{curl} --user=name:'{word}' https://h\n"]
+            secrets += [f"{curl} -u name:x7\\{sign}{VALUE}\n", f'bash -c "{curl} -u name:\\"{word}\\""\n']
+            others += [f'{curl} -u $USER:"$PASS"{sign} x\n', f"{curl} -u $USER:$PASS{sign}x\n"]
+            secrets += [f'["{curl}", "-uname:{word}"]\n', f"{curl} '--user=name:{word}' https://h\n"]
+            secrets += [f"TOKEN=${{USER1}}\\{sign}{VALUE}\n", f"run --token ${{USER1}}\\{sign}{VALUE}\n"]
+            others += [f'{curl} "-u$USER:$PASS"{sign} x\n', f"run --token $TOKEN1\\{sign}\n"]
+        self.check(".sh", secrets, others)
+
+    def test_a_default_inside_a_nested_placeholder_is_a_secret(self):
+        self.check(".sh", [f'TOKEN="${{TOKEN:-${{CI_TOKEN:-{VALUE}}}}}"\n', f"TOKEN=${{A:-${{B:-{VALUE}}}}}\n"], [])
+        self.check(".py", [f'{{"a": {{"password": "${{x7{{{VALUE}"}}}}\n'], [])
+        self.check(".sh", [f"TOKEN=${{A:-{VALUE}${{B}}}}\n", f'TOKEN="${{A:-${{B}}{VALUE}}}"\n'], ["TOKEN=${A=${B}}\n"])
+        text = f"# token: ${{A:-${{B:-{VALUE}}}}}\n"
+        self.assertEqual(self.rows_of(".sh", [text])[text]["first_line"], "")
+
+    def test_punctuation_after_a_placeholder_counts_inside_quotes(self):
+        self.check(".py", ["password = '$ECRETAB)]'\n", 'password = "{abcdef}}]"\n', "db://user:{abcdef}}]@host\n"], [])
+
+    def test_an_open_bracket_alone_is_no_call(self):
+        text = f"# password: Abc123({VALUE}\n"
+        call = "# password: get_value(1)"
+        rows = self.rows_of(".sh", [text, f"{call}\n"])
+        self.assertEqual([rows[text]["first_line"], rows[f"{call}\n"]["first_line"]], ["", call])
+
+    def test_a_long_line_does_not_hang_the_scan(self):
+        parts = (
+            "token", "a", "-", "token=", 'token="', "token='token=\"", 'token=\\"', "token: ", "://a:", "://a",
+            "Bearer ", "sk" + "-", "A ", 'pass="', "pass='pass=\"", '"token",', '"token.', '"token", "', "--token ",
+            "--token=", "--pass '", "token:token.", "# token=\n", "pass-", "sk" + "_test_", "token=$(", "token=\"$(",
+            "token=${", "token=%", "token=(", "cu" + "rl -u ", "-u,", "cu" + "rl -u 'a:", "cu" + "rl -u a:'", "-u a:\\;", "cu" + "rl '-u", "'-ua:", " # token:", "Basic ", "Basic Aa/",
+            "`", "aB", "ConvertTo-" + "SecureString ", "\\ntoken",
+        )
+        for number, part in enumerate(parts):
+            self.write(self.scratch / f"{number}.sh", part * (300_000 // len(part)))
+        for number, part in enumerate(("token=", "token: ", "token ", "pass", "#", "token:a.")):
+            self.write(self.scratch / f"comment{number}.sh", "# " + part * (300_000 // len(part)))
+        self.write(self.scratch / "key.sh", "-----BEGIN " + "A " * 150_000)
+        self.write(self.scratch / "user.sh", "cu" + "rl " + "-u," * 100_000)
+        self.write(self.scratch / "curl.sh", "cu" + "rl -u" + " " * 300_000 + "x")
+        self.write(self.scratch / "nested.sh", "token=${" + "${a}" * 75_000)
+        self.write(self.scratch / "gap.sh", "token" + " " * 300_000 + "=" + " " * 300_000)
+        try:
+            result = self.run_cli("--scratchpad", self.scratch, limit=50)
+        except subprocess.TimeoutExpired:
+            self.fail("the scan did not end in 50 s")
+        self.assertIn(f"Session scripts: {len(list(self.scratch.iterdir()))} candidates", result.stdout)
 
 
 class TestEncoding(_TreeBase):

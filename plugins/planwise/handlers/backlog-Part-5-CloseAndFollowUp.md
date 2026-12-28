@@ -78,6 +78,12 @@ Identify candidate recommendations. Also check task files of recently-closed ite
 
 Each `file` and `design` review finding of Phase 5 is a candidate too (`references/backlog-review-tier.md`, heading "Settling findings").
 
+Each script this session kept is a candidate too. Run `handlers/lessons.md` Capture Mode Step 1a over this session's scratchpad and project root first, and capture a lesson for every kept script (Steps 2-4 there). In loop mode, ask nothing: the row "Session-script capture" of `references/auto-mode-policy.md` decides. Print each script candidate in the iteration summary, and never record one with `auto_run.py --loop-candidate`, which takes bugs and errors only. Then add one candidate per kept script:
+
+- Recommendation: `Investigate reuse or generalization of {basename}`.
+- Body: the lesson's `## Session Script` section verbatim, and the attached copy `{lessons_dir}/Scripts/LL-{NNN}/{basename}`.
+- Acceptance criteria: a decision, carried out. Ship it (the shipped file exists at the named destination, with parameters in place of the hardcoded inputs), keep it as project tooling (the file exists in the named folder), or discard it (run `python "{plugin_root}/scripts/lesson_scripts.py" --config "{planwise_root}/config.yaml" --lesson LL-{NNN} --detach --discard`).
+
 **Field extraction:** Each `> [!followup]` body line has the form `- {Recommendation}: {description} (target: {file_path}; severity: {high|medium|low})`. Read the `target:` value (up to the next whitespace, `;` or `)`) into Target file, and the `severity:` value (case-insensitive) into Severity. When `target:` is absent or malformed, default Target file to the session's source file path. When `severity:` is absent or malformed, default Severity to `medium`.
 
 ### Step 7.2: Surface Candidates to User
@@ -126,7 +132,7 @@ For the accepted candidate set — the gate below applies per candidate, the han
 > [!constraint] At most 8 per dispatch
 > One foreground dispatch takes at most 8 candidates. A set over 8 runs as several, per `references/backlog-creation-process.md` § 7 Constraints, with one step 4 check at the end.
 
-**Result handling:** render Step 7.4 from the author's status block. `ITEMS_FILED < CANDIDATES_IN` is a valid COMPLETE — name each retirement the author lists under `ITEMS_RETIRED`, with its evidence, in the summary. Reconcile each source document listed under `SOURCE_RECONCILE` per `references/verify-backlog-citation-freshness.md` §10.4; the author does not touch those files. If the preflight's `SOURCE_PINS` shows a source file whose line count differs from this session's own read, re-read it before trusting the item drafted from it.
+**Result handling:** render Step 7.4 from the author's status block. `ITEMS_FILED < CANDIDATES_IN` is a valid COMPLETE — name each retirement the author lists under `ITEMS_RETIRED`, with its evidence, in the summary. Reconcile each source document listed under `SOURCE_RECONCILE` per `references/verify-backlog-citation-freshness.md` §10.4; the author does not touch those files. If the preflight's `SOURCE_PINS` shows a source file whose line count differs from this session's own read, re-read it before trusting the item drafted from it. For each filed script item, capture the lesson into its owner: run steps 1 to 4 of section 6.5 of `references/lessons-promote-batch-workflow-Part-2-DraftAndWrite.md`, and leave the `Scripts/` folder where it is. Move a lesson that git does not track yet with a plain move, because `git mv` refuses an untracked file. A script candidate that was retired or not filed leaves its lesson `documented`.
 
 ### Step 7.4: Output Summary
 

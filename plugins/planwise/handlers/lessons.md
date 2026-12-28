@@ -266,6 +266,8 @@ Prefer the Hook row whenever the matrix names a matchable command shape. Any oth
 
 ### Stage 3: Confirm (REQUIRED — never skip) <!-- AUTO-MODE: critical -->
 
+A lesson that carries `scripts:` can land only when each script has a place or is dropped. A script has a place when it, or the file that replaces it, exists at its destination, or when the artifact that Stage 4 writes replaces it. Name each script with its place in the prompt. For a script with no place, ask in the same prompt whether to drop that script: Stage 5 then deletes its only copy. When the user does not drop it, stop the promotion here and report it: nothing is written, and the lesson keeps its status and its folder.
+
 Present to the user:
 - Lesson ID and title
 - Proposed artifact type (Rule, Skill, Hook, Agent)
@@ -319,6 +321,8 @@ The artifact write itself may prompt for permission; if denied, record what was 
 
 ### Stage 5: Update Frontmatter
 
+For a lesson that carries `scripts:`, check the files before the edit. Each script that the user did not drop, or the file that replaces it, exists now at its place of Stage 3. When one is missing, stop here and report it with the path of the new artifact: the lesson keeps its status and its folder.
+
 Edit the lesson file's YAML frontmatter:
 
 | Field | Value |
@@ -328,6 +332,8 @@ Edit the lesson file's YAML frontmatter:
 | `promoted-date` | ISO date: YYYY-MM-DD |
 | `origin` | The value Stage 2 set, when the lesson lacked the key |
 | `enforced-by` | The value Stage 2 set, when the lesson lacked the key, written double-quoted as `templates/lesson.md` shows |
+
+For a lesson that carries `scripts:`, then run `python "{plugin_root}/scripts/lesson_scripts.py" --config "{planwise_root}/config.yaml" --lesson LL-{NNN} --detach`. It deletes the whole folder, dropped scripts included, and removes the `scripts:` entries. The landed artifact is now the canonical copy.
 
 ### Stage 6: Archive
 
@@ -346,6 +352,8 @@ Move the promoted lesson to the Archive folder to keep the working directory cle
 3. Run the generator; the File column follows the file — no hand-edited link.
 
 Skip if the file is already in `Archive/`.
+
+A `Scripts/LL-{NNN}/` folder does not move. Its paths are relative to `{lessons_dir}` and stay valid.
 
 ### Stage 7: Log
 
@@ -395,6 +403,26 @@ From the current session context, determine:
 
 Read domain abbreviations from `config.yaml` (`abbreviations` and `lesson_abbreviations` sections) to present valid domain options.
 
+### Step 1a: Session scripts
+
+Enumerate the script files this session wrote before drafting anything:
+
+```bash
+python "{plugin_root}/scripts/session_scripts.py" --config "{planwise_root}/config.yaml" --session "{session id}" --scratchpad "{session scratchpad}" --project-root "{project root}"
+```
+
+`{session scratchpad}` is the `Scratchpad directory:` line of the environment block. `{session id}` is the current session id, as the skill's Argument Forwarding table shows it. The `--config` flag adds the folders of `lessons.script_dirs`, and `--session` fills the `{session}` part of an entry. Add a second `--project-root` for a nested repository this session wrote in. `MISSING:` means nothing was written there; continue. `REFUSED` with no table means that the script could not read the config: fix it and run the command again. Skip a row whose `Attached` column names a lesson: an earlier pass captured it. Skip a file that the session made as a deliverable, such as an output of a task or of a backlog item: it stays in the project. Never capture a script while it holds a credential, because the attached copy is committed. The `secret` flag marks the common forms only, so read each script before you attach it. Present the other rows and classify each one:
+
+| Class | Meaning | Action |
+|---|---|---|
+| THROWAWAY | a probe, a one-off check, a fixture builder | leave it where it is; no lesson |
+| REUSABLE | solves a job this project will meet again | capture a lesson with the script attached |
+| FEATURE-CANDIDATE | could become a shipped feature | capture a lesson with the script attached and say so in `## Session Script` |
+
+<!-- AUTO-MODE: convenience -->
+<!-- Default: per references/auto-mode-policy.md § Inference Defaults, row "Session-script capture (lessons.md Capture Mode Step 1a)". -->
+Ask: "Which of these scripts are worth keeping? (THROWAWAY / REUSABLE / FEATURE-CANDIDATE per row)". For each kept row, run Steps 2-4 once with the draft pre-seeded: `category: pattern`, `promotion-target: [code]`, and a `## Session Script` section filled from the row (purpose, exact invocation, the flagged hardcoded inputs, the classification, the investigation ask). Leave `scripts:` out of the draft: the attach command of Step 4 writes it. Set `origin:` and `enforced-by:` as Step 2 directs. The `Reusable-shaped` column is a hint for the draft, never the decision. In Auto Mode and in a backlog loop the policy row decides the capture: ask neither this question nor the Step 3 question for a script lesson, and go from Step 2 to Step 4.
+
 ### Step 2: Draft
 
 > [!important] Inline the content the capture depends on
@@ -427,6 +455,7 @@ promotion-target: [rule|code|claude-md|agent|skill|settings]   # one or more tar
 origin: {planwise | owned-tool | foreign-tool | model-call | own-rules | own-code | other}   # the matched Resolution Matrix row
 enforced-by: "{kind}: {what fires when this failure recurs}"                                # or "none: {one-line reason}"; quoted, because the value holds a colon; kinds are lesson_check_kinds in config.yaml
 # promoted-to:                                                  # owning backlog item id(s), e.g. BB-{NNN}; set at capture-archive
+# scripts:                                                      # Scripts/LL-{NNN}/{name}; set by lesson_scripts.py --attach for a script lesson
 ---
 ```
 
@@ -461,6 +490,12 @@ If approved:
    ```
 4. Write file: `{lessons_dir}/LL-{NNN}-{Domain}-{Name}.md`
 5. Run the generator (`python {plugin_root}/scripts/generate_lessons_index.py --config {planwise_root}/config.yaml --write`); append the changelog entry with `python {plugin_root}/scripts/lessons_changelog.py --config {planwise_root}/config.yaml --append "…"` (see [Lessons-Index Write Convention](#lessons-index-write-convention)). The generator refuses a legacy index with exit 2 `legacy-shape`. The changelog writer refuses it with exit 1 and a `REFUSED:` line, not exit 2. The companion (`00-Categorization-By-Domain.md`) regenerates separately, with `--companion --write`, when the lesson's `domain:` changes a bucket's membership. Two files that still end up claiming one id despite step 3's check make `--write` refuse (exit 2, `duplicate-id`) rather than pick one — it names both.
+6. For a script lesson: attach the file, then prove the agreement:
+   ```bash
+   python "{plugin_root}/scripts/lesson_scripts.py" --config "{planwise_root}/config.yaml" --lesson LL-{NNN} --attach "{source path}"
+   python "{plugin_root}/scripts/lesson_scripts.py" --config "{planwise_root}/config.yaml" --check --lesson LL-{NNN}
+   ```
+   `--attach` copies the file and writes the lesson's `scripts:` list. `--check` must exit 0. A `REFUSED:` line means the write did not happen: fix the cause and re-run; never copy the file or edit the list by hand. When the attach stays refused, undo this capture: delete the lesson file that this step wrote, do item 5 again, and name the script in the summary as not captured.
 
 ### Step 5: Skip
 

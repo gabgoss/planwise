@@ -34,7 +34,7 @@ Each class of finding has one disposition.
 | Session cannot start | unfilled session, structural finding, foreign owner token | Stop the run and report only |
 | User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Stop the run and report only |
 | Release review that its script skips | the Master Plan names no requirements file | Write the reason into the Summary and report only |
-| Advisory question | lessons prompt | Take the documented default |
+| Advisory question | lessons prompt, session-script classification | Take the documented default |
 
 A candidate with an open question is filed with `refined: false`. By default the backlog loop excludes such an item. With `context.auto_run_questions` set to `assume`, the script answers each question that names a recommended option, except for the ids that `--boundary --refused` names. A refused tool call is never assumed, so no loop item ever grants itself a permission.
 

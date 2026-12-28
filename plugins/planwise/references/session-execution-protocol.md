@@ -159,6 +159,8 @@ Those two defaults are chosen operating points derived from measured accumulatio
 ### Session-End Lesson Capture
 
 > [!protocol] Lesson Capture
+> Before the question, enumerate the session's scripts: `handlers/lessons.md` Capture Mode Step 1a. Capture a lesson for each kept script with the file attached.
+>
 > At the end of each session, ask: **"Were any lessons learned during this session?"**
 >
 > If yes:
