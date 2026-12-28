@@ -336,8 +336,8 @@ META-PLAN CREATED: {PlanName} (Discovery Phase)
 
 **Files Created:**
 - {Abbrev}-META-Master-Plan.md
-- Sprint-01-Discovery/{Abbrev}-META-S01-Sprint-Plan.md
-- Sprint-01-Discovery/Session-01-{Name}/ with {Abbrev}-S01-01-Orchestration.md, {Abbrev}-S01-01-Recovery.md, {N} task files and Outputs/
+- Sprint-{XX}-Discovery/{Abbrev}-META-S{XX}-Sprint-Plan.md
+- Sprint-{XX}-Discovery/Session-{YY}-{Name}/ with {Abbrev}-S{XX}-{YY}-Orchestration.md, {Abbrev}-S{XX}-{YY}-Recovery.md, {N} task files and Outputs/
 - Outputs/ (folder for Consolidated Context Parts)
 
 **Next Steps:**
