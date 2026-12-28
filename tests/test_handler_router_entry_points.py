@@ -23,9 +23,6 @@ REVIEWED_CROSS_REFERENCES = {
     ("plan.md", "2", "1"): 1,
     # The Design Document Step names its caller, Standard Step 2, as a citation.
     ("plan.md", "2", "2"): 1,
-    # The Design Document Step cites the Standard Master Plan citation for
-    # comparison; Discovery mode follows its own Step 4 link instead.
-    ("plan.md", "2", "4-7"): 1,
 }
 
 # Split handlers that route to their Parts by topic, with no mode line.

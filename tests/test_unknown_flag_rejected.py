@@ -34,6 +34,7 @@ MAIN_PARSE_SCRIPTS = [
     ("generate_plans_index", []),
     ("generate_backlog_index", []),
     ("generate_lessons_index", []),
+    ("discovery_repairs", ["--meta-dir", "Meta-PN", "--closing", "PN-S02-01-04", "status"]),
     ("lint_context_part", ["part.md"]),
     ("lint_verification_gates", ["."]),
     ("parse_backlog", []),

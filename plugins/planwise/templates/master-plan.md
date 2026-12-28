@@ -65,7 +65,7 @@ Assigns a global number to each spec output. Execution Inputs cite a source as `
 ## Discovery Inputs <!-- OPTIONAL — a Discovery (meta) plan that gathers sources and hands the user a gate -->
 
 <!-- Include only in a Discovery plan, which reads a set of sources, writes Consolidated Context
-     Parts and stops at a gate the user answers. Omit the section, with its four H3s, in every
+     Parts and stops at two gates the user answers. Omit the section, with its four H3s, in every
      other plan. Keep this section at plan level, and keep a gate's detail in the gated session's
      Orchestration and Recovery files under `User-Action Gate`. -->
 
@@ -79,9 +79,9 @@ Sources the Discovery plan reads. The table names each one by reference and neve
 
 ### Expected Consolidated Context Parts
 
-| Part | Topic | Scope | Target Bytes | Target Tokens |
-|------|-------|-------|--------------|---------------|
-| {N} | {topic} | {what the Part covers, and what it leaves out} | {N} | {N} |
+| Part | Topic | Kind | Scope | Target Bytes | Target Tokens |
+|------|-------|------|-------|--------------|---------------|
+| {N} | {topic} | {sprint or reference} | {what the Part covers, and what it leaves out} | {N} | {N} |
 
 ### Hypotheses
 
@@ -95,6 +95,8 @@ Sources the Discovery plan reads. The table names each one by reference and neve
 | {N} | {claim the Discovery plan tests} | {task-id} | OPEN |
 
 ### User-Action Gates
+
+A Discovery plan has two gates, one row each. The approaches gate hands the user the parts with their open questions and blocks the closing task, and the ratification gate hands the user the finished parts and blocks the session end.
 
 | Gate | Trigger | What the User Receives | Allowed Answers |
 |------|---------|------------------------|-----------------|
