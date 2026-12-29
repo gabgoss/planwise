@@ -7,6 +7,7 @@ so this file costs a few seconds inside the suite it guards.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -193,6 +194,13 @@ def test_a_held_lock_past_the_wait_budget_exits_busy(fake_run, tmp_path):
     finally:
         holder.release()
     assert fake_run["runs"] == 0
+
+
+def test_the_default_wait_outlasts_the_longest_measured_run():
+    # The one-process range of the missing-xdist notice holds the longest measured run.
+    source = Path(suite.__file__).read_text(encoding="utf-8")
+    longest = int(re.search(r"381-(\d+) s instead of", source).group(1))
+    assert suite.DEFAULT_WAIT > longest
 
 
 def test_a_waiter_reads_the_result_the_holder_stored(fake_run, tmp_path):

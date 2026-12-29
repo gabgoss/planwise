@@ -128,7 +128,9 @@ def default_workers(cores):
 
 
 DEFAULT_WORKERS = default_workers(os.cpu_count())
-DEFAULT_WAIT = 300
+# Longer than the run ahead can take, or the queued run exits 75 and tests nothing. A full run in
+# one process took up to 553 s, and a --changed run on Windows 391 s (2026-12-29).
+DEFAULT_WAIT = 900
 DEPS_MAX_AGE_S = 12 * 3600
 EXIT_BUSY = 75
 KEEP_RESULTS = 200

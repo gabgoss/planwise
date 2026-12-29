@@ -628,7 +628,7 @@ When the tool queues a draft, meaning the helper admitted it, the card component
 1. **Categorise** — sync the categorisation file and set each lesson's origin, promotion target and check answer.
 2. **Promote** — resolve the scope, group lessons by bucket, draft the backlog items, and capture each lesson.
 3. **Process** — pre-flight, triage, route, and dispatch a foreground agent for every item this run created.
-4. **Land** — set the final status and artifact pointer on every lesson whose owning item reached COMPLETE.
+4. **Land** — set the final status and artifact pointer on every lesson whose owning item reached COMPLETE. A lesson whose owner decided to discard it takes `discarded` and never lands.
 
 A bare `/planwise harvest` is a **read-only report** — the uncategorised lessons, whether the promotion gate would block, and the exact invocation to run next. `--dry-run` plans the whole run and writes nothing; `--resume` picks back up at the last completed stage. Advance approval is on by default so the chain can run unattended (`--no-auto-approve` turns it off) — the safety net either way is the same one: `harvest` makes no commits, ever, so every change it lands sits in your working tree for a single `git diff` review at the end of the run.
 
