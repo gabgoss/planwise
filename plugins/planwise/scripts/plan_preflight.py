@@ -18,7 +18,8 @@ holds every value a plan session would otherwise spend tool calls computing:
   `inline`), plus what is already done and what not to do. An absent
   `plan_authoring` key reads as `workflow`. The `workflow` and `delegated` blocks
   hold the inline-route step of the plan size gate after the `keys` step. Every
-  block has the session print one `Planned:` line before it writes a body.
+  block has the session copy the `Planned:` line of `keys` into its reply before it
+  writes a body. `keys` prints that line only with --config, so each command names it.
 
 Each add-on field fails on its own: a failed field prints
 `<field>: (unavailable: <ExcType>)` and the card then prints no NEXT block.
@@ -60,7 +61,8 @@ NEXT_WORKFLOW_FALLBACK = ("if the plan_size step did not route the plan inline a
 NEXT_RUNS = ("when the plan has a notes file, record under its ## Authoring Runs the route, each plan-bodies workflow launch with its run id "
              "and each plan-author dispatch when it happens, as the plan handler's size gate says. The Output "
              "Confirmation counts these lines")
-# The planned cost, printed before any body is written. The plan handler's size gate names the same line.
+# The planned cost, printed before any body is written. `plan_build.py keys` fills it, and the plan handler's
+# size gate names the same line.
 PLANNED_LINE = "Planned: {sessions} sessions, {tasks} tasks, route {route}, agents {agents}"
 AGENTS_KEY = {"delegated": "agents_delegated", "workflow": "agents_workflow_max"}  # the plan_size field per route
 NEXT_AFTER_DESIGN = ("these steps start after the plan handler's Design Document Step, which may Read the "
@@ -170,17 +172,19 @@ def fill_inventory(config=None) -> dict[str, int]:
 def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: bool, inline_max: int) -> list[str]:
     """The numbered steps of the plan handler's default path for `mode`, then the done and do-not lines."""
     script = (SCRIPTS / "plan_build.py").as_posix()
-    keys = f'python -B "{script}" keys --spec <spec.json>'
-    lint = f'python -B "{script}" lint --spec <spec.json> --bodies-dir <bodies-dir>'
+    config = f'--config "{Path(config_path).as_posix()}"'
+    keys = f'python -B "{script}" keys --spec <spec.json> {config}'
+    lint = f'python -B "{script}" lint --spec <spec.json> --bodies-dir <bodies-dir> {config}'
     build = (f'python -B "{script}" build --spec <spec.json> --bodies-dir <bodies-dir> '
-             f'--out "{plans_path}/<PlanName>" --config "{Path(config_path).as_posix()}"')
+             f'--out "{plans_path}/<PlanName>" {config}')
     plan_bodies = "<bodies-dir>/{Abbrev}-bodies-plan.md"
     session_bodies = "<bodies-dir>/{Abbrev}-bodies-S{XX}-{YY}.md"
     size_gate = (f"read the plan_size line of keys: when sessions is at most {inline_max}, write {plan_bodies} and "
                  f"one {session_bodies} per session inline, then go to the lint step and skip the steps between. "
                  "Settle every open question before you write a body. Only a plan chain writes the notes file here. "
-                 f"On either route, first print one line: {PLANNED_LINE}, with route inline and agents 0, or route "
-                 f"{mode} and agents {{{AGENTS_KEY.get(mode)}}}. Print it again when a later step changes the route")
+                 "On either route, first copy the Planned: line of keys into your reply. "
+                 f"It reads {PLANNED_LINE}, with route inline and agents 0, or route "
+                 f"{mode} and agents {{{AGENTS_KEY.get(mode)}}}. Print it again with the new values when a later step changes the route")
     if mode == "delegated":
         dispatch = ("for each session in order, dispatch planwise:plan-author once (Agent tool, "
                     f"run_in_background: false), writing {session_bodies}, and wait for its hand-back before the next session")
@@ -216,7 +220,7 @@ def next_block(mode: str, config_path: Path, plans_path: str, abbrevs_known: boo
     else:
         steps = [
             keys,
-            (f"print one line from the plan_size line of keys: {PLANNED_LINE}, with route inline and agents 0. "
+            (f"copy the Planned: line of keys into your reply. It reads {PLANNED_LINE}, with route inline and agents 0. "
              "Settle every open question before you write a body"),
             f"Write {plan_bodies} and one {session_bodies} per session, from the keys output",
             f"{lint}   (repeat until exit 0)",
