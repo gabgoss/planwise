@@ -1249,7 +1249,7 @@ def _run_upgrade(
     # 2. Run additive config merge.
     try:
         _, added, _present = migrate_config(cfg)
-    except (FileNotFoundError, RuntimeError) as exc:
+    except (OSError, RuntimeError) as exc:  # OSError covers an absent, a read-only and a locked config
         print(f"Upgrade failed during migrate phase: {exc}", file=sys.stderr)
         return 2
     if added:

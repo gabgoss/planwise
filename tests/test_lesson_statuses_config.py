@@ -257,6 +257,26 @@ class TestUpgradeAddsMissingStatus(unittest.TestCase):
         self.assertEqual(yaml.safe_load(result)["lesson_statuses"], ["documented"])
         self.assertIn("Lesson statuses: warning - no value was added to config.yaml (locked)", out)
 
+    def test_a_migrate_or_version_upgrade_on_a_locked_config_fails_with_a_message(self):
+        """Both must write the config, so they stop with exit 2 and never with a traceback."""
+        full = self._current_config()
+        old = full.replace("".join(f"  - {value}\n" for value in NEW), "", 1)
+        old = re.sub(r'(?m)^plugin_version: .*$', 'plugin_version: "0.0.1"', old)
+        self.cfg.plugin_version = config_gen.read_plugin_version(PLUGIN)
+        for run, message in (
+            (init_project._run_migrate, "Migration failed: locked"),
+            (artifact_upgrade._run_upgrade, "Upgrade failed during migrate phase: locked"),
+        ):
+            with self.subTest(message), simulated_errors() as sim:
+                self.config_path.write_text(old, encoding="utf-8")
+                err = io.StringIO()
+                with mock.patch.object(
+                    config_gen, "write_config_checked", side_effect=sim.side_effect(PermissionError("locked"))
+                ), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    self.assertEqual(run(self.cfg), 2)
+                self.assertIn(message, err.getvalue())
+                self.assertEqual(self.config_path.read_text(encoding="utf-8"), old)
+
     def test_upgrade_is_silent_on_a_complete_list(self):
         block = "lesson_statuses:\n" + "\n".join(f"  - {value}" for value in DECLARED)
         _result, out = self._upgrade_at_current_pin(block)

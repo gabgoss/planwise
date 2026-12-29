@@ -795,10 +795,7 @@ def _run_migrate(cfg: InitConfig) -> int:
     """Execute the --migrate flow and print a focused report. Returns exit code."""
     try:
         path, added, present = migrate_config(cfg)
-    except FileNotFoundError as exc:
-        print(f"Migration failed: {exc}", file=sys.stderr)
-        return 2
-    except RuntimeError as exc:
+    except (OSError, RuntimeError) as exc:  # OSError covers an absent, a read-only and a locked config
         print(f"Migration failed: {exc}", file=sys.stderr)
         return 2
 
