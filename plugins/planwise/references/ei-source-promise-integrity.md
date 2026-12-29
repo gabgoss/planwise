@@ -11,13 +11,13 @@ This file is segment D of the 4-way split of [ei-fidelity.md](ei-fidelity.md). I
 
 ## 10. Source-Promise Integrity — Body⇄Citation Presence + Pre-Extraction Verification
 
-[ei-citation-and-token-reconciliation.md](ei-citation-and-token-reconciliation.md) §5–§6 audit whether a cited finding propagates forward into implementation. §10 audits the condition that makes that possible: an artifact named as an authoritative source (a Consolidated Context part body, an EI section, a task extraction target) physically carries the prose its citations promise. A header that names a finding, a Cross-References row that lists it, and an EI section a task must "extract verbatim from" are each a *content promise*. The defect is silent. Every file passes its own structural review, and only the match between a citation and the cited body fails.
+[ei-citation-and-token-reconciliation.md](ei-citation-and-token-reconciliation.md) §5–§6 audit whether a cited finding propagates forward into implementation. §10 audits the condition that makes that possible: an artifact named as an authoritative source (a Consolidated Context part body, an EI section, a task extraction target) physically carries the prose its citations promise. A Source line or a table row that cites a section, a header that names a finding, a Cross-References row that lists it, and an EI section a task must "extract verbatim from" are each a *content promise*. The defect is silent. Every file passes its own structural review, and only the match between a citation and the cited body fails.
 
 The three subsections below apply that promise at three tiers:
 
 | Tier | Source promise made by | Subsection |
 |------|-----------------------|-----------|
-| Discovery (Consolidated Context part) | Header "Driving Findings" + Cross-References row | §10.1 Body⇄Citation Presence |
+| Discovery (Consolidated Context part) | Source line, Decisions row or Deferred row; in an older part, header "Driving Findings" + Cross-References row | §10.1 Body⇄Citation Presence |
 | Execution (task extraction step) | Task file Execution Step "extract verbatim from §X" | §10.2 Pre-Extraction Verification Protocol |
 | Recovery (when prose is absent) | The fallback path the executor MUST follow | §10.3 Fallback Hierarchy |
 
@@ -26,12 +26,12 @@ The three subsections below apply that promise at three tiers:
 ### 10.1 Body⇄Citation Presence (Consolidated Context Parts)
 
 > [!constraint] A Consolidated Context part that names a finding as a source MUST carry that finding's full prose in the part body
-> A finding named in the part's "Driving Findings" header or in a Cross-References row is a promise that the body holds its full rule prose, not an index entry. When the promise breaks, a task told to "apply Consolidated Context prose verbatim" has nothing to apply. It invents rule content with no audit trail, or it re-publishes the divergence the audit meant to fix.
+> The places that name a source depend on the part's `**Scope:**` line, as the table after this callout shows. Each named source is a promise that the body holds its full prose, not an index entry. When the promise breaks, a task told to "apply Consolidated Context prose verbatim" has nothing to apply. It invents rule content with no audit trail, or it re-publishes the divergence the audit meant to fix.
 >
-> 1. **Scaffolding-time self-check.** After authoring a part, list every finding its header and Cross-References rows name. Search the body for each finding's rule prose. Fold each missing finding into the body, or mark its row `[source-doc-only — see {path}]` with a pointer to the authoritative source document. Repeat the search until no unmarked absence remains.
+> 1. **Scaffolding-time self-check.** After authoring a part, list every source that the part names. Look for the prose of each one in the place that the table gives. Fold each missing finding into that place, or defer it in the form that the table gives. Repeat the search until every absence is a stated deferral.
 > 2. **Pre-extraction verification (downstream).** When an Execution Input or task file cites the part as a verbatim-extraction source, or a task's Required Context cites it as authoritative, the executor verifies the cited section carries the prose before extracting. If it does not, fall back per §10.3.
 >
-> WRONG — Cross-References row claims a finding as the section source; body omits its prose:
+> WRONG — in an older part, a Cross-References row claims a finding as the section source; body omits its prose:
 >
 > ```markdown
 > | Section | Source Findings |
@@ -48,27 +48,47 @@ The three subsections below apply that promise at three tiers:
 >
 > The "source-doc-only" marker is a legitimate completion; the *unmarked absence* is the defect.
 
+A part whose Scope line reads `sprint` or `reference` has the shape of [consolidated-context-part.md](../templates/consolidated-context-part.md). Any other part is an older part. This table gives the places for each kind:
+
+| Part | Names a source in | The prose stands in | Defers a finding with |
+|------|-------------------|---------------------|-----------------------|
+| Scope reads `sprint` or `reference` | A `**Source:**` line of a work item | The Problem section of that work item | A Deferred row in place of the line |
+| Scope reads `sprint` or `reference` | A Decisions row | The Decision and Rationale cells of that row | A Deferred row in place of the row |
+| Scope reads `sprint` or `reference` | A Deferred row | The Finding, Target and Reason cells of that row | The row itself |
+| Older part | The header "Driving Findings" line or a Cross-References row | The part body | The marker `[source-doc-only — see {path}]` on the row |
+
+A Deferred row takes the place of the citation that it defers. A Source line or a Decisions row that stays beside missing prose still breaks its promise. Several citations may share one section, in one part or in several parts. Each one carries the findings that it uses. A finding of the section that none of them carries needs a Deferred row that names it.
+
+A Decisions row whose Source cell reads `user, {YYYY-MM-DD}` names no task output, so it makes no such promise.
+
 The rule does not apply to a part explicitly marked as an index, map or scope-only artifact, such as a Cross-References-only summary that makes no body claim.
 
-**Executable check.** `scripts/lint_execution_input.py` runs this rule as `body-citation-presence`, defined in `scripts/lint_execution_input_plan.py`. It exits 1 on a finding and skips the rule without `--plan-root`. It cannot see prose that names the finding in other words, or a finding item that holds a comma.
+**Executable check.** `scripts/lint_execution_input.py` runs this rule as `body-citation-presence`, defined in `scripts/lint_execution_input_plan.py`. It exits 1 on a finding and skips the rule without `--plan-root`. A part that names no source gets a note.
+
+- **Scope reads `sprint` or `reference`:** the rule reports each named source whose prose is missing or reads as a stand-in such as `TBD`. It cannot see whether the prose says what the cited section says. An empty code fence, a heading with nothing below it, and template text left in place also pass. `scripts/lint_context_part.py` reports the template text, and it checks that the cited section exists.
+- **Older part:** the rule searches the body for each named finding. It cannot see prose that names the finding in other words, or a finding item that holds a comma.
 
 See also: [ei-citation-and-token-reconciliation.md](ei-citation-and-token-reconciliation.md) §5 (Cross-Tier Duplicate Preservation — what to do when N sources cite the same finding), §10.2 (the downstream pre-extraction protocol that catches a broken promise at execution time).
 
 #### Reviewer Check 063 — Consolidated Context Body⇄Citation Presence
 
 - **Severity / Role / Type:** ERROR | EI Reviewer | NEW
-- **What:** Every finding named in a Consolidated Context part's header "Driving Findings" list or in a Cross-References row MUST have its full rule prose physically present in the part body — OR the Cross-References row MUST mark the citation explicitly as `[source-doc-only — see {path}]` (or equivalent deferred-marker syntax). Naming a finding in a header or table is a content promise; an unmarked absence in the body fails the promise.
+- **What:** Every source that a Consolidated Context part names MUST have its full prose physically present in the part, OR the part MUST defer it explicitly. Naming a source is a content promise. An absence that nothing defers fails the promise.
+  - **Scope reads `sprint` or `reference`:** the part names a source in a work item's Source lines, in its Decisions rows and in its Deferred rows. A Deferred row is the explicit deferral, and it takes the place of the other two.
+  - **Older part:** the part names a finding in the header "Driving Findings" list or in a Cross-References row. The explicit deferral is `[source-doc-only — see {path}]` (or equivalent deferred-marker syntax) on that row.
 - **Detection:**
   1. Locate Consolidated Context parts in the plan (typically under `Meta-{Abbrev}/Outputs/*-Consolidated-Context-Part-*.md`).
-  2. For each part: extract the list of findings named in the header "Driving Findings" line(s) AND in every Cross-References row.
-  3. For each named finding: grep the part body for the finding's rule prose (a heading match, a callout, or a recognizable paragraph keyed off the finding identifier).
-  4. If no body match AND no `[source-doc-only]` / `[deferred]` / equivalent marker on the Cross-References row → ERROR.
+  2. Grep the `**Scope:**` line of each part. Steps 3 and 4 cover a part whose Scope reads `sprint` or `reference`. Steps 5 and 6 cover an older part.
+  3. Open each section that a Source line, a Decisions row or a Deferred row cites. Compare it with the prose of every citation of that section, in all the parts. The table of §10.1 gives the place of each prose.
+  4. If one citation has no prose, or its prose says nothing from the section → ERROR. If the section holds a finding that no citation carries AND no Deferred row names → ERROR. A Deferred row only has to say what it defers, to which target and why. A Decisions row with the source `user, {YYYY-MM-DD}` cites no section, so skip it.
+  5. Extract the findings named in the header "Driving Findings" line(s) AND in every Cross-References row. Grep the part body for the rule prose of each one (a heading match, a callout, or a recognizable paragraph keyed off the finding identifier).
+  6. If no body match AND no `[source-doc-only]` / `[deferred]` / equivalent marker on the Cross-References row → ERROR.
 - **Finding template:**
 ```
 [ERROR] Consolidated Context body⇄citation promise broken
-File: {Consolidated Context part path} | Location: Cross-References row {N} / header Driving Findings
-Issue: Finding {finding-identifier} named as a source but no body prose found AND no [source-doc-only] marker
-Fix: Either fold {finding-identifier}'s prose into the part body OR amend the Cross-References row with [source-doc-only — see {path}] per references/ei-source-promise-integrity.md §10.1 | Confidence: HIGH
+File: {Consolidated Context part path} | Location: Source line of {W-id} / Decisions row {N} / Deferred row {N}; older part: Cross-References row {N} / header Driving Findings
+Issue: {citation or finding-identifier} named as a source but no body prose found AND nothing defers it
+Fix: Either fold its prose into the part OR put a Deferred row in place of the citation (older part: amend the Cross-References row with [source-doc-only — see {path}]) per references/ei-source-promise-integrity.md §10.1 | Confidence: HIGH
 ```
 
 ---
