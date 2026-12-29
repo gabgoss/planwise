@@ -2,9 +2,11 @@
 
 import copy
 import json
+import random
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,8 +15,11 @@ import pytest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+import config_loader
+import generate_plans_index as gpi
 import lint_plan_strategy as lps
 import markdown_parser
+import plan_register
 import scaffold_plan as sp
 import scaffold_render as sr
 import token_saver_derived as tsd
@@ -22,6 +27,7 @@ import token_saver_scan as tss
 import token_saver_writeback as tsw
 
 TEMPLATES = sp.DEFAULT_TEMPLATES
+VERSION_1_NOTE = "NOTE: the spec is read as version 1, so no rule of version 2 runs on its plan"
 
 
 def _task(number, name, agent, deps, outputs, rc_path="src/orchard/ledger.py"):
@@ -52,6 +58,63 @@ def make_spec():
                            _task(2, "VerifyRows", "Sonnet", [1], ["Outputs/QZX-verify.md"])]},
             ],
         }],
+    }
+
+
+def make_spec_2():
+    """A correct spec of version 2 in the same invented vocabulary: one sprint, one session, two tasks."""
+    parse = {
+        "number": 1, "name": "ParseRows", "title": "Read the ledger file into rows", "agent": "Sonnet",
+        "agent_reason": "One new module with a fixed design",
+        "outputs": [
+            {"path": "src/orchard/parse.py", "action": "create", "adds_bytes": "90 lines"},
+            {"path": "docs/parse-notes.md", "action": "create", "adds_bytes": "30 lines",
+             "holds": [{"name": "## Row Format", "from": "step 1", "criterion": "C2"}]}],
+        "steps": [
+            {"number": 1, "text": "Write the parser and its notes.",
+             "reads": [{"path": "docs/orchard-guide.md", "part": "## Ledger", "for": "The row format"}]},
+            {"text": "Run the checks.", "checks": ["C1", "C2.1"], "if_fails": "Keep the module and report the failing case"}],
+        "criteria": [
+            {"id": "C1", "text": "The parser reads a row of three cells.",
+             "checks": [{"command": "python -m pytest tests/test_parse.py", "expect": ["exit 0"], "fails_on": "today",
+                         "proves": ["src/orchard/parse.py"]}]},
+            {"id": "C2", "text": "The notes explain the row format.",
+             "checks": [{"id": "C2.1", "command": "grep -c '^## Row Format' docs/parse-notes.md", "expect": ["= 1"],
+                         "expect_from": "docs/orchard-guide.md ## Ledger", "fails_on": "today"}]}],
+        "claims": [{"kind": "absence", "statement": "No module reads the ledger file today.",
+                    "command": "grep -rlc ledger src", "counted": "The 12 modules below src"}],
+        "changes": [{"kind": "add", "new": "parse_rows(text)", "home": ["parse.py"], "step": 1, "criterion": "C1",
+                     "wired_at": ["src/orchard/index.py index_rows"],
+                     "cases": [{"given": "a | b | c", "kind": "works", "result": "one row", "test": "test_parse.py::test_row"},
+                               {"given": "a | b", "kind": "fails", "result": "ValueError", "test": "test_parse.py::test_short"}]}],
+    }
+    index = {
+        "number": 2, "name": "IndexRows", "title": "Find a row by its key", "agent": "Opus",
+        "agent_reason": "The key order is still open",
+        "depends_on": [{"task": "QZX-S01-01-01", "why": "The parser must return rows"}],
+        "outputs": [{"path": "docs/index-notes.md", "action": "edit", "adds_bytes": 400, "size_from": "{fact:row_size}",
+                     "holds": [{"name": "## Key Order", "from": "step 1"}]}],
+        "steps": [{"number": 1, "text": "Describe the key order.",
+                   "reads": [{"path": "docs/index-notes.md", "part": "## Keys", "for": "The place of the new part"}]}],
+        "criteria": [{"text": "The notes state the key order.",
+                      "checks": [{"method": "Read the new part", "reads": ["docs/index-notes.md"],
+                                  "expect": ["seen \"an order\""], "fails_on": "a copy without the part",
+                                  "fails_with": "no order"}]}],
+        "changes": [{"kind": "change text", "old": "Keys are sorted.", "new": "Keys keep the file order.", "search": "sorted"}],
+    }
+    return {
+        "spec_version": 2, "plan_name": "OrchardLedger", "abbrev": "QZX", "created": "2030-01-15",
+        "ordering": "Sprint one only", "design": ["docs/orchard-guide.md"],
+        "items": [
+            {"id": "D1", "kind": "decision", "statement": "The ledger stays flat.", "reason": "One writer",
+             "reason_from": "own judgment", "tasks": ["QZX-S01-01-01"]},
+            {"id": "R1", "kind": "rule", "statement": "No module writes the ledger.",
+             "check": {"command": "grep -rc 'open(.*w' src", "expect": ["= 0"], "fails_on": "open(p, 'w')", "fails_with": "1"}}],
+        "facts": [{"id": "row_size", "kind": "measured", "command": "wc -c docs/index-notes.md",
+                   "counted": "The bytes of the notes before the work"}],
+        "sprints": [{
+            "number": 1, "name": "LedgerCore", "purpose": "Build the ledger core",
+            "sessions": [{"number": 1, "name": "ReadPath", "objective": "Read the ledger", "tasks": [parse, index]}]}],
     }
 
 
@@ -211,6 +274,3182 @@ def test_cli_lint_exit_codes(tmp_path):
     bad.write_text(json.dumps(bad_spec), encoding="utf-8")
     assert sp.main(["lint-spec", "--spec", str(good)]) == 0
     assert sp.main(["lint-spec", "--spec", str(bad)]) == 1
+
+
+# ---- the `repos` list of the project config
+
+GOOD_REPO = {
+    "path": "tools/press", "rules": ["docs/press.md#Naming"], "min_agent": "Sonnet", "public": False,
+    "forbids": ["npm publish"], "paid": ["tools/press/quote.py"], "ships": ["tools/press/dist/**"], "sweep": "",
+    "generated": [{"from": ["parts/*.md"], "writes": ["index.md"], "command": "python press.py", "check": "python press.py --check"}],
+    "gates": [{"kind": "lint", "paths": ["**/*.py"], "command": "ruff check {path}", "expect": ["exit 0"],
+               "fails_on": "import os,sys", "fails_with": "E401", "version": "ruff --version"}],
+    "reload": [{"paths": ["agents/*.md"], "how": "start a new session"}],
+}
+
+
+def _repo_errors(entry):
+    errors = []
+    sp._lint_repos({"repos": [entry]}, errors)
+    return errors
+
+
+def _repo_with(key, part=None, **changes):
+    """GOOD_REPO with one value changed, or one key dropped when `part` names it."""
+    entry = copy.deepcopy(GOOD_REPO)
+    row = entry[key][0]
+    row.update(changes)
+    row.pop(part, None)
+    return entry
+
+
+def test_repos_refuses_a_generated_entry_that_names_no_written_file():
+    assert _repo_errors(_repo_with("generated", "writes")) == [
+        "config.repos[0].generated[0]: missing required key 'writes'"]
+
+
+def test_repos_refuses_a_reload_entry_that_says_not_how():
+    assert _repo_errors(_repo_with("reload", "how")) == ["config.repos[0].reload[0]: missing required key 'how'"]
+
+
+@pytest.mark.parametrize("key,part", [("generated", "from"), ("generated", "command"), ("reload", "paths"), ("gates", "kind")])
+def test_repos_refuses_each_other_missing_part(key, part):
+    assert _repo_errors(_repo_with(key, part)) == [f"config.repos[0].{key}[0]: missing required key '{part}'"]
+    assert _repo_errors(_repo_with(key, **{part: None})) == [f"config.repos[0].{key}[0]: missing required key '{part}'"]
+
+
+def test_repos_accepts_a_full_entry_a_short_one_and_no_list():
+    assert _repo_errors(GOOD_REPO) == []
+    assert _repo_errors({"path": "."}) == []
+    for config in (None, {}, {"repos": None}, {"repos": []}):
+        errors = []
+        sp._lint_repos(config, errors)
+        assert errors == [], config
+
+
+@pytest.mark.parametrize("entry,where", [
+    (dict(GOOD_REPO, owner="x"), "config.repos[0]: unknown key 'owner'"),
+    (_repo_with("generated", output="x"), "config.repos[0].generated[0]: unknown key 'output'"),
+    (_repo_with("gates", cmd="x"), "config.repos[0].gates[0]: unknown key 'cmd'"),
+    (_repo_with("reload", when="x"), "config.repos[0].reload[0]: unknown key 'when'"),
+], ids=["entry", "generated", "gates", "reload"])
+def test_repos_refuses_an_unknown_key_at_each_level(entry, where):
+    errors = _repo_errors(entry)
+    assert len(errors) == 1 and errors[0].startswith(where), errors
+
+
+@pytest.mark.parametrize("entry,where", [
+    ({"rules": []}, "config.repos[0]: missing required key 'path'"),
+    ("tools/press", "config.repos[0]: expected an object"),
+    (dict(GOOD_REPO, path=""), "config.repos[0]: 'path' must be"),
+    (dict(GOOD_REPO, min_agent="Mini"), "config.repos[0]: 'min_agent' must be Opus, Sonnet or Haiku"),
+    (dict(GOOD_REPO, public="yes"), "config.repos[0]: 'public' must be true or false"),
+    (dict(GOOD_REPO, forbids="npm publish"), "config.repos[0]: 'forbids' must be a list"),
+    (dict(GOOD_REPO, gates={"kind": "lint"}), "config.repos[0]: 'gates' must be a list"),
+    (_repo_with("gates", kind="style"), "config.repos[0].gates[0]: 'kind' must be lint, test or other"),
+    (_repo_with("generated", writes=[]), "config.repos[0].generated[0]: 'writes' must be a non-empty list"),
+    (_repo_with("reload", how=" "), "config.repos[0].reload[0]: 'how' must be"),
+])
+def test_repos_refuses_a_wrong_value_with_its_field(entry, where):
+    errors = _repo_errors(entry)
+    assert len(errors) == 1 and errors[0].startswith(where), errors
+
+
+def test_repos_that_is_no_list_is_refused():
+    errors = []
+    sp._lint_repos({"repos": {"path": "."}}, errors)
+    assert len(errors) == 1 and errors[0].startswith("config: 'repos' must be a list")
+
+
+# ---- the version of a spec, and the schema of version 2
+
+TASK_1 = ("sprints", 0, "sessions", 0, "tasks", 0)
+TASK_2 = (*TASK_1[:-1], 1)
+GONE = object()
+
+
+def _spec_2_with(path, value=GONE):
+    """The correct sample with one value changed, or one key dropped."""
+    spec = make_spec_2()
+    *above, last = path
+    owner = spec
+    for part in above:
+        owner = owner[part]
+    if value is GONE:
+        del owner[last]
+    else:
+        owner[last] = value
+    return spec
+
+
+def _task_error(k, text):
+    return f"sprint[0].session[0].task[{k}]{text}"
+
+
+def test_lint_good_spec_of_version_2_is_clean():
+    notes = []
+    assert sp.lint_spec(make_spec_2(), TEMPLATES, notes=notes) == []
+    assert notes == []
+
+
+def test_version_2_task_without_an_agent_reason_is_refused():
+    assert sp.lint_spec(_spec_2_with((*TASK_1, "agent_reason")), TEMPLATES) == [
+        _task_error(0, ": missing required key 'agent_reason'")]
+
+
+@pytest.mark.parametrize("path,value,expected", [
+    ((*TASK_1, "outputs", 0, "action"), GONE, _task_error(0, ".outputs[0]: missing required key 'action'")),
+    ((*TASK_1, "steps"), [], _task_error(0, ": missing required key 'steps'")),
+    ((*TASK_1, "changes"), GONE, _task_error(0, ": missing required key 'changes' (owed when an output without `made_by`")),
+    ((*TASK_1, "criteria", 1, "id"), GONE, _task_error(0, ".criteria[1]: missing required key 'id' (owed when another field names")),
+    ((*TASK_1, "criteria", 1, "checks", 0, "id"), GONE, _task_error(0, ".criteria[1].checks[0]: missing required key 'id'")),
+    ((*TASK_1, "steps", 0, "number"), GONE, _task_error(0, ".steps[0]: missing required key 'number'")),
+    ((*TASK_1, "steps", 1, "if_fails"), GONE, _task_error(0, ".steps[1]: missing required key 'if_fails' (owed when `checks` is given)")),
+    ((*TASK_1, "changes", 0, "wired_at"), GONE, _task_error(0, ".changes[0]: missing required key 'wired_at'")),
+    ((*TASK_1, "changes", 0, "home"), GONE, _task_error(0, ".changes[0]: missing required key 'home'")),
+    ((*TASK_1, "claims", 0, "counted"), GONE, _task_error(0, ".claims[0]: missing required key 'counted'")),
+    ((*TASK_2, "outputs", 0, "holds"), GONE, _task_error(1, ".outputs[0]: missing required key 'holds'")),
+    ((*TASK_2, "outputs", 0, "size_from"), GONE, _task_error(1, ".outputs[0]: missing required key 'size_from'")),
+    ((*TASK_2, "criteria", 0, "checks", 0, "fails_with"), GONE, _task_error(1, ".criteria[0].checks[0]: missing required key 'fails_with'")),
+    (("items", 0, "reason_from"), GONE, "plan.items[0]: missing required key 'reason_from' (owed when `reason` is given)"),
+    (("items", 1, "check", "expect"), GONE, "plan.items[1].check: missing required key 'expect'"),
+    (("facts", 0, "kind"), "handoff", "plan.facts[0]: missing required key 'made_by' (owed when `kind` is handoff)"),
+])
+def test_version_2_refuses_a_missing_key_that_a_clause_owes(path, value, expected):
+    errors = sp.lint_spec(_spec_2_with(path, value), TEMPLATES)
+    assert any(e.startswith(expected) for e in errors), errors
+
+
+def test_a_clause_can_read_another_task_and_the_config():
+    second = {"path": "src/orchard/parse.py", "action": "edit", "adds_bytes": "5 lines"}
+    errors = sp.lint_spec(_spec_2_with((*TASK_2, "outputs", 0), second), TEMPLATES)
+    owed = ": missing required key 'section' (owed when another task writes the same file)"
+    assert _task_error(0, f".outputs[0]{owed}") in errors and _task_error(1, f".outputs[0]{owed}") in errors
+    paid = {"repos": [{"path": ".", "paid": ["-m pytest"]}]}
+    assert sp.lint_spec(make_spec_2(), TEMPLATES, config=paid) == [
+        _task_error(0, ": missing required key 'effects' (owed when a command names a program of `repos[].paid`)")]
+
+
+@pytest.mark.parametrize("path,kind", [
+    ("docs/", "folder"), ("docs/a.md", "text"), ("data/rows.JSON", "text"), ("docs/map.svg", "media"),
+    ("src/a.py", "code"), ("Makefile", "code"), ("src/a.orchard", "code"),
+])
+def test_path_kind_names_the_type_of_a_written_path(path, kind):
+    assert sp.path_kind(path) == kind
+
+
+def test_a_clause_of_each_kind_is_refused_or_kept_for_its_owner():
+    """`always` and a test refuse. A question and a check are stored, and the lint refuses nothing for them."""
+    schema = sp.SCHEMA[2]
+    assert schema["task"]["agent_reason"][1:] == (sp.ALWAYS,)
+    assert isinstance(schema["item"]["reason_from"][1], sp.When)
+    assert schema["task"]["blind_to"][1:] == ("asked:absent-fields",)
+    assert schema["task"]["runs_in"][1:] == ("check:withheld-tool",)
+    spec = make_spec_2()
+    task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+    assert "blind_to" not in task and "runs_in" not in task
+    assert sp.lint_spec(spec, TEMPLATES) == []
+
+
+def test_the_schema_of_version_2_is_closed():
+    """Each clause has a known form, and each kind of object is named by a form or read by the lint itself."""
+    named = {"plan", "sprint", "session", "task"}
+    for kind, keys in sp.SCHEMA[2].items():
+        for key, (form, *clauses) in keys.items():
+            for clause in clauses:
+                assert (isinstance(clause, sp.When) or clause in (sp.ALWAYS, sp.UNTESTED, sp.LINTED)
+                        or re.fullmatch(r"(asked|check):[a-z-]+", clause)), (kind, key, clause)
+            if isinstance(form, str) and form not in sp.FORMS:
+                named.add(re.search(r"[\[{](.+)[\]}]", form)[1])
+    assert named == set(sp.SCHEMA[2])
+
+
+@pytest.mark.parametrize("path,value,expected", [
+    ((*TASK_1, "estimate_k"), 20, _task_error(0, ": key 'estimate_k' belongs to version 1; version 2 takes the price")),
+    ((*TASK_1, "required_context"), [], _task_error(0, ": key 'required_context' belongs to version 1; version 2 takes `steps[].reads`")),
+    (("sprints", 0, "sessions", 0, "prerequisite"), "none", "sprint[0].session[0]: key 'prerequisite' belongs to version 1"),
+    (("decisions",), [], "plan: key 'decisions' belongs to version 1; version 2 takes `items`"),
+    ((*TASK_1, "colour"), "red", _task_error(0, ": unknown key 'colour' (the keys are number, ")),
+    ((*TASK_1, "steps", 0, "colour"), "red", _task_error(0, ".steps[0]: unknown key 'colour'")),
+])
+def test_version_2_refuses_a_key_of_version_1_and_an_unknown_key(path, value, expected):
+    errors = sp.lint_spec(_spec_2_with(path, value), TEMPLATES)
+    assert len(errors) == 1 and errors[0].startswith(expected), errors
+
+
+@pytest.mark.parametrize("path,value,expected", [
+    (("items", 0, "kind"), "wish", "plan.items[0]: 'kind' must be one of requirement, deliverable, decision, rule,"),
+    ((*TASK_1, "outputs", 0, "action"), "write", _task_error(0, ".outputs[0]: 'action' must be one of create, edit, delete, move,")),
+    ((*TASK_1, "agent"), "Mini", _task_error(0, ": 'agent' must be one of Opus, Sonnet, Haiku, got")),
+    (("sprints", 0, "sessions", 0, "mode"), "SOLO", "sprint[0].session[0]: 'mode' must be one of DIRECT, DELEGATED, got"),
+    ((*TASK_1, "outputs", 0), "src/orchard/parse.py", _task_error(0, ".outputs[0]: expected an object, got")),
+    ((*TASK_1, "criteria", 0, "checks", 0, "expect"), "exit 0", _task_error(0, ".criteria[0].checks[0]: 'expect' must be a list")),
+    ((*TASK_1, "title"), "  ", _task_error(0, ": 'title' must be a non-empty string")),
+    (("facts",), {"id": "x"}, "plan: 'facts' must be a list of objects"),
+])
+def test_version_2_refuses_a_wrong_value_with_the_path_of_its_field(path, value, expected):
+    errors = sp.lint_spec(_spec_2_with(path, value), TEMPLATES)
+    assert any(e.startswith(expected) for e in errors), errors
+
+
+@pytest.mark.parametrize("value,ok", [
+    ('requirement: "a flat ledger"', True), ("convention: src/orchard/parse.py parse_rows", True), ("assumption", True),
+    ("requirement: a flat ledger", False), ("convention: src/orchard/parse.py", False), ("my guess", False),
+])
+def test_the_source_of_a_fact_has_a_closed_form(value, ok):
+    fact = {"id": "module", "kind": "name", "value": "parse_rows", "from": value}
+    errors = sp.lint_spec(_spec_2_with(("facts",), [fact, *make_spec_2()["facts"]]), TEMPLATES)
+    assert (errors == []) if ok else (len(errors) == 1 and errors[0].startswith("plan.facts[0]: 'from' must be `requirement:")), errors
+
+
+def _paths_of(value, path=()):
+    for key, below in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        yield (*path, key)
+        yield from _paths_of(below, (*path, key))
+
+
+def test_no_wrong_value_of_version_2_ends_in_a_traceback():
+    paths = list(_paths_of(make_spec_2()))
+    assert len(paths) > 100
+    for path in paths:
+        for value in (None, 7, True, "", "x", [], [[]], [{}], {}, {"kind": []}):
+            assert isinstance(sp.lint_spec(_spec_2_with(path, value), TEMPLATES), list), (path, value)
+
+
+@pytest.mark.parametrize("value", [3, 0, "2", True, 2.0, None, [2]])
+def test_an_unknown_version_number_is_refused_and_names_the_known_ones(value):
+    expected = "'spec_version' must be one of 1, 2, the versions this plugin knows, got"
+    errors = sp.lint_spec(dict(make_spec(), spec_version=value), TEMPLATES)
+    assert len(errors) == 1 and errors[0].startswith(f"plan: {expected}"), errors
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][1]["spec_version"] = value
+    errors = sp.lint_spec(spec, TEMPLATES)
+    assert len(errors) == 1 and errors[0].startswith(f"sprint[0].session[1]: {expected}"), errors
+
+
+def test_a_session_of_version_2_in_a_version_1_plan_takes_its_own_schema():
+    spec = make_spec()
+    session = make_spec_2()["sprints"][0]["sessions"][0]
+    spec["sprints"][0]["sessions"].append(dict(session, number=3, spec_version=2))
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    del spec["sprints"][0]["sessions"][2]["tasks"][0]["agent_reason"]
+    del spec["sprints"][0]["sessions"][0]["tasks"][0]["estimate_k"]
+    assert sp.lint_spec(spec, TEMPLATES) == [
+        "sprint[0].session[0].task[0]: missing required key 'estimate_k'",
+        "sprint[0].session[2].task[0]: missing required key 'agent_reason'"]
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["no version", "version 1"])
+def test_a_version_1_spec_prints_one_note_in_both_commands(tmp_path, capsys, named):
+    spec = dict(make_spec(), spec_version=1) if named else make_spec()
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    for argv in (["lint-spec"], ["render", "--out", str(tmp_path / "plan")]):
+        assert sp.main([*argv, "--spec", str(path)]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert [ln for ln in lines if ln.startswith("NOTE: ")] == [VERSION_1_NOTE]
+
+
+def test_a_version_2_spec_prints_no_version_note(tmp_path, capsys):
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(make_spec_2()), encoding="utf-8")
+    assert sp.main(["lint-spec", "--spec", str(path)]) == 0
+    assert capsys.readouterr().out.splitlines() == ["lint=clean"]
+
+
+BAD_REPOS = {"repos": [{"rules": []}]}
+BAD_REPOS_ERROR = "config.repos[0]: missing required key 'path'"
+
+
+def test_the_repos_rules_run_for_version_2_only():
+    assert sp.lint_spec(make_spec_2(), TEMPLATES, config=BAD_REPOS) == [BAD_REPOS_ERROR]
+    assert sp.lint_spec(make_spec(), TEMPLATES, config=BAD_REPOS) == []
+
+
+def test_lint_spec_finds_the_config_only_below_a_given_root(tmp_path, monkeypatch):
+    (tmp_path / "planwise").mkdir()
+    shutil.copyfile(sp.PLUGIN_ROOT / "config.yaml.template", tmp_path / "planwise" / "config.yaml")
+    config = tmp_path / "planwise" / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8").replace("\nrepos: []\n", "\nrepos:\n  - rules: []\n"), encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "index-notes.md").write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert sp.lint_spec(make_spec_2(), TEMPLATES, tmp_path) == [BAD_REPOS_ERROR]
+    assert sp.lint_spec(make_spec_2(), TEMPLATES) == []
+    assert sp.lint_spec(make_spec_2(), TEMPLATES, tmp_path, config={"repos": []}) == []
+    inner = tmp_path / "inner"
+    (inner / "docs").mkdir(parents=True)
+    (inner / "docs" / "index-notes.md").write_text("", encoding="utf-8")
+    assert sp.lint_spec(make_spec_2(), TEMPLATES, inner) == []
+
+
+# ---- the write targets of version 2
+
+@pytest.fixture
+def orchard(tmp_path):
+    """A project root with the files that the correct sample reads, and its config."""
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for name in ("orchard-guide.md", "index-notes.md"):
+        (docs / name).write_text("# Notes\n", encoding="utf-8")
+    return SimpleNamespace(root=tmp_path, config={"_plans_dir": tmp_path / "plans"},
+                           plan=tmp_path / "plans" / "OrchardLedger")
+
+
+def _lint_in(orchard, spec):
+    return sp.lint_spec(spec, TEMPLATES, orchard.root, config=orchard.config)
+
+
+def _output(path, action="create", **more):
+    return {"path": path, "action": action, **more}
+
+
+def _outputs_errors(output, **more):
+    """The errors of `_lint_outputs` alone for a task with one output."""
+    errors = []
+    up = {"site": sp.Site(None, None, []), "plan": {}, "sprint": {}, "session": {}, "folder": None}
+    sp._lint_outputs({"outputs": [output], **more}, "task", errors, up)
+    return errors
+
+
+def _only(errors, start):
+    assert len(errors) == 1 and errors[0].startswith(start), errors
+
+
+def _session_on_disk(orchard, statuses):
+    """The session folder of the sample, with one Recovery row for each status."""
+    folder = orchard.plan / "Sprint-01-LedgerCore" / "Session-01-ReadPath"
+    folder.mkdir(parents=True)
+    rows = "".join(f"| {k} | Task {k} | Opus | {status} | - | - | - |\n" for k, status in enumerate(statuses, 1))
+    (folder / "QZX-S01-01-Recovery.md").write_text(
+        "# Recovery State - QZX-S01-01\n\n## Step Completion Status\n\n"
+        "| Step | Task | Agent | Status | Completed | Dispatch ID | Tokens |\n|---|---|---|---|---|---|---|\n" + rows,
+        encoding="utf-8")
+    return folder
+
+
+def test_two_tasks_that_create_one_path_are_refused_with_both_ids():
+    spec = make_spec_2()
+    for task in spec["sprints"][0]["sessions"][0]["tasks"]:
+        task["outputs"][0].update(path="src/report.py", action="create", section="the report")
+    errors = [e for e in sp.lint_spec(spec, TEMPLATES) if "src/report.py" in e]
+    _only(errors, _task_error(1, ".outputs[0]: "))
+    assert "QZX-S01-01-01" in errors[0] and "QZX-S01-01-02" in errors[0] and "'edit'" in errors[0]
+
+
+@pytest.mark.parametrize("second", ["./src/report.py", "src\\report.py", "src/x/../report.py"])
+def test_a_second_spelling_of_a_created_path_is_the_same_file(second):
+    spec = make_spec_2()
+    for task, path in zip(spec["sprints"][0]["sessions"][0]["tasks"], ("src/report.py", second), strict=True):
+        task["outputs"][0].update(path=path, action="create")
+    assert any("QZX-S01-01-01 already creates" in e for e in sp.lint_spec(spec, TEMPLATES))
+
+
+def test_the_outputs_folder_of_each_session_is_its_own():
+    spec = make_spec_2()
+    first = spec["sprints"][0]["sessions"][0]
+    first["tasks"][0]["outputs"][1]["path"] = "Outputs/notes.md"
+    second = dict(copy.deepcopy(first), number=2, name="WritePath")
+    second["tasks"] = second["tasks"][:1]
+    second["tasks"][0]["outputs"] = second["tasks"][0]["outputs"][1:]
+    spec["sprints"][0]["sessions"].append(second)
+    assert not [e for e in sp.lint_spec(spec, TEMPLATES) if "already creates" in e or "'section'" in e]
+
+
+@pytest.mark.parametrize("path,reason", [
+    ("src/*.py", "a glob"), ("src/row?.py", "a glob"), ("src/{a,b}.py", "a glob"),
+    ("the notes of the parser", "prose"), ("src/a.py, src/b.py", "more than one path"),
+    ("src/a.py and src/b.py", "more than one path"),
+])
+def test_a_vague_path_is_refused_in_each_field_that_names_one(path, reason):
+    for errors, field in (
+        (_outputs_errors(_output(path)), "outputs[0]: 'path'"),
+        (_outputs_errors(_output("src/c.py", "move", moved_from=path)), "outputs[0]: 'moved_from'"),
+        (_outputs_errors(_output("src/c.py", split=["src/d.py", path])), "outputs[0]: 'split'"),
+        (_outputs_errors(_output("src/c.py"), untouched=[{"path": path, "why": "a rule"}]), "untouched[0]: 'path'"),
+        (_outputs_errors(_output("src/c.py"), takes=[{"kind": "scratch", "name": path}]), "takes[0]: 'name'"),
+    ):
+        _only(errors, f"task.{field} must be one path, and ")
+        assert reason in errors[0]
+
+
+@pytest.mark.parametrize("path", ["Makefile", "docs/", "docs/My Notes/a b.md", "src/[id].tsx", "{fact:scratch}/a.md"])
+def test_one_path_is_accepted(path):
+    more = {"endings": [".md"]} if path.endswith("/") else {}
+    assert _outputs_errors(_output(path, **more)) == []
+
+
+def test_a_number_series_is_no_path():
+    assert _outputs_errors(_output("src/c.py"), takes=[{"kind": "number", "name": "the numbers of the decision records"}]) == []
+
+
+@pytest.mark.parametrize("key", ["endings", "names_from"])
+@pytest.mark.parametrize("action", ["create", "edit"])
+def test_a_written_folder_owes_endings_and_names_from(key, action):
+    folder = _output("docs/keys/", action, endings=[".md"], names_from="{fact:keys}", adds_bytes=0,
+                     holds=[{"name": "## Key", "from": "step 1", "criterion": "C2"}])
+    good = _spec_2_with((*TASK_1, "outputs", 1), folder)
+    del folder[key]
+    owed = _task_error(0, f".outputs[1]: missing required key '{key}' (owed when `path` is a folder")
+    assert any(e.startswith(owed) for e in sp.lint_spec(good, TEMPLATES))
+
+
+def test_endings_on_a_file_and_an_ending_without_a_dot_are_refused():
+    _only(_outputs_errors(_output("docs/a.md", endings=[".md"])), "task.outputs[0]: 'endings' belongs to a folder")
+    _only(_outputs_errors(_output("docs/", endings=["md"])), "task.outputs[0]: 'endings' must hold")
+    assert _outputs_errors(_output("docs/", endings=[".md", "none"])) == []
+
+
+@pytest.mark.parametrize("action,ok", [("edit", True), ("move", True), ("create", False), ("delete", False)])
+def test_line_ends_belong_to_an_edit_or_a_move(action, ok):
+    errors = _outputs_errors(_output("docs/a.md", action, line_ends="lf"))
+    assert errors == [] if ok else errors[0].startswith("task.outputs[0]: 'line_ends' belongs to")
+
+
+def test_line_ends_takes_two_words_and_a_move_owes_its_old_path():
+    path = (*TASK_2, "outputs", 0)
+    good = make_spec_2()["sprints"][0]["sessions"][0]["tasks"][1]["outputs"][0]
+    errors = sp.lint_spec(_spec_2_with(path, dict(good, line_ends="cr")), TEMPLATES)
+    _only(errors, _task_error(1, ".outputs[0]: 'line_ends' must be one of crlf, lf"))
+    errors = sp.lint_spec(_spec_2_with(path, _output("docs/b.md", "move")), TEMPLATES)
+    assert any("missing required key 'moved_from'" in e for e in errors)
+
+
+@pytest.mark.parametrize("take,ok", [
+    ({"kind": "port", "name": "8080", "freed_in": 2}, True), ({"kind": "port", "name": "8080", "freed_in": "step 1"}, True),
+    ({"kind": "port", "name": "8080", "freed_in": 3}, False), ({"kind": "port", "name": "8080", "freed_in": "step 0"}, False),
+    ({"kind": "port", "name": "8080", "freed_in": "later"}, False),
+])
+def test_a_take_is_freed_in_a_step_of_its_task(take, ok):
+    errors = _outputs_errors(_output("src/c.py"), steps=[{"text": "a"}, {"text": "b"}], takes=[take])
+    assert errors == [] if ok else errors[0].startswith("task.takes[0]: 'freed_in' must name a step")
+
+
+@pytest.mark.parametrize("row,error", [
+    ({"what": "task", "choice": "1M"}, None), ({"what": "src/c.py", "choice": "split"}, None),
+    ({"what": "docs/guide.md", "choice": "paged read"}, None), ({"what": "docs/guide.md", "choice": "ORC-012"}, None),
+    ({"what": "docs/other.md", "choice": "split"}, "'what' must be `task` or a file that the task writes or reads"),
+    ({"what": "task", "choice": "later"}, "'choice' must be 1M, paged read, split or a backlog id"),
+])
+def test_an_over_limit_entry_names_a_file_of_the_task_and_a_known_choice(row, error):
+    errors = _outputs_errors(_output("src/c.py"), steps=[{"reads": [{"path": "guide.md"}]}], over_limit=[row])
+    assert errors == [] if error is None else errors[0].startswith(f"task.over_limit[0]: {error}"), errors
+
+
+@pytest.mark.parametrize("output,kinds", [
+    (_output("src/a.py"), {"code"}), (_output("docs/a.md"), {"text"}), (_output("docs/a.svg"), {"media"}),
+    (_output("docs/", endings=[".md", ".PNG", "none"]), {"text", "media", "code"}), (_output("docs/", "delete"), set()),
+])
+def test_file_kinds_reads_a_file_or_the_endings_of_a_folder(output, kinds):
+    assert sp.file_kinds(output) == kinds
+
+
+def test_the_sample_passes_in_its_project(orchard):
+    assert _lint_in(orchard, make_spec_2()) == []
+
+
+def test_an_edit_of_a_file_that_nothing_holds_is_refused(orchard):
+    (orchard.root / "docs" / "index-notes.md").unlink()
+    _only(_lint_in(orchard, make_spec_2()), _task_error(1, ".outputs[0]: 'edit' of docs/index-notes.md, which neither"))
+    assert sp.lint_spec(make_spec_2(), TEMPLATES) == []
+
+
+def test_an_earlier_task_can_hold_the_file_or_its_folder(orchard):
+    (orchard.root / "docs" / "index-notes.md").unlink()
+    first = (*TASK_1, "outputs", 1)
+    note = make_spec_2()["sprints"][0]["sessions"][0]["tasks"][0]["outputs"][1]
+    for output in (dict(note, path="docs/index-notes.md"), dict(note, split=["docs/index-notes.md"]),
+                   dict(note, path="docs/", endings=[".md"], names_from="{fact:notes}")):
+        assert not [e for e in _lint_in(orchard, _spec_2_with(first, output)) if "neither" in e], output
+
+
+def test_a_file_that_an_earlier_task_removes_is_held_no_more(orchard):
+    for output in (_output("docs/index-notes.md", "delete"),
+                   _output("docs/old-notes.md", "move", moved_from="docs/index-notes.md")):
+        errors = _lint_in(orchard, _spec_2_with((*TASK_1, "outputs", 1), output))
+        assert any(e.startswith(_task_error(1, ".outputs[0]: 'edit' of docs/index-notes.md")) for e in errors), errors
+
+
+def test_a_create_of_a_file_on_disk_counts_only_while_the_task_is_pending(orchard):
+    (orchard.root / "src" / "orchard").mkdir(parents=True)
+    (orchard.root / "src" / "orchard" / "parse.py").write_text("", encoding="utf-8")
+    refused = _task_error(0, ".outputs[0]: 'create' of src/orchard/parse.py, which exists")
+    _only(_lint_in(orchard, make_spec_2()), refused)
+    folder = _session_on_disk(orchard, ["PENDING", "PENDING"])
+    _only(_lint_in(orchard, make_spec_2()), refused)
+    shutil.rmtree(folder)
+    _session_on_disk(orchard, ["COMPLETE", "PENDING"])
+    assert _lint_in(orchard, make_spec_2()) == []
+
+
+def test_an_untouched_path_must_be_there(orchard):
+    kept = [{"path": "docs/orchard-guide.md", "why": "The review reads it"}]
+    assert _lint_in(orchard, _spec_2_with((*TASK_1, "untouched"), kept)) == []
+    kept[0]["path"] = "docs/orchard-gide.md"
+    _only(_lint_in(orchard, _spec_2_with((*TASK_1, "untouched"), kept)),
+          _task_error(0, ".untouched[0]: 'path' is docs/orchard-gide.md, which neither"))
+
+
+def test_a_version_1_task_holds_its_outputs_for_a_version_2_session(orchard):
+    (orchard.root / "docs" / "index-notes.md").unlink()
+    spec = make_spec()
+    spec["sprints"][0]["sessions"].append(dict(make_spec_2()["sprints"][0]["sessions"][0], number=3, spec_version=2))
+    assert len([e for e in _lint_in(orchard, spec) if "neither" in e]) == 1
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append("docs/index-notes.md")
+    assert not [e for e in _lint_in(orchard, spec) if "neither" in e]
+
+
+# ---- the life of a file over the tasks of version 2
+
+def _all_life(*tasks, orchard=None, statuses=None):
+    """Each error of a session whose task `k` has the outputs `tasks[k]`."""
+    spec = make_spec_2()
+    session = spec["sprints"][0]["sessions"][0]
+    index = dict(session["tasks"][1], depends_on=[])
+    session["tasks"] = [dict(copy.deepcopy(index), number=k, name=f"Work{'ABCDE'[k - 1]}", outputs=copy.deepcopy(outputs))
+                        for k, outputs in enumerate(tasks, 1)]
+    if statuses:
+        _session_on_disk(orchard, statuses)
+    return _lint_in(orchard, spec) if orchard else sp.lint_spec(spec, TEMPLATES)
+
+
+def _life(*tasks, orchard=None, statuses=None):
+    """The errors on write targets, sizes and limits of such a session. A delete of a file that nothing holds is left out."""
+    found = _all_life(*tasks, orchard=orchard, statuses=statuses)
+    return [e for e in found if re.search(r"'create' of|'edit' of|already creates|'path' is|'moved_from' is|'(adds_bytes|size_from)' (must|names)|over_limit: ", e)]
+
+
+CREATE, EDIT, DELETE = (lambda path, action=action, **more: _output(path, action, **more) for action in ("create", "edit", "delete"))
+
+
+def _move(old, new, **more):
+    return _output(new, "move", moved_from=old, **more)
+
+
+@pytest.fixture
+def conf(orchard):
+    """The project with the folder `conf/` of two files."""
+    (orchard.root / "conf").mkdir()
+    for name in ("a.md", "b.md"):
+        (orchard.root / "conf" / name).write_text("# Conf\n", encoding="utf-8")
+    return orchard
+
+
+@pytest.mark.parametrize("ending", [DELETE("src/x.md"), _move("src/x.md", "src/y.md"), DELETE("./src/x.md"), DELETE("src/"), _move("src/", "lib/")])
+def test_a_file_that_was_removed_can_be_created_again(ending):
+    first, again = [CREATE("src/x.md")], [CREATE("src/x.md")]
+    assert _life(first, [ending], again) == []
+    _only(_life(first, [ending], [EDIT("src/x.md")]), _task_error(2, ".outputs[0]: 'edit' of src/x.md, which an earlier task removed"))
+    _only(_life(first, [ending], again, again), _task_error(3, ".outputs[0]: QZX-S01-01-03 already creates src/x.md, so QZX-S01-01-04"))
+    if ending != _output(ending["path"], "delete") or ending["path"].endswith("/"):  # a delete of the file itself is a doubled path
+        assert _life(first, [ending, CREATE("src/x.md")]) == _life(first, [CREATE("src/x.md"), ending]) == []
+
+
+def test_a_second_create_stays_refused_when_the_file_was_left_alone():
+    for between in (EDIT("src/x.md"), DELETE("src/x.md.bak"), DELETE("src/x/"), _move("src/w.md", "src/x2.md"), EDIT("src/")):
+        _only(_life([CREATE("src/x.md")], [between], [CREATE("src/x.md")]),
+              _task_error(2, ".outputs[0]: QZX-S01-01-01 already creates src/x.md, so QZX-S01-01-03"))
+
+
+@pytest.mark.parametrize("tasks,refused", [
+    ([[DELETE("conf/")], [EDIT("conf/a.md")]], True),
+    ([[_move("conf/", "setup/")], [EDIT("conf/a.md")]], True),
+    ([[_move("conf/", "setup/")], [EDIT("setup/a.md")]], False),
+    ([[CREATE("new/")], [DELETE("new/a.md")], [EDIT("new/a.md")]], True),
+    ([[CREATE("new/")], [DELETE("new/a.md")], [EDIT("new/b.md")]], False),
+    ([[DELETE("conf/")], [CREATE("conf/a.md")], [EDIT("conf/a.md")]], False),
+    ([[DELETE("conf/")], [CREATE("conf/a.md")], [EDIT("conf/b.md")]], True),
+    ([[DELETE("conf/")], [CREATE("conf/a.md")], [EDIT("conf/")]], False),  # the new file brings the folder back
+    ([[DELETE("conf/")], [CREATE("conf/")], [EDIT("conf/b.md")]], False),
+    ([[DELETE("conf/a.md")], [EDIT("conf/")], [EDIT("conf/a.md")]], False),
+    ([[CREATE("new/a.md")], [DELETE("new/")], [EDIT("new/a.md")]], True),
+    ([[DELETE("conf/")], [EDIT("conf2/a.md")]], True),  # another folder, which nothing holds
+    ([[DELETE("conf/a.md")], [EDIT("conf/b.md")]], False),
+    ([[DELETE("conf/a.md"), EDIT("conf/b.md")]], False),
+])
+def test_the_most_recent_action_on_a_path_or_a_folder_above_it_decides(conf, tasks, refused):
+    errors = _life(*tasks, orchard=conf)
+    assert len(errors) == refused and all(e.startswith(_task_error(len(tasks) - 1, ".outputs[0]: 'edit' of ")) for e in errors), errors
+
+
+@pytest.mark.parametrize("tasks,refused", [
+    ([[DELETE("conf/")], [CREATE("conf/a.md")]], False),
+    ([[DELETE("conf/"), CREATE("conf/a.md")]], False),
+    ([[CREATE("conf/a.md"), DELETE("conf/")]], False),
+    ([[DELETE("conf/")], [CREATE("conf/")], [CREATE("conf/a.md")]], False),
+    ([[DELETE("conf/a.md")], [EDIT("conf/")], [CREATE("conf/a.md")]], False),
+    ([[DELETE("conf/b.md")], [CREATE("conf/a.md")]], True),
+    ([[EDIT("conf/")], [CREATE("conf/a.md")]], True),
+    ([[DELETE("conf/a.md")], [_move("conf/b.md", "conf/a.md")], [CREATE("conf/a.md")]], True),
+])
+def test_a_create_below_a_removed_folder_passes_while_the_disk_holds_the_file(conf, tasks, refused):
+    errors = _life(*tasks, orchard=conf)
+    assert len(errors) == refused and all("'create' of conf/a.md, which exists" in e for e in errors), errors
+
+
+def test_an_untouched_file_below_a_removed_folder_is_refused(conf):
+    spec = _spec_2_with((*TASK_1, "outputs", 1), DELETE("conf/"))
+    spec["sprints"][0]["sessions"][0]["tasks"][1]["untouched"] = [{"path": "conf/a.md", "why": "A rule"}]
+    assert any(e.startswith(_task_error(1, ".untouched[0]: 'path' is conf/a.md, which an earlier task removed")) for e in _lint_in(conf, spec))
+
+
+def test_a_task_that_has_started_is_not_measured_against_the_disk(orchard):
+    _grown(orchard)
+    grown, share = [EDIT("docs/index-notes.md")], [CREATE("docs/new.md", adds_bytes="1 x docs/old.md"), DELETE("docs/old.md")]
+    sized = [CREATE("docs/more.md", adds_bytes=9, size_from="docs/old.md")]
+    assert [e.split(": ")[0][-10:] for e in _life(grown, share, sized, orchard=orchard)] == ["over_limit", "outputs[0]", "outputs[0]"]
+    assert _life(grown, share, sized, orchard=orchard, statuses=["COMPLETE", "IN_PROGRESS", "BLOCKED"]) == []
+    shutil.rmtree(orchard.plan)
+    _only(_life(grown, share, orchard=orchard, statuses=["PENDING", "COMPLETE"]), _task_error(0, ".over_limit: docs/index-notes.md holds"))
+    shutil.rmtree(orchard.plan)
+    for change in ({"adds_bytes": "a few lines"}, {"adds_bytes": "1 x docs/*.md"}, {"size_from": "a guess"}):
+        assert len(_life([CREATE("docs/new.md", **change)], orchard=orchard, statuses=["COMPLETE"])) == 1, change
+        shutil.rmtree(orchard.plan)
+
+
+def test_a_check_of_a_task_that_has_started_is_not_measured_against_the_disk(orchard):
+    checks = [{"command": "python tools/key.py", "proves": ["docs/index-notes.md"], "reads": ["docs/keys.md"], "expect": ["= 0"], "fails_on": "today"}]
+    spec = _changed(1, _set("criteria", 0, "checks", value=checks))
+    absent = f"{INDEX_CHECK}: 'fails_on' is today, and docs/keys.md does not exist before the work"
+    _only(_lint_in(orchard, copy.deepcopy(spec)), absent)
+    folder = _session_on_disk(orchard, ["COMPLETE", "COMPLETE"])
+    assert _lint_in(orchard, copy.deepcopy(spec)) == []
+    shutil.rmtree(folder)
+    (orchard.root / "docs" / "keys.md").write_text("", encoding="utf-8")
+    assert _lint_in(orchard, copy.deepcopy(spec)) == []
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append(DELETE("docs/keys.md"))
+    assert absent in " ".join(_lint_in(orchard, spec))  # an earlier task removes it
+
+
+def test_a_check_may_read_a_file_that_the_same_task_removes(orchard):
+    checks = [{"command": "python tools/key.py", "proves": ["docs/index-notes.md"], "reads": ["docs/parse-notes.md"], "expect": ["= 0"], "fails_on": "today"}]
+
+    def change(task):
+        task["criteria"][0]["checks"] = checks
+        task["outputs"].append(DELETE("docs/parse-notes.md"))
+    assert not [e for e in _lint_in(orchard, _changed(1, change)) if "'fails_on'" in e]
+
+
+@pytest.mark.parametrize("size", [{"adds_bytes": "1 x docs/parse-notes.md"}, {"adds_bytes": "9 lines like docs/parse-notes.md"},
+                                  {"adds_bytes": 9, "size_from": "docs/parse-notes.md"}])
+def test_a_size_may_come_from_a_file_that_the_same_task_removes(orchard, size):
+    first, new = [CREATE("docs/parse-notes.md")], CREATE("docs/new.md", **size)
+    old = DELETE("docs/parse-notes.md")
+    for outputs in ([new, old], [old, new], [new, _move("docs/parse-notes.md", "docs/kept.md")], [new, DELETE("docs/")],
+                    [_move("docs/parse-notes.md", "docs/new.md", **size)]):
+        assert _life(first, outputs, orchard=orchard) == [], outputs
+    (orchard.root / "docs" / "parse-notes.md").write_text("", encoding="utf-8")
+    for ending in (old, _move("docs/parse-notes.md", "docs/kept.md"), DELETE("docs/")):
+        for project in (orchard, None):
+            errors = _life([ending], [new], orchard=project)
+            assert len(errors) == 1 and errors[0].startswith(_task_error(1, ".outputs[0]: ")) and "an earlier task removed it" in errors[0], errors
+    assert _life([old], [CREATE("docs/parse-notes.md"), new], orchard=orchard) == []
+
+
+@pytest.mark.parametrize("output", ["docs/keys.md (new)", "`docs/keys.md`", "`docs/keys.md` (new)", "docs/keys.md:10", "**docs/keys.md**",
+                                    "docs\\keys.md (new) (draft)", "docs/ (new)", "./docs/keys.md", "docs/keys.md \u2014 the keys"])
+def test_a_version_1_output_is_held_under_its_clean_path(orchard, output):
+    spec = make_spec()
+    late = _changed(1, _set("outputs", 0, value=EDIT("docs/keys.md")))["sprints"][0]["sessions"][0]
+    spec["sprints"][0]["sessions"].append(dict(late, number=3, spec_version=2))
+    assert [e for e in _lint_in(orchard, spec) if "'edit' of docs/keys.md, which neither" in e]
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append(output)
+    assert not [e for e in _lint_in(orchard, spec) if "'edit' of" in e]
+
+
+@pytest.mark.parametrize("output,path", [("docs/keys.md (old)", "docs/keys.md"), ("``", "docs/keys.md"), ("docs/keys.md (new)", "docs/other.md")])
+def test_a_version_1_output_holds_no_other_file(orchard, output, path):
+    (orchard.root / "docs" / "keys.md (old)").write_text("", encoding="utf-8")  # a file of that full name
+    spec = make_spec()
+    late = _changed(1, _set("outputs", 0, value=EDIT(path)))["sprints"][0]["sessions"][0]
+    spec["sprints"][0]["sessions"].append(dict(late, number=3, spec_version=2))
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append(output)
+    assert [e for e in _lint_in(orchard, spec) if f"'edit' of {path}, which neither" in e]
+
+
+def test_a_version_1_output_in_the_outputs_folder_is_held_in_its_session(orchard):
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append("`Outputs/keys.md` (new)")
+    session = {**make_spec_2()["sprints"][0]["sessions"][0], "number": 3, "spec_version": 2}
+    session["tasks"][1]["outputs"][0] = EDIT("plans/OrchardLedger/Sprint-01-LedgerCore/Session-01-ReadPath/Outputs/keys.md")
+    spec["sprints"][0]["sessions"].append(session)
+    assert not [e for e in _lint_in(orchard, spec) if "'edit' of" in e]
+
+
+@pytest.mark.parametrize("second", ["src/x.md", "./src/x.md", "src\\x.md", "src/y/../x.md"])
+@pytest.mark.parametrize("make", [CREATE, EDIT, DELETE, lambda path, **more: _move("src/w.md", path, **more)])
+def test_one_path_in_two_outputs_of_a_task_is_refused(make, second):
+    other = _move("src/v.md", second) if make("a")["action"] == "move" else make(second)
+    errors = _life([make("src/x.md"), other])
+    _only(errors, _task_error(0, f".outputs[1]: 'path' is {second}, which outputs[0] names too"))
+    assert "one entry" in errors[0] and "`section`" in errors[0]
+
+
+def test_two_actions_on_one_path_in_a_task_are_refused():
+    for one, other in ((CREATE, EDIT), (EDIT, DELETE), (DELETE, CREATE)):
+        _only(_life([one("src/x.md"), CREATE("src/z.md"), other("src/x.md")]), _task_error(0, ".outputs[2]: 'path' is src/x.md, which outputs[0] names too"))
+
+
+def test_only_two_different_sections_part_one_path():
+    for action in (CREATE, EDIT):
+        assert _life([action("src/x.md", section="## Rows"), action("src/x.md", section="## Keys")]) == []
+        for one, other in (({"section": "## Rows"}, {"section": " ## Rows"}), ({"section": "## Rows"}, {})):
+            assert len(_life([action("src/x.md", **one), action("src/x.md", **other)])) == 1, (one, other)
+    assert len(_life([EDIT("src/x.md", section=s) for s in ("## Rows", "## Keys", "## Rows")])) == 1
+
+
+def test_a_move_away_from_a_path_stands_beside_a_new_file_there(orchard):
+    away, new = _move("docs/index-notes.md", "docs/old-notes.md"), CREATE("docs/index-notes.md")
+    assert _life([away, new], orchard=orchard) == _life([new, away], orchard=orchard) == []
+    assert _life([away, new], [EDIT("docs/index-notes.md"), EDIT("docs/old-notes.md")], orchard=orchard) == []
+    # Two files change places.
+    assert _life([away, _move("docs/old-notes.md", "docs/index-notes.md")], [EDIT("docs/index-notes.md")], orchard=orchard) == []
+
+
+@pytest.mark.parametrize("other", [EDIT("src/x.md"), DELETE("src/x.md"), _move("./src/x.md", "src/z.md")])
+def test_a_moved_file_has_no_second_entry_for_its_old_path(other):
+    for outputs in ([_move("src/x.md", "src/y.md"), other], [other, _move("src/x.md", "src/y.md")]):
+        errors = _life(outputs)
+        assert len(errors) == 1 and "'moved_from' is " in errors[0] and "outputs[0]" in errors[0] and "outputs[1]" in errors[0], errors
+
+
+@pytest.mark.parametrize("first,again,by", [
+    ([_move("conf/a.md", "src/x.md")], "src/x.md", "01"),
+    ([CREATE("conf/new.md", split=["c.md", "d.md"])], "conf/c.md", "01"),
+    ([EDIT("conf/a.md", split=["src/c.md"])], "src/c.md", "01"),
+    ([EDIT("conf\\a.md", split=["c.md"])], "conf/c.md", "01"),
+    ([EDIT("src/x.md")], "src/x.md", "01"),  # an edited file is there, whoever made it
+    ([_move("src/", "lib/")], "lib/", "01"),
+])
+def test_a_create_of_a_file_that_an_earlier_task_wrote_names_that_task(first, again, by):
+    for between in ([], [[EDIT("docs/index-notes.md")]], [[EDIT(again)]]):
+        tasks = [first, *between, [CREATE(again)]]
+        _only(_life(*tasks), _task_error(len(tasks) - 1, f".outputs[0]: 'create' of {again}, which exists, because QZX-S01-01-{by} writes it"))
+    assert _life(first, [DELETE(again)], [CREATE(again)]) == []
+
+
+def test_a_file_that_moves_with_its_folder_is_held_at_its_new_place(conf):
+    moved = [_move("conf/", "setup/")]
+    _only(_life(moved, [CREATE("setup/a.md")], orchard=conf), _task_error(1, ".outputs[0]: 'create' of setup/a.md, which exists, because QZX-S01-01-01"))
+    assert _life(moved, [CREATE("setup/c.md")], orchard=conf) == []
+    assert _life([DELETE("conf/a.md")], moved, [CREATE("setup/a.md")], orchard=conf) == []
+    assert _life([CREATE("new/a.md")], [_move("new/", "lib/")], [_move("lib/", "src/")], [CREATE("src/a.md")])[0].startswith(
+        _task_error(3, ".outputs[0]: 'create' of src/a.md, which exists, because QZX-S01-01-03"))
+    # Two folders change places.
+    swapped = [_move("conf/", "setup/"), _move("docs/", "conf/")]
+    assert _life(swapped, [EDIT("conf/index-notes.md")], [EDIT("setup/a.md")], orchard=conf) == []
+    _only(_life(swapped, [CREATE("conf/index-notes.md")], [CREATE("conf/a.md")], orchard=conf), _task_error(1, ".outputs[0]: 'create' of conf/index-notes.md"))
+
+
+def test_an_output_of_version_1_says_not_whether_it_is_a_new_file(orchard):
+    spec = make_spec()
+    late = _changed(1, _set("outputs", 0, value=CREATE("docs/keys.md")))["sprints"][0]["sessions"][0]
+    spec["sprints"][0]["sessions"].append(dict(late, number=3, spec_version=2))
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append("docs/keys.md")
+    assert not [e for e in _lint_in(orchard, spec) if "docs/keys.md" in e and "'create' of" in e]
+    (orchard.root / "docs" / "keys.md").write_text("", encoding="utf-8")
+    assert [e for e in _lint_in(orchard, spec) if "'create' of docs/keys.md, which exists;" in e]
+
+
+def test_an_action_on_a_folder_removes_no_file_below_it(conf):
+    for between in (EDIT("conf/"), CREATE("conf/")):
+        _only(_life([DELETE("conf/a.md")], [between], [CREATE("conf/b.md")], orchard=conf), _task_error(2, ".outputs[0]: 'create' of conf/b.md, which exists;"))
+        assert _life([DELETE("conf/a.md")], [between], [CREATE("conf/a.md")], orchard=conf) == []
+
+
+@pytest.mark.parametrize("removal", [DELETE("conf/"), _move("conf/", "setup/")])
+def test_a_task_edits_no_file_below_a_folder_that_it_removes(conf, removal):
+    for path in ("conf/a.md", "./conf/a.md", "conf/sub/"):
+        for project in (conf, None):
+            for k, outputs in enumerate(([removal, EDIT(path)], [EDIT(path), removal])):
+                errors = _life(outputs, orchard=project)
+                _only(errors, _task_error(0, f".outputs[{1 - k}]: 'path' is {path}, which lies below conf/, and outputs[{k}] removes that folder"))
+    for beside in (CREATE("conf/a.md"), CREATE("conf/new.md"), _move("conf/a.md", "src/a.md"), _move("docs/index-notes.md", "conf/i.md"),
+                   DELETE("conf/a.md"), EDIT("conf2.md")):
+        assert _life([removal, beside]) == [], beside
+
+
+def test_a_moved_folder_brings_its_files_to_the_same_task(conf):
+    moved = _move("conf/", "setup/")
+    assert not [e for e in _all_life([moved, EDIT("setup/a.md"), DELETE("setup/b.md")], orchard=conf) if "which neither" in e]
+    assert [e for e in _all_life([moved, EDIT("setup/c.md")], orchard=conf) if "'edit' of setup/c.md, which neither" in e]
+
+
+@pytest.mark.parametrize("ending,start", [
+    (lambda path: DELETE(path), "'delete' of {}, which "), (lambda path: _move(path, "src/new.md"), "'moved_from' is {}, which ")])
+def test_only_a_file_that_is_there_can_be_removed(conf, ending, start):
+    def errors(*tasks, **more):
+        return [e for e in _all_life(*tasks, **more) if re.search(r"'delete' of|'moved_from' is", e)]
+    for path in ("docs/gone.md", "gone/", "conf/c.md"):
+        _only(errors([ending(path)], orchard=conf), _task_error(0, ".outputs[0]: " + start.format(path) + "neither the disk nor an earlier task holds"))
+        assert errors([ending(path)]) == errors([ending(path)], orchard=conf, statuses=["COMPLETE"]) == []
+        shutil.rmtree(conf.plan)
+        assert errors([CREATE(path)], [ending(path)], orchard=conf) == []
+    for path in ("conf/a.md", "conf/", "{plugin_root}/x.md"):
+        assert errors([ending(path)], orchard=conf) == [], path
+    for project in (conf, None):
+        for first in (DELETE("conf/a.md"), DELETE("conf/"), _move("conf/a.md", "src/a.md")):
+            _only(errors([first], [ending("conf/a.md")], orchard=project), _task_error(1, ".outputs[0]: " + start.format("conf/a.md") + "an earlier task removed"))
+
+
+@pytest.fixture
+def home(orchard, tmp_path, monkeypatch):
+    """A home folder of its own, with one file."""
+    folder = tmp_path / "own-home"
+    (folder / "notes").mkdir(parents=True)
+    (folder / "notes" / "key.md").write_text("# Key\n", encoding="utf-8")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(folder))
+    return folder
+
+
+def test_a_path_of_the_home_folder_is_looked_up_there(orchard, home):
+    def errors(path):
+        found = _all_life([EDIT(path)], [CREATE("docs/n.md", adds_bytes=f"1 x {path}")], [CREATE("docs/m.md", adds_bytes=9, size_from=path)], orchard=orchard)
+        spec = _spec_2_with((*TASK_1, "untouched"), [{"path": path, "why": "A rule"}])
+        return [e for e in found + _lint_in(orchard, spec) if re.search("which neither|and of .* neither|nobody can measure", e)]
+    assert errors("~/notes/key.md") == errors("~\\notes\\key.md") == errors("~/notes/") == []
+    assert len(errors("~/notes/gone.md")) == 2  # task 1 of the first spec edits it, so the later tasks find it
+    for size in ({"adds_bytes": "1 x ~/notes/gone.md"}, {"adds_bytes": 9, "size_from": "~/notes/gone.md"}):
+        assert len(_life([CREATE("docs/n.md", **size)], orchard=orchard)) == 1, size
+    # Nobody knows the home folder of another user.
+    assert errors("~somebody/notes/key.md") == []
+
+
+def test_two_spellings_of_a_file_of_the_home_folder_are_one_file(orchard, home, monkeypatch):
+    whole = (home / "notes" / "key.md").as_posix()
+    _only(_life([DELETE("~/notes/key.md")], [EDIT(whole)], orchard=orchard), _task_error(1, f".outputs[0]: 'edit' of {whole}, which an earlier"))
+    (home / "notes" / "key.md").write_text(BIG, encoding="utf-8")
+    _only(_life([EDIT("~/notes/key.md")], orchard=orchard), _task_error(0, ".over_limit: ~/notes/key.md holds 24,000 tokens"))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(orchard.root.parent))
+    below = f"~/{orchard.root.name}/docs/index-notes.md"
+    _only(_life([DELETE("docs/index-notes.md")], [EDIT(below)], orchard=orchard), _task_error(1, f".outputs[0]: 'edit' of {below}, which an earlier"))
+
+
+# ---- the shared values of version 2
+
+COUNT = {"id": "rows", "kind": "handoff", "made_by": "QZX-S01-01-01", "command": "wc -l docs/parse-notes.md",
+         "counted": "number: the parsed rows, the tree after the parser task, lines"}
+
+
+def _fact_errors(fact):
+    return sp.lint_spec(_spec_2_with(("facts",), [fact, *make_spec_2()["facts"]]), TEMPLATES)
+
+
+def test_a_handoff_that_says_not_which_tree_and_unit_it_counts_is_refused():
+    assert _fact_errors(COUNT) == []
+    _only(_fact_errors({k: v for k, v in COUNT.items() if k != "counted"}), "plan.facts[0]: missing required key 'counted'")
+    _only(_fact_errors(dict(COUNT, counted="number: the row count")), "plan.facts[0]: 'counted' must name")
+    _only(_fact_errors(dict(COUNT, counted="the row count")), "plan.facts[0]: 'counted' must open with")
+
+
+def test_a_list_of_texts_that_no_output_holds_is_refused():
+    fact = dict(COUNT, counted="list: the 40 removed texts", command="git show --stat HEAD")
+    _only(_fact_errors(fact), "plan.facts[0]: 'command' must read a file that QZX-S01-01-01 writes")
+    assert _fact_errors(dict(fact, command="cat docs/parse-notes.md")) == []
+    assert _fact_errors(dict(fact, command="cat docs/parse-notes.md", made_by="QZX-S01-01-01 step 2")) == []
+    _only(_fact_errors(dict(fact, command="cat docs/index-notes.md")), "plan.facts[0]: 'command' must read")
+    _only(_fact_errors(dict(fact, made_by="QZX-S09-01-01")), "plan.facts[0]: 'made_by' names no task")
+
+
+def test_the_producer_of_a_list_can_stand_in_the_plan_folder(orchard):
+    fact = dict(COUNT, counted="list: the removed texts", command="cat docs/removed.md", made_by="QZX-S01-01-04")
+    spec = _spec_2_with(("facts",), [fact, *make_spec_2()["facts"]])
+    assert any("'made_by' names no task" in e for e in _lint_in(orchard, spec))
+    folder = _session_on_disk(orchard, ["PENDING", "PENDING"])
+    (folder / "QZX-S01-01-04-Opus-CutRows.md").write_text("# Task\n", encoding="utf-8")
+    assert _lint_in(orchard, spec) == []
+
+
+@pytest.mark.parametrize("kind,key", [
+    ("measured", "command"), ("measured", "counted"), ("handoff", "command"), ("handoff", "made_by"),
+    ("pattern", "matches"), ("pattern", "matches_not"),
+])
+def test_a_fact_owes_the_keys_of_its_kind(kind, key):
+    good = {"measured": {"id": "size", "kind": "measured", "command": "wc -c a.md", "counted": "The bytes of a.md"},
+            "handoff": COUNT,
+            "pattern": {"id": "row", "kind": "pattern", "value": "^a", "from": "assumption", "matches": "ab", "matches_not": "ba"}}[kind]
+    assert _fact_errors(good) == []
+    _only(_fact_errors({k: v for k, v in good.items() if k != key}), f"plan.facts[0]: missing required key '{key}'")
+    if kind == "pattern":
+        _only(_fact_errors(dict(good, **{key: "ab\nba"})), f"plan.facts[0]: '{key}' must be one line")
+
+
+# ---- the title and the numbers of version 2
+
+@pytest.mark.parametrize("title,ok", [
+    ("Load config", False), ("LoadConfig", False), ("load  CONFIG.", False), ("Load config - read the file", False),
+    ("LoadConfig \u2014 read the file", False), ("Load config\u2013read it", False), ("Load config: read the file", False),
+    ("Load config files once per run", True), ("Load config-driven rules", True), ("Read the settings", True),
+])
+def test_a_title_that_only_repeats_the_task_name_is_refused(title, ok):
+    spec = _spec_2_with((*TASK_1, "name"), "LoadConfig")
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["title"] = title
+    errors = sp.lint_spec(spec, TEMPLATES)
+    if ok:
+        assert errors == []
+    else:
+        _only(errors, _task_error(0, ": 'title' repeats the task name"))
+
+
+def test_the_title_rule_of_version_1_is_unchanged():
+    spec = make_spec()
+    task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+    task["title"] = "Parse rows"
+    assert sp.lint_spec(spec, TEMPLATES) == []
+
+
+def _numbered(level, numbers, spec=None):
+    """The sample with one copy of its sprint, session or task for each number."""
+    spec = spec or make_spec_2()
+    owner, key = {"sprint": (spec, "sprints"), "session": (spec["sprints"][0], "sessions"),
+                  "task": (spec["sprints"][0]["sessions"][0], "tasks")}[level]
+    owner[key] = [dict(copy.deepcopy(owner[key][0]), number=n) for n in numbers]
+    return spec
+
+
+def _number_errors(errors):
+    return [e for e in errors if "'number'" in e or "duplicate" in e]
+
+
+def test_a_sprint_with_the_sessions_1_2_and_4_is_refused():
+    errors = _number_errors(sp.lint_spec(_numbered("session", [1, 2, 4]), TEMPLATES))
+    _only(errors, "sprint[0].session[2]: 'number' is 4 and must be 3")
+
+
+@pytest.mark.parametrize("level", ["sprint", "session", "task"])
+@pytest.mark.parametrize("numbers,wrong", [([1, 2, 3], 0), ([2, 3], 1), ([0, 1], 1), ([1, 3, 4], 1), ([2, 1], 2), ([1, 1, 2], 1)])
+def test_each_list_counts_from_1_without_a_gap(level, numbers, wrong):
+    assert len(_number_errors(sp.lint_spec(_numbered(level, numbers), TEMPLATES))) == wrong
+
+
+def test_a_version_1_spec_may_keep_a_gap():
+    spec = _numbered("session", [1, 2, 4], make_spec())
+    assert sp.lint_spec(spec, TEMPLATES) == []
+
+
+@pytest.mark.parametrize("half,extra", [("", {}), ("Exec-QZX", {}), ("Meta-QZX", {"meta": True})])
+def test_a_spec_that_adds_a_sprint_passes_at_each_build(orchard, half, extra):
+    spec = dict(_numbered("sprint", [3]), **extra)
+    for n in (1, 2):
+        (orchard.plan / half / f"Sprint-0{n}-Old").mkdir(parents=True)
+    assert _lint_in(orchard, spec) == []
+    (orchard.plan / half / "Sprint-03-LedgerCore").mkdir()
+    assert _lint_in(orchard, spec) == []
+    _only(_number_errors(_lint_in(orchard, dict(_numbered("sprint", [5]), **extra))), "sprint[0]: 'number' is 5 and must be 4")
+
+
+def test_a_spec_that_adds_a_session_or_a_task_passes(orchard):
+    folder = _session_on_disk(orchard, ["PENDING"])
+    assert _number_errors(_lint_in(orchard, _numbered("session", [2]))) == []
+    assert len(_number_errors(_lint_in(orchard, _numbered("task", [2])))) == 1
+    (folder / "QZX-S01-01-01-Opus-ParseRows.md").write_text("# Task\n", encoding="utf-8")
+    assert _number_errors(_lint_in(orchard, _numbered("task", [2]))) == []
+
+
+def test_a_whole_spec_built_again_over_its_own_folder_passes(orchard):
+    folder = _session_on_disk(orchard, ["PENDING", "PENDING"])
+    for name in ("QZX-S01-01-01-Sonnet-ParseRows.md", "QZX-S01-01-02-Opus-IndexRows.md"):
+        (folder / name).write_text("# Task\n", encoding="utf-8")
+    assert _lint_in(orchard, make_spec_2()) == []
+
+
+# ---- the abbreviation of version 2
+
+@pytest.fixture
+def shelf(orchard):
+    """The sample's project with a config file on disk, which the lint finds itself, and an empty plans folder."""
+    (orchard.root / "planwise" / "Plans").mkdir(parents=True)
+    (orchard.root / "planwise" / "config.yaml").write_text(
+        'project:\n  name: "Orchard"\n  planwise_root: "planwise"\n  plans_dir: "Plans"\n'
+        '  index_files:\n    plans: "00-Index-Plans.md"\n', encoding="utf-8")
+    return SimpleNamespace(root=orchard.root, plans=orchard.root / "planwise" / "Plans")
+
+
+def _master(shelf, rel):
+    path = shelf.plans / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# Master Plan\n\n**Status:** PLANNED\n**Created:** 2030-01-01\n", encoding="utf-8")
+
+
+def _index(shelf, *rows):
+    """A generated plans index with one row for each (abbreviation, name, path)."""
+    config = config_loader.load_config(config_path=shelf.root / "planwise" / "config.yaml")
+    text = "".join(f"| {a} | {n} | PLANNED | 2030-01-01 | 2030-01-01 | {p} |\n" for a, n, p in rows)
+    mark = gpi.TABLE_SEPARATOR + "\n"
+    (shelf.plans / "00-Index-Plans.md").write_text(
+        gpi.render_plans_index(config).frame.replace(mark, mark + text, 1), encoding="utf-8")
+
+
+def _lint_shelf(shelf, spec=None):
+    return sp.lint_spec(spec or make_spec_2(), TEMPLATES, shelf.root)
+
+
+def test_an_abbreviation_that_another_plan_of_the_index_holds_is_refused(shelf):
+    _index(shelf, ("ABC", "Pressing", "Pressing/"), ("QZX", "CiderPress", "CiderPress/"))
+    _only(_lint_shelf(shelf), "plan: the plan CiderPress already holds the abbreviation QZX")
+
+
+@pytest.mark.parametrize("rel", ["CiderPress/QZX-Master-Plan.md", "CiderPress/Meta-QZX/QZX-META-Master-Plan.md",
+                                 "CiderPress/Exec-QZX/QZX-Master-Plan.md", "Archive/CiderPress/QZX-Master-Plan.md"])
+def test_an_abbreviation_that_a_plan_folder_holds_is_refused_without_an_index(shelf, rel):
+    _master(shelf, rel)
+    _only(_lint_shelf(shelf), "plan: the plan CiderPress already holds the abbreviation QZX")
+
+
+def test_a_meta_folder_without_a_master_plan_holds_its_abbreviation(shelf):
+    (shelf.plans / "CiderPress" / "Meta-QZX").mkdir(parents=True)
+    _only(_lint_shelf(shelf), "plan: the plan CiderPress already holds the abbreviation QZX")
+
+
+@pytest.mark.parametrize("rel,path", [
+    ("OrchardLedger/QZX-Master-Plan.md", "OrchardLedger/"),
+    ("OrchardLedger/Meta-QZX/QZX-META-Master-Plan.md", "OrchardLedger/Meta-QZX/"),
+    ("OrchardLedger/Exec-QZX/QZX-Master-Plan.md", "OrchardLedger/Exec-QZX/"),
+], ids=["own folder", "meta half", "exec half"])
+def test_the_own_plan_may_hold_its_abbreviation(shelf, rel, path):
+    _master(shelf, rel)
+    assert _lint_shelf(shelf) == []
+    _index(shelf, ("QZX", "OrchardLedger", path))
+    assert _lint_shelf(shelf) == []
+
+
+def test_the_registered_stub_of_the_own_plan_passes(shelf):
+    path = shelf.plans / "OrchardLedger" / plan_register.stub_name("QZX")
+    path.parent.mkdir()
+    path.write_text(plan_register.stub_text("OrchardLedger", "QZX", "2030-01-15"), encoding="utf-8")
+    assert _lint_shelf(shelf) == []
+
+
+def test_a_second_folder_beside_the_own_one_is_refused(shelf):
+    _master(shelf, "OrchardLedger/QZX-Master-Plan.md")
+    _master(shelf, "CiderPress/QZX-Master-Plan.md")
+    _only(_lint_shelf(shelf), "plan: the plan CiderPress already holds the abbreviation QZX")
+    _index(shelf, ("QZX", "OrchardLedger", "OrchardLedger/"))
+    _only(_lint_shelf(shelf), "plan: the plan CiderPress already holds the abbreviation QZX")
+
+
+def test_the_abbreviation_rule_holds_for_version_2_and_with_a_config_only(shelf):
+    _master(shelf, "CiderPress/QZX-Master-Plan.md")
+    assert sp.lint_spec(make_spec(), TEMPLATES, shelf.root) == []
+    assert sp.lint_spec(make_spec_2(), TEMPLATES) == []
+
+
+# ---- the plan items of version 2
+
+DEFERRAL = {"id": "F1", "kind": "deferral", "statement": "The export of the ledger waits.", "reason": "No reader yet",
+            "reason_from": "own judgment", "owed_to": "CiderPress", "owed_when": "exists src/orchard/reader.py"}
+
+
+def _item_errors(item, spec=None):
+    """The errors of the sample with one more plan item."""
+    spec = spec or make_spec_2()
+    spec["items"].append(item)
+    return sp.lint_spec(spec, TEMPLATES)
+
+
+def _without(item, *keys):
+    return {k: v for k, v in item.items() if k not in keys}
+
+
+@pytest.mark.parametrize("when", ["when there is time", "soon", "exists", "exists when there is time", "exists src/*.py",
+                                  "exists src/a.py and src/b.py"])
+def test_a_deferral_whose_condition_is_prose_is_refused(when):
+    _only(_item_errors(dict(DEFERRAL, owed_when=when)), "plan.items[2]: 'owed_when' must be {command, expect} or `exists <path>`")
+
+
+@pytest.mark.parametrize("when", ["exists src/orchard/reader.py", "exists docs/", {"command": "git tag -l v2", "expect": ["= 1"]}])
+def test_a_deferral_with_a_condition_that_a_tool_can_test_passes(when, orchard):
+    assert _item_errors(dict(DEFERRAL, owed_when=when)) == []
+    spec = make_spec_2()
+    spec["items"].append(dict(DEFERRAL, owed_when=when))
+    assert _lint_in(orchard, spec) == []  # the path need not exist today
+
+
+def test_the_condition_of_each_other_item_kind_has_the_same_form():
+    item = {"id": "F1", "kind": "risk", "statement": "The file may grow.", "owed_to": "CiderPress",
+            "answer": "It stays small", "owed_when": "later"}
+    _only(_item_errors(item), "plan.items[2]: 'owed_when' must be")
+
+
+@pytest.mark.parametrize("kind", ["requirement", "constraint", "flag"])
+def test_an_item_with_neither_a_task_nor_a_receiver_is_refused(kind):
+    errors = _item_errors({"id": "F1", "kind": kind, "statement": "The ledger has one owner."})
+    assert len(errors) == 2, errors
+    assert errors[0].startswith("plan.items[2]: missing required key 'tasks' (owed when `owed_to` is absent")
+    assert errors[1].startswith("plan.items[2]: missing required key 'owed_to' (owed when `tasks` is absent")
+
+
+@pytest.mark.parametrize("key", ["reason", "owed_to", "owed_when"])
+def test_a_deferral_owes_its_reason_its_receiver_and_its_condition(key):
+    errors = _item_errors(dict(_without(DEFERRAL, key), tasks=["QZX-S01-01-01"]) if key != "owed_when" else _without(DEFERRAL, key))
+    if key == "owed_to":  # without a receiver nothing owes the condition, and the sample still holds one
+        assert errors and all("'owed_to'" in e for e in errors), errors
+    else:
+        _only(errors, f"plan.items[2]: missing required key '{key}'")
+
+
+def test_an_item_id_that_another_item_holds_is_refused():
+    _only(_item_errors(dict(DEFERRAL, id="R1")), "plan.items[2]: 'id' is R1, which plan.items[1] already holds")
+
+
+def _with_empty(level):
+    """The sample with a second sprint that has no session, or a second session that has no task."""
+    spec = make_spec_2()
+    if level == "sprint":
+        spec["sprints"].append({"number": 2, "name": "LedgerExport", "purpose": "Export the ledger", "sessions": []})
+    else:
+        spec["sprints"][0]["sessions"].append({"number": 2, "name": "WritePath", "objective": "Write the ledger", "tasks": []})
+    return spec
+
+
+@pytest.mark.parametrize("level,where,names,wrong", [
+    ("sprint", "sprint[1]: 'sessions' is empty, and no deferral names S02 in `owed_to`", ["S02", "QZX-S02"],
+     ["S01", "S02-01", "ABC-S02", "CiderPress"]),
+    ("session", "sprint[0].session[1]: 'tasks' is empty, and no deferral names S01-02 in `owed_to`", ["S01-02", "QZX-S01-02"],
+     ["S01", "S02", "S01-01", "ABC-S01-02"]),
+])
+def test_an_empty_sprint_or_session_needs_a_deferral(level, where, names, wrong):
+    _only(sp.lint_spec(_with_empty(level), TEMPLATES), where)
+    for name in names:
+        assert _item_errors(dict(DEFERRAL, owed_to=name), _with_empty(level)) == [], name
+    for name in wrong:
+        _only(_item_errors(dict(DEFERRAL, owed_to=name), _with_empty(level)), where)
+    flag = dict(_without(DEFERRAL, "reason", "reason_from"), kind="flag", owed_to=names[0])
+    _only(_item_errors(flag, _with_empty(level)), where)
+
+
+def test_a_version_1_spec_may_hold_an_empty_sprint_and_session():
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][1]["tasks"] = []
+    spec["sprints"].append(dict(spec["sprints"][0], number=2, sessions=[]))
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    spec["sprints"][0]["sessions"][1] = {"number": 2, "name": "WritePath", "objective": "Write", "spec_version": 2, "tasks": []}
+    _only(sp.lint_spec(spec, TEMPLATES), "sprint[0].session[1]: 'tasks' is empty")
+
+
+POSTPONED = dict(DEFERRAL, finding="N7", shown_by="row_size", remedy_changes=["src/orchard/export.py"])
+REVIEWED = {"path": "docs/Reviews/orchard.md", "part": "## Export"}
+
+
+def test_a_postponed_finding_that_no_fact_shows_is_refused():
+    assert _item_errors(POSTPONED) == []
+    errors = _item_errors(_without(POSTPONED, "shown_by", "remedy_changes"))
+    owed = "(owed when the item postpones a finding)"
+    assert errors == [f"plan.items[2]: missing required key 'shown_by' {owed}",
+                      f"plan.items[2]: missing required key 'remedy_changes' {owed}"]
+
+
+def test_a_deferral_from_a_review_file_postpones_a_finding():
+    item = dict(_without(POSTPONED, "finding"), source=REVIEWED)
+    assert _item_errors(item) == []
+    _only(_item_errors(_without(item, "shown_by")), "plan.items[2]: missing required key 'shown_by'")
+    _only(_item_errors(_without(item, "remedy_changes")), "plan.items[2]: missing required key 'remedy_changes'")
+    assert _item_errors(dict(DEFERRAL, source={"path": "docs/orchard-guide.md", "part": "## Export"})) == []
+
+
+def test_a_finding_shown_by_no_fact_with_a_command_is_refused():
+    module = {"id": "module", "kind": "name", "value": "parse_rows", "from": "assumption"}
+    spec = make_spec_2()
+    spec["facts"].append(module)
+    _only(_item_errors(dict(POSTPONED, shown_by="module"), spec),
+          "plan.items[2]: 'shown_by' must name a fact with a `command` that shows the fault, got \"module\"")
+    _only(_item_errors(dict(POSTPONED, shown_by="nowhere")), "plan.items[2]: 'shown_by' must name a fact")
+
+
+RULE = {"id": "R2", "kind": "rule", "statement": "Every script prints LF only."}
+
+
+def test_a_rule_with_neither_a_check_nor_a_task_is_refused():
+    errors = _item_errors(RULE)
+    for key in ("check", "tasks"):
+        assert sum(e.startswith(f"plan.items[2]: missing required key '{key}'") for e in errors) == 1, errors
+
+
+def test_a_rule_without_a_check_command_gives_the_reason_and_its_tasks():
+    untestable = dict(RULE, check="none because a person reads the output", tasks=["QZX-S01-01-01"])
+    assert _item_errors(untestable) == []
+    assert any(e.startswith("plan.items[2]: missing required key 'tasks'") for e in _item_errors(_without(untestable, "tasks")))
+    receiver = dict(_without(untestable, "tasks"), owed_to="CiderPress", owed_when="exists docs/lf.md")
+    _only(_item_errors(receiver), "plan.items[2]: missing required key 'tasks' (owed when `check` is no command)")
+    for text in ("somebody looks at it", "none", "none because "):
+        _only(_item_errors(dict(untestable, check=text)), "plan.items[2]: 'check' must be {command, expect, fails_on, fails_with} or")
+
+
+GATE = {"id": "G1", "before": "QZX-S01-01-02", "hands": "The notes in docs/parse-notes.md",
+        "outcomes": [{"value": "approve", "allows": "yes", "then": "QZX-S01-01-02 starts"},
+                     {"value": "refuse", "allows": "no", "then": "stop, and close the session"}]}
+QUESTION = {"id": "Q3", "kind": "question", "statement": "Which key orders the rows?", "decider": "user",
+            "default": "The file order", "tasks": ["QZX-S01-01-02"], "settled_by": "G1"}
+
+
+def _with_gate(**changes):
+    spec = make_spec_2()
+    spec["sprints"][0]["sessions"][0]["gates"] = [copy.deepcopy({**GATE, **changes})]
+    return spec
+
+
+def test_a_question_to_the_user_that_no_gate_asks_is_refused():
+    assert _item_errors(QUESTION, _with_gate()) == []
+    ways = ("plan.items[2]: nobody settles the question Q3. Its decider is the user, so type the 'answer', or add a gate "
+            "before the first task that uses it and name the gate in 'settled_by', got")
+    _only(_item_errors(QUESTION), f'{ways} "G1"')
+    _only(_item_errors(dict(QUESTION, settled_by="QZX-S01-01-01"), _with_gate()), ways)
+    assert any(e.startswith(f"{ways} null") for e in _item_errors(_without(QUESTION, "settled_by")))
+
+
+def test_a_question_with_an_answer_or_another_decider_needs_no_gate():
+    assert _item_errors(dict(_without(QUESTION, "settled_by"), answer="The key column")) == []
+    assert _item_errors(dict(QUESTION, decider="the parser task", settled_by="QZX-S01-01-01")) == []
+
+
+@pytest.mark.parametrize("key", ["decider", "default", "settled_by"])
+def test_a_question_owes_its_decider_its_default_and_who_settles_it(key):
+    item = dict(QUESTION, decider="the parser task")
+    errors = _item_errors(_without(item, key), _with_gate())
+    assert any(e.startswith(f"plan.items[2]: missing required key '{key}'") for e in errors), errors
+
+
+def _decision(source):
+    return {"id": "D4", "kind": "decision", "statement": "The rows stay in one file.", "reason": "The owner asked for it",
+            "reason_from": source, "tasks": ["QZX-S01-01-01"]}
+
+
+def _reason(orchard, source):
+    spec, notes = make_spec_2(), []
+    spec["items"].append(_decision(source))
+    return sp.lint_spec(spec, TEMPLATES, orchard.root, config=orchard.config, notes=notes), notes
+
+
+def test_a_reason_that_its_source_does_not_say_is_refused(orchard):
+    guide = orchard.root / "docs" / "orchard-guide.md"
+    guide.write_text("# Guide\n\nThe owner wants\none file.\n", encoding="utf-8")
+    errors, notes = _reason(orchard, 'docs/orchard-guide.md "The owner refuses two files"')
+    _only(errors, "plan.items[2]: 'reason_from' quotes words that docs/orchard-guide.md does not hold: "
+                  '"The owner refuses two files"')
+    assert notes == []
+    errors, notes = _reason(orchard, 'docs/orchard-guide.md "The owner wants one file"')
+    assert errors == []
+    _only(notes, 'plan.items[2]: the reason "The owner asked for it" rests on these words of docs/orchard-guide.md: '
+                 '"The owner wants one file"')
+    errors, notes = _reason(orchard, 'docs/gone.md "The owner wants one file"')
+    _only(errors, "plan.items[2]: 'reason_from' names docs/gone.md, which is no file")
+
+
+def test_an_own_judgment_needs_no_source_and_each_other_form_is_refused(orchard):
+    assert _reason(orchard, "own judgment") == ([], [])
+    for source in ("the owner said so", "docs/orchard-guide.md", '"The owner wants one file"', 'docs/orchard-guide.md ""',
+                   'the notes of the owner "one file"', 'docs/*.md "one file"'):
+        errors, notes = _reason(orchard, source)
+        _only(errors, "plan.items[2]: 'reason_from' must be a path with quoted words, or `own judgment`, got")
+        assert notes == []
+
+
+def test_without_a_project_root_no_reason_is_looked_up():
+    notes, spec = [], make_spec_2()
+    spec["items"].append(_decision('docs/gone.md "one file"'))
+    assert sp.lint_spec(spec, TEMPLATES, notes=notes) == [] and notes == []
+
+
+def test_lint_spec_prints_the_found_words_beside_the_reason(orchard, capsys):
+    config = orchard.root / "planwise" / "config.yaml"
+    config.parent.mkdir()
+    shutil.copyfile(sp.PLUGIN_ROOT / "config.yaml.template", config)
+    spec = make_spec_2()
+    spec["items"].append(_decision('docs/orchard-guide.md "# Notes"'))
+    path = orchard.root / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    assert sp.main(["lint-spec", "--spec", str(path), "--config", str(config)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        'NOTE: plan.items[2]: the reason "The owner asked for it" rests on these words of docs/orchard-guide.md: "# Notes"',
+        "lint=clean"]
+
+
+# ---- the verdict words and the gates of version 2
+
+VERDICT = {"name": "Result", "words": "grades", "evidence": ["Row"], "recompute": "Count the failed rows"}
+
+
+def _outcomes(*values):
+    return [{"value": value, "then": "stop"} for value in values]
+
+
+def _words_errors(*values, judged=True, named="grades"):
+    spec = make_spec_2()
+    spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes(*values)})
+    if judged:
+        task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+        task["verdicts"] = [dict(VERDICT, words=named)]
+        task["outputs"][1]["holds"].append({"name": "Result", "kind": "status", "from": "step 1", "criterion": "C2"})
+        task["criteria"][1]["outcomes"] = _outcomes(*(re.sub(r": exit \d+$", "", value) for value in values))
+    return sp.lint_spec(spec, TEMPLATES)
+
+
+BAD_WORDS = ("FAIL", "BLOCKED", "UNCERTAIN", "PARTIAL")
+CODES = ("PASS: exit 0", "FAIL: exit 1", "BLOCKED: exit 2", "UNCERTAIN: exit 3", "PARTIAL: exit 4", "wrong call: exit 5",
+         "crash: exit 6")
+
+
+@pytest.mark.parametrize("word", BAD_WORDS)
+def test_the_words_of_a_verdict_hold_each_bad_outcome(word):
+    assert _words_errors("PASS", *BAD_WORDS) == []
+    rest = [w for w in BAD_WORDS if w != word]
+    for named in ("grades", "{fact:grades}"):
+        _only(_words_errors("PASS", *rest, named=named), f"plan.facts[1]: 'outcomes' lacks {word}, which each verdict owes")
+    assert _words_errors("PASS", *rest, judged=False) == []
+
+
+def test_one_exit_code_that_stands_for_two_outcomes_is_refused():
+    assert _words_errors(*CODES) == []
+    twice = [c.replace("wrong call: exit 5", "wrong call: exit 1") for c in CODES]
+    _only(_words_errors(*twice), "plan.facts[1]: 'outcomes' gives exit 1 to FAIL and to wrong call")
+
+
+@pytest.mark.parametrize("old,new,expected", [
+    ("BLOCKED: exit 2", "BLOCKED", "gives an exit code to some words and none to BLOCKED"),
+    ("BLOCKED: exit 2", "BLOCKED: 2", "must hold a word, or `<word>: exit <n>`, got \"BLOCKED: 2\""),
+    ("BLOCKED: exit 2", "BLOCKED exit 2", "must hold a word, or `<word>: exit <n>`"),
+    ("crash: exit 6", None, "lacks crash, which each list with exit codes owes"),
+    ("wrong call: exit 5", None, "lacks wrong call, which each list with exit codes owes"),
+])
+def test_a_list_with_exit_codes_is_whole(old, new, expected):
+    values = [new if c == old else c for c in CODES]
+    for judged in (True, False):
+        _only(_words_errors(*filter(None, values), judged=judged), f"plan.facts[1]: 'outcomes' {expected}")
+
+
+GATE_AT = "sprint[0].session[0].gates[0]"
+
+
+def _gate_errors(**changes):
+    return sp.lint_spec(_with_gate(**changes), TEMPLATES)
+
+
+def _answers(**thens):
+    """One answer per word: `yes` in front of the text allows the work."""
+    return [{"value": value, "allows": then.split()[0], "then": then.split(maxsplit=1)[1]} for value, then in thens.items()]
+
+
+def test_a_gate_without_a_typed_no_or_yes_is_refused():
+    assert _gate_errors() == []
+    lacks = f"{GATE_AT}: 'outcomes' lacks a typed answer with `allows: "
+    _only(_gate_errors(outcomes=_answers(approve="yes go on")), f"{lacks}no`")
+    _only(_gate_errors(outcomes=_answers(refuse="no stop")), f"{lacks}yes`")
+
+
+def test_a_typed_no_answer_is_no_refusal_and_changes_its_then_only():
+    silent = {"value": "no answer", "allows": "no", "then": "stop, and ask again after a day"}
+    assert _gate_errors(outcomes=[*GATE["outcomes"], silent]) == []
+    _only(_gate_errors(outcomes=[*_answers(approve="yes go on"), silent]), f"{GATE_AT}: 'outcomes' lacks a typed answer with `allows: no`")
+    _only(_gate_errors(outcomes=[*GATE["outcomes"], dict(silent, allows="yes")]), f"{GATE_AT}.outcomes[2]: 'no answer' always has `allows: no`")
+
+
+NO_ANSWER = {"value": "no answer", "allows": "no", "then": "stop, and ask again"}
+
+
+def test_the_lint_adds_the_outcome_no_answer_to_each_gate():
+    spec = _with_gate()
+    gate = spec["sprints"][0]["sessions"][0]["gates"][0]
+    for _run in range(2):
+        assert sp.lint_spec(spec, TEMPLATES) == []
+        assert gate["outcomes"] == [*GATE["outcomes"], NO_ANSWER]
+    silent = dict(NO_ANSWER, then="stop, and ask again after a day")
+    spec = _with_gate(outcomes=[*GATE["outcomes"], silent])
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    assert spec["sprints"][0]["sessions"][0]["gates"][0]["outcomes"] == [*GATE["outcomes"], silent]
+
+
+def test_the_added_no_answer_hides_no_error_and_changes_no_other_gate():
+    spec = _with_gate(outcomes=_answers(approve="yes go on"))
+    first = sp.lint_spec(spec, TEMPLATES)
+    _only(first, f"{GATE_AT}: 'outcomes' lacks a typed answer with `allows: no`")
+    assert sp.lint_spec(spec, TEMPLATES) == first
+    for value in (None, "approve", [], {}):
+        spec = _with_gate(outcomes=value)
+        sp.lint_spec(spec, TEMPLATES)
+        assert spec["sprints"][0]["sessions"][0]["gates"][0]["outcomes"] == value
+    spec = make_spec()
+    spec["sprints"][0]["sessions"][0]["gates"] = [copy.deepcopy(GATE)]
+    sp.lint_spec(spec, TEMPLATES)
+    assert spec["sprints"][0]["sessions"][0]["gates"] == [GATE]
+
+
+@pytest.mark.parametrize("key", ["hands", "before", "outcomes"])
+def test_a_gate_owes_what_it_hands_what_it_blocks_and_its_answers(key):
+    spec = _with_gate()
+    del spec["sprints"][0]["sessions"][0]["gates"][0][key]
+    _only(sp.lint_spec(spec, TEMPLATES), f"{GATE_AT}: missing required key '{key}'")
+
+
+def test_a_gate_blocks_a_task_of_its_session_or_the_session_end():
+    for before in ("QZX-S01-02-01", "QZX-S01-01-09", "the end"):
+        _only(_gate_errors(before=before), f"{GATE_AT}: 'before' must be a task id of this session or `session end`, got")
+
+
+@pytest.mark.parametrize("hands", ["docs/parse-notes.md", "The new notes, `docs/parse-notes.md`.", "parse-notes.md"])
+@pytest.mark.parametrize("then,ok", [
+    ("stop, and ask again", False), ("QZX-S01-02-01 writes the notes again", False), ("QZX-S01-01-01 writes the notes again", True),
+    ("run `git revert HEAD`", True), ("read `docs/parse-notes.md`", False),
+])
+def test_a_gate_before_the_session_end_can_take_the_work_back(hands, then, ok):
+    errors = _gate_errors(before="session end", hands=hands, outcomes=_answers(accept="yes close the session", refuse=f"no {then}"))
+    if ok:
+        assert errors == []
+    else:
+        _only(errors, f"{GATE_AT}: 'outcomes' lacks an answer with `allows: no` that takes the work back")
+
+
+@pytest.mark.parametrize("path,hands", [
+    (".claude/rules/rows.md", "The rule (.claude/rules/rows.md)."), ("docs/rows/", "The pages, first docs/rows/one.md"),
+    ("Outputs/QZX-rows.md", "`plans/QZX/Outputs/QZX-rows.md`"),
+])
+def test_a_gate_can_hand_an_output_in_each_spelling(path, hands):
+    output = {"path": path, "action": "create", "adds_bytes": "9 lines", "holds": [{"name": "# Rows", "from": "step 1", "criterion": "C2"}]}
+    if path.endswith("/"):
+        output.update(endings=[".md"], names_from="row_size")
+    spec = _with_gate(before="session end", hands=hands)
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append(output)
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["steps"][0]["if_fails"] = "When the write is denied, hand the text to the user"
+    _only(sp.lint_spec(spec, TEMPLATES), f"{GATE_AT}: 'outcomes' lacks an answer with `allows: no` that takes the work back")
+
+
+def test_a_gate_that_judges_no_finished_work_owes_no_way_back():
+    assert _gate_errors(before="session end", hands="The plan in docs/orchard-guide.md") == []
+    assert _gate_errors() == []  # it hands an output, and it stands before a task
+
+
+def test_a_gate_knows_a_task_that_only_the_session_folder_holds(orchard):
+    folder = _session_on_disk(orchard, ["PENDING"])
+    (folder / "QZX-S01-01-03-Opus-CutRows.md").write_text("# Task\n", encoding="utf-8")
+    spec = _with_gate(before="QZX-S01-01-03")
+    assert _lint_in(orchard, spec) == []
+
+
+def test_no_wrong_value_of_a_gate_a_verdict_or_an_item_ends_in_a_traceback(orchard):
+    def full():
+        spec = _with_gate(before="session end")
+        spec["items"] += [dict(QUESTION), dict(POSTPONED), _decision('docs/orchard-guide.md "# Notes"')]
+        spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes(*CODES)})
+        spec["sprints"][0]["sessions"][0]["tasks"][0]["verdicts"] = [dict(VERDICT)]
+        return copy.deepcopy(spec)  # the loop below writes into the lists of the samples
+
+    paths = [p for p in _paths_of(full()) if {"gates", "items", "facts", "verdicts"} & set(p)]
+    assert len(paths) > 80
+    for path in paths:
+        for value in (None, 7, True, "", "x", [], [[]], [{}], {}, {"kind": []}):
+            spec = full()
+            owner = spec
+            for part in path[:-1]:
+                owner = owner[part]
+            owner[path[-1]] = value
+            assert isinstance(_lint_in(orchard, spec), list), (path, value)
+
+
+# ---- the steps, sizes, parts, commands and effects of version 2
+
+def _changed(k, change, spec=None):
+    """The sample after `change` edited the task at place `k`."""
+    spec = spec or make_spec_2()
+    change(spec["sprints"][0]["sessions"][0]["tasks"][k])
+    return spec
+
+
+def _task_errors(k, change, spec=None):
+    return sp.lint_spec(_changed(k, change, spec), TEMPLATES)
+
+
+def _set(*path, value):
+    def change(task):
+        owner = task
+        for part in path[:-1]:
+            owner = owner[part]
+        owner[path[-1]] = value
+    return change
+
+
+def test_an_edited_file_that_no_step_reads_is_refused():
+    for reads in ([{"path": "docs/orchard-guide.md", "part": "## Ledger", "for": "The words"}],
+                  [{"path": "docs/", "use": "search", "for": "The words"}]):
+        def change(task, reads=reads):
+            task["steps"][0]["reads"], task["changes"][0]["step"] = reads, 1
+        _only(_task_errors(1, change), _task_error(1, ".outputs[0]: no step reads docs/index-notes.md, which the task edits"))
+
+    def by_command(task):
+        task["steps"][0].update(runs=[{"command": "sed -n 1,9p docs/index-notes.md"}], if_fails="Keep the notes")
+        task["steps"][0]["reads"][0]["path"], task["changes"][0]["step"] = "docs/orchard-guide.md", 1
+        task["outputs"][0]["holds"][0]["from"] = "step 1: docs/orchard-guide.md"
+
+    _only(_task_errors(1, by_command), _task_error(1, ".outputs[0]: no step reads docs/index-notes.md"))
+
+
+def test_a_step_number_that_is_not_its_place_is_refused():
+    _only(_task_errors(0, _set("steps", 1, "number", value=3)), _task_error(0, ".steps[1]: 'number' is 3 and must be 2"))
+    assert _task_errors(0, _set("steps", 1, "number", value=2)) == []
+
+
+@pytest.mark.parametrize("path,reason", [
+    ("docs/*.md", "a glob"), ("docs/a.md, docs/b.md", "more than one path"), ("the notes of the parser", "prose"),
+    ("docs/orchard-guide.md:12", "a line number"), ("docs/orchard-guide.md:12-40", "a line number"),
+])
+def test_a_read_and_a_check_name_one_path(path, reason):
+    errors = _task_errors(0, _set("steps", 0, "reads", 0, "path", value=path))
+    _only(errors, _task_error(0, ".steps[0].reads[0]: 'path' must be one file or folder, such as docs/guide.md, and "))
+    assert reason in errors[0]
+    errors = _task_errors(1, _set("criteria", 0, "checks", 0, "reads", value=["docs/index-notes.md", path]))
+    _only(errors, _task_error(1, ".criteria[0].checks[0]: 'reads' must hold one file or folder in each entry"))
+    assert reason in errors[0]
+
+
+def test_a_check_that_reads_no_file_says_none():
+    assert _task_errors(1, _set("criteria", 0, "checks", 0, "reads", value=["none"])) == []
+
+
+@pytest.mark.parametrize("part", ["12", "line 12", "lines 10-40", "L10-L40", ":10", "Lines 3 to 9"])
+def test_a_bare_line_number_is_no_part(part):
+    _only(_task_errors(0, _set("steps", 0, "reads", 0, "part", value=part)),
+          _task_error(0, ".steps[0].reads[0]: 'part' must be a heading, a symbol or quoted words, such as ## Ledger"))
+
+
+def test_a_read_holds_one_part():
+    for part in ("## Ledger, ## Keys", "## Ledger and ## Keys"):
+        _only(_task_errors(0, _set("steps", 0, "reads", 0, "part", value=part)),
+              _task_error(0, ".steps[0].reads[0]: 'part' must be one part; give each further part an entry of its own"))
+    for part in ("## Keys and Rows", "parse_rows", '"a row of 3 cells"', "## 12"):
+        assert _task_errors(0, _set("steps", 0, "reads", 0, "part", value=part)) == []
+
+
+def test_a_read_says_what_the_step_takes_from_it():
+    def change(task):
+        del task["steps"][0]["reads"][0]["for"]
+    _only(_task_errors(0, change), _task_error(0, ".steps[0].reads[0]: missing required key 'for'"))
+
+
+@pytest.mark.parametrize("more", [
+    {"runs": [{"command": "python tools/key.py"}]}, {"checks": ["C1"]},
+])
+def test_a_step_with_a_run_or_a_check_owes_if_fails(more):
+    def change(task):
+        task["steps"][0].update(more)
+        task["criteria"][0]["id"] = "C1"
+        task["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md"
+    _only(_task_errors(1, change), _task_error(1, ".steps[0]: missing required key 'if_fails' (owed when"))
+
+
+HAND_OFF = "Leave the file as it is. When the write is denied, hand the text to the user"
+
+
+@pytest.mark.parametrize("path,reason", [
+    (".claude/rules/keys.md", "lies below .claude/"), ("config/settings.json", "is a settings file"),
+    ("../cider/docs/keys.md", "lies in another repository"),
+])
+def test_a_step_that_writes_a_guarded_file_owes_a_hand_off(path, reason):
+    def change(task, **more):
+        task["outputs"][0]["path"] = task["steps"][0]["reads"][0]["path"] = path
+        task["steps"][0].update(more)
+    errors = _task_errors(1, change)
+    _only(errors, _task_error(1, f".steps[0]: missing required key 'if_fails': the step writes {path}, which {reason}"))
+    assert "for example" in errors[0]
+    errors = _task_errors(1, lambda task: change(task, if_fails="Keep the old text"))
+    _only(errors, _task_error(1, f".steps[0]: 'if_fails' must say who writes {path} when the write is denied"))
+    assert _task_errors(1, lambda task: change(task, if_fails=HAND_OFF)) == []
+
+
+def test_a_nested_repository_is_another_repository(orchard):
+    (orchard.root / ".git").mkdir()
+    (orchard.root / "press" / ".git").mkdir(parents=True)
+    (orchard.root / "press" / "keys.md").write_text("# Keys\n", encoding="utf-8")
+
+    def change(task):
+        task["outputs"][0]["path"] = task["steps"][0]["reads"][0]["path"] = "press/keys.md"
+    _only(_lint_in(orchard, _changed(1, change)), _task_error(1, ".steps[0]: missing required key 'if_fails': the step writes press/keys.md"))
+
+
+def test_only_the_step_that_writes_a_guarded_file_owes_the_hand_off():
+    def change(task):
+        task["outputs"][0]["path"] = task["steps"][0]["reads"][0]["path"] = ".claude/rules/keys.md"
+        task["steps"][0]["if_fails"] = HAND_OFF
+        task["steps"].append({"text": "Read the rows.", "reads": [{"path": "src/rows.py", "for": "The names"}]})
+    assert _task_errors(1, change) == []
+
+
+def test_a_step_that_gives_a_verdict_names_the_part_that_it_reads():
+    def change(task):
+        task["outputs"][0]["holds"] = [{"name": "Result", "kind": "status", "from": "step 1"}]
+        task["verdicts"] = [dict(VERDICT)]
+        task["criteria"][0]["outcomes"] = _outcomes("PASS", *BAD_WORDS)
+        del task["steps"][0]["reads"][0]["part"]
+    spec = make_spec_2()
+    spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes("PASS", *BAD_WORDS)})
+    errors = _task_errors(1, change, spec)
+    _only(errors, _task_error(1, ".steps[0].reads[0]: missing required key 'part': the step gives a verdict"))
+    spec["sprints"][0]["sessions"][0]["tasks"][1]["steps"][0]["reads"][0]["part"] = "## Keys"
+    assert sp.lint_spec(spec, TEMPLATES) == []
+
+
+def _reads_the_notes(**more):
+    def change(task):
+        task["steps"][0]["reads"].append({"path": "docs/parse-notes.md", "for": "The format", **more})
+        task["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md"
+    return change
+
+
+def test_a_read_of_an_earlier_task_names_its_part():
+    _only(_task_errors(1, _reads_the_notes()),
+          _task_error(1, ".steps[0].reads[1]: missing required key 'part': QZX-S01-01-01 writes docs/parse-notes.md"))
+    assert _task_errors(1, _reads_the_notes(part="## Row Format")) == []
+    assert _task_errors(1, _reads_the_notes(use="search")) == []
+
+
+def test_a_read_of_a_verdict_names_the_values_that_go_on():
+    spec = _changed(0, lambda task: task["outputs"][1]["holds"].append(
+        {"name": "Result", "kind": "status", "from": "step 1", "criterion": "C2"}))
+    spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes("PASS", *BAD_WORDS)})
+    judging = spec["sprints"][0]["sessions"][0]["tasks"][0]
+    judging["verdicts"], judging["criteria"][1]["outcomes"] = [dict(VERDICT)], _outcomes("PASS", *BAD_WORDS)
+    _only(_task_errors(1, _reads_the_notes(part="Result"), copy.deepcopy(spec)),
+          _task_error(1, ".steps[0].reads[1]: missing required key 'only_if': QZX-S01-01-01 gives the verdict Result"))
+    assert _task_errors(1, _reads_the_notes(part="Result", only_if=["PASS"]), copy.deepcopy(spec)) == []
+    assert _task_errors(1, _reads_the_notes(part="## Row Format"), copy.deepcopy(spec)) == []
+
+
+def test_a_read_of_a_conditional_output_owes_if_absent():
+    spec = _changed(0, lambda task: task["outputs"][1].update(when="the parser is new"))
+    errors = _task_errors(1, _reads_the_notes(part="## Row Format"), copy.deepcopy(spec))
+    assert any(e.startswith(_task_error(1, ".steps[0].reads[1]: missing required key 'if_absent'")) for e in errors), errors
+    errors = _task_errors(1, _reads_the_notes(part="## Row Format", if_absent="End the task as done"), copy.deepcopy(spec))
+    assert not any("if_absent" in e for e in errors), errors
+
+
+# 2.6 bytes of plain text count as one token.
+BIG = "x" * 62_400
+KEPT = {"what": "docs/index-notes.md", "choice": "paged read", "why": "One table, and no split is planned"}
+
+
+def _grown(orchard, name="index-notes.md", text=BIG):
+    (orchard.root / "docs" / name).write_text(text, encoding="utf-8")
+
+
+def test_an_edit_of_a_large_file_owes_an_over_limit_entry(orchard):
+    _grown(orchard)
+    owed = _task_error(1, ".over_limit: docs/index-notes.md holds 24,000 tokens today")
+    _only(_lint_in(orchard, make_spec_2()), owed)  # its read has a `part`, and `adds_bytes` is typed
+
+    def neither(task):
+        del task["outputs"][0]["adds_bytes"], task["outputs"][0]["size_from"]
+    errors = _lint_in(orchard, _changed(1, neither))
+    assert len(errors) == 2 and errors[0].startswith(_task_error(1, ".outputs[0]: missing required key 'adds_bytes'")), errors
+    assert errors[1].startswith(owed)
+    searched = _changed(1, _set("steps", 0, "reads", 0, "use", value="search"))
+    _only(_lint_in(orchard, searched), owed)
+    assert _lint_in(orchard, _changed(1, _set("over_limit", value=[KEPT]))) == []
+
+
+def test_the_limit_has_a_margin_of_five_percent(orchard):
+    _grown(orchard, text="x" * 54_340)  # 20,900 tokens
+    _only(_lint_in(orchard, make_spec_2()), _task_error(1, ".over_limit: docs/index-notes.md holds 20,900 tokens"))
+    _grown(orchard, text="x" * 54_300)
+    assert _lint_in(orchard, make_spec_2()) == []
+
+
+def test_a_large_file_that_is_only_read_owes_an_entry_when_it_is_read_whole(orchard):
+    _grown(orchard, "orchard-guide.md")
+    assert _lint_in(orchard, make_spec_2()) == []
+
+    def whole(task):
+        del task["steps"][0]["reads"][0]["part"]
+    _only(_lint_in(orchard, _changed(0, whole)), _task_error(0, ".over_limit: docs/orchard-guide.md holds 24,000 tokens"))
+    spec = _changed(0, whole)
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["steps"][0]["reads"][0]["use"] = "copy"
+    assert _lint_in(orchard, spec) == []
+
+
+def test_a_cap_replaces_the_limit_of_its_file(orchard):
+    _grown(orchard)
+    assert _lint_in(orchard, _changed(1, _set("outputs", 0, "cap", value="90000 bytes"))) == []
+    _grown(orchard, text="row\n" * 100)
+    _only(_lint_in(orchard, _changed(1, _set("outputs", 0, "cap", value="100 lines"))),
+          _task_error(1, ".over_limit: docs/index-notes.md holds 100 lines today"))
+
+
+NOTES = "docs/index-notes.md"
+
+
+@pytest.mark.parametrize("earlier", [
+    [[DELETE(NOTES)], [CREATE(NOTES)]], [[_move(NOTES, "docs/old.md")], [CREATE(NOTES)]], [[_move(NOTES, "docs/old.md"), CREATE(NOTES)]],
+    [[EDIT(NOTES, split=["docs/more.md"])]], [[EDIT(NOTES, split=[NOTES, "docs/more.md"])]], [[_move("docs/orchard-guide.md", NOTES)]],
+    [[DELETE("docs/")], [CREATE(NOTES)]], [[DELETE("docs/")], [CREATE("docs/")]],
+])
+def test_the_size_of_today_says_nothing_after_an_earlier_task_replaced_the_file(orchard, earlier):
+    _grown(orchard)
+    assert not [e for e in _life(*earlier, [EDIT(NOTES)], orchard=orchard) if f"task[{len(earlier)}]" in e]
+
+
+@pytest.mark.parametrize("earlier", [[EDIT(NOTES)], [EDIT("docs/")], [CREATE("docs/new/")], [DELETE("docs/orchard-guide.md")], [EDIT("docs/orchard-guide.md", split=["docs/g.md"])]])
+def test_the_size_of_today_counts_when_nobody_replaced_the_file(orchard, earlier):
+    _grown(orchard)
+    assert [e for e in _life(earlier, [EDIT(NOTES)], orchard=orchard) if e.startswith(_task_error(1, f".over_limit: {NOTES} holds"))]
+
+
+def test_the_disk_shows_the_work_of_a_completed_task(orchard):
+    _grown(orchard)
+    tasks = [CREATE(NOTES)], [EDIT(NOTES)]
+    _only(_life(*tasks, orchard=orchard, statuses=["COMPLETE", "PENDING"]), _task_error(1, f".over_limit: {NOTES} holds"))
+    shutil.rmtree(orchard.plan)
+    assert _life(*tasks, orchard=orchard, statuses=["IN_PROGRESS", "PENDING"]) == []
+
+
+def test_a_large_file_that_an_earlier_task_replaces_can_be_read_whole(orchard):
+    _grown(orchard, "orchard-guide.md")
+    spec = _changed(1, lambda task: task["steps"][0]["reads"].append({"path": "docs/orchard-guide.md", "for": "The rows"}))
+    assert len([e for e in _lint_in(orchard, copy.deepcopy(spec)) if ".over_limit: docs/orchard-guide.md" in e]) == 1
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append(_move("docs/index-notes.md", "docs/orchard-guide.md"))
+    assert not [e for e in _lint_in(orchard, spec) if ".over_limit: docs/orchard-guide.md" in e]
+
+
+@pytest.mark.parametrize("cap,owed", [
+    ("{fact:row_size} bytes", False), ("{claim:K1} lines", False), ("90000  bytes", False), ("90000 bytes", False), ("60000  bytes", True), (None, True)])
+def test_a_cap_that_cites_its_number_replaces_the_limit(orchard, cap, owed):
+    _grown(orchard)
+    given = {"cap": cap} if cap else {}
+    assert len(_life([EDIT(NOTES, **given)], orchard=orchard)) == owed
+    assert len(_life([EDIT(NOTES, section="## Rows"), EDIT(NOTES, section="## Keys", **given)], orchard=orchard)) == owed
+
+
+@pytest.mark.parametrize("source,named", [
+    ("{plugin_root}/references/x.md", None), ("`wc -c {plugin_root}/references/x.md`", None), ("{fact:row_size} and docs/gone.md", None),
+    ("60 bytes/row of docs/index-notes.md", None), ("`wc -c docs/index-notes.md`: its bytes", None), ("wc -c <docs/index-notes.md", None),
+    ("Half of docs/index-notes.md.", None), ("docs/index-notes.md: 60 bytes and/or more", None), ("docs/gone.md or docs/index-notes.md", None),
+    ("60 bytes/row of docs/gone.md", "docs/gone.md"), ("`wc -c docs/gone.md`: its bytes", "docs/gone.md"), ("docs/gone.md and docs/lost.md", "docs/gone.md"),
+    ("60 bytes/row", "bytes/row"), ("{fact:nowhere}/x.md", "{fact:nowhere}"), ("docs/index-notes.md and {fact:nowhere}", "{fact:nowhere}"),
+])
+def test_a_source_of_a_size_names_one_thing_that_can_be_measured(orchard, source, named):
+    errors = _lint_in(orchard, _changed(1, _set("outputs", 0, "size_from", value=source)))
+    assert errors == [] if named is None else (
+        len(errors) == 1 and errors[0].startswith(_task_error(1, f".outputs[0]: 'size_from' names {named}, which "))), errors
+
+
+@pytest.mark.parametrize("value,ok", [
+    (400, True), (-400, True), (0, True), ("15 lines", True), ("1 line", True), ("-15 lines", True),
+    ("120 lines like docs/index-notes.md", True), ("0.6 x docs/index-notes.md", True), ("0.6 x reads", True),
+    (4.5, False), ("a few lines", False), ("15", False), ("15 bytes", False), ("half of reads", False), ("0.6 x", False),
+    ("0.6 x docs/*.md", False),
+])
+def test_adds_bytes_has_four_forms(orchard, value, ok):
+    errors = _lint_in(orchard, _changed(1, _set("outputs", 0, "adds_bytes", value=value)))
+    if ok:
+        assert errors == []
+    else:
+        _only(errors, _task_error(1, ".outputs[0]: 'adds_bytes' must be "))
+
+
+@pytest.mark.parametrize("value,start", [
+    ("40000 bytes", None), ("400 lines", None), ("{fact:row_size} bytes", None), ("40000", "'cap' has no unit"),
+    ("40 kilobytes", "the unit of 'cap' must be bytes or lines"), ("large", "'cap' must be a number"),
+])
+def test_a_cap_has_a_number_and_a_known_unit(value, start):
+    errors = _task_errors(1, _set("outputs", 0, "cap", value=value))
+    assert errors == [] if start is None else (len(errors) == 1 and errors[0].startswith(_task_error(1, f".outputs[0]: {start}"))), errors
+
+
+def test_a_cap_or_a_number_owes_its_source(orchard):
+    def change(task):
+        task["outputs"][0].update(adds_bytes="9 lines", cap="400 lines")
+        del task["outputs"][0]["size_from"]
+    _only(_task_errors(1, change), _task_error(1, ".outputs[0]: missing required key 'size_from' (owed when `cap` is given)"))
+    for value, start in (("docs/orchard-guide.md", None), ("{fact:row_size} + 800", None), ("a guess", "must name a measured file, a fact or a claim"),
+                         ("{fact:nowhere}", "names {fact:nowhere}, which"), ("docs/gone.md", "names docs/gone.md, which")):
+        errors = _lint_in(orchard, _changed(1, _set("outputs", 0, "size_from", value=value)))
+        assert errors == [] if start is None else (
+            len(errors) == 1 and errors[0].startswith(_task_error(1, f".outputs[0]: 'size_from' {start}"))), errors
+
+
+@pytest.mark.parametrize("kind", ["split", "merge"])
+def test_a_split_or_a_merge_takes_a_share_of_its_input(kind):
+    def change(task, size="0.5 x docs/index-notes.md"):
+        task["changes"] = [{"kind": kind, "old": "## Keys", "new": "## Keys", "search": "Keys", "keeps": ["The rows"],
+                            "keeps_from": "docs/index-notes.md ## Keys at base"}]
+        task["outputs"][0]["adds_bytes"] = size
+    assert _task_errors(1, change) == []
+    for size in (400, "20 lines"):
+        _only(_task_errors(1, lambda task, size=size: change(task, size)),
+              _task_error(1, f".outputs[0]: 'adds_bytes' must be a share, such as 0.5 x <path>, because a change of the kind {kind}"))
+
+
+OWNER = {"name": "Owner", "kind": "column", "from": "step 1"}
+
+
+def _with_part(part, rows=("Owner: >= 1",), **more):
+    def change(task):
+        task["outputs"][0]["holds"].append(part)
+        if rows:
+            task["outputs"][0]["rows"] = list(rows)
+        task["steps"][0].update(more)
+    return change
+
+
+def test_a_table_column_without_a_source_is_refused():
+    assert _task_errors(1, _with_part(OWNER)) == []
+    _only(_task_errors(1, _with_part(_without(OWNER, "from"))), _task_error(1, ".outputs[0].holds[1]: missing required key 'from'"))
+    for source in ("the list of owners", "step 4", "step 0"):
+        _only(_task_errors(1, _with_part(dict(OWNER, **{"from": source}))),
+              _task_error(1, ".outputs[0].holds[1]: 'from' must be `step <n>` or `step <n>: <read or command>`, with a step from 1 to 1"))
+
+
+def test_a_part_whose_step_reads_and_runs_nothing_has_no_source():
+    def change(task):
+        task["steps"].append({"number": 2, "text": "Think of the owners."})
+        _with_part(dict(OWNER, **{"from": "step 2"}))(task)
+    _only(_task_errors(1, change), _task_error(1, ".outputs[0].holds[1]: 'from' names step 2, which reads and runs nothing"))
+
+
+def test_a_part_names_its_source_when_the_step_has_several():
+    more = {"runs": [{"command": "git shortlog -s"}], "if_fails": "Keep the notes"}
+
+    def change(source):
+        def edit(task):
+            _with_part(dict(OWNER, **{"from": source}), **more)(task)
+            task["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md ## Keys"
+        return edit
+    assert _task_errors(1, change("step 1: git shortlog -s")) == []
+    _only(_task_errors(1, change("step 1")), _task_error(1, ".outputs[0].holds[1]: 'from' must name the read or the command of step 1"))
+    _only(_task_errors(1, change("step 1: docs/owners.md")), _task_error(1, ".outputs[0].holds[1]: 'from' must name the read or the command of step 1"))
+
+
+def test_a_column_owes_a_row_count():
+    _only(_task_errors(1, _with_part(OWNER, rows=())), _task_error(1, ".outputs[0]: missing required key 'rows' (owed when `holds` has a `column`)"))
+
+
+@pytest.mark.parametrize("row,start", [
+    ("Owner: = {fact:row_size}", None), ("Owner: >= 1", None), ("Owner: items of C1", None),
+    ("Owner: 12", "'rows' must read `<column>: <count>`"), ("Owner: = 12", "'rows' must read `<column>: <count>`"),
+    ("Owner", "'rows' must read `<column>: <count>`"), ("Owner: = {fact:nowhere}", "'rows' must cite a measured fact"),
+    ("Owner: = {fact:module}", "'rows' must cite a measured fact"), ("Owner: items of C7", "'rows' must cite a criterion with `items`"),
+    ("Tree: >= 1", "'rows' names the column Tree, which `holds` does not have"),
+])
+def test_a_row_count_has_a_source(row, start):
+    def change(task):
+        _with_part(OWNER, rows=(row,))(task)
+        task["criteria"][0].update(id="C1", items=["Ann", "Bo"])
+        task["criteria"][0]["checks"][0]["method"] = "Find each owner in the notes"
+    spec = make_spec_2()
+    spec["facts"].append({"id": "module", "kind": "name", "value": "parse_rows", "from": "assumption"})
+    errors = _task_errors(1, change, spec)
+    errors = [e for e in errors if "'id'" not in e]
+    assert errors == [] if start is None else (len(errors) == 1 and errors[0].startswith(_task_error(1, f".outputs[0]: {start}"))), errors
+
+
+def test_a_row_count_without_a_column_is_refused():
+    _only(_task_errors(1, _set("outputs", 0, "rows", value=["Owner: >= 1"])), _task_error(1, ".outputs[0]: 'rows' names the column Owner"))
+
+
+def test_a_code_file_in_home_of_a_change_owes_no_part():
+    assert "holds" not in make_spec_2()["sprints"][0]["sessions"][0]["tasks"][0]["outputs"][0]
+    errors = _task_errors(0, _set("changes", 0, "home", value=["parse-notes.md"]))
+    assert any(e.startswith(_task_error(0, ".outputs[0]: missing required key 'holds'")) for e in errors), errors
+
+
+CHECK_AT = ".criteria[1].checks[0]"
+
+
+def _check_errors(command, expect=("= 1",)):
+    def change(task):
+        task["criteria"][1]["checks"][0].update(command=command, expect=list(expect), proves=["docs/parse-notes.md"])
+    return _task_errors(0, change)
+
+
+@pytest.mark.parametrize("command,start", [
+    ('grep -c "<pattern>" src/load.py', "holds an open slot"), ("python tools/key.py {name}", "holds an open slot"),
+    ("python tools/key.py {fact:nowhere}", "names {fact:nowhere}, which no fact"), ("python tools/key.py {claim:K9}", "names {claim:K9}, which no"),
+    ("python -m pytest ...", "holds a word that is only `...`"), ('python -m pytest "..."', "holds a word that is only `...`"),
+    ("python $TOOL", "uses $TOOL, which neither"), ('python "${TOOL}/a.py"', "uses $TOOL, which neither"),
+    ("Grep 'row' over src", "must open with a program or a script"), ("Count the rows", "must open with a program or a script"),
+    ("docs/index-notes.md", "must open with a program or a script"), ("--check src", "must open with a program or a script"),
+    ("# count the rows", "must open with a program or a script"),
+])
+def test_a_command_that_cannot_run_as_typed_is_refused(command, start):
+    _only(_check_errors(command), _task_error(0, f"{CHECK_AT}: 'command' {start}"))
+
+
+@pytest.mark.parametrize("command", [
+    "TOOL=tools/key.py; python $TOOL", 'for f in src/*.py; do python "$f"; done', "ls src | while read -r f; do test -s $f; done",
+    "python $HOME/key.py", "python tools/key.py {fact:row_size}", "python {plugin_root}/scripts/key.py", "python $row_size",
+    "grep -E 'a{2}' src/load.py", "grep '$TOOL' src/load.py", "python tools/key.py \\$TOOL", "./tools/key.sh src", "[ -s src/load.py ]",
+    "MODE=x python tools/key.py", "go test ./...", "ls src/{load,save}.py", "Get-Content src/load.py", "! test -e src/load.py",
+    '"C:/Program Files/key.exe" src', "cat ${TOOL:-none}", "cat<src/load.py", "PATH=$PATH:tools key",
+    "$rows = 3; python tools/key.py $rows",
+])
+def test_a_command_that_can_run_as_typed_passes(command):
+    assert _check_errors(command) == []
+
+
+@pytest.mark.parametrize("command,name", [
+    ("$env:FOO = '1'; python x.py", None), ("$env:FOO='1'; python x.py", None), ("$env:FOO = '1'; python x.py $env:FOO", None),
+    ('$env:FOO = "a;$env:FOO"; python x.py', None), ("${env:FOO} = '1'; python x.py ${env:FOO}", None), ("$env:FOO += 'a'; python x.py", None),
+    ("$env:Foo = '1'; python x.py $env:FOO", None), ('$env:Path = "tools;$env:Path"; python x.py', None),
+    ("echo $env:FOO", "FOO"), ("echo $env:FOO; $env:FOO = '1'", "FOO"), ("$env:BAR = '1'; echo $env:FOO", "FOO"), ("echo ${env:FOO}", "FOO"),
+    ("python x.py ($env:FOO == 1)", "FOO"),
+])
+def test_a_command_sets_a_variable_of_the_environment_before_it_reads_it(command, name):
+    errors = [e for e in _check_errors(command) if " uses $" in e]
+    if name:
+        _only(errors, _task_error(0, f"{CHECK_AT}: 'command' uses ${name}, which neither"))
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize("command,program", [
+    ("A=1;wc -l a.md", "wc"), ("X=1;grep foo a.md", "grep"), ("A=1&&wc a.md", "wc"), ("A=1||wc a.md", "wc"), ("A=1|wc a.md", "wc"),
+    ("A=1 wc -l a.md", "wc"), ("A=1; B=2;wc a.md", "wc"), ("A='x;y';wc a.md", "wc"), ('A="x;y"z;wc a.md', "wc"), ("A=$(ls; pwd);wc a.md", "wc"),
+    ("A=$(ls $(pwd); pwd);wc a.md", "wc"), ("A=`ls; pwd`;wc a.md", "wc"), ("A=x\\;y;wc a.md", "wc"), ("A=(x y);wc a.md", "wc"), ("A=;wc a.md", "wc"),
+    ("A=$(grep -c '(' b.md);wc a.md", "wc"), ("A=1;(wc a.md)", "wc"), ("A=1; ! wc a.md", "wc"), ("A=1;", None), ("A=1", None),
+])
+def test_an_unquoted_value_ends_at_a_separator(command, program):
+    assert sp._program(command) == program
+
+
+@pytest.mark.parametrize("command,program", [
+    ('n="$(grep -c "a b" docs/a.md)"; test "$n" = 3', "test"), ("x=${y:-a b}; ls", "ls"), ('x="${y:-"a b"}"; ls', "ls"), ("A=$((1 + 2)) wc a.md", "wc"),
+    ("# the rows\nwc a.md", "wc"), ("A=1 \\\n  wc a.md", "wc"), ("A=$(cat <<E\n)\nE\n); wc a.md", "wc"), ("A=$'it\\'s; x' wc a.md", "wc"),
+    ("& 'C:/key tool.exe' x", "C:/key tool.exe"), ("`which python` x.py", "$(which python)"), ("if ls; then wc a.md; fi", "if"),
+])
+def test_a_value_ends_where_the_shell_ends_it(command, program):
+    assert sp._program(command) == program
+    assert sp._is_program(program)
+    assert not [e for e in _check_errors(command) if "must open with" in e]
+
+
+@pytest.mark.parametrize("command,names", [
+    ("cat <<'E'\n$name\nE", []), ('cat <<"E"\n$name\nE', []), ("cat <<\\E\n$name\nE", []), ("cat <<E\n$name\nE", ["name"]), ("cat <<E\n\\$name\nE", []),
+    ("cat <<E\nit's $name\nE", ["name"]), ("ls # $name", []), ("ls # it's\necho $name", ["name"]), ("echo a#$name", ["name"]),
+    ("echo '$name'", []), ('echo "$name"', ["name"]), ("echo \"'$name'\"", ["name"]), ("echo $(echo $name)", ["name"]), ("echo `echo $name`", ["name"]),
+    ("echo ${a:-$name}", ["name"]), ("echo $((name + $name))", ["name"]), ("[[ $name = a ]]", ["name"]), ("test $name = 3", ["name"]),
+    ("bash -c 'echo $name'", []), ("bash <<'E'\necho $name\nE", []), ("echo $'$name'", []), ("ls > $name", ["name"]),
+    ('read -d "" -r x; echo $x', []), ("read -p text x; echo $x $text", ["text"]), ("while IFS= read -r x; do echo $x; done", []),
+    ("read -ra x; echo $x", []), ("mapfile -t x; echo $x", []), ("printf -v x 3; echo $x", []), ("printf x; echo $x", ["x"]),
+    ("declare -i x; echo $x", []), ("declare -i x=3 y; echo $x $y", []), ("local x; echo $x", []), ("typeset x; echo $x", []), ("export x; echo $x", []),
+    ("readonly x; echo $x", []), ("while getopts ab x; do echo $x; done", []), ("getopts ab x; echo $ab", ["ab"]), ("select x in a b; do echo $x; done", []),
+    ("(( x = 3 )); echo $x", []), ("for ((x=0; x<3; x++)); do echo $x; done", []), ("(( x == 3 )); echo $x", ["x"]), ("echo ${x:=3} $x", []),
+    ("foreach ($x in $rows) { ls $x }", ["rows"]), ("$rows | ForEach-Object { $x = 1; ls $x }", ["rows"]), ("[int]$x = 3; ls $x", []),
+])
+def test_only_a_name_that_the_shell_reads_is_a_variable(command, names):
+    found = [re.search(r" uses \$(\w+),", e)[1] for e in _check_errors(command) if " uses $" in e]
+    assert found == names
+
+
+@pytest.mark.parametrize("command,counts", [
+    ("grep -c row src/load.py", True), ("grep -rc row src", True), ("wc -l src/load.py", True), ("ls src | wc -l", True),
+    ("git -C src grep --count row", True), ("git rev-list --count HEAD", True), ("grep -c row src/load.py || true", True),
+    ("grep -c row src/load.py 2>/dev/null", True),
+    ("grep -q row src/load.py", False), ("wc -l src/load.py > size.txt", False), ("test $(grep -c row a) -eq 3", False),
+    ("grep -e count src/load.py", False), ("python tools/key.py -c", False), ("(wc -l src/load.py)", True), ("ls src | xargs grep -c row", True),
+    ("grep -c 'a > b' src/load.py", True), ("grep -c \"a; b\" src/load.py", True), ("wc -l src/load.py >&2", True), ("n=$(wc -l < src/load.py)", False),
+    ("wc -l src/load.py  # the rows; > 3", True), ("wc -l \\\n src/load.py", True), ("grep -e -c src/load.py", False),
+])
+def test_a_program_that_prints_a_count_owes_expect(command, counts):
+    def change(expect):
+        def edit(task):
+            task["steps"][1]["runs"] = [{"command": command, **({"expect": expect} if expect else {})}]
+        return edit
+    owed = _task_error(0, ".steps[1].runs[0]: 'expect' must state the count")
+    for expect in (None, ["exit 0"]):
+        errors = _task_errors(0, change(expect))
+        if counts:
+            _only(errors, owed)
+        else:
+            assert errors == []
+    assert _task_errors(0, change([">= 0"])) == []
+
+
+def test_each_place_that_holds_a_command_is_tested():
+    slot = "python tools/key.py {name}"
+    for path, where in (
+        ((*TASK_1, "criteria", 0, "checks", 0, "command"), _task_error(0, ".criteria[0].checks[0]")),
+        ((*TASK_1, "claims", 0, "command"), _task_error(0, ".claims[0]")),
+        ((*TASK_1, "steps", 1, "runs"), _task_error(0, ".steps[1].runs[0]")),
+        (("facts", 0, "command"), "plan.facts[0]"), (("items", 1, "check", "command"), "plan.items[1].check"),
+        (("dependencies",), "plan.dependencies[0]"),
+    ):
+        value = {"runs": [{"command": slot}], "dependencies": [{
+            "plan": "CiderPress", "artifact": "The press", "needs": "It runs", "command": slot, "expect": ["exit 0"]}]}.get(path[-1], slot)
+        _only(sp.lint_spec(_spec_2_with(path, value), TEMPLATES), f"{where}: 'command' holds an open slot")
+    _only(_item_errors(dict(DEFERRAL, owed_when={"command": slot, "expect": ["exit 0"]})), "plan.items[2].owed_when: 'command' holds an open slot")
+
+
+PAID = {"step": 2, "kind": "paid", "target": "the grading service", "approval": "G1", "cost_expected": "3 USD", "cost_per_launch": "4 USD",
+        "cost_total": "8 USD", "before": ["review: step 1, the code review", "rehearsal: QZX-S01-01-01, the free run",
+                                          "condition: `git diff --quiet` expect exit 0"]}
+UNDO = {"undo": "Copy the file, then `cp keys.bak keys`", "log": "docs/changes.md", "control": "cmp keys.bak keys"}
+
+
+def _effect_errors(effect, runs=1, gate="QZX-S01-01-01", lint=None, **step):
+    """The errors of the sample whose first task has one effect in its second step."""
+    def change(task):
+        task["effects"] = [effect]
+        del task["steps"][1]["checks"]
+        task["steps"][1].update({"number": 2, "runs": [{"command": f"python tools/grade.py --part {k}"} for k in range(runs)], **step})
+        if not task["steps"][1]["runs"]:
+            del task["steps"][1]["runs"]
+    spec = _changed(0, change, _with_gate(before=gate))
+    return lint(spec) if lint else sp.lint_spec(spec, TEMPLATES)
+
+
+EFFECT_AT = _task_error(0, ".effects[0]")
+
+
+def test_a_paid_step_that_tests_no_condition_is_refused():
+    assert _effect_errors(PAID) == []
+    _only(_effect_errors(dict(PAID, before=PAID["before"][:2])), f"{EFFECT_AT}: 'before' lacks an entry `condition:`")
+    _only(_effect_errors(dict(PAID, before=PAID["before"][1:])), f"{EFFECT_AT}: 'before' lacks an entry `review:`")
+
+
+@pytest.mark.parametrize("key", ["kind", "target", "approval", "cost_expected", "cost_per_launch", "cost_total", "before"])
+def test_a_paid_effect_owes_each_field(key):
+    errors = _effect_errors(_without(PAID, key))
+    assert any(e.startswith(f"{EFFECT_AT}: missing required key '{key}'") for e in errors), errors
+
+
+@pytest.mark.parametrize("kind", ["hook", "settings", "delete"])
+@pytest.mark.parametrize("key", ["undo", "log", "control"])
+def test_a_change_of_a_foreign_file_owes_its_undo(kind, key):
+    effect = {"step": 2, "kind": kind, "target": "config/keys.json", **UNDO}
+    assert _effect_errors(effect) == []
+    _only(_effect_errors(_without(effect, key)), f"{EFFECT_AT}: missing required key '{key}' (owed when `kind` is hook or settings or delete)")
+
+
+def test_an_effect_outside_the_repository_owes_approval_cost_and_undo():
+    outside = {"step": 2, "kind": "settings", "target": "~/.keys/settings.json", "approval": "G1", "cost_expected": "none", **UNDO}
+    assert _effect_errors(outside) == []
+    for key in ("approval", "cost_expected"):
+        _only(_effect_errors(_without(outside, key)), f"{EFFECT_AT}: missing required key '{key}': ~/.keys/settings.json lies outside the repository")
+    write = dict(outside, kind="outside write", target="../cider/keys.md")
+    assert _effect_errors(write) == []
+    for key in ("undo", "log", "control"):
+        _only(_effect_errors(_without(write, key)), f"{EFFECT_AT}: missing required key '{key}': ../cider/keys.md lies outside the repository")
+    service = dict(_without(write, "undo", "log", "control"), target="https://cider.example/keys")
+    assert _effect_errors(service) == []
+
+
+@pytest.mark.parametrize("kind,runs,ok", [
+    ("paid", 0, False), ("paid", 1, True), ("paid", 2, False), ("run once", 0, False), ("run once", 2, False),
+    ("live", 0, True), ("live", 1, True), ("live", 2, False), ("outside write", 2, True), ("outside write", 0, True),
+])
+def test_the_step_of_an_effect_holds_its_one_run(kind, runs, ok):
+    errors = _effect_errors(dict(PAID, kind=kind), runs)
+    if ok:
+        assert errors == []  # a live step without a run acts by a tool call
+    else:
+        _only(errors, f"{EFFECT_AT}: step 2 holds {runs} entries in `runs`")
+
+
+def test_an_effect_names_a_step_of_the_task():
+    for step in (0, 3):
+        _only(_effect_errors(dict(PAID, step=step)), f"{EFFECT_AT}: 'step' must name a step of the task, 1 to 2, got {step}")
+
+
+@pytest.mark.parametrize("kind", ["paid", "live"])
+def test_a_paid_or_live_effect_costs_something(kind):
+    free = dict(_without(PAID, "cost_per_launch", "cost_total"), cost_expected="none")
+    _only(_effect_errors(dict(free, kind=kind)), f"{EFFECT_AT}: 'cost_expected' must be a cost, because the kind is {kind}")
+    assert _effect_errors(dict(free, kind="run once")) == []
+
+
+@pytest.mark.parametrize("place,entry,ok", [
+    (0, "review: none, the script is one line", True), (0, "review: none", False), (0, "review: none,", False), (0, "review: somebody", False),
+    (0, "review: step 1", True), (0, "review: step 2", False), (0, "review: step 9", False),
+    (1, "rehearsal: step 1, with a stub", True), (1, "rehearsal: a dry run", False),
+    (2, "condition: `git diff --quiet` expect clean", False), (2, "condition: git diff --quiet", False),
+    (2, 'condition: `git status` expect has "clean"', True), (2, "condition: `ls src | wc -l` expect = {fact:row_size}", True),
+    (2, "condition: `git log {name}` expect empty", False), (2, "condition: none, nothing can change", False),
+])
+def test_each_entry_of_before_has_its_form(place, entry, ok):
+    before = [entry if k == place else e for k, e in enumerate(PAID["before"])]
+    errors = _effect_errors(dict(PAID, before=before))
+    assert errors == [] if ok else (len(errors) == 1 and errors[0].startswith(EFFECT_AT)), errors
+
+
+def test_an_entry_of_before_opens_with_one_of_three_words():
+    _only(_effect_errors(dict(PAID, before=[*PAID["before"], "approval: the user"])),
+          f"{EFFECT_AT}: 'before' must hold entries that open with review:, rehearsal: or condition:, got")
+
+
+def test_the_approval_is_a_gate_before_this_task_or_an_earlier_one():
+    start = f"{EFFECT_AT}: 'approval' must name a gate of this session whose `before` is this task or an earlier one, got"
+    _only(_effect_errors(PAID, gate="QZX-S01-01-02"), start)
+    assert any(e.startswith(start) for e in _effect_errors(PAID, gate="session end"))
+    _only(_effect_errors(dict(PAID, approval="G2")), start)
+
+
+def test_an_approval_before_an_earlier_task_holds():
+    def change(task):
+        task["effects"] = [dict(PAID, step=1, before=["review: none, one line", *PAID["before"][1:]])]
+        task["steps"][0].update(runs=[{"command": "python tools/grade.py"}], if_fails="Report it")
+        task["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md"
+    assert _task_errors(1, change, _with_gate(before="QZX-S01-01-01")) == []
+
+
+@pytest.mark.parametrize("target,start", [
+    ("{fact:row_size}; none: stop and report", None), ("{fact:row_size}", "'target' must read `{fact:<id>}; none: <what happens>`"),
+    ("{fact:row_size}; none:", "'target' must read"), ("{fact:module}; none: stop", "'target' must cite a measured fact"),
+    ("{fact:nowhere}; none: stop", "'target' must cite a measured fact"),
+    ("$TREE/rows", "'target' holds a shell variable"), ("${TREE}", "'target' holds a shell variable"), ("%TREE%/rows", "'target' holds a shell variable"),
+    ("data/*.csv", "'target' holds a glob"), ("data/{a,b}.csv", "'target' holds a glob"), ("https://cider.example/rows?key=1", None),
+    ("database: orchard: rows, keys", None),
+])
+def test_the_target_of_an_effect_is_one_known_thing(target, start):
+    def lint(spec):
+        spec["facts"].append({"id": "module", "kind": "name", "value": "parse_rows", "from": "assumption"})
+        return sp.lint_spec(spec, TEMPLATES)
+    errors = _effect_errors(dict(PAID, target=target), lint=lint)
+    assert errors == [] if start is None else (len(errors) == 1 and errors[0].startswith(f"{EFFECT_AT}: {start}")), errors
+
+
+def test_a_write_to_a_scratch_folder_is_no_effect():
+    def lint(spec):
+        spec["sprints"][0]["sessions"][0]["tasks"][0]["takes"] = [{"kind": "scratch", "name": "tmp/press", "freed_in": 2}]
+        return sp.lint_spec(spec, TEMPLATES)
+    for target in ("tmp/press", "tmp/press/rows.csv"):
+        _only(_effect_errors({"step": 2, "kind": "delete", "target": target, **UNDO}, lint=lint),
+              f"{EFFECT_AT}: 'target' lies in the scratch folder tmp/press of `takes`, so this is no effect; drop the entry")
+    assert _effect_errors({"step": 2, "kind": "delete", "target": "tmp/presses", **UNDO}, lint=lint) == []
+
+
+def test_a_publish_tests_each_check_of_the_live_step_before_it():
+    live = dict(PAID, step=2, kind="live")
+    push = dict(_without(PAID, "before"), step=3, kind="outside write", target="https://cider.example/rows")
+
+    def lint(command="git push origin rows", **more):
+        """The errors of the push alone. The checks of a live step owe a record rule, which other cases test."""
+        def change(task):
+            task["steps"][1].update(runs=[{"command": "python tools/grade.py"}])
+            task["steps"].append({"text": "Send it.", "runs": [{"command": command}], "if_fails": "Report it"})
+            task["effects"] = [live, dict(push, **more)]
+        return [e for e in _task_errors(0, change, _with_gate(before="QZX-S01-01-01")) if e.startswith(at)]
+
+    at = _task_error(0, ".effects[1]")
+    first = "condition: `python -m pytest tests/test_parse.py` expect exit 0"
+    second = "condition: `grep -c '^## Row Format' docs/parse-notes.md` expect = 1"
+    assert lint(before=[first, second]) == []
+    _only(lint(before=[first]), f"{at}: 'before' lacks a `condition:` with the command of the check C2.1 of live step 2")
+    assert len(lint()) == 2
+    assert lint(command="python tools/send.py") == []
+
+
+def test_no_wrong_value_of_a_step_or_an_effect_ends_in_a_traceback(orchard):
+    def full():
+        spec = _with_gate(before="QZX-S01-01-01")
+        tasks = spec["sprints"][0]["sessions"][0]["tasks"]
+        tasks[0]["effects"] = [copy.deepcopy(PAID), dict(PAID, kind="live"), dict(PAID, kind="outside write", **UNDO)]
+        tasks[0]["takes"] = [{"kind": "scratch", "name": "tmp/press", "freed_in": 2}]
+        tasks[0]["steps"][1]["runs"] = [{"command": "git push", "expect": ["exit 0"]}]
+        _with_part(dict(OWNER), rows=("Owner: = {fact:row_size}",))(tasks[1])
+        tasks[1]["outputs"][0]["cap"] = "900 lines"
+        _reads_the_notes(part="## Row Format")(tasks[1])
+        return copy.deepcopy(spec)
+
+    paths = [p for p in _paths_of(full()) if {"steps", "effects", "outputs", "takes", "facts", "gates", "claims", "criteria"} & set(p)]
+    assert len(paths) > 150
+    for path in paths:
+        for value in (None, 7, True, "", "x", [], [[]], [{}], {}, {"kind": []}):
+            spec = full()
+            owner = spec
+            for part in path[:-1]:
+                owner = owner[part]
+            owner[path[-1]] = value
+            assert isinstance(_lint_in(orchard, spec), list), (path, value)
+
+
+# ---- the criteria of version 2 and their checks
+
+def _check_with(k, c, spec=None, **keys):
+    """The errors of the sample after the first check of criterion `c` of task `k` changed. GONE drops a key."""
+    def change(task):
+        check = task["criteria"][c]["checks"][0]
+        check.update(keys)
+        for key in [name for name, value in keys.items() if value is GONE]:
+            del check[key]
+    return _task_errors(k, change, spec)
+
+
+def _criterion_with(k, c, checks=None, spec=None, **keys):
+    """The errors of the sample after criterion `c` of task `k` took these keys and, when given, these checks."""
+    def change(task):
+        task["criteria"][c].update(keys)
+        if checks is not None:
+            task["criteria"][c]["checks"] = checks
+    return _task_errors(k, change, spec)
+
+
+NOTES_AT = _task_error(0, ".criteria[1]")
+NOTES_CHECK = f"{NOTES_AT}.checks[0]"
+INDEX_AT = _task_error(1, ".criteria[0]")
+INDEX_CHECK = f"{INDEX_AT}.checks[0]"
+LISTS = {"command": "ls src/orchard/handlers", "expect": ["same as items"], "fails_on": "today", "proves": ["docs/index-notes.md"]}
+COUNTED = {"id": "headings", "kind": "measured", "command": "grep -c '^## ' docs/index-notes.md", "counted": "The headings before the work"}
+
+
+def _with_fact(**fact):
+    spec = make_spec_2()
+    spec["facts"].append({**COUNTED, **fact})
+    return spec
+
+
+def test_a_criterion_without_a_check_is_refused():
+    _only(_task_errors(0, _set("criteria", 1, value={"id": "C2", "text": "The loader handles empty files."})),
+          f"{NOTES_AT}: missing required key 'checks'")
+
+
+def test_a_check_owes_a_command_or_a_method():
+    errors = _check_with(0, 0, command=GONE)
+    assert any(e.startswith(_task_error(0, ".criteria[0].checks[0]: missing required key 'command'")) for e in errors), errors
+    _only(_check_with(1, 0, reads=GONE), f"{INDEX_CHECK}: missing required key 'reads' (owed when `method` is given)")
+    _only(_check_with(0, 1, owner="reviewer"), f"{NOTES_CHECK}: 'owner' must be one of runner, orchestrator")
+
+
+def test_a_command_that_names_no_output_owes_proves():
+    _only(_check_with(0, 0, proves=GONE), _task_error(0, ".criteria[0].checks[0]: missing required key 'proves'"))
+    for command in ("python tools/key.py src/orchard/parse.py", "python -m pytest src", "python tools/key.py src/orchard/*.py", "ruff check ."):
+        assert _check_with(0, 0, proves=GONE, command=command) == []
+
+
+@pytest.mark.parametrize("entry", [
+    "exit 0", "= {fact:row_size}", ">= 0", "<= 0", "empty", 'has "## Row Format"', 'not "TODO"', "same as base", "same as {fact:row_size}",
+])
+def test_each_closed_form_of_expect_passes(entry):
+    command = "python tools/key.py docs/parse-notes.md" if "row_size" not in entry else "wc -c docs/index-notes.md"
+    assert _check_with(0, 1, command=command, expect=[entry], expect_from=GONE, proves=["docs/parse-notes.md"],
+                       fails_on="a copy without the heading", fails_with="0") == []
+
+
+@pytest.mark.parametrize("entry", ["It passes", "3", "0 hits", "== 3", "has a heading", "same as before", "exit zero", 'seen "a heading"'])
+def test_an_entry_of_expect_outside_the_closed_forms_is_refused(entry):
+    _only(_check_with(0, 1, expect=[entry], expect_from=GONE), f"{NOTES_CHECK}: 'expect' ")
+
+
+def test_expect_is_a_list():
+    errors = _check_with(0, 1, expect="= 1")
+    _only(errors, f"{NOTES_CHECK}: 'expect' must be a list of non-empty strings")
+
+
+def test_a_check_against_a_claim_takes_the_command_of_the_claim():
+    def change(task, **claim):
+        task["claims"][0].update(id="K1", **claim)
+        task["criteria"][0]["checks"] = [{"expect": ["same as {claim:K1}"], "fails_on": "a second reader", "fails_with": "2"}]
+    assert _task_errors(0, change) == []
+
+    def sourced(task):
+        change(task, kind="behavior", source={"path": "docs/orchard-guide.md", "part": "## Ledger"}, commit="0a1b2c3", date="2030-01-15")
+        del task["claims"][0]["command"]
+    errors = _task_errors(0, sourced)
+    assert any(e.startswith(_task_error(0, ".criteria[0].checks[0]: missing required key 'command'")) for e in errors), errors
+
+
+def test_a_check_that_nobody_saw_fail_is_refused():
+    check = {"command": "grep -c TODO docs/parse-notes.md", "expect": ["= 0"], "expect_from": GONE}
+    _only(_check_with(0, 1, **check), f"{NOTES_CHECK}: 'fails_on' is today, and docs/parse-notes.md does not exist before the work")
+    _only(_check_with(0, 1, **dict(check, command="grep TODO docs/parse-notes.md", expect=["empty"])), f"{NOTES_CHECK}: 'fails_on' is today")
+    assert _check_with(0, 1, **check, fails_on="TODO: explain the cells", fails_with="1") == []
+    _only(_check_with(0, 1, **check, fails_on=GONE), f"{NOTES_CHECK}: missing required key 'fails_on'")
+    _only(_check_with(0, 1, **check, fails_on="TODO: explain the cells"), f"{NOTES_CHECK}: missing required key 'fails_with'")
+
+
+def test_an_empty_result_on_a_file_of_today_may_fail_today(orchard):
+    checks = [{"command": "grep -c 'Keys are sorted' docs/index-notes.md", "expect": ["= 0"], "fails_on": "today"}]
+    assert _criterion_with(1, 0, checks) == []
+    checks[0].update(command="python tools/key.py", proves=["docs/index-notes.md"], reads=["docs/keys.md"])
+    spec = _changed(1, _set("criteria", 0, "checks", value=checks))
+    _only(_lint_in(orchard, spec), f"{INDEX_CHECK}: 'fails_on' is today, and docs/keys.md does not exist before the work")
+    (orchard.root / "docs" / "keys.md").write_text("", encoding="utf-8")
+    assert _lint_in(orchard, spec) == []
+
+
+def test_a_file_that_an_earlier_task_creates_exists_when_the_task_starts():
+    checks = [{"command": "grep -c TODO docs/parse-notes.md", "expect": ["= 0"], "fails_on": "today", "proves": ["docs/index-notes.md"]}]
+    assert _criterion_with(1, 0, checks) == []
+
+
+def test_a_number_without_a_source_is_refused():
+    tests = {"command": "python -m pytest tests/test_parse.py", "expect": ["= 47"]}
+    _only(_check_with(0, 0, **tests), _task_error(0, ".criteria[0].checks[0]: missing required key 'expect_from'"))
+    for number in ("<= 47", ">= 2", "= 0.5", "= -3"):
+        _only(_check_with(0, 1, expect=[number], expect_from=GONE), f"{NOTES_CHECK}: missing required key 'expect_from'")
+    for source in ("47", "I counted them", "The tests of today", "40 + 7", "items", "wc -l docs/orchard-guide.md"):
+        _only(_check_with(0, 0, **tests, expect_from=source), _task_error(0, ".criteria[0].checks[0]: 'expect_from' must be"))
+
+
+def test_two_commands_that_count_different_sets_are_refused():
+    collected = _with_fact(id="tests", command="python -m pytest --collect-only tests/test_parse.py", counted="The tests of the parser")
+    check = {"command": "python -m pytest tests/test_parse.py tests/test_index.py", "expect": ["= {fact:tests}"]}
+    errors = _check_with(0, 0, copy.deepcopy(collected), **check)
+    _only(errors, _task_error(0, ".criteria[0].checks[0]: 'expect' takes its number from {fact:tests}"))
+    assert collected["facts"][1]["command"] in errors[0] and check["command"] in errors[0]
+    for source in ("{fact:tests} + 3", "{fact:tests} + 3, the tests of the index", "({fact:tests} + {fact:row_size}) - 2"):
+        assert _check_with(0, 0, copy.deepcopy(collected), **check, expect_from=source) == []
+    typed = dict(check, expect=["= 47"], expect_from="{fact:tests}")
+    _only(_check_with(0, 0, copy.deepcopy(collected), **typed), _task_error(0, ".criteria[0].checks[0]: 'expect' takes its number from"))
+    _only(_check_with(0, 0, **check), _task_error(0, ".criteria[0].checks[0]: 'expect' names {fact:tests}, which no fact or claim holds"))
+
+
+@pytest.mark.parametrize("command,ok", [
+    ("grep -c '^## ' docs/index-notes.md", True), ("grep -c '^# ' docs/index-notes.md 2>/dev/null", True), ("grep -c x < docs/index-notes.md", True),
+    ("grep -c '^## ' docs/index-notes.md docs/parse-notes.md", False), ("grep -ci '^## ' docs/index-notes.md", False),
+    ("rg -c '^## ' docs/index-notes.md", False), ("cat docs/index-notes.md | wc -l", False), ("grep -c '^## ' docs", False),
+])
+def test_the_program_the_flags_and_the_paths_decide_what_a_command_counts(command, ok):
+    checks = [{"command": command, "expect": ["= {fact:headings}"], "fails_on": "a copy without a heading", "fails_with": "0"}]
+    errors = _criterion_with(1, 0, checks, _with_fact())
+    assert errors == [] if ok else (len(errors) == 1 and "takes its number from {fact:headings}" in errors[0]), errors
+
+
+def test_the_pattern_of_a_search_does_not_count():
+    assert sp._counts_alike("git grep -c old -- src", "git grep -c new -- src", None)
+    assert not sp._counts_alike("git grep -c old -- src", "git grep -c old -- docs", None)
+    assert not sp._counts_alike("grep -c -e old src/a.py", "grep -c -e old src/b.py", None)
+
+
+@pytest.mark.parametrize("command,other,alike", [
+    ("grep -c 42 a.md", "grep -c 43 b.md", False), ("grep -c 42 a.md", "grep -c x a.md", True), ("grep -c x a.md", "grep -c x b.md", False),
+    ("git grep -c 42 a.md", "git grep -c 43 b.md", False), ("git -C sub grep -c 42 a.md", "git -C sub grep -c x a.md", True),
+    ("git grep -c x -- src", "git grep -c x src", True), ("grep -c -e 42 a.md", "grep -c -e 43 a.md", True), ("grep -c -e42 a.md", "grep -c -ex a.md", True),
+    ("grep -c -- -x a.md", "grep -c -- -y b.md", False), ("rg -c -g '*.md' x docs", "rg -c -g '*.md' y src", False),
+    ("rg -c -g '*.md' x docs", "rg -c -g '*.py' x docs", False), ("rg -c --glob '*.md' 42 docs", "rg -c --glob '*.md' x docs", True),
+    ("grep -m 5 -c x a.md", "grep -m 5 -c 42 a.md", True), ("grep -c x 42", "grep -c x 43", False),
+    ("grep -c x a.md  # 42 rows", "grep -c x a.md  # 43", True), ("grep -c '# a' a.md", "grep -c '# b' b.md", False),
+])
+def test_a_number_is_a_pattern_or_a_file_by_its_place(command, other, alike):
+    assert sp._counts_alike(command, other, None) is alike
+
+
+@pytest.mark.parametrize("command", ["grep -m 5 -c x a.md", "grep -A 3 -c 42 a.md", "grep -cm 5 x a.md", "grep -c x a.md -B 2", "grep --max-count 5 -c x a.md"])
+def test_the_value_of_a_search_option_is_no_file(command):
+    ((_program, _flags, files),) = sp._counted_by(command)
+    assert files == ["a.md"]
+
+
+@pytest.mark.parametrize("command,other,alike", [
+    ("grep -rc x src", "grep -r -c x src", True), ("grep -rc x src", "grep -cr x src", True), ("grep -rc x src", "grep --count -r x src", True),
+    ("grep -rc x src", "grep --recursive --count x src", True), ("grep -c -A3 x a.md", "grep -c -A 3 x a.md", True),
+    ("grep -c -A 3 x a.md", "grep -c --after-context=3 x a.md", True), ("grep -cm5 x a.md", "grep -c --max-count 5 y a.md", True),
+    ("grep -c --include='*.py' x src", "grep -c --include '*.py' x src", True), ("rg -ci x src", "rg --ignore-case --count x src", True),
+    ("git grep -ic x src", "git grep -c -i x src", True), ("grep -cex a.md", "grep -c -e y a.md", True),
+    ("grep -rc x src", "grep -c x src", False), ("grep -rc x src", "grep -ic x src", False), ("grep -c -A3 x a.md", "grep -c -B3 x a.md", False),
+    ("grep -cm5 x a.md", "grep -cm6 x a.md", False), ("grep -c --include='*.py' x src", "grep -c --include='*.md' x src", False),
+    ("find d -name '*.md' | xargs grep -c x", "find d -name '*.md' | xargs grep -c y", True), ("find d | xargs grep -c x", "find d | grep -c x", False),
+    ("find d | xargs grep -c x e", "find d | xargs grep -c x f", False), ("env A=1 grep -c x a.md", "env A=1 grep -c y a.md", True),
+    ("sudo grep -c x a.md", "sudo grep -c y a.md", True), ("! grep -c x a.md", "! grep -c y a.md", True), ("sudo grep -c x a.md", "grep -c x a.md", False),
+    ("sudo -u bob grep -c x a.md", "sudo -u ann grep -c x a.md", False), ("git -C sub grep -c x a.md", "git -C src grep -c x a.md", False),
+    ("grep -c 'x y > z' docs/a.md", "grep -c 'q' docs/a.md", True), ('grep -c "x; y" docs/a.md', "grep -c q docs/a.md", True),
+    ("grep -c x docs/a.md > n.txt", "grep -c x docs/a.md", True), ("grep -c x \\\n docs/a.md", "grep -c x docs/a.md", True),
+    ('n="$(grep -c x a.md)"', 'n="$(grep -c y a.md)"', True), ('test "$(grep -c x a.md)" = 3', 'test "$(grep -c x b.md)" = 3', False),
+    ("python - <<'E'\nprint(1)\nE", "python - <<'E'\nprint(2)\nE", False), ("find d -exec grep -c x f +", "find d -exec grep -c y f +", True),
+])
+def test_two_spellings_of_one_count_are_alike(command, other, alike):
+    assert sp._counts_alike(command, other, None) is alike
+    assert sp._counts_alike(other, command, None) is alike
+
+
+def test_a_check_in_its_own_folder_counts_the_same_files():
+    checks = [{"command": "grep -c '^## ' index-notes.md", "folder": "docs", "expect": ["= {fact:headings}"], "fails_on": "a copy", "fails_with": "0"}]
+    assert _criterion_with(1, 0, checks, _with_fact()) == []
+
+
+def test_a_number_of_a_run_owes_a_source_too():
+    def runs(**run):
+        return _set("steps", 1, "runs", value=[{"command": "wc -l docs/orchard-guide.md", "expect": ["= 47"], **run}])
+    at = _task_error(0, ".steps[1].runs[0]")
+    _only(_task_errors(0, runs()), f"{at}: missing required key 'expect_from'")
+    _only(_task_errors(0, runs(expect_from="I counted them")), f"{at}: 'expect_from' must be")
+    _only(_task_errors(0, runs(expect_from="items")), f"{at}: 'expect_from' must be")
+    _only(_task_errors(0, runs(expect_from="{fact:row_size}")), f"{at}: 'expect' takes its number from {{fact:row_size}}")
+    assert _task_errors(0, runs(expect_from="docs/orchard-guide.md ## Ledger")) == []
+
+
+@pytest.mark.parametrize("command", [
+    "test 12 -eq 12", "[ 12 -eq 12 ]", "echo PASS", "true", "printf '%s' done", "N=12; test $N -eq 12", "test {fact:row_size} -eq 12",
+    "echo $((6 + 6))", "true && echo ok", "echo -e PASS", "echo 'a; python b'",
+])
+def test_a_command_that_compares_two_typed_values_is_refused(command):
+    errors = _check_with(0, 0, command=command)
+    _only(errors, _task_error(0, ".criteria[0].checks[0]: 'command' "))
+    assert "two typed values" in errors[0]
+
+
+@pytest.mark.parametrize("command", [
+    "test -s src/orchard/parse.py", "test -e Makefile", "test $(grep -c row data) -eq 12", 'test "$(git rev-parse HEAD)" = x',
+    "for f in src/orchard/*.py; do test -s $f; done", "python tools/key.py", "echo 12 | python -m key", "env", "echo $(<Makefile)",
+    "if python -m key; then echo ok; fi", "[ -s Makefile ]", "test 12 -eq $(git rev-list --count HEAD)",
+])
+def test_a_command_that_reads_the_repository_is_evidence(command):
+    assert _check_with(0, 0, command=command) == []
+
+
+def test_a_source_that_the_task_writes_is_no_evidence():
+    check = {"command": "grep -c '^## ' docs/index-notes.md", "expect": ["= 2"], "fails_on": "a copy", "fails_with": "0"}
+    made = _with_fact(id="made", kind="handoff", made_by="QZX-S01-01-02 step 1", counted="number: the headings, the tree, one heading")
+
+    def errors(source):
+        return _criterion_with(1, 0, [dict(check, expect_from=source)], copy.deepcopy(made))
+    for source in ("docs/index-notes.md ## Keys", "## Key Order", "{fact:made} + 1", "docs/index-notes.md at base"):
+        _only(errors(source), f"{INDEX_CHECK}: 'expect_from' names the work of the task itself")
+    for source in ("docs/index-notes.md ## Keys at base", "docs/index-notes.md ## Keys at 0a1b2c3", "docs/parse-notes.md ## Row Format"):
+        assert errors(source) == []
+    for source, ok in (("docs/index-notes.md ## Keys", False), ("grep '^- ' docs/index-notes.md", False), ("{fact:made}", False),
+                       ("docs/index-notes.md ## Keys at base", True), ("git show 0a1b2c3:docs/index-notes.md", True)):
+        found = _criterion_with(1, 0, [copy.deepcopy(LISTS)], copy.deepcopy(made), items_from=source)
+        assert found == [] if ok else (len(found) == 1 and found[0].startswith(f"{INDEX_AT}: 'items_from' names the work of the task")), found
+
+
+def test_the_members_that_a_change_keeps_come_from_outside_the_task():
+    def keeps(source):
+        return _set("changes", 0, value={"kind": "shorten", "old": "Keys are sorted.", "new": "Sorted keys.", "search": "sorted",
+                                         "keeps": ["The key order"], "keeps_from": source})
+    _only(_task_errors(1, keeps("docs/index-notes.md ## Keys")), _task_error(1, ".changes[0]: 'keeps_from' names the work of the task itself"))
+    assert _task_errors(1, keeps("docs/index-notes.md ## Keys at base")) == []
+
+
+def test_an_end_of_a_path_is_no_output_when_another_file_has_that_name(orchard):
+    (orchard.root / "README.md").write_text("# Notes\n", encoding="utf-8")
+    spec = _changed(1, _set("criteria", 0, "items_from", value="README.md ## Keys"))
+    task = spec["sprints"][0]["sessions"][0]["tasks"][1]
+    task["criteria"][0]["checks"] = [copy.deepcopy(LISTS)]
+    task["outputs"].append({"path": "docs/README.md", "action": "create", "adds_bytes": "9 lines", "holds": [{"name": "## Keys", "from": "step 1"}]})
+    task["changes"][0]["home"] = ["index-notes.md"]
+    assert _lint_in(orchard, spec) == []
+
+
+FULL = {"text": "All 12 handlers are listed.", "items_from": "git ls-files src/orchard/handlers"}
+FLOOR = {"command": "grep -c '^- ' docs/index-notes.md", "expect": [">= 12"], "expect_from": "docs/orchard-guide.md ## Handlers",
+         "fails_on": "a copy without the list", "fails_with": "0"}
+
+
+@pytest.mark.parametrize("text,exact", [
+    ("a maximum of 3 open rows", False), ("a minimum of 3 rows", False), ("between 3 and 5 rows", False), ("3 or more rows", False),
+    ("3 or fewer rows", False), ("up to 3 rows", False), ("no more than 3 rows", False), ("no fewer than 3 rows", False), ("from 3 to 5 rows", False),
+    ("3 to 5 rows", False), ("between two rows and five rows", False), ("3 rows or more", False), ("3 rows at most", False), ("3+ rows", False),
+    ("a maximum number of 3 rows", False), ("max. 3 rows", False), (">= 3 rows", False), ("around 3 rows", False), ("\u2264 3 rows", False), ("as many as 3 rows", False),
+    ("3 rows", True), ("All twelve rows", True), ("3 rows and at most 2 notes", True), ("at least 2 notes and 3 rows", True),
+    ("between 3 and 5 notes in 7 files", True), ("a link between 2 tables", True), ("3 rows from 5 files", True), ("3 of the 5 rows or 2 more", True),
+    ("Section 3 holds the rules", False), ("steps 3 and 4 pass", False), ("Sections 3, 4 and 5 hold the rules", False), ("row 3", False), ("table 2", False),
+    ("3\u20135 rows", False), ("3 \u2013 5 rows", False), ("steps 3\u20134 pass", False), ("10 KB or smaller", False), ("10 KB or larger", False),
+    ("The blocks 1.1\u20131.5 stand", False), ("Steps 2.2\u20132.4 read well", False), ("Steps 2 and 2.4 read well", False),
+    ("The script checks 3 rows", True), ("Section 3 holds 4 rules", True), ("steps 3 and 4 write 7 rows", True), ("The table holds 2 rows", True),
+    ("The 12 handlers run at least once", True),
+])
+def test_a_limit_is_no_exact_number(text, exact):
+    assert sp._states_count(text) is exact
+
+
+def test_a_full_list_that_only_a_lower_limit_checks_is_refused():
+    start = f"{INDEX_CHECK}: 'expect' holds only a limit"
+    _only(_criterion_with(1, 0, [FLOOR], text=FULL["text"]), start)
+    _only(_criterion_with(1, 0, [FLOOR], text="All twelve handlers are listed."), start)
+    _only(_criterion_with(1, 0, [FLOOR, LISTS], **dict(FULL, text="The handlers are listed.")), start)
+    assert _criterion_with(1, 0, [dict(FLOOR, expect=[">= 1"]), LISTS], **FULL) == []
+    assert _criterion_with(1, 0, [dict(FLOOR, expect=["= 12"])], text=FULL["text"]) == []
+    for text in ("At least 12 handlers are listed.", "The notes list the handlers.", "Step 3 lists the handlers.", "Check 79 passes.", "The list has no more than 12 rows."):
+        assert _criterion_with(1, 0, [FLOOR], text=text) == []
+
+
+def test_a_limit_from_a_cap_is_allowed():
+    def change(cap):
+        def edit(task):
+            if cap:
+                task["outputs"][0]["cap"] = "90 lines"
+            task["criteria"][0].update(text="The 12 rows fit.", checks=[
+                dict(FLOOR, command="wc -l docs/index-notes.md", expect=["<= 90"], expect_from="cap of docs/index-notes.md")])
+        return edit
+    assert _task_errors(1, change(True)) == []
+    errors = _task_errors(1, change(False))
+    assert any("'expect_from' must be" in e for e in errors), errors
+
+
+def test_a_list_owes_a_comparison_of_its_members():
+    _only(_criterion_with(1, 0, [dict(FLOOR, expect=["= 12"])], **FULL), f"{INDEX_AT}: 'items_from' owes a check with `same as items`")
+    assert _criterion_with(1, 0, [LISTS], **FULL) == []
+    method = make_spec_2()["sprints"][0]["sessions"][0]["tasks"][1]["criteria"][0]["checks"][0]
+    _only(_criterion_with(1, 0, [method], **FULL), f"{INDEX_AT}: 'items_from' owes a check with `same as items`")
+    assert _criterion_with(1, 0, [dict(method, method="Find each handler in the notes")], **FULL) == []
+
+
+def test_an_item_that_no_check_names_is_refused():
+    check = {"command": "grep -e load docs/index-notes.md", "expect": ['has "save"'], "fails_on": "a copy", "fails_with": "load"}
+    _only(_criterion_with(1, 0, [check], items=["load", "save", "drop"]), f"{INDEX_AT}: 'items' holds drop, which no check compares")
+    assert _criterion_with(1, 0, [check], items=["load", "save"]) == []
+    assert _criterion_with(1, 0, [check, LISTS], items=["load", "save", "drop"]) == []
+
+
+@pytest.mark.parametrize("source", [
+    "the changes of this task", "the edits of the plan", "task.changes", "plan.items", "outputs", "QZX-S01-01-01", "{fact:handlers}",
+    "All of them",
+])
+def test_a_list_that_the_plan_made_is_no_source(source):
+    spec = _with_fact(id="handlers", kind="set", value=["load", "save"], **{"from": "assumption"})
+    spec["facts"][-1] = {k: v for k, v in spec["facts"][-1].items() if k not in ("command", "counted")}
+    _only(_criterion_with(1, 0, [dict(LISTS, command="git diff --name-only")], spec, items_from=source),
+          f"{INDEX_AT}: 'items_from' must name a file part or a command of the repository")
+
+
+@pytest.mark.parametrize("source", ["items.md ## Handlers", "docs/handlers.md", "`ls src/orchard/handlers`", "jq .handlers data/orchard.json"])
+def test_a_file_part_or_a_command_gives_a_list(source):
+    assert _criterion_with(1, 0, [LISTS], items_from=source) == []
+
+
+@pytest.mark.parametrize("source", ["convention: src/orchard/registry.py HANDLERS", 'requirement: "load and save"'])
+def test_a_set_with_a_source_outside_the_plan_gives_a_list(source):
+    spec = make_spec_2()
+    spec["facts"].append({"id": "handlers", "kind": "set", "value": ["load", "save"], "from": source})
+    assert _criterion_with(1, 0, [LISTS], spec, items_from="{fact:handlers}") == []
+
+
+ENDINGS = [{"value": "one file", "then": "this task ends"}, {"value": "two files", "then": "QZX-S01-01-02 reads both"}]
+
+
+def test_a_criterion_of_an_output_with_split_owes_each_ending():
+    def split(outcomes=None):
+        def change(task):
+            task["outputs"][0].update(split=["index-notes-a.md", "index-notes-b.md"])
+            task["over_limit"] = [dict(KEPT, choice="split")]
+            if outcomes:
+                task["criteria"][0]["outcomes"] = outcomes
+        return change
+    _only(_task_errors(1, split()), f"{INDEX_AT}: missing required key 'outcomes' (owed when its output has `when` or `split`)")
+    _only(_task_errors(1, split(ENDINGS[:1])), f"{INDEX_AT}: 'outcomes' holds one value")
+    _only(_task_errors(1, split([ENDINGS[0], dict(ENDINGS[0])])), f"{INDEX_AT}: 'outcomes' holds one value")
+    _only(_task_errors(1, split([ENDINGS[0], {"value": "two files"}])), f"{INDEX_AT}.outcomes[1]: missing required key 'then'")
+    assert _task_errors(1, split(ENDINGS)) == []
+
+
+def test_a_criterion_of_a_conditional_part_or_change_owes_outcomes():
+    _only(_task_errors(0, _set("outputs", 1, "when", value="the format is new")),
+          f"{NOTES_AT}: missing required key 'outcomes' (owed when its output has `when` or `split`)")
+    _only(_task_errors(0, _set("outputs", 0, "when", value="no parser stands there")),
+          _task_error(0, ".criteria[0]: missing required key 'outcomes' (owed when its output has `when` or `split`)"))
+
+
+def test_a_criterion_that_judges_a_verdict_accepts_each_of_its_words():
+    def judged(outcomes=None):
+        spec = make_spec_2()
+        spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes("PASS", *BAD_WORDS)})
+        task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+        task["verdicts"] = [dict(VERDICT)]
+        task["outputs"][1]["holds"].append({"name": "Result", "kind": "status", "from": "step 1", "criterion": "C2"})
+        if outcomes:
+            task["criteria"][1]["outcomes"] = _outcomes(*outcomes)
+        return sp.lint_spec(spec, TEMPLATES)
+    _only(judged(), f"{NOTES_AT}: missing required key 'outcomes' (owed when it judges a verdict)")
+    _only(judged(["PASS", "FAIL", "BLOCKED", "PARTIAL"]), f"{NOTES_AT}: 'outcomes' lacks UNCERTAIN, a word of the verdict Result")
+    assert judged(["PASS", *BAD_WORDS]) == []
+
+
+@pytest.mark.parametrize("status,owed", [("PARTIAL", True), ("go on", True), ("BLOCKED", False)])
+def test_a_criterion_whose_step_may_end_in_part_owes_outcomes(status, owed):
+    errors = _task_errors(0, _set("steps", 0, "fail_status", value=status))
+    if owed:
+        _only(errors, _task_error(0, ".criteria[0]: missing required key 'outcomes' (owed when a step of its change may end PARTIAL or go on)"))
+    else:
+        assert errors == []
+
+
+def test_no_wrong_value_of_a_criterion_ends_in_a_traceback(orchard):
+    def full():
+        spec = _with_fact()
+        spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes("PASS", *BAD_WORDS)})
+        task = spec["sprints"][0]["sessions"][0]["tasks"][1]
+        task["verdicts"] = [dict(VERDICT)]
+        task["outputs"][0].update(split=["a.md", "b.md"], cap="90 lines")
+        task["steps"][0]["fail_status"] = "PARTIAL"
+        task["claims"] = [{"id": "K1", "kind": "figure", "statement": "Two", "command": "wc -l docs/a.md", "counted": "Lines"}]
+        task["criteria"][0].update(FULL, items=["load"], outcomes=copy.deepcopy(ENDINGS), checks=[
+            copy.deepcopy(LISTS), dict(FLOOR, expect_from="{fact:headings} + 2", folder="docs"),
+            {"expect": ["same as {claim:K1}"], "fails_on": "today"}])
+        task["changes"][0].update(keeps=["one"], keeps_from="docs/a.md ## B")
+        return copy.deepcopy(spec)
+
+    paths = [p for p in _paths_of(full()) if {"facts", "criteria", "changes", "outputs", "verdicts", "claims", "steps"} & set(p)]
+    assert len(paths) > 100
+    for path in paths:
+        for value in (None, 7, True, "", "x", [], [[]], [{}], {}, {"kind": []}):
+            spec = full()
+            owner = spec
+            for part in path[:-1]:
+                owner = owner[part]
+            owner[path[-1]] = value
+            assert isinstance(_lint_in(orchard, spec), list), (path, value)
+
+
+# ---- the claims and the verdicts of version 2
+
+CLAIM_AT = _task_error(0, ".claims[0]")
+SOURCED = {"kind": "behavior", "statement": "The loader has two callers.",
+           "source": {"path": "src/orchard/load.py", "part": "load_rows"}, "commit": "0a1b2c3d", "date": "2030-01-14"}
+
+
+def _claim_errors(claim):
+    return _task_errors(0, _set("claims", value=[claim]))
+
+
+def test_a_claim_without_evidence_is_refused():
+    errors = _claim_errors({"kind": "behavior", "statement": "The loader has two callers."})
+    for key in ("command", "source", "unverified"):
+        assert any(e.startswith(f"{CLAIM_AT}: missing required key '{key}'") for e in errors), (key, errors)
+    assert _claim_errors({"kind": "behavior", "statement": "Two callers.", "command": "grep -rl load_rows src"}) == []
+    _only(_claim_errors(dict(SOURCED, on_drift="halt")), f"{CLAIM_AT}: missing required key 'command' (owed when `on_drift` is given")
+
+
+def test_a_claim_that_only_a_source_supports_owes_its_commit_and_date():
+    assert _claim_errors(SOURCED) == []
+    for key in ("commit", "date"):
+        for more in ({}, {"unverified": "The host hides its log"}):
+            _only(_claim_errors(_without(dict(SOURCED, **more), key)), f"{CLAIM_AT}: missing required key '{key}'")
+
+
+@pytest.mark.parametrize("key,value,ok", [
+    ("commit", "base", True), ("commit", "{fact:row_size}", True), ("commit", "the last one", False), ("commit", "HEAD", False),
+    ("date", "yesterday", False), ("date", "14.01.2030", False),
+])
+def test_the_commit_and_the_date_of_a_claim_have_one_form(key, value, ok):
+    errors = _claim_errors(dict(SOURCED, **{key: value}))
+    if ok:
+        assert errors == []
+    else:
+        _only(errors, f"{CLAIM_AT}: '{key}' must be ")
+
+
+def test_an_unverified_claim_gives_its_reason():
+    claim = {"kind": "behavior", "statement": "The host retries a call."}
+    assert _claim_errors(dict(claim, unverified="The host hides its log")) == []
+    for word in ("yes", "unverified", "none.", "unknown"):
+        _only(_claim_errors(dict(claim, unverified=word)), f"{CLAIM_AT}: 'unverified' must say why")
+
+
+CONTROLS = [{"item": "Rule 4", "answer": "PASS"}, {"item": "Rule 9", "answer": "FAIL"}]
+NO_ROWS = object()
+
+
+def _verdict_errors(part=None, rows="Rule: >= 1", mode=None, then="stop", edit=None, **verdict):
+    """The errors of the sample whose first task gives one verdict for each row of a table, or `part` in place of the table."""
+    spec = make_spec_2()
+    words = _outcomes("PASS", *BAD_WORDS)
+    words[0]["then"] = then
+    spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": words})
+    session = spec["sprints"][0]["sessions"][0]
+    if mode:
+        session["mode"] = mode
+    task = session["tasks"][0]
+    column = {"name": "Class", "kind": "column", "from": "step 1", "criterion": "C2"}
+    task["outputs"][1]["holds"] += [dict(column, name="Rule"), column] if part is None else [part] if part else []
+    if part is None:
+        task["outputs"][1]["rows"] = [rows]
+    task["verdicts"] = [{**VERDICT, "name": "Class", **verdict}]
+    if part != {}:
+        task["criteria"][1]["outcomes"] = _outcomes("PASS", *BAD_WORDS)
+    if edit:
+        edit(task)
+    return sp.lint_spec(spec, TEMPLATES)
+
+
+STATUS = {"name": "Class", "kind": "status", "from": "step 1", "criterion": "C2"}
+VERDICT_AT = _task_error(0, ".verdicts[0]")
+
+
+def test_a_verdict_table_without_known_answers_is_refused():
+    _only(_verdict_errors(), f"{VERDICT_AT}: a verdict table with more than one row owes two or more `controls`")
+    _only(_verdict_errors(controls=CONTROLS[:1]), f"{VERDICT_AT}: a verdict table with more than one row owes")
+    _only(_verdict_errors(controls=[CONTROLS[0], dict(CONTROLS[1], answer="PASS")]), f"{VERDICT_AT}: a verdict table with more than one row owes")
+    _only(_verdict_errors(controls=[CONTROLS[0], dict(CONTROLS[1], item="Rule 4")]), f"{VERDICT_AT}: a verdict table with more than one row owes")
+    assert _verdict_errors(controls=CONTROLS) == []
+
+
+def test_a_known_answer_is_a_word_of_the_verdict():
+    _only(_verdict_errors(controls=[CONTROLS[0], dict(CONTROLS[1], answer="maybe")]),
+          f"{VERDICT_AT}.controls[1]: 'answer' must be a word of the verdict")
+
+
+def test_a_verdict_table_with_one_row_owes_no_known_answer():
+    def items(*names):
+        def change(task):
+            task["criteria"][1]["items"] = list(names)
+            task["criteria"][1]["checks"].append({"method": "Read each row", "reads": ["docs/parse-notes.md"], "expect": ['seen "a row"'],
+                                                  "fails_on": "a copy without the row", "fails_with": "no row"})
+        return change
+    assert _verdict_errors(rows="Rule: items of C2", edit=items("Rule 4")) == []
+    _only(_verdict_errors(rows="Rule: items of C2", edit=items("Rule 4", "Rule 9")), f"{VERDICT_AT}: a verdict table with more than one row owes")
+
+
+def test_a_direct_session_takes_no_known_answer():
+    start = f"{VERDICT_AT}: a DIRECT session would read the known answers"
+    for controls in ([], CONTROLS):
+        errors = _verdict_errors(mode="DIRECT", controls=controls)
+        _only(errors, start)
+        assert "`mode: DELEGATED`" in errors[0]
+    _only(_verdict_errors(part=STATUS, mode="DIRECT", controls=CONTROLS), start)
+    assert _verdict_errors(part=STATUS, mode="DIRECT") == []
+    assert _verdict_errors(mode="DELEGATED", controls=CONTROLS) == []
+
+
+def test_a_verdict_that_no_output_holds_is_refused():
+    errors = _verdict_errors(part={})
+    _only(errors, f"{VERDICT_AT}: no output holds the verdict Class")
+    assert _verdict_errors(part=STATUS) == []
+
+
+def test_each_part_that_gives_a_verdict_owes_an_entry():
+    second = _task_errors(0, lambda task: task["outputs"][1]["holds"].append(STATUS))
+    assert any(e.startswith(_task_error(0, ": missing required key 'verdicts'")) for e in second), second
+    more = dict(STATUS, name="Route")
+    _only(_verdict_errors(part=STATUS, edit=lambda task: task["outputs"][1]["holds"].append(more)),
+          _task_error(0, ".outputs[1].holds[2]: the part Route gives a verdict, and no entry of `verdicts` describes it"))
+
+
+@pytest.mark.parametrize("key", ["words", "evidence", "recompute"])
+def test_a_verdict_owes_its_words_its_evidence_and_the_way_to_it(key):
+    errors = _verdict_errors(part=STATUS, edit=lambda task: task["verdicts"][0].pop(key))
+    assert any(e.startswith(f"{VERDICT_AT}: missing required key '{key}'") for e in errors), errors
+
+
+def test_a_result_that_decides_later_work_owes_a_status():
+    later = "QZX-S01-01-02"
+    _only(_verdict_errors(then=later, controls=CONTROLS), _task_error(0, f": an outcome sends the work to {later}, and no output holds a part"))
+    assert _verdict_errors(part=STATUS, then=later) == []
+    assert _verdict_errors(then="QZX-S01-01-01 runs step 1 again", controls=CONTROLS) == []
+    outcomes = [{"value": "one file", "then": f"{later} reads it"}, {"value": "two files", "then": "stop"}]
+    _only(_task_errors(0, _set("criteria", 1, "outcomes", value=outcomes)), _task_error(0, f": an outcome sends the work to {later}"))
+
+
+@pytest.mark.parametrize("second,ok", [
+    ("QZX-S01-01-02", True), ("QZX-S01-01-01", False), ("QZX-S01-01-07", False), ("the next reader", False)])
+def test_a_second_reader_is_a_later_task(second, ok):
+    errors = _verdict_errors(part=STATUS, second=second)
+    if ok:
+        assert errors == []
+    else:
+        _only(errors, f"{VERDICT_AT}: 'second' must name a later task of the plan")
+
+
+# ---- the commands that no runner may use, and the ones that a plan rule forbids
+
+RUN_AT = _task_error(0, ".steps[1].runs[0]")
+
+
+def _run_errors(command, text="Run the checks.", spec=None, config=None, **more):
+    """The errors of the sample whose first task runs this command in its second step."""
+    def change(task):
+        task["steps"][1].update(text=text, runs=[{"command": command, **more}])
+    return sp.lint_spec(_changed(0, change, spec), TEMPLATES, config=config)
+
+
+@pytest.mark.parametrize("command", [
+    "git checkout -- src/load.py", "git -C tools/press checkout main", "git stash", "git stash pop", "git switch main", "git reset --hard",
+    "git restore src/load.py", "git clean -fd", "git add src", "git add -N src/load.py", "git commit -m 'Keep the rows'",
+    "python tools/key.py && git add src", "git -c core.pager=cat --no-pager commit", "VAR=1 git reset", "if git reset; then ls; fi",
+    "bash -c 'git stash'", "echo \"$(git stash)\"", "ls src | xargs git add", "sudo git clean -f",
+])
+def test_a_git_verb_that_changes_the_shared_tree_is_refused(command):
+    errors = _run_errors(command)
+    _only(errors, f"{RUN_AT}: 'command' runs `git ")
+    assert command in json.loads(errors[0][errors[0].rindex(': "') + 2:])
+
+
+@pytest.mark.parametrize("command", [
+    "git stash list", "git stash show -p", "git clean -n", "git clean -nd src", "git clean --dry-run", "git show HEAD:src/load.py",
+    "git worktree add ../copy HEAD", "git log --grep 'git add'", "echo 'git stash'", "git diff --stat -- commit",
+    "python - <<'EOF'\nprint('x')\ngit stash\nEOF", "ls src # git stash",
+])
+def test_a_git_command_that_changes_nothing_passes(command):
+    assert _run_errors(command) == []
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("cat <<<x\ngit commit -m a", True), ("cat <<< 'x'\ngit commit -m a", True), ("echo $((1<<n))\ngit reset", True),
+    ("ls; ((n=1<<k))\ngit reset", True), ("echo $(((1+2)<<n))\ngit reset", True), ("echo $(( $(grep -c '(' f)<<n ))\ngit reset", True), ("echo '1 <<n'\ngit reset", True), ('echo "1 <<n"\ngit reset', True),
+    ("ls # 1 <<n\ngit reset", True), ("cat <<E\nx\nE\ngit commit", True), ("cat <<E; git commit\nx\nE", True), ("cat <<E\nEnd\nE\ngit reset", True),
+    ("cat <<E\ngit commit\nE\nls", False), ("cat <<-E\n\tgit commit\n\tE\nls", False), ("cat <<'E-1'\ngit commit\nE-1\nls", False),
+    ("cat <<A <<B\ngit commit\nA\ngit reset\nB\nls", False), ("cat <<\\E\ngit commit\nE\nls", False),
+    ("echo \"$(cat <<'E'\nsay \"x\ngit stash\nE\n)\"", False), ("echo \"$(cat <<'E'\nsay \"x\nE\n)\"; echo \"1 <<n\"\ngit reset", True),
+])
+def test_only_the_text_of_a_here_document_is_no_command(command, refused):
+    errors = _run_errors(command)
+    if refused:
+        _only(errors, f"{RUN_AT}: 'command' runs `git ")
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize("command", [
+    'x="$(grep "a b" f; git stash)"', "ls && \\\ngit stash", "git \\\n stash", "bash <<'EOF'\ngit stash\nEOF", "bash -s <<EOF\ngit stash\nEOF",
+    "sudo bash -eo pipefail <<'EOF'\nls\ngit stash\nEOF", "bash <<< 'git stash'", "cat <<EOF\n$(git stash)\nEOF", "cat <<EOF\nit's `git stash`\nEOF",
+    "git -C $(git rev-parse --show-toplevel) commit -m x", "git -C `git rev-parse --show-toplevel` commit -m x",
+    'git -C "$(git rev-parse --show-toplevel)" commit -m x', "git -C $(pwd)/sub commit -m x", 'powershell -command "git stash"',
+    'powershell -exec bypass -c "git stash"', "pwsh -Command git stash", 'pwsh -NoProfile -Command "git stash"', "powershell git stash",
+    "pwsh -NoProfile -ExecutionPolicy Bypass -Command '& { git stash }'", "bash -o pipefail -c 'git stash'", "bash -cx 'git stash'",
+    "echo ${x:-$(git stash)}", "echo $(( $(git stash) + 1 ))", "[[ -n $(git stash) ]]", "(( 1 < 2 )) && git stash", "diff <(git stash) a.md",
+    "case x in a) git stash;; esac", "find src -exec git add @ +", "find src -execdir bash -c 'git stash' \\;", "echo \"`git stash`\"",
+    "A=(x y) && git stash", "echo $((cd sub; ls) | cat; git stash)", "echo \"a \\\" b\"; git stash", "echo a\\'; git stash", "git > log.txt stash",
+    "echo it\\\\; git stash", "eval \"git stash\"", "eval git stash",
+])
+def test_a_git_verb_is_found_wherever_the_shell_runs_it(command):
+    errors = [e for e in _run_errors(command) if " runs `git " in e]
+    assert len(errors) == 1, errors
+
+
+@pytest.mark.parametrize("command", [
+    "cat <<'EOF'\n$(git stash)\nEOF", "python - <<'EOF'\ngit stash\nEOF", "bash tools/run.sh <<'EOF'\ngit stash\nEOF", "A=(git stash); ls",
+    "[[ a < b && git > stash ]]", "echo a \\; git stash", "echo $'it\\'s; git stash'", "echo \"a; git stash\"", "ls # it's; git stash",
+    "bash tools/run.sh -c 'git stash'", "pwsh -File tools/run.ps1 -c 'git stash'", "echo \\\ngit stash", "echo ${x:-; git stash}", "command -v git stash",
+])
+def test_a_git_verb_in_a_text_is_no_command(command):
+    assert not [e for e in _run_errors(command) if " runs `git " in e]
+
+
+@pytest.mark.parametrize("command", [
+    "sudo -u bob git commit", "sudo --user bob git commit", "sudo --user=bob git commit", "sudo -ubob git commit", "sudo -Eu bob git commit",
+    "sudo -E git commit", "sudo -- git commit", "env -u X git commit -m a", "env -i A=1 git commit", "env -C tools git commit", "env -S 'git commit'",
+    "timeout -s KILL 5 git commit", "timeout -k 5 1.5m git commit", "timeout --signal=KILL 5 git commit", "timeout 5 git commit",
+    "xargs -n 1 git add", "xargs -n1 git add", "xargs -0 git add", "xargs -I @ git add @", "xargs -I@ git add @", "xargs -d x -P 2 git add",
+    "nice -n 5 git commit", "nice git commit", "exec -a name git commit", "nohup git commit", "time -p git commit",
+    "sudo -u bob env -u X timeout -s KILL 5 git commit",
+])
+def test_a_wrapper_hides_no_program(command):
+    _only(_run_errors(command), f"{RUN_AT}: 'command' runs `git ")
+
+
+def test_an_option_of_one_wrapper_takes_no_value_behind_another():
+    for command, program in (("sudo -n git status", "git"), ("nice -n 5 git status", "git"), ("xargs -s 9 git status", "git"), ("sudo -s git status", "git")):
+        assert sp._shell_scripts(command)[0][0].bare[0] == program
+
+
+def test_a_check_may_register_a_new_file():
+    assert _check_with(0, 0, command="git add -N src/orchard/parse.py") == []
+    assert _check_with(0, 0, command="git add --intent-to-add src/orchard/parse.py") == []
+    _only(_check_with(0, 0, command="git add src/orchard/parse.py"), _task_error(0, ".criteria[0].checks[0]: 'command' runs `git add`"))
+
+
+def test_the_forbidden_verbs_are_those_of_the_prompt_skeleton():
+    text = " ".join((TEMPLATES / "orchestration.md").read_text(encoding="utf-8").split())
+    found = re.search(r"The forbidden verbs: git ([\w, ]+?) \(exempt: ([^)]+)\)", text)
+    assert re.split(r", | and ", found[1]) == list(sp.FORBIDDEN_VERBS)
+    exempt = {verb: words for verb, words in sp.FORBIDDEN_VERBS.items() if words}
+    assert found[2] == "stash list and show, clean -n, and a -N add that a Verification Command runs"
+    assert exempt == {"stash": ("list", "show"), "clean": ("-n",), "add": ("-N",)}
+
+
+@pytest.mark.parametrize("command", [
+    "rm -r build && test ! -e build", "test -e build || rm -r build", "rm a.txt; ls", "ls src\nrm a.txt", "rm -f a.txt || true",
+    "mv a.txt b.txt && cat b.txt", "cp a.txt b.txt; cat b.txt", "python tools/key.py > out.txt && cat out.txt", "cat a.txt | tee b.txt; ls",
+    "find src -name '*.tmp' -delete && ls src", "Remove-Item build; Test-Path build", "git rm a.txt && ls",
+    "bash -c 'rm a.txt && ls'", "sed -i s/a/b/ a.txt && cat a.txt",
+])
+def test_a_delete_that_is_joined_with_another_command_is_refused(command):
+    _only(_run_errors(command), f"{RUN_AT}: 'command' deletes or overwrites a path and is joined with another command")
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("cd sub && \\\nrm x", True), ("n=$(wc -l < f); (( n > 3 )) && echo ok", False), ("[[ $HOME > b ]] && ls", False), ("echo $(( 3 > 2 )) && ls", False),
+    ('ls > "/dev/null" && ls', False), ("ls >| /dev/null; ls", False), ("ls > '/dev/null'; ls", False), ("ls >| out.txt; ls", True), ('ls > "out.txt" && ls', True),
+    ("ls 2> err.txt; ls", True), ("ls &> out.txt; ls", True), ("ls >& out.txt; ls", True), ("ls >&2; ls", False), ("ls 2>&1; ls", False), ("ls 2>&-; ls", False),
+    ("ls &>> out.txt; ls", False), ("ls < in.txt; ls", False), ("echo 'a > b'; ls", False), ("echo a \\> b; ls", False), ("ls # > b\nls", False),
+    ("ls > >(cat); ls", False), ("ls | Out-File log.txt; ls", True), ("Get-Content a.md > $null; ls", False),
+    ("cp -rn a b && ls", False), ("cp -r a b && ls", True), ("mv -vn a b && ls", False), ("cp -t new a && ls", True), ("cp -Sn a b && ls", True),
+    ("ls | tee -ai log; ls", False), ("ls | tee -ia log; ls", False), ("ls | tee -i log; ls", True), ("ls | tee data; ls", True),
+    ("ls | Out-File log.txt -Append; ls", False), ("ls | out-file -append log.txt; ls", False),
+    ("find src -exec sed -i s/a/b/ @ + && ls", True), ("find . -name del && ls", False), ("find . -name rm -print && ls", False),
+    ("find . -exec rm @ \\; && ls", True), ("find . -ok rm @ \\; ; ls", True), ("find . -okdir rm @ \\; ; ls", True), ("find . -execdir ls @ + && ls", False),
+    ("find . -exec ls @ \\; -delete && ls", True), ("find src -exec rm @ +", False),
+    ("for f in a; do cat $f; done > out.txt && cat out.txt", True), ("if ls; then ls; fi > out.txt; cat out.txt", True),
+    ("case x in a) ls;; esac > out.txt; cat out.txt", True), ("{ ls; ls; } > out.txt; cat out.txt", True), ("(ls; ls) > out.txt; cat out.txt", True),
+    ("for f in a; do cat $f; done > out.txt", False), ("for f in a; do cat $f; done >> out.txt && ls", False), ("(ls; ls) > out.txt", False),
+    ("command -v rm || echo no", False), ("command -V rm || echo no", False), ("command -pv rm || echo no", False), ("command rm a || echo no", True),
+    ("bash <<'E'\nrm a\nls\nE", True), ("echo \"$(rm a; ls)\"", True), ("pwsh -c 'Remove-Item a; ls'", True),
+])
+def test_only_a_joined_command_that_replaces_a_file_is_refused(command, refused):
+    errors = [e for e in _run_errors(command) if "deletes or overwrites" in e]
+    assert len(errors) == refused, errors
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("perl -Mstrict -e 1", False), ("perl -Ilib -e 1", False), ("perl -I lib -e 1", False), ("perl -e -i", False), ("perl tools/a.pl -i", False),
+    ("perl -Mre -e 1", False), ("perl -ne 'print if /i/' f", False), ("sed -n -e '/i/p' f", False), ("sed -fscript.sed f", False), ("sed -e i f", False),
+    ("perl -pi -e 1 f", True), ("perl -i.bak -e 1 f", True), ("perl -Mstrict -pi -e 1 f", True), ("perl -0777pi -e 1 f", True), ("perl -gpi -e 1 f", True), ("perl -e 1 -pi f", True),
+    ("sed -i s/a/b/ f", True), ("sed -i.bak s/a/b/ f", True), ("sed -ni p f", True), ("sed -Ei s/a/b/ f", True), ("sed s/a/b/ f -i", True),
+    ("sed -e s/a/b/ --in-place=.bak f", True), ("sudo -u bob rm a", True),
+])
+def test_only_the_switch_i_edits_in_place(command, refused):
+    errors = _run_errors(f"ls && {command}")
+    if refused:
+        _only(errors, f"{RUN_AT}: 'command' deletes or overwrites a path and is joined with another command")
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize("command", [
+    "rm -r build", "test ! -e build", "ls src | xargs rm", "rm $(cat list.txt)", "python tools/key.py > out.txt", "python tools/key.py 2>/dev/null && ls",
+    "python tools/key.py >/dev/null 2>&1 && ls", "python tools/key.py >> out.txt && ls", "echo 'rm a' && ls", "cat a.txt | tee -a b.txt; ls",
+    "cp -n a.txt b.txt && ls", "for f in a b; do rm $f; done", "ls src && python tools/key.py",
+])
+def test_a_delete_of_its_own_and_a_join_without_one_pass(command):
+    assert _run_errors(command) == []
+
+
+@pytest.mark.parametrize("command,text,ok", [
+    ("pip install pandas", "Run the checks.", False), ("pip install pandas", "Install pandas.", True),
+    ("pip install pandas", "Install the packages.", False), ("pip install pandas", "Use pandas.", False),
+    ("python -m pip install --upgrade 'pandas>=2'", "Install pandas 2.", True), ("python -m pip install pandas", "Run it.", False),
+    ("npm ci", "Install the locked packages.", True), ("npm ci", "Build it.", False), ("uv pip install rich", "Print it.", False),
+    ("pip install -r tools/requirements.txt", "Install the packages of requirements.txt.", True),
+    ("claude plugin install press", "Load it.", False), ("pip uninstall pandas", "Run it.", False), ("Install-Module Press", "Run it.", False),
+    ("pip list", "Run it.", True), ("npm run install-hooks", "Run it.", True), ("grep install docs/a.md", "Run it.", True),
+])
+def test_an_install_stands_in_the_text_of_its_step(command, text, ok):
+    errors = _run_errors(command, text)
+    if ok:
+        assert errors == []
+    else:
+        _only(errors, f"{RUN_AT}: 'command' installs, updates or removes a package")
+
+
+@pytest.mark.parametrize("command,text,ok", [
+    ("pip \\\ninstall x", "Run the checks.", False), ("pip install pandas > log.txt", "Install pandas.", True), ("pip install pandas 2>&1", "Install pandas.", True),
+    ("bash <<'E'\npip install pandas\nE", "Run it.", False), ("echo \"pip install x\"", "Run it.", True), ("find . -exec pip install @ +", "Run it.", False),
+])
+def test_an_install_is_read_as_the_shell_reads_it(command, text, ok):
+    errors = [e for e in _run_errors(command, text) if "installs, updates or removes" in e]
+    assert len(errors) == (not ok), errors
+
+
+def test_no_check_installs_a_package():
+    _only(_check_with(0, 0, command="pip install src/orchard/parse.py"),
+          _task_error(0, ".criteria[0].checks[0]: 'command' installs, updates or removes a package"))
+
+
+BAR = {"id": "G2", "kind": "guardrail", "statement": "No task adds a package.", "forbids": ["pip install"], "tasks": ["QZX-S01-01-01"]}
+INSTALL = {"command": "pip install pandas", "text": "Install pandas."}
+
+
+def _with_item(item):
+    spec = make_spec_2()
+    spec["items"].append(item)
+    return spec
+
+
+def test_a_command_that_a_guardrail_forbids_is_refused():
+    errors = _run_errors(**INSTALL, spec=_with_item(BAR))
+    _only(errors, f"{RUN_AT}: 'command' matches `pip install`, which G2 forbids to QZX-S01-01-01")
+    assert errors[0].endswith('"pip install pandas"')
+    assert _run_errors(**INSTALL) == []
+
+
+@pytest.mark.parametrize("scope,refused", [
+    ("plan", True), ("S01", True), ("S01-01", True), ("QZX-S01", True), ("S02", False), ("S01-02", False)])
+def test_only_a_task_in_the_scope_of_the_item_is_bound(scope, refused):
+    errors = _run_errors(**INSTALL, spec=_with_item(dict(BAR, scope=scope)))
+    if refused:
+        _only(errors, f"{RUN_AT}: 'command' matches `pip install`")
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize("pattern,command,refused", [
+    ("npm publish", "npm  publish --tag next", True), ("npm publish", "npm publisher", False), ("npm publish", "grep 'npm publish' docs/a.md", False),
+    ("npm publish", "ls src && npm publish", True), ("git push", "git -C tools push origin", True), ("git push", "bash -c 'git push'", True),
+    ("curl * | sh", "curl -s http://press.example/a | sh", True), ("curl * | sh", "curl -s http://press.example/a", False),
+    ("--force", "git push --force", True), ("--force", "git push --force-with-lease", False), ("python tools/*", "python tools/send.py", True),
+    ("twine", ".venv/bin/twine upload dist", True), ("sudo", "sudo ls", True), ("python tools/send.py", "python tools/key.py", False),
+])
+def test_a_pattern_names_whole_words_of_a_command(pattern, command, refused):
+    errors = _run_errors(command, spec=_with_item(dict(BAR, forbids=[pattern])))
+    if refused:
+        _only(errors, f"{RUN_AT}: 'command' matches `{pattern}`, which G2 forbids")
+    else:
+        assert errors == []
+
+
+@pytest.mark.parametrize("pattern,command,refused", [
+    ("npm publish", "npm \\\n publish", True), ("npm publish", "bash <<'E'\nnpm publish\nE", True), ("npm publish", "npm publish>log.txt", True),
+    ("npm publish", "cat <<'E'\nnpm publish\nE", False), ("npm publish", "ls # npm publish", False), ("npm publish", "find . -exec npm publish +", True),
+    ("curl * | sh", "echo 'curl a | sh'", False), ("curl * | sh", "curl a|sh", True), ("curl * | sh", "curl a \\\n | sh", True), ("curl * | sh", "curl a || sh", False),
+    ("curl * | sh", "bash -c 'curl a | sh'", True), ("cd * ; make", "cd sub; make", True), ("cd * ; make", "cd sub\nmake", True),
+    ("python * > *", "python a.py >out.txt", True), ("python * > *", "python a.py", False), ("grep 'a b' *", "grep \"a b\" c", True),
+    ("sleep", "find . -name sleep", True), ("git push", "git -C $(pwd) push", True),
+])
+def test_a_pattern_is_compared_with_the_words_of_the_shell(pattern, command, refused):
+    errors = [e for e in _run_errors(command, spec=_with_item(dict(BAR, forbids=[pattern]))) if " matches `" in e]
+    assert len(errors) == refused, errors
+
+
+def _nested(opened, closed, depth, core):
+    return opened * depth + core + closed * depth
+
+
+HARD_TEXTS = [
+    "\"$(" * 20000, "$((" * 20000, "((" * 20000, "${a:-" * 20000, "`" * 20001, "'" * 20001, "\"" * 20001, "\\" * 20001, "<<E " * 9000 + "\nx",
+    "eval " * 20000, "sudo " * 20000, "env -S env " * 9000, "find -exec " * 9000, "bash -c " * 9000, "[[ " * 20000, "a=(" * 20000, "<(" * 20000,
+    "{ " * 20000, "if " * 20000, "for a in b; do " * 5000, "a" * 100000, "1" * 100000, "$a" * 30000, "$a " + " " * 100000, "#" * 100000, "a > " * 20000,
+    "\"$((\" " * 9000, "$((a) b) " * 9000, "(( ' " * 9000, "cat <<E\n$(\nE\n" * 5000, "x[" * 20000, "a=" * 20000, "\n" * 50000, "git -C a " * 9000, "$(cd a; " * 9000,
+    "rm a; " * 9000, "rm a | " * 9000, "cd a; " * 9000, "pushd a; " * 9000, "\t" * 50000, "<<-E\n" + "\t" * 50000,
+    _nested('eval "$(', ')"', 60, "ls"), _nested("$(", ")", 5000, "ls"), _nested("(", ")", 5000, "ls"), _nested("`", "`", 5000, "ls"),
+    _nested("bash <<E\n$(", ")\nE\n", 60, "ls"),
+]
+
+
+@pytest.mark.parametrize("text", HARD_TEXTS, ids=range(len(HARD_TEXTS)))
+def test_a_long_text_of_open_signs_is_read_in_one_pass(text):
+    started = time.perf_counter()
+    sp._scan(text)
+    sp._shell_scripts(text)
+    sp._counts_alike(text, text, None)
+    sp._prints_count(text)
+    sp._judges_nothing(text)
+    sp._lint_shell(text, "run", "", [], {})
+    sp._bars(text, {}, {"plan": {"items": [{"forbids": ["npm *", "curl * | sh"]}]}, "config": NO_MAKE})
+    assert time.perf_counter() - started < 8
+
+
+def test_no_text_ends_the_scanner_in_a_traceback():
+    signs = ["'", '"', "\\", "\n", "$(", "$((", "((", "))", ")", "(", "`", "${", "}", "{", "[[", "]]", "<<E", "<<'E'", "<<-E", "E", "<<<", "<", ">", ">|", ">&", "&>",
+             "|", "||", "&", "&&", ";", ";;", "#", "$", "$x", "$env:A", "=", "x=", "x=(", " ", " ", " ", "\t", "\r\n", "git", "stash", "-C", "cd", "popd", "bash", "-c", "pwsh", "-Command",
+             "env", "-S", "timeout", "command", "-v", "find", "-exec", "+", "for", "do", "done", "read", "printf", "getopts", "eval", "sudo", "grep", "-m", "--", "$'", "\0", "\u2013"]
+    chance = random.Random(20)
+    for _ in range(4000):
+        text = "".join(chance.choice(signs) for _ in range(chance.randrange(1, 25)))
+        found = sp._scan(text)
+        assert all(isinstance(word, str) for part in found.parts for word in part.typed), text
+        for rule in (sp._program, sp._prints_count, sp._counted_by, sp._shell_scripts, sp._judges_nothing):
+            rule(text)
+        assert sp._counts_alike(text, text, None), text
+        assert isinstance(_run_errors(text, config=NO_MAKE), list) if chance.random() < 0.02 else True
+
+
+def test_each_command_of_a_task_and_a_fact_is_compared():
+    spec = _with_item(dict(BAR, forbids=["grep -rlc", "wc -c", "python -m pytest"]))
+    starts = ["plan.facts[0]", _task_error(0, ".criteria[0].checks[0]"), _task_error(0, ".claims[0]")]
+    errors = sp.lint_spec(spec, TEMPLATES)
+    assert len(errors) == 3
+    for start in starts:
+        assert any(e.startswith(f"{start}: 'command' matches") for e in errors), (start, errors)
+    outside = _with_item(dict(BAR, forbids=["wc -c"], scope="S01"))
+    assert sp.lint_spec(outside, TEMPLATES) == []
+
+
+def test_the_commands_of_an_effect_are_compared():
+    def errors_of(pattern):
+        def lint(spec):
+            spec["items"].append(dict(BAR, forbids=[pattern]))
+            return sp.lint_spec(spec, TEMPLATES)
+        return _effect_errors(dict(PAID, **UNDO), lint=lint)
+    _only(errors_of("git diff"), f"{EFFECT_AT}.before: 'command' matches `git diff`")
+    _only(errors_of("cmp"), f"{EFFECT_AT}: 'control' matches `cmp`, which G2 forbids")
+    _only(errors_of("cp"), f"{EFFECT_AT}: 'undo' matches `cp`, which G2 forbids")
+
+
+def test_forbids_stands_on_a_rule_a_constraint_or_a_guardrail_with_a_known_scope():
+    _only(_item_errors(dict(BAR, kind="risk", settled_by="nothing")), "plan.items[2]: 'forbids' belongs to an item of the kind")
+    _only(_item_errors(dict(BAR, scope="the press")), "plan.items[2]: 'scope' must be `plan`, a sprint such as `S02`")
+    assert _item_errors(dict(BAR, kind="constraint")) == []
+
+
+def test_a_repository_of_the_config_forbids_a_command_there():
+    config = {"repos": [{"path": ".", "forbids": ["npm publish"]}, {"path": "tools/press", "forbids": ["git push"]}]}
+    _only(_run_errors("npm publish", config=config), f"{RUN_AT}: 'command' matches `npm publish`, which config.repos[0] forbids")
+    for command, more in (("git push", {"folder": "tools/press"}), ("git -C tools/press push", {}), ("cd tools/press && git push", {}),
+                          ("git push", {"folder": "tools/press/src"})):
+        _only(_run_errors(command, config=config, **more), f"{RUN_AT}: 'command' matches `git push`, which config.repos[1] forbids")
+    # The entry with the longest path decides, so the list of the root does not hold below it.
+    for command, more in (("git push", {}), ("npm publish", {"folder": "tools/press"}), ("git push", {"folder": "tools/presses"})):
+        assert _run_errors(command, config=config, **more) == []
+
+
+NO_MAKE = {"repos": [{"path": ".", "forbids": ["make *"]}, {"path": "sub", "forbids": ["npm *"]}]}
+
+
+@pytest.mark.parametrize("command", [
+    "git -C C:/other make x", "cd C:/other && make x", "cd ~/other && make x", "cd .. && make x", "cd ../other && make x", "cd C:\\other && make x",
+    "cd 'C:\\other' && make x", "cd ..\\other && make x", "cd ~ && make x", "cd && make x", "cd ~bob && make x", 'cd "$HOME/other" && make x',
+    "cd ${HOME}/other && make x", "cd /other && make x", "cd sub/../.. && make x", "cd /other/a && cd .. && make x", "cd ~/a/.. && make x",
+    "cd /other >/dev/null && make x", "Set-Location C:/other; make x", "cd C:/.. && make x",
+])
+def test_a_folder_outside_the_project_is_below_no_entry(orchard, command):
+    assert _run_errors(command, config=NO_MAKE) == []
+    assert sp.lint_spec(_changed(0, lambda task: task["steps"][1].update(text="Run it.", runs=[{"command": command}])), TEMPLATES, orchard.root,
+                        config={**orchard.config, **NO_MAKE}) == []
+
+
+@pytest.mark.parametrize("command", [
+    "make x", "cd docs && make x", "cd docs/.. && make x", "cd ./docs >/dev/null && make x", "cd ../{name} && make x", "cd {root} && make x",
+    "cd '{root}/docs' && make x", "git -C {root}/docs make x", "cd /other && cd {root} && make x", "cd /other && cd - && make x",
+    "pushd /other && popd && make x", "make x && cd /other", "cd $(git rev-parse --show-toplevel) && make x",
+])
+def test_a_path_below_the_project_root_is_inside_in_each_spelling(orchard, command):
+    command = command.replace("{root}", orchard.root.as_posix()).replace("{name}", orchard.root.name)
+    spec = _changed(0, lambda task: task["steps"][1].update(text="Run it.", runs=[{"command": command}]))
+    _only(sp.lint_spec(spec, TEMPLATES, orchard.root, config={**orchard.config, **NO_MAKE}), f"{RUN_AT}: 'command' matches `make *`, which config.repos[0]")
+
+
+def test_a_repository_beside_the_project_has_an_entry_of_its_own(orchard):
+    config = {**orchard.config, "repos": [{"path": "../press", "forbids": ["make *"]}]}
+    beside = (orchard.root.parent / "press").as_posix()
+    for command, refused in ((f"cd {beside}/src && make x", True), ("cd ../press && make x", True), ("cd ../presses && make x", False), ("make x", False)):
+        spec = _changed(0, lambda task, command=command: task["steps"][1].update(text="Run it.", runs=[{"command": command}]))
+        errors = sp.lint_spec(spec, TEMPLATES, orchard.root, config=config)
+        assert len(errors) == refused, (command, errors)
+
+
+@pytest.mark.parametrize("command,folders", [
+    ("(cd sub && x) && y", ["", "sub", ""]), ("(cd sub && x); x", ["", "sub", ""]), ("echo $(cd sub && ls); y", ["", "", "sub", ""]),
+    ("cd sub && y", ["", "sub"]), ("(cd a && (cd b && x) && y) && z", ["", "a", "a/b", "a", ""]), ("echo `cd sub && ls`; y", ["", "", "sub", ""]),
+    ("cd sub && (x) && y", ["", "sub", "sub"]), ("{ cd sub; x; }; y", ["", "sub", "sub"]), ("f() { cd sub; }; y", ["", "", "sub"]),
+    ("(cd sub && echo $((2*(1+n))) && x); y", ["", "sub", "sub", ""]), ("cd sub | cat; y", ["", "", ""]), ("ls | cd sub; y", ["", "", ""]),
+    ("cd sub && ls | cat; y", ["", "sub", "sub", "sub"]), ("cd sub & y", ["", ""]), ("cd a; cd b && ls & y", ["", "a", "a/b", "a"]),
+    ("(cd sub; x", ["", "sub"]), ("cd sub; x) ; y", ["", "sub", "sub"]), ("pushd a; popd; y", ["", "a", ""]),
+])
+def test_the_folder_of_a_subshell_ends_with_it(command, folders):
+    ((*parts,),) = sp._shell_scripts(command)
+    assert [part.folder.rstrip("/") for part in parts] == folders
+
+
+def test_a_subshell_between_double_quotes_keeps_its_folder_too():
+    _line, script = sp._shell_scripts('echo "$(cd sub && ls) $(y)"')
+    assert [(part.bare[0], part.folder.rstrip("/")) for part in script] == [("cd", ""), ("ls", "sub"), ("y", "")]
+
+
+@pytest.mark.parametrize("command,pattern", [
+    ("(cd sub && x) && make y", "make *"), ("(cd sub && npm test); npm test", "npm *"), ("echo $(cd sub && ls); make y", "make *"),
+    ("echo `cd sub && ls`; make y", "make *"), ("cd sub && make y", None),
+])
+def test_a_command_behind_a_subshell_runs_in_the_folder_before_it(command, pattern):
+    errors = _run_errors(command, config=NO_MAKE)
+    if pattern:
+        _only(errors, f"{RUN_AT}: 'command' matches `{pattern}`")
+    else:
+        assert errors == []
+
+
+def test_no_wrong_value_of_a_verdict_or_a_forbidden_command_ends_in_a_traceback():
+    def full():
+        spec = _with_item(dict(BAR, scope="S01"))
+        spec["facts"].append({"id": "grades", "kind": "words", "from": "assumption", "outcomes": _outcomes("PASS", *BAD_WORDS)})
+        task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+        task["verdicts"] = [dict(VERDICT, name="Class", second="QZX-S01-01-02", controls=CONTROLS)]
+        task["claims"] = [dict(SOURCED)]
+        task["outputs"][1].update(rows=["Class: >= 1"])
+        task["outputs"][1]["holds"].append(dict(STATUS, kind="column"))
+        task["criteria"][1]["outcomes"] = _outcomes("PASS", *BAD_WORDS)
+        task["steps"][1]["runs"] = [{"command": "cd tools && git push", "folder": "src"}]
+        return copy.deepcopy(spec)
+
+    config = {"repos": [{"path": "tools", "forbids": ["npm publish"]}]}
+    assert sp.lint_spec(full(), TEMPLATES, config=config) == []
+    paths = [p for p in _paths_of(full()) if {"items", "facts", "verdicts", "claims", "outputs", "steps", "criteria", "mode"} & set(p)]
+    assert len(paths) > 80
+    for path in paths:
+        for value in (None, 7, True, "", "x", "'", "git -C", "\"$(", [], [[]], [{}], {}, {"kind": []}):
+            spec = full()
+            owner = spec
+            for part in path[:-1]:
+                owner = owner[part]
+            owner[path[-1]] = value
+            assert isinstance(sp.lint_spec(spec, TEMPLATES, config=config), list), (path, value)
+    for entry in (None, 7, {"path": 7, "forbids": 7}, {"path": "", "forbids": ["", 3]}, {"forbids": ["x"]}, {"path": "/x", "forbids": ["*"]}):
+        assert isinstance(sp.lint_spec(full(), TEMPLATES, config={"repos": [entry]}), list), entry
 
 
 # ---- typed Required Context rows
@@ -1477,7 +4716,8 @@ def test_render_reports_a_residual_failure_in_one_line(tmp_path, capsys, monkeyp
     monkeypatch.setattr(sp, "render_all", boom)
     assert sp.main(["render", "--spec", str(spec_path), "--out", str(tmp_path / "out")]) == 2
     out = capsys.readouterr().out.splitlines()
-    assert out == [("REFUSED: the render failed on a lint-clean spec (ValueError: first second). "
+    assert out == [VERSION_1_NOTE,
+                   ("REFUSED: the render failed on a lint-clean spec (ValueError: first second). "
                     "Fix: correct the spec; lint-spec did not catch this case.")]
 
 

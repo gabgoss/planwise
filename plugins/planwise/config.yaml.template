@@ -363,6 +363,33 @@ build_commands:
   # Any non-zero exit skips the item; an empty list means none.
   verify: []
 
+# The repositories of the project, or single folders of them. An empty list means none.
+# A written file takes the rules and gates of the entry with the longest matching path only.
+repos: []
+#  - path: "."                      # from the project root; the longest match wins
+#    rules: [".claude/rules/x.md#Heading"]  # this section is pasted into each task that edits here; without #Heading the whole file
+#    min_agent: Sonnet              # Haiku, Sonnet or Opus: the lowest model for a task that writes here
+#    public: true                   # true or false; true: its files must hold no private name
+#    forbids: ["pip install"]       # command patterns that no task may use here
+#    paid: ["tools/bench.py"]       # programs or scripts that cost money
+#    generated:
+#      - from: ["docs/parts/*.md"]  # the files that somebody edits
+#        writes: ["docs/index.md"]  # the files that the command writes
+#        command: "python tools/gen_index.py"
+#    gates:
+#      - kind: lint                 # lint, test or other
+#        paths: ["**/*.py"]
+#        command: "ruff check -q --statistics {path}"  # no line numbers, so old findings compare
+#        expect: ["exit 0"]
+#        fails_on: "import os,sys"
+#        fails_with: "E401"
+#        version: "ruff --version"  # prints the program and its version
+#    sweep: ""                      # the last command before a commit
+#    ships: ["plugins/x/**"]        # the files that users receive; a created file outside these globs is refused
+#    reload:
+#      - paths: [".claude/agents/*.md"]  # the host reads these files only at the start of a session
+#        how: "start a new session"      # the command or the act that loads them
+
 review_tier:
   # Extra globs that scripts/review_tier.py counts as code, beside its default
   # source and config suffixes, for example "agents/**" or "handlers/**".

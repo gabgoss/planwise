@@ -187,7 +187,8 @@ def test_render_cuts_the_names_reports_them_and_every_generated_path_fits(tmp_pa
     out = tmp_path / "plan"
     assert sp.main(["render", "--spec", str(spec), "--out", str(out)]) == 0
     stdout = capsys.readouterr().out
-    assert stdout.count("NOTE: ") == 2
+    assert stdout.count("NOTE: the spec is read as version 1") == 1
+    assert stdout.count("NOTE: ") == 3
     rels = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()]
     assert rels
     assert max(len(r) for r in rels) <= 160
@@ -240,7 +241,8 @@ def test_lint_spec_prints_each_cut_as_a_note_and_stays_clean(tmp_path, capsys):
     spec = _write_spec(tmp_path, _long_spec())
     assert sp.main(["lint-spec", "--spec", str(spec)]) == 0
     stdout = capsys.readouterr().out
-    assert stdout.count("NOTE: ") == 2
+    assert stdout.count("NOTE: the spec is read as version 1") == 1
+    assert stdout.count("NOTE: ") == 3
     assert "lint=clean" in stdout
 
 
