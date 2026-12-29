@@ -78,7 +78,7 @@ The Max practical session limit (400K) is intentionally below the available budg
 > Haiku 4.5 is the only current model with a **200K** window. A Haiku 4.5 runner stays at 200K even when the orchestrator is on Max (1M) — the parent's tier does NOT raise the child's window.
 > The per-subagent DELEGATED budget check is therefore
 > `task estimate + injected path-rule tokens + ~54K overhead < the DISPATCHED MODEL's window`,
-> NOT the parent `context_window`. `injected path-rule tokens` counts every rule whose `paths:` matches a file the runner reads or writes, including its own task brief under the plans directory. The plan-path share is the total that `python {plugin_root}/scripts/init_project.py --doctor --project-root {project_root}` flags. When that surface is large enough to overflow a 200K-window model on its first plan-brief read, either raise the dispatch to a 1M-window model (see [`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md`](agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md#119-model-floor-bridge-delegated--temporary) §1.19) or shrink the surface (`/planwise doctor`).
+> NOT the parent `context_window`. The ~54K is the assumed start cost. Once measured, the config's `token_saver_session_start_range` median replaces it. `injected path-rule tokens` counts every rule whose `paths:` matches a file the runner reads or writes, including its own task brief under the plans directory. The plan-path share is the total that `python {plugin_root}/scripts/init_project.py --doctor --project-root {project_root}` flags. When that surface is large enough to overflow a 200K-window model on its first plan-brief read, either raise the dispatch to a 1M-window model (see [`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md`](agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md#119-model-floor-bridge-delegated--temporary) §1.19) or shrink the surface (`/planwise doctor`).
 
 ### Threshold Formulas
 
@@ -243,7 +243,7 @@ Task token estimates MUST be computed bottom-up from measured file sizes, not ju
 **Measurement:** run `measure_files.py` over every Required Context file — tokens = bytes ÷ the assigned model's bytes-per-token ratio (see [Read-Tool Hard Limits](#read-tool-hard-limits)). For a file that does not exist yet, estimate its byte size and divide: on the Claude 5 family ≈ bytes ÷ 2.9 for prose, ÷ 2.7 for code, ÷ 2.6 for dense markdown (tables, link-heavy rows), ÷ 2.3 for a cleared notebook, ÷ 2.0 for raw JSON. Never derive a token figure from a line count.
 
 **Formula:** `Task Estimate = (sum of Required Context file tokens) + (estimated output tokens)`
-**DELEGATED check:** `Task Estimate + injected path-rule tokens + 54K overhead < the dispatched model's window` (Haiku 4.5 200K, every other current model 1M — the window is set by the dispatched MODEL, NOT the parent tier; see [§ Subagent Context Window](#subagent-context-window))
+**DELEGATED check:** `Task Estimate + injected path-rule tokens + start cost < the dispatched model's window` (see [§ Subagent Context Window](#subagent-context-window))
 
 ### A Delegated Code Task's Estimate Counts the Edit-Run-Fix Loop
 

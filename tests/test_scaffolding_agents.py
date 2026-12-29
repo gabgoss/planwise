@@ -405,6 +405,8 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
             self.assertNotIn("54,000 < context_window", fit)
         with self.subTest(check="one AGENT_FIT line in the rule and one in the confirmation block"):
             self.assertEqual(handler.count("AGENT_FIT: {sprint id} S_src="), 2)
+        with self.subTest(check="both AGENT_FIT templates have the form that the script prints"):
+            self.assertEqual(handler.count("estimate=<2n+overhead> (overhead <overhead>[ assumed]) limit=<practical_session_limit> -> fits | split | over"), 2)
         for name, gate in (("extractor", extractor_gate), ("scaffolder", scaffolder_gate)):
             with self.subTest(gate=name):
                 self.assertIn("token figure from its completion notice", gate)

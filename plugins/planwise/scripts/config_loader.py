@@ -1068,6 +1068,12 @@ def get_token_saver_extension_config(config: dict) -> dict:
     }
 
 
+def get_window_overhead(config: dict) -> tuple[int, bool]:
+    """(start cost of a context window in tokens, whether it was measured). A range of 0 gives 54,000, unmeasured."""
+    median = get_token_saver_extension_config(config)["token_saver_session_start_range"]["median"]
+    return (median, True) if median > 0 else (54_000, False)
+
+
 LAUNCH_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 LAUNCH_DEFAULTS = {"launch_model": "opus", "launch_effort": "high"}
 # A model name the launch line can carry as one shell word: an alias or a model id.

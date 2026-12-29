@@ -206,6 +206,7 @@ artifacts:
     consumers:
       - "/planwise token-saver (budget reports)"
       - "/planwise doctor (calibration staleness audit)"
+      - "dispatch_model_override.py and scaffold_confirm.py (median of the start range)"
     missing_key_behavior: migrate_only
     upgrade_behavior: preserve
     notes: >

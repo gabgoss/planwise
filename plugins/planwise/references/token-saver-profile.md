@@ -74,14 +74,14 @@ warn               = min(40000, round(0.5 × available_per_task))   # 40K = guar
 
 ## Which keys feed the session budget
 
-Only `token_saver_session_target` and `token_saver_runner_overhead` enter budget math. `derive_thresholds` reads nothing else.
+Only `token_saver_session_target` and `token_saver_runner_overhead` enter the per-task budget math. `derive_thresholds` reads nothing else.
 
 | Key | Role | Consumer |
 |-----|------|----------|
 | `token_saver_session_target` | Per-dispatched-window ceiling, default 150,000 | `derive_thresholds` |
 | `token_saver_runner_overhead` | Plugin-attributed footprint: the Agents and Skills rows whose Source starts with "Plugin" | `derive_thresholds` |
 | `token_saver_orchestrator_overhead` | Plugin-attributed footprint, equal to `token_saver_runner_overhead` | Reporting only, never `derive_thresholds` |
-| `token_saver_session_start_range` | `{min, median, max}` of the whole-session `total_active` reading, a single sample today | Reporting only |
+| `token_saver_session_start_range` | `{min, median, max}` of the whole-session `total_active` reading, a single sample today | `dispatch_model_override.py` and `scaffold_confirm.py`, which read the median, never `derive_thresholds` |
 | `token_saver_injected_rules_estimate` | The "Memory files" category row | Reporting only |
 
 The engine computes the per-task thresholds as follows.
