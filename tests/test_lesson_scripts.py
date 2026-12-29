@@ -50,7 +50,7 @@ COMMENTED_KEYS = [
     ),
 ]
 
-LANDED = ("rule", "applied", "superseded")
+LANDED = ("rule", "applied", "superseded", "discarded")
 TWO_SCRIPTS = {"first.py": b"print(1)\r\n", "second.sh": b"echo 2\n"}
 
 

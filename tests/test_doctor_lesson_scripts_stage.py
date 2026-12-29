@@ -160,5 +160,6 @@ def test_the_handler_holds_the_heading_once_and_names_the_printed_banner(tmp_pat
     for cause in ("a listed file that is missing", "a file the lesson does not list",
                   "an entry outside the lesson's own folder", "a folder with no lesson",
                   "a linked or misnamed folder", "two lesson files with one id",
-                  "a lesson that cannot be read", "a folder whose lesson has landed or was superseded"):
+                  "a lesson that cannot be read",
+                  "a folder whose lesson has landed, was superseded or was discarded"):
         assert cause in section

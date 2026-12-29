@@ -27,7 +27,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 # measures the floors and writes these three numbers.
 PLAN_FLOOR_PIN = 63684
 RUN_FLOOR_PIN = 88951
-BACKLOG_FLOOR_PIN = 55338
+BACKLOG_FLOOR_PIN = 55489
 
 REPIN_HINT = "Cut the text, or re-pin from the plugin repo root: python -B tools/repin_floor.py"
 MAX_LINE_LENGTH = 200

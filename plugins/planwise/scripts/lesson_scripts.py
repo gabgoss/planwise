@@ -12,8 +12,8 @@ adds one entry per file to the lesson's `scripts:` list. The same write adds the
 the `captured-scripts:` record of the lesson, which `capture_record.py` defines. Every
 refusal runs before the first write, and one refused source refuses the whole call:
 
-  * the lesson is missing, has two files, cannot be read, or already landed
-    (`rule`, `applied` or `superseded`);
+  * the lesson is missing, has two files, cannot be read, or has a final status
+    (`rule`, `applied`, `superseded` or `discarded`);
   * `Archive/` exists and cannot be listed;
   * the `captured-scripts:` record holds a line that --attach does not write;
   * the lesson's folder is a link, resolves outside `Scripts/`, or holds anything
@@ -42,7 +42,8 @@ before the first delete, and `--dry-run` runs the same refusals:
   * the lesson's list needs an edit and cannot be written;
   * no lesson file matches the id, unless `--discard` is given;
   * the lesson cannot be read, unless `--discard` is given;
-  * its `status:` is not `rule`, `applied` or `superseded`, unless `--discard` is given;
+  * its `status:` is not `rule`, `applied`, `superseded` or `discarded`, unless
+    `--discard` is given;
   * the folder holds a file that the lesson does not list, unless `--discard` is given.
 
 `--discard` is the user's explicit choice to drop a script that never landed.
@@ -56,7 +57,8 @@ never prints `DETACHED:`. The list is edited then too, so it matches the disk.
     DRIFT missing-file           the lesson lists a file that is not on disk
     DRIFT unlisted-file          the folder holds a file the lesson does not list
     DRIFT orphan-folder          no lesson matches the folder's id
-    DRIFT landed-folder-present  the lesson landed or was superseded; detach it
+    DRIFT landed-folder-present  the lesson landed, was superseded or was discarded;
+                                 detach it
     DRIFT bad-entry              the lesson lists a path outside its own folder
     DRIFT bad-folder             `Scripts/` or a lesson folder is a link, has the wrong
                                  name, or holds a subfolder or a link
@@ -129,7 +131,7 @@ SCRIPTS_DIR = "Scripts"
 LIST_KEY = "scripts:"
 # The only statuses whose folder --detach deletes without --discard, and the
 # statuses that --attach refuses.
-DETACHABLE = ("rule", "applied", "superseded")
+DETACHABLE = ("rule", "applied", "superseded", "discarded")
 
 _LESSON_ARG_RE = re.compile(r"LL-([0-9]+)")
 _LESSON_NAME_RE = re.compile(r"LL-\d", re.IGNORECASE)
@@ -854,7 +856,7 @@ def _attach(lessons_dir: Path, lesson_id: int, sources: list, dry_run: bool) -> 
         return _refuse(f"{paths[0]} cannot be read, so its {LIST_KEY} list cannot be edited: {lesson.problem}")
     if lesson.status in DETACHABLE:
         return _refuse(f"{lid} is {lesson.status!r}, and the next --detach would delete the new file; "
-                       "attach it to a lesson that has not landed")
+                       "attach it to a lesson with no final status")
     folder = _folder(lessons_dir, lesson_id)
     problem = location_problem(lessons_dir, folder)
     if problem is None and _on_disk(folder):
