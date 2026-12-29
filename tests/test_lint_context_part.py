@@ -1845,6 +1845,10 @@ class TestMetaFolder(PartCase):
         self.assertEqual(reports, ["-Discovery-", "-GateLint-", "-Review-"])
         paths = [self.meta / f"FXP-META{name}" for name in names]
         paths += [self.meta / "Reviews" / f"FXP-META{name}2026-12-01.md" for name in reports]
+        # The review agent splits a fact sheet that is too long to read.
+        agent = (PLUGIN_ROOT / "agents" / "review-discovery.md").read_text(encoding="utf-8")
+        self.assertIn("{stem}-Part-{N}-{Topic}.md", agent)
+        paths.append(self.meta / "Reviews" / "FXP-META-Discovery-2026-12-01-Part-2-Anchors.md")
         for path in paths:
             self.write(path, "# Review\n\n## Verdicts\n")
         for stage in ("design", "ratified"):

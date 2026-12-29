@@ -613,8 +613,8 @@ def _plan_file_re(abbrev: str) -> re.Pattern:
     date = r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[-.][0-9]+)?"
     return re.compile(
         rf"{re.escape(abbrev)}-META-(?:Release-Review(?:\.{date})?|(?:Review|GateLint|Discovery)-{date}"
-        r"|(?:Master-Plan|S[0-9]+[a-z]?-(?:Sprint-Plan|Sprint-Signoff"
-        r"|[0-9]+[a-z]?-(?:Orchestration|Recovery|[0-9]+[a-z]?-(?:Opus|Sonnet|Haiku)-.+)))(?:-Part-[0-9]+-.+)?)\.md"
+        r"|Master-Plan|S[0-9]+[a-z]?-(?:Sprint-Plan|Sprint-Signoff"
+        r"|[0-9]+[a-z]?-(?:Orchestration|Recovery|[0-9]+[a-z]?-(?:Opus|Sonnet|Haiku)-.+)))(?:-Part-[0-9]+-.+)?\.md"
     )
 
 
