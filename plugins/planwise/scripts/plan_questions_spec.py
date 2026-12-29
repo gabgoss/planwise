@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 
 from markdown_parser import split_row_cells
 from plan_question_types import (
+    FILE_NAME,
     REASON,
     WORD_ENDS,
     WORD_STARTS,
@@ -45,6 +46,7 @@ from plan_question_types import (
     section_of,
     text_of,
     texts_of,
+    titles_of,
     within,
     without_answers,
     words_of,
@@ -90,6 +92,20 @@ def _quote(item: dict) -> tuple[str, str]:
     source = item.get("source") if isinstance(item.get("source"), dict) else {}
     path, part = text_of(source, "path"), part_of(source)
     return path, "" if part.lstrip().startswith("#") else part.strip().removeprefix('"').removesuffix('"')
+
+
+def _named_part(text: str, names: list[str]) -> tuple[str, str]:
+    """(the words in front of it, the name) of the part that a text names, with or without the marks of a heading.
+
+    `names` holds the headings that may be meant. The name is empty when the text names none of them, and a text in quotes names none.
+    """
+    if text.lstrip().startswith('"'):
+        return "", ""
+    for start, end in [(0, 0), *(mark.span() for mark in re.finditer(r"#+", text))]:
+        words = words_of(text[end:])
+        if name := next((name for name in names if words and words_of(name) == words), ""):
+            return text[:start].strip(" `*"), name
+    return "", ""
 
 
 def _statement(subject: Subject, item: dict) -> str:
@@ -154,11 +170,12 @@ def _uncovered_source(subject: Subject) -> list[Hit]:
                 hits.append(hit_of(spec, qid, about, {"unit": f"{texts[0]}{more}"}, needs_reason))
                 answered |= set(left)
 
-        def named_by(part, units=units, below=below):
+        def named_by(part, text=text, units=units, below=below):
             """The units of a part: those of a heading, or those of the quoted words."""
             part = part.strip()
-            quoted = set() if part.startswith("#") else _covered(units, part.removeprefix('"').removesuffix('"'))
-            return quoted or below(part.strip("#"))
+            if heading := _named_part(part, titles_of(text))[1]:
+                return below(heading)
+            return set() if part.startswith("#") else _covered(units, part.removeprefix('"').removesuffix('"'))
 
         left_to = {unit: row["left_to"] for row in rows if is_text(row.get("left_to")) and full_path(row["path"]) == full_path(path)
                    for unit in (named_by(part_of(row)) if part_of(row) else units)}
@@ -220,16 +237,20 @@ def _meets(form: str, record: dict) -> bool | None:
 
 
 def _results(answer: str) -> list[tuple[list[str], str]]:
-    """(the facts in front of it, the form of `expect`) for each `holds when` of an answer. The form is empty when it is none."""
+    """(the facts in front of it, the form of `expect`) for each `holds when` of an answer. The form is empty when it is none.
+
+    A comma, `and` or `or` joins two facts, and a result speaks of the facts of its own sentence.
+    """
     from scaffold_plan import EXPECT_RE
 
-    found, says = [], re.compile(r"((?:\{fact:[^{}]+\}[^{};]*?)*)\bholds when\s+")
+    fact, joined = r"\{fact:[^{}]+\}", r"[\s`]*(?:,(?:\s*(?:and|or)\b)?|(?:and|or)\b)[\s`]*"
+    found, says = [], re.compile(rf"((?:{fact}{joined})*{fact}(?:(?![.!?]\s|\n\s*\n)[^{{}};])*?)?\bholds when\s+")
     match = says.search(answer)
     while match:
         behind = says.search(answer, match.end())
         # A quoted text may run over the next result, and `same as {fact:<id>}` may stand in front of one.
         form = EXPECT_RE.match(answer, match.end(), behind.start() if behind else len(answer)) or EXPECT_RE.match(answer, match.end())
-        found.append((re.findall(r"\{fact:([^{}]+)\}", match[1]), form[0] if form else ""))
+        found.append((re.findall(r"\{fact:([^{}]+)\}", match[1] or ""), form[0] if form else ""))
         match = says.search(answer, form.end()) if form else behind
     return found
 
@@ -356,13 +377,19 @@ def _design_parts(subject: Subject) -> list[tuple[Design, Part]]:
     return [(design, part) for design in designs for part in design.parts]
 
 
-def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[Design, Part]]) -> list[tuple[Design, Part]]:
-    """The design parts that a task builds: a change names it in `design`, or an item of the task names or quotes it.
+def _designs_in(front: str, designs: list[Design]) -> list[Design]:
+    """The designs that the words in front of a heading name, by a path or by its end. Words that name no file leave all of them open."""
+    for name in (front, *FILE_NAME.findall(front)) if front else ():
+        if found := [design for design in designs if design.stands_for(name)] or [design for design in designs if design.ends_in(name)]:
+            return found
+    return [] if FILE_NAME.search(front) else designs
 
-    A change names a part by its heading alone, or behind the path of its design.
-    """
-    built = [(file.strip(), heading.strip("# ")) for change in rows_of(task.row, "changes") if is_text(change.get("design"))
-             for file, mark, heading in [change["design"].partition("#") if "#" in change["design"] else ("", "", change["design"])]]
+
+def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[Design, Part]]) -> list[tuple[Design, Part]]:
+    """The design parts that a task builds: a change names it in `design`, or an item of the task names or quotes it."""
+    names, designs = [part.name for _design, part in parts], [design for design, _part in parts]
+    built = [(_designs_in(front, designs), name) for change in rows_of(task.row, "changes")
+             for front, name in [_named_part(text_of(change, "design"), names)] if name]
     paths = [out["path"] for out in rows_of(task.row, "outputs") if is_text(out.get("path"))]
     items = []
     for item in rows_of(spec, "items"):
@@ -371,12 +398,12 @@ def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[Design, Part]]) -> lis
             items.append(item)
     found = []
     for design, part in parts:
-        named = any(words_of(heading) == words_of(part.name) and (not file or design.stands_for(file)) for file, heading in built)
+        named = any(words_of(name) == words_of(part.name) and design in meant for meant, name in built)
         for item in items:
             source, quote = _quote(item)
             if source and design.stands_for(source):
-                heading = "" if quote else item["source"].get("part") or ""
-                named = named or words_of(heading) == words_of(part.name) or within(words_of(quote), words_of(part.text))
+                heading = _named_part(text_of(item["source"], "part"), [part.name])[1]
+                named = named or bool(heading) or within(words_of(quote), words_of(part.text))
         if named:
             found.append((design, part))
     return found

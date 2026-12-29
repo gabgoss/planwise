@@ -3520,6 +3520,12 @@ def _lint_costs(effect, where, errors, plan):
             errors.append(f"{where}: '{key}' is in {unit}, and the plan counts its costs in {first}; one plan uses one unit, got {_quoted(cost)}")
 
 
+def _is_output(word, path, up):
+    """A word names an output of a task: by its path, by the end of its path, or by the path of a file in it."""
+    key, own = _file_key(word, up), _file_key(path, up)
+    return _below(key, own) is not None or (f"/{own}".endswith(f"/{key}") and _same_file(word, path, up))
+
+
 def _step_files(task, number, up):
     """The outputs of a task that a step reads or names in a command. A step that names none stands for all of them."""
     step = _rows(task, "steps")[number - 1]
@@ -3529,9 +3535,9 @@ def _step_files(task, number, up):
 
     def named(path, text):
         # The second test finds a path with a space, and one behind a colon as in `HEAD:docs/rows.md`.
-        return _names_file(text, path, up) or re.search(rf"(?<![\w./\\-]){re.escape(path)}(?![\w-]|[./\\]\w)", text)
+        return any(_is_output(word, path, up) for word in _words_of(text)) or re.search(rf"(?<![\w./\\-]){re.escape(path)}(?![\w-]|[./\\]\w)", text)
 
-    return [p for p in paths if any(named(p, text) for text in texts) or any(_same_file(p, r, up) for r in reads)] or paths
+    return [p for p in paths if any(named(p, text) for text in texts) or any(_is_output(r, p, up) for r in reads)] or paths
 
 
 def _live_checks(task, number, target, up):
@@ -3912,8 +3918,9 @@ _READ = r"(?:read|record|log|report|tak|regard|consider|class|judg|giv|return|yi
 _FILL = rf"(?:(?:it|them|this|that|these|the|a|an|its|their|such|each|every|all|any|in|of|as|for|with|or|bad|{_RECORDS}|{_RESULTS}|mean|average|total)\s+|(?:{_KIND_FORM}|{WRONG_SETTING})\s+){{0,9}}?"
 _UNIT = r"(?:points?|scores?|percent)"
 # What may stand behind a value that alone is the action: its unit, and what the value is for.
-_BEHIND = (rf"(?:\s*%|\s+{_UNIT})?(?:\s+(?:in|for|to|of)\s+(?:it|(?:the|this|that)\s+(?:(?:run|work|task|check|criterion|session|mean|average|total|sum)|{_RESULTS})))*")
-_TAIL = (rf"(?=\W*$|\s+(?:{_UNIT}|in\s+the|for\s+the|to\s+the|for\s+it|of\s+the\s+(?:run|work|task|check)|by|on|or|today)\b|\s*%)")
+_THE = r"(?:the|this|that)"
+_BEHIND = (rf"(?:\s*%|\s+{_UNIT})?(?:\s+(?:in|for|to|of)\s+(?:it|{_THE}\s+(?:(?:run|record|case|work|task|check|criterion|session|mean|average|total|sum)|{_RESULTS})))*")
+_TAIL = (rf"(?=\W*$|\s+(?:{_UNIT}|(?:in|for|to)\s+(?:it|{_THE})|of\s+(?:it|{_THE}\s+(?:run|record|case|work|task|check))|by|on|or|today)\b|\s*%)")
 _ZERO, _FAIL = rf"(?:0(?:\.0+)?(?!\.?\d)|zero){_TAIL}", rf"(?:fail(?:s|ed|ures?)?)(?:\s+(?:runs?|records?|checks?))?{_TAIL}"
 _IS = r"(?:is|are|was|were|means?|equals?|becomes?)\s+(?:then\s+|always\s+|also\s+)?(?:an?\s+|the\s+)?"
 _WORK = r"(?:the|this|that|its)\s+(?:run|work|check|task|test|criterion|session)|it|them"

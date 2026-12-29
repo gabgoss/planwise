@@ -18,6 +18,7 @@ from plan_question_types import (
     FILE_ENDINGS,
     Subject,
     TaskAt,
+    all_tasks,
     checks_of,
     criteria_of,
     is_text,
@@ -28,11 +29,12 @@ from plan_question_types import (
 )
 
 QUIET_OPTIONS = {"-q", "-v", "-x"}
-# Programs whose plain words name targets, so none of them is a path.
-TARGET_RUNNERS = {"make", "gmake", "ninja", "just", "task", "rake"}
-_PYTHON = re.compile(r"python[\d.]*|py")
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
-_PATH = re.compile(rf"\.\.?|(?!\w+://).*[/\\].*|[\w*?.-]+\.(?:{FILE_ENDINGS})(?:::.*)?", re.DOTALL)
+# The words that stand for the whole tree, so at the end of a gate each of them is a lint target.
+WHOLE_TREE = {".", "./", "./..."}
+# One path as a plain word. A word with another sign may set a value, name a page, or turn into an option.
+_PATH = re.compile(rf"(?!-|//|[^:]*:[^:\\/])(?:[A-Za-z]:)?(?:\.\.?|[\w ./\\*?\[\](),+~-]*[/\\][\w ./\\*?\[\](),+~-]*|[\w *?\[\](),+~.-]+\.(?:{FILE_ENDINGS}))(?:::[^$`]*)?")
+# The signs that may stand around a command in a sentence, each with the one that closes it.
+_MARKS = {"`": "`", "'": "'", '"': '"', "(": ")", "\u201c": "\u201d", "\u2018": "\u2019"}
 
 
 @dataclass(frozen=True)
@@ -51,19 +53,27 @@ class Command:
 
 @dataclass(frozen=True)
 class Stage:
-    """The words of one simple command, and whether a redirect sends its output to a file."""
+    """The words of one simple command. `more` says that a redirect writes a file or hands over a typed text, and `takes` that one reads a file."""
 
     words: tuple[str, ...]
-    writes: bool
+    more: bool
+    takes: bool
 
 
 def flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _lines(text: str) -> str:
-    """A command in one spelling. Its line breaks stay, because a new line begins a new command."""
+def _lines(text: str, exact: bool) -> str:
+    """A command in one spelling. Its line breaks stay, because a new line begins a new command. With `exact` its blanks stay too."""
+    if exact:
+        return text.replace("\r\n", "\n").strip()
     return "\n".join(line for part in text.splitlines() if (line := flat(part)))
+
+
+def _has_input(text: str) -> bool:
+    """True for a command with a here-document or a here-string, in which each blank counts."""
+    return "<<" in text
 
 
 # --- The commands of a task ---
@@ -89,7 +99,7 @@ def commands_of(task: TaskAt) -> list[Command]:
     def add(row, about, steps):
         if text := text_of(row, "command"):
             shell = _is_powershell(row, task.row)
-            found.setdefault((_lines(text), shell), Command(text, about, set(), shell)).steps.update(steps)
+            found.setdefault((_lines(text, _has_input(text)), shell), Command(text, about, set(), shell)).steps.update(steps)
 
     for n, at, step in steps_of(task):
         for k, run in enumerate(rows_of(step, "runs")):
@@ -114,7 +124,7 @@ def config_commands(config: dict) -> tuple[list[str], list[str]]:
     return [gate for gate in gates if gate], [text_of(row, "command") for repo in repos for row in rows_of(repo, "generated")]
 
 
-# --- The parts of a command ---
+# --- What is known of a command ---
 
 def stages(text: str, powershell: bool = False) -> list[Stage] | None:
     """The simple commands of a text, or None when a quote or another sign stays open."""
@@ -128,10 +138,10 @@ def stages(text: str, powershell: bool = False) -> list[Stage] | None:
         words = tuple(part.words)
         while words and words[0] in SHELL_KEYWORDS:
             words = words[1:]
-        writes = any(">" in sign and not _is_no_file(sign, target) for sign, target in part.redirects)
+        more = any("<<" in sign or ">" in sign and not _is_no_file(sign, target) for sign, target in part.redirects)
         # A part without a program sets a variable, or stands around other commands, such as `for` and `done`.
-        if writes or part.bare:
-            found.append(Stage(words, writes))
+        if more or part.bare:
+            found.append(Stage(words, more, any(sign.endswith("<") for sign, _target in part.redirects)))
     return found
 
 
@@ -139,60 +149,64 @@ def only_reads(stage: Stage) -> bool:
     """True for a command that the gate linter runs, because it only reads."""
     from lint_verification_gates import _NATIVE_TOOLS, _argv_refusal
 
-    return not stage.writes and (stage.words[0] in _NATIVE_TOOLS or _argv_refusal(stage.words) is None)
+    return bool(stage.words) and not stage.more and (stage.words[0] in _NATIVE_TOOLS or _argv_refusal(stage.words) is None)
 
 
-def _head(subject: Subject, words: tuple[str, ...]) -> tuple[list[str], set[str]]:
-    """(the words that say what a command does, its options): the program, its script, and each plain word that is no path."""
-    from scaffold_plan import SYNTAX_ONLY
-
-    def is_path(word):
-        return bool(_PATH.fullmatch(word) or _NUMBER.fullmatch(word)) or subject.is_folder(word) or subject.text(word) is not None
-
-    def runs_a_script(word):
-        return word in SYNTAX_ONLY or bool(_PYTHON.fullmatch(word))
-
-    head, size = [words[0]], 1
-    if _PYTHON.fullmatch(words[0]):
-        while size < len(words) and words[size].startswith("-") and words[size] != "-m":
-            size += 1
-        end = size + (2 if words[size:size + 1] == ("-m",) else 1)
-        head, size = ["python", *words[size:end]], end
-    for word in words[size:]:
-        if not word.startswith("-") and (words[0] in TARGET_RUNNERS or runs_a_script(head[-1]) or not is_path(word)):
-            head.append(word)
-    return head, {word for word in words[size:] if word.startswith("-")}
-
-
-def _is_gate(subject: Subject, stage: Stage, gates: list[Stage]) -> bool:
-    """True for a gate of the config, also over other paths. Another option can make it write, so only a quiet one may differ."""
-    if stage.writes:
+def _is_folder(subject: Subject, word: str) -> bool:
+    """True for the bare name of a folder that stands on the disk or that an output of the plan creates."""
+    if not re.fullmatch(r"\w[\w.-]*", word):
         return False
-    head, options = _head(subject, stage.words)
-    for gate in gates:
-        named, own = _head(subject, gate.words)
-        if stage.words == gate.words or head == named and options <= own | QUIET_OPTIONS and {word for word in own if word.startswith("--")} <= options:
+    made = [path for task, _new in all_tasks(subject.spec)
+            for path in (*texts_of(task.row, "outputs"), *(text_of(out, "path") for out in rows_of(task.row, "outputs") if out.get("action") != "delete"))]
+    return any(path.replace("\\", "/").removeprefix("./").startswith(f"{word}/") for path in made) or subject.is_folder(word)
+
+
+def _is_gate(subject: Subject, stage: Stage, gate: Stage) -> bool:
+    """True when a command is this gate of the config, over the same paths or over other ones.
+
+    The words of the gate stand in front in their order. Behind them only a quiet option or a path may stand. A bare word may be a
+    target or a subcommand with the name of a folder. So it counts as a folder only where the gate ends in a word for the whole
+    tree, which shows that paths stand there. Paths may then also take the place of that word.
+    """
+    if stage.more or stage.takes:
+        return False
+    if stage.words == gate.words:
+        return True
+    tree = len(gate.words) > 1 and gate.words[-1] in WHOLE_TREE
+    front = gate.words[:-1] if tree else gate.words
+    behind = [word for word in stage.words[len(front):] if word not in QUIET_OPTIONS]
+    return (stage.words[:len(front)] == front and (bool(behind) or not tree)
+            and all(word in WHOLE_TREE or _PATH.fullmatch(word) or tree and _is_folder(subject, word) for word in behind))
+
+
+def _is_made(text: str, maker: str) -> bool:
+    """True when the `made_by` of an output is this command, or holds it as a phrase that does not go on behind it."""
+    exact = _has_input(text)
+    text, maker = _lines(text, exact), _lines(maker, exact)
+    for found in re.finditer(re.escape(text), maker):
+        before, behind = maker[:found.start()], maker[found.end():]
+        mark = _MARKS.get(before[-1:])
+        if mark and behind.startswith(mark):
+            if not re.search(r"[\w$./\\=-]$", before[:-1]) and re.match(r"[.,;:!?)]*(?:\s(?!\s*[<>|&])|\Z)", behind[1:]):
+                return True
+        elif (not before or before[-1] == "\n" or before[-1] == " " and (" " in text or before.endswith(": "))) and re.match(
+                r"[,;]+(?:\s|\Z)|[.:!?]?\Z" + ("" if exact else r"|\n"), behind):
             return True
     return False
 
 
-def _is_made(subject: Subject, stage: Stage, maker: str) -> bool:
-    """True when the `made_by` of an output holds this command, or the same one with fewer or more words."""
-    said = " ".join(stage.words)
-    if (len(stage.words) > 1 or _PATH.fullmatch(said)) and f" {said} " in f" {flat(maker)} ":
-        return True
-    return any(set(own.words) <= set(stage.words) or set(stage.words) <= set(own.words) for own in stages(maker) or []
-               if own.words and stage.words and _head(subject, own.words)[0] == _head(subject, stage.words)[0])
-
-
 def is_unknown(subject: Subject, command: Command, makers: list[str], config: Callable[[], tuple[list[str], list[str]]]) -> bool:
     """True when nothing says what a command does: it does more than read, no output names it, and the config does not know it."""
+    if any(_is_made(command.text, maker) for maker in makers):
+        return False
     parts = stages(command.text, command.powershell)
-    if parts is None:
-        return not any(command.flat == flat(maker) for maker in makers)
-    left = [stage for stage in parts if not (stage.words and only_reads(stage)) and not any(_is_made(subject, stage, maker) for maker in makers)]
-    if not left:
+    left = None if parts is None else [stage for stage in parts if not only_reads(stage)]
+    if left == []:
         return False
     gates, generated = config()
-    known = [stage for gate in gates for stage in stages(gate) or [] if stage.words]
-    return _lines(command.text) not in map(_lines, (*gates, *generated)) and not all(stage.words and _is_gate(subject, stage, known) for stage in left)
+    exact = _has_input(command.text)
+    if _lines(command.text, exact) in [_lines(known, exact) for known in (*gates, *generated)]:
+        return False
+    # A gate of several commands is known by its whole text only.
+    single = [found[0] for gate in gates if (found := stages(gate, command.powershell)) and len(found) == 1 and found[0].words and not found[0].more and not found[0].takes]
+    return left is None or not all(any(_is_gate(subject, stage, gate) for gate in single) for stage in left)

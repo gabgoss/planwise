@@ -365,10 +365,12 @@ def test_only_a_command_that_the_gate_linter_runs_counts_as_read_only(project, c
 
 
 @pytest.mark.parametrize("command,expected", [
-    ("python -m pytest -q", False), ("python -m pytest -q tests/test_rows.py", False), ("ruff check docs", False), ("make lint", False),
-    ("ruff check --fix docs", True), ("ruff format docs", True), ("python -m build", True), ("make send", True), ("python tools/render.py", False),
+    ("python -m pytest -q", False), ("python -m pytest -q tests/test_rows.py", False), ("ruff check docs/", False), ("ruff check docs", True), ("make lint", False),
+    ("ruff check --fix docs/", True), ("ruff format docs", True), ("python -m build", True), ("make send", True), ("python tools/render.py", False),
     ("ruff check gone", True), ("ruff check docs/new.md .", False), ("make lint send", True), ("make lint -v send", True), ("python -m pytest -q publish", True),
-    ("ruff check docs\npython -m pytest -q", False), ("ruff check docs\nmake send", True), ("ruff check docs > x.md", True),
+    ("ruff check docs/\npython -m pytest -q", False), ("ruff check docs/\nmake send", True), ("ruff check docs/ > x.md", True), ("ruff check < x.md", True),
+    ("ruff check -q docs/", False), ("ruff -q check docs/", True), ("make lint DEST=/srv", True), ("ruff check $(make send)/a.md", True), ("ruff check @a/b.txt", True),
+    ("ruff check ssh://a/b", True), ("ruff check {--fix,a/b}", True), ("python -m pytest -q tests/test_rows.py::test_a[1]", False),
 ])
 def test_a_gate_of_the_config_owes_no_unknown_command(project, command, expected):
     add_file("docs/rows.md", "")
@@ -381,20 +383,39 @@ def test_a_gate_of_the_config_owes_no_unknown_command(project, command, expected
 
 @pytest.mark.parametrize("gate,command,expected", [
     ("make", "make", False), ("make", "make deploy", True), ("make", "make data", True), ("make test", "make test deploy", True),
-    ("python tools/suite.py", "python -B tools/suite.py data", False), ("python tools/suite.py", "python tools/suite.py publish", True),
+    ("python tools/suite.py", "python -B tools/suite.py", True), ("python tools/suite.py", "python tools/suite.py data/", False), ("python tools/suite.py", "python tools/suite.py publish", True),
     ("python tools/suite.py", "python tools/publish.py", True), ("bash tools/test.sh", "bash tools/test.sh data/rows.csv", False),
     ("bash tools/test.sh", "bash tools/deploy.sh", True), ("uv run python tools/a.py", "uv run python tools/b.py", True),
-    ("uv run python tools/a.py", "uv run python tools/a.py", False), ("pytest > log.txt", "pytest > log.txt", False), ("pytest -n 4", "pytest -n 4 data", False),
+    ("uv run python tools/a.py", "uv run python tools/a.py", False), ("pytest > log.txt", "pytest > log.txt", False), ("pytest -n 4", "pytest -n 4 data/", False), ("pytest -n 4", "pytest -n 4 data", True),
+    ("yarn test", "yarn build", True), ("npm run test", "npm run docs", True), ("cargo test", "cargo build", True), ("yarn test", "yarn test", False),
+    ("uv run tools/check.py", "uv run tools/deploy.py", True), ("go run ./cmd/lint", "go run ./cmd/deploy", True), ("npx tsx a/lint.ts", "npx tsx a/deploy.ts", True),
+    ("python -W ignore tools/lint.py", "python -W ignore tools/deploy.py", True), ("uv run tools/check.py", "uv run tools/check.py data/", False),
+    ("ruff check .", "ruff check data", False), ("ruff check .", "ruff check billing", False), ("ruff check .", "ruff check billing data/rows.csv", False),
+    ("ruff check .", "ruff check later", True), ("ruff check .", "ruff check old", True), ("ruff check .", "ruff check", True), ("ruff check .", "ruff check -q", True),
+    ("ruff check .", "ruff check --fix data", True), ("ruff . check", "ruff data check", True), ("go vet ./...", "go vet ./data/", False),
+    ("make a && make b", "make a && make b", False), ("make a && make b", "make a", True), ("python -", "python - <<E\nx\nE", True), ("python -", "python - <<< x", True),
 ])
 def test_another_target_script_or_subcommand_than_that_of_the_gate_owes_unknown_command(project, gate, command, expected):
+    for folder in ("test", "build", "docs", "cmd/lint", "cmd/deploy"):
+        Path(folder).mkdir(parents=True)
+    add_file("docs/rows.md", "")
     config = {"build_commands": {"test": gate}}
-    assert bool(owes("unknown-command", step(runs=[{"command": command}]), config=config)) is expected
+    makers = {"outputs": [{"path": "billing/rows.py", "action": "create"}, {"path": "old/rows.py", "action": "delete"}, {"path": "later.md", "action": "create"}]}
+    assert bool(owes("unknown-command", makers, step(runs=[{"command": command}]), config=config)) is expected
 
 
 @pytest.mark.parametrize("made_by,command,expected", [
-    (REPORT, REPORT, False), ("python tools/report.py", REPORT, False), (f"step 1: {REPORT}", REPORT, False), ("tools/run.sh all", "tools/run.sh all", False),
+    (REPORT, REPORT, False), ("python tools/report.py", REPORT, True), (REPORT, "python tools/report.py", True), (f"step 1: {REPORT}", REPORT, False), ("tools/run.sh all", "tools/run.sh all", False),
     ("make", "make deploy", True), ("make report", "make", True), ("python tools/report.py", "python tools/report.pyc", True),
-    (REPORT, f"{REPORT}\nrm -rf out", True), (REPORT, f"{REPORT} > docs/report.md", False), ("cp a.md b.md", "cp c.md d.md", True),
+    (REPORT, f"{REPORT}\nrm -rf out", True), (REPORT, f"{REPORT} > docs/report.md", True), ("cp a.md b.md", "cp c.md d.md", True),
+    ("grep a b > f.md", "grep a b > g.md", True), ("grep a b > f.md", "grep a b > f.md", False), ("python a.py > f.md", "python a.py", True), ("python a.py >f.md", "python a.py", True),
+    ("sort a.md", "sort a.md > b.md", True), ("the task's `python tools/a.py`", "python tools/a.py", False), ("python tools/a.py, then sorted", "python tools/a.py", False),
+    ("It runs 'python  tools/a.py'.", "python tools/a.py", False), ("`python tools/a.py` in step 1", "python tools/a.py", False), ("`python tools/a.py` > f.md", "python tools/a.py", True),
+    ("cp a.md,b.md c", "cp a.md", True), ("python tools/a.py; python tools/b.py", "python tools/a.py", False), ("python tools/a.py && rm x", "python tools/a.py", True),
+    ("make report", "report", True), ("step 1: report", "report", False), ("python tools/a.py\npython tools/b.py", "python tools/b.py", False), ("grep 'a b' x", "grep 'a b", True),
+    ("python - <<E\nprint(1)\nE", "python - <<E\nprint(1)\nE", False), ("python - <<E\nprint(1)\nE", 'python - <<E\nos.remove("x")\nE', True),
+    ("python - <<E\nif a:\n  b\n  c\nE", "python - <<E\nif a:\n  b\nc\nE", True), ("python - <<E\na\nb\nE", "python - <<E\na\nE", True), ("python - <<< a", "python - <<< b", True),
+    ("python - <<E\na\nE", "python -", True), ("python - <<E\r\na\r\nE\r\n", "python - <<E\na\nE", False),
 ])
 def test_an_output_covers_the_command_that_makes_it_and_no_other_one(project, made_by, command, expected):
     task = {**step(runs=[{"command": command}]), **output("docs/report.md", made_by=made_by)}
@@ -406,6 +427,10 @@ def test_a_command_is_read_in_the_shell_that_its_task_names(project):
     assert owes("unknown-command", step(runs=[run]))
     assert owes("unknown-command", step(runs=[{**run, "shell": "powershell"}])) == {}
     assert owes("unknown-command", {**step(runs=[run]), "shell": "pwsh"}) == {}
+    backslash = {**step(runs=[{"command": r"python tools\a.py --out docs\b.md"}]), "shell": "powershell"}
+    assert owes("unknown-command", {**backslash, **output("docs/b.md", made_by=r"python tools\a.py --out docs\b.md")}) == {}
+    assert owes("unknown-command", backslash, config={"build_commands": {"test": r"python tools\a.py --out docs\b.md"}}) == {}
+    assert owes("unknown-command", {**step(runs=[{"command": r"tools\lint.ps1 docs\b.md"}]), "shell": "pwsh"}, config={"build_commands": {"lint": r"tools\lint.ps1"}}) == {}
 
 
 def test_a_check_takes_its_command_from_the_claim_that_it_cites(project):
@@ -528,13 +553,56 @@ def test_a_part_that_the_file_does_not_hold_owes_read_size_unless_a_task_makes_i
     task = step(reads=[{"path": "guide.md", "part": "## Days"}])
     words = owes("read-size", task)[f"{FIRST}.steps[0].reads[0]"].words
     assert "## Days stands nowhere in the file" in words and "## Totals ~" in words
-    for maker in (output("guide.md", "edit", holds=[{"name": "## Days"}]), {**output("guide.md", "edit"), "changes": [{"kind": "add", "new": "## Days\n\nA day."}]}):
+    for maker in (output("guide.md", "edit", holds=[{"name": "## Days"}]), {**output("guide.md", "edit"), "changes": [{"kind": "add", "new": "## Days\n\nA day.", "step": 1}]}):
         assert owes("read-size", maker, task) == {}
-        assert owes("read-size", {**maker, **task}) == {}
+        assert owes("read-size", {**maker, **task}), "a read of step 1 comes before each change of its task"
+        assert owes("read-size", {**maker, "steps": [{"text": "Add it."}, *task["steps"]]}) == {}
+        assert owes("read-size", task, maker), "a later task makes it"
     assert owes("read-size", output("other.md", holds=[{"name": "## Days"}]), task)
     assert owes("read-size", step(reads=[{"path": "guide.md", "part": "## Days", "use": "search"}])) == {}
     project("**Verdict:** accepted\n", "r.md")
     assert owes("go-on-values", step(reads=[{"path": "r.md", "part": "## Days"}]))
+
+
+@pytest.mark.parametrize("maker,expected", [
+    ({"changes": [{"kind": "add", "new": "Make a list of days"}]}, True), ({"changes": [{"kind": "add", "new": "## Days of rest\n\nA day."}]}, True),
+    ({"changes": [{"kind": "add", "new": "Add it below ## Days here"}]}, False), ({"changes": [{"kind": "remove", "old": "## Days"}]}, True),
+    ({"changes": [{"kind": "design", "new": "A list of days"}]}, False), ({"changes": [{"kind": "add"}]}, False), ({}, False),
+    (output("guide.md", "edit", holds=[{"name": "## Rows"}]), True), (output("guide.md", "edit", holds=[{"name": "Days"}]), False),
+    (output("guide.md", "edit", holds=[{"name": "## Days of rest"}]), True), (output("guide.md", "delete"), True), (output("./"), False), (output("docs/"), True),
+])
+def test_an_earlier_task_makes_a_part_by_its_heading_and_not_by_a_word_of_a_sentence(project, maker, expected):
+    project(ROWS, "guide.md")
+    read = step(reads=[{"path": "guide.md", "part": "## Days"}])
+    assert bool(owes("read-size", {**output("guide.md", "edit"), **maker}, read)) is expected
+    add_file("docs/guide.md", ROWS)
+    assert bool(owes("read-size", maker, step(reads=[{"path": "docs/guide.md", "part": "## Days"}]))) is (maker.get("outputs", [{}])[0].get("path") not in ("./", "docs/"))
+
+
+def test_only_an_earlier_step_of_the_same_task_makes_the_part_that_a_step_reads(project):
+    project(ROWS, "guide.md")
+    steps = [{"text": "Add it."}, {"text": "Read it.", "reads": [{"path": "guide.md", "part": "## Days"}]}, {"text": "End it."}]
+    for number, owed in ((1, False), (2, True), (3, True), (None, False)):
+        change = {"kind": "add", "new": "## Days\n\nA day.", **({"step": number} if number else {})}
+        assert bool(owes("read-size", {**output("guide.md", "edit"), "steps": steps, "changes": [change]})) is owed, number
+        held = {"name": "## Days", **({"from": f"step {number}"} if number else {})}
+        assert bool(owes("read-size", {**output("guide.md", "edit", holds=[held]), "steps": steps})) is owed, number
+
+
+@pytest.mark.parametrize("outputs,expected", [(["guide.md"], False), (["guide.md (a new section)"], False), (["other.md"], True), ([], True), ("guide.md", True)])
+def test_a_task_of_version_1_that_writes_the_file_may_make_the_part(project, outputs, expected):
+    project(ROWS, "guide.md")
+    spec = plan(tasks=[step(reads=[{"path": "guide.md", "part": "## Days"}])])
+    spec["sprints"][0]["sessions"].insert(0, {"number": 0, "spec_version": 1, "tasks": [{"number": 1, "outputs": outputs}]})
+    assert bool(asked(spec, "read-size")) is expected
+
+
+@pytest.mark.parametrize("part,stands", [
+    ("## New", True), ('"first one\n\nsecond two"', True), ('"one second"', True), ("first one second two last", True), ('"second one"', False), ("## Gone", False), ('""', False), ("#", False),
+])
+def test_an_empty_section_and_a_quote_over_two_paragraphs_stand_in_the_file(project, part, stands):
+    project("## New\n## Rows\n\nfirst one\n\n---\n\nsecond two\n\nlast\n", "g.md")
+    assert bool(owes("read-size", step(reads=[{"path": "g.md", "part": part}]))) is not stands
 
 
 @pytest.mark.parametrize("field,reads", [
@@ -633,6 +701,21 @@ def test_destructive_reads_only_the_design_that_the_change_names(project):
         assert bool(asked_of_spec(spec, "destructive")) is owed, named
 
 
+@pytest.mark.parametrize("named,owed", [
+    ("docs/d.md ## Purge job", True), ("d.md ## Purge job", True), ("the part ### Purge job", True), ("`d.md` ## `Purge job`", True), ("docs/d.md, the part ### Purge job", True),
+    ("Purge job", True), ("./docs/d.md#Purge job", True), ("e.md ## Purge job", False), ("d.md ## Sort job", False), ("d.md", False), ("#", False), ("d.md ## Purge", False),
+    ("d.md ## C# export", True), ("C# export", True),
+])
+def test_a_change_names_its_design_part_by_a_short_path_or_behind_a_sentence(project, named, owed):
+    texts = {"Purge job": "It deletes rows.", "Sort job": "It adds rows.", "C# export": "It drops rows."}
+    add_file("docs/d.md", "## Design Parts\n" + "".join(f"\n### {name}\n\n**Kind:** code\n\n{text}\n" for name, text in texts.items()))
+    change = _export(changes=[{"kind": "add", "design": named}])
+    assert bool(asked_of_spec(plan(design=["docs/d.md"], tasks=[change]), "destructive")) is owed
+    if "." not in named and "part" not in named:
+        one = item("D1", source={"path": "docs/d.md", "part": named}, tasks=["LDG-S01-01-01"])
+        assert bool(asked_of_spec(plan(one, design=["docs/d.md"], tasks=[_export()]), "destructive")) is owed
+
+
 def test_the_form_of_a_design_owes_no_uncovered_source(project):
     for kind in pq.KINDS:
         project(f"# Design\n\n## Design Parts\n\n{pq.form(kind)}\n{pq.form_of_design()}")
@@ -668,6 +751,17 @@ def test_quoted_words_that_a_sprint_leaves_to_a_later_plan_are_settled(project):
         assert [about.split('"')[1].split()[0] for about in asked_of_spec(spec, "uncovered-source")] == left, part
 
 
+@pytest.mark.parametrize("part,left", [
+    ("## Totals", ["Draw"]), ("Totals", ["Draw"]), ("`Totals`", ["Draw"]), ("totals ", ["Draw"]), ('"Totals"', ["Draw", "Print", "Mail"]), ("Sort the totals.", ["Draw", "Print", "Mail"]),
+    ("## Sort the totals.", ["Draw", "Print", "Sort", "Mail"]), ("#", ["Draw", "Print", "Sort", "Mail"]), ("## Empty", ["Draw", "Print", "Sort", "Mail"]), ("Empty", ["Draw", "Print", "Sort", "Mail"]),
+])
+def test_a_heading_typed_without_its_mark_leaves_its_whole_section_to_a_later_plan(project, part, left):
+    project("# Wishes\n\n- Draw an empty line.\n\n## Totals\n\n- Print each invoice.\n- Sort the totals.\n- Mail it out.\n\n## Empty\n", "r.md")
+    spec = plan()
+    spec["sprints"][0]["sources"] = [{"path": "r.md", "part": part, "left_to": "the next plan"}]
+    assert [about.split('"')[1].split()[0] for about in asked_of_spec(spec, "uncovered-source")] == left
+
+
 def test_an_answer_that_only_cites_a_fact_or_a_claim_is_an_answer(project):
     decision = item("D1", "Each route is scanned.", tasks=["LDG-S01-01-01"])
     task = criterion("The routes are scanned.", covers=["D1"], items_from="{fact:F1}")
@@ -687,6 +781,11 @@ def test_each_cited_fact_is_compared_with_its_own_result(project):
                         ("{fact:A} and {fact:B}: each holds when exit 0", False)):
         ask = result(runs=runs, text=f"stop; {text}", facts=facts, tasks=["LDG-S01-01-01"])
         assert (ask.missing == ()) is holds, text
+    runs = [{"id": "A", "output": "1", "exit": 0}, {"id": "B", "output": "9", "exit": 0}]
+    for text, holds in (("{fact:B} is only the total. {fact:A} holds when = 1", True), ("{fact:B} is only the total and {fact:A} holds when = 1", True),
+                        ("{fact:B}\n\n{fact:A} holds when = 1", True), ("{fact:A} is v1.5 and holds when = 1", True), ("{fact:A} and {fact:B} hold it, which holds when = 1", False),
+                        ("`{fact:A}`, `{fact:B}` holds when = 1", False), ("{fact:A}, or {fact:B} holds when = 1", False), ("It holds when = 1. See {fact:A} and {fact:B}", False)):
+        assert (result(runs=runs, text=f"stop. {text}", facts=facts, tasks=["LDG-S01-01-01"]).missing == ()) is holds, text
     for text in ("{fact:A} holds when exit 0; {fact:B} holds when it is there", "{fact:C} holds when exit 0; {fact:A}"):
         assert "holds when <result>" in result(runs=runs, text=f"stop; {text}", facts=facts).missing[0], text
 

@@ -86,6 +86,11 @@ class Design:
         about = (self.answers_for, os.path.join(os.path.dirname(self.path), self.answers_for)) if self.answers_for else ()
         return full_path(path) in map(full_path, (self.path, *about))
 
+    def ends_in(self, path: str) -> bool:
+        """True when a path is the end of the one of this file, or of the design to which it holds the answers."""
+        end = os.sep + os.path.normcase(os.path.normpath(path))
+        return any(full_path(own).endswith(end) for own in (self.path, self.answers_for) if own)
+
 
 @dataclass(frozen=True)
 class Subject:
@@ -548,6 +553,11 @@ def files_in(text: str, subject: Subject) -> list[str]:
 
 def full_path(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
+
+
+def titles_of(text: str) -> list[str]:
+    """The headings of a text without their marks."""
+    return [match[2] for line, fenced in read_lines(text) if not fenced and (match := HEADING.match(line))]
 
 
 def section_of(text: str, heading: str) -> str:

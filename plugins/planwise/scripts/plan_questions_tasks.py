@@ -56,6 +56,7 @@ from plan_question_types import (
     steps_of,
     text_of,
     texts_of,
+    titles_of,
     within,
     words_of,
 )
@@ -170,17 +171,24 @@ def _symbol(text: str, name: str) -> str | None:
 
 
 def _part_text(text: str, part: str) -> str | None:
-    """The text of a part: below its heading, around its quoted words, or of its symbol. None when it does not stand there."""
+    """The text of a part: its heading with what stands below, the paragraphs of its quoted words, or its symbol. None when it does not stand there."""
     part = part.strip()
     if part.startswith("#"):
-        title = part.lstrip("#").strip()
-        found = section_of(text, title)
-        return f"{title}\n{found}" if found.strip() else None
+        title = next((title for title in titles_of(text) if words_of(title) == words_of(part) != ""), None)
+        return f"{title}\n{section_of(text, title)}" if title else None
     symbol = re.fullmatch(r"`?([\w.]+)(?:\(.*\))?`?", part)
     if symbol and (found := _symbol(text, symbol[1].rpartition(".")[2])):
         return found
-    words = words_of(part)
-    return next((block for block in re.split(r"\n\s*\n", text) if within(words, words_of(block))), None)
+    words, blocks = words_of(part), [(said, block) for block in re.split(r"\n\s*\n", text) if (said := words_of(block))]
+    if single := next((block for said, block in blocks if within(words, said)), None):
+        return single
+    start = f" {' '.join(said for said, _block in blocks)} ".find(f" {words} ") if words else -1
+    held, at = [], 0
+    for said, block in blocks if start >= 0 else []:
+        if at < start + len(words) and start < at + len(said):
+            held.append(block)
+        at += len(said) + 1
+    return "\n\n".join(held) or None
 
 
 def _table_heads(text: str) -> list[str]:
@@ -468,16 +476,50 @@ def _stands(name: str, text: str) -> re.Match | None:
     return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text)
 
 
-def _is_made(subject: Subject, task: TaskAt, path: str, part: str) -> bool:
-    """True when this task or an earlier one puts a part into a file, by a part of its output or by the text of a change."""
-    tasks, words = [other for other, _new in all_tasks(subject.spec)], words_of(part)
-    for other in tasks[:tasks.index(task) + 1]:
-        for _at, out in _outputs(other):
-            if _speaks_of(path, out["path"], other, task):
-                texts = [text_of(held, "name") for held in rows_of(out, "holds")]
-                texts += [text_of(change, key) for change in rows_of(other.row, "changes") if out["path"] in _homes(other, change) for key in ("new", "after")]
-                if any(within(words, words_of(text)) for text in texts):
+def _puts_in(text: str, part: str) -> bool:
+    """True when a new text holds a part. A heading counts as a line of its own, or in a sentence with its marks."""
+    if not part.strip().startswith("#"):
+        return _part_text(text, part) is not None
+    words, inside = words_of(part), re.findall(r"[^\s#][ \t`\"']*#{1,6}\s+([^#\n]+)", text)
+    return bool(words) and (words in [words_of(name) for name in (text, *titles_of(text))] or any(f"{words_of(name)} ".startswith(f"{words} ") for name in inside))
+
+
+def _may_be_made(subject: Subject, task: TaskAt, number: int, path: str, part: str) -> bool:
+    """False when no earlier task and no step before step `number` puts a part into a file. What the plan leaves open may put it there.
+
+    A task of version 1, an output that is a folder, an output without a named part or change, and a change without its new text leave it open.
+    """
+    from scaffold_plan import path_kind
+
+    for other, new in all_tasks(subject.spec):
+        own = other == task
+        if own and number == 1:
+            return False
+        if not new and _writes(other, path, task):
+            return True
+
+        def is_late(step, own=own):
+            return own and step.isdecimal() and int(step) >= number
+
+        for _at, out in _outputs(other) if new else []:
+            folder = path_kind(out["path"]) == "folder"
+            target = _path(out["path"]).rstrip("/.") + "/" * folder
+            if out.get("action") == "delete" or not (target == "/" or _speaks_of(path, out["path"], other, task) or _speaks_of(target, path, task, other)):
+                continue
+            parts, changes = rows_of(out, "holds"), [change for change in rows_of(other.row, "changes") if out["path"] in _homes(other, change)]
+            if folder or not parts and not changes:
+                return True
+            for held in parts:
+                origin = re.match(r"\s*step\s+(\d+)", text_of(held, "from"))
+                if _puts_in(text_of(held, "name"), part) and not is_late(origin[1] if origin else ""):
                     return True
+            for change in changes:
+                texts = [change[key] for key in ("new", "after") if is_text(change.get(key))]
+                vague = change.get("kind") == "design" or not texts and change.get("kind") != "remove"
+                if (vague or any(_puts_in(text, part) for text in texts)) and not is_late(str(change.get("step"))):
+                    return True
+        if own:
+            return False
     return False
 
 
@@ -506,7 +548,7 @@ def _read_size(subject: Subject) -> list[Hit]:
                     continue
                 evidence = {"file": read["path"], "n": str(n)}
                 if part is None:
-                    if not _is_made(subject, task, read["path"], read["part"]):
+                    if not _may_be_made(subject, task, n, read["path"], read["part"]):
                         hits.append(hit_of(subject.spec, "read-size", f"{at}.reads[{k}]", {**evidence, slot: f"The part {read['part']} stands nowhere in the file: "
                                     f"{_heading_sizes(text, model)}."}, needs_reason))
                     continue
@@ -575,8 +617,7 @@ def _named_targets(subject: Subject, task: TaskAt, own_step: int, sentence: str)
 
 def _section_like(text: str, heading: str) -> str:
     """The text of the section with this heading, or with this number in front of its heading."""
-    titles = [match[2] for line, fenced in read_lines(text) if not fenced and (match := HEADING.match(line))]
-    words = words_of(heading)
+    titles, words = titles_of(text), words_of(heading)
     title = next((title for title in titles if words_of(title) == words), None)
     title = title or next((title for title in titles if f"{words_of(title)} ".startswith(f"{words} ") or f"{words} ".startswith(f"{words_of(title)} ")), None)
     return section_of(text, title) if title else ""
@@ -677,7 +718,7 @@ def _neighbor(name: str, known: list[str]) -> str:
 
 def _labels(text: str) -> list[str]:
     """The headings and the first cells of the table rows of a text."""
-    return [match[2] for line, fenced in read_lines(text) if not fenced and (match := HEADING.match(line))] + _first_cells(text)
+    return titles_of(text) + _first_cells(text)
 
 
 def _shared_number(subject: Subject) -> list[Hit]:

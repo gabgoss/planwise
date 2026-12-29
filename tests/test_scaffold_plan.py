@@ -3154,8 +3154,22 @@ def test_a_publish_tests_each_check_of_the_live_step_before_it():
     # The live step names the module or the notes, and the push sends the notes. A longer path that holds the name of an output is none.
     notes = "git push origin docs/parse-notes.md"
     for named, owed in (("src/orchard/parse.py", 0), ("./src/orchard/parse.py", 0), ("docs/parse-notes.md", 2), ("HEAD:docs/parse-notes.md", 2),
-                        ("xsrc/orchard/parse.py", 2), ("src/orchard/parse.py.bak", 2), ("old/src/orchard/parse.pyc", 2)):
+                        ("xsrc/orchard/parse.py", 2), ("src/orchard/parse.py.bak", 2), ("old/src/orchard/parse.pyc", 2), ("old/src/orchard/parse.py docs/parse-notes.md", 2), ("old/docs/parse-notes.md src/orchard/parse.py", 0),
+                        ("orchard/parse.py", 0), ("parse-notes.md", 2), ("--out=docs/parse-notes.md", 2)):
         assert len(lint(notes, f"python tools/grade.py {named}")) == owed, named
+
+
+def test_a_step_names_an_output_by_its_path_and_not_by_that_of_a_copy(tmp_path):
+    task = {"outputs": [{"path": "docs/rows.md"}, {"path": "docs/b.md"}, {"path": "pages/"}, {"path": "Outputs/note.md"}]}
+    up = {"site": sp.Site(tmp_path, None, []), "plan": {}, "sprint": {"number": 1, "name": "Rows"}, "session": {"number": 2, "name": "Sort"}, "folder": None, "task": task}
+    paths = [out["path"] for out in task["outputs"]]
+    for text, named in (("cat old/docs/rows.md docs/b.md", ["docs/b.md"]), (f"cat {tmp_path.as_posix()}/docs/rows.md", ["docs/rows.md"]), ("cat /srv/docs/rows.md", paths),
+                        ("cat rows.md", ["docs/rows.md"]), (r"cat docs\rows.md", ["docs/rows.md"]), ("cat pages/a.md", ["pages/"]), ("cat old/pages/a.md", paths),
+                        ("git show HEAD:docs/rows.md", ["docs/rows.md"]), ("cat Session-02-Sort/Outputs/note.md", ["Outputs/note.md"]), ("cat Session-01-Sort/Outputs/note.md", paths)):
+        assert sp._step_files({**task, "steps": [{"runs": [{"command": text}]}]}, 1, up) == named, text
+        read = text.split()[-1]
+        if "HEAD" not in text:
+            assert sp._step_files({**task, "steps": [{"reads": [{"path": read}]}]}, 1, up) == named, read
 
 
 def test_no_wrong_value_of_a_step_or_an_effect_ends_in_a_traceback(orchard):
@@ -3885,7 +3899,8 @@ FAIR = ("Missing: run it again. Empty: run it again. Double: keep the first one.
     "A run with a wrong setting counts as 0", "A record counts as 0 when it is empty", "a missing record becomes 0", "Missing or empty: 0",
     "empty: value 0", "empty: give it 0 points", "empty: as 0", "For a missing record, use 0", "An empty record gives a score of 0", "missing: treated as 0",
     "empty: 0 points", "missing -> zero points", "empty: 0%", "empty: 0 %", "empty: 0.0", "empty: 0.00 points", "An empty record counts as 0.0", "missing: a score of 0.0",
-    "empty: 0 for the run", "empty: 0 percent in the mean",
+    "empty: 0 for the run", "empty: 0 percent in the mean", "empty: zero for this case", "empty: 0 for that record", "empty: 0 for the record", "empty: 0 in this mean",
+    "empty: 0 to it", "An empty record counts 0 for this run", "empty: 0 for this session in the total",
 ])
 def test_a_bad_record_whose_action_gives_0_is_refused(text):
     _only(_measured(record_rule=f"{FAIR}{text}."), f"{ONCE_CHECK}: 'record_rule' lets a record that does not count read as 0")
@@ -3897,7 +3912,7 @@ def test_a_bad_record_whose_action_gives_0_is_refused(text):
     "A wrong setting is a failed run", "Another input means a failure", "A record with a wrong model setting is graded as FAIL", "A run with a wrong switch fails",
     "Count a run with a wrong option as a FAIL", "wrong parameter -> FAIL", "A wrong setting makes the check fail", "The header shows a wrong switch. Such a run counts as a FAIL",
     "wrong setting: record a FAIL", "A run with a wrong setting has failed", "A mismatched flag counts as a FAIL", "wrong setting or input: FAIL",
-    "wrong setting: FAIL for the run", "wrong setting: a failed run of the check",
+    "wrong setting: FAIL for the run", "wrong setting: a failed run of the check", "wrong setting: FAIL for this run", "wrong setting: a FAIL of that case",
 ])
 def test_a_wrong_setting_whose_action_is_a_fail_is_refused(text):
     _only(_measured(record_rule=f"{FAIR}{text}."), f"{ONCE_CHECK}: 'record_rule' counts a run with a wrong setting as a FAIL")
@@ -3918,7 +3933,7 @@ def test_a_wrong_setting_whose_action_is_a_fail_is_refused(text):
     "Missing, empty, double: none of them counts as 0", "wrong setting: drop it. FAIL: the total is wrong", "wrong setting: drop it, a FAIL has the right header",
     "A run with a wrong setting is told from a FAIL by its header, and dropped", "wrong setting: rerun it rather than mark it as a FAIL",
     "empty: 0.5 points", "empty: 0.05", "empty: 0 rows in the file, run it again", "empty: 0 points are never given", "A wrong answer: 0 points",
-    "wrong setting: FAIL in the header means that it is dropped",
+    "wrong setting: FAIL in the header means that it is dropped", "empty: 0 in this file means a crash, run it again", "wrong setting: FAIL in that log, run it again",
 ])
 def test_a_rule_that_only_looks_like_a_wrong_pair_passes(text):
     assert _measured(record_rule=f"{FAIR}{text}.") == []
