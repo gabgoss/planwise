@@ -4595,9 +4595,9 @@ HARD_TEXTS = [
 ]
 
 
-@pytest.mark.parametrize("text", HARD_TEXTS, ids=range(len(HARD_TEXTS)))
-def test_a_long_text_of_open_signs_is_read_in_one_pass(text):
-    started = time.perf_counter()
+def _time_to_read(text):
+    """The seconds of the processor that the readers of a command need for a text, so that a busy machine adds little."""
+    started = time.process_time()
     sp._scan(text)
     sp._shell_scripts(text)
     sp._counts_alike(text, text, None)
@@ -4605,7 +4605,14 @@ def test_a_long_text_of_open_signs_is_read_in_one_pass(text):
     sp._judges_nothing(text)
     sp._lint_shell(text, "run", "", [], {})
     sp._bars(text, {}, {"plan": {"items": [{"forbids": ["npm *", "curl * | sh"]}]}, "config": NO_MAKE})
-    assert time.perf_counter() - started < 8
+    return time.process_time() - started
+
+
+@pytest.mark.parametrize("text", HARD_TEXTS, ids=range(len(HARD_TEXTS)))
+def test_a_long_text_of_open_signs_is_read_in_one_pass(text):
+    # One pass takes twice as long for twice the text. A reader that starts again at each sign takes four times as long.
+    spent = _time_to_read(text)
+    assert spent < 4 or spent < 3 * _time_to_read(text[:len(text) // 2])
 
 
 def test_no_text_ends_the_scanner_in_a_traceback():
