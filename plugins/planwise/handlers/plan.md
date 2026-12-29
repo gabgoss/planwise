@@ -11,7 +11,7 @@ This handler spans **four files**, split by step range because the combined text
 | 4, read after Part 2 | [`plan-Part-4-TaskFilesAndEstimates.md`](plan-Part-4-TaskFilesAndEstimates.md) | Steps 8, 8b, 8c | Search the lessons, generate the task files, and validate the token estimates |
 | 3 | [`plan-Part-3-VerifyConfirmAndReview.md`](plan-Part-3-VerifyConfirmAndReview.md) | Steps 8d, 8e, 9, 9a, 9b, 10, Validation Checklist, Deferred Authoring | Update the plans index, populate the Verification Commands, confirm the output, harmonize the pass, gate the plan review, and check completeness |
 
-Reading order by mode: Standard mode reads this file, then Part 2, then Part 4, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 3 for Step 10. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, Part 2 when it follows a Step 3 or 4-7 link, and Part 4 when it follows a Step 8 or 8c link. A chain turn, as heading "Step 0: Detect Mode" defines it, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3 and 4-7, Part 4 for Steps 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
+Reading order by mode: Standard mode reads this file, then Part 2, then Part 4, then Part 3. Discovery mode reads this file, then `plan-discovery.md`, then Part 2 for Steps 4-7, then Part 3 for Step 10, and Part 4 when it follows a Step 8 link. Scaffolding mode reads this file, then `plan-scaffolding.md`, then Part 3 for Steps 8e, 9a, 9b and 10, Part 2 when it follows a Step 3 or 4-7 link, and Part 4 when it follows a Step 8 or 8c link. A chain turn, as heading "Step 0: Detect Mode" defines it, reads this file, then `plan-chaining.md`, then Part 2 for Steps 1, 2, 3 and 4-7, Part 4 for Steps 8, 8b and 8c, and Part 3 for Steps 8d, 8e, 9, 9a, 9b and 10.
 
 ## Table of Contents
 
@@ -249,7 +249,7 @@ If **any Discovery implicit indicator** is detected without an explicit indicato
 - If user chooses **Scaffolding** → Read `handlers/plan-scaffolding.md` and follow it
 - If user chooses **Standard** → proceed to Step 1
 
-**If Discovery Mode (explicit):** Read `handlers/plan-discovery.md` and follow it instead of Steps 1-9.
+**If Discovery Mode (explicit):** Read `handlers/plan-discovery.md` and follow it instead of Steps 1-9, except Steps 4-7, which it links to.
 
 #### Scaffolding Mode (Execution Plan from Discovery Outputs)
 

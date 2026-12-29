@@ -49,10 +49,13 @@ Rules, by word id:
                             verification section, or an audit file the EI cites,
                             is in no EI repair section. BLOCKER.
     body-citation-presence  references/ei-source-promise-integrity.md §10.1. A
-                            finding a Consolidated Context part names in its
-                            Driving Findings line or a Cross-References row has
-                            no body prose and no ``[source-doc-only`` marker.
-                            BLOCKER.
+                            Source line, Decisions row or Deferred row of a
+                            Consolidated Context part names a source, and the
+                            prose beside it is missing. In an older part, one
+                            with no ``sprint`` or ``reference`` Scope line, a
+                            finding named in the Driving Findings line or a
+                            Cross-References row has no body prose and no
+                            ``[source-doc-only`` marker. BLOCKER.
     pre-extraction-step     references/ei-source-promise-integrity.md §10.2. A
                             task step that extracts verbatim cites a section no
                             heading carries. BLOCKER, or WARNING when the task is
@@ -62,7 +65,8 @@ Rules, by word id:
 No-subject rules:
     repoint-cluster and repair-covers-verify print ``no subject`` and never fire
     when the sprint holds no audit table of their kind. body-citation-presence
-    prints ``skipped: no source root`` without ``--plan-root``.
+    prints ``skipped: no source root`` without ``--plan-root``, and ``no
+    subject`` for a part that names no source.
     token-reconciliation prints ``no subject`` for its EI-total half when the
     Sprint Plan states no EI token total, because an EI figure against a
     Sprint Plan figure of another kind is not a like-for-like comparison.
@@ -161,6 +165,7 @@ SPAN_RE = re.compile(r"(?P<start>[0-9]+)[ \t]*[-–][ \t]*(?P<end>[0-9]+)[ \t]*=
 
 CITED_LINE_RE = re.compile(r"[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+:[0-9]+")
 CONSOLIDATED_RE = re.compile(r"Consolidated-Context", re.IGNORECASE)
+SCOPE_LABEL = "**Scope:**"
 DRIVING_RE = re.compile(r"[*_ \t]*Driving Findings:[*_ \t]*(?P<rest>[^\r\n]*)", re.IGNORECASE)
 DEFERRED_MARKER_RE = re.compile(r"\[(?:source-doc-only|deferred)", re.IGNORECASE)
 CODE_SPAN_RE = re.compile(r"`(?P<inner>[^`\r\n]+)`")
@@ -1080,11 +1085,62 @@ def _named_in(identifier: str, lines: list[str]) -> bool:
     return any(pattern.search(line) for line in lines)
 
 
+def _template_part_sources(doc: Any) -> list[tuple[int, str, str]] | None:
+    """(line index, source, place with no prose) of each source that a part of the template names.
+
+    None for an older part. The parser of the part lint decides that, so the two lints read
+    one Scope line alike. The place is empty when the prose is there. A Source line rests on
+    the Problem section of its work item, and a table row rests on its own cells. A Source
+    cell with no text and a decision of the user name no source. The part lint reports the
+    empty cell.
+    """
+    if not any(SCOPE_LABEL in line for line in doc.lines):
+        return None
+    # Imported here: a part with no Scope line, and the other module that imports this one, need none of it.
+    try:
+        import lint_context_part as part_lint
+    except ImportError as exc:
+        raise core.LintError(f"cannot import a sibling module: {exc}") from exc
+    part = part_lint.parse_part("\n".join(doc.lines))
+    if not part.kind:
+        return None
+    found = []
+    for item in part.items:
+        problem = item.sections.get("Problem")
+        # `_content` drops a thematic break, which is no prose.
+        prose = "\n".join(line for _, line in part_lint._content(problem)) if problem else ""
+        missing = part_lint._is_unwritten(prose)
+        place = f"the Problem section of {item.id or item.title}" if missing else ""
+        found += [(source.line - 1, source.value, place) for source in item.sources]
+    for name, rows, columns in (
+        ("Decisions", part.decisions, ("Decision", "Rationale")),
+        ("Deferred", part.deferred, ("Finding", "Target", "Reason")),
+    ):
+        for row in rows:
+            source = row.get("Source", "")
+            if part_lint._is_unwritten(source) or name == "Decisions" and part_lint._is_user_decision(source):
+                continue
+            empty = [column for column in columns if part_lint._is_unwritten(row.get(column, ""))]
+            found.append((row.line - 1, source, f"the {' and '.join(empty)} of this {name} row" if empty else ""))
+    return sorted(found, key=lambda subject: subject[0])
+
+
 def check_body_citation_presence(ctx: Any) -> Any:
-    """Every finding a Consolidated Context part names has body prose or a marker.
+    """Every source a Consolidated Context part names has its prose in the part, or a deferral.
 
     The parts are the 'Consolidated-Context' files the Part 1 'Extracted from:'
-    line cites, found by name under --plan-root. A finding is each comma- or
+    line cites, found by name under --plan-root. A part of the current template
+    has a Scope line that reads 'sprint' or 'reference'. Its subjects are the
+    Source lines of its work items, its Decisions rows and its Deferred rows. A
+    Deferred row takes the place of a citation that it defers. So a Source line
+    beside missing prose is a finding also when a Deferred row cites the same
+    section. Cannot see in such a part: whether the prose says what the cited
+    section says, or whether that section exists. Prose is missing when it is
+    blank or a word such as 'TBD'. Template text left in place, an empty code
+    fence and a heading with nothing below it pass. The part lint reports the
+    template text and the absent section.
+
+    Any other part is an older part. A finding there is each comma- or
     semicolon-separated item of the Driving Findings line (its identifier is
     its first code span or its text up to the first '§', '(', '[' or ':'), and
     each identifier-shaped item of a Cross-References Source cell: a code span,
@@ -1118,6 +1174,24 @@ def check_body_citation_presence(ctx: Any) -> Any:
             result.notes.append(_note(word, f"source not found under the plan root: {name}"))
             continue
         doc = core.read_doc(path)
+        sources = _template_part_sources(doc)
+        if sources is not None:
+            result.subjects += len(sources)
+            result.findings += [
+                _finding(
+                    word,
+                    core.BLOCKER,
+                    doc.path,
+                    index,
+                    f"{source} is named as a source, and {place} holds no prose. Write it, or put a Deferred row in its place",
+                )
+                for index, source, place in sources
+                if place
+            ]
+            if not sources:
+                result.notes.append(_note(word, f"no subject in {name}: the part names no source"))
+            continue
+        before = result.subjects
         excluded = {index for index, _line in core._header_block(doc)}
         promised: list[tuple[int, str, bool]] = []
         for index, line in enumerate(doc.lines):
@@ -1151,6 +1225,9 @@ def check_body_citation_presence(ctx: Any) -> Any:
                     f"'{identifier}' is named as a source and has no body prose and no [source-doc-only marker",
                 )
             )
+        if result.subjects == before:
+            older = "an older part, because its Scope is neither `sprint` nor `reference`"
+            result.notes.append(_note(word, f"no subject in {name}: the part names no source. It was read as {older}"))
     return result
 
 

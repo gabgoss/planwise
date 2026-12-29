@@ -4720,6 +4720,20 @@ def test_meta_plan_sections_render_only_when_opted_in():
         assert master.count(f"\n### {heading}\n") == 1, heading
     assert sp.check_text(master, *sp.template_heading_sets(TEMPLATES)["master"])[1] == []
 
+    # The Parts table names each Part's kind, and the gates table is preceded by the two gates of a Discovery plan.
+    parts_header = "| Part | Topic | Kind | Scope | Target Bytes | Target Tokens |"
+    assert master.count(parts_header) == 1
+    assert master.count("<!-- FILL: {sprint or reference} -->") == 1
+    data_row = master.split(parts_header)[1].split("\n")[2]
+    assert data_row.count("<!-- FILL: {N} -->") == 3
+    assert data_row.count("<!-- FILL: {topic} -->") == 1
+    gates = master.split("\n### User-Action Gates\n")[1].split("\n## ")[0]
+    assert "approaches gate" in gates
+    assert "ratification gate" in gates
+    assert parts_header not in plain["QZX-Master-Plan.md"]
+    assert "approaches gate" not in plain["QZX-Master-Plan.md"]
+    assert "ratification gate" not in plain["QZX-Master-Plan.md"]
+
     for kind in ("Orchestration", "Recovery"):
         gated = files[GATED_SESSION + kind + ".md"]
         assert gated.count("\n## User-Action Gate") == 1, kind

@@ -31,12 +31,13 @@ consult-when: Checking required files per plan level and the DELEGATED-trigger c
 - Purpose: Context discovery and consolidation (not implementation)
 - List of source files/documents to be read (by reference, not loaded)
 - Expected consolidated output description
-- Success Criteria: What the consolidated artifact must contain
+- Success Criteria: Each expected part lints clean at stage `ratified`, and the user ratified it
 
 **Meta-Plan Sprint MUST Have:**
 - Objective: Gather and consolidate specific context
-- Sessions focused on reading and cross-referencing
+- Sessions focused on reading, cross-referencing, consolidation and design
 - Clear output artifact defined
+- The last sprint holds the consolidation, design and closing tasks, and stops at two user gates: approaches and ratification
 
 **Meta-Plan Session MUST Have:**
 - Orchestration with agent assignments (agents read source files)
@@ -47,11 +48,11 @@ consult-when: Checking required files per plan level and the DELEGATED-trigger c
 - Contain findings from all source files read by agents — FULL DETAIL, not summarized
 - Cross-references resolved, duplicates removed, trivial information pruned
 - Decisions/constraints identified
-- Organized by domain or execution unit (one part per sprint scope)
+- Organized by kind: a `sprint` part stands for one execution sprint, and a `reference` part holds the decisions and conventions that more than one sprint uses
 - Become the PRIMARY INPUT for the Scaffolding Phase
 - Live at: `Meta-{Abbrev}/Outputs/{Abbrev}-Consolidated-Context-Part-{N}-{Topic}.md`
-- Each part < 22,000 measured tokens (reading model's ratio; verify with `measure_files.py`); use as many parts as needed for full coverage
-- Each part carries a `## Files Touched` section in the `Path | Role | Size` shape of `templates/backlog-item.md`, and the last consolidation task writes the `## Files Touched Roll-Up` section of the last part (see Discovery Step 5 of `handlers/plan-discovery.md`)
+- Each part < 22,000 measured tokens (reading model's ratio; verify with `measure_files.py`); use as many parts as needed for full coverage. A `sprint` part over the limit becomes two `sprint` parts, and so two sprints
+- Each part follows `templates/consolidated-context-part.md` and passes `scripts/lint_context_part.py`. Discovery Step 5 of `handlers/plan-discovery.md` gives the commands. The lint prints the list of files over all parts, and no task writes one
 
 **Consolidation ≠ Summarization.** Consolidation means: organize, deduplicate, and structure. If source material is unique and substantive, it MUST appear in the consolidated output. Only remove true duplicates and trivial/redundant information.
 
@@ -64,7 +65,7 @@ consult-when: Checking required files per plan level and the DELEGATED-trigger c
 **Purpose:** Read Consolidated Context parts and produce two things: (1) sprint-scoped **Execution Inputs** and (2) all Execution Plan files (sprint plans, sessions, task files).
 
 **How It Works:**
-- Read Consolidated Context parts and map each to sprint scope
+- Read only Consolidated Context parts that the user ratified (older parts are exempt). Map each `sprint` part to its sprint, and each `reference` part to every sprint that uses it
 - For each sprint, **extract** relevant content into an Execution Input file (sprint-scoped, self-contained)
 - Create sprint's folder, Execution Input, sprint plan, session folders, orchestration, recovery, and task files
 - Task files reference their sprint's Execution Input — NOT the original Consolidated Context parts
@@ -93,7 +94,7 @@ When the source material is a Meta-Plan Discovery output, EI extraction MUST con
 
 - **Tier 1:** Raw task outputs (per-task Outputs/ files in `Meta-{Abbrev}/Sprint-{XX}-Discovery/Session-{YY}-*/Outputs/`)
 - **Tier 2:** Per-sprint consolidated context parts (`Meta-{Abbrev}/Outputs/{Abbrev}-Consolidated-Context-Part-{N}-{Topic}.md`)
-- **Tier 3:** Final consolidated layer (if produced — typically a Triage or Cross-Reference part)
+- **Tier 3:** Final consolidated layer (a Triage or Cross-Reference part, which only an older Meta plan can hold)
 
 Extraction MUST cite all three tiers in the EI's `Extracted from:` header when applicable. Skipping Tier 1 is BLOCKER — raw outputs carry detail that consolidated parts shed during compression passes.
 
