@@ -32,7 +32,8 @@ PRUNE_CLASSES = ("safe-to-discard", "inert")
 PASS_THROUGH = ("Orphaned", "Backlog index migration", "Backlog changelog",
                 "Lessons index migration", "Lessons changelog", "Plans index migration", "Plans changelog",
                 "Style rule", "Plans anomal", "Lessons finding", "Lessons anomal",
-                "Token Saver recalibrated", "Token Saver calibration", "Feedback drafting")
+                "Token Saver recalibrated", "Token Saver calibration", "Feedback drafting",
+                "Lesson statuses")
 LAST_ARGV: list = []  # the writer argv of the latest call; tests read it
 
 

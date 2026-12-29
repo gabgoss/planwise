@@ -332,6 +332,25 @@ def test_summary_passes_feedback_banner_through(capsys):
     assert "Unrelated banner line" not in summary
 
 
+@pytest.mark.parametrize(("block", "expected"), [
+    ("lesson_statuses:\n- documented\n- promoted\n- applied\n- rule\n- orphaned",
+     "Lesson statuses: added lesson_statuses.superseded, lesson_statuses.discarded to config.yaml."),
+    ("lesson_statuses: [documented, promoted, applied, rule, orphaned]",
+     "Lesson statuses: config.yaml lacks superseded, discarded, and its"),
+])
+def test_summary_names_the_lesson_statuses(tmp_path, capsys, monkeypatch, block, expected):
+    """The card relays only the summary, so an added value and a value to add by hand both reach it."""
+    root = ucp.make_project(tmp_path)
+    config = ucp.config_path(root)
+    text = config.read_text(encoding="utf-8")
+    shipped = config_gen.extract_top_level_block(text, "lesson_statuses")
+    listed = shipped[shipped.index("\nlesson_statuses:") + 1:]
+    config.write_text(text.replace(listed, block, 1), encoding="utf-8")
+    code, out = run(monkeypatch, capsys, root, "--pair", PAIR, "--no-calibrate")
+    assert code == 0, out
+    assert expected in out.split("CHAT SUMMARY", 1)[1]
+
+
 def test_drafts_banner_states_unattended_posting():
     """Both banner variants state that unattended runs post; the handler template carries the same line."""
     for value in ("off", "notify"):

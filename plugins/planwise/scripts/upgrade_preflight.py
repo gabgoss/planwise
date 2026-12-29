@@ -362,6 +362,9 @@ def noop_proof(branch: str, rows: list, config: dict, config_path: Path, found: 
         return False, "config has no feedback.drafts key", argvs
     if posting_state(config_path) != "enabled":
         return False, "feedback.enabled is not true", argvs
+    missing = config_gen.missing_lesson_statuses(config_gen.get_plugin_root(), config)
+    if missing:
+        return False, f"lesson_statuses lacks {', '.join(missing)}", argvs
 
     cfg_arg = ("--config", str(config_path))
     backlog = _json_call(argvs, "migrate_backlog_index.py", *cfg_arg, "--report")

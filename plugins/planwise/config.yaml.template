@@ -289,7 +289,7 @@ statuses:
 # Definitions table defines what each value MEANS and defers to this list for
 # the values. The lessons index generator and scripts/flip_lesson_status.py
 # read this list at run time and refuse a status it lacks, so keep every value
-# your lessons use. The lessons workflows (capture, curate, promote-batch)
+# your lessons use. `/planwise upgrade` adds back a shipped value it lacks. The lessons workflows (capture, curate, promote-batch)
 # match the shipped literals as written, so editing an entry here does not
 # rename a status. The plugin's test suite pins the three surfaces (this list,
 # the reference table, flip_lesson_status.VALID) to each other.

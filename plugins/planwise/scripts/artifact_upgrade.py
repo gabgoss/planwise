@@ -46,6 +46,7 @@ try:
         InitConfig,
         _apply_feedback_keys,
         _flip_token_saver_on,
+        backfill_lesson_statuses,
         backfill_project_dirs,
         drafts_key_state,
         get_upgrade_config,
@@ -821,6 +822,30 @@ def _apply_project_dirs(cfg: "InitConfig", config_path: Path) -> None:
         print(notice)
 
 
+def _apply_lesson_statuses(cfg: "InitConfig", config_path: Path, migrated: "list[str] | None" = None) -> None:
+    """Print one `Lesson statuses:` line for an existing `lesson_statuses:` list.
+
+    `migrated` is the list of keys migrate_config() added in this run. The
+    values it added are named here too, because the upgrade card's summary
+    relays this line and not the `Config keys added:` block.
+
+    Runs at both exits of `_run_upgrade`, beside `_apply_project_dirs`. The
+    lessons scripts tell a user with a missing status to run the upgrade, so a
+    re-run at a current version pin must add it too. Silent, and the file stays
+    byte-identical, when no shipped value is missing. A config that cannot be
+    written gives a warning line, and the run goes on.
+    """
+    names = [key for key in migrated or [] if key.startswith("lesson_statuses.")]
+    if names:
+        print(f"Lesson statuses: added {', '.join(names)} to {config_path.name}.")
+    try:
+        notice = backfill_lesson_statuses(cfg, config_path)
+    except (OSError, RuntimeError) as exc:  # RuntimeError covers the checked writer's rollback error
+        notice = f"Lesson statuses: warning - no value was added to {config_path.name} ({exc})"
+    if notice:
+        print(notice)
+
+
 _BUILD_COMMANDS_LINE = re.compile(r"^build_commands:[ \t]*(#[^\r\n]*)?$")
 _BUILD_DEFAULT_LINE = re.compile(
     r"^(?P<lead>[ \t]+default:[ \t]*)"
@@ -1142,6 +1167,7 @@ def _run_upgrade(
         # The refresh happens on an ACTUAL upgrade below (2d) and once at
         # /planwise init — both real recalibration points.
         _apply_project_dirs(cfg, config_path)
+        _apply_lesson_statuses(cfg, config_path)
         # The placeholder repair runs on this branch too, as its sibling repairs do.
         _apply_build_default_retire(config_path)
         _apply_layout_migration(cfg, config_path)
@@ -1269,6 +1295,7 @@ def _run_upgrade(
         # the only place in the --upgrade path that closes both gaps. The
         # path keys (planwise_root, plans_dir, backlog_dir) ride the same call.
         _apply_project_dirs(cfg, config_path)
+        _apply_lesson_statuses(cfg, config_path, added)
         _apply_build_default_retire(config_path)
         _apply_layout_migration(cfg, config_path)
         _apply_feedback_dir(cfg, config_path)
