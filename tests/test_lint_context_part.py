@@ -30,6 +30,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 sys.path.insert(0, str(TESTS))
 
 import lint_context_part as lint
+import release_review
 from test_context_part_template import PART_TEMPLATE, fence_after, read_lines
 
 SPRINT_NAME = "PAN-Consolidated-Context-Part-1-JarLedger.md"
@@ -1831,6 +1832,33 @@ class TestMetaFolder(PartCase):
         ]
         for path in strays:
             self.write(path, text)
+        words = "this task output stands outside a session Outputs/ folder, so none of its sections was checked"
+        self.assert_folder("8 of 8", errors=[f"ERROR {path.as_posix()}:1 coverage: {words}" for path in strays])
+
+    def test_folder_review_records_are_plan_files(self):
+        """The closeout and a plan review write into the Meta folder, also after the ratification."""
+        rule = (PLUGIN_ROOT / "references" / "release-review.md").read_text(encoding="utf-8")
+        aside = re.search(r"`\{Abbrev\}(-Release-Review\.\{date\}\.md)`", rule).group(1).replace("{date}", "2026-12-01")
+        names = [release_review.REVIEW_SUFFIX, aside, aside.replace("-01.md", "-01-2.md"), aside.replace("-01.md", "-01.2.md")]
+        review = (PLUGIN_ROOT / "handlers" / "review.md").read_text(encoding="utf-8")
+        reports = sorted(set(re.findall(r"/Reviews/\{Abbrev\}(-[A-Za-z]+-)\{YYYY-MM-DD\}\.md", review)))
+        self.assertEqual(reports, ["-Discovery-", "-GateLint-", "-Review-"])
+        paths = [self.meta / f"FXP-META{name}" for name in names]
+        paths += [self.meta / "Reviews" / f"FXP-META{name}2026-12-01.md" for name in reports]
+        # The review agent splits a fact sheet that is too long to read.
+        agent = (PLUGIN_ROOT / "agents" / "review-discovery.md").read_text(encoding="utf-8")
+        self.assertIn("{stem}-Part-{N}-{Topic}.md", agent)
+        paths.append(self.meta / "Reviews" / "FXP-META-Discovery-2026-12-01-Part-2-Anchors.md")
+        for path in paths:
+            self.write(path, "# Review\n\n## Verdicts\n")
+        for stage in ("design", "ratified"):
+            with self.subTest(stage=stage):
+                code, lines, err = self.run_lint("--stage", stage, "--meta-dir", self.meta)
+                self.assertEqual((code, self.findings(lines)), (0, []), err)
+        # The nearest misses: a task output whose name only opens like a record.
+        strays = [self.meta / f"FXP-META-{name}.md" for name in ("Discovery-Notes", "Release-Review-Notes", "Review")]
+        for path in strays:
+            self.write(path, "# Lids\n\n## Lost\n")
         words = "this task output stands outside a session Outputs/ folder, so none of its sections was checked"
         self.assert_folder("8 of 8", errors=[f"ERROR {path.as_posix()}:1 coverage: {words}" for path in strays])
 

@@ -137,6 +137,8 @@ test('buildplan keys call returns the known report through the injected runner',
   assert.equal(argv[0], 'python')
   assert.ok(argv.includes('keys'))
   assert.ok(argv.includes('--spec'))
+  // keys prints the Planned line of the size gate only with the config
+  assert.equal(argv[argv.indexOf('--config') + 1], ROOT + '/planwise/config.yaml')
   assert.equal(w.runs[0]!.init.cwd, ROOT)
   assert.equal(w.runs[0]!.init.timeoutMs, 540_000)
   assert.ok(w.writes.includes(ROOT + '/planwise/Plans/Plan-Build/Demo/QZX-build-spec.json'))
@@ -212,7 +214,7 @@ test('buildplan control: a name the module never registers gets no result', asyn
 
 const BODIES = { 'QZX-bodies-S01-01.md': '<!-- doc -->\n' }
 
-test('buildplan build passes --config and --force, and lint passes neither', async () => {
+test('buildplan every action passes --config, and build alone passes --force', async () => {
   const w = world(GOOD_FILES, { exitCode: 0, stdout: KNOWN_REPORT, stderr: '' })
   await onSessionStart(w.host)
   const hooks = capture()
@@ -225,7 +227,7 @@ test('buildplan build passes --config and --force, and lint passes neither', asy
   assert.equal(build[build.indexOf('--out') + 1], ROOT + '/planwise/Plans/Demo')
   assert.ok(build.includes('--force'))
   assert.equal(lint.includes('--force'), false)
-  assert.equal(lint.includes('--config'), false)
+  assert.equal(lint[lint.indexOf('--config') + 1], ROOT + '/planwise/config.yaml')
   assert.equal(lint[lint.indexOf('--bodies-dir') + 1], ROOT + '/planwise/Plans/Plan-Build/Demo')
   assert.ok(w.writes.includes(ROOT + '/planwise/Plans/Plan-Build/Demo/QZX-bodies-S01-01.md'))
   const denied = (await dispatch(hooks, w.engine, REGISTERED, { ...KEYS_INPUT, action: 'lint', bodies: BODIES, force: true })) as { deny: string }

@@ -605,9 +605,15 @@ def count_unread_outputs(meta_dir: Path, outputs: dict[str, TaskOutput]) -> int:
 
 
 def _plan_file_re(abbrev: str) -> re.Pattern:
-    """The plan's own files that carry the prefix of a task output and stand outside `Outputs/`."""
+    """The plan's own files that carry the prefix of a task output and stand outside `Outputs/`.
+
+    The records of a review are among them: the release review of the closeout, also after a new
+    close moved it aside under its date, and the dated reports of a plan review.
+    """
+    date = r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[-.][0-9]+)?"
     return re.compile(
-        rf"{re.escape(abbrev)}-META-(?:Master-Plan|S[0-9]+[a-z]?-(?:Sprint-Plan|Sprint-Signoff"
+        rf"{re.escape(abbrev)}-META-(?:Release-Review(?:\.{date})?|(?:Review|GateLint|Discovery)-{date}"
+        r"|Master-Plan|S[0-9]+[a-z]?-(?:Sprint-Plan|Sprint-Signoff"
         r"|[0-9]+[a-z]?-(?:Orchestration|Recovery|[0-9]+[a-z]?-(?:Opus|Sonnet|Haiku)-.+)))(?:-Part-[0-9]+-.+)?\.md"
     )
 
