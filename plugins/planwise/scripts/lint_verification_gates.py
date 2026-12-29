@@ -183,13 +183,110 @@ _PLACEHOLDER_RE = re.compile(r"(?<!\$)\{[^{}]*\}|<[^<>\s][^<>]*>")
 # (``{2}``, ``{1,3}``) or a comma list with no space (``{py,md}``).
 _PATTERN_BRACE_RE = re.compile(r"\{(?:\d+(?:,\d*)?|,\d+|[^{}\s]*,[^{}\s]*)\}")
 
+# A brace group is a slot until it proves that it is code. The first patterns hold for a
+# group in any place: a closed shell group ``{ ls; }``, a PowerShell block
+# ``{ $_.Name }`` and a brace range ``{1..5}``.
+_SHELL_GROUP_RE = re.compile(r"\{\s.*;\s*\}|\{.*\$_\b.*\}|\{(?:\d+\.\.\d+|[A-Za-z]\.\.[A-Za-z])\}", re.DOTALL)
+
+# The empty braces and the tokens of ``parallel``, and the programs that fill them.
+_FILLED_BRACE_RE = re.compile(r"\{(?:\.|//?|/\.)?\}")
+_FILLER_RE = re.compile(r"(?:^|[\s|;&(])(?:xargs|parallel|find|fd)\s")
+
+# A git revision suffix: ``HEAD^{commit}`` or ``@{u}``.
+_REVISION_BRACE_RE = re.compile(
+    r"(?<=[\w@}>]\^)\{(?:commit|tree|blob|tag|object)\}|(?<=@)\{(?:u|upstream|push|\d[^{}]*)\}"
+)
+
+# An awk, jq or Python program, and a search pattern, stand inside quotes. The patterns
+# from here on read the text of a quoted group only.
+
+# A search pattern: ``{\w+\}`` or the start of ``{[^}]+}``.
+_REGEX_TEXT_RE = re.compile(r"\\[wdsWDS]|\[\^")
+
+# A quoted string: ``"a b"`` in ``{print "a b" n}``.
+_QUOTED_RE = re.compile(r"""\\?"[^"]*"|'[^']*'""")
+
+# The words of awk and Python, and two other words with only a space between them. Two
+# such words are the mark of prose, as in ``{print the path}``.
+_KEYWORD_RE = re.compile(r"\b(?:printf?|exit|next|if|else|while|for|in|delete|return|not|and|or)\b")
+_PROSE_RE = re.compile(r"\w[ \t]+\w")
+
+# One awk statement, with each string emptied: ``print n+0``, ``n++``, ``max=NR`` or ``if (NR==1) next``.
+_STATEMENT_RE = re.compile(
+    r"next|exit(?:\s+\d+)?|printf?(?:[\s(\"].*)?|\w+(?:\[[^\]]*\])?(?:\+\+|--)|g?sub\(.*\)"
+    r"|\$?\w+(?:\[[^\]]*\])?\s*(?:[-+*/%^]=.*|=\s*(?:-?\d+|\"\"|(?:NR|NF|FNR|FILENAME)\b.*))"
+    r"|(?:if|while|for)\s*\(.*(?:[=<>!~]|\sin\s).*",
+    re.DOTALL,
+)
+
+# A field of awk: ``$1``, ``$NF`` or ``$(NF-1)``.
+_FIELD_RE = re.compile(r"\$(?:\d|\(|N[FR]\b)")
+
+# The first entry of a jq or Python object: ``{a: .b}``, ``{"a": x}`` or ``{a: 1, b: .c}``.
+_OBJECT_RE = re.compile(
+    r"""(?:\\?"[^"]*"|'[^']*')\s*[:,]"""
+    r"""|\w+:\s*(?:\.[\w.\[\]]*(?:\s*\|[^,]*)?|\$\w+|\\?"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?|true|false|null)\s*(?:,|$)"""
+)
+
+# A Python comprehension: ``{a for a, b in rows}``. Its first part uses a loop variable.
+_COMPREHENSION_RE = re.compile(r"(.*?\S)\s+for\s+(\w+(?:\s*,\s*\w+)*)\s+in\s", re.DOTALL)
+
+# Two redirects that read as one angle slot: ``<in >`` in ``sort <in >out``. A target
+# follows the ``>``. With a space before the target, or with a descriptor as in
+# ``<a.md 2>err.txt``, the first word must look like a path. After a descriptor, a target
+# that opens with ``/`` or ``.`` can be the rest of a path, as in ``<docs/step 2>/x.md``.
+_REDIRECT_RE = re.compile(
+    r"<[^<>\s]+\s+>(?=>?&?[\"']?[\w./$~{])"
+    r"|<[^<>\s]*[./][^<>\s]*\s+(?:[012]?>(?=>?&?\s*[\"']?[\w$~{]|>?\s*[\"']?/(?:dev|tmp)/)|[012]?>(?=>?\s+[\"']?[./]))"
+)
+
+
+def _is_program(text: str) -> bool:
+    """True when the text of a quoted brace group is code of awk, jq, Python or a search pattern."""
+    if not text or _REGEX_TEXT_RE.match(text):
+        return True
+    bare = _QUOTED_RE.sub('""', text)
+    found = _COMPREHENSION_RE.match(bare)
+    if found and not _PROSE_RE.search(found[1]):
+        return not set(re.findall(r"\w+", found[1])).isdisjoint(re.findall(r"\w+", found[2]))
+    if _PROSE_RE.search(_KEYWORD_RE.sub(",", bare)):
+        return False
+    return bool(
+        _FIELD_RE.search(bare)
+        or _OBJECT_RE.match(text)
+        or any(_STATEMENT_RE.fullmatch(part.strip()) for part in re.split(r"[;\n]", bare))
+    )
+
+
+def _is_slot(found: re.Match, masked: str) -> bool:
+    """True when a ``_PLACEHOLDER_RE`` match is a template slot, not shell text.
+
+    ``masked`` is the text with its quoted spans blanked.
+    """
+    text, command, at = found.group(), found.string, found.start()
+    if text.startswith("<"):
+        return not _REDIRECT_RE.match(command, at)
+    if _PATTERN_BRACE_RE.fullmatch(text) or _SHELL_GROUP_RE.fullmatch(text) or _REVISION_BRACE_RE.match(command, at):
+        return False
+    if text.endswith("\\}") and command[:at].endswith("\\"):
+        return False
+    if _FILLED_BRACE_RE.fullmatch(text) and _FILLER_RE.search(command):
+        return False
+    return masked[at] != " " or not _is_program(text[1:-1].strip())
+
 
 def _holds_slot(text: str) -> bool:
-    """True when the text holds an unresolved template slot."""
-    return any(
-        not _PATTERN_BRACE_RE.fullmatch(found.group())
-        for found in _PLACEHOLDER_RE.finditer(text)
-    )
+    """True when the text holds an unresolved template slot.
+
+    Shell text can hold a slot too, as in ``{ wc -l <path>; }``, so the search
+    goes on inside a match that is no slot.
+    """
+    found = _PLACEHOLDER_RE.search(text)
+    masked = _scan(text).masked if found else ""
+    while found and not _is_slot(found, masked):
+        found = _PLACEHOLDER_RE.search(text, found.start() + 1)
+    return found is not None
+
 
 # The one template slot the linter can resolve: a task file keeps the literal
 # token in its gates, and the dispatcher fills it with the root of the plugin

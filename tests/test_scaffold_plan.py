@@ -2316,6 +2316,8 @@ def test_a_command_that_cannot_run_as_typed_is_refused(command, start):
     "MODE=x python tools/key.py", "go test ./...", "ls src/{load,save}.py", "Get-Content src/load.py", "! test -e src/load.py",
     '"C:/Program Files/key.exe" src', "cat ${TOOL:-none}", "cat<src/load.py", "PATH=$PATH:tools key",
     "$rows = 3; python tools/key.py $rows",
+    "awk '{print $1}' a.txt", "awk '/x/{n++} END{print n+0}' a.py", "python -c \"print({'a': 1})\"", "sort <in.txt >out.txt",
+    "jq '{a: .b}' f.json", "ls src | xargs -I{} echo {}", "git rev-parse HEAD^{commit}",
 ])
 def test_a_command_that_can_run_as_typed_passes(command):
     assert _check_errors(command) == []
