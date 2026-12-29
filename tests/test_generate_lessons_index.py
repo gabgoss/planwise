@@ -50,6 +50,7 @@ from generate_lessons_index import (
     scan_lessons,
     shard_for,
 )
+from lessons_index_scan import undeclared_status_fix
 from markdown_parser import split_row_cells
 from parse_lessons import compute_next_id, format_id
 
@@ -476,6 +477,33 @@ class TestBadStatus(_GenerateLessonsIndexFixtureBase):
         self.write_lesson(101, status="bogus")
         with self.assertRaises(LessonsGeneratorError):
             scan_lessons(self.lessons_dir, self.archive_dir, self.index_path, self.valid_statuses)
+
+
+class TestUndeclaredStatusMessage(_GenerateLessonsIndexFixtureBase):
+    """A project created before the plugin shipped a status has a list without
+    it, so the error names the line to add. The fixture's list lacks
+    `discarded`. An unknown word may be a typo, so it gets no such advice."""
+
+    def _error_for(self, status: str) -> str:
+        self.write_lesson(101, status=status)
+        with self.assertRaises(LessonsGeneratorError) as ctx:
+            scan_lessons(self.lessons_dir, self.archive_dir, self.index_path, self.valid_statuses)
+        return str(ctx.exception)
+
+    def test_a_shipped_status_names_the_line_to_add(self):
+        message = self._error_for("discarded")
+
+        self.assertIn("is not a declared lesson status", message)
+        self.assertIn(undeclared_status_fix("discarded"), message)
+        self.assertIn("`- discarded` under `lesson_statuses:` in config.yaml", message)
+        self.assertIn("/planwise upgrade", message)
+
+    def test_an_unknown_word_gets_no_line_to_add(self):
+        message = self._error_for("bogus")
+
+        self.assertIn("is not a declared lesson status", message)
+        self.assertNotIn("config.yaml", message)
+        self.assertEqual(undeclared_status_fix("bogus"), "")
 
 
 class TestLessonStatusesFallback(_GenerateLessonsIndexFixtureBase):

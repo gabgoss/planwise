@@ -66,7 +66,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
@@ -1995,6 +1995,37 @@ def _is_ignored(folder: Path, path: str, index: "Path | None" = None, by_rule: b
     return _git(folder, "check-ignore", "-q", *(["--no-index"] if by_rule else []), "--", path, index=index).returncode == 0
 
 
+IGNORED_NEW = "git ignores new files in"
+IGNORED_ALL = "a rule for every file ignores"  # a cache can be among them, so none outdates a packet
+NOT_LISTED = "new files"  # the label of all new files of a folder, when git cannot list them
+
+
+def _missed_files(folder: Path, name: str, scope: str, prefix: str, excluded: "list[str]", index: Path) -> "dict[str, str]":
+    """Reason per new file that the diff lacks because a rule ignores the whole of `folder`, or its
+    `scope`. The files of a new folder share one entry. A file that another rule names, such as a
+    cache, is no work, so only the rules on the way down to the folder are cancelled. A rule such as
+    `libs/**` ignores the folder and names each file in it too, so then every new file is listed."""
+    way = [part for part in f"{prefix}{'' if scope == '.' else scope}".split("/") if part]
+    rules = ["/".join(re.sub(r"([\\*?\[])", r"\\\1", part) for part in way[:n]) for n in range(1, len(way) + 1)]
+    only = ["--", "." if scope == "." else f":(literal){scope}", *(f":(exclude,literal){path}" for path in excluded)]
+    try:
+        found = _git(folder, "check-ignore", "-v", "--no-index", "-z", "--stdin", data=os.fsencode(folder / scope) + b"\0").stdout
+        rule = found.split(b"\0")[2:3]  # after its file and its line
+        names_all = bool(rule and re.fullmatch(rb"\*|(.*/)?\*\*(/\*)?", rule[0]))
+        filters = [] if names_all else ["--exclude-standard", *(f"--exclude=!/{part}" for part in rules)]
+        listed = _git_bytes(folder, "ls-files", "--others", "-z", *filters, *only, index=index).split(b"\0")
+        tracked = _git_bytes(folder, "ls-files", "-z", *only, index=index).split(b"\0")
+    except GitFailed as exc:  # the diff of the tracked files is still good
+        return {NOT_LISTED: f"git cannot list them ({exc})"}
+    known = {PurePosixPath("."), *(parent for path in tracked if path for parent in PurePosixPath(_git_path(path)).parents)}
+    groups: dict[str, list[str]] = {}
+    for path in sorted(_git_path(path) for path in listed if path and not path.endswith(b"/")):
+        new = [str(parent) for parent in reversed(PurePosixPath(path).parents) if parent not in known]
+        groups.setdefault(new[0] if new else path, []).append(_shown_path(path))
+    return {path: f"{IGNORED_ALL if names_all else IGNORED_NEW} {name}, so the diff lacks {'it' if files == [path] else _some_paths(files)}"
+            for path, files in groups.items()}
+
+
 def _packet_name(label: str, folder: Path, root: Path, taken: "set[str]") -> str:
     """The label inside the packet. A repo outside the project goes by its folder name, with a
     number when a file of the project or another repo already has that name."""
@@ -2056,9 +2087,14 @@ def _read_change(folder: Path, base: str, name: str, excluded: "list[str]", pref
 
     part = "." if scope == "." else f":(literal){scope}"
     errors = ""
+    unseen: dict[str, str] = {}
     # `git add` stops at a path that is not there, and at one that a rule ignores. The diff below shows
-    # the tracked files of an ignored folder without it.
-    if (scope == "." or os.path.lexists(folder / scope)) and not _is_ignored(folder, str(folder / scope), index, by_rule=True):
+    # the tracked files of an ignored folder without it, and its new files get a line. The top folder
+    # of a repository is no path in it, but `*` or an empty CRLF line of `.gitignore` still matches it.
+    is_top = scope == "." and not prefix
+    if not is_top and _is_ignored(folder, str(folder / scope), index, by_rule=True):
+        unseen.update(_missed_files(folder, name, scope, prefix, excluded, index))
+    elif scope == "." or os.path.lexists(folder / scope):
         # The index copy takes the untracked files, so the real index keeps its bytes. `git add` stops
         # at a pathspec that names an ignored path, and it adds no ignored path anyway.
         sparse = _git(folder, "config", "--type=bool", "core.sparseCheckout").stdout.strip() == b"true"
@@ -2069,7 +2105,7 @@ def _read_change(folder: Path, base: str, name: str, excluded: "list[str]", pref
         errors = added.stderr
     # Git only warns about a folder that it cannot open, and leaves its files out.
     closed = [match for match in map(_CLOSED_FOLDER_RE.fullmatch, errors.splitlines()) if match]
-    unseen = {match.group(1).removeprefix(prefix): f"git cannot open it ({match.group(2)})" for match in closed}
+    unseen.update((match.group(1).removeprefix(prefix), f"git cannot open it ({match.group(2)})") for match in closed)
     label = "" if name == "." else f"{name}/"
 
     def diff(*options: str) -> bytes:
@@ -2733,10 +2769,14 @@ def _change_defect(manifest: _Manifest, compared: "list[_Compared]", skipped: "l
         return f"the change could not be compared again ({'; '.join(failed)}), so run check again on the same packet"
     if lost:
         return f"{outdated} ({'; '.join(f'{label}: {reason}' for label, reason in lost)})"
-    if same:
+    # A new file in an ignored folder changes no diff. A packet that could not list them says so.
+    missed = {repo.shown(path) for repo in compared for path, reason in repo.unseen.items()
+              if reason.startswith(IGNORED_NEW) and manifest.skipped.get(repo.shown(path)) != reason
+              and repo.shown(NOT_LISTED) not in manifest.skipped}
+    if same and not missed:
         return ""
     now = _file_hashes(compared)
-    paths = sorted(path for path in now.keys() | manifest.hashes.keys() if now.get(path) != manifest.hashes.get(path))
+    paths = sorted(missed.union(path for path in now.keys() | manifest.hashes.keys() if now.get(path) != manifest.hashes.get(path)))
     return outdated + (f" (different now: {_some_paths(paths)})" if paths else "")
 
 

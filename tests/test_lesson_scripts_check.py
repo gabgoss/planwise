@@ -29,6 +29,7 @@ from test_lesson_scripts import (
     _Tree,
     entries,
     lesson_text,
+    record_lines,
     unreadable_lessons,
 )
 
@@ -261,6 +262,17 @@ class UnreadableLessonTests(_Lines):
                     self.expect(self.check(), line)
                     self.expect(self.check("--lesson", "LL-001"), line)
 
+    def test_a_damaged_record_in_a_file_that_is_not_utf_8_is_named(self):
+        record = ['"captured-scripts":', "  - 0123456789abcdef fedcba9876543210 a.py"]
+        good, bad = lesson_text(), lesson_text(record=record)
+        for case, encode in (("one byte", lambda text: text.replace(b"Sample", b"Caf\xe9", 1)),
+                             ("utf-16", lambda text: text.decode().encode("utf-16"))):
+            with self.subTest(case):
+                self.lesson(data=encode(bad))
+                self.expect(self.check(), "^UNREADABLE: LL-001-Sample\\.md: it is not UTF-8$")
+                self.lesson(data=encode(good))
+                self.expect(self.check())
+
     def test_an_unreadable_lesson_with_a_folder_is_named(self):
         self.lesson(data=b"# Old lesson\n")
         self.fill()
@@ -426,6 +438,91 @@ class BadFolderTests(_Lines):
                     "^DRIFT missing-file: LL-001 lists Scripts/LL-001/first.py; not on disk$")
 
 
+class CaptureRecordTests(_Lines):
+    """The `captured-scripts:` record against the stored files."""
+
+    REMEDY = ("; copy every file of Scripts/LL-001 to a scratch folder, run --detach --discard, and attach the "
+              "copies again$")
+    UNRECORDED = "^DRIFT unrecorded-file: Scripts/LL-001/first.py has no entry .* record of LL-001" + REMEDY
+    MISMATCH = "^DRIFT record-mismatch: Scripts/LL-001/first.py differs from .* record of LL-001" + REMEDY
+
+    def attached(self):
+        """A lesson with the two scripts, as --attach writes it, and the lines of its record."""
+        shutil.rmtree(self.scripts, ignore_errors=True)
+        lesson = self.lesson()
+        sources = [self.source(name, data) for name, data in TWO_SCRIPTS.items()]
+        self.assertEqual(self.attach(*sources).returncode, 0)
+        return lesson, record_lines(*sources)
+
+    def test_a_record_that_disagrees_is_drift(self):
+        lesson, (key, first, second) = self.attached()
+        self.expect(self.check())
+        good = lesson.read_bytes()
+        cases = {
+            "bad-record": (good.replace(first.encode(), first.replace("- ", "- 0").encode()),
+                           "^DRIFT bad-record: the captured-scripts: record of LL-001 holds the line '  - 0"),
+            "unrecorded-file": (good.replace(f"{first}\n".encode(), b""), self.UNRECORDED),
+            "unrecorded-file, no record": (
+                good.replace(f"{key}\n{first}\n{second}\n".encode(), b""),
+                self.UNRECORDED, self.UNRECORDED.replace("first.py", "second.sh")),
+            "record-mismatch": (good.replace(first.encode(), second.replace("second.sh", "first.py").encode()),
+                                self.MISMATCH),
+        }
+        for case, (data, *lines) in cases.items():
+            with self.subTest(case=case):
+                self.assertNotEqual(data, good)
+                lesson.write_bytes(data)
+                self.expect(self.check(), *lines)
+                self.expect(self.check("--lesson", "LL-001"), *lines)
+                self.assertEqual(lesson.read_bytes(), data)
+
+    def test_the_remedy_makes_the_check_clean_and_keeps_every_file(self):
+        self.attached()
+        (self.folder / "first.py").write_bytes(b"edited\n")
+        self.expect(self.check(), self.MISMATCH)
+        copies = [self.source(path.name, path.read_bytes(), sub="copy") for path in sorted(self.folder.iterdir())]
+        self.assertEqual(self.detach("--discard").returncode, 0)
+        self.assertEqual(self.attach(*copies).returncode, 0)
+        self.expect(self.check())
+        self.assertEqual((self.folder / "first.py").read_bytes(), b"edited\n")
+
+    def test_a_record_with_no_folder_is_read_too(self):
+        lesson, (_key, first, _second) = self.attached()
+        self.assertEqual(self.detach("--discard").returncode, 0)
+        self.expect(self.check())
+        good = lesson.read_bytes()
+        for status in ("open", "rule"):
+            with self.subTest(status=status):
+                data = good.replace(b"status: open", f"status: {status}".encode())
+                lesson.write_bytes(data.replace(first.encode(), f"{first} # note".encode()))
+                self.expect(self.check(), "^DRIFT bad-record: .*LL-001 .* # note', which --attach does not write")
+        bad = good.replace(first.encode(), f"{first} # note".encode())
+        with self.subTest(case="two files with the same bad line"):
+            lesson.write_bytes(bad)
+            twin = self.lesson(name="Twin", data=bad)
+            self.expect(self.check(), "^DRIFT bad-record: ")
+            twin.unlink()
+        for case, data in (("a good record", good), ("a bad record", bad)):
+            with self.subTest(case=f"a lesson that cannot be read, {case}"):
+                lesson.write_bytes(b"\xef\xbb\xbf" + data)
+                self.expect(self.check(), "^UNREADABLE: LL-001-Sample.md: ")
+
+    def test_line_endings_and_an_older_entry_of_the_name_are_no_drift(self):
+        lesson, (_key, first, second) = self.attached()
+        stored = self.folder / "first.py"
+        stored.write_bytes(stored.read_bytes().replace(b"\r\n", b"\n"))
+        older = second.replace("second.sh", "first.py")
+        lesson.write_bytes(lesson.read_bytes().replace(first.encode(), f"{older}\n{first}\n{older}".encode()))
+        self.expect(self.check())
+
+    def test_an_unlisted_file_and_a_landed_folder_keep_their_one_line(self):
+        self.fill()
+        self.lesson(scripts=entries(["second.sh"]))
+        self.expect(self.check(), "^DRIFT unlisted-file: Scripts/LL-001/first.py ")
+        self.lesson(status="rule", scripts=entries(TWO_SCRIPTS), record=())
+        self.expect(self.check(), "^DRIFT landed-folder-present: LL-001 is rule")
+
+
 class DuplicateLessonTests(_Lines):
     def test_two_lesson_files_with_a_folder_give_one_line(self):
         self.standard()
@@ -491,6 +588,22 @@ class ReadErrorTests(_Lines):
         with self.unlistable(self.folder):
             first, second = self.lines_of()
         self.assertRegex(first, "^UNREADABLE: Scripts/LL-001 cannot be listed .*simulated denial")
+        self.assertEqual(second, "DRIFT orphan-folder: Scripts/LL-002 has no lesson LL-002")
+
+    def test_a_stored_file_that_cannot_be_read_does_not_end_the_check(self):
+        self.standard()
+        self.fill("LL-002")
+        real, locked = Path.read_bytes, self.folder / "first.py"
+        with simulated_errors() as sim:
+
+            def data(path):
+                if path == locked:
+                    raise sim.error(PermissionError("simulated lock"))
+                return real(path)
+
+            with mock.patch.object(Path, "read_bytes", data):
+                first, second = self.lines_of()
+        self.assertEqual(first, "UNREADABLE: Scripts/LL-001/first.py cannot be read (simulated lock)")
         self.assertEqual(second, "DRIFT orphan-folder: Scripts/LL-002 has no lesson LL-002")
 
     def test_scripts_that_cannot_be_listed_does_not_end_the_check_of_the_lessons(self):
@@ -757,12 +870,13 @@ class BrokenArchiveTests(_InProcess):
     def test_an_absent_archive_is_valid(self):
         self.archive.rmdir()
         lesson = self.lesson()
-        code, text, _raised = self.main("--attach", self.source("a.py"))
+        src = self.source("a.py")
+        code, text, _raised = self.main("--attach", src)
         self.assertEqual(code, 0, text)
         self.assertIn("clean.", self.run_script("--check").stdout)
         code, text, _raised = self.main("--detach", "--discard")
         self.assertEqual(code, 0, text)
-        self.assertEqual(lesson.read_bytes(), lesson_text())
+        self.assertEqual(lesson.read_bytes(), lesson_text(record=record_lines(src)))
 
 
 class RivalFileTests(_InProcess):

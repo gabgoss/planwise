@@ -30,6 +30,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import capture_record
 import config_loader
 import lesson_scripts
 import reconcile_backlog
@@ -629,6 +630,19 @@ class TestRenumberMovesScripts(_RenumberBase):
                 self.new_path.unlink()
                 shutil.rmtree(self.new_folder)
                 self.generate()
+
+    def test_the_capture_record_follows_the_new_id(self):
+        self.attach("a.py", "b.py")
+        data = self.path.read_bytes()
+        block = data[data.index(b"captured-scripts:"):data.index(b"\n---", 4)]
+        records, malformed = capture_record.read(data.decode())
+        self.assertEqual(([record.name for record in records], malformed), (["a.py", "b.py"], []))
+        self.renumber()
+        moved = self.new_path.read_bytes()
+        self.assertEqual(moved.count(block), 1)
+        self.assertEqual(capture_record.read(moved.decode()), (records, []))
+        code, out = self.check()
+        self.assertEqual((code, out), (0, "Lesson scripts: 1 folders, 2 files, clean.\n"))
 
     def test_only_the_id_of_an_own_entry_changes(self):
         lists = {
