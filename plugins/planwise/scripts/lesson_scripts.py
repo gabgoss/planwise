@@ -8,12 +8,14 @@ Usage:
     lesson_scripts.py --config CONFIG --check [--lesson LL-NNN]
 
 --attach copies each source byte-for-byte, keeps its modification time, and then
-adds one entry per file to the lesson's `scripts:` list. Every refusal runs before
-the first write, and one refused source refuses the whole call:
+adds one entry per file to the lesson's `scripts:` list. The same write adds the source to
+the `captured-scripts:` record of the lesson, which `capture_record.py` defines. Every
+refusal runs before the first write, and one refused source refuses the whole call:
 
   * the lesson is missing, has two files, cannot be read, or already landed
     (`rule`, `applied` or `superseded`);
   * `Archive/` exists and cannot be listed;
+  * the `captured-scripts:` record holds a line that --attach does not write;
   * the lesson's folder is a link, resolves outside `Scripts/`, or holds anything
     but plain files;
   * a source is missing or is not a plain file;
@@ -24,8 +26,9 @@ A copy or a list edit that fails or is interrupted is undone. The undo removes o
 the files and folders that this call created.
 
 --detach deletes the lesson's files one at a time, then the empty folder, then the
-entries whose file is gone from the lesson's list. It never deletes a tree. Every
-refusal runs before the first delete, and `--dry-run` runs the same refusals:
+entries whose file is gone from the lesson's list. It never deletes a tree, and it leaves
+the `captured-scripts:` record as it is, so the capture stays known. Every refusal runs
+before the first delete, and `--dry-run` runs the same refusals:
 
   * `--lesson` is not `LL-` followed by digits (exit 2);
   * `Archive/` exists and cannot be listed, so nobody knows what its lessons list;
@@ -58,13 +61,19 @@ never prints `DETACHED:`. The list is edited then too, so it matches the disk.
     DRIFT bad-folder             `Scripts/` or a lesson folder is a link, has the wrong
                                  name, or holds a subfolder or a link
     DRIFT duplicate-lesson       two lesson files share one id
+    DRIFT bad-record             the `captured-scripts:` record holds a line that --attach
+                                 does not write
+    DRIFT unrecorded-file        the record has no entry with the name of a listed file
+    DRIFT record-mismatch        a listed file differs from each entry with its name
 
 A folder that cannot be listed, `Archive/` too, prints an `UNREADABLE` line and counts as
-drift. So does a lesson that cannot be read, when it has a folder or a line that starts
-with `scripts:`.
+drift. So does a listed file that cannot be read, and a lesson that cannot be read, when it
+has a folder, a line that starts with `scripts:` or `captured-scripts:`, or a damaged record.
+`session_scripts.py` prints BAD RECORD for the same damaged records.
 One cause gives one line: a linked or misnamed folder is not read any further, and
-neither is the list of a lesson that cannot be read. Letter case is ignored when a
-folder is matched to its lesson.
+neither is the list or the record of a lesson that cannot be read. No stored file is
+compared with a record that has a bad line, or with the record of a landed lesson, whose
+folder has to go. Letter case is ignored when a folder is matched to its lesson.
 
 Exit codes: 0 = done, or a clean check; 1 = refused, a write that did not finish, or
 drift found; 2 = wrong arguments. `REFUSED:` lines go to stderr. A closed output pipe
@@ -89,6 +98,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+import capture_record
 from atomic_replace import discard_temp, remove_retrying
 from config_loader import CONFIG_READ_ERRORS, load_config
 from flip_lesson_status import _frontmatter_bounds_by_line
@@ -552,7 +562,7 @@ def _plain_files(folder: Path) -> tuple[list, str | None]:
 
 
 # --------------------------------------------------------------------------
-# The edit of the `scripts:` list
+# The edit of the `scripts:` list and of the capture record
 # --------------------------------------------------------------------------
 
 
@@ -604,9 +614,9 @@ def _rebuilt_block(lines: list, found: ScriptsList, items: list, eol: str) -> li
     return [key_line + eol, *comments, *(f"  - {item}{eol}" for item in items)]
 
 
-def _other_fields(text: str, fence: int) -> list:
-    """Every field but `scripts:`, as `(key, rows)`. A comment line that YAML can only read as
-    a comment is left out: one that starts in column 0, and each one below it."""
+def _other_fields(text: str, fence: int, skip: tuple = (LIST_KEY,)) -> list:
+    """Every field but the ones in `skip`, as `(key, rows)`. A comment line that YAML can only
+    read as a comment is left out: one that starts in column 0, and each one below it."""
     fields = []
     for key, rows in _fields([line.rstrip("\r") for line in text.split("\n")[1:fence]]):
         kept, comment = [], False
@@ -614,32 +624,14 @@ def _other_fields(text: str, fence: int) -> list:
             comment = row.startswith("#") or (comment and _is_comment(row))
             if not comment:
                 kept.append(row)
-        if f"{key}:" != LIST_KEY:
+        if f"{key}:" not in skip:
             fields.append((key, kept))
     return fields
 
 
-def plan_list_edit(lesson: Lesson, *, add=(), remove=()) -> ListPlan:
-    """Plan the removal of every `remove` entry and the addition of each `add` entry that
-    is not listed yet. Writes nothing. Raises `ListEditError` when the list cannot be edited.
-
-    Only the lines of the list change, and a new line takes the line ending of its
-    neighbour. The planned text is read back, and it must give the same lesson with the
-    new list and with the text of every other field. A comment that stays when the key goes
-    moves to column 0, because an indented one can become text of the field above it.
-    """
-    if lesson.problem is not None:
-        raise ListEditError(lesson.problem)
+def _edited_lines(lines: list, lesson: Lesson, kept: list, new: list, remove) -> list:
+    """`lines` with the items `kept` and then the entries `new` in the `scripts:` list."""
     found = lesson.listing
-    items = found.items if found else ()
-    kept = [item for item in items if item[3] not in remove]
-    listed = [entry for *_place, entry in kept]
-    new = [entry for entry in dict.fromkeys(add) if entry not in listed]
-    removed = len(items) - len(kept)
-    if not new and not removed:
-        return ListPlan(lesson, lesson.text, None)
-
-    lines = lesson.text.split("\n")  # a CRLF line keeps its carriage return here
     start = found.key if found else _insert_line(lines, lesson.fence)
     end = found.end if found else start
     goes = found is not None and not kept and not new
@@ -652,10 +644,10 @@ def plan_list_edit(lesson: Lesson, *, add=(), remove=()) -> ListPlan:
     if found is None:
         block = [LIST_KEY + eol, *(f"  - {text}{eol}" for text in texts)]
     elif found.block:
-        dropped = {line for line, *_place, entry in items if entry in remove}
+        dropped = {line for line, *_place, entry in found.items if entry in remove}
         if goes:
             dropped.add(found.key)
-        indent = _ITEM_LINE_RE.match(lines[items[0][0]]).group(1)
+        indent = _ITEM_LINE_RE.match(lines[found.items[0][0]]).group(1)
         block = [lines[index] for index in range(start, end) if index not in dropped]
         block += [f"{indent}- {text}{eol}" for text in texts]
     else:
@@ -663,27 +655,53 @@ def plan_list_edit(lesson: Lesson, *, add=(), remove=()) -> ListPlan:
         block += lines[found.end : end]
     if goes and not lines[start - 1].startswith("#"):
         block = [line.lstrip(" \t") for line in block]
+    return [*lines[:start], *block, *lines[end:]]
 
-    # An insertion is anchored on the line that it goes before: an anchor is never empty.
-    # The closing fence stands below every list, so each line here ends in a newline.
-    at = sum(len(line) + 1 for line in lines[:start])
-    replacement = "".join(line + "\n" for line in block)
-    anchor = "".join(line + "\n" for line in lines[start:end])
-    if found is None:
-        anchor = lines[start]
-        replacement += anchor
-    text = lesson.text[:at] + replacement + lesson.text[at + len(anchor):]
+
+def plan_list_edit(lesson: Lesson, *, add=(), remove=(), record=()) -> ListPlan:
+    """Plan the removal of every `remove` entry and the addition of each `add` entry that
+    is not listed yet, and of each `record` that the capture record lacks. Writes nothing.
+    Raises `ListEditError` when the list or the record cannot be edited.
+
+    Only the lines of the list and of the record change, and a new line takes the line ending
+    of its neighbour. The planned text is read back, and it must give the same lesson with the
+    new list, the new record and the text of every other field. A comment that stays when the
+    key goes moves to column 0, because an indented one can become text of the field above it.
+    """
+    if lesson.problem is not None:
+        raise ListEditError(lesson.problem)
+    items = lesson.listing.items if lesson.listing else ()
+    kept = [item for item in items if item[3] not in remove]
+    listed = [entry for *_place, entry in kept]
+    new = [entry for entry in dict.fromkeys(add) if entry not in listed]
+    removed = len(items) - len(kept)
+    recorded, malformed = capture_record.read(lesson.text)
+    if record and malformed:
+        raise ListEditError(f"its {capture_record.KEY} record holds the line {malformed[0][:80]!r}, which --attach "
+                            "does not write; restore the record first")
+    late = [captured for captured in dict.fromkeys(record) if captured not in recorded]
+    if not new and not removed and not late:
+        return ListPlan(lesson, lesson.text, None)
+
+    before = lesson.text.split("\n")  # a CRLF line keeps its carriage return here
+    lines = _edited_lines(before, lesson, kept, new, remove) if new or removed else before
+    if late:
+        fence = lesson.fence + len(lines) - len(before)
+        lines = capture_record.add(lines, fence, [_item_text(" ".join(captured)) for captured in late])
+    text = "\n".join(lines)
 
     after = parse_lesson(lesson.path, text)
+    skip = (LIST_KEY, capture_record.KEY) if late else (LIST_KEY,)
     if after.problem or after.status != lesson.status or list(after.entries) != listed + new or (
-            _other_fields(text, after.fence) != _other_fields(lesson.text, lesson.fence)):
+            capture_record.read(text) != (recorded + late, malformed)) or (
+            _other_fields(text, after.fence, skip) != _other_fields(lesson.text, lesson.fence, skip)):
         raise ListEditError(f"the edited {LIST_KEY} list of {lesson.path.name} does not read back")
     # A replace would turn a linked lesson file into a plain one, so edit its target.
     target = Path(os.path.realpath(lesson.path)) if os.path.islink(lesson.path) else lesson.path
     for path in (target, target.parent):
         if not os.access(path, os.W_OK):
             raise ListEditError(f"{path} is read-only")
-    edit = AnchoredEdit(target, anchor, replacement, at=at, expect_pre=lambda now: now == lesson.text)
+    edit = AnchoredEdit(target, lesson.text, text, at=0, expect_pre=lambda now: now == lesson.text)
     return ListPlan(lesson, text, edit, tuple(new), removed)
 
 
@@ -743,8 +761,8 @@ def _source_problem(source: Path, folder: Path, seen: set, listed: set) -> str |
 class _Attach:
     """The writes of one --attach, the undo of exactly those writes, and its report."""
 
-    def __init__(self, folder: Path, plan: ListPlan):
-        self.folder, self.plan = folder, plan
+    def __init__(self, folder: Path, plan: ListPlan, records: list):
+        self.folder, self.plan, self.records = folder, plan, records
         self.folders: list = []
         self.files: list = []
         self.pending: Path | None = None  # a path this call may have created without a record
@@ -763,8 +781,11 @@ class _Attach:
         problem = location_problem(lessons_dir, self.folder)
         if problem:
             raise OSError(problem)
-        for source in sources:
-            self._copy(source, self.folder / source.name)
+        for source, record in zip(sources, self.records):
+            target = self.folder / source.name
+            self._copy(source, target)
+            if capture_record.digest(target.read_bytes()) != record.content:
+                raise OSError(f"{source} changed while it was copied")
         self.pending = None
         apply_list_edit(self.plan)
         self.finished = True  # from here on nothing is undone
@@ -854,8 +875,9 @@ def _attach(lessons_dir: Path, lesson_id: int, sources: list, dry_run: bool) -> 
             _refuse(problem)
         return 1
     entries = [_entry(lid, source.name) for source in sources]
+    records = [capture_record.entry(source) for source in sources]
     try:
-        plan = plan_list_edit(lesson, add=entries)
+        plan = plan_list_edit(lesson, add=entries, record=records)
     except ListEditError as exc:
         return _refuse(f"the {LIST_KEY} list of {lid} cannot be edited: {exc}")
 
@@ -865,7 +887,7 @@ def _attach(lessons_dir: Path, lesson_id: int, sources: list, dry_run: bool) -> 
         _say("\n".join([*lines, f"dry run: {len(plan.added)} entries for {paths[0].name}, nothing written"]))
         return 0
     lines.append(f"LISTED: {len(plan.added)} entries added to {paths[0].name}")
-    writes = _Attach(folder, plan)
+    writes = _Attach(folder, plan, records)
     # Two calls, so the report also comes when the undo is stopped again and again.
     copy = partial(run_then, partial(writes.run, lessons_dir, sources), writes.undo, writes.errors)
     _do(copy, [partial(writes.report, "\n".join(lines))], writes.errors)
@@ -1156,17 +1178,30 @@ def _find_folder(lessons_dir: Path, number: int | None, path: Path, siblings: se
         return _Found(number, path, error=str(exc))
 
 
-def _may_list_scripts(path: Path) -> bool:
-    """True when the bytes of an unreadable lesson file hold a line that starts with
-    `scripts:`, or when they cannot be read at all."""
+def _may_list_scripts(path: Path, keys: tuple = (LIST_KEY,)) -> bool:
+    """True when the bytes of an unreadable lesson file hold a line that starts with one of
+    `keys`, or when they cannot be read at all."""
     try:
         data = path.read_bytes()
     except OSError:
         return True
-    return data.startswith(LIST_KEY.encode()) or any(
-        f"{end}{LIST_KEY}".encode(encoding) in data
+    return any(data.startswith(key.encode()) or any(
+        f"{end}{key}".encode(encoding) in data
         for end in "\n\r" for encoding in ("utf-8", "utf-16-le", "utf-16-be")
-    )
+    ) for key in keys)
+
+
+def _has_damaged_record(lesson: Lesson) -> bool:
+    """True when an unreadable lesson holds a line of a damaged capture record. A file that is not
+    UTF-8 has no `text`, so its bytes are read here. A file that cannot be read counts too."""
+    text = lesson.text
+    if not text:
+        try:
+            data = lesson.path.read_bytes()
+        except OSError:
+            return True
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
+    return bool(capture_record.read(text)[1])
 
 
 def _lesson_lines(lessons_dir: Path, number: int, group: list, has_folder: bool, on_disk: set | None) -> list:
@@ -1178,7 +1213,8 @@ def _lesson_lines(lessons_dir: Path, number: int, group: list, has_folder: bool,
     for lesson in group:
         if lesson.problem is None:
             carries = carries or lesson.listing is not None
-        elif has_folder or _may_list_scripts(lesson.path):
+        elif (has_folder or _may_list_scripts(lesson.path, (LIST_KEY, capture_record.KEY))
+              or _has_damaged_record(lesson)):
             carries = True
             lines.append(f"UNREADABLE: {lesson.path.name}: {lesson.problem}")
     if len(group) > 1 and carries:
@@ -1194,6 +1230,42 @@ def _lesson_lines(lessons_dir: Path, number: int, group: list, has_folder: bool,
                          "fix the entry in the lesson")
         elif on_disk is not None and os.path.normcase(name) not in on_disk:
             lines.append(f"DRIFT missing-file: {lid} lists {entry}; not on disk")
+    bad = [line for lesson in group if lesson.problem is None for line in capture_record.read(lesson.text)[1]]
+    lines += [f"DRIFT bad-record: the {capture_record.KEY} record of {lid} holds the line {line[:80]!r}, which --attach "
+              "does not write; restore the record" for line in dict.fromkeys(bad)]
+    return lines
+
+
+def _record_lines(folder: Path, names: list, group: list) -> list:
+    """The lines about the files `names` of `folder` that differ from the capture record of the
+    lessons `group`. A record with a bad line has its own line, and --attach refuses it."""
+    lid = folder.name
+    known: dict = {}
+    for lesson in group:
+        records, malformed = capture_record.read(lesson.text)
+        if malformed:
+            return []
+        for record in records:
+            known.setdefault(os.path.normcase(record.name), set()).add(record.content)
+    # A detach deletes the whole folder, so the remedy saves every file of it.
+    remedy = (f"copy every file of {SCRIPTS_DIR}/{lid} to a scratch folder, run --detach --discard, and attach the "
+              "copies again")
+    lines = []
+    for name in names:
+        shown = f"{SCRIPTS_DIR}/{lid}/{name}"
+        contents = known.get(os.path.normcase(name))
+        if contents is None:
+            lines.append(f"DRIFT unrecorded-file: {shown} has no entry in the {capture_record.KEY} record of {lid}; "
+                         f"{remedy}")
+            continue
+        try:
+            content = capture_record.digest((folder / name).read_bytes())
+        except OSError as exc:
+            lines.append(f"UNREADABLE: {shown} cannot be read ({exc})")
+            continue
+        if content not in contents:
+            lines.append(f"DRIFT record-mismatch: {shown} differs from the {capture_record.KEY} record of {lid}; "
+                         f"{remedy}")
     return lines
 
 
@@ -1211,13 +1283,17 @@ def _folder_lines(found: _Found, group: list | None) -> list:
     lid = found.path.name  # a folder with another name than its id has a problem
     if group is None:
         return [*lines, f"DRIFT orphan-folder: {shown} has no lesson {lid}"]
+    landed = len(group) == 1 and group[0].status in DETACHABLE
     if all(lesson.problem is None for lesson in group):
         # An entry that names a file here in a wrong spelling has its own line already.
         listed = {os.path.normcase(posixpath.basename(entry.replace("\\", "/")))
                   for lesson in group for entry in lesson.entries if _points_into(entry, lid)}
         lines += [f"DRIFT unlisted-file: {shown}/{name} not listed by {lid}"
                   for name in found.names if os.path.normcase(name) not in listed]
-    if len(group) == 1 and group[0].status in DETACHABLE:
+        if not landed:
+            stored = [name for name in found.names if os.path.normcase(name) in listed]
+            lines += _record_lines(found.path, stored, group)
+    if landed:
         lines.append(f"DRIFT landed-folder-present: {lid} is {group[0].status}; run --detach")
     return lines
 
@@ -1265,7 +1341,7 @@ def _compare(lessons_dir: Path, lesson_id: int | None) -> tuple:
 
 
 def check_lesson_scripts(config, lesson_id=None):
-    """Compare each lesson's `scripts:` list with its folder.
+    """Compare each lesson's `scripts:` list and its capture record with its folder.
 
     Returns `(lines, drift_count)`: every drift line, then the summary line.
     `lesson_id` (a number or an `LL-` id) narrows both sides to one lesson. A problem of

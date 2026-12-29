@@ -23,6 +23,7 @@ PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 sys.path.insert(0, str(PLUGIN / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import capture_record
 import lesson_scripts
 from test_lesson_scripts import _Tree
 
@@ -295,6 +296,21 @@ class EditTests(_Agreement):
                     self.assertIsNotNone(after, plan.text)
                     self.assertEqual(after.get("scripts") or [], [e for e in entries if e not in remove] + add, plan.text)
                     self.assertEqual(others(after), others(by_yaml(text)), plan.text)
+
+    def test_yaml_reads_each_entry_of_the_capture_record(self):
+        """The last name makes the whole entry look like a number to a YAML reader."""
+        names = ("a.py", "run #1.py", "it's.py", "[x], {y}.py", "a:b.py", " two  spaces.py", "0")
+        records = [capture_record.Record(f"{number:016d}", "1" * 16, name) for number, name in enumerate(names)]
+        for case, text, read in self.each(AGREE):
+            with self.subTest(case=case):
+                once = lesson_scripts.plan_list_edit(read, add=[A], record=records[:3]).text
+                again = lesson_scripts.parse_lesson(self.path, once)
+                plan = lesson_scripts.plan_list_edit(again, add=[B], record=records)
+                after = by_yaml(plan.text)
+                self.assertIsNotNone(after, plan.text)
+                self.assertEqual(after.pop("captured-scripts"), [" ".join(record) for record in records], plan.text)
+                self.assertEqual(others(after), others(by_yaml(text)), plan.text)
+                self.assertEqual(capture_record.read(plan.text), (records, []))
 
     def test_an_attach_and_a_detach_give_the_first_bytes_back(self):
         for case, text, read in self.each({name: front for name, front in AGREE.items() if "\nscripts:" not in f"\n{front}"}):

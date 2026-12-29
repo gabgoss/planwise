@@ -21,12 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import config_gen
 import flip_lesson_status
+import lessons_index_schema
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 TEMPLATE = PLUGIN / "config.yaml.template"
 SCHEMA_REF = PLUGIN / "references" / "lessons-schema.md"
 
-DECLARED = ["documented", "promoted", "applied", "rule", "orphaned", "superseded"]
+DECLARED = ["documented", "promoted", "applied", "rule", "orphaned", "superseded", "discarded"]
 
 
 def template_lesson_statuses(text: str) -> list[str]:
@@ -71,6 +72,11 @@ class TestLessonStatusVocabulary(unittest.TestCase):
             f"(extra: {set(flip_lesson_status.VALID) - set(DECLARED)}; "
             f"missing: {set(DECLARED) - set(flip_lesson_status.VALID)})",
         )
+
+    def test_default_fallback_equals_the_declared_set(self):
+        """A config with no `lesson_statuses:` key falls back to this set, so a
+        value it lacks makes the index generator refuse a valid lesson."""
+        self.assertEqual(set(lessons_index_schema._DEFAULT_LESSON_STATUSES), set(DECLARED))
 
     def test_key_is_migrated_into_existing_configs(self):
         self.assertIn("lesson_statuses", config_gen.MIGRATABLE_TOP_LEVEL_KEYS)

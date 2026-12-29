@@ -18,7 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from frontmatter_parser import parse_frontmatter_map, split_frontmatter_block
 from generate_backlog_index import _index_naming, is_generated_index_file
-from lessons_index_schema import REQUIRED_KEYS, LessonsGeneratorError
+from lessons_index_schema import (
+    _DEFAULT_LESSON_STATUSES,
+    REQUIRED_KEYS,
+    LessonsGeneratorError,
+)
 from parse_lessons import LESSON_FILE_RE, duplicate_ids, lesson_files
 from reconcile_common import read_text_preserving_newlines
 
@@ -286,6 +290,20 @@ def _extract_superseded_by(path: Path, raw: str):
         ) from exc
 
 
+def undeclared_status_fix(status: str) -> str:
+    """How to declare `status` in a project whose `lesson_statuses:` list lacks
+    it, or an empty string when the plugin does not ship that status.
+
+    Any other word may be a typo in the lesson file, so it gets no advice to
+    declare it. `flip_lesson_status.py` prints this same text."""
+    if status not in _DEFAULT_LESSON_STATUSES:
+        return ""
+    return (
+        f"add the line `- {status}` under `lesson_statuses:` in config.yaml, "
+        "or run /planwise upgrade"
+    )
+
+
 def _extract_fields(path: Path, raw_map: dict, valid_statuses: frozenset) -> dict:
     """Turn a raw {key: value-text} map into the typed fields.
 
@@ -312,9 +330,10 @@ def _extract_fields(path: Path, raw_map: dict, valid_statuses: frozenset) -> dic
         fields[key] = value
 
     if fields["status"] not in valid_statuses:
+        fix = undeclared_status_fix(fields["status"])
         raise LessonsGeneratorError(
             f"{path}: status {fields['status']!r} is not a declared lesson "
-            f"status ({sorted(valid_statuses)})"
+            f"status ({sorted(valid_statuses)})" + (f" -- {fix}" if fix else "")
         )
 
     try:

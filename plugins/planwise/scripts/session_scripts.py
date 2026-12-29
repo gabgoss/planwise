@@ -23,9 +23,19 @@ at the project root, and a leading ~ is the user's home folder. A suffix may
 carry a leading *, as in *.py.
 
 The Path column starts with the name of the scanned folder. When two scanned
-folders share a name, parent folders are added until the two differ. The
-Attached column names the lesson that stores the same script. It reads CRLF as
-LF, and it counts a stored folder only when a lesson file has its id.
+folders share a name, parent folders are added until the two differ.
+
+With --config, the Attached column names the lesson that a script was captured
+in, live or archived:
+
+    LL-NNN              a lesson records or stores the same content
+    LL-NNN (changed)    the newest lesson that was captured from this path. Its
+                        record holds other content, so the script changed since
+
+The record is the `captured-scripts:` list of a lesson, which `capture_record.py`
+defines. It stays when the stored script is deleted. CRLF reads as LF, and a
+stored folder counts only when a lesson file has its id. With --json,
+`attached` holds the id alone, and `attached_changed` is true for the second form.
 
 The flag `secret` names a file that holds a value shaped like a credential. It
 knows common forms only, so its absence is no proof. The value is never printed:
@@ -52,6 +62,11 @@ Lines printed to stderr:
     UNREADABLE: TEXT       a warning of git, such as a folder that it cannot open
     LINK NOT FOLLOWED: PATH
                            a symbolic link or a junction to a folder
+    BAD RECORD: PATH       the `captured-scripts:` record of this lesson was not read, or
+                           one of its lines was not. `lesson_scripts.py --check` says why
+
+After BAD RECORD, or UNREADABLE with the path of a lesson file, a script that the
+lesson recorded may show no lesson.
     NOT A FOLDER NAME in lessons.script_dirs: ENTRY
                            the entry was skipped
     NOT A SUFFIX in lessons.script_extensions: ENTRY
@@ -69,7 +84,6 @@ from __future__ import annotations
 import argparse
 import codecs
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -274,7 +288,6 @@ BLOCKING_FLAGS = {"abs-path", "session-id", "bookkeeping-id", "secret"}
 _SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SUFFIX_RE = re.compile(r"""\*?\.?([^\s.*?\[\]{}/\\:,;"'<>|]+)""")
 _LESSON_DIR_RE = re.compile(r"LL-(\d+)")
-_LESSON_FILE_RE = re.compile(r"LL-(\d+)\b.*\.(?i:md)")
 _DOCSTRING_OPEN_RE = re.compile(r"""[rRuU]?(\"{3}|'{3}|"|')""")
 _JUNCTION_TAG = 0xA0000003  # Python 3.10 has no Path.is_junction
 _TEXT_MARKS = (
@@ -584,8 +597,8 @@ def root_prefixes(roots: dict) -> dict:
             depths[key] += 1
 
 
-def describe(path: Path, root: Path, prefix: str, attachments: dict) -> dict | None:
-    """The row of one candidate, or None when it is no regular file."""
+def describe(path: Path, root: Path, prefix: str, find_lesson) -> dict | None:
+    """The row of one candidate, or None when it is no regular file. `lesson_finder` makes `find_lesson`."""
     try:
         info = path.stat()
     except OSError:
@@ -603,6 +616,7 @@ def describe(path: Path, root: Path, prefix: str, attachments: dict) -> dict | N
         data = text = None
     suffix = path.suffix.lower()
     flags = find_flags(text or "", suffix)
+    attached, changed = (None, False) if data is None else find_lesson(path, data)
     return {
         "path": f"{prefix}/{path.relative_to(root).as_posix()}",
         "root": str(root),
@@ -612,41 +626,64 @@ def describe(path: Path, root: Path, prefix: str, attachments: dict) -> dict | N
         "first_line": first_line(text or "", suffix),
         "flags": flags,
         "reusable_shaped": is_reusable_shaped(flags),
-        "attached": None if data is None else attachments.get(_digest(data)),
+        "attached": attached,
+        "attached_changed": changed,
     }
 
 
-def _digest(data: bytes) -> bytes:
-    """One value for a script and for the copy whose line endings git converted."""
-    return hashlib.sha256(data.replace(b"\r\n", b"\n")).digest()
+def _lesson_id(number: int) -> str:
+    return f"LL-{number:03d}"
 
 
-def _lesson_numbers(lessons_dir: Path) -> set:
-    """The number of every lesson file in the lessons folder and its archive."""
-    numbers = set()
+def _lesson_files(lessons_dir: Path) -> list:
+    """`(number, path)` of every lesson file in the lessons folder and its archive, by number.
+
+    A file that is listed but cannot be opened is in the list too.
+    """
+    encoding, errors = sys.stdout.encoding, sys.stdout.errors
+    from parse_lessons import lesson_files, unreadable_lesson_files
+
+    # That import sets stdout to UTF-8 and strict. `main` needs the console's encoding and no error.
+    with contextlib.suppress(AttributeError):
+        sys.stdout.reconfigure(encoding=encoding, errors=errors)
+    found = []
     for folder in (lessons_dir, lessons_dir / "Archive"):
         try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    lesson = _LESSON_FILE_RE.fullmatch(entry.name)
-                    if lesson and entry.is_file():
-                        numbers.add(int(lesson.group(1)))
-        except FileNotFoundError:
-            continue
+            found += lesson_files(folder, None) + unreadable_lesson_files(folder, None)
+            readable = folder.is_dir() or not os.path.lexists(folder)
         except OSError:
+            readable = False
+        if not readable:
             _note("UNREADABLE", folder)
-    return numbers
+    return sorted(found)
 
 
-def stored_scripts(lessons_dir) -> dict:
+def recorded_scripts(lessons: list, read) -> tuple:
+    """`({content digest: lesson id}, {source digest: lesson id})` of the records that `read` finds.
+
+    `lessons` is in the order of the numbers, so the newest lesson wins where two hold one digest.
+    """
+    contents: dict = {}
+    sources: dict = {}
+    for number, path in lessons:
+        try:
+            records, malformed = read(path.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            _note("UNREADABLE", path)
+            continue
+        if malformed:
+            _note("BAD RECORD", path)
+        for record in records:
+            contents[record.content] = sources[record.source] = _lesson_id(number)
+    return contents, sources
+
+
+def stored_scripts(lessons_dir: Path, numbers: set, digest) -> dict:
     """{digest: lesson id} of every file below `{lessons_dir}/Scripts/LL-{NNN}/` whose lesson exists."""
-    if lessons_dir is None:
-        return {}
-    scripts = Path(lessons_dir) / "Scripts"
+    scripts = lessons_dir / "Scripts"
     if _is_folder_link(scripts):
         _note("LINK NOT FOLLOWED", scripts)
         return {}
-    numbers = _lesson_numbers(Path(lessons_dir))
     found: dict = {}
     for folder in sorted(scripts.glob("LL-*")):
         lesson = _LESSON_DIR_RE.fullmatch(folder.name)
@@ -658,10 +695,34 @@ def stored_scripts(lessons_dir) -> dict:
         for path in walk_files(folder):
             try:
                 if path.is_file():
-                    found.setdefault(_digest(path.read_bytes()), f"LL-{int(lesson.group(1)):03d}")
+                    found.setdefault(digest(path.read_bytes()), _lesson_id(int(lesson.group(1))))
             except OSError:
                 _note("UNREADABLE", path)
     return found
+
+
+def lesson_finder(lessons_dir):
+    """A function of a script's path and bytes that gives `(lesson id or None, changed)`.
+
+    Equal content comes first, from a record and then from a stored folder. A script with other
+    content takes the newest lesson that was captured from its path, and `changed` is True.
+    """
+    if lessons_dir is None:
+        return lambda _path, _data: (None, False)
+    # Imported here, as in `_lesson_files`, so the script runs with no config when it is copied alone.
+    import capture_record
+
+    lessons = _lesson_files(Path(lessons_dir))
+    contents, sources = recorded_scripts(lessons, capture_record.read)
+    numbers = {number for number, _path in lessons}
+    contents = {**stored_scripts(Path(lessons_dir), numbers, capture_record.digest), **contents}
+
+    def find(path: Path, data: bytes) -> tuple:
+        same = contents.get(capture_record.digest(data))
+        earlier = None if same else sources.get(capture_record.source_key(path))
+        return same or earlier, earlier is not None
+
+    return find
 
 
 # --- printing ------------------------------------------------------------------
@@ -687,7 +748,7 @@ def render_table(rows: list) -> str:
             row["first_line"],
             ", ".join(row["flags"]),
             "yes" if row["reusable_shaped"] else "no",
-            row["attached"] or "-",
+            f"{row['attached']} (changed)" if row["attached_changed"] else row["attached"] or "-",
         )
         out.append("| " + " | ".join(_cell(cell) for cell in cells) + " |")
     return "\n".join(out)
@@ -811,8 +872,8 @@ def main(argv: list | None = None) -> int:
             ignored.setdefault(_file_key(place), str(place))
 
     prefixes = root_prefixes(roots)
-    attachments = stored_scripts(lessons_dir) if candidates else {}
-    rows = [describe(path, roots[key], prefixes[key], attachments) for path, key in candidates.values()]
+    find_lesson = lesson_finder(lessons_dir if candidates else None)
+    rows = [describe(path, roots[key], prefixes[key], find_lesson) for path, key in candidates.values()]
     rows = [row for row in rows if row is not None]
 
     if args.json:

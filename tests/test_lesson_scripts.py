@@ -11,6 +11,7 @@ Run from the project root:
 """
 
 import contextlib
+import hashlib
 import io
 import itertools
 import os
@@ -53,8 +54,21 @@ LANDED = ("rule", "applied", "superseded")
 TWO_SCRIPTS = {"first.py": b"print(1)\r\n", "second.sh": b"echo 2\n"}
 
 
-def lesson_text(lesson="LL-001", status="open", scripts=(), inline=False, newline="\n"):
-    """The bytes of one lesson file. `status=None` leaves the status key out."""
+def record_lines(*sources):
+    """The `captured-scripts:` record of an attach of `sources`, as the lines of a lesson file. The
+    digests are computed here again, so a change of the format in the script fails a test."""
+    lines = ["captured-scripts:"]
+    for source in map(Path, sources):
+        content = hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+        folder = os.path.normcase(os.path.realpath(source.parent))
+        place = hashlib.sha256(os.fsencode(os.path.join(folder, os.path.normcase(source.name)))).hexdigest()[:16]
+        lines.append(f"  - {content} {place} {source.name}")
+    return lines
+
+
+def lesson_text(lesson="LL-001", status="open", scripts=(), inline=False, newline="\n", record=()):
+    """The bytes of one lesson file. `status=None` leaves the status key out, and `record` holds
+    lines of `record_lines`."""
     lines = ["---", f"id: {lesson}", "title: Sample lesson"]
     if status is not None:
         lines.append(f"status: {status}")
@@ -64,7 +78,7 @@ def lesson_text(lesson="LL-001", status="open", scripts=(), inline=False, newlin
     elif scripts:
         lines.append("scripts:")
         lines += [f"  - {entry}" for entry in scripts]
-    lines += ["---", "", "# Sample lesson", "", "Body text.", ""]
+    lines += [*record, "---", "", "# Sample lesson", "", "Body text.", ""]
     return newline.join(lines).encode("utf-8")
 
 
@@ -131,9 +145,18 @@ class _Tree(unittest.TestCase):
         parent = self.lessons / "Archive" if archived else self.lessons
         path = parent / f"{lesson}-{name}.md"
         if data is None:
+            kwargs.setdefault("record", self.record_of(lesson, scripts))
             data = lesson_text(lesson, status, scripts, **kwargs)
+            self.record = kwargs["record"]
         path.write_bytes(data)
         return path
+
+    def record_of(self, lesson, scripts):
+        """The capture record of the files on disk that `scripts` lists, in any spelling."""
+        folder = self.scripts / lesson
+        listed = [path for path in sorted(folder.iterdir()) if path.is_file()
+                  and any(entry.endswith(path.name) for entry in scripts)] if folder.is_dir() else []
+        return record_lines(*listed) if listed else []
 
     def fill(self, lesson="LL-001", files=None):
         folder = self.scripts / lesson
@@ -235,18 +258,20 @@ class AttachTests(_Tree):
         self.assertEqual(result.returncode, 0, self.context(result))
         self.assertEqual((self.folder / "probe.py").read_bytes(), data)
         self.assertEqual(src.read_bytes(), data)
-        self.assertEqual(lesson.read_bytes(), lesson_text(scripts=entries(["probe.py"])))
+        self.assertEqual(lesson.read_bytes(), lesson_text(scripts=entries(["probe.py"]), record=record_lines(src)))
         out = result.stdout.splitlines()
         self.assertEqual(out[0], f"copied: {src} -> Scripts/LL-001/probe.py")
         self.assertEqual(out[1:], ["LISTED: 1 entries added to LL-001-Sample.md"])
 
     def test_two_sources_are_both_copied_and_listed(self):
         lesson = self.lesson()
-        result = self.attach(self.source("first.py"), self.source("second.sh"))
+        sources = [self.source("first.py"), self.source("second.sh")]
+        result = self.attach(*sources)
         self.assertEqual(result.returncode, 0, self.context(result))
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["first.py", "second.sh"])
         self.assertEqual(
-            lesson.read_bytes(), lesson_text(scripts=entries(["first.py", "second.sh"]))
+            lesson.read_bytes(),
+            lesson_text(scripts=entries(["first.py", "second.sh"]), record=record_lines(*sources)),
         )
 
     def test_archived_lesson_is_found(self):
@@ -397,7 +422,7 @@ class DetachMatrixTests(_Tree):
                     lesson = self.standard(status=status, archived=archived)
                     result = self.detach()
                     self.assert_detached(result)
-                    self.assertEqual(lesson.read_bytes(), lesson_text(status=status))
+                    self.assertEqual(lesson.read_bytes(), lesson_text(status=status, record=self.record))
                     after = result.stdout[result.stdout.index("DETACHED: "):].splitlines()
                     self.assertEqual(after[1:], ["UNLISTED: 2 entries removed from LL-001-Sample.md"])
 
@@ -587,14 +612,14 @@ class DetachListTests(_Tree):
         result = self.detach()
         self.assert_detached(result, ("first.py",))
         self.assertEqual(self.lines(result, "already gone:"), ["already gone: Scripts/LL-001/lost.py"])
-        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule"))
+        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule", record=self.record))
 
     def test_an_entry_of_another_folder_stays(self):
         self.fill()
         listed = entries(TWO_SCRIPTS)
         lesson = self.lesson(status="rule", scripts=[listed[0], "Scripts/LL-009/kept.py", listed[1]])
         self.assert_detached(self.detach())
-        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule", scripts=["Scripts/LL-009/kept.py"]))
+        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule", scripts=["Scripts/LL-009/kept.py"], record=self.record))
 
     def test_scripts_itself_a_link_refuses(self):
         outside = self.tmp / "outside"
@@ -726,10 +751,11 @@ class DetachPartialFailureTests(_InProcess):
         self.assertIn("second.sh", line)
         self.assertNotIn("first.py", line)
         self.assertEqual((self.folder / "second.sh").read_bytes(), TWO_SCRIPTS["second.sh"])
-        self.assertEqual(lesson.read_bytes(), lesson_text(status="applied", scripts=entries(["second.sh"])))
+        self.assertEqual(lesson.read_bytes(), lesson_text(
+            status="applied", scripts=entries(["second.sh"]), record=self.record))
         again = self.detach()
         self.assert_detached(again, ("second.sh",))
-        self.assertEqual(lesson.read_bytes(), lesson_text(status="applied"))
+        self.assertEqual(lesson.read_bytes(), lesson_text(status="applied", record=self.record))
 
     def test_an_interrupted_delete_names_the_files_left_and_raises_again(self):
         lesson = self.standard(status="applied")
@@ -744,7 +770,8 @@ class DetachPartialFailureTests(_InProcess):
         line = self.refused(text)
         self.assertIn("second.sh", line)
         self.assertNotIn("first.py", line)
-        self.assertEqual(lesson.read_bytes(), lesson_text(status="applied", scripts=entries(["second.sh"])))
+        self.assertEqual(lesson.read_bytes(), lesson_text(
+            status="applied", scripts=entries(["second.sh"]), record=self.record))
 
     def test_no_delete_starts_after_an_interrupt(self):
         """One interrupt at each line from the `delete:` lines to the `DETACHED:` line."""
@@ -764,14 +791,15 @@ class DetachPartialFailureTests(_InProcess):
                 if files is None:
                     self.assertIn("DETACHED: Scripts/LL-001 (2 files)", text)
                     self.assertIn("UNLISTED: 2 entries", text)
-                    self.assertEqual(lesson.read_bytes(), lesson_text(status="applied"))
+                    self.assertEqual(lesson.read_bytes(), lesson_text(status="applied", record=self.record))
                     continue
                 self.assertNotIn("DETACHED:", text)
                 if len(files) == 2:
                     self.assertEqual(lesson.read_bytes(), before)
                 else:
                     self.assertIn("still on disk: ", self.refused(text))
-                    self.assertEqual(lesson.read_bytes(), lesson_text(status="applied", scripts=entries(files)))
+                    self.assertEqual(lesson.read_bytes(), lesson_text(
+                        status="applied", scripts=entries(files), record=self.record))
         self.assertEqual(moments, {2, 1, 0, None})
 
     def test_a_second_interrupt_loses_neither_a_message_nor_the_list_edit(self):
@@ -780,12 +808,12 @@ class DetachPartialFailureTests(_InProcess):
         import lesson_scripts
 
         real_say, real_edit = lesson_scripts._say, lesson_scripts.apply_list_edit
-        rest = lesson_text(status="applied", scripts=entries(["second.sh"]))
-        cases = {  # stops the delete, second interrupt, the list on disk, the last message
+        rest = entries(["second.sh"])
+        cases = {  # stops the delete, second interrupt, the entries left (None: no edit), the last message
             "at the report": (True, "REFUSED:", rest, "UNLISTED: 1 entries"),
             "at the message of the list": (True, "UNLISTED:", rest, "UNLISTED: 1 entries"),
             "at the list edit": (True, "edit", None, "LIST NOT EDITED: LL-001-Sample.md: KeyboardInterrupt;"),
-            "at the report of a finished delete": (False, "DETACHED:", lesson_text(status="applied"), "UNLISTED: 2 entries"),
+            "at the report of a finished delete": (False, "DETACHED:", [], "UNLISTED: 2 entries"),
         }
         for case, (stopped, at, listed, message) in cases.items():
             with self.subTest(case=case):
@@ -817,7 +845,8 @@ class DetachPartialFailureTests(_InProcess):
                 self.assertEqual(len(seen), 1)
                 self.assertIsInstance(raised, KeyboardInterrupt)
                 self.assertEqual(deletes, ["first.py", "second.sh"], "no delete starts after an interrupt")
-                self.assertEqual(lesson.read_bytes(), before if listed is None else listed)
+                self.assertEqual(lesson.read_bytes(), before if listed is None else lesson_text(
+                    status="applied", scripts=listed, record=self.record))
                 self.assertIn(message, text)
                 if stopped:
                     self.assertIn("still on disk: second.sh", self.refused(text))
@@ -847,7 +876,8 @@ class DetachPartialFailureTests(_InProcess):
                     self.assertIsInstance(raised, KeyboardInterrupt)
                     self.assertEqual((at[0], self.files()), (moments, moments))
                     self.assertIn(f"still on disk: {', '.join(moments) or 'none'}", self.refused(text))
-                    self.assertEqual(lesson.read_bytes(), lesson_text(status="applied", scripts=entries(moments)))
+                    self.assertEqual(lesson.read_bytes(), lesson_text(
+                        status="applied", scripts=entries(moments), record=self.record))
             self.assertGreater(number, 5)
 
     def test_a_file_that_arrives_after_the_listing_is_kept_and_named(self):
@@ -1219,7 +1249,7 @@ class ClosedPipeTests(_Tree):
             os.close(write)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertTrue((self.folder / "probe.py").is_file())
-        self.assertEqual(lesson.read_bytes(), lesson_text(scripts=entries(["probe.py"])))
+        self.assertEqual(lesson.read_bytes(), lesson_text(scripts=entries(["probe.py"]), record=record_lines(src)))
 
     def test_a_finished_detach_exits_0(self):
         """The child holds both ends of the pipe, and closes the reader once the folder is gone."""
@@ -1244,7 +1274,7 @@ class ClosedPipeTests(_Tree):
         )
         self.assertFalse(self.folder.exists(), self.context(result))
         self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule"))
+        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule", record=self.record))
 
     def test_a_detach_that_cannot_name_its_files_deletes_nothing(self):
         self.standard(status="rule")
@@ -1317,6 +1347,7 @@ class ListEditTests(_InProcess):
 
     def test_each_start_state_gives_the_expected_bytes(self):
         src = self.source("new.py")
+        record = record_lines(src)  # in front of the closing fence, and there to stay
         for case, (start, attached, detached) in self.CASES.items():
             for newline in ("\n", "\r\n"):
                 for tail in ("\n\n# Body\n\nscripts:\n  - body\n", "\n# No line end", ""):
@@ -1325,29 +1356,196 @@ class ListEditTests(_InProcess):
                         lesson = self.lesson(data=self.data(start, newline, tail))
                         code, text, _raised = self.main("--attach", src)
                         self.assertEqual(code, 0, text)
-                        self.assertEqual(lesson.read_bytes(), self.data(attached, newline, tail))
+                        self.assertEqual(lesson.read_bytes(), self.data([*attached, *record], newline, tail))
                         code, text, _raised = self.main("--detach", "--discard")
                         self.assertEqual(code, 0, text)
-                        self.assertEqual(lesson.read_bytes(), self.data(detached, newline, tail))
+                        self.assertEqual(lesson.read_bytes(), self.data([*detached, *record], newline, tail))
 
     def test_a_new_line_takes_the_line_ending_of_its_neighbour(self):
         lesson = self.lesson(data=b"---\nid: LL-001\nstatus: open\r\n---\n")
-        result = self.attach(self.source("new.py"))
+        src = self.source("new.py")
+        result = self.attach(src)
         self.assertEqual(result.returncode, 0, self.context(result))
+        record = "".join(f"{line}\r\n" for line in record_lines(src)).encode()
         self.assertEqual(
             lesson.read_bytes(),
-            b"---\nid: LL-001\nstatus: open\r\nscripts:\r\n  - Scripts/LL-001/new.py\r\n---\n",
+            b"---\nid: LL-001\nstatus: open\r\nscripts:\r\n  - Scripts/LL-001/new.py\r\n" + record + b"---\n",
         )
 
     def test_a_name_that_needs_quotes_reads_back(self):
         lesson = self.lesson()
-        result = self.attach(self.source("run #1.py"))
+        src = self.source("run #1.py")
+        result = self.attach(src)
         self.assertEqual(result.returncode, 0, self.context(result))
         self.assertIn(b'  - "Scripts/LL-001/run #1.py"\n', lesson.read_bytes())
         check = self.run_script("--check")
         self.assertEqual(check.returncode, 0, self.context(check))
         self.assert_detached(self.detach("--discard"), ("run #1.py",))
-        self.assertEqual(lesson.read_bytes(), lesson_text())
+        key, item = record_lines(src)
+        self.assertEqual(lesson.read_bytes(), lesson_text(record=[key, item.replace("- ", '- "') + '"']))
+
+
+class CaptureRecordTests(_InProcess):
+    """The `captured-scripts:` record: --attach writes it, and --detach leaves it."""
+
+    def test_the_record_outlives_a_detach(self):
+        for status, extra in (("applied", ()), ("open", ("--discard",))):
+            with self.subTest(status=status):
+                lesson = self.lesson()
+                src = self.source("probe.py")
+                result = self.attach(src)
+                self.assertEqual(result.returncode, 0, self.context(result))
+                lesson.write_bytes(lesson.read_bytes().replace(b"status: open", f"status: {status}".encode()))
+                self.assert_detached(self.detach(*extra), ("probe.py",))
+                self.assertEqual(lesson.read_bytes(), lesson_text(status=status, record=record_lines(src)))
+
+    def test_a_second_attach_adds_only_what_the_record_lacks(self):
+        lesson = self.lesson()
+        src = self.source("probe.py")
+        first = record_lines(src)
+        for data, added in ((None, []), (b"print('edited')\n", ["edited"])):
+            with self.subTest(data=data):
+                self.assertEqual(self.main("--attach", src)[0], 0)
+                self.assertEqual(self.main("--detach", "--discard")[0], 0)
+                if data is not None:
+                    src.write_bytes(data)
+                self.assertEqual(self.main("--attach", src)[0], 0)
+                record = [*first, *(record_lines(src)[1:] if added else [])]
+                # The record stands above the list now, because the list went and came back.
+                listed = ["scripts:", "  - Scripts/LL-001/probe.py"]
+                self.assertEqual(lesson.read_bytes(), lesson_text(record=[*record, *listed]))
+                self.assertEqual(self.main("--detach", "--discard")[0], 0)
+
+    def test_a_malformed_record_refuses_the_attach(self):
+        src = self.source("probe.py")
+        key, item = record_lines(src)
+        cases = {
+            "a value behind the key": [f"{key} []"],
+            "two keys": [key, item, key, item],
+            "a short digest": [key, item.replace("- ", "- 0")],
+            "no name": [key, item.removesuffix(" probe.py")],
+            "single quotes": [key, item.replace("- ", "- '") + "'"],
+            "a comment behind the entry": [key, f"{item} # note"],
+            "a pair": [key, f"{item}: x"],
+            "two indentations": [key, item, f"  {item}"],
+            "a list in a list": [key, item.replace("- ", "- - ")],
+        }
+        for case, record in cases.items():
+            with self.subTest(case=case):
+                lesson = self.lesson(data=lesson_text(record=record))
+                before = self.snapshot()
+                for extra in ([], ["--dry-run"]):
+                    code, text, _raised = self.main("--attach", src, *extra)
+                    self.assertEqual(code, 1, text)
+                    self.assertIn("captured-scripts: record holds the line", self.refused(text))
+                    self.assertEqual(self.snapshot(), before)
+                self.assertTrue(lesson.is_file())
+
+    def test_a_malformed_record_does_not_stop_a_detach(self):
+        self.fill()
+        lesson = self.lesson(data=lesson_text(status="rule", scripts=entries(TWO_SCRIPTS), record=["captured-scripts: x"]))
+        self.assert_detached(self.detach())
+        self.assertEqual(lesson.read_bytes(), lesson_text(status="rule", record=["captured-scripts: x"]))
+
+    def test_a_source_that_changes_before_its_copy_is_refused(self):
+        """The record would name other bytes than the stored file holds."""
+        self.lesson()
+        src = self.source("a.py", b"one\n")
+        before = self.snapshot()
+        with self.copy_that(lambda _name: src.write_bytes(b"two\n")):
+            code, text, _raised = self.main("--attach", src)
+        self.assertEqual(code, 1, text)
+        self.assertIn("changed while it was copied", self.refused(text))
+        self.assertEqual(self.snapshot(), before | {"sources/a.py": b"two\n"})
+
+    def test_the_body_holds_no_record_and_a_damaged_fence_is_named(self):
+        import capture_record
+
+        record = "\n".join(record_lines(self.source("probe.py")))
+        for text in (f"---\nid: LL-001\n---\n{record}\n---\n", "# Title\n", ""):
+            with self.subTest(text=text):
+                self.assertEqual(capture_record.read(text), ([], []))
+        for text in (f"# Title\n---\n{record}\n---\n", f"---\n{record}\n", f"---\n{record}\n--- \n",
+                     f"\n---\n{record}\n---\n", f"---\n{record}\n---\n".replace("\n", "\r")):
+            with self.subTest(text=text):
+                self.assertEqual(capture_record.read(text), ([], record.split("\n")))
+
+    def test_a_damaged_key_line_or_a_lost_entry_is_named(self):
+        import capture_record
+
+        key, entry = record_lines(self.source("probe.py"))
+        for form in (" captured-scripts:", "captured-scripts :", '"captured-scripts":', "'captured-scripts': "):
+            for eol in ("\n", "\r\n"):
+                with self.subTest(form=form, eol=eol):
+                    text = eol.join(["---", "id: LL-001", form, entry, "---", ""])
+                    self.assertEqual(capture_record.read(text), ([], [form, entry]))
+        with self.subTest("no key line"):
+            self.assertEqual(capture_record.read(f"---\ntags:\n{entry}\n---\n"), ([], [entry]))
+        with self.subTest("another key and a comment"):
+            text = f"---\nid: LL-001\nabout: captured-scripts:\n# {key}\n#{entry}\n---\n"
+            self.assertEqual(capture_record.read(text), ([], []))
+        with self.subTest("text that names the key"):
+            text = "---\nid: LL-001\nnotes: |\n  captured-scripts: the record of a lesson\n  - 0123456789abcdef probe.py\n---\n"
+            self.assertEqual(capture_record.read(text), ([], []))
+
+    def test_a_text_block_that_quotes_the_record_holds_no_record(self):
+        import capture_record
+
+        key, entry = record_lines(self.source("probe.py"))
+        quoted = [f"  {key}", f"  {entry}"]
+        for header in ("notes: |", "notes: >-", "notes: |2+  # why", '"notes": |', "notes : |", "notes: !!str |", "meta:\n notes: |"):
+            for case, block in (("at the end", ["  The record:", *quoted]), ("alone", quoted), ("two entries", [*quoted, f"  {entry}"]),
+                                ("text behind it", [*quoted, "", "  is the record."]), ("the key only", [f"  {key}"]),
+                                ("a list behind it", [*quoted, "  - one point"]), ("a comment inside", [f"  {key}", "  # why", f"  {entry}"]),
+                                ("an entry in a sentence", [entry, "  is one entry."])):
+                for eol in ("\n", "\r\n"):
+                    with self.subTest(header=header, case=case, eol=eol):
+                        text = eol.join(["---", "id: LL-001", header, *block, "status: captured", "---", ""])
+                        self.assertEqual(capture_record.read(text), ([], []))
+                        good = text.replace("status: captured", eol.join([key, entry]))
+                        records, malformed = capture_record.read(good)
+                        self.assertEqual(([" ".join(record) for record in records], malformed), ([entry.strip().removeprefix("- ")], []))
+
+    def test_a_damaged_record_behind_a_text_block_is_named(self):
+        import capture_record
+
+        key, entry = record_lines(self.source("probe.py"))
+        for case, lines, named in (("key line lost", ["  Some text.", entry], [entry]),
+                                   ("key line lost, no text", [entry, entry, ""], [entry, entry]),
+                                   ("key line indented", ["  Some text.", f"  {key}", entry], [f"  {key}", entry]),
+                                   ("key line indented by one", ["  Some text.", f" {key}", entry], [f" {key}", entry]),
+                                   ("quoted key", ["  Some text.", '"captured-scripts":', entry], ['"captured-scripts":', entry]),
+                                   ("a comment below", ["  Some text.", entry, "  # note"], [entry]),
+                                   ("key line indented, a comment below", [f"  {key}", entry, "  # note"], [f"  {key}", entry]),
+                                   ("a short digest below", ["  Some text.", entry, f"{entry[:4]}{entry[5:]}"], [entry]),
+                                   ("an indented key over a short digest", [f"  {key}", "    - 0123456789abcde a.py"], [f"  {key}"]),
+                                   ("an inline list", [f"  {key} [{entry.strip()[2:]}]"], [f"  {key} [{entry.strip()[2:]}]"]),
+                                   ("a list over three lines", [f"  {key} [", f"  {entry.strip()[2:]}", "  ]"],
+                                    [f"  {key} [", f"  {entry.strip()[2:]}"]),
+                                   ("an example and a lost key line", [f"  {key}", f"  {entry}", "  Text.", entry], [entry])):
+            with self.subTest(case):
+                text = "\n".join(["---", "id: LL-001", "notes: |", *lines, "---", ""])
+                self.assertEqual(capture_record.read(text), ([], named))
+
+    def test_a_script_attaches_to_a_lesson_that_quotes_the_record(self):
+        key, entry = record_lines(self.source("probe.py"))
+        block = f"notes: |\n  {key}\n  {entry}\nstatus:".encode()
+        lesson = self.lesson(data=lesson_text().replace(b"status:", block, 1))
+        code, text, _raised = self.main("--attach", self.source("a.py"))
+        self.assertEqual(code, 0, text)
+        self.assertIn(block, lesson.read_bytes())
+
+    def test_a_damaged_record_in_another_yaml_form_is_named(self):
+        import capture_record
+
+        item = record_lines(self.source("probe.py"))[1].strip().removeprefix("- ")
+        for lines in ([f'"captured-scripts": [{item}]'], [f'captured-scripts : ["{item}"]'], [f"  captured-scripts: ['{item}']"],
+                      [f"captured-script: [{item}]"], ["'captured-scripts': [", f"  {item}"],
+                      ["captured-script:", f"  - '{item}'"], ["captured-script:", f'  -   "{item}"  # note'],
+                      ["captured-scripts :  # note", f"  - {item}"], ['"captured-scripts": |', f"  {item}"]):
+            with self.subTest(lines=lines):
+                named = [line for line in lines if line != "captured-script:"]
+                self.assertEqual(capture_record.read("\n".join(["---", "id: LL-001", *lines, "---", ""])), ([], named))
 
 
 class ConfigTests(_Tree):
