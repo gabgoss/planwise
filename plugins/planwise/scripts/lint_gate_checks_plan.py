@@ -81,6 +81,39 @@ _SESSION_SWEEP_RE = re.compile(r"\bsession sweep\b|\bsession's edited-file count
 _SPRINT_DIR_RE = re.compile(r"^Sprint-\d+")
 _BASE_NAME_RE = re.compile(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_BASE)\b")
 _DIFF_LINE_RE = re.compile(r"\bgit\b.*\bdiff\b")
+# The line of the spawn-prompt skeleton in templates/orchestration.md that hands the
+# base to a runner. Its own text says "git diff", and it runs none.
+_BASE_HANDOVER_RE = re.compile(r"^\s*Base commit:")
+# A git diff command in the raw text of a line, up to the operator that ends it. A shell
+# tokenizer fails on the quotes, spaces and escapes that a markdown plan puts around one.
+_GIT_DIFF_RE = re.compile(
+    r"(?<![\w./-])git(?P<options>(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|<[^<>]*>|\S+)|-c\s+\S+|--?[\w.=/-]+))*)"
+    r"\s+diff(?![\w-])(?P<args>[^|;&)`]*)"
+)
+_GIT_DIR_RE = re.compile(r"-C\s+(\"[^\"]*\"|'[^']*'|<[^<>]*>|\S+)")
+# The arguments of a diff whose first revision is a placeholder or a variable.
+_SLOT_ARGS_RE = re.compile(
+    r"^(?P<before>(?:\s+(?:(?!--\s)-\S+|HEAD\S*))*)\s+[\"']?"
+    r"(?P<slot><[\w -]+>|\{[\w -]+\}|\$\{\w+(?::[^}]*)?\}|\$\w+)(?:\.\.\.?[^\s\"']*)?[\"']?"
+    r"(?P<rest>(?:\s.*)?)$"
+)
+_PATHS_RE = re.compile(r"(?:^|\s)--\s+(?P<paths>.*?)(?:\s(?:#|\d?>).*)?$")
+_PLACEHOLDER_RE = re.compile(r"<[^<>]*>|\{[^{}]*\}")
+_WRONG_LABEL_RE = re.compile(r"^\W*WRONG\b|\s#[^'\"]*\bWRONG\b")
+# A lead that makes the next fence an exemplar, or the output it introduces with a colon.
+_EXEMPLAR_LEAD_RE = re.compile(r"^[*_]*(?:(?:WRONG|CORRECT)\b|(?i:expected output)(?:[*_]*$|.*:[*_\s]*$))")
+# The prose right before a code span that forbids the command in it: "Never write",
+# "Do not run", also over an "or" list of spans.
+_PROHIBITION_RE = re.compile(
+    r"(?:\b(?:never|not|don['’]t)\s+(?:write|run|use|type|pin|call|execute|paste|copy|add|gate\s+on)"
+    r"|\binstead\s+of|\brather\s+than|\bavoid)\s+"
+    r"(?:(?:a|an|the|bare)\s+)*(?:`[^`]*`[\s,]*(?:(?:or|nor|and)\s+)?)*$",
+    re.IGNORECASE,
+)
+# The plan files whose commands run: a task file, and these by name.
+_GATE_FILE_RE = re.compile(r"orchestration|sprint-plan|signoff", re.IGNORECASE)
+# The order key of a sprint-level Sprint Plan or Signoff, after every session file.
+_LAST_KEY = (("\uffff",), 1, "")
 _PIN_WORD_RE = re.compile(r"rev-parse|\brecords?\b|\bpin(?:s|ned)?\b", re.IGNORECASE)
 _STATUS_PRECONDITION_RE = re.compile(r"\bstatus\s+--porcelain\b")
 _SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -734,28 +767,212 @@ def _sprint_files(sprint: Path):
     return plan, recovery
 
 
-def _first_diff_uses(plan_files) -> dict:
-    """Map each ``*_BASE`` name to the ``(key, path, line, text)`` of the first
-    line that runs a git diff against it. Series bases are adopted, not
-    pinned, per sprint, so they are left out."""
-    uses: dict = {}
+def _slot_words(name: str) -> list:
+    """The lower-case words of a slot or base name, without the words that say
+    what kind of value it holds: ``<base-commit-sha>`` is ``base``."""
+    words = re.findall(r"[a-z0-9]+", name.lower().split(":")[0])
+    while words and words[-1] in ("sha", "commit", "literal", "id", "value"):
+        words.pop()
+    return words
+
+
+def _in_comment(text: str, at: int) -> bool:
+    """True when ``text[at]`` follows a ``#`` that starts a shell comment."""
+    return any(
+        text.count("'", 0, mark.start()) % 2 == 0 and text.count('"', 0, mark.start()) % 2 == 0
+        for mark in re.finditer(r"(?:^|\s)#", text[:at])
+    )
+
+
+def _command_texts(lines: list) -> list:
+    """``(line, text, fenced)`` for each place a plan file writes a command: a
+    line of a shell fence, joined over its continuations, a prompt line of a
+    console fence, and a code span outside a fence. Left out are a ``#`` line,
+    a line labelled WRONG, a span whose prose forbids it, a fence whose lead
+    opens with WRONG or CORRECT, and one that an "Expected output" lead
+    introduces. "Expected output: all pass." states a result and introduces
+    nothing.
+    A fence closes at its own quote level: a ``> ```` line inside a plain fence
+    is text, and a fence in a callout ends with the callout."""
+    texts, fenced, fence, lead = [], [], None, ""
+    quoted = skipped = console = False
+
+    def close():
+        texts.extend((n, text, True) for n, text in _gate_lines(fenced) if not _WRONG_LABEL_RE.search(text))
+        fenced.clear()
+
+    for number, raw in enumerate(lines, start=1):
+        in_quote = raw.lstrip().startswith(">")
+        if fence is not None and quoted and not in_quote:
+            close()
+            fence, lead = None, ""
+        stripped = raw.strip() if fence is not None and not quoted else _unquote(raw).strip()
+        marker = _FENCE_RE.match(stripped)
+        if marker:
+            token = marker.group(1)
+            if fence is None:
+                fence, quoted = token, in_quote
+                info = stripped[len(token):].split()
+                language = info[0].lower() if info else ""
+                console = language in _CONSOLE_FENCE_LANGUAGES
+                shell = console or language in _SHELL_FENCE_LANGUAGES
+                skipped = not shell or bool(_EXEMPLAR_LEAD_RE.match(lead))
+            elif token[0] == fence[0] and len(token) >= len(fence) and stripped == token:
+                close()
+                fence, lead = None, ""
+        elif fence is not None:
+            prompt = _CONSOLE_PROMPT_RE.match(stripped) if console else None
+            if not (skipped or stripped.startswith("#") or (console and prompt is None)):
+                fenced.append((number, stripped[prompt.end():] if prompt else stripped))
+        else:
+            lead = stripped or lead
+            for span in _INLINE_CODE_RE.finditer(stripped):
+                before = re.sub(r"[*_]", "", stripped[:span.start()])
+                if not (_WRONG_LABEL_RE.search(stripped) or _PROHIBITION_RE.search(before)):
+                    texts.append((number, span.group(1), False))
+    close()
+    return texts
+
+
+def _sets_its_base(texts: list, slot: str) -> bool:
+    """True when the file gives the slot's variable a commit id, such as
+    ``BASE=5b53607``. Any other value leaves the base open: a placeholder, a
+    ``*_BASE`` name, or a ``rev-parse`` that reads a ``HEAD`` that has moved."""
+    value = re.compile(rf"(?<![\w$]){re.escape(slot)}=[\"']?[0-9a-f]{{7,40}}\b")
+    return any(value.search(text) for _, text, _ in texts)
+
+
+def _slot_diffs(lines: list) -> list:
+    """``(line, text, words, git_dir)`` for each ``git diff`` of a plan file
+    that names its base by a slot, such as ``<base-sha>`` or ``$BASE``, which
+    the file does not fill. ``words`` are the words of the slot's name. Four
+    diffs are left out: one of a full ``*_BASE`` name or a series base, a
+    ``--no-index`` comparison, a code span whose every path is a placeholder
+    (the description of a gate), and a code span that is only
+    ``git diff <slot>`` (a mention)."""
+    texts = _command_texts(lines)
+    found = []
+    for number, text, fenced in texts:
+        for diff in _GIT_DIFF_RE.finditer(text):
+            args = _SLOT_ARGS_RE.match(diff["args"].rstrip())
+            if args is None or "--no-index" in diff["args"] or _in_comment(text, diff.start()):
+                continue
+            slot, words = args["slot"], _slot_words(args["slot"])
+            if not words or words[-1] != "base" or "series" in words or _BASE_NAME_RE.search(slot):
+                continue
+            paths = _PATHS_RE.search(args["rest"])
+            described = paths and not re.search(r"\w", _PLACEHOLDER_RE.sub("", paths["paths"]))
+            mention = not (args["before"] or args["rest"].strip() or text[diff.end():].strip())
+            if (not fenced and (described or mention)) or _sets_its_base(texts, slot.strip("${}").split(":")[0]):
+                continue
+            found.append((number, text, words, _joined_dir(_GIT_DIR_RE.findall(diff["options"]))))
+    return found
+
+
+def _in_session(path: Path, rel: Path, is_task: bool) -> bool:
+    """False for a sprint-level file, such as a Sprint Plan or a Signoff. A flat
+    sprint keeps its tasks and its Orchestration in the sprint folder."""
+    return bool(is_task or rel.parent.parts or "orchestration" in path.name.lower())
+
+
+def _bases_in_force(folder: Path, sprint_level: bool, handovers, named: set) -> set:
+    """The handed-out bases that a slot in ``folder`` may stand for: the ones
+    the session hands out itself. A sprint-level file may mean any. A session
+    that hands out none means the bases its own files name (``named``, series
+    bases included), and with no name at all, those of the sessions before it."""
+    own = {name for home, name in handovers if home == folder}
+    if own:
+        return own
+    if sprint_level:
+        return {name for _, name in handovers}
+    if named:
+        return {name for _, name in handovers} & named
+    return {name for home, name in handovers if home.parts < folder.parts}
+
+
+def _slot_uses(plan_files, handovers) -> list:
+    """The ``(name, rank, use)`` of each slot diff in a task file, an
+    Orchestration, a Sprint Plan or a Signoff. ``handovers`` holds the
+    ``(folder, name)`` pairs of the ``Base commit:`` lines. A slot stands for
+    a base in force in its session (``_bases_in_force``). The words of the
+    slot pick the base, so
+    ``<other-base-sha>`` is ``ABC_OTHER_BASE``, and a slot that spells out one
+    whole name is that base alone. When the words pick none or several, the
+    slot may be each of them, and the use then names no repo. A sprint-level
+    Signoff or Sprint Plan is read last: its gates run after every session."""
+    named: dict = {}
+    for _, rel, lines, _ in plan_files:
+        named.setdefault(rel.parent, set()).update(name for line in lines for name in _BASE_NAME_RE.findall(line))
+    found = []
+    for path, rel, lines, is_task in plan_files:
+        sprint_level = not _in_session(path, rel, is_task)
+        names = sorted(_bases_in_force(rel.parent, sprint_level, handovers, named[rel.parent]))
+        if not names or not (is_task or _GATE_FILE_RE.search(path.name)):
+            continue
+        key = _LAST_KEY if sprint_level else _order_key(rel, is_task)
+        for number, text, words, git_dir in _slot_diffs(lines):
+            picked = (
+                [name for name in names if words == _slot_words(name)]
+                or [name for name in names if set(words) <= set(_slot_words(name))]
+                or names
+            )
+            clear = len(picked) == 1
+            use = (key, path, number, text, git_dir if clear else "<the repo of this base>")
+            found.extend((name, (key, not clear, number), use) for name in picked)
+    return found
+
+
+def _first_diff_uses(plan_files) -> tuple:
+    """``(uses, handed)``. ``uses`` maps each ``*_BASE`` name to the
+    ``(key, path, line, text, git_dir)`` of the first line that runs a git
+    diff against it, and ``handed`` maps each name that a ``Base commit:``
+    line of a spawn prompt hands out to the order key of the first file that
+    hands it out or diffs against it. That line runs no diff. It names the
+    base behind a slot such as ``<base-sha>``, so a diff against a slot is a
+    use of that name (``_slot_uses``). Series bases are adopted, not pinned,
+    per sprint, so they are left out."""
+    candidates, handovers, handed = [], set(), {}
     for path, rel, lines, is_task in plan_files:
         key = _order_key(rel, is_task)
         for number, line in enumerate(lines, start=1):
-            if not _DIFF_LINE_RE.search(line):
-                continue
-            for name in _BASE_NAME_RE.findall(line):
-                if "SERIES" in name:
-                    continue
-                if name not in uses or key < uses[name][0]:
-                    uses[name] = (key, path, number, line.strip())
-    return uses
+            names = [name for name in _BASE_NAME_RE.findall(line) if "SERIES" not in name]
+            if _BASE_HANDOVER_RE.match(line):
+                for name in names:
+                    handovers.add((rel.parent, name))
+                    handed[name] = min(key, handed.get(name, key))
+            elif _DIFF_LINE_RE.search(line):
+                candidates.extend(
+                    (name, (key, False, number), (key, path, number, line.strip(), _diff_git_dir(line, name)))
+                    for name in names
+                )
+    candidates.extend(_slot_uses(plan_files, handovers))
+    first: dict = {}
+    for name, rank, use in candidates:
+        if name in handed:
+            handed[name] = min(handed[name], use[0])
+        if name not in first or rank < first[name][0]:
+            first[name] = (rank, use)
+    return {name: use for name, (_, use) in first.items()}, handed
 
 
 def _pins(lines: list, name: str) -> bool:
     if not any(_STATUS_PRECONDITION_RE.search(line) for line in lines):
         return False
     return any(name in line and _PIN_WORD_RE.search(line) for line in lines)
+
+
+def _joined_dir(operands: list):
+    """``git -C`` operands joined into one shell word, or None for none. Quotes
+    around an operand are dropped first, and a backslash path comes back with
+    forward slashes."""
+    if not operands:
+        return None
+    words = [_PATH_BACKSLASH_RE.sub("/", operand.strip("\"'")) for operand in operands]
+    joined = Path(*words).as_posix()
+    if not any(char.isspace() for char in joined):
+        return joined
+    # Single quotes would stop the shell from expanding a variable.
+    return f'"{joined}"' if "$" in joined else shlex.quote(joined)
 
 
 def _diff_git_dir(line: str, name: str):
@@ -779,13 +996,7 @@ def _diff_git_dir(line: str, name: str):
                         operands = [command[i + 1].rstrip("`") for i in range(at) if command[i] == "-C"]
                         commands.append((any(name in w for w in command), operands))
     operands = max(commands, key=lambda c: c[0], default=(False, []))[1]
-    if not operands:
-        return None
-    joined = Path(*operands).as_posix()
-    if not any(char.isspace() for char in joined):
-        return joined
-    # Single quotes would stop the shell from expanding a variable.
-    return f'"{joined}"' if "$" in joined else shlex.quote(joined)
+    return _joined_dir(operands)
 
 
 def _check29_sprint_base_not_pinned(context) -> list:
@@ -799,13 +1010,17 @@ def _check29_sprint_base_not_pinned(context) -> list:
     Output names a path outside the plan) or the base's first diff use,
     whichever comes later. A gate scoped to a base nobody pinned reads the
     whole working tree. Ordering inside one file stays Reviewer Check 077.
-    Series bases are skipped. ERROR.
+    The ``Base commit:`` line of a spawn prompt is not a diff. It names the
+    base behind a slot such as ``<base-sha>``, and the diff against that slot
+    is the use. A base handed out this way is due by the first repo-touching
+    task, or by the first file that hands it out or diffs against it,
+    whichever comes later. Series bases are skipped. ERROR.
     """
     root = Path(context.plan_root)
     findings = []
     for sprint in _sprint_dirs(root):
         plan_files, recovery_files = _sprint_files(sprint)
-        uses = _first_diff_uses(plan_files)
+        uses, handed = _first_diff_uses(plan_files)
         if not uses:
             continue
         repo_keys = [
@@ -813,8 +1028,11 @@ def _check29_sprint_base_not_pinned(context) -> list:
             if is_task and _is_repo_touching(path, _output_paths(lines))
         ]
         first_repo = min(repo_keys) if repo_keys else None
-        for name, (use_key, use_path, use_line, use_text) in sorted(uses.items()):
-            cutoff = max(use_key, first_repo) if first_repo else use_key
+        for name, (use_key, use_path, use_line, use_text, git_dir) in sorted(uses.items()):
+            if first_repo is None:
+                cutoff = use_key
+            else:
+                cutoff = max(handed.get(name, use_key), first_repo)
             pinned = any(
                 _order_key(rel, is_task) <= cutoff and _pins(lines, name)
                 for path, rel, lines, is_task in plan_files
@@ -826,7 +1044,6 @@ def _check29_sprint_base_not_pinned(context) -> list:
             )
             if pinned or recorded:
                 continue
-            git_dir = _diff_git_dir(use_text, name)
             rev_parse = f"git -C {git_dir} rev-parse HEAD" if git_dir else "git rev-parse HEAD"
             findings.append(_finding(
                 check=29, severity=SEVERITY_ERROR, file=_rel(use_path, root), line=use_line,
