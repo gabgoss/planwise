@@ -16,11 +16,14 @@ from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
+TESTS = Path(__file__).resolve().parent
+SCRIPTS = TESTS.parent / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(TESTS))
 
 import lint_execution_input as lint
 import lint_execution_input_plan as plan_rules
+from test_lint_context_part import REFERENCE_PART, SPRINT_PART, cut, swap
 
 SPRINT = "plan/Exec-XYZ/Sprint-02-Demo"
 SESSION = f"{SPRINT}/Session-01-Alpha"
@@ -364,6 +367,37 @@ def test_missing_plan_module_exits_3_at_run_time(tmp_path):
     core = len(lint.RULES) - len(plan_rules.WORDS)
     assert proc.stdout.splitlines()[0] == f"1 EI Parts read, {core + 1} rules run"
     assert "cannot import a sibling module" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(("part", "code"), [(SPRINT_PART, 3), (CONSOLIDATED, 0)], ids=["template", "older"])
+def test_missing_part_lint_exits_3_only_for_a_part_that_needs_it(tmp_path, part, code):
+    """The scripts copied without lint_context_part.py: an older part is still read."""
+    build(tmp_path, {**BASE, "consolidated": part})
+    alone = tmp_path / "scripts-alone"
+    alone.mkdir()
+    for name in ("lint_execution_input.py", "lint_execution_input_plan.py", "markdown_parser.py"):
+        (alone / name).write_bytes((SCRIPTS / name).read_bytes())
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-I",
+            str(alone / "lint_execution_input.py"),
+            "--sprint",
+            str(tmp_path / SPRINT),
+            "--master-plan",
+            str(tmp_path / KEYS["master"]),
+            "--plan-root",
+            str(tmp_path / "plan"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    assert ("No module named 'lint_context_part'" in proc.stderr) == (code == 3)
     assert "Traceback" not in proc.stderr
 
 
@@ -1048,6 +1082,92 @@ def test_body_citation_presence_without_a_root_is_skipped(tmp_path, capsys):
     assert code == 0, out
     assert "body-citation-presence: skipped: no source root" in out
     assert "body-citation-presence: 0 subject(s), 0 finding(s)" in out
+
+
+def with_part(text: str) -> dict[str, str | None]:
+    """The base files with a part of the current template in place of the older part."""
+    return {**BASE, "consolidated": text}
+
+
+@pytest.mark.parametrize(("part", "count"), [(SPRINT_PART, 5), (REFERENCE_PART, 1)], ids=["sprint", "reference"])
+def test_body_citation_presence_reads_a_part_of_the_template(tmp_path, capsys, part, count):
+    """The user decision P2 of the sprint part names no source, so it is no subject."""
+    code, out = run(tmp_path, capsys, with_part(part))
+    assert code == 0, out
+    assert f"body-citation-presence: {count} subject(s), 0 finding(s)" in out
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "place", "cited"),
+    [
+        (
+            "No loader exists. The ledger format stands in `pantry/format.txt`, line 4, read 2026-12-01.",
+            "TBD",
+            "the Problem section of W01",
+            "**Source:** `PAN-META-S01-01-01-JarSurvey.md :: Ledger File Format`",
+        ),
+        ("| A diff stays small |", "|  |", "the Rationale of this Decisions row", "| P1 |"),
+        ("| It is raw data |", "| TODO |", "the Reason of this Deferred row", "| `PAN-META-S01-01-01-JarSurvey.md :: *` |"),
+    ],
+    ids=["problem", "decision", "deferred"],
+)
+def test_body_citation_presence_fires_on_a_source_without_prose(tmp_path, capsys, old, new, place, cited):
+    part = swap(SPRINT_PART, old, new)
+    code, out = run(tmp_path, capsys, with_part(part))
+    assert code == 1
+    lines = findings(out, "body-citation-presence")
+    assert len(lines) == 1 and place in lines[0], out
+    number = next(n for n, line in enumerate(part.splitlines(), 1) if line.startswith(cited))
+    assert f"{Path(KEYS['consolidated']).name}:{number}" in lines[0], out
+
+
+@pytest.mark.parametrize("left", ["", "#### Problem\n\n", "#### Problem\n\n---\n\n"], ids=["missing", "empty", "break-only"])
+def test_body_citation_presence_fires_once_for_each_source_line_of_an_item(tmp_path, capsys, left):
+    part = swap(SPRINT_PART, "#### Problem\n\nNo writer exists.\n\n", left)
+    code, out = run(tmp_path, capsys, with_part(part))
+    assert code == 1
+    lines = findings(out, "body-citation-presence")
+    assert len(lines) == 2 and all("the Problem section of W02" in line for line in lines), out
+
+
+def test_body_citation_presence_notes_a_part_that_names_no_source(tmp_path, capsys):
+    part = swap(cut(REFERENCE_PART, "| ID | Decision |", "---\n\n## Conv"), "## Decisions\n\n", "## Decisions\n\nNone.\n\n")
+    code, out = run(tmp_path, capsys, with_part(part))
+    assert code == 0, out
+    assert "body-citation-presence: no subject in XYZ-Consolidated-Context-Part-1-Alpha.md: the part names no source\n" in out
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "# XYZ Consolidated Context Part 1: Alpha\n\n## Rules\n\n**Scope:** sprint\n\nEvery reader checks the cache.\n",
+        "# XYZ Consolidated Context Part 1: Alpha\n\n**Scope:** the cache rules only\n\n## Rules\n\nCheck the cache.\n",
+    ],
+    ids=["scope-below-the-header", "free-text-scope"],
+)
+def test_body_citation_presence_names_the_kind_of_an_older_part_with_no_source(tmp_path, capsys, part):
+    code, out = run(tmp_path, capsys, with_part(part))
+    assert code == 0, out
+    assert "the part names no source. It was read as an older part" in out
+
+
+def test_body_citation_presence_reads_the_scope_line_as_the_part_lint_does(tmp_path, capsys):
+    """Code review: a comment behind the Scope value sent the part to the reader of an older part."""
+    part = swap(SPRINT_PART, "**Scope:** sprint", "**Scope:** sprint <!-- ratified -->")
+    code, out = run(tmp_path, capsys, with_part(swap(part, "No writer exists.", "TBD")))
+    assert code == 1
+    assert len(findings(out, "body-citation-presence")) == 2, out
+
+
+def test_body_citation_presence_fires_beside_a_deferred_row_of_the_same_section(tmp_path, capsys):
+    """Code review: a Deferred row takes the place of a citation. Beside one, it covers nothing."""
+    part = swap(SPRINT_PART, "No writer exists.", "TBD")
+    row = "| `PAN-META-S01-01-01-JarSurvey.md :: *` |"
+    part = swap(part, row, "| `PAN-META-S01-01-01-JarSurvey.md :: The label Field` |")
+    code, out = run(tmp_path, capsys, with_part(part))
+    assert code == 1
+    lines = findings(out, "body-citation-presence")
+    assert len(lines) == 2 and "put a Deferred row in its place" in lines[0], out
 
 
 # --------------------------------------------------------------------------- pre-extraction-step
