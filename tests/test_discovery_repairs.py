@@ -963,6 +963,8 @@ class TestRefusals(RepairCase):
         sim = self.enterContext(simulated_errors())
         with mock.patch("atomic_replace.replace_retrying", side_effect=sim.side_effect(OSError("disk full"))):
             self.assert_refused(meta, "disk full", "start", "--task", DESIGN)
+            # One line for the person, and no traceback, which would hold the same words.
+            self.assertEqual(meta.run("start", "--task", DESIGN), (2, "", "error: disk full\n"))
 
     def test_a_file_that_changes_during_the_command_is_not_overwritten(self):
         meta = self.meta((DESIGN, "repair", "OPEN"))
