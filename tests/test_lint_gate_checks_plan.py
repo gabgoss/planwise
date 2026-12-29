@@ -21,6 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 import lint_gate_checks_plan as plan_module
 import lint_verification_gates as lint_module
 from lint_verification_gates import lint_plan
+from scaffold_render import extract_body
 
 
 def _write(path: Path, text: str) -> Path:
@@ -444,10 +445,366 @@ def test_check29_fix_text_types_the_sha(tmp_path):
         ("git -C x diff $XYZ_BASE && git -C y diff $ABC_S01_BASE", "y"),
         ("{ git -C repo diff $ABC_S01_BASE; } | wc -l", "repo"),
         ("git diff $ABC_S01_BASE", None),
+        ("- Fixes note #3: `git -C repo diff $ABC_S01_BASE -- a.py` is empty", "repo"),
     ],
 )
 def test_check29_reads_the_git_dir_of_the_diff_command(line, git_dir):
     assert plan_module._diff_git_dir(line, "ABC_S01_BASE") == git_dir
+
+
+@pytest.mark.parametrize(
+    ("command", "git_dir"),
+    [
+        ("git -C other diff --name-only $BASE_X; git -C repo diff $BASE -- a", "repo"),
+        ("git diff $BASE -- a", None),
+        ("git -C a -C b diff $BASE -- a", "a/b"),
+        ('git -C "my repo" diff "$BASE" -- a', "'my repo'"),
+        ('git -C "$ROOT/my repo" diff "$BASE" -- a', '"$ROOT/my repo"'),
+        (r"git -C C:\work\repo diff $BASE -- a", "C:/work/repo"),
+        ("git -C <repo> diff --stat $BASE -- a", "<repo>"),
+    ],
+)
+def test_check29_reads_the_git_dir_of_a_slot_diff(command, git_dir):
+    assert [found[-1] for found in plan_module._slot_diffs([f"`{command}`"])] == [git_dir]
+
+
+_ORCHESTRATION_TEMPLATE = SCRIPTS.parent / "templates" / "orchestration.md"
+
+
+def _template_session(tmp_path: Path, *gates: str, criterion: str = "") -> Path:
+    """One session whose Orchestration is the shipped template's body, as the
+    plan builder reads it, with its name tokens filled, and one task that runs
+    ``gates``."""
+    text = extract_body(str(_ORCHESTRATION_TEMPLATE))
+    for token, value in (("{Abbrev}", "ABC"), ("{XX}", "01"), ("{YY}", "01")):
+        text = text.replace(token, value)
+    handover = [line for line in text.splitlines() if line.startswith("Base commit:")]
+    assert len(handover) == 1, handover
+    assert "ABC_S01_BASE=" in handover[0]
+    session = tmp_path / _sprint(1, "Demo") / _session(1, "Work")
+    _write(session / "ABC-S01-01-Orchestration.md", text)
+    _write(session / "ABC-S01-01-01-Edit.md", _task(
+        "Edit", "`repo/src/a.py`", gates,
+        body=f"## Success Criteria\n\n- [ ] {criterion}\n\n" if criterion else "",
+    ))
+    return tmp_path
+
+
+def test_check29_silent_on_the_template_base_line_when_no_gate_runs_git_diff(tmp_path):
+    plan = _template_session(
+        tmp_path, "python -m pytest -q   # 1 passed", criterion="No gate runs `git diff`.",
+    )
+    assert _found(plan, 29) == []
+
+
+@pytest.mark.parametrize("base", ["<base-sha>", "$BASE", "{base_sha}"])
+def test_check29_fires_on_a_base_slot_that_the_template_line_names(tmp_path, base):
+    plan = _template_session(tmp_path, f"git -C repo diff {base} -- src/a.py | grep -c x   # 1")
+    found = _found(plan, 29)
+    assert [(c, s) for c, s, _, _ in found] == [(29, "ERROR")]
+    assert found[0][2].endswith("ABC-S01-01-01-Edit.md")
+    message = _check29_messages(plan)[0]
+    assert "diffs against ABC_S01_BASE" in message
+    assert 'Run "git -C repo rev-parse HEAD"' in message
+
+
+def test_check29_reads_a_base_slot_in_success_criteria(tmp_path):
+    plan = _template_session(
+        tmp_path, criterion="`git -C repo diff <base-sha> -- src/a.py` prints one hunk.",
+    )
+    found = _found(plan, 29)
+    assert len(found) == 1, found
+    assert found[0][2].endswith("ABC-S01-01-01-Edit.md")
+
+
+def test_check29_silent_on_a_base_slot_that_recovery_records(tmp_path):
+    plan = _template_session(tmp_path, "git -C repo diff <base-sha> -- src/a.py | grep -c x   # 1")
+    _write(
+        plan / _sprint(1, "Demo") / _session(1, "Work") / "ABC-S01-01-Recovery.md",
+        "# Recovery\n\n- `ABC_S01_BASE` = `89abcde`\n",
+    )
+    assert _found(plan, 29) == []
+
+
+def test_check29_template_line_names_no_base_for_another_diff(tmp_path, subtests):
+    gates = (
+        "git diff --no-index <base-sha> b.txt",
+        "git -C repo diff HEAD -- src/a.py",
+        "git -C repo diff 0123456789abcdef -- src/a.py",
+        "git -C repo diff $ABC_SERIES_BASE -- src/a.py",
+    )
+    for number, gate in enumerate(gates):
+        with subtests.test(gate=gate):
+            assert _found(_template_session(tmp_path / str(number), gate), 29) == []
+
+
+_SLOT_DIFF = "git -C repo diff <base-sha> -- src/a.py"
+
+
+def test_check29_closes_a_fence_at_its_own_quote_level():
+    lines = [
+        "```markdown", "> ```bash", f"> {_SLOT_DIFF}", "> ```", _SLOT_DIFF, "```",
+        "> ```bash", f"> {_SLOT_DIFF} \\", f"Prose, then `{_SLOT_DIFF}`.",
+        "```bash", "git status \\", "```", "```bash", _SLOT_DIFF, "```",
+    ]
+    assert [number for number, *_ in plan_module._slot_diffs(lines)] == [8, 9, 14]
+    assert plan_module._slot_diffs(plan_module._lines(_ORCHESTRATION_TEMPLATE)) == []
+
+
+@pytest.mark.parametrize("gate", [
+    f'test -z "$({_SLOT_DIFF})"',
+    "! git -C repo diff --quiet <base-sha> -- src/a.py",
+    f"{_SLOT_DIFF} | grep -c 20261229   # 1",
+    f"git -C other diff HEAD -- x && {_SLOT_DIFF}",
+    "{ git -C repo diff --name-only <base-sha> -- src/a.py; git -C repo ls-files -o -- src/a.py; } | sort -u | wc -l",
+    "git -C repo diff <base-sha>..HEAD -- src/a.py",
+    "BASE=<sha>; git -C repo diff $BASE -- src/a.py",
+    "BASE=$(git -C repo rev-parse HEAD); git -C repo diff $BASE -- src/a.py",
+    "git -C repo diff <base-sha> -- <repo>/src/a.py {plugin_root}/b.py",
+    f"{_SLOT_DIFF}   # never empty",
+    "git -C repo diff <base sha> -- src/a.py",
+    "git -C repo diff <sprint base>...HEAD -- src/a.py",
+    "git -C repo diff <base-commit-sha> -- src/a.py",
+    "git -C repo diff --name-only <Base commit value> HEAD -- src/a.py",
+    'git -C repo diff "${BASE:?unset}" -- src/a.py',
+    f"{_SLOT_DIFF} | grep -c '^+.* # noqa'",
+    f"{_SLOT_DIFF} | grep -c 'WRONG'",
+    "git -C repo diff --name-only <base-sha> | wc -l",
+    "git -C repo diff <base-sha> src/a.py",
+])
+def test_check29_reads_a_slot_diff_in_every_command_form(tmp_path, gate, subtests):
+    for place, plan in (
+        ("gate", _template_session(tmp_path / "gate", gate)),
+        ("criterion", _template_session(tmp_path / "criterion", criterion=f"`{gate}` holds.")),
+    ):
+        with subtests.test(place=place):
+            messages = _check29_messages(plan)
+            assert len(messages) == 1, messages
+            assert "diffs against ABC_S01_BASE" in messages[0]
+            assert 'Run "git -C repo rev-parse HEAD"' in messages[0]
+
+
+def test_check29_joins_a_slot_diff_split_over_two_lines(tmp_path):
+    plan = _template_session(tmp_path, "git -C repo diff \\", "  <base-sha> -- src/a.py")
+    assert len(_found(plan, 29)) == 1
+
+
+@pytest.mark.parametrize("name", ["ABC-S01-01-01-Edit.md", "ABC-S01-01-Orchestration.md", "ABC-S01-Signoff.md"])
+@pytest.mark.parametrize("step", [
+    f"1. Run `{_SLOT_DIFF}`.\n",
+    f"- Files the task never touched: `{_SLOT_DIFF}` is empty.\n",
+    f"```bash\n{_SLOT_DIFF}\n```\n",
+    f"```console\n$ {_SLOT_DIFF}\n```\n",
+])
+def test_check29_reads_a_slot_diff_in_every_plan_file(tmp_path, name, step):
+    plan = _template_session(tmp_path)
+    sprint = plan / _sprint(1, "Demo")
+    path = sprint / name if "Signoff" in name else sprint / _session(1, "Work") / name
+    text = path.read_text(encoding="utf-8") if path.exists() else "# Sprint Signoff\n"
+    _write(path, f"{text}\n## Execution Steps\n\n{step}")
+    found = _found(plan, 29)
+    assert len(found) == 1, found
+    assert found[0][2].endswith(name)
+
+
+def test_check29_silent_on_a_slot_diff_that_needs_no_pin(tmp_path, subtests):
+    bodies = {
+        "a series base": "1. Run `git -C repo diff <series-base-sha> -- src/a.py`.",
+        "a file name": "1. Run `git -C repo diff HEAD DATABASE.md`.",
+        "a base the file sets": "```bash\nBASE=5b53607\ngit -C repo diff $BASE -- src/a.py\n```",
+        "a described gate": "- Write each gate as `git -C repo diff <base-sha> -- <paths>`.",
+        "a described gate with a space": "- Write each gate as `git -C repo diff <base-sha> -- <write paths>`.",
+        "a described gate in a table": "| `git -C repo diff <base-sha> -- <paths> \\| wc -l` | the count |",
+        "a bold prohibition": "- **Do not** run `git diff $BASE -- src`.",
+        "gate on": "- Do not gate on `git diff $BASE -- src`.",
+        "instead of": "- Type the commit id instead of `git diff $BASE -- src`.",
+        "a WRONG label": "- **WRONG:** `git diff $BASE -- src`.",
+        "a comment": "```bash\npython -m pytest -q   # not git diff <base-sha> -- src\n```",
+        "prose in a fence": "```\nEach later git diff against <base-sha> reads the pinned tree.\n```",
+        "a mention": "A `git diff {base}` listing reads every commit after the base.",
+        "never write": "- Never write `git diff $BASE -- src`.",
+        "NEVER run": "- NEVER run `git diff $BASE -- src`.",
+        "do not run": "- Do not run `git diff $BASE -- src`.",
+        "a forbidden list": "- Never write `pytest src` or `git diff $BASE -- src`.",
+        "console output": "```console\n$ make check\nhint: git diff <base-sha> -- a.py\n```",
+        "an exemplar": f"WRONG -- it reads the whole folder:\n\n```bash\n{_SLOT_DIFF}\n```",
+        "plain prose": "Each later git diff against <base-sha> reads the pinned tree.",
+    }
+    for number, (label, body) in enumerate(bodies.items()):
+        plan = _template_session(tmp_path / str(number))
+        task = next(plan.rglob("*-Edit.md"))
+        _write(task, f"{task.read_text(encoding='utf-8')}\n## Execution Steps\n\n{body}\n")
+        with subtests.test(label=label):
+            assert _found(plan, 29) == []
+
+
+def test_check29_does_not_read_a_slot_diff_in_an_execution_input(tmp_path):
+    plan = _template_session(tmp_path)
+    text = f"# Execution Input\n\nThe old gate was `{_SLOT_DIFF}`.\n"
+    _write(plan / _sprint(1, "Demo") / "ABC-S01-Execution-Input.md", text)
+    assert _found(plan, 29) == []
+    _write(plan / _sprint(1, "Demo") / "ABC-S01-Sprint-Plan.md", text)
+    assert len(_found(plan, 29)) == 1
+
+
+@pytest.mark.parametrize("name", ["ABC-S01-01-03-Check.md", "ABC-S01-Sprint-Signoff.md"])
+def test_check29_wants_a_handed_out_base_before_the_first_repo_edit(tmp_path, name):
+    pin = "Record `ABC_S01_BASE` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n"
+    for late in (True, False):
+        plan = _template_session(tmp_path / str(late))
+        session = plan / _sprint(1, "Demo") / _session(1, "Work")
+        pinned = "ABC-S01-01-02-Pin.md" if late else "ABC-S01-01-00-Pin.md"
+        _write(session / pinned, _task("Pin", "`Outputs/pin.md`", body=pin))
+        gate = f"`{_SLOT_DIFF}` is empty.\n"
+        if "Signoff" in name:
+            _write(session.parent / name, f"# Sprint Signoff\n\n{gate}")
+        else:
+            _write(session / name, _task("Check", "`Outputs/check.md`", body=gate))
+        assert len(_found(plan, 29)) == late
+
+
+def test_check29_accepts_a_session_start_base_pinned_by_its_own_orchestration(tmp_path, subtests):
+    plan = _template_session(tmp_path)
+    sprint = plan / _sprint(1, "Demo")
+    first = next(plan.rglob("*-Orchestration.md"))
+    text = first.read_text(encoding="utf-8")
+    pin = "\nRecord `{}` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n"
+    _write(first, text + pin.format("ABC_S01_BASE"))
+    second = sprint / _session(2, "Next") / "ABC-S01-02-Orchestration.md"
+    text = text.replace("ABC_S01_BASE", "ABC_S01_02_BASE")
+    for slot in ("<base-sha>", "$ABC_S01_02_BASE"):
+        _write(second.parent / "ABC-S01-02-01-Edit.md", _task(
+            "Edit", "`repo/src/b.py`", [f"git -C repo diff {slot} -- src/b.py"],
+        ))
+        for pinned in (True, False):
+            _write(second, text + (pin.format("ABC_S01_02_BASE") if pinned else ""))
+            with subtests.test(slot=slot, pinned=pinned):
+                assert len(_found(plan, 29)) == (not pinned)
+
+
+@pytest.mark.parametrize(("lead", "count"), [
+    ("Expected output: all pass.", 1), ("Expected output:", 0), ("**Expected output**", 0),
+    ("Expected output, one line for each command:", 0), ("CORRECT -- name the base", 0),
+    ("Correct the import first, then run:", 1),
+])
+def test_check29_skips_only_a_fence_that_an_output_lead_introduces(tmp_path, lead, count):
+    plan = _template_session(tmp_path)
+    task = next(plan.rglob("*-Edit.md"))
+    _write(task, f"{task.read_text(encoding='utf-8')}\n{lead}\n\n```bash\n{_SLOT_DIFF}\n```\n")
+    assert len(_found(plan, 29)) == count
+
+
+def test_check29_fires_when_a_later_session_pins_a_base_an_early_one_uses(tmp_path):
+    source = _template_session(tmp_path / "source")
+    text = next(source.rglob("*-Orchestration.md")).read_text(encoding="utf-8")
+    sprint = tmp_path / "plan" / _sprint(1, "Demo")
+    _write(sprint / _session(1, "Direct") / "ABC-S01-01-Orchestration.md", "# Session Orchestration\n")
+    _write(sprint / _session(1, "Direct") / "ABC-S01-01-01-Edit.md", _task(
+        "Edit", "`repo/src/a.py`", ["git -C repo diff $ABC_S01_BASE -- src/a.py"],
+    ))
+    _write(sprint / _session(2, "Late") / "ABC-S01-02-Orchestration.md", text + (
+        "\nRecord `ABC_S01_BASE` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n"
+    ))
+    assert len(_found(tmp_path / "plan", 29)) == 1
+
+
+@pytest.mark.parametrize("first_line", ["", "Base commit:  ABC_SERIES_BASE=<sha>\n"])
+def test_check29_does_not_bind_a_slot_to_the_base_of_a_later_session(tmp_path, first_line):
+    source = _template_session(tmp_path / "source")
+    text = next(source.rglob("*-Orchestration.md")).read_text(encoding="utf-8").replace("ABC_S01_BASE", "ABC_S01_02_BASE")
+    pin = "\nRecord `{}` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n"
+    sprint = tmp_path / "plan" / _sprint(1, "Demo")
+    own = "" if first_line else pin.format("ABC_S01_01_BASE")
+    _write(sprint / _session(1, "Direct") / "ABC-S01-01-Orchestration.md", f"# Session Orchestration\n{first_line}{own}")
+    _write(sprint / _session(1, "Direct") / "ABC-S01-01-01-Edit.md", _task("Edit", "`repo/src/a.py`", [_SLOT_DIFF]))
+    _write(sprint / _session(2, "Next") / "ABC-S01-02-Orchestration.md", text + pin.format("ABC_S01_02_BASE"))
+    assert _found(tmp_path / "plan", 29) == []
+
+
+def test_check29_fires_on_a_late_pin_of_a_base_the_signoff_names(tmp_path):
+    source = _template_session(tmp_path / "source")
+    text = next(source.rglob("*-Orchestration.md")).read_text(encoding="utf-8")
+    sprint = tmp_path / "plan" / _sprint(1, "Demo")
+    _write(sprint / _session(1, "First") / "ABC-S01-01-01-Edit.md", _task("Edit", "`repo/src/a.py`"))
+    _write(sprint / _session(2, "Late") / "ABC-S01-02-Orchestration.md", text + (
+        "\nRecord `ABC_S01_BASE` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n"
+    ))
+    _write(sprint / "ABC-S01-Sprint-Signoff.md", "# Sprint Signoff\n\n- `git -C repo diff $ABC_S01_BASE -- src/a.py`\n")
+    assert len(_found(tmp_path / "plan", 29)) == 1
+
+
+def test_check29_reads_a_slot_in_a_session_that_hands_out_no_base(tmp_path):
+    plan = _template_session(tmp_path)
+    _write(plan / _sprint(1, "Demo") / _session(2, "Direct") / "ABC-S01-02-01-Edit.md", _task(
+        "Edit", "`repo/src/a.py`", [_SLOT_DIFF],
+    ))
+    found = _found(plan, 29)
+    assert len(found) == 1, found
+    assert found[0][2].endswith("ABC-S01-02-01-Edit.md")
+
+
+@pytest.mark.parametrize("path", ["{run:py_path}", "<write paths>"])
+def test_check29_reads_a_fenced_gate_whose_path_is_filled_later(tmp_path, path):
+    plan = _template_session(tmp_path, f"git -C <repo> diff <base-sha> -- {path}")
+    assert len(_found(plan, 29)) == 1
+
+
+def _two_base_session(tmp_path: Path, *gates: str) -> dict:
+    """The Check 29 message of each base, for a session that hands out two."""
+    plan = _template_session(tmp_path, *gates)
+    orchestration = next(plan.rglob("*-Orchestration.md"))
+    text = orchestration.read_text(encoding="utf-8")
+    _write(orchestration, text.replace("Base commit:", "Base commit:  ABC_OTHER_BASE=<sha>\nBase commit:", 1))
+    messages = {re.search(r"diffs against (\w+)", m).group(1): m for m in _check29_messages(plan)}
+    assert sorted(messages) == ["ABC_OTHER_BASE", "ABC_S01_BASE"]
+    return messages
+
+
+def test_check29_matches_a_slot_to_its_base_by_name(tmp_path):
+    messages = _two_base_session(
+        tmp_path, "git -C repo diff <s01-base-sha> -- src/a.py", "git -C other diff <other-base-sha> -- b",
+    )
+    assert 'Run "git -C repo rev-parse HEAD"' in messages["ABC_S01_BASE"]
+    assert 'Run "git -C other rev-parse HEAD"' in messages["ABC_OTHER_BASE"]
+
+
+def test_check29_names_no_repo_for_a_slot_that_fits_two_bases(tmp_path):
+    messages = _two_base_session(tmp_path, _SLOT_DIFF, "git -C other diff <other-base-sha> -- b")
+    assert 'Run "git -C <the repo of this base> rev-parse HEAD"' in messages["ABC_S01_BASE"]
+    assert 'Run "git -C other rev-parse HEAD"' in messages["ABC_OTHER_BASE"]
+
+
+def test_check29_reads_a_slot_that_spells_out_one_base_as_that_base(tmp_path):
+    plan = _template_session(tmp_path, "git -C repo diff <abc-s01-base-sha> -- src/a.py")
+    orchestration = next(plan.rglob("*-Orchestration.md"))
+    text = orchestration.read_text(encoding="utf-8")
+    _write(orchestration, text.replace("Base commit:", "Base commit:  ABC_S01_OTHER_BASE=<sha>\nBase commit:", 1))
+    messages = _check29_messages(plan)
+    assert len(messages) == 1, messages
+    assert "diffs against ABC_S01_BASE" in messages[0]
+    assert 'Run "git -C repo rev-parse HEAD"' in messages[0]
+
+
+def test_check29_fires_on_a_late_pin_in_a_flat_sprint_folder(tmp_path):
+    session = next(_template_session(tmp_path / "source", _SLOT_DIFF).rglob("*-Orchestration.md")).parent
+    sprint = tmp_path / "plan" / _sprint(1, "Demo")
+    for path in session.iterdir():
+        _write(sprint / path.name, path.read_text(encoding="utf-8"))
+    _write(sprint / "ABC-S01-01-03-Late.md", _task(
+        "Late", "`Outputs/late.md`",
+        body="Record `ABC_S01_BASE` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n",
+    ))
+    assert len(_found(tmp_path / "plan", 29)) == 1
+
+
+def test_check29_accepts_a_pin_in_a_session_before_the_signoff_slot(tmp_path):
+    plan = _template_session(tmp_path)
+    task = next(plan.rglob("*-Edit.md"))
+    _write(task, task.read_text(encoding="utf-8").replace("repo/src/a.py", "Outputs/a.md") + (
+        "\nRecord `ABC_S01_BASE` behind this check.\n\n```bash\ngit -C repo status --porcelain -- src\n```\n"
+    ))
+    _write(plan / _sprint(1, "Demo") / "ABC-S01-Signoff.md", f"# Sprint Signoff\n\n- `{_SLOT_DIFF}` is empty.\n")
+    assert _found(plan, 29) == []
 
 
 # ---------------------------------------------------------------------------

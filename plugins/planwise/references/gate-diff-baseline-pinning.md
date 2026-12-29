@@ -64,7 +64,7 @@ The precondition is scoped with `--` to **this sprint's write paths**, not to th
 ✅ COMPLETE — Verdict PASS, 7/7 tasks. `{ABBREV}_S{NN}_BASE=5b53607`
 ```
 
-`scripts/lint_verification_gates.py` registers Check 29 (`scripts/lint_gate_checks_plan.py`), which flags a `git diff` against a base that the sprint's first repo-touching task does not pin behind an empty-status precondition, or that no Recovery file records.
+`scripts/lint_verification_gates.py` registers Check 29 (`scripts/lint_gate_checks_plan.py`), which flags a `git diff` against a base that the sprint's first repo-touching task does not pin behind an empty-status precondition, or that no Recovery file records. The `Base commit:` line of a spawn prompt is not a diff. The check reads it for one thing: the name of the base behind a slot such as `<base-sha>`. A `git diff` against that slot in a task file, an Orchestration, a Sprint Plan or a Signoff then counts as a diff against the named base, and that base is due by the first repo-touching task, or by the first file that hands it out or diffs against it, whichever comes later. When a session hands out several bases, put a word of the base's name in the slot, such as `<other-base-sha>` for `{ABBREV}_OTHER_BASE`.
 
 ### 8.2 Scope every gate to the recorded base
 
