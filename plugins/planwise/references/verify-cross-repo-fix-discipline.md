@@ -28,28 +28,26 @@ Companion to [verify-against-shipped-artifact.md](verify-against-shipped-artifac
 
 The verification discipline applies to **Discovery-phase** consolidation as much as to **Exec-phase** specs (EIs, task specs, BLIs). A Consolidated Context Part is authored from source, and a `file:line` citation pinned at scaffold-time goes stale the moment the live file grows. A third-party SDK premise paraphrased in the task brief (e.g., "this overload is delegate-only — no `MethodInfo` overload") can be a verified-false starting assumption. Neither failure surfaces in a build, because no code is produced at Discovery time. Both can only be caught by **reading the shipped artifact during consolidation**. `scripts/check_section_citations.py --file-line` checks that each `file:line` citation in a Part names an existing file with that many lines and that its anchor sits in the cited range. SDK premises stay judgment.
 
-> [!constraint] A Discovery / consolidation agent MUST treat every `file:line` citation and every third-party SDK premise in its task brief as a STARTING HYPOTHESIS — verify against live source / reflected DLL, cite the verified position, flag false premises as prominent corrections in the output Part
+> [!constraint] A Discovery / consolidation agent MUST treat every `file:line` citation and every third-party SDK premise in its task brief as a STARTING HYPOTHESIS — verify against live source / reflected DLL, cite the verified position, correct a false premise in a Decisions row of the output Part
 > WRONG — copy the task-brief's `file:line` citations and SDK premises verbatim into the output Part, trusting them because "the planner already verified". The Part launders stale line numbers (the file has grown to 990 lines) and a verified-false SDK premise into the Scaffolding phase, which builds Exec specs on top of them:
 > ```markdown
 > The plugin registration is at `Connection.cs:797-812` (per task brief). The factory
 > `{SdkFactory}.Create` is delegate-only — no `MethodInfo` overload.
 > ```
-> CORRECT — open the live file / reflect the shipped artifact, cite the verified position, and flag any brief premise that turns out false as a prominent correction in the output Part (not a silent fix):
+> CORRECT — open the live file / reflect the shipped artifact, and cite the verified position where the fact stands, such as the Problem of a work item. A brief premise that turns out false gets its own row in the Part's Decisions table, never a silent fix. The Source cell names the task output section that the premise concerns:
 > ```markdown
 > **Verified against live source 2026-MM-DD:** plugin registration is at
 > `Connection.cs:835-852` (file has grown to 990 lines since the task brief).
 >
-> **Task-brief premise correction:** the brief asserts `{SdkFactory}.Create` is
-> "delegate-only". Reflecting `{ExternalSdk}.dll` {pinned-version} via
-> `[{SdkFactory}].GetMethods() | Where Name -eq 'Create'` returned **three** overloads —
-> one `Delegate` and **two `MethodInfo`**. The premise was load-bearing; the correction
-> is recorded in §{open-questions} and re-folds into downstream Scaffolding.
+> | ID | Decision | Rationale | Source |
+> |----|----------|-----------|--------|
+> | P1 | False premise: the brief says `{SdkFactory}.Create` is "delegate-only". The shipped SDK has **three** overloads, one `Delegate` and **two `MethodInfo`** | Reflected `{ExternalSdk}.dll` {pinned-version} on 2026-MM-DD via `[{SdkFactory}].GetMethods() \| Where Name -eq 'Create'`. The premise was load-bearing | `{output-file.md} :: {section heading}` |
 > ```
 
 **Operational rule for multi-task Discovery sessions:** when two parallel agents both touch the same large source file, expect citation drift and have the orchestrator consolidate the verified positions into the Recovery `Key Findings` as a single carry-forward note for any dependent (synthesis) task. The Discovery→Scaffolding boundary is where the carry-forward earns its budget — the Scaffolding phase MUST re-verify any file:line / SDK premise carried forward from Discovery rather than treating it as settled.
 
 > [!practice] Mark Discovery-time false-premise corrections as PROMINENT in the Consolidated Context Part — not silent fixes
-> When a Discovery agent overturns a load-bearing task-brief premise (an SDK overload set, a delegate-only-ness claim, a member presence assertion), surface the correction explicitly in the output Part with a "Task-brief premise correction" heading. Downstream Scaffolding readers and synthesis tasks rely on the correction being visible; a silent fix laundering the corrected fact back into the Part text leaves the false premise as a latent claim someone else can re-cite.
+> When a Discovery agent overturns a load-bearing task-brief premise (an SDK overload set, a delegate-only-ness claim, a member presence assertion), surface the correction in a row of the output Part's Decisions table. The row states what the source says, what the check shows and how it was checked. Give the correction no heading of its own, because `scripts/lint_context_part.py` refuses a heading that the Part template does not name. Downstream Scaffolding readers and synthesis tasks rely on the correction being visible; a silent fix laundering the corrected fact back into the Part text leaves the false premise as a latent claim someone else can re-cite.
 
 ---
 

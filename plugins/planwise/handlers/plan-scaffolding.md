@@ -32,9 +32,16 @@ Use `AskUserQuestion`: "Confirm Scaffolding mode for this plan?"
 Then proceed with the original steps below.
 
 1. Find all `{Abbrev}-Consolidated-Context-Part-*.md` files in `Meta-{Abbrev}/Outputs/`
-2. Read EVERY part completely -- each part's header has `Scope:` (the sprint it feeds) and a `What This Enables` section
-3. Note: Part headers contain cross-references between parts
-4. Read Tier 1 raw task outputs from `Meta-{Abbrev}/Sprint-XX-Discovery/Session-YY-*/Outputs/` and Tier 3 final consolidated layer (if produced). Tier 2 Consolidated Context Parts (above) are the primary input; Tier 1 + Tier 3 supply detail that Tier 2 shed. See Step 4.5 for the binding extraction rules.
+2. **Ratification check.** Grep the `**Scope:**` line of every part before you read a part in full. The check applies when a value reads `sprint` or `reference`. An older part, with free text or `Cross-sprint reference` there, is exempt and scaffolds as before. Both conditions must hold:
+   - `python -B "{plugin_root}/scripts/lint_context_part.py" --config "{planwise_root}/config.yaml" --stage ratified --meta-dir "{meta_dir}"` exits 0, where `{meta_dir}` is the path of `Meta-{Abbrev}/`
+   - The ratification gate reads `RATIFIED` in the `## User-Action Gate` table of the Recovery file of the Discovery session that holds the closing task
+
+   When either one fails, stop and build nothing. Print the lint's findings or the state of the gate, and tell the user the way out:
+   - The gate does not read `RATIFIED`: finish the Discovery run with `/planwise run`
+   - The gate reads `RATIFIED`, but the lint reports a finding: the parts or the lint changed after the ratification, so the user must ratify them again. Offer three edits of that Recovery file, and make them only when the user agrees: the `ratification` row back to `OPEN`, the closing task back to `PENDING`, and `**Session Status:**` back to `IN_PROGRESS`. Then the user runs that session's Orchestration with `/planwise run`
+3. Read EVERY part completely -- each part has a `Scope:` line in its header and a `What This Enables` section. `Scope: sprint` feeds the one sprint that the part's `**Sprint:**` line names. `Scope: reference` feeds no sprint of its own. An older part names its sprint in the Scope value, or reads `Cross-sprint reference`
+4. Note: Part headers contain cross-references between parts
+5. Read Tier 1 raw task outputs from `Meta-{Abbrev}/Sprint-XX-Discovery/Session-YY-*/Outputs/` and Tier 3 final consolidated layer (if produced). Tier 2 Consolidated Context Parts (above) are the primary input; Tier 1 + Tier 3 supply detail that Tier 2 shed. See Step 4.5 for the binding extraction rules.
 
 ## Scaffolding Step 2: Determine Plan Details
 
@@ -42,16 +49,16 @@ From the user's prompt or by asking:
 - **Abbreviation:** Same as the Meta-Plan's abbreviation (e.g., `GCW`)
 - **Root:** `{plans_dir}/{PlanName}/Exec-{Abbrev}/` (resolved from config.yaml)
 - **Scaffold folder:** Always create `{plans_dir}/{PlanName}/Scaffold-{Abbrev}/` to maintain the three-phase convention (`Meta-{Abbrev}/`, `Scaffold-{Abbrev}/`, `Exec-{Abbrev}/`), even when scaffolding is done inline in the same session as planning
-- **Sprints:** Derived from each part's `Scope:` field (one sprint per execution-scoped part)
+- **Sprints:** One sprint for each part with `Scope: sprint`, and one for each older part whose Scope value names a sprint
 - If stale `Exec-{Abbrev}/` files exist from a placeholder, **delete them first**
 
 ## Scaffolding Step 3: Design Sprints from Parts
 
-Map each Consolidated Context part to a sprint. Each part's `Scope:` and `What This Enables` section defines that sprint's work.
+Map each Consolidated Context part that feeds a sprint to that sprint. The part's `**Sprint:**` line, or the Scope value of an older part, and its `What This Enables` section define that sprint's work.
 
 **Rules:**
-- Parts with `Scope: Cross-sprint reference` are NOT sprints -- they're referenced by all sprints
-- Parts with a specific scope (e.g., "Schema Implementation Sprint") become sprints
+- Parts with `Scope: reference`, or with `Scope: Cross-sprint reference` in an older part, are NOT sprints -- all sprints refer to them
+- Parts with `Scope: sprint` become sprints, and so does an older part with a specific scope (e.g., "Schema Implementation Sprint")
 - Sprint ordering follows dependency logic (schema before registration before queries)
 - The user may suggest a sprint structure -- respect it but validate against part content
 - A sprint whose part adds or widens a branch that can delete, overwrite, migrate, prune or sweep user data or user customizations gets the three tasks of `references/destructive-change-requirements.md` §10.13, with their Depends On edges, estimates and `User-Action Gate`, in the session §10.13 places them in. Add them here, before Step 3.5 fixes the fan-out inputs, so their task ids reach the spec and the scaffolders
@@ -99,7 +106,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 **Above the threshold, fix the fan-out inputs here.** The agents copy these facts and never derive them, so the decomposition records them before Step 4:
 
 - Each sprint's `ei_sections` rows `§{n} | {Topic} | {task ids} | {Spec #N list}`. Number `{n}` from 1 to `{N}` in the order the sprint's tasks first use them.
-- Each sprint's `source_map` rows `Spec #{N} | {filename} | T{1,2,3} | {absolute path} | {scope}`. `{N}` is that file's Global Source Map number when the plan uses global numbering, never a per-sprint count. `{scope}` is `primary | reference`. Set `reference` when the part says `Scope: Cross-sprint reference` or the Global Source Map's Primary Sprint names another sprint. Set `primary` otherwise. Add its `deferred_targets` rows `{sprint id} | {sprint name}` for every other sprint.
+- Each sprint's `source_map` rows `Spec #{N} | {filename} | T{1,2,3} | {absolute path} | {scope}`. `{N}` is that file's Global Source Map number when the plan uses global numbering, never a per-sprint count. `{scope}` is `primary | reference`. Set `reference` when the part says `Scope: reference`, or `Scope: Cross-sprint reference` in an older part, or when the Global Source Map's Primary Sprint names another sprint. Set `primary` otherwise. Add its `deferred_targets` rows `{sprint id} | {sprint name}` for every other sprint.
 - Each sprint's `write_set` rows `Path | Task`, and the `cross_sprint_markers` rows `Path | Writers | Region | Disposition`. Step 5's write-set rules govern both. Also the `contract_keys` rows `Key | Kind | Literal | Source | Defining Task | Consuming Tasks`, fixed at plan time, changed only by a name correction, and written into the Master Plan's `## Contract Keys`. Step 5's two `contract_keys` rules find the names and carry the rows into the spec, so apply both here.
 - The pass-level task-output `naming_scheme`, for example `task ordinal`.
 - Each sprint's `scaffold_units` rows `U{k} | session ids | sprint files | file count`. A sprint of at most 8 files is one unit. In a larger sprint, group whole sessions in order, so each session unit holds at most 8 files. A session counts its Orchestration, Recovery file and task files. A session over 8 files is its own unit, and it returns `PARTIAL` once. The Sprint Plan and the Sprint Signoff then form one close unit, because both cite steps and gates from the task files.
@@ -146,7 +153,7 @@ Runs when Step 3.5 printed `inline`. For EACH sprint, produce an **Execution Inp
 **This is extraction, not summarization.** Copy substantive content verbatim -- only reorganize by sprint scope.
 
 **Cross-sprint content handling:**
-- **Cross-sprint reference parts** (e.g., DesignDecisions with `Scope: Cross-sprint reference`): Extract relevant portions into each sprint's EI
+- **Cross-sprint reference parts** (e.g., DesignDecisions with `Scope: reference`, or with `Scope: Cross-sprint reference` in an older part): Extract relevant portions into each sprint's EI
 - **Sprint-scoped sources with cross-relevant sections**: If Sprint 02 needs content from a source primarily assigned to Sprint 01, list that source in the EI's `Extracted from:` header like any other source. The Global Source Map in the Master Plan tracks which sources are shared
 
 ### When Step 3.5 Printed `fan-out`
@@ -165,7 +172,7 @@ When extracting from Meta-Plan Discovery outputs, scaffolding agent MUST consume
 |------|----------|---------|
 | **Tier 1** | `Meta-{Abbrev}/Sprint-XX-Discovery/Session-YY-*/Outputs/{Abbrev}-META-S{XX}-{YY}-{TaskOutput}*.md` | Raw task outputs (per-task detail) |
 | **Tier 2** | `Meta-{Abbrev}/Outputs/{Abbrev}-Consolidated-Context-Part-{N}-{Topic}.md` | Per-sprint consolidated context parts |
-| **Tier 3** | `Meta-{Abbrev}/Outputs/{Abbrev}-Triage-*.md` or `*-Cross-Reference-*.md` (if produced) | Final consolidated layer |
+| **Tier 3** | `Meta-{Abbrev}/Outputs/{Abbrev}-Triage-*.md` or `*-Cross-Reference-*.md` (if produced, in an older Meta plan) | Final consolidated layer |
 
 **Extraction rules** (cross-reference `references/session-plan-requirements.md` §8 Multi-Tier extension):
 

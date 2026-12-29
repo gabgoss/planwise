@@ -11,7 +11,7 @@ Companion to [verify-against-shipped-artifact.md](verify-against-shipped-artifac
 
 ## 6. Discovery-Phase Consolidation — Verify Citations and SDK Premises Against Live Source
 
-A Discovery or consolidation agent treats every `file:line` citation and third-party SDK premise in its task brief as a starting hypothesis, verifies it against live source, and flags a false premise as a prominent correction. The full rule lives in [verify-cross-repo-fix-discipline.md](verify-cross-repo-fix-discipline.md) §6.
+A Discovery or consolidation agent treats every `file:line` citation and third-party SDK premise in its task brief as a starting hypothesis. For a citation, it searches the live file for the cited symbol or phrase, and it cites the position and the date that it read there. For an SDK premise, it lists the members of the shipped package at its pinned version, for example by reflection, and compares them with the claim. A false premise gets a row in the Decisions table of the output Part, with no heading of its own: the row states what the source says, what the check shows and how it was checked. The full rule lives in [verify-cross-repo-fix-discipline.md](verify-cross-repo-fix-discipline.md) §6.
 
 ---
 
