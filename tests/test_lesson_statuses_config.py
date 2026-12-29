@@ -261,7 +261,7 @@ class TestUpgradeAddsMissingStatus(unittest.TestCase):
         """Both must write the config, so they stop with exit 2 and never with a traceback."""
         full = self._current_config()
         old = full.replace("".join(f"  - {value}\n" for value in NEW), "", 1)
-        old = re.sub(r'(?m)^plugin_version: .*$', 'plugin_version: "0.0.1"', old)
+        old = re.sub(r'(?m)^plugin_version: [^\r\n]*', 'plugin_version: "0.0.1"', old)
         self.cfg.plugin_version = config_gen.read_plugin_version(PLUGIN)
         for run, message in (
             (init_project._run_migrate, "Migration failed: locked"),
