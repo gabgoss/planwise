@@ -76,8 +76,11 @@ number is a lint error.
 Version 2. `SCHEMA_2` lists each kind of object with its keys. Each key has a form and the
 conditions under which it is owed, and the comment above the table explains both. The objects are
 nested: a task holds `steps`, `criteria` with `checks`, `outputs` with `holds`, `claims`, `changes`
-with `cases`, `effects`, `verdicts` and more. The plan holds `items` and `facts`. Render cannot
-write a version 2 spec, and lint-spec can test one.
+with `cases`, `effects`, `verdicts` and more. The plan holds `items` and `facts`. `design` lists the
+design files, or reads `none because <reason>`. An entry of `answers`, in the plan or in a task, holds
+`ask` (the id of a question), `about` (a field path or a part of a file), `answer` and `reason`. A cost of an
+effect reads `<number> <unit>`. A check of a measured run holds `record_rule`, `tool` and `repeats`, and a criterion
+says in `static_because` why nothing can run its output. Render cannot write a version 2 spec, and lint-spec can test one.
 
 Version 1. Required keys are marked *; every other key is optional and takes the default
 shown. Any key not listed here is a lint error.
@@ -245,7 +248,8 @@ as target without `; none: <what happens>`; and a write to a `scratch` folder, w
 outside the repository owes the approval and the cost, and a file there also `undo`, `log` and `control`. The
 `before` of a paid, live or run-once step owes `review:`, `rehearsal:` and `condition:`, each in its form. An
 outside write that pushes, publishes, releases or uploads owes one `condition:` for each check of a live step
-on the same output.
+on the same output. A cost that is not one number and one unit, such as `3 USD`, or that has another unit than the first
+cost of the plan. `none` stands where the kind is neither paid nor live, and then for all three costs.
   Criteria. `_lint_criteria` tests each check: an entry of `expect` outside the closed forms; a `seen` without a
 `method` or beside a `command`; a command that names no output, no folder above one and no `proves`; and a command
 of shell words and literals only, such as `test 12 -eq 12`. A check with `same as {claim:<id>}` takes the command of
@@ -259,11 +263,21 @@ fact that a step of the task makes. The form `<path> <part> at <commit>` passes,
   Lists. An `items_from` that names a list of the plan or a fact whose source is an assumption; a list that no check
 compares with `same as items` and no `method` visits, unless a command or an expected value names each typed item; and
 a check with only `>= n` or `<= n` while its criterion has a list or states an exact number. `>= 1` and a `cap` pass.
+  Executed outputs. A created or edited file with an ending of `EXECUTED`, such as `.sql`, or a folder with such an ending, that no
+check runs. A program of `READERS`, a syntax test and a `--help` run nothing. The check names the output, a part of it or a folder
+above it in its command or in `proves`, or it stands in the criterion of the output. `static_because` with a reason replaces it.
+  Measured runs. A check counts as measured when its step is paid, live or run once, when it or a run of its step runs more than
+once, or when it has a `record_rule`. A figure other than 0 in its `expect`, typed there or in a fact or a claim without a command, owes an
+`expect_from` that names an item of the kind requirement or exit criterion, unless the criterion has `strength: report`. It owes
+`record_rule`, `tool` and `repeats`. A rule is refused that lacks one of the words missing, empty, double, version and not
+exercised, that names no wrong setting or input, that lets a record read as 0, or that counts a wrong setting as a FAIL.
   Endings. A criterion owes `outcomes` when its output has `when` or `split`, when it judges a verdict, and when a
 step of its change may end PARTIAL or go on. A list with one value, or without a word of the verdict, is refused.
   Claims. `_lint_claims` tests the evidence of each claim, and the table owes a command, a source or `unverified`.
 A claim with a source and no command owes its `commit` and `date`. A `commit` is `base`, a commit id or a fact, a
-`date` is YYYY-MM-DD, and `unverified` gives a reason of more than one word.
+`date` is YYYY-MM-DD, and `unverified` gives a reason of more than one word. A plan file, a file below `Outputs/` or `Reviews/` or
+a backlog item is no evidence for a claim without a command or `unverified`, unless the claim is a quote. The `command` of a `status` reads
+something. The `counted` of an `absence` opens with the number of members that the search saw, which is not 0.
   Verdicts. `_lint_verdicts` tests a verdict that no part of an output holds, and a `status` part or a verdict column
 without an entry of `verdicts`. A verdict table owes two or more `controls`, whose items and answers differ, unless its
 row count is `items of <criterion>` with one typed item. A DIRECT session takes no `controls` and no such table. An
@@ -286,6 +300,16 @@ fact also by one that holds its `made_by`. Only a rule, a constraint or a guardr
 the spaces between the words of the name do not count.
   Numbers. A sprint, session or task number that leaves a gap or breaks the order of its list. A list
 starts at 1, or at a number whose lower numbers all stand in the plan folder.
+  Design. A `design` that names no file and gives no reason in the form `none because <reason>`. With a project root also:
+a design file that cannot be read or has a wrong form; each open question of `plan_questions.missing_answers`, as one `ASK:`
+line; and a rule or winner in the answer to `binding-rules`, or a choice in the answer to `open-choice`, that no item cites by
+words in `source.part` that stand once in the file. With `design_parts` of `lint_spec` also a design part that no item names in
+`source.part`, by its heading or by words of its text, and no change names in `design`. The caller sets it once all changes are typed.
+  Answers. An `ask` that is no question of `plan_questions.QUESTIONS` and of no clause of `SCHEMA_2`; an `about` that names no field
+of the spec and no part of a file; and an answer to a question whose condition does not hold, or that is asked about another
+place. The last test runs when the spec has no other error, and not for a question that only a clause holds. A field path starts at the task
+or the plan that holds the answer, or reads as in an error of this lint, and an index counts from 0. A part of a file is a path alone, with a heading
+behind it as in `docs/guide.md ## Rows`, or with quoted words. `store_answers` writes the answers beside the bodies.
   Abbreviation. An `abbrev` that another plan holds in the plans index or in a plan folder; the error
 names that plan. The own folder, its `Meta-` and `Exec-` halves and its registered stub do not count.
   Plan items. An `id` that another item holds; an item with neither `tasks` nor `owed_to`, except a
@@ -306,6 +330,7 @@ import argparse
 import contextlib
 import copy
 import fnmatch
+import hashlib
 import io
 import json
 import os
@@ -319,9 +344,10 @@ from pathlib import Path, PurePosixPath
 sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import plan_questions
 from constants import PLAN_BUILD_DIRNAME
 from lint_plan_strategy import RUNS_IN_CAUSES, RUNS_IN_RE
-from markdown_parser import split_row_cells
+from markdown_parser import fenced_lines, split_row_cells
 from parse_plans import (
     EXEC_DIR_PREFIX,
     META_DIR_PREFIX,
@@ -760,13 +786,23 @@ def _check_named(check, up):
     return f"{_criterion_id(criterion, up['task'])}.{_place(check, _rows(criterion, 'checks'))}" in _criterion_refs(up["task"])
 
 
-def _once(check, up):
-    """The check runs in a step whose effect is paid, live or run once."""
+def _check_steps(check, up):
+    """{number: step} of the steps that run a check, by its own id or by the id of its criterion."""
     task, name = up["task"], _criterion_id(up["criterion"], up["task"])
     ids = {name, f"{check.get('id')}" if _has(check, "id") else f"{name}.{_place(check, _rows(up['criterion'], 'checks'))}"}
-    steps = {e.get("step") for e in _rows(task, "effects") if e.get("kind") in RUN_KINDS and is_int(e.get("step"))}
-    return any(k in steps and ids & set(_spec_strings(step.get("checks")))
-               for k, step in enumerate(_rows(task, "steps"), 1))
+    return {k: step for k, step in enumerate(_rows(task, "steps"), 1) if ids & set(_spec_strings(step.get("checks")))}
+
+
+def _once(check, up):
+    """The check runs in a step whose effect is paid, live or run once."""
+    return any(e.get("kind") in RUN_KINDS and is_int(e.get("step")) and e["step"] in _check_steps(check, up)
+               for e in _rows(up["task"], "effects"))
+
+
+def _repeated(check, up):
+    """The result needs several runs, or a run of the step of the check has `times` above 1."""
+    counts = [check.get("repeats")] + [run.get("times") for step in _check_steps(check, up).values() for run in _rows(step, "runs")]
+    return any(is_int(n) and n > 1 for n in counts)
 
 
 def _conditional_output(criterion, up):
@@ -903,6 +939,7 @@ _IF_STEP_NAMED = When("another field names the step", _step_named)
 _IF_CRITERIA = When("the task has more than one criterion", lambda o, up: len(_rows(up["task"], "criteria")) > 1)
 _IF_COUNT = When("`expect` holds a typed number other than 0", _typed_count)
 _IF_ONCE = When("the step of the check is paid, live or run once", _once)
+_IF_REPEATED = When("the check or its step runs more than once", _repeated)
 _IF_WRITTEN = _is("action", "create", "edit")
 _IF_FOLDER = _both(When("`path` is a folder", lambda o, up: str(o.get("path", "")).endswith("/")), _IF_WRITTEN)
 _IF_NEW_CODE = _both(_is("kind", "add"), When("`home` holds a code file", lambda o, up: any(
@@ -921,7 +958,7 @@ _IF_SOURCE_ONLY = _both(_absent("command"), _given("source"))
 # Version 2: {kind of object: {key: (form, clause, ...)}}. A key is owed when one of its clauses holds. A
 # clause is ALWAYS, a `When`, LINTED, the id of a question (`asked:`) or the id of a check (`check:`). The author
 # answers a question and a check reports a warning, so `_keys` refuses nothing for either one, for LINTED or for
-# UNTESTED.
+# UNTESTED. The typed field is the answer to the question of its clause, and so is an entry of `answers` that names it.
 # A key without a clause is optional: its absence means the default, or a value that the build computes.
 # The first key of an object says what the entry is, so it is ALWAYS there, and the list holds its condition.
 SCHEMA_2 = {
@@ -933,7 +970,8 @@ SCHEMA_2 = {
         "items": ("[item]",), "facts": ("[fact]",), "token_saver": ("text",), "prerequisite_for": ("text",),
         "optional_sections": (None,), "meta": (None,)},
     "answer": {
-        "ask": ("text", ALWAYS), "about": ("text", UNTESTED), "answer": ("text", ALWAYS),
+        "ask": ("text", ALWAYS), "about": ("text", When("`ask` names a question", lambda o, up: (
+            _is_text(o.get("ask")) and o["ask"] in _question_ids()))), "answer": ("text", ALWAYS),
         "reason": ("text", _is("answer", "dismiss"))},
     "dependency": {
         "plan": ("text", ALWAYS), "artifact": ("text", ALWAYS), "needs": ("text", ALWAYS),
@@ -1046,7 +1084,7 @@ SCHEMA_2 = {
         "text": ("text", ALWAYS), "checks": ("[check]", ALWAYS),
         "id": ("text", When("another field names the criterion", lambda o, up: (
             f"C{_place(o, _rows(up['task'], 'criteria'))}" in _criterion_refs(up["task"])))),
-        "covers": ("texts", UNTESTED), "strength": (("must", "report"),), "static_because": ("text", UNTESTED),
+        "covers": ("texts", UNTESTED), "strength": (("must", "report"),), "static_because": ("text", LINTED, UNTESTED),
         "items": ("texts", "asked:full-list"),
         "items_from": ("text", _both(_absent("items"), When("a check has `same as items`", lambda o, up: any(
             s.strip() == "same as items" for c in _rows(o, "checks") for s in _spec_strings(c.get("expect"))))),
@@ -1060,12 +1098,12 @@ SCHEMA_2 = {
         "id": ("text", When("another field names the check", _check_named)),
         "command": ("text", _both(_absent("method"), _IF_NO_CLAIM)),
         "method": ("text", _both(_absent("command"), _IF_NO_CLAIM)), "folder": ("text",), "shell": ("text",),
-        "tool": ("text", _given("record_rule"), ASKED), "reads": ("texts", _given("method"), ASKED),
+        "tool": ("text", _given("record_rule"), _IF_ONCE, _IF_REPEATED, ASKED), "reads": ("texts", _given("method"), ASKED),
         "expect": ("texts", ALWAYS), "expect_from": ("text", _IF_COUNT), "proves": ("texts", LINTED),
         "base": ("text", ASKED), "exempt": ("text", UNTESTED), "fails_on": ("text", ALWAYS),
         "fails_with": ("text", _is_not("fails_on", "today")), "passes_on": ("text", UNTESTED),
-        "literal_from": ("texts", UNTESTED), "minutes": ("amount", UNTESTED), "record_rule": ("text", _IF_ONCE, UNTESTED),
-        "repeats": ("int", _IF_ONCE, _given("record_rule")), "owner": (("runner", "orchestrator"),)},
+        "literal_from": ("texts", UNTESTED), "minutes": ("amount", UNTESTED), "record_rule": ("text", _IF_ONCE, _IF_REPEATED),
+        "repeats": ("int", _IF_ONCE, _IF_REPEATED, _given("record_rule")), "owner": (("runner", "orchestrator"),)},
     "claim": {
         "kind": (("figure", "behavior", "absence", "quote", "status"), ALWAYS), "statement": ("text", ALWAYS),
         "id": ("text", When("a field cites the claim", lambda o, up: any(
@@ -1113,6 +1151,9 @@ SCHEMA_2 = {
     "omission": {"name": ("text", ALWAYS), "reason": ("text", ALWAYS)},
 }
 SCHEMA = {1: SCHEMA_1, 2: SCHEMA_2}
+# The ids of the questions in the clauses of version 2. `plan_questions.QUESTIONS` holds a condition for some of them.
+READER_IDS = {clause.partition(":")[2] for keys in SCHEMA_2.values() for _form_of, *clauses in keys.values()
+              for clause in clauses if isinstance(clause, str) and clause.startswith("asked:")}
 # Each key of version 1 that version 2 refuses, by the kind of object that held it: what replaces it.
 DROPPED = {
     "plan": {"decisions": "`items` of the kind `decision`"},
@@ -1291,12 +1332,13 @@ def _found_config(root):
     return load_render_config(config_loader.find_config_upward(Path(root), stop_at=Path(root)))
 
 
-def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=None, notes=None):
+def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=None, notes=None, design_parts=False):
     """Return a list of error strings; an empty list means the spec obeys the schema of its version.
 
     `config` is the loaded project config. Without it a version 2 spec reads the config below `project_root`.
     With neither one, the rules that need the config do not run. Without `project_root` no version 2 rule
-    looks for a file on disk. `notes` is a list that receives each line that is no error.
+    looks for a file on disk. `notes` is a list that receives each line that is no error. With `design_parts` a
+    design part that no item and no change names is an error. Set it when the spec holds the changes of all tasks.
 
     The lint writes one value into the spec: the outcome `no answer` of each version 2 gate that has none.
     """
@@ -1337,6 +1379,7 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
         return errors
     if version == 2:
         _lint_facts(spec, errors, site)
+        _lint_design(spec, errors, site, design_parts)
         _lint_items(spec, errors, site, notes)
         _lint_commands(spec, "plan", "plan", errors, _citations(spec), up)
     _lint_empty(spec, errors, version)
@@ -1371,6 +1414,8 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
                 _lint_tasks(se["tasks"], ew, opt, root, errors, own, around)
                 if own == 2:
                     _lint_gates(se, ew, errors, around)
+    if site:
+        _lint_answers(spec, errors, site, config)
     return errors
 
 
@@ -3418,6 +3463,34 @@ EXPECT_RE = re.compile(rf'exit \d+|(?:=|>=|<=) {_NUMBER}|empty|(?:has|not) ".+"|
 PUBLISH_RE = re.compile(r"(?<![A-Za-z])(?:push|publish|release|upload)(?![A-Za-z])")
 
 
+# A cost: one number and one unit without a space, so that the costs of all tasks can be added.
+COST_RE = re.compile(r"\d+(?:\.\d+)? ([^\W\d_][^\s\d,;]*|[$\u20ac\u00a3])")
+COST_KEYS = ("cost_expected", "cost_per_launch", "cost_total")
+
+
+def _cost_unit(cost):
+    """The unit of a well-formed cost, or None."""
+    form = COST_RE.fullmatch(cost.strip()) if _is_text(cost) else None
+    return form[1] if form else None
+
+
+def _lint_costs(effect, where, errors, plan):
+    """The three costs of an effect: their form, and the unit of the first cost in the plan."""
+    free = str(effect.get("cost_expected")).strip().lower() == "none"
+    first = next((unit for task in _plan_tasks(plan) for row in _rows(task, "effects") for key in COST_KEYS
+                  if (unit := _cost_unit(row.get(key)))), "")
+    for key in COST_KEYS:
+        cost = effect.get(key)
+        if not _is_text(cost) or (free and cost.strip().lower() == "none"):
+            continue
+        unit = _cost_unit(cost)
+        if unit is None:
+            errors.append(f"{where}: '{key}' must read `<number> <unit>`, such as `3 USD`, with no range, no band and no word such as "
+                          f"about, so that the costs of the plan can be added, got {_quoted(cost)}")
+        elif unit.lower().removesuffix("s") != first.lower().removesuffix("s"):
+            errors.append(f"{where}: '{key}' is in {unit}, and the plan counts its costs in {first}; one plan uses one unit, got {_quoted(cost)}")
+
+
 def _step_files(task, number, up):
     """The outputs of a task that a step reads or names in a command. A step that names none stands for all of them."""
     step = _rows(task, "steps")[number - 1]
@@ -3481,6 +3554,8 @@ def _lint_effects(task, where, errors, up):
                           f"{_quoted(effect['approval'])}")
         if kind in ("paid", "live") and str(effect.get("cost_expected")).strip().lower() == "none":
             errors.append(f"{at}: 'cost_expected' must be a cost, because the kind is {kind}, got \"none\"")
+
+        _lint_costs(effect, at, errors, up["plan"])
 
         conditions = _lint_before(effect, at, errors, known, {**up, "task": task})
         for key in ("undo", "control"):
@@ -3735,11 +3810,97 @@ def _judges_nothing(command, powershell=False):
     return bool(parts)
 
 
+def _is_measured(check, up):
+    """The check judges a live, paid, single or repeated run, whose figures nobody can fix before the run."""
+    return _has(check, "record_rule") or _once(check, up) or _repeated(check, up)
+
+
+def _names_wish(source, plan, kinds=ITEM_KINDS):
+    """A source names an item of the plan of one of these kinds. A version 1 plan holds no items, so there the form of an id counts."""
+    text = re.sub(r"\{[^{}]*\}", " ", source)
+    if plan.get("spec_version") != 2:
+        return bool(re.fullmatch(r"[A-Za-z]+-?\d+(?:[:,;]\s.*)?", text.strip(), re.DOTALL))
+    return any(item.get("kind") in kinds and _is_text(item.get("id"))
+               and re.search(rf"(?<![\w./#-]){re.escape(item['id'].strip())}(?![\w/-]|\.\w)", text) for item in _rows(plan, "items"))
+
+
+def _types_figure(check, up):
+    """`expect` holds a number other than 0 that a person typed, in the entry itself or in the fact or the claim that it cites."""
+    names = [name for entry in _spec_strings(check.get("expect")) for name in re.findall(r"^\s*[<>]?= \{((?:fact|claim):[^{}]+)\}", entry)]
+    rows = [row for name in names if (row := _cited(name, up, up["task"]))]
+    return _typed_count(check, up) or any(not _is_text(row.get("command")) for row in rows)
+
+
+def _lint_measured(check, where, errors, up, criterion):
+    """A figure decides over a measured run only when a requirement or an exit criterion of the plan asks for it."""
+    if criterion.get("strength") == "report" or not _is_measured(check, {**up, "criterion": criterion}) or not _types_figure(check, up):
+        return
+    source = check.get("expect_from")
+    if not (_is_text(source) and _names_wish(source, up["plan"], ("requirement", "exit criterion"))):
+        errors.append(f"{where}: 'expect' lets a figure of a measured run decide whether the work passes, and 'expect_from' names no item of the "
+                      "kind requirement or exit criterion. Name the item that asks for it, such as `R2`, or give the criterion "
+                      f"`strength: report`, so that the value is only printed, got {_quoted(source)}")
+
+
+# What a record rule must mention, each with the words that an error prints.
+RECORD_WORDS = (("missing", r"\bmissing\b"), ("empty", r"\bempty\b"), ("double", r"\bdoubled?\b"), ("of a wrong version", r"\bversions?\b"),
+                ("not exercised", r"\bnot[\s-]+exercised\b"))
+_SETTING = r"\b(?:settings?|inputs?|switch(?:es)?|flags?|options?|arguments?|parameters?|config(?:uration)?s?)\b"
+_NEGATED = r"\b(?:no|not|never|none|nor|neither|nothing|cannot)\b(?:\W+\w+){0,6}?\W*$|n't\b(?:\W+\w+){0,6}?\W*$"
+# A phrase that goes on with the subject of the phrase before the comma.
+_GOES_ON_RE = re.compile(r"or\b|(?:(?:and|it|they|that|which)\s+)*(?:counts?|reads?|is|are|means?)\b", re.IGNORECASE)
+AS_ZERO_RE = re.compile(r"\bas\s+(?:an?\s+)?(?:0|zero)\b(?!\.\d)|(?:[=:]|(?<!code )(?<!exit )(?<!status )\b(?:is|are|means?))\s*(?:0|zero)\s*$", re.IGNORECASE)
+AS_FAIL_RE = re.compile(r"(?:[=:]|\b(?:as|is|are|means?))\s*(?:an?\s+|the\s+)?fail(?:s|ed|ures?)?\b(?!\s+(?:of|in)\b)", re.IGNORECASE)
+
+
+def _phrases(rule):
+    """The statements of a record rule, each with its subject."""
+    phrases = []
+    for sentence in re.split(r"[;\n]|\.(?:\s|$)", rule):
+        for k, phrase in enumerate(re.split(r",\s", sentence)):
+            if k and _GOES_ON_RE.match(phrase.strip()):
+                phrases[-1] += f" {phrase.strip()}"
+            elif phrase.strip():
+                phrases.append(phrase.strip())
+    return phrases
+
+
+def _says(phrase, form):
+    """A phrase holds this statement, and no word in front of it denies it."""
+    phrase = re.sub(r"\bnot[\s-]+exercised\b", "unexercised", phrase, flags=re.IGNORECASE)
+    return any(not re.search(_NEGATED, phrase[:hit.start()], re.IGNORECASE) for hit in form.finditer(phrase))
+
+
+def _lint_records(check, where, errors):
+    """The rule on the records of a measured run: each record that does not count, and the run with a wrong setting."""
+    if is_int(check.get("repeats")) and check["repeats"] < 1:
+        errors.append(f"{where}: 'repeats' must be 1 or more, the number of runs that the result needs, got {check['repeats']}")
+    if not _is_text(check.get("record_rule")):
+        return
+    rule = check["record_rule"]
+    lacking = [name for name, form in RECORD_WORDS if not re.search(form, rule, re.IGNORECASE)]
+    if lacking:
+        errors.append(f"{where}: 'record_rule' does not say what happens to a record that is {', '.join(lacking)}. Name each case in these words, "
+                      f"such as `empty: run it again`, got {_quoted(rule)}")
+    if not re.search(_SETTING, rule, re.IGNORECASE):
+        errors.append(f"{where}: 'record_rule' does not say what happens to a record with a wrong setting or input, and how the reader tells it from "
+                      f"a failed run, such as `wrong setting: drop it, the header shows it`, got {_quoted(rule)}")
+    phrases = _phrases(rule)
+    if any(_says(phrase, AS_ZERO_RE) for phrase in phrases):
+        errors.append(f"{where}: 'record_rule' lets a record that does not count read as 0, which changes the result. Drop the record or run it again, "
+                      f"got {_quoted(rule)}")
+    if any(re.search(_SETTING, phrase, re.IGNORECASE) and re.search(r"\b(?:wrong|bad|false|invalid|different|other)\b", phrase, re.IGNORECASE)
+           and _says(phrase, AS_FAIL_RE) for phrase in phrases):
+        errors.append(f"{where}: 'record_rule' counts a run with a wrong setting as a FAIL, and such a run tested nothing. Drop the record or run it "
+                      f"again, got {_quoted(rule)}")
+
+
 def _lint_source(row, where, errors, up, task, criterion=None):
     """The source of the number in `expect` of a check, or of a run when `criterion` is None. `_keys` tested that it is given."""
     known = _citations(up["plan"], task)
     numbers = [name for entry in _spec_strings(row.get("expect")) for name in re.findall(r"^\s*(?:[<>]?=|same as) \{((?:fact|claim):[^{}]+)\}", entry)]
     source, computed, single = row.get("expect_from"), False, None
+    measured = criterion is not None and _is_measured(row, {**up, "criterion": criterion})
     if _is_text(source):
         own = _own_evidence(source, task, up)
         head = re.split(r"[:,;]\s", source.strip(), maxsplit=1)[0]  # the words behind it explain the source
@@ -3753,7 +3914,7 @@ def _lint_source(row, where, errors, up, task, criterion=None):
         if own:
             errors.append(f"{where}: 'expect_from' names the work of the task itself, because {own}. Name a source outside the task, or "
                           f"`<path> <part> at <commit>`, such as `docs/guide.md ## Rows at base`, got {_quoted(source)}")
-        elif not formed and not (_is_path_word(first) and not first.startswith("{") or first.startswith("{plugin_root}/")):
+        elif not formed and not (measured and _names_wish(source, up["plan"])) and not (_is_path_word(first) and not first.startswith("{") or first.startswith("{plugin_root}/")):
             errors.append(f"{where}: 'expect_from' must be {'' if criterion is None else '`items`, '}a fact, a claim, a file part, or arithmetic "
                           f"on them, such as `{{fact:rows_before}} + 2`, got {_quoted(source)}")
         computed = bool(formed and re.search(r"[-+*/x]", flat))
@@ -3775,6 +3936,80 @@ def _lint_source(row, where, errors, up, task, criterion=None):
                           f"`{{{name}}} + 2`, or give the command a fact of its own")
 
 
+# The endings of a file that a program executes as it stands.
+EXECUTED = {".ipynb", ".sql", ".py", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".r", ".lua"}
+# Programs that read, compare or format a file and run nothing of it.
+READERS = {*SHELL_WORDS, *_SEARCHES, *FILTERS, "cd", "pwd", "ls", "dir", "wc", "find", "diff", "cmp", "comm", "uniq", "stat", "file", "less", "more", "nl", "od",
+           "xxd", "du", "jq", "yq", "git", "touch", "cp", "mv", "rm", "mkdir", "cksum", "md5sum", "sha1sum", "sha256sum", "py_compile", "compileall", "json.tool",
+           "tokenize", "ruff", "flake8", "pylint", "mypy", "pyright", "black", "isort", "pycodestyle", "bandit", "eslint", "prettier", "tsc", "shellcheck", "shfmt",
+           "sqlfluff", "sqlfmt", "nbqa", "nbstripout", "select-string", "get-content", "get-item", "get-childitem", "get-filehash", "test-path",
+           "compare-object", "measure-object", "resolve-path", "write-output", "write-host", "invoke-scriptanalyzer"}
+# The option with which an interpreter tests the syntax only.
+SYNTAX_ONLY = {"node": ("--check", "-c"), "php": ("-l",), "ruby": ("-c",), "perl": ("-c",), **dict.fromkeys(SHELLS, ("-n",))}
+LAUNCHERS = {"npx": 1, "uvx": 1, "uv": 2, "poetry": 2, "pipenv": 2, "pipx": 2, "hatch": 2, "pnpm": 2}
+
+
+def _executes(command, powershell=False):
+    """A program of the command does more than read text, so it can run a file. An unknown program counts."""
+    for part in _scan(command, powershell).parts:
+        words = list(part.bare)
+        while words and words[0] in LAUNCHERS and (LAUNCHERS[words[0]] == 1 or words[1:2] in (["run"], ["exec"])):
+            words = words[LAUNCHERS[words[0]]:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
+        operand = next((k for k in range(1, len(words)) if not words[k].startswith("-") and words[k - 1] not in ("-W", "-X")), len(words))
+        if re.fullmatch(r"py(?:thon)?[\d.]*", words[0] if words else "") and words[operand - 1] == "-m":
+            words, operand = words[operand:], 1
+        if not words or words[0].startswith("((") or words[0].lower() in READERS:
+            continue
+        if words[0] in SHELLS and any(re.fullmatch(r"-[a-z]*c|-command", word, re.IGNORECASE) for word in words[1:operand]):
+            continue  # the scan holds the commands of its script too
+        if {"--help", "--version", "--collect-only", "--co"} & set(words) or set(SYNTAX_ONLY.get(words[0], ())) & set(words[1:2]):
+            continue
+        if "nbconvert" in words[0] + " ".join(words[1:2]) and "--execute" not in words:
+            continue
+        return True
+    return False
+
+
+def _lint_executed(task, where, errors, up):
+    """Each output that a program executes owes a check that runs it, or a criterion that says why nothing can."""
+    criteria, files = _rows(task, "criteria"), [path for path, _new in _own_files(task)]
+    for at, out in _located(task, "outputs", where):
+        path = out.get("path")
+        if not _is_text(path) or out.get("action") not in ("create", "edit"):
+            continue
+        endings = out["endings"] if path.endswith("/") and _is_texts(out.get("endings")) else [Path(path).suffix]
+        if not EXECUTED & {ending.lower() for ending in endings}:
+            continue
+        changes = [change for change in _rows(task, "changes") if any(o is out for o in _home_outputs(change, task))]
+        serves = {row.get("criterion") for row in [*_rows(out, "holds"), *changes] if _is_text(row.get("criterion"))}
+        parts = [str(name).split("(")[0].strip() for name in [*(p.get("name") for p in _rows(out, "holds")), *(c.get("new") for c in changes)]
+                 if _is_text(name)]
+        own = [path, *_split_paths(out)]
+
+        def told(text, own=own, parts=parts):
+            return any(_names_file(text, name, up, above=True) for name in own) or any(part and part in text for part in parts)
+
+        settled = False
+        for criterion in criteria:
+            linked = len(criteria) == 1 or _criterion_id(criterion, task) in serves
+            for check in _rows(criterion, "checks"):
+                command = check["command"] if _is_text(check.get("command")) else _claimed_command(check, up) or ""
+                proves = " \n ".join(_spec_strings(check.get("proves")))
+                spoken = [name for name in files if command and _names_file(command, name, up, above=True)]
+                # A test file that the task writes stands for the modules of the same criterion.
+                speaks = told(proves) or (command and told(command)) or (
+                    linked and not proves and (not spoken or any(path_kind(name) == "code" for name in spoken)))
+                settled = settled or bool(speaks and ((command and _executes(command, _is_powershell(check, task)))
+                                                      or _has(criterion, "static_because")))
+            settled = settled or (linked and _has(criterion, "static_because"))
+        if not settled:
+            errors.append(f"{at}: no check runs {path}, and a program executes it, so a search of its text proves nothing about its result. Add a check "
+                          "whose program runs it on a named input and whose command or `proves` names it, such as `python -m pytest "
+                          "tests/test_load.py`, or say in `static_because` of its criterion why nothing can run it")
+
+
 def _lint_criteria(task, where, errors, up):
     """The criteria of a version 2 task: the evidence of each check, the full lists and the accepted endings."""
     up = {**up, "task": task}
@@ -3783,6 +4018,10 @@ def _lint_criteria(task, where, errors, up):
             _lint_check(check, spot, errors, up, criterion)
         _lint_members(criterion, at, errors, up)
         _lint_endings(criterion, at, errors, up)
+        if _is_text(criterion.get("static_because")) and len(criterion["static_because"].split()) < 2:
+            errors.append(f"{at}: 'static_because' must say why nothing can run the output, such as \"No database stands on this machine\", got "
+                          f"{_quoted(criterion['static_because'])}")
+    _lint_executed(task, where, errors, up)
     for at, change in _located(task, "changes", where):
         own = _own_evidence(change["keeps_from"], task, up) if _is_text(change.get("keeps_from")) else None
         if own:
@@ -3823,6 +4062,8 @@ def _lint_check(check, where, errors, up, criterion):
             errors.append(f"{where}: 'fails_on' is today, and {absent} does not exist before the work, so an empty result proves nothing about "
                           "the pattern. Give a sample with a hit, such as `TODO: name the rows`, and in 'fails_with' what the check then prints")
     _lint_source(check, where, errors, up, task, criterion)
+    _lint_measured(check, where, errors, up, criterion)
+    _lint_records(check, where, errors)
     limits = [entry for entry in expects if not re.fullmatch(r"exit \d+", entry)]
     if limits and all(re.match(r"[<>]=", entry) for entry in limits) and (
             _has(criterion, "items") or _has(criterion, "items_from") or _states_count(criterion.get("text"))):
@@ -3901,9 +4142,45 @@ def _plain_words(obj):
 COMMIT_RE = re.compile(r"base|[0-9a-f]{7,40}|\{fact:[^{}]+\}")
 
 
+PLAN_FILE_RE = re.compile(r"[A-Z][A-Z0-9]{1,5}(?:-META)?-S\d+(?:-\d+)?-(?:Sprint-Plan|Orchestration|Recovery)\.md")
+
+
+def _plan_document(path, up):
+    """What makes a path a document of a plan and no evidence, or None. A code file in a folder named Reviews is code."""
+    text, config = posixpath.normpath(path.strip().replace("\\", "/")), up.get("config") or {}
+    name, root = posixpath.basename(text), up["site"].root
+    if is_outputs_path(text):
+        return "a file below Outputs/"
+    if re.fullmatch(r"[A-Z]{2,}-\d+", text):
+        return "a backlog item"
+    if PLAN_MASTER_RE.match(name) or PLAN_FILE_RE.fullmatch(name) or TASK_FILE_RE.search(name):
+        return "a plan file"
+    folders, code = text.split("/")[:-1], path_kind(text) == "code"
+    for key, usual, what in (("_plans_dir", "Plans", "a plan file"), ("_backlog_dir", "Backlog", "a backlog item")):
+        if config.get(key) and root:
+            if Path(posixpath.normpath((root / text).as_posix())).is_relative_to(config[key]):
+                return what
+        elif usual in folders and not code:
+            return what
+    return next((f"a file below {folder}/" for folder in ("Outputs", "Reviews") if folder in folders and not code), None)
+
+
 def _lint_claims(task, where, errors, up):
-    """The claims of a version 2 task: how a claim without a command shows its evidence. `_keys` tested that it has some."""
+    """The claims of a version 2 task: the evidence that each kind needs, and its form. `_keys` tested that it has some."""
+    known = _citations(up["plan"], task)
     for at, claim in _located(task, "claims", where):
+        kind, command, source = claim.get("kind"), claim.get("command"), claim.get("source")
+        path = source.get("path") if isinstance(source, dict) else None
+        if kind != "quote" and _is_text(path) and not _has(claim, "command") and not _has(claim, "unverified") and (what := _plan_document(path, up)):
+            errors.append(f"{at}: 'source' names {path}, {what}, which only repeats the claim. Give a 'command' that tests it, the code file, or "
+                          "'unverified' with the reason")
+        if kind == "status" and _is_text(command) and _judges_nothing(command, _is_powershell(claim, task)):
+            errors.append(f"{at}: 'command' reads neither the item, the plan nor the repository, so it cannot show a status, got {_quoted(command)}")
+        if kind == "absence" and _is_text(claim.get("counted")):
+            seen = re.match(r"\s*(?:(\d[\d,]*)|\{((?:fact|claim):[^{}]+)\})(?=\s|$)", claim["counted"])
+            if not seen or (seen[1] and not int(seen[1].replace(",", ""))) or (seen[2] and seen[2] not in known):
+                errors.append(f"{at}: 'counted' must open with the number of members that the search saw, and 0 proves nothing, such as "
+                              f"`12 files below src`, got {_quoted(claim['counted'])}")
         reason, commit, date = (claim.get(key) for key in ("unverified", "commit", "date"))
         if _is_text(reason) and len(reason.split()) < 2:
             errors.append(f"{at}: 'unverified' must say why nobody could test the claim, such as \"The host hides its log\", got {_quoted(reason)}")
@@ -4054,6 +4331,291 @@ def _lint_empty(spec, errors, version):
         for ei, session in enumerate(sprint["sessions"] if isinstance(sprint.get("sessions"), list) else []):
             if isinstance(session, dict) and session.get("spec_version", version) == 2:
                 test(session, "tasks", f"sprint[{si}].session[{ei}]", sprint.get("number"), session.get("number"))
+
+
+# ---- the design of version 2, and the answers to its questions
+
+NO_DESIGN_RE = re.compile(r"none because [^\s{<].*", re.DOTALL)
+# The text behind `wins:` says that no rule wins over another one.
+NO_WINNER_RE = re.compile(r"\W*(?:none|nobody|nothing)(?:\W*|\W*(?:[,.;:]|\sbecause\b).*)", re.IGNORECASE | re.DOTALL)
+WINS_RE = re.compile(r"\s*(?:[-*+]\s+)?(?:\*\*)?wins(?:\*\*)?\s*:(?:\*\*)?\s*(.*)", re.IGNORECASE)
+
+
+@contextlib.contextmanager
+def _work_folder(folder):
+    """Work in this folder for a while, because `plan_questions` reads each path from the working folder."""
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _heading_words(text):
+    return text.strip().strip("#").strip().strip("`*").strip()
+
+
+def _lint_design(spec, errors, site, design_parts):
+    """The design files of the plan: each open question, each line that no item cites, and on demand each part that
+    nothing names. Without a project root no file is read. `_keys` tested the form of the value."""
+    design, root = spec.get("design"), site.root or Path.cwd()
+    if _is_text(design) and re.match(r"\s*none\b", design, re.IGNORECASE):
+        if not NO_DESIGN_RE.fullmatch(design.strip()):
+            errors.append(f"plan.design: name the design files, or write `none because <reason>`, got {_quoted(design)}")
+        return
+    files = [design] if _is_text(design) else design if _is_texts(design) else []
+    faults = [f"plan.design: {fault}: {_quoted(path)}. Name one design file per entry, or write `none because <reason>`"
+              for path in files if (fault := _path_fault(path, root))]
+    if site.root:
+        faults = faults or [f"plan.design: {path} is no file" for path in files if not (root / path).is_file()]
+    errors += faults
+    if faults or not files or not site.root:
+        return
+    try:
+        with _work_folder(root):
+            asks = plan_questions.missing_answers(files)
+            designs = [plan_questions.read_design(path) for path in files]
+    except plan_questions.DesignError as error:
+        errors += [f"plan.design: {fault}" for fault in error.errors]
+        return
+    except (OSError, UnicodeDecodeError) as error:
+        errors.append(f"plan.design: a design file or the config cannot be read: {_flat(str(error))}")
+        return
+    errors += [f"plan.design: {ask.line()}" for ask in asks]
+    sources = [(item["source"]["path"], item["source"]["part"]) for item in _rows(spec, "items") if isinstance(item.get("source"), dict)
+               and _is_text(item["source"].get("path")) and _is_text(item["source"].get("part"))]
+    headings = {name for task in _plan_tasks(spec) for change in _rows(task, "changes") if _is_text(change.get("design"))
+                for name in (_heading_words(change["design"]), _heading_words(change["design"].partition("#")[2]))}
+    for one in designs:
+        text = _flat((root / one.path).read_text(encoding="utf-8-sig"))
+        parts = [part for path, part in sources if _on_disk_same(root, path, one.path)]
+        # Words that stand in more than one place of the file do not say which line they cite.
+        quotes = [words for part in parts if not part.lstrip().startswith("#")
+                  and text.count(words := _flat(part).removeprefix('"').removesuffix('"')) == 1]
+        for name in ("binding-rules", "open-choice"):
+            errors += [f"plan.design: {one.path}: no item cites this line of `{name}`: {line}. Add an item whose `source.path` is the file "
+                       "and whose `source.part` quotes words that stand in this line only"
+                       for line in _answer_lines(one.answers.get(name, "")) if not any(words in line for words in quotes)]
+        if design_parts:
+            about = [part for path, part in sources if one.answers_for and any(
+                _on_disk_same(folder, path, one.answers_for, root) for folder in (root, (root / one.path).parent))]
+            named = headings | {_heading_words(part) for part in parts + about if part.lstrip().startswith("#")}
+            errors += [f"plan.design: {one.path}#{part.name}: no item names this part in `source.part` and no change names it in `design`, "
+                       "so no task builds it" for part in one.parts
+                       if part.name not in named and not any(words in _flat(part.text) for words in quotes)]
+
+
+def _on_disk_same(folder, path, other, root=None):
+    """True when `path`, from the project root, and `other`, from `folder`, name one file."""
+    return os.path.normcase(os.path.abspath(Path(root or folder) / path)) == os.path.normcase(os.path.abspath(Path(folder) / other))
+
+
+def _answer_lines(answer):
+    """The lines of an answer that hold a rule, a winner or an open choice, each on one line."""
+    lines = re.sub(r"<!--.*?-->", "", answer, flags=re.DOTALL).splitlines()
+    found, table, wins, fenced = [], [], None, fenced_lines(lines)
+    for k, line in enumerate(lines):
+        table = [*table, line] if "|" in line and k not in fenced else []
+        starts = WINS_RE.fullmatch(line) if not table and k not in fenced else None
+        if starts:
+            wins = None
+            if not NO_WINNER_RE.fullmatch(starts[1]):
+                found.append(_flat(line))
+                wins = len(found) - 1
+        elif table or not line.strip() or k in fenced:
+            wins = None
+        elif wins is not None:
+            found[wins] = _flat(f"{found[wins]} {line}")
+        if len(table) > 2 and {_heading_words(cell).lower() for cell in split_row_cells(table[0])} & {"limits", "choice"}:
+            found.append(_flat(line))
+    return found
+
+
+# The first word of a field path that names the object around an answer: the length of the place of that object.
+AROUND = {"plan": 0, "sprint": 2, "session": 4, "task": 6}
+LISTS = {"sprint": "sprints", "session": "sessions", "task": "tasks"}
+UNIT_RE = re.compile(r'(?P<path>[^\s#"\[\]]+)(?:\s*#+\s*(?P<heading>\S.*)|\s+"(?P<words>.*\S.*)")?', re.DOTALL)
+
+
+def _question_ids():
+    """Every question that an answer may name."""
+    return READER_IDS | {question.id for question in plan_questions.QUESTIONS}
+
+
+def _place_of(about, base):
+    """The place of a field path in the spec, as a tuple of keys and indexes, or None when the text is no path.
+
+    A path starts at the object that holds the answer, whose place is `base`, or at the plan as in an error of the lint.
+    """
+    if not re.fullmatch(r"\w+(?:\[\d+\])?(?:\.\w+(?:\[\d+\])?)*", about):
+        return None
+    steps = [int(number) if number else word for word, number in re.findall(r"([A-Za-z_]\w*)|\[(\d+)\]", about)]
+    if not steps:
+        return None
+    indexed = steps[1:] and isinstance(steps[1], int)
+    if steps[0] in AROUND and not indexed:
+        size = AROUND[steps.pop(0)]
+        if size > len(base):
+            return None
+        base = base[:size]
+    elif steps[0] in ("sprint", "sprints"):
+        base = ()
+    if len(base) < 6:
+        steps = [LISTS.get(step, step) if isinstance(below, int) else step for step, below in zip(steps, [*steps[1:], None], strict=True)]
+    return (*base, *steps)
+
+
+def _field_at(spec, place):
+    """(value, the nearest object around it) of a place in a version 2 spec, or None when the place names no field.
+
+    The value of a field that is absent is None, and its key must stand in the schema.
+    """
+    kind, value, holder = "plan", spec, spec
+    for step in place:
+        if isinstance(step, int):
+            if not isinstance(value, list) or step >= len(value):
+                return None
+            value = value[step]
+        else:
+            form = SCHEMA_2.get(kind, {}).get(step, (None,))[0]
+            if value is None and kind:  # an absent object still has the fields of its kind
+                value = {}
+            if not isinstance(value, dict) or (step not in value and step not in SCHEMA_2.get(kind, {})):
+                return None
+            value = value.get(step)
+            below = re.search(r"([\[{])(.+)[\]}]", form) if isinstance(form, str) else None
+            kind = below[2] if below else {"sprints": "sprint", "sessions": "session", "tasks": "task"}.get(step) if form is None else None
+            if value is None and below and below[1] == "[":
+                kind = None
+        holder = value if isinstance(value, dict) else holder
+    return value, holder
+
+
+def _unit_text(about, root):
+    """The text of a file, of one of its sections or of the paragraph around quoted words, or None when `about` names none.
+
+    Without a project root nobody can look, so each text that has the form of a unit gives an empty text.
+    """
+    form = UNIT_RE.fullmatch(about.strip())
+    if not form:
+        return None
+    path, heading, words = form["path"], form["heading"], form["words"]
+    if not root:
+        return "" if heading or words or "/" in path or Path(path).suffix.lower() in TEXT_ENDINGS else None
+    if not (root / path).is_file():
+        return None
+    text = (root / path).read_text(encoding="utf-8-sig", errors="replace")
+    if words:
+        return next((part for part in re.split(r"\n\s*\n", text) if _flat(words) in _flat(part)), None)
+    if not heading:
+        return text
+    lines, level, found = text.splitlines(), 0, []
+    fenced = fenced_lines(lines)
+    for k, line in enumerate(lines):
+        title = re.match(r"(#{1,6})\s+(.*)", line) if k not in fenced else None
+        if title and level and len(title[1]) <= level:
+            break
+        if title and not level and _heading_words(title[2].split("<!--")[0]) == _heading_words(heading):
+            level = len(title[1])
+        if level:
+            found.append(line)
+    return "\n".join(found) if found else None
+
+
+def _answers(spec):
+    """(where, place of the object that holds it, answer) for each answer of a version 2 plan and of its version 2 sessions."""
+    version = spec.get("spec_version", 1)
+    found = [(at, (), answer) for at, answer in _located(spec, "answers", "plan")] if version == 2 else []
+    for sprint_at, sprint in _located(spec, "sprints", "plan"):
+        for session_at, session in _located(sprint, "sessions", sprint_at):
+            for task_at, task in _located(session, "tasks", session_at) if session.get("spec_version", version) == 2 else ():
+                at = re.sub(r"(sprint|session|task)s\[", r"\1[", task_at.removeprefix("plan."))
+                found += [(where, _place_of(at, ()), answer) for where, answer in _located(task, "answers", at)]
+    return found
+
+
+def _asked(spec, names, root, config):
+    """The asked questions with these ids, answered or not. A design that cannot be read asks nothing, because `_lint_design`
+    reports it."""
+    asks = []
+    with _work_folder(root or Path.cwd()):
+        for moment in dict.fromkeys(question.moment for question in plan_questions.QUESTIONS if question.id in names):
+            with contextlib.suppress(plan_questions.DesignError, OSError, UnicodeDecodeError):
+                asks += [ask for ask in plan_questions.owed(spec, moment, answered=True, config=config) if ask.id in names]
+    return asks
+
+
+def _asks_for(asks, name, about, base):
+    """The asked questions with this id, and the one of them that is about this place, or None."""
+    same, place = [ask for ask in asks if ask.id == name], _place_of(about, base)
+    return same, next((ask for ask in same if ask.about == about or (place and place in (_place_of(ask.about, base), _place_of(ask.about, ())))), None)
+
+
+def _lint_answers(spec, errors, site, config):
+    """Each answer of version 2: a known question, a place that exists, and a question that somebody asked. A condition reads
+    the whole spec, so nobody can say what is asked while the spec has another error."""
+    clean, known, moments = not errors, _question_ids(), {question.id: question.moment for question in plan_questions.QUESTIONS}
+    rows = [row for row in _answers(spec) if _is_text(row[2].get("ask"))]
+    # Without a project root no design file is read, so the questions about a design stay out of this test.
+    judged = {row[2]["ask"] for row in rows if clean and row[2]["ask"] in moments and (site.root or moments[row[2]["ask"]] != "design")}
+    asks = _asked(spec, judged, site.root, config) if judged else []
+    for where, base, answer in rows:
+        name, about = answer["ask"], answer.get("about")
+        if name not in known:
+            errors.append(f"{where}: 'ask' must be the id of a question, one of {', '.join(sorted(known))}, got {_quoted(name)}")
+        if name not in known or not _is_text(about):
+            continue
+        same, asked = _asks_for(asks, name, about, base)
+        place = _place_of(about, base)
+        if not asked and not (place and _field_at(spec, place)) and _unit_text(about, site.root) is None:
+            errors.append(f"{where}: 'about' must be the path of a field, such as `steps[0].reads`, or a part of a file, such as "
+                          f"`docs/guide.md ## Rows`, and `{about}` names nothing")
+        elif name in judged and not same:
+            errors.append(f"{where}: 'ask' answers {name}, which nobody asked, because its condition does not hold in this spec. Remove the answer")
+        elif name in judged and not asked:
+            errors.append(f"{where}: 'about' is {about}, and {name} is asked about {', '.join(dict.fromkeys(ask.about for ask in same))}")
+
+
+def _without_answers(value):
+    if isinstance(value, dict):
+        return {key: _without_answers(below) for key, below in value.items() if key != "answers"}
+    return [_without_answers(below) for below in value] if isinstance(value, list) else value
+
+
+def store_answers(spec, folder, project_root=None, config=None):
+    """Write one line per answer of a lint-clean spec into `{Abbrev}-answers.jsonl` in `folder`, and return its path.
+
+    A line is an object with `at` (the place of the answer), `ask`, `about`, `question` (its words), `evidence` (what owes
+    it), `answer`, `reason` and `hash`. `question` and `evidence` are empty for an id that only the schema holds. `hash` is
+    the SHA-256 of the text that the answer is about: the value of a field, the object around an absent field, or a part of a
+    file. It leaves the answers out. A spec without answers gets no new file and returns None, and an old file is emptied.
+    """
+    root, lines = Path(project_root) if project_root else Path.cwd(), []
+    rows, path = _answers(spec), Path(folder) / f"{spec['abbrev']}-answers.jsonl"
+    if not rows and not path.exists():
+        return None
+    asks = _asked(spec, {answer["ask"] for _where, _base, answer in rows}, root, config)
+    for where, base, answer in rows:
+        about = answer["about"]
+        _same, ask = _asks_for(asks, answer["ask"], about, base)
+        place = _place_of(about, base)
+        field = _field_at(spec, place) if place else None
+        if field:
+            text = json.dumps(_without_answers(field[1] if field[0] is None else field[0]), ensure_ascii=False, sort_keys=True)
+        else:
+            text = _unit_text(about, root) or (ask.seen if ask else "")
+        lines.append(json.dumps({
+            "at": where, "ask": answer["ask"], "about": about, "question": ask.words if ask else "", "evidence": ask.seen if ask else "",
+            "answer": answer["answer"], "reason": answer.get("reason", ""), "hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }, ensure_ascii=False) + "\n")
+    path.write_bytes("".join(lines).encode("utf-8"))
+    return path
+
 
 
 def _task_on_disk(folder, numbers):
