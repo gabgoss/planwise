@@ -505,7 +505,7 @@ If skipped, discard the draft. No file is written.
 
 ## Lesson Status Lifecycle
 
-Lessons graduate through a branching set of six statuses. The value list is declared once, as `lesson_statuses:` in `config.yaml` beside the backlog `statuses:` (declarative — the workflows below match the literals as written; the template's comment records the decision):
+Lessons graduate through a branching set of seven statuses. The value list is declared once, as `lesson_statuses:` in `config.yaml` beside the backlog `statuses:` (declarative — the workflows below match the literals as written; the template's comment records the decision):
 
 ```
                   ┌─ single-lesson promote / already-landed ──────────────────────┐
@@ -520,6 +520,8 @@ Lessons graduate through a branching set of six statuses. The value list is decl
    orphaned ─→ promoted    (re-bundled into a new owning item)
 
    documented | orphaned ─→ superseded    (a newer lesson replaces it; user-directed)
+
+   documented | promoted | orphaned ─→ discarded    (its owner closed with the decision not to land it; final)
 ```
 
 - `documented → applied | rule` directly: single-lesson promote, or a lesson already landed at capture time (capture and landing simultaneous; never enters `promoted`).
@@ -527,6 +529,7 @@ Lessons graduate through a branching set of six statuses. The value list is decl
 - `promoted → applied | rule`: curate `--phase=promote`, when its content is verified present in the destination artifact (landing).
 - `promoted → orphaned`: the owning backlog item closed without this content ever landing, and no other live item owns it.
 - `orphaned → promoted`: re-bundled into a new owning backlog item.
+- `documented | promoted | orphaned → discarded`: the owning backlog item closed with the decision not to land the lesson. The state is final. Set it with `scripts/flip_lesson_status.py`.
 - `documented | orphaned → superseded`: a newer lesson replaces it, and the user directs the change. Follow [the supersede procedure](../references/lessons-curate-workflow.md#46-supersede-a-lesson-user-directed).
 
 | Status | Meaning |
@@ -537,6 +540,7 @@ Lessons graduate through a branching set of six statuses. The value list is decl
 | `applied` | Lesson has been manually applied in practice (proven useful) |
 | `rule` | Lesson promoted to a Claude Code artifact |
 | `superseded` | Replaced by a newer lesson that its `superseded-by:` key names. |
+| `discarded` | Owner closed with the decision not to land it. Final and archived, so no promotion pass takes it up again. `promoted-to:` names the item that records the decision. |
 
 The fifth status, `orphaned`, covers content that was fully captured into an owning backlog item, but where that item closed without the content ever landing and no other live item owns it. `orphaned` is a work-surfacing state, not a resting one — it sorts ahead of `documented` in the next batch-promotion scope resolution rather than hiding inside `documented`. Pair it with an `owner-anomaly:` frontmatter key carrying the evidence: which owner closed, what grep proved the content absent, and the date.
 

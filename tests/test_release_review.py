@@ -2063,6 +2063,7 @@ class PacketTest(ReviewCase):
                   for rule in ("libs/**", "libs/**/*", "**/*", "**", "/**")),
                 ("a new folder", {".gitignore": "libs/\n"}, "libs/kept", ["gen/a", "gen/b/c", "new.py"],
                  {"gen": "gen/a, gen/b/c", **new})):
+            why = "a rule for every file ignores" if name.startswith(("rule for every file", "rule for all")) else "git ignores new files in"
             with self.subTest(name):
                 project = self.project()
                 for path, text in rules.items():
@@ -2076,7 +2077,7 @@ class PacketTest(ReviewCase):
                     project.write(f"{folder}/{path}", "new\n")
                 code, lines = project.packet()
                 self.assertEqual((code, lines[2], lines[4:]), (0, "files: 1", [
-                    f"not copied: {folder}/{path}: git ignores new files in {folder}, so the diff lacks {what}"
+                    f"not copied: {folder}/{path}: {why} {folder}, so the diff lacks {what}"
                     for path, what in missed.items()]), lines)
 
     def test_new_folder_beside_no_tracked_file_has_one_line(self):
@@ -2560,6 +2561,25 @@ class SkipTest(ReviewCase):
 
 
 class IgnoredFolderCheckTest(ReviewCase):
+    def test_cache_below_a_rule_for_every_file_does_not_outdate_the_packet(self):
+        """Such a rule hides which files another rule names, so a cache looks like a new file."""
+        project = self.project()
+        project.write(".gitignore", "*\n!*.py\n__pycache__/\n")
+        project.write("lib/k.py", "one\n")
+        project.git("add", "-f", ".gitignore", "lib/k.py")
+        project.commit()
+        project.capture("--repo", project.root / "lib")
+        project.write("lib/k.py", "two\n")
+        project.write("lib/new.py", "in the packet\n")
+        code, lines = project.packet()
+        self.assertEqual((code, lines[4:]), (0, [
+            "not copied: lib/new.py: a rule for every file ignores lib, so the diff lacks it"]), lines)
+        folder = Path(lines[0].removeprefix("packet: "))
+        rows = [row.replace("src/app.py", "lib/k.py") for row in GOOD_ROWS]
+        (folder / "review.md").write_text(report(rows), encoding="utf-8")
+        project.write("lib/__pycache__/k.pyc", "a cache\n")
+        self.assertEqual(project.check(folder)[0], 0)
+
     def test_new_file_after_the_packet_makes_it_outdated(self):
         project = self.project()
         project.write("libs/kept/k.py", "one\n")

@@ -1996,6 +1996,7 @@ def _is_ignored(folder: Path, path: str, index: "Path | None" = None, by_rule: b
 
 
 IGNORED_NEW = "git ignores new files in"
+IGNORED_ALL = "a rule for every file ignores"  # a cache can be among them, so none outdates a packet
 NOT_LISTED = "new files"  # the label of all new files of a folder, when git cannot list them
 
 
@@ -2010,8 +2011,8 @@ def _missed_files(folder: Path, name: str, scope: str, prefix: str, excluded: "l
     try:
         found = _git(folder, "check-ignore", "-v", "--no-index", "-z", "--stdin", data=os.fsencode(folder / scope) + b"\0").stdout
         rule = found.split(b"\0")[2:3]  # after its file and its line
-        filters = [] if rule and re.fullmatch(rb"\*|(.*/)?\*\*(/\*)?", rule[0]) else [
-            "--exclude-standard", *(f"--exclude=!/{part}" for part in rules)]
+        names_all = bool(rule and re.fullmatch(rb"\*|(.*/)?\*\*(/\*)?", rule[0]))
+        filters = [] if names_all else ["--exclude-standard", *(f"--exclude=!/{part}" for part in rules)]
         listed = _git_bytes(folder, "ls-files", "--others", "-z", *filters, *only, index=index).split(b"\0")
         tracked = _git_bytes(folder, "ls-files", "-z", *only, index=index).split(b"\0")
     except GitFailed as exc:  # the diff of the tracked files is still good
@@ -2021,7 +2022,7 @@ def _missed_files(folder: Path, name: str, scope: str, prefix: str, excluded: "l
     for path in sorted(_git_path(path) for path in listed if path and not path.endswith(b"/")):
         new = [str(parent) for parent in reversed(PurePosixPath(path).parents) if parent not in known]
         groups.setdefault(new[0] if new else path, []).append(_shown_path(path))
-    return {path: f"{IGNORED_NEW} {name}, so the diff lacks {'it' if files == [path] else _some_paths(files)}"
+    return {path: f"{IGNORED_ALL if names_all else IGNORED_NEW} {name}, so the diff lacks {'it' if files == [path] else _some_paths(files)}"
             for path, files in groups.items()}
 
 
