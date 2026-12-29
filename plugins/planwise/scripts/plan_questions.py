@@ -6,8 +6,9 @@ answers, the condition under which it is owed, its words, where the answer goes,
 samples. The condition returns one `Hit` per thing that owes the question. Without a hit
 nothing is printed. `owed` returns the questions of one moment, and `missing_answers`
 returns the open questions of a list of design files. The questions about the spec stand in
-`plan_questions_spec.py`, those about its tasks in `plan_questions_tasks.py`, the reader of a typed
-command in `plan_question_commands.py`, and the shared classes in `plan_question_types.py`.
+`plan_questions_spec.py`, those about its tasks in `plan_questions_tasks.py`, those about what it leaves out in
+`plan_questions_omissions.py`, the reader of a typed command in `plan_question_commands.py`, and the shared classes in
+`plan_question_types.py`.
 
 Command (run with `python -B` from the project root):
 
@@ -85,6 +86,7 @@ from plan_question_types import (
     read_lines,
     read_table,
 )
+from plan_questions_omissions import OMISSION_QUESTIONS
 from plan_questions_spec import SPEC_QUESTIONS
 from plan_questions_tasks import TASK_QUESTIONS
 
@@ -692,6 +694,7 @@ QUESTIONS: tuple[Question, ...] = (
         goes_to="`## Design Questions`, then an item of the kind `question`"),
     *SPEC_QUESTIONS,
     *TASK_QUESTIONS,
+    *OMISSION_QUESTIONS,
 )
 
 
