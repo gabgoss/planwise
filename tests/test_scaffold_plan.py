@@ -816,7 +816,7 @@ def _all_life(*tasks, orchard=None, statuses=None):
 def _life(*tasks, orchard=None, statuses=None):
     """The errors on write targets, sizes and limits of such a session. A delete of a file that nothing holds is left out."""
     found = _all_life(*tasks, orchard=orchard, statuses=statuses)
-    return [e for e in found if re.search(r"'create' of|'edit' of|already creates|'path' is|'moved_from' is|'(adds_bytes|size_from)' (must|names)|over_limit: ", e)]
+    return [e for e in found if re.search(r"'create' of|'edit' of|already creates|'path' is|'moved_from' is|'(adds_bytes|size_from)' (must|names)|over_limit: |'move' to|'split' names", e)]
 
 
 CREATE, EDIT, DELETE = (lambda path, action=action, **more: _output(path, action, **more) for action in ("create", "edit", "delete"))
@@ -1090,6 +1090,49 @@ def test_only_a_file_that_is_there_can_be_removed(conf, ending, start):
     for project in (conf, None):
         for first in (DELETE("conf/a.md"), DELETE("conf/"), _move("conf/a.md", "src/a.md")):
             _only(errors([first], [ending("conf/a.md")], orchard=project), _task_error(1, ".outputs[0]: " + start.format("conf/a.md") + "an earlier task removed"))
+
+
+@pytest.mark.parametrize("tasks,start", [
+    ([[_move("conf/a.md", "conf/b.md")]], "'move' to conf/b.md, which exists;"),
+    ([[CREATE("src/x.md")], [_move("conf/a.md", "src/x.md")]], "'move' to src/x.md, which exists, because QZX-S01-01-01 writes it;"),
+    ([[EDIT("conf/a.md", split=["b.md", "c.md"])]], "'split' names conf/b.md, which exists;"),
+    ([[CREATE("conf/new.md", split=["conf/a.md"])]], "'split' names conf/a.md, which exists;"),
+    ([[EDIT("conf/a.md", split=["a.md", "c.md"])], [EDIT("conf/b.md", split=["c.md"])]], "'split' names conf/c.md, which exists, because QZX-S01-01-01"),
+    ([[EDIT("conf/a.md", split=["a.md", "c.md"])]], None),  # the file itself stays a part
+    ([[_move("conf/a.md", "conf/b.md"), _move("conf/b.md", "conf/a.md")]], None),
+    ([[_move("conf/a.md", "conf/b.md"), _move("conf/b.md", "conf/c.md")]], None),
+    ([[_move("conf/a.md", "conf/A.md")]], None),  # a disk without case holds the file under its new name
+    ([[_move("conf/a.md", "conf/c.md", split=["c.md", "a.md"])]], None),
+    ([[DELETE("conf/b.md")], [_move("conf/a.md", "conf/b.md")]], None), ([[DELETE("conf/")], [_move("docs/index-notes.md", "conf/b.md")]], None),
+    ([[_move("conf/", "docs/")]], None),  # a folder may take the files of another one
+])
+def test_a_move_or_a_split_replaces_no_file(conf, tasks, start):
+    errors = _life(*tasks, orchard=conf)
+    if start:
+        _only(errors, _task_error(len(tasks) - 1, f".outputs[0]: {start}"))
+    else:
+        assert errors == []
+
+
+def test_a_move_or_a_split_of_a_started_task_is_not_measured_against_the_disk(conf):
+    tasks = [_move("docs/orchard-guide.md", "conf/b.md")], [EDIT("conf/a.md", split=["a.md", "b.md"])]
+    assert _life(*tasks, orchard=conf, statuses=["COMPLETE", "COMPLETE"]) == []
+
+
+@pytest.mark.parametrize("output,kept,refused", [
+    (EDIT("conf/a.md"), "conf/a.md", True), (CREATE("conf/new.md"), "conf/new.md", True), (DELETE("conf/a.md"), "./conf/a.md", True),
+    (_move("conf/a.md", "src/a.md"), "conf/a.md", True), (_move("docs/index-notes.md", "conf/a.md"), "conf/a.md", True),
+    (EDIT("conf/b.md", split=["b.md", "a.md"]), "conf/a.md", True), (EDIT("conf/a.md", split=["c.md"]), "conf/a.md", True),
+    (DELETE("conf/"), "conf/a.md", True), (_move("conf/", "setup/"), "conf/a.md", True), (EDIT("conf/a.md"), "conf/", True),
+    (EDIT("conf/b.md"), "conf/a.md", False), (EDIT("conf/"), "conf/a.md", False), (CREATE("conf/a.md.bak"), "conf/a.md", False),
+    (DELETE("conf/b.md"), "conf/a.md", False), (_move("conf/b.md", "conf/c.md"), "conf/a.md", False),
+])
+def test_a_task_leaves_its_untouched_files_alone(conf, output, kept, refused):
+    spec = _spec_2_with((*TASK_1, "outputs", 1), output)
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["untouched"] = [{"path": kept, "why": "A rule"}]
+    for errors in (_lint_in(conf, copy.deepcopy(spec)), sp.lint_spec(spec, TEMPLATES)):
+        found = [e for e in errors if ".untouched[0]: " in e and "neither" not in e]
+        assert len(found) == refused and all(f"'path' is {kept}, which outputs[1] " in e for e in found), errors
 
 
 @pytest.fixture
@@ -2016,6 +2059,101 @@ def test_a_cap_that_cites_its_number_replaces_the_limit(orchard, cap, owed):
     assert len(_life([EDIT(NOTES, section="## Rows"), EDIT(NOTES, section="## Keys", **given)], orchard=orchard)) == owed
 
 
+@pytest.mark.parametrize("adds,owed", [
+    (-40_000, False), ("-200 lines", False), ("0.4 x docs/index-notes.md", False), ("-0.5 x ./docs/index-notes.md", False), ("-0.5 x reads", False),
+    ("-0.5 x docs/large.md", False), ("-0.9 x docs/orchard-guide.md", True), (-100, True), ("0.99 x docs/index-notes.md", True),
+    (400, True), ("20 lines", True), ("1 x docs/index-notes.md", True), ("0.5 x docs/orchard-guide.md", True), (0, True),
+])
+def test_a_file_that_an_earlier_task_shortens_has_no_longer_its_size_of_today(orchard, adds, owed):
+    _grown(orchard)
+    _grown(orchard, "large.md")
+    errors = _life([EDIT(NOTES, adds_bytes=adds)], [EDIT(NOTES)], orchard=orchard)
+    assert len([e for e in errors if e.startswith(_task_error(1, f".over_limit: {NOTES} holds"))]) == owed, errors
+    shutil.rmtree(orchard.plan, ignore_errors=True)
+    done = _life([EDIT(NOTES, adds_bytes=adds)], [EDIT(NOTES)], orchard=orchard, statuses=["COMPLETE", "PENDING"])
+    assert [e for e in done if e.startswith(_task_error(1, f".over_limit: {NOTES} holds"))]
+
+
+@pytest.mark.parametrize("lines,cap,adds,owed", [
+    (False, "50000 bytes", -20_000, False), (False, "50000 bytes", -13_000, True), (False, "50000 bytes", 0, True), (False, "50000 bytes", "0.5 x docs/index-notes.md", False),
+    (False, "50000 bytes", "-20 lines", True), (False, "70000 bytes", 0, False), (False, "70000 bytes", 6_000, True),
+    (True, "80 lines", "-30 lines", False), (True, "80 lines", "-10 lines", True), (True, "80 lines", -100, True),
+    (False, None, -40_000, True),  # a whole read takes the file as it is before the edit
+])
+def test_a_cap_is_compared_with_the_size_after_the_typed_change(orchard, lines, cap, adds, owed):
+    _grown(orchard, text="row\n" * 100 if lines else BIG)
+    given = {"cap": cap} if cap else {}
+    assert len(_life([EDIT(NOTES, adds_bytes=adds, **given)], orchard=orchard)) == owed
+    if cap and adds == -20_000:  # two entries of one file cut it together
+        assert _life([EDIT(NOTES, section="## Rows", adds_bytes=-10_000, cap=cap), EDIT(NOTES, section="## Keys", adds_bytes=-10_000)], orchard=orchard) == []
+
+
+def test_no_typed_change_ends_the_size_rule_in_a_traceback(orchard):
+    for text in (BIG, ""):
+        _grown(orchard, text=text)
+        for adds in (10 ** 400, -10 ** 400, "9" * 5000 + " lines", "9" * 5000 + " x docs/index-notes.md", "-1 x docs/index-notes.md", "-1 x \0", "-1 x docs/*.md", "-1 x ", None, True, [1]):
+            for cap in ("50000 bytes", "9" * 5000 + " bytes", "50 lines"):
+                tasks = [EDIT(NOTES, adds_bytes=adds)], [EDIT(NOTES, adds_bytes=500)], [EDIT(NOTES, adds_bytes=adds, cap=cap)]
+                assert isinstance(_life(*tasks, orchard=orchard), list)
+
+
+def test_two_files_with_one_name_are_two_files(orchard):
+    readme = orchard.root / "README.md"
+
+    def reads(path, spec=None):
+        def change(task):
+            task["outputs"][0]["path"] = "docs/index-notes.md"
+            task["steps"][0]["reads"][0]["path"] = path
+        return _changed(1, change, spec)
+    owed = _task_error(1, ".outputs[0]: no step reads docs/index-notes.md")
+    assert _lint_in(orchard, reads("index-notes.md")) == []
+    (orchard.root / "index-notes.md").write_text("# Other\n", encoding="utf-8")
+    assert [e for e in _lint_in(orchard, reads("index-notes.md")) if e.startswith(owed)]
+    assert _lint_in(orchard, reads("./docs/index-notes.md")) == []
+
+    # The large file is read whole beside an edit of the other one, and each needs an entry of its own.
+    readme.write_text(BIG, encoding="utf-8")
+    (orchard.root / "docs" / "README.md").write_text(BIG, encoding="utf-8")
+
+    def both(*what):
+        def change(task):
+            task["outputs"].append(EDIT("docs/README.md"))
+            task["steps"][0]["reads"] += [{"path": "README.md", "for": "The rows"}, {"path": "docs/README.md", "part": "## Rows", "for": "The rows"}]
+            task["over_limit"] = [dict(KEPT, what=name) for name in what]
+        return [e.split(" holds")[0] for e in _lint_in(orchard, _changed(1, change)) if ".over_limit" in e]
+    at = _task_error(1, ".over_limit: ")
+    assert sorted(both()) == [f"{at}README.md", f"{at}docs/README.md"]
+    assert both("README.md") == [f"{at}docs/README.md"]
+    assert both("docs/README.md") == [f"{at}README.md"]
+    assert both("README.md", "docs/README.md") == []
+    readme.unlink()
+    assert both("README.md") == []
+
+
+def test_a_command_names_the_file_that_has_the_name(orchard):
+    def errors():
+        return [e for e in _lint_in(orchard, _check_command("grep -c '^## ' index-notes.md")) if "'proves'" in e]
+    assert errors() == []
+    (orchard.root / "index-notes.md").write_text("# Other\n", encoding="utf-8")
+    assert len(errors()) == 1
+
+
+def _check_command(command):
+    """The sample whose second task has a check with this command and no `proves`."""
+    def change(task):
+        check = task["criteria"][0]["checks"][0]
+        check.pop("proves", None)
+        check["command"] = command
+    return _changed(1, change)
+
+
+def test_a_change_names_its_output_by_the_full_path_first():
+    task = {"outputs": [EDIT("README.md"), EDIT("docs/README.md"), EDIT("docs/a.md")]}
+    for home, paths in ((["README.md"], ["README.md"]), (["docs/README.md"], ["docs/README.md"]), (["a.md"], ["docs/a.md"]),
+                        (["README.md", "docs/README.md"], ["README.md", "docs/README.md"])):
+        assert [out["path"] for out in sp._home_outputs({"home": home}, task)] == paths
+
+
 @pytest.mark.parametrize("source,named", [
     ("{plugin_root}/references/x.md", None), ("`wc -c {plugin_root}/references/x.md`", None), ("{fact:row_size} and docs/gone.md", None),
     ("60 bytes/row of docs/index-notes.md", None), ("`wc -c docs/index-notes.md`: its bytes", None), ("wc -c <docs/index-notes.md", None),
@@ -2235,6 +2373,56 @@ def test_a_value_ends_where_the_shell_ends_it(command, program):
 def test_only_a_name_that_the_shell_reads_is_a_variable(command, names):
     found = [re.search(r" uses \$(\w+),", e)[1] for e in _check_errors(command) if " uses $" in e]
     assert found == names
+
+
+@pytest.mark.parametrize("command,names", [
+    ("python x.py; exit $LastExitCode", []), ("python x.py $True $False", []), ("if ($Null -eq 1) { ls }", []), ("$Rows = 3; python x.py $rows", []),
+    ("$rows = 3; python x.py $ROWS", []), ("foreach ($File in 1..3) { ls $file }", []), ("[int]$N = 3; python x.py $n", []),
+    ("Rows=3; echo $rows", ["rows"]), ("read -r Rows; echo $rows", ["rows"]), ("for F in a; do ls $f; done", ["f"]), ("echo $home", ["home"]), ("echo $Rows; $ows = 3", ["Rows"]),
+])
+def test_only_a_name_of_powershell_has_no_case(command, names):
+    found = [re.search(r" uses \$(\w+),", e)[1] for e in _check_errors(command) if " uses $" in e]
+    assert found == names
+
+
+@pytest.mark.parametrize("command,names", [
+    ("source tools/env.sh; echo $rows", []), (". tools/env.sh && echo $rows", []), ("set -a; . ./.env; set +a; echo ${rows}", []), ('. ./.env; echo "$rows"', []),
+    ("if ls; then source a.sh; fi; echo $rows", []), (". ./env.ps1; echo $env:ROWS", []), ("source $file; echo $rows", ["file"]),
+    ("echo $rows; source a.sh", ["rows"]), ("echo $rows; source a.sh; echo $keys", ["rows"]), ("(source a.sh); echo $rows", ["rows"]),
+    ("echo $(. a.sh; echo $keys) $rows", ["rows"]), ("bash -c 'source a.sh'; echo $rows", ["rows"]), ("source a.sh & echo $rows", ["rows"]),
+    ("bash a.sh; echo $rows", ["rows"]), ("echo source a.sh; echo $rows", ["rows"]), ("source a.sh | cat; echo $rows", ["rows"]),
+    ('eval "$(ssh-agent)"; echo $rows', []), ("eval ls; echo $rows", ["rows"]),
+])
+def test_a_sourced_file_may_set_any_name_behind_it(command, names):
+    found = [re.search(r" uses \$(\w+),", e)[1] for e in _check_errors(command) if " uses $" in e]
+    assert found == names
+
+
+@pytest.mark.parametrize("command,opens", [
+    ('& "C:/Program Files (x86)/Tool/tool.exe" src', True), ("& 'C:/R&D/tool.exe' src", True), ("[int]$n = (Get-Content a.md).Count; python x.py $n", True),
+    ("[IO.File]::ReadAllBytes('a.md').Length", True), ("1..5 | ForEach-Object { ls }", True), ("[string[]]$rows = 'a'; ls $rows", True),
+    ("[System.Collections.Generic.List[string]]::new()", True), ("[xml](Get-Content a.xml)", True), ("@(Get-ChildItem src).Count", True),
+    ("[ -s a.md ]", True), ("[command] src", False), ("[Rows] of the table", False), ("5 rows", False), ("1. Count the rows", False), ("Rows (all) of src", False),
+    ("(x86) tool", True), ('"Rows (all)" of src', False), ("\\(rows\\) of src", False),
+])
+def test_an_expression_of_powershell_opens_with_a_program(command, opens):
+    assert (not [e for e in _check_errors(command) if "must open with" in e]) is opens
+
+
+@pytest.mark.parametrize("command,counts", [
+    ("(Get-ChildItem src -Filter *.py).Count", True), ("(Get-Content a.md | Measure-Object -Line).Lines", True), ("[IO.File]::ReadAllBytes('a.md').Length", True),
+    ("(Get-Item a.md).Length", True), ("(Get-Content a.md).count", True), ("$rows = Get-Content a.md; $rows.Count", True), ("@(Get-ChildItem src).Count", True),
+    ("(Get-ChildItem src).Where({ $_ }).Count", True), ("$n = (Get-Content a.md).Count", False), ("[int]$n=(Get-Content a.md).Count", False),
+    ("if ((Get-Content a.md).Count -gt 3) { exit 1 }", False), ("(Get-Content a.md).Count -eq 3", False), ("(Get-Content a.md).Count > n.txt", False),
+    ("(Get-Item a.md).Name", False), ("Get-Content a.md | measure-object -Line", True),
+    ("wc -l < docs/a.md | tr -d ' '", True), ("grep -c row docs/a.md || echo 0", True), ("wc -l < docs/a.md | tr -d ' ' || echo 0", True),
+    ("wc -l docs/a.md | awk '{print $1}'", True), ("wc -l docs/a.md | cut -d ' ' -f 1", True), ("(ls; wc -l a.md) | tr -d ' '", True), ("wc -l a.md |\n tr -d ' '", True),
+    ("ls src | wc -l | xargs", True), ("wc -l a.md | tee n.txt", True), ("grep -c row a.md || exit 1", True),
+    ("wc -l docs/a.md | tr -d ' ' > n.txt", False), ("cat docs/a.md | tr -d ' '", False), ("wc -l docs/a.md; echo done", False), ("wc -l docs/a.md && echo ok", False),
+    ("wc -l docs/a.md | grep -q 3", False), ("wc -l docs/a.md | awk '{exit $1 > 3}'", False), ("grep -q row docs/a.md || echo 0", False), ("ls | sort", False),
+])
+def test_a_count_behind_a_filter_or_in_a_property_is_a_count(command, counts):
+    assert sp._prints_count(command) is counts
 
 
 @pytest.mark.parametrize("command,counts", [
@@ -2646,6 +2834,23 @@ def test_the_value_of_a_search_option_is_no_file(command):
 def test_two_spellings_of_one_count_are_alike(command, other, alike):
     assert sp._counts_alike(command, other, None) is alike
     assert sp._counts_alike(other, command, None) is alike
+
+
+@pytest.mark.parametrize("command,other,powershell,alike", [
+    ("rg -c row docs\\a.md", "rg -c row docs/a.md", True, True), ("rg -c row docs\\a.md", "rg -c row docs/a.md", False, False),
+    ('rg -c row "docs\\a.md"', "rg -c row docs/a.md", True, True), ("rg -c row .\\docs\\a.md", "rg -c row docs\\a.md", True, True),
+    ("rg -c row docs\\a.md", "rg -c row docs\\b.md", True, False), ("rg -c 'a\\.b' docs\\a.md", "rg -c x docs/a.md", True, True),
+    ("Get-Content docs\\a.md", "Get-Content docs/a.md", True, True),
+])
+def test_a_backslash_of_powershell_separates_folders(command, other, powershell, alike):
+    assert sp._counts_alike(command, other, None, powershell) is alike
+
+
+def test_the_shell_of_a_check_decides_how_its_command_is_read():
+    for shell, count in (({"shell": "powershell"}, 0), ({"shell": "pwsh 7"}, 0), ({"shell": "bash"}, 1), ({}, 1)):
+        checks = [{"command": "grep -c '^## ' docs\\index-notes.md", "expect": ["= {fact:headings}"], "fails_on": "a copy", "fails_with": "0",
+                   "proves": ["docs/index-notes.md"], **shell}]
+        assert len(_criterion_with(1, 0, checks, _with_fact())) == count, shell
 
 
 def test_a_check_in_its_own_folder_counts_the_same_files():
@@ -3167,6 +3372,28 @@ def test_only_a_joined_command_that_replaces_a_file_is_refused(command, refused)
 
 
 @pytest.mark.parametrize("command,refused", [
+    ("grep -h row docs/a.md |\nsort > out.txt", False), ("ls src |\nxargs rm", False), ("ls src |&\nxargs rm", False), ("ls src | # the files\n\nxargs rm", False),
+    ("ls src &&\nrm a", True), ("ls src ||\nrm a", True), ("ls src\nrm a", True), ("ls src |\ncat\nrm a", True), ("cat <<E |\nrow\nE\nsort > out.txt", False),
+    ('for f in docs/*.md; do wc -c "$f"; done | sort -n > sizes.txt', False), ("(ls a; ls b) | sort > out.txt", False), ("{ ls a; ls b; } | sort > out.txt", False),
+    ('for f in docs/*.md; do wc -c "$f"; done | sort -n > sizes.txt && cat sizes.txt', True), ("(ls a; ls b) | sort > out.txt; cat out.txt", True),
+    ("(ls a; ls b) | cat | sort > out.txt", False), ("ls; (ls a; ls b) | sort > out.txt", True), ("(ls a; ls b) | while read -r f; do echo $f; done > out.txt", False),
+    ("for f in a b; do rm $f; done | cat", False), ("ls | (sort; ls) > out.txt", False), ("if ls a; then ls b; fi | tee out.txt", False),
+    ("find build -name '*.tmp' | while read -r f; do rm \"$f\"; done", False), ("while read -r f; do rm \"$f\"; done < list.txt", False),
+    ("while IFS= read -r f || [ -n \"$f\" ]; do rm \"$f\"; done < list.txt", False), ("while read -r f\ndo\n  rm $f\ndone < list.txt", False),
+    ("until read -r f; do rm $f; done", False), ("while read -r f; do rm $f; ls; done < list.txt", True), ("for f in a; do rm $f; ls; done", True),
+    ("while read -r f; do rm $f; done < list.txt; ls", True), ("while read -r f; do rm $f; done < list.txt > out.txt; ls", True), ("while test -e a; do rm a; done", True),
+    ("for f in a; do read -r x; rm $f; done", True), ("if test -e a; then rm a; fi", True), ("for d in a b; do for f in $d; do rm $f; done; done", False),
+    ("for d in a b; do ls; for f in $d; do rm $f; done; done", True), ("ls a; for f in b; do rm $f; done", True), ("(rm a); ls", True), ("(rm a)", False),
+    ("cp $(cd src && pwd)/a.md b.md", False), ('cp "$(cd src && pwd)/a.md" b.md', False), ("cp `cd src && pwd`/a.md b.md", False),
+    ("diff <(cd a && ls) <(cd b && ls) > d.txt", False), ("echo $(rm a && ls)", True), ("echo $(ls) $(rm a; ls)", True), ("cp $(cd src && pwd)/a.md b.md && ls", True),
+    ("cp $(ls; ls) b; ls", True), ("echo $(for f in a; do rm $f; done)", False), ("ls > $Null; ls", False), ("ls > $NULL; ls", False), ("ls > Nul; ls", False), ("ls > $Nullable; ls", True),
+])
+def test_only_a_command_of_another_list_entry_is_a_neighbour(command, refused):
+    errors = [e for e in _run_errors(command) if "deletes or overwrites" in e]
+    assert len(errors) == refused, errors
+
+
+@pytest.mark.parametrize("command,refused", [
     ("perl -Mstrict -e 1", False), ("perl -Ilib -e 1", False), ("perl -I lib -e 1", False), ("perl -e -i", False), ("perl tools/a.pl -i", False),
     ("perl -Mre -e 1", False), ("perl -ne 'print if /i/' f", False), ("sed -n -e '/i/p' f", False), ("sed -fscript.sed f", False), ("sed -e i f", False),
     ("perl -pi -e 1 f", True), ("perl -i.bak -e 1 f", True), ("perl -Mstrict -pi -e 1 f", True), ("perl -0777pi -e 1 f", True), ("perl -gpi -e 1 f", True), ("perl -e 1 -pi f", True),
@@ -3212,6 +3439,20 @@ def test_an_install_stands_in_the_text_of_its_step(command, text, ok):
     ("bash <<'E'\npip install pandas\nE", "Run it.", False), ("echo \"pip install x\"", "Run it.", True), ("find . -exec pip install @ +", "Run it.", False),
 ])
 def test_an_install_is_read_as_the_shell_reads_it(command, text, ok):
+    errors = [e for e in _run_errors(command, text) if "installs, updates or removes" in e]
+    assert len(errors) == (not ok), errors
+
+
+@pytest.mark.parametrize("command,text,ok", [
+    ("npm --prefix web ci", "Build it.", False), ("npm --prefix web ci", "Install the locked packages.", True), ("npm --prefix web install left-pad", "Install it.", False),
+    ("npm --prefix web install left-pad", "Install left-pad.", True), ("yarn --cwd web add left-pad", "Build it.", False), ("uv --directory tools sync", "Build it.", False),
+    ("pnpm -C web add left-pad", "Build it.", False), ("pnpm --dir web install", "Build it.", False), ("uv --project tools add rich", "Build it.", False),
+    ("npm --prefix=web ci", "Build it.", False), ("make -C web install", "Build it.", False), ("make -n install", "Build it.", False), ("npm -w web install left-pad", "Build it.", False),
+    ("pnpm -w add left-pad", "Build it.", False), ("python -m pip --proxy http://a install x", "Build it.", False), ("uv --project tools pip install rich", "Install rich.", True),
+    ("yarn add --cwd web left-pad", "Install left-pad.", True), ("npm --prefix install run build", "Build it.", True), ("npm --prefix web run build", "Build it.", True),
+    ("make -C web deploy", "Build it.", True),
+])
+def test_an_option_with_a_value_hides_no_install(command, text, ok):
     errors = [e for e in _run_errors(command, text) if "installs, updates or removes" in e]
     assert len(errors) == (not ok), errors
 
@@ -3382,6 +3623,35 @@ def test_a_path_below_the_project_root_is_inside_in_each_spelling(orchard, comma
     command = command.replace("{root}", orchard.root.as_posix()).replace("{name}", orchard.root.name)
     spec = _changed(0, lambda task: task["steps"][1].update(text="Run it.", runs=[{"command": command}]))
     _only(sp.lint_spec(spec, TEMPLATES, orchard.root, config={**orchard.config, **NO_MAKE}), f"{RUN_AT}: 'command' matches `make *`, which config.repos[0]")
+
+
+WEB = {"repos": [{"path": ".", "forbids": ["go test *"]}, {"path": "web", "forbids": ["make *", "npm *", "yarn publish", "uv publish", "tar *"]}]}
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("make -C web deploy", True), ("npm --prefix web publish", True), ("make deploy -C web", True), ("make -Cweb deploy", True), ("make --directory=web deploy", True),
+    ("npm --prefix=web publish", True), ("yarn --cwd web publish", True), ("uv --directory web publish", True), ("cd web && make -C sub x", True), ("cd sub && make -C ../web x", True),
+    ("make -C . -C web x", True), ("env -C web make deploy", True), ("sudo -D web make deploy", True), ("make -C $(pwd) x", False),
+    ("make deploy", False), ("make -C docs deploy", False), ("make -C webs deploy", False), ("make -C web/.. deploy", False), ("cd web && make -C .. x", False),
+    ("npm run x -- --prefix web", False), ("grep -C web x", False), ("go -C docs test ./...", True), ("go -C web test ./...", False),
+])
+def test_a_folder_option_names_the_folder_of_the_program(command, refused):
+    errors = [e for e in _run_errors(command, config=WEB) if " matches `" in e]
+    assert len(errors) == refused, errors
+
+
+@pytest.mark.parametrize("command,powershell,refused", [
+    ("cd tools\\press; npm publish", {"shell": "powershell"}, True), ("cd tools\\press; npm publish", {}, False), ("cd 'tools\\press'; npm publish", {"shell": "pwsh"}, True),
+    ('cd "tools\\press\\"; npm publish', {"shell": "PowerShell"}, True), ("Set-Location .\\tools\\press\\; npm publish", {"shell": "powershell"}, True),
+    ("npm --prefix tools\\press publish", {"shell": "powershell"}, True), ("cd tools\\press; npm `\n publish", {"shell": "powershell"}, True),
+    ("cd tools\\pressed; npm publish", {"shell": "powershell"}, False), ("bash -c 'cd tools\\press; npm publish'", {"shell": "powershell"}, False),
+])
+def test_a_backslash_parts_folders_when_the_shell_is_powershell(command, powershell, refused):
+    config = {"repos": [{"path": "tools/press", "forbids": ["npm publish"]}]}
+    for more, on_task in ((powershell, {}), ({}, powershell)):  # the shell of the task holds for its commands too
+        spec = _changed(0, lambda task, on_task=on_task: task.update(on_task))
+        errors = [e for e in _run_errors(command, spec=spec, config=config, **more) if " matches `" in e]
+        assert len(errors) == refused, errors
 
 
 def test_a_repository_beside_the_project_has_an_entry_of_its_own(orchard):

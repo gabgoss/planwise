@@ -195,6 +195,10 @@ on a folder above it decides; one file in two entries of `outputs` of one task, 
 `section` of its own or a move leaves the path of a new file; and an edit below a folder that the same task
 removes. With a project root also: a `create` of a file that exists, and an edited, deleted, moved or
 untouched path that neither the disk nor an earlier task holds. A path with `~` lies below the home folder.
+Also refused are a `move` onto a file that is there and a part of a `split` with the name of such a file, in a pending
+task only, where the old file may stay a part and two files may change places; and a path of `untouched` that an output
+of the same task names, holds or takes away. A field may name a file by the end of its path, unless a file on the disk
+or in the plan has this short name itself, so `README.md` and `docs/README.md` are two files.
 A task whose Recovery row no longer reads PENDING is not tested against the disk. An output of version 1
 counts without its backticks and its trailing qualifier.
   Facts. A `handoff` whose `counted` does not open with `number:`, `text:` or `list:`; a `number:`
@@ -219,7 +223,9 @@ unless the read has a `use` or names a folder. A read of the verdict of an earli
 bytes; anything but a share for a file that a change splits or merges; a `cap` without `bytes` or `lines`; a
 `size_from` that names neither a file that can be measured nor a fact or a claim. With a project root also: a file of
 today at 95 percent of `READ_TOKEN_WARN` or above, or of its `cap`, without an `over_limit` entry. No entry is owed when
-the `cap` cites a fact or a claim, or when an earlier task removed, made or split the file. An edited file owes the entry
+the `cap` cites a fact or a claim, or when an earlier task removed, made or split the file. After an earlier task that
+shortens the file, the size behind the typed changes counts, and none when their units do not fit. A `cap` is compared
+with the size behind the change of the task itself, and the token limit with the size before it. An edited file owes the entry
 also when its read has a `part` or a `use`. A file that the task only reads owes it when it is read whole.
   Parts. A `holds` entry whose `from` names no step, or a step that reads and runs nothing, or that names no
 read or command of a step with several; a `rows` entry that names no column of `holds`, or whose count is
@@ -228,7 +234,9 @@ neither `= {fact:<id>}` of a measured fact, `items of <criterion>` nor `>= 1`.
 result of one scanner, `_scan`, whose docstring says what it knows and what it leaves out. Tested are an open slot, a citation
 that names no fact or claim, a word that is only `...`, a `$NAME` that neither the command, a fact nor the
 shell sets, a first word that is no program or script, and a program that prints a count, such as `wc`, whose
-`expect` is absent or names the exit code only. A name between single quotes, in a comment or in a here-document with a
+`expect` is absent or names the exit code only. A filter such as `tr` and a fallback such as `|| echo 0` keep the count, and a
+property such as `(...).Count` of PowerShell is one. With `shell: powershell` in the row or in its task, a backslash
+separates folders. A name that PowerShell sets has no case, and behind `source <file>` no name counts as unset. A name between single quotes, in a comment or in a here-document with a
 quoted end word is text.
   Effects. `_lint_effects` tests a `step` outside the task; a `paid` or `run once` step without exactly one
 entry in `runs`, and a `live` step with two; a `paid` or `live` effect that costs `none`; an `approval` that is
@@ -264,12 +272,12 @@ part of the kind `status`.
   Limits of a runner. `_lint_command` tests each simple command, those in a substitution, behind `-exec` of `find` and
 in the script of a shell included. The text of a here-document is no command, unless a shell such as `bash <<E` runs it.
 The program behind a wrapper such as `sudo -u bob` counts. Tested are the git verbs of `FORBIDDEN_VERBS`, where only a check may run `git add -N`; a command
-that deletes or overwrites a path, joined with another one by `&&`, `||` or `;`, where a redirect behind `done` belongs to
-the whole loop; and a command that installs, updates
-or removes a package, unless it is a run whose step text says so and names each package.
+that deletes or overwrites a path, joined with another one by `&&`, `||`, `;` or a line end, where the commands of one pipe
+count as one, a redirect behind `done` belongs to the whole loop, a `read` that feeds a loop does not count, and the commands
+of a substitution are no neighbours of those around it; and a command that installs, updates or removes a package, unless it is a run whose step text says so and names each package.
   Forbidden commands. A command that matches a pattern in `forbids` of an item whose `scope` holds the task, or of the
-`repos` entry with the longest path at or above a place where the command works: its folder, the folder of `cd` or
-`git -C`, or a path that it names. The folder of a subshell ends with it, and a path outside the project is below no
+`repos` entry with the longest path at or above a place where the command works: its folder, the folder of `cd`,
+`git -C` or an option such as `npm --prefix`, or a path that it names. The folder of a subshell ends with it, and a path outside the project is below no
 entry of the project. A pattern matches whole words, and `*` stands for any text. The conditions, the
 `undo` and the `control` of an effect count as commands. A fact is bound by an item of the whole plan, and a `handoff`
 fact also by one that holds its `made_by`. Only a rule, a constraint or a guardrail has `forbids`, and its `scope` is
@@ -718,7 +726,8 @@ def _home_outputs(change, task):
         return outputs
     home = change.get("home")
     names = [n for n in home if isinstance(n, str)] if isinstance(home, list) else []
-    return [out for out in outputs if any(f"/{out['path']}".endswith(f"/{n}") for n in names)]
+    paths = {out["path"] for out in outputs}
+    return [out for out in outputs if any(out["path"] == n or (n not in paths and f"/{out['path']}".endswith(f"/{n}")) for n in names)]
 
 
 def _is_code(out):
@@ -813,7 +822,7 @@ def _ends_in_part(criterion, up):
     for change in _rows(task, "changes"):
         if alone or change.get("criterion") == name:
             numbers = {change["step"]} if is_int(change.get("step")) else {
-                n for out in _home_outputs(change, task) for n in _writing_steps(out, task)}
+                n for out in _home_outputs(change, task) for n in _writing_steps(out, task, up)}
             if any(1 <= n <= len(steps) and steps[n - 1].get("fail_status") in ("PARTIAL", "go on") for n in numbers):
                 return True
     return False
@@ -823,7 +832,7 @@ def _no_single_reader(change, up):
     """No single step reads each file in which the change is made."""
     paths = [out["path"] for out in _home_outputs(change, up["task"])]
     reads = [[str(r.get("path")) for r in _rows(step, "reads")] for step in _rows(up["task"], "steps")]
-    return sum(all(any(f"/{path}".endswith(f"/{read}") for read in names) for path in paths) for names in reads) != 1
+    return sum(all(any(_same_file(read, path, up) for read in names) for path in paths) for names in reads) != 1
 
 
 def _names_paid_program(task, up):
@@ -1636,9 +1645,7 @@ def _lint_outputs(task, where, errors, up):
     files += [r for c in _rows(task, "criteria") for check in _rows(c, "checks") for r in _spec_strings(check.get("reads"))]
     for at, row in _located(task, "over_limit", where):
         what, choice = row.get("what"), row.get("choice")
-        # A read may name an output by the end of its path, so either spelling may be the longer one.
-        if _is_text(what) and what != "task" and not any(
-                f"/{a}".endswith(f"/{b}") for f in files if _is_text(f) for a, b in ((f, what), (what, f))):
+        if _is_text(what) and what != "task" and not any(_same_file(f, what, up) for f in files if _is_text(f)):
             errors.append(f"{at}: 'what' must be `task` or a file that the task writes or reads, got "
                           f"{json.dumps(what, ensure_ascii=False)}")
         if _is_text(choice) and not re.fullmatch(r"1M|paged read|split|[A-Za-z]+-\d+", choice):
@@ -1653,10 +1660,19 @@ def _quoted(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def _same_file(one, other):
-    """Two spellings of one file: a field may name a file by the end of its path."""
-    a, b = (f"/{posixpath.normpath(p.replace(chr(92), '/'))}" for p in (one, other))
-    return a.endswith(b) or b.endswith(a)
+def _same_file(one, other, up):
+    """Two spellings of one file. A field may name a file by the end of its path, unless a file has this short name itself."""
+    a, b = (posixpath.normpath(p.replace("\\", "/")) for p in (one, other))
+    if a == b or _file_key(one, up) == _file_key(other, up):
+        return True
+    short, long = sorted((a, b), key=len)
+    if not f"/{long}".endswith(f"/{short}"):
+        return False
+    if is_outputs_path(short):  # the folder of its session stands in front
+        return True
+    site, key = up["site"], _file_key(short, up)
+    return not (any(act.key == key for act in site.acts) or (site.root and "{" not in key and (site.root / key).exists())
+                or any(_is_text(out.get("path")) and _file_key(out["path"], up) == key for out in _rows(up.get("task") or {}, "outputs")))
 
 
 def _fact_ids(plan, task, *kinds):
@@ -1727,11 +1743,48 @@ def _lint_sizes(task, where, errors, up):
                 errors.append(f"{at}: 'size_from' must name a measured file, a fact or a claim, got {_quoted(source)}")
 
 
+def _share_of(out):
+    """(factor, path) of an `adds_bytes` such as `0.5 x docs/a.md`, else (None, None)."""
+    form = re.fullmatch(r"(-?\d{1,9}(?:\.\d+)?) x (\S.*)", out["adds_bytes"].strip()) if _is_text(out.get("adds_bytes")) else None
+    return (float(form[1]), form[2]) if form else (None, None)
+
+
+def _size_on_disk(path, unit):
+    data = path.read_bytes()
+    return len(data.splitlines()) if unit == "lines" else len(data)
+
+
+def _size_after(size, unit, out, key, up):
+    """The size of a file behind the typed change of an output, or None when the units do not fit. A share of the file
+    itself is what stays of it, or with a minus what goes; any other share comes on top."""
+    adds = out.get("adds_bytes")
+    lines = re.fullmatch(r"(-?\d{1,15}) lines?(?: like \S.*)?", adds.strip()) if _is_text(adds) else None
+    if is_int(adds) or lines:
+        number = int(lines[1]) if lines else max(min(adds, 10**15), -10**15)
+        return max(size + number, 0) if number == 0 or (unit == "lines") == bool(lines) else None
+    factor, source = _share_of(out)
+    if factor is None:
+        return size
+    if source != "reads" and _file_key(source, up) == key:
+        return max(size * (factor if factor >= 0 else 1 + factor), 0)
+    other = up["site"].root / _file_key(source, up)
+    return max(size + factor * _size_on_disk(other, unit), 0) if source != "reads" and other.is_file() else None
+
+
+def _shortens(out, key, up):
+    adds, (factor, source) = out.get("adds_bytes"), _share_of(out)
+    if factor is not None:
+        return factor < 0 or (factor < 1 and source != "reads" and _file_key(source, up) == key)
+    return adds < 0 if is_int(adds) else _is_text(adds) and adds.strip().startswith("-")
+
+
 def _lint_limits(task, where, errors, up):
     """The `over_limit` entry that a large file owes by its size today. A `cap` replaces the limit of its file, and
     a cap that cites its number gives none that the lint can compare.
 
-    The disk shows the size before the work only while the task is pending and no earlier task replaced the file.
+    The disk shows the size before the work only while the task is pending and no earlier task replaced the file. After
+    an earlier task that shortens it, only the size behind the typed changes counts. A cap holds for the file as the
+    task leaves it, so there the change of the task itself counts too.
     """
     site = up["site"]
     if not site.root or not up["pending"]:
@@ -1739,27 +1792,41 @@ def _lint_limits(task, where, errors, up):
     written = [out for out in _rows(task, "outputs") if _is_text(out.get("path"))]
     reads = [read for step in _rows(task, "steps") for read in _rows(step, "reads") if _is_text(read.get("path"))]
     whole = [read["path"] for read in reads if not _has(read, "part") and not _has(read, "use")
-             and not any(_same_file(read["path"], out["path"]) for out in written)]
+             and not any(_same_file(read["path"], out["path"], up) for out in written)]
     entries = [row["what"] for row in _rows(task, "over_limit") if _is_text(row.get("what"))]
     caps = {_file_key(o["path"], up): o["cap"].strip() for o in written if _is_text(o.get("cap"))}
     seen = set()
+
+    def after(size, outs):
+        for out in outs:
+            size = None if size is None else _size_after(size, unit, out, key, up)
+        return size
+
     for path, edited in [(o["path"], True) for o in written if o.get("action") == "edit"] + [(p, False) for p in whole]:
         key = _file_key(path, up)
         if key in seen or path_kind(path) == "media" or _replaced(up["before"], key) or not (site.root / key).is_file():
             continue
         seen.add(key)
-        limit = re.fullmatch(r"(\d+)\s+(bytes|lines)", caps.get(key, ""))
+        limit = re.fullmatch(r"(\d{1,15})\s+(bytes|lines)", caps.get(key, ""))
         if key in caps and not limit:
             continue
         most, unit = (int(limit[1]), limit[2]) if limit else (READ_TOKEN_WARN, "tokens")
-        if unit == "tokens":
-            size = estimate_file_tokens(str(site.root / key))[0]
-        else:
-            data = (site.root / key).read_bytes()
-            size = len(data) if unit == "bytes" else len(data.splitlines())
-        if size * 100 >= most * 95 and not any(_same_file(path, what) for what in entries if what != "task"):
+        today = size = _size_on_disk(site.root / key, unit)
+        earlier = [act.out for act in up["before"].acts if act.key == key and act.kind == "write" and act.out and not act.done]
+        if any(_shortens(out, key, up) for out in earlier):
+            size = after(size, earlier)
+            if size is None:
+                continue
+        if limit:
+            left = after(size, [out for out in written if out.get("action") == "edit" and _file_key(out["path"], up) == key])
+            size = size if left is None else left
+        if unit == "tokens":  # a change is typed in bytes, and the ratio of the file prices it
+            tokens = estimate_file_tokens(str(site.root / key))[0]
+            today, size = tokens, tokens * size / today if today and size != today else tokens
+        if size * 100 >= most * 95 and not any(_same_file(path, what, up) for what in entries if what != "task"):
             way = "" if edited else ", or give each read of it a `part` or a `use`"
-            errors.append(f"{where}.over_limit: {path} holds {size:,} {unit} today, which is 95 percent of its limit of {most:,} "
+            then = "" if size == today else f" and about {round(size):,} after the typed changes"
+            errors.append(f"{where}.over_limit: {path} holds {today:,} {unit} today{then}, which is 95 percent of its limit of {most:,} "
                           f"or more. Add an entry with `what`, `choice` and `why`{way}")
 
 
@@ -1811,6 +1878,27 @@ def _located(obj, key, where):
     return [(f"{where}.{key}[{k}]", row) for k, row in enumerate(rows if isinstance(rows, list) else []) if isinstance(row, dict)]
 
 
+def _split_paths(out):
+    """The parts of a split file. A name without a folder stands beside the file that it replaces."""
+    folder = posixpath.dirname(out["path"].replace("\\", "/"))
+    return [posixpath.normpath(p.replace("\\", "/") if re.search(r"[/\\]", p) else posixpath.join(folder, p))
+            for p in (out["split"] if _is_texts(out.get("split")) else [])]
+
+
+def _lint_untouched(rows, targets, moves, errors, up):
+    """Refuse a path of `untouched` that an output of the same task writes or takes away, itself or with its folder."""
+    gone = {at: moves[at][0] if at in moves else key for at, out, key in targets if at in moves or out.get("action") == "delete"}
+    for at, row in rows:
+        own = _file_key(row["path"], up)
+        for spot, out, key in targets:
+            named = [key, *([gone[spot]] if spot in gone else []), *(_file_key(p, up) for p in _split_paths(out))]
+            if any(_below(k, own) is not None for k in named) or (spot in gone and _below(own, gone[spot]) is not None):
+                does = "splits" if out.get("split") else {"create": "creates", "edit": "edits", "delete": "deletes", "move": "moves"}.get(out.get("action"), "names")
+                errors.append(f"{at}: 'path' is {row['path']}, which {spot.rsplit('.', 1)[-1]} {does}. Drop one of the two entries, because an "
+                              "untouched file stays as it is")
+                break
+
+
 def _lint_held(task, where, errors, up, status):
     """Test the write targets of a version 2 task against the earlier tasks and the disk, then record its actions.
 
@@ -1822,12 +1910,14 @@ def _lint_held(task, where, errors, up, status):
     def usable(value):
         return _is_text(value) and not _path_fault(value, site.root or Path.cwd())
 
-    for at, row in _located(task, "untouched", where):
-        if pending and usable(row.get("path")) and (reason := _lost(row["path"], site, up)):
+    kept = [(at, row) for at, row in _located(task, "untouched", where) if usable(row.get("path"))]
+    for at, row in kept:
+        if pending and (reason := _lost(row["path"], site, up)):
             errors.append(f"{at}: 'path' is {row['path']}, which {reason}")
     targets = [(at, out, _file_key(out["path"], up)) for at, out in _located(task, "outputs", where) if usable(out.get("path"))]
     moves = {at: (_file_key(out["moved_from"], up), key) for at, out, key in targets
              if out.get("action") == "move" and usable(out.get("moved_from"))}
+    _lint_untouched(kept, targets, moves, errors, up)
     doubled = _lint_doubled(targets, errors, up)
 
     def nowhere(path):
@@ -1848,21 +1938,32 @@ def _lint_held(task, where, errors, up, status):
         if out.get("action") == "delete" or at in moves:
             site.acts.append(Act("remove", moves[at][0] if at in moves else key, name, done=done))
     arrived = []
+
+    def held(path, key):
+        """The words behind "which exists" when a file stands where a new one arrives, else None."""
+        word, act = _state(site, key, pending)
+        if word != "there" or (path_kind(path) == "folder" and not (act and act.kind == "bring")):
+            return None
+        return f", because {act.task} writes it" if act else ""
+
     for at, out, key in targets:
         path, action = out["path"], out.get("action")
         if action == "delete":
             continue
         if action == "create" and at not in doubled:
-            word, act = _state(site, key, pending)
+            _word, act = _state(site, key, pending)
             if act and act.kind == "create":
                 errors.append(f"{at}: {act.task} already creates {path}, so {name} must take the action 'edit'")
-            elif word == "there" and (path_kind(path) != "folder" or (act and act.kind == "bring")):
-                writer = f", because {act.task} writes it" if act else ""
+            elif (writer := held(path, key)) is not None:
                 errors.append(f"{at}: 'create' of {path}, which exists{writer}; take the action 'edit'")
-        # A split name without a folder stands beside the file that it replaces.
-        folder = posixpath.dirname(path.replace("\\", "/"))
-        parts = {_file_key(p if re.search(r"[/\\]", p) else posixpath.join(folder, p), up): None
-                 for p in (out["split"] if _is_texts(out.get("split")) else [])}
+        # A new name that differs in case only is the same file on some disks.
+        if at in moves and pending and at not in doubled and moves[at][0].lower() != key.lower() and (writer := held(path, key)) is not None:
+            errors.append(f"{at}: 'move' to {path}, which exists{writer}; the move would replace that file, so give the new file another name, "
+                          "or delete the old one in an earlier task")
+        parts = {_file_key(p, up): p for p in _split_paths(out)}
+        for part, typed in parts.items():
+            if pending and part != key and at not in doubled and (writer := held(typed, part)) is not None:
+                errors.append(f"{at}: 'split' names {typed}, which exists{writer}; give the part a name that no file has")
         kind = "create" if action == "create" else "bring" if action == "move" else "split" if parts else "write"
         arrived.append(Act(kind, key, name, out, (moves[at][0], start) if at in moves else None, done))
         arrived += [Act("bring", part, name, out, None, done) for part in parts if part != key]
@@ -2034,13 +2135,13 @@ def _lint_gates(session, where, errors, up):
 LINE_PART_RE = re.compile(r"(?:lines?\s*|:)?L?\d+(?:\s*(?:-|\u2013|to|,|and)\s*L?\d+)*", re.IGNORECASE)
 
 
-def _writing_steps(out, task):
+def _writing_steps(out, task, up):
     """The numbers of the steps that write an output: by its changes, else by the reads, else by its parts."""
     steps = _rows(task, "steps")
     changed = {c.get("step") for c in _rows(task, "changes")
                if is_int(c.get("step")) and any(o is out for o in _home_outputs(c, task))}
     reading = {k for k, step in enumerate(steps, 1) if any(
-        _is_text(r.get("path")) and _same_file(r["path"], out["path"]) for r in _rows(step, "reads"))}
+        _is_text(r.get("path")) and _same_file(r["path"], out["path"], up) for r in _rows(step, "reads"))}
     parts = {source[0] for part in _rows(out, "holds") if (source := _step_of(part))}
     return changed or reading or parts or ({1} if len(steps) == 1 else set())
 
@@ -2091,7 +2192,7 @@ def _lint_steps(task, where, errors, up):
     writes = {}
     for out in own:
         reason = _guarded(out["path"], up)
-        for number in _writing_steps(out, task) if reason else ():
+        for number in _writing_steps(out, task, up) if reason else ():
             writes.setdefault(number, (out["path"], reason))
     acting = [effect.get("step") for effect in _rows(task, "effects")]
     writers = {}
@@ -2142,7 +2243,7 @@ def _lint_steps(task, where, errors, up):
     for at, out in _located(task, "outputs", where):
         path = out.get("path")
         if out.get("action") == "edit" and _is_text(path) and not any(
-                _is_text(r.get("path")) and (_same_file(r["path"], path) or (path.endswith("/") and f"/{path}" in f"/{r['path']}"))
+                _is_text(r.get("path")) and (_same_file(r["path"], path, up) or (path.endswith("/") and f"/{path}" in f"/{r['path']}"))
                 for step in steps for r in _rows(step, "reads")):
             errors.append(f"{at}: no step reads {path}, which the task edits. Add it to `reads` of the step that edits it, because "
                           f"a command that names the path is no read; for example {{\"path\": {_quoted(path)}, \"for\": \"The old text\"}}")
@@ -2155,18 +2256,29 @@ def _lint_steps(task, where, errors, up):
                                   f"{_quoted(path)}")
 
 
-# The names that bash and PowerShell set for each command. An environment variable of the machine is none of them.
+# The names that bash and PowerShell set for each command. Those of PowerShell have no case. An environment variable of the machine is none of them.
 SHELL_NAME_RE = re.compile(
     "HOME|PATH|PWD|OLDPWD|SHELL|IFS|RANDOM|SECONDS|LINENO|REPLY|PPID|UID|EUID|HOSTNAME|OSTYPE|HOSTTYPE|MACHTYPE|BASH|BASHPID|"
     "BASH_SOURCE|BASH_VERSION|BASH_REMATCH|FUNCNAME|OPTARG|OPTIND|PIPESTATUS|EPOCHSECONDS|EPOCHREALTIME|_|"
-    "null|true|false|args|input|this|LASTEXITCODE|PSScriptRoot|PSVersionTable")
+    "(?i:null|true|false|args|input|this|LASTEXITCODE|PSScriptRoot|PSVersionTable)")
 ASSIGN_RE = re.compile(r"([A-Za-z_]\w*)(?:\[[^\[\]]*\])?\+?=")
 _SEARCHES = ("grep", "egrep", "fgrep", "zgrep", "rg")
 
 
-def _program(command):
+# A property that holds a number, and a value of PowerShell in front of the parentheses that such a property follows.
+COUNT_PROPERTY_RE = re.compile(r"(?:\$[\w.]+)?\.(?:Count|Length|LongLength|Lines|Words|Characters|Sum)", re.IGNORECASE)
+VALUE_RE = re.compile(r"@|[$.][\w.]+|\[[\w.,\[\]]+\]::\w+")
+# An expression of PowerShell in the place of a program: a type with a variable or a member, a cast, a range, an array.
+EXPRESSION_RE = re.compile(r"\[[A-Za-z][\w.,\[\]]*\](?:\$|::).*|\[(?:void|xml|int|long|double|decimal|string|bool|char|byte|datetime|version|regex|guid|array)(?:\[\])?\]|"
+                           r"-?\d+\.\.-?\d+|@", re.IGNORECASE | re.DOTALL)
+# Programs that hand a count on from their input, and those that only stand in when the count fails.
+FILTERS = {"tr", "cat", "tee", "head", "tail", "cut", "sort", "sed", "awk", "xargs", "out-string", "out-host", "select-object"}
+FALLBACKS = {"echo", "printf", "exit"}
+
+
+def _program(command, powershell=False):
     """The first word of a command behind its assignments, or None when it holds assignments only."""
-    for part in _scan(command).parts:
+    for part in _scan(command, powershell).parts:
         if part.script == 0 and not part.nested:
             for word in part.words:
                 if word not in ("!", "{") and not ASSIGN_RE.match(word):
@@ -2176,27 +2288,64 @@ def _program(command):
 
 def _is_program(word):
     """The word has the form of a program or a script. Nobody looks for it on this machine."""
-    if word.startswith(("$", "((")) or word in ("[", "[[", ".", ":"):
+    if word.startswith(("$", "((")) or word in ("[", "[[", ".", ":") or EXPRESSION_RE.fullmatch(word):
         return True
-    if word.startswith("-") or not re.fullmatch(r"[\w.~@%+/\\: -]+;?", word) or not re.search(r"[A-Za-z]", word):
+    if word.startswith("-") or not re.fullmatch(r"[\w.~@%+/\\: &()-]+;?", word) or not re.search(r"[A-Za-z]", word):
+        return False
+    if re.search(r"[&()]", word) and not re.search(r"[/\\]", word):  # only a folder such as `Program Files (x86)` has these signs
         return False
     # A capital word opens prose or names a tool of the host, such as Grep. A cmdlet has a hyphen.
     return word == "Rscript" or not (re.fullmatch(r"[A-Z][a-z]+", word) or path_kind(word.rstrip(";")) != "code")
 
 
-def _prints_count(command):
-    """The last program of a command prints a count, and no file takes it."""
-    parts = [part for part in _scan(command).parts if part.script == 0 and not part.nested and part.bare[:1] not in (["true"], [":"])]
-    if not parts or any(re.fullmatch(r"(?:1?|&)>[>|]?|>&", sign) and not _is_stream(sign, target) for sign, target in parts[-1].redirects):
+def _to_file(part):
+    """A file takes the output of a command."""
+    return any(re.fullmatch(r"(?:1?|&)>[>|]?|>&", sign) and not _is_stream(sign, target) for sign, target in part.redirects)
+
+
+def _hands_on(part):
+    """A command at the end of a pipe prints the count that it reads."""
+    program, rest = part.bare[0].lower() if part.bare else "", part.bare[1:]
+    if program == "echo":
+        return part.front[:1] == ["xargs"]
+    return program in FILTERS and not (program in ("sed", "awk") and any(re.search(r"\bexit\b|\bq\d*\b", word) for word in rest))
+
+
+def _is_value(part):
+    """The part begins a command, or goes on behind a value of PowerShell and its parentheses."""
+    while part.behind is not None:
+        part = part.behind
+        if len(part.words) != 1 or not VALUE_RE.fullmatch(part.words[0]):
+            return False
+    return True
+
+
+def _prints_count(command, powershell=False):
+    """The last program of a command prints a count, and no file takes it. A filter behind the count prints it too, and
+    a command such as `|| echo 0` only stands in for it."""
+    parts = [part for part in _scan(command, powershell).parts if part.script == 0 and not part.nested]
+    while parts:
+        last = parts[-1]
+        if last.bare[:1] in (["true"], [":"]) or (last.before == "||" and last.bare and last.bare[0] in FALLBACKS):
+            parts.pop()
+        elif _to_file(last):
+            return False
+        elif last.before in PIPES and len(parts) > 1 and _hands_on(last):
+            parts.pop()
+        else:
+            break
+    if not parts:
         return False
-    program, words, kind = (parts[-1].bare or [""])[0], parts[-1].bare[1:], "grep"
+    if len(last.words) == 1 and COUNT_PROPERTY_RE.fullmatch(last.words[0]):
+        return _is_value(last)
+    program, words, kind = (last.bare or [""])[0], last.bare[1:], "grep"
     if program == "git":
         program, words, kind = (words or [""])[0], words[1:], "git"
         if program == "rev-list":
             return "--count" in words
     if program in _SEARCHES:
         return "-c" in _search_words(words, "rg" if program == "rg" else kind)[0]
-    return program in ("wc", "Measure-Object")
+    return program == "wc" or program.lower() in ("measure-object", "measure")
 
 
 # The git verbs that rewrite the shared tree or index, each with the words behind it that change nothing. The prompt
@@ -2208,6 +2357,7 @@ SHELL_FRAMES = {"for", "case", "select", "function", "done", "fi", "esac"}
 # The words that open a compound command, and those that close one.
 SHELL_OPENERS = {"if", "for", "while", "until", "select", "case", "{"}
 SHELL_CLOSERS = {"}", "done", "fi", "esac"}
+PIPES = ("|", "|&")
 
 
 def _valued(letters, names=""):
@@ -2226,6 +2376,13 @@ SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell"}
 SHELL_VALUES = _valued("oO", "rcfile|init-file")
 # The options of PowerShell with a value behind them. Each may be cut short.
 POWERSHELL_VALUES = re.compile(r"-(?:ex\w*|ep|w\w*|v\w*|inp\w*|if|o\w*|config\w*|cus\w*|ps\w*|se\w*)")
+# The options of a wrapper and of a program that name the folder in which the command works. `-C` of git stands in `_bare_words`.
+WRAPPER_FOLDERS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
+WORKS_IN = {
+    "make": ("-C", "--directory"), "gmake": ("-C", "--directory"), "ninja": ("-C",), "npm": ("-C", "--prefix"), "pnpm": ("-C", "--dir", "--prefix"),
+    "yarn": ("--cwd",), "bun": ("--cwd",), "uv": ("--directory", "--project"), "poetry": ("-C", "--directory", "-P", "--project"), "go": ("-C",),
+    "cargo": ("-C",), "tar": ("-C", "--directory"), "just": ("-d", "--working-directory"),
+}
 # Programs that set the variables named behind them, each with its options that take the next word as their value.
 SETTERS = {"read": _valued("dinNptu"), "mapfile": _valued("dnOsuCc"), "readarray": _valued("dnOsuCc"),
            **dict.fromkeys(("declare", "local", "typeset", "export", "readonly"))}
@@ -2236,6 +2393,7 @@ GOES_BACK = {"popd", "pop-location"}
 ANCHORED_RE = re.compile(r"[A-Za-z]:|~")
 
 BLANK_RE = re.compile(r"(?:[^\S\n]|\\\n)+")
+BLANK_PS_RE = re.compile(r"(?:[^\S\n]|`\n)+")  # in PowerShell a backtick takes the place of the backslash
 MARK_RE = re.compile(r"(?P<sign>\d*(?:<<<|<<-?|<&|<>|<(?!\()|>>|>&|>\||>(?!\())|&>>?)|;;&|;[;&]?|&&|\|\||\|&?|&|[\n()]")
 PLAIN_RE = re.compile(r"[^\s;&|<>()'\"\\$`]+")
 HEREDOC_END_RE = re.compile(r"""(?:'[^'\n]+'|"[^"\n]+"|\\.|[^\s;|&<>()'"\\])+""")
@@ -2261,20 +2419,37 @@ class Word(str):
         return "$()" in self.outer and self.outer != self
 
 
+class CommandList:
+    """The commands of one text, between two parentheses, or of one compound command such as a loop.
+
+    `now` is the number of the entry that the walk reads, and the commands of one pipe share an entry. `above` is the
+    list around this one and `place` its entry there, or None. The commands of a substitution have no list above.
+    `head` says that the walk is between `while` or `until` and its `do`.
+    """
+
+    __slots__ = ("above", "head", "now", "place")
+
+    def __init__(self, above=None, head=False):
+        self.above, self.place, self.now, self.head = above, above.now if above else 0, 0, head
+
+
 class Part:
     """One simple command.
 
     `words` are its words, and `typed` holds the redirects between them too. `redirects` holds [sign, target], where the
     target of a here-document is its text. `bare` starts at the program, and `front` holds the wrappers and the options
-    of git before it. `unit` counts the joins before the command, and `since` those before the compound command that it
-    closes. `script` is 0 for the line itself, and `nested` marks a command of a substitution or of `find -exec`.
-    `folder` is where git or an earlier `cd` works, and `after` is the operator behind the command.
+    of git before it. `plain` is `bare` without the options that name a folder. `list` and `place` say which entry of
+    which `CommandList` it is, where a word that closes a compound command stands beside the whole one, and `head` that
+    it is a condition of a loop. `script` is 0 for the line itself, and `nested` marks a command of a substitution or
+    of `find -exec`. `folder` is where an option or an earlier `cd` lets it work. `before` and `after` are the operators
+    around it, and `behind` is the command in front of the parentheses that it follows.
     """
 
-    def __init__(self, unit, script, nested):
-        self.words, self.typed, self.redirects, self.bare, self.front = [], [], [], [], []
-        self.unit = self.since = unit
-        self.script, self.nested, self.folder, self.after = script, nested, "", "\n"
+    def __init__(self, script, nested, before="\n", behind=None):
+        self.words, self.typed, self.redirects, self.bare, self.front, self.plain = [], [], [], [], [], []
+        self.list, self.place, self.head = None, 0, False
+        self.script, self.nested, self.folder = script, nested, ""
+        self.before, self.after, self.behind = before, "\n", behind
 
 
 Scan = namedtuple("Scan", "parts names uses")
@@ -2286,21 +2461,24 @@ class _Scanner:
     DEEPEST = 30  # an opening sign below this depth is text, so the work stays in proportion to the length
     RUNS = 4  # the levels that a script counts for, because its text is read once more
 
-    def __init__(self, text):
-        self.text, self.at, self.depth = text.replace("\r\n", "\n"), 0, 0
+    def __init__(self, text, powershell=False):
+        self.text, self.at, self.depth, self.powershell = text.replace("\r\n", "\n"), 0, 0, powershell
         self.parts, self.names, self.uses, self.exported = [], set(), [], set()
-        self.units, self.script, self.nested, self.quiet = [0], 0, False, False
-        # The folders of `pushd` with the current one last, and the folder that `cd -` goes back to.
-        self.place = self.begun = (("",), "")
+        self.caseless = set()  # the names that PowerShell sets, in lower case
+        self.scripts, self.script, self.nested, self.quiet, self.list = 1, 0, False, False, CommandList()
+        # The folders of `pushd` with the current one last, the folder that `cd -` goes back to, and whether a sourced
+        # file may have set any name.
+        self.place = self.begun = (("",), "", False)
         self.waiting = []  # the here-documents whose text starts on the next line
 
     # ---- the walk
 
     def commands(self, inside=False):
         """Read commands up to the end of the text, or `inside` parentheses up to the closing one."""
-        part, sign, opened, spans, since, leading, test = None, "", "\n", [], None, True, False
+        part, sign, opened, behind, leading, test = None, "", "\n", None, True, False
+        base, blanks = self.list, BLANK_PS_RE if self.powershell else BLANK_RE
         while self.at < len(self.text):
-            blank = BLANK_RE.match(self.text, self.at)
+            blank = blanks.match(self.text, self.at)
             if blank:
                 self.at = blank.end()
                 continue
@@ -2313,10 +2491,13 @@ class _Scanner:
             mark = None if word else MARK_RE.match(self.text, self.at)
             if mark and not mark["sign"] and (not test or mark[0] in (";", "\n")):
                 self.at = mark.end()
-                self.end(part, opened, mark[0], spans)
-                part, sign, opened, since, leading, test = None, "", mark[0], None, True, False
-                if opened not in ("|", "|&", "(", ")"):
-                    self.units[self.script] += 1
+                if part is None and mark[0] == "\n" and opened in (*PIPES, "&&", "||"):  # the operator waits for its command
+                    self.heredocs()
+                    continue
+                self.end(part, opened, mark[0], base)
+                behind, part, sign, opened, leading, test = part, None, "", mark[0], True, False
+                if opened not in (*PIPES, "(", ")"):
+                    self.list.now += 1
                 if opened == "&":  # the list ran in the background
                     self.place = self.begun
                 elif opened[0] in ";\n":
@@ -2326,12 +2507,13 @@ class _Scanner:
                 elif opened == ")" and inside:
                     return
                 elif opened == "(" and self.depth < self.DEEPEST:
-                    since, opened = self.units[self.script], ")"
+                    opened = ")"
                     self.group(self.nested)
+                    continue
+                behind = None
                 continue
             if part is None:
-                part = Part(self.units[self.script], self.script, self.nested)
-                part.since = part.unit if since is None else since
+                part = Part(self.script, self.nested, opened, behind)
                 self.parts.append(part)
             if mark and not test:
                 self.at, sign = mark.end(), mark[0]
@@ -2352,12 +2534,12 @@ class _Scanner:
                 part.words.append(word)
                 test = (leading and word == "[[") or (test and word != "]]")
                 leading = leading and word in SHELL_KEYWORDS
-        self.end(part, opened, "\n", spans)
+        self.end(part, opened, "\n", base)
 
     def word(self, first=False):
         """One word. `first` says that it opens a command, where PowerShell sets a variable."""
         start, text, outer = self.at, [], []
-        windows = WINDOWS_RE.match(self.text, start)  # outside quotes, the backslash of a Windows path separates folders
+        windows = self.powershell or WINDOWS_RE.match(self.text, start)  # outside quotes, the backslash of a Windows path separates folders
         while self.at < len(self.text):
             plain = PLAIN_RE.match(self.text, self.at)
             char = self.text[self.at]
@@ -2370,13 +2552,13 @@ class _Scanner:
                 piece = self.quoted()
             elif char == "\\":
                 after = self.text[self.at + 1:self.at + 2]
-                folder = windows and after.strip("\"'").strip()
+                folder = self.powershell or (windows and after.strip("\"'").strip())
                 self.at += 1 if folder else 2
                 piece = ("/" if folder else after.strip("\n") or ("" if after else char),) * 2
             elif char == "$":
                 piece = self.dollar(first=first and len(text) < 2 and re.fullmatch(r"\{?(?:\[[\w.\[\]]+\])?", "".join(text)))
             elif char == "`":
-                piece = self.backticks()
+                piece = self.escaped() if self.powershell else self.backticks()
             elif char in "<>" and self.text.startswith("(", self.at + 1) and self.depth < self.DEEPEST:
                 piece = self.substitution()
             elif char == "(" and self.depth < self.DEEPEST and len(text) == 1 and ASSIGN_RE.fullmatch(text[0]):
@@ -2407,6 +2589,12 @@ class _Scanner:
         self.script = script
         return (text, outer) if closed else ('"' + text, '"' + outer)
 
+    def escaped(self):
+        """The sign behind a backtick of PowerShell."""
+        after = self.text[self.at + 1:self.at + 2].strip("\n")
+        self.at += 2
+        return after, after
+
     def expand(self, stop=""):
         """(text, outer, closed) of a text where only `$`, a backtick and a backslash have a meaning, up to the sign `stop`."""
         text, outer = [], []
@@ -2419,6 +2607,11 @@ class _Scanner:
             elif char == stop:
                 self.at += 1
                 return "".join(text), "".join(outer), True
+            elif char == "\\" and self.powershell:
+                self.at += 1
+                piece = char, char
+            elif char == "`" and self.powershell:
+                piece = self.escaped()
             elif char == "\\":
                 after = self.text[self.at + 1:self.at + 2]
                 self.at += 2
@@ -2457,6 +2650,9 @@ class _Scanner:
                 self.exported.add(outer.upper())
             else:
                 self.names.add(name)
+                self.caseless.add(name.lower())
+        elif self.place[2]:
+            return
         elif name:
             self.uses.append(name)
         elif outer.upper() not in self.exported and not SHELL_NAME_RE.fullmatch(outer.upper()):
@@ -2500,12 +2696,12 @@ class _Scanner:
 
     def group(self, nested):
         """The commands up to the closing parenthesis. They run in a subshell, so their folder ends with it."""
-        kept = self.place, self.begun, self.nested
-        self.begun, self.nested = self.place, nested
+        kept = self.place, self.begun, self.nested, self.list
+        self.begun, self.nested, self.list = self.place, nested, CommandList(None if nested else self.list)
         self.depth += 1
         self.commands(inside=True)
         self.depth -= 1
-        self.place, self.begun, self.nested = kept
+        self.place, self.begun, self.nested, self.list = kept
 
     def substitution(self):
         """`$(...)`, `<(...)` or `>(...)`."""
@@ -2521,10 +2717,10 @@ class _Scanner:
         found = IN_BACKTICKS_RE.match(self.text, self.at + 1)
         self.at = found.end() + 1
         text = re.sub(r"\\([\\$`])", r"\1", found[0])
-        kept = self.place, self.begun, self.nested
-        self.begun, self.nested = self.place, True
+        kept = self.place, self.begun, self.nested, self.list
+        self.begun, self.nested, self.list = self.place, True, CommandList()
         self.within(text, self.commands)
-        self.place, self.begun, self.nested = kept
+        self.place, self.begun, self.nested, self.list = kept
         return f"$({text})", "$()"
 
     def arithmetic(self, start, opened):
@@ -2602,21 +2798,24 @@ class _Scanner:
     # ---- what one command does
 
     def new_script(self):
-        self.units.append(0)
-        return len(self.units) - 1
+        self.scripts += 1
+        return self.scripts - 1
 
-    def end(self, part, opened, mark, spans):
-        """The end of a simple command at an operator. `spans` holds the units where the open compound commands began."""
+    def end(self, part, opened, mark, base):
+        """The end of a simple command at an operator. A compound command that it opens or closes ends within the list `base`."""
         if part is None:
             return
         part.after = mark
         for word in part.words:
             if word in SHELL_OPENERS:
-                spans.append(part.unit)
-            elif word in SHELL_CLOSERS and spans:
-                part.since = spans.pop()
+                self.list = CommandList(self.list, head=word in ("while", "until"))
+            elif word in SHELL_CLOSERS and self.list is not base:
+                self.list = self.list.above
+            elif word == "do":
+                self.list.head = False
             if word not in SHELL_KEYWORDS:
                 break
+        part.list, part.place, part.head = self.list, self.list.now, self.list.head
         self.finish(part)
         if part.bare and not {"|", "|&"} & {opened, mark}:  # a side of a pipe runs in a subshell, so its `cd` does not last
             self.go(part.bare)
@@ -2626,6 +2825,9 @@ class _Scanner:
         part.bare, folder, part.front = _bare_words(part.words)
         cwd = self.place[0][-1]
         part.folder = _in_folder(cwd, folder) if folder else cwd
+        folders, part.plain = _work_folders(part.bare)
+        for folder in folders:
+            part.folder = _in_folder(part.folder, folder)
         if not self.quiet:
             self.names.update(_names_set(part))
         if self.depth >= self.DEEPEST or not part.bare:
@@ -2639,8 +2841,8 @@ class _Scanner:
         if part.bare[0] == "find":
             part.bare, clauses = _find_clauses(part.bare)
             for words in filter(None, clauses):
-                own = Part(part.unit, part.script, True)
-                own.words, own.typed = words, list(words)
+                own = Part(part.script, True)
+                own.words, own.typed, own.list, own.place, own.head = words, list(words), part.list, part.place, part.head
                 self.parts.append(own)
                 self.depth += 1
                 self.finish(own)
@@ -2650,51 +2852,65 @@ class _Scanner:
         """Read a text that a shell of its own runs. The `$name` in it is not for the outer shell."""
         if self.depth >= self.DEEPEST:
             return
-        kept = self.place, self.begun, self.script, self.nested, self.quiet
-        self.place = self.begun = ((part.folder,), "")
-        self.script, self.nested, self.quiet = self.new_script(), False, True
+        kept = self.place, self.begun, self.script, self.nested, self.quiet, self.list, self.powershell
+        self.place = self.begun = ((part.folder,), "", False)
+        self.script, self.nested, self.quiet, self.list = self.new_script(), False, True, CommandList()
+        self.powershell = self.powershell and part.bare[0].lower() in ("pwsh", "powershell")
         self.depth += self.RUNS
         self.within(text, self.commands)
         self.depth -= self.RUNS
-        self.place, self.begun, self.script, self.nested, self.quiet = kept
+        self.place, self.begun, self.script, self.nested, self.quiet, self.list, self.powershell = kept
 
     def go(self, bare):
-        """The folder behind `cd` and its kin. One that a substitution names is not known, so the folder stays."""
-        (*below, cwd), back = self.place
+        """What a command leaves for those behind it in the same shell: the folder of `cd` and its kin, where one that a
+        substitution names is not known, so the folder stays; and that a sourced file, or `eval` of an output, set names."""
+        (*below, cwd), back, loose = self.place
         goes = bare[0].lower()
-        if goes in GOES_BACK:
-            self.place = (tuple(below) or (cwd,), cwd)
+        if (goes in ("source", ".") and len(bare) > 1) or (goes == "eval" and any(word.live for word in bare)):
+            self.place = ((*below, cwd), back, True)
+        elif goes in GOES_BACK:
+            self.place = (tuple(below) or (cwd,), cwd, loose)
         elif goes in GOES_TO:
             to = next((word for word in bare[1:] if word == "-" or not word.startswith("-")), None)
             if (to is None and goes.startswith("push")) or getattr(to, "live", False):
                 return
             target = back if to == "-" else _in_folder(cwd, to or "~")
             if len(target) <= 1024:  # a longer one comes from no real command, and each step would cost its length
-                self.place = ((*below, *([cwd] if goes.startswith("push") else []), target), cwd)
+                self.place = ((*below, *([cwd] if goes.startswith("push") else []), target), cwd, loose)
 
 
-def _scan(command):
+def _scan(command, powershell=False):
     """The commands of a text as a shell reads them. Every rule on a typed command reads this result, and none the text.
 
     `parts` holds one `Part` for each simple command, in the order in which they begin. `names` holds the variables that
     the text sets. `uses` holds those that it reads, and a variable of the environment only when nothing set it before.
+    Behind a sourced file no use counts, because the file may set each name. A name that `$name =` sets has no case.
+    With `powershell` a backslash separates folders, a backtick is the escape sign, and no name has a case.
     The walk knows escapes, a backslash at a line end, the quotes, `$(...)`, backticks, `<(...)`, `${...}`, `$((...))`,
     `((...))`, `[[...]]`, arrays, comments and here-documents, each in the others. The commands of a substitution stand
     beside the others, and those between double quotes or in a here-document form a script of their own. So do the texts
     that `bash -c`, `pwsh -Command`, `eval`, or a shell with a here-document or `<<<` runs.
 
     An open sign runs to the end of the text, and an open quote stays in its word. No text raises an error. Left out are
-    the text that a pipe or a file gives to a shell, an encoded PowerShell command, the escapes and here-strings of
-    PowerShell, aliases, the body of a function at its call, and a pattern of `case` within `$(...)`, whose `)` ends it.
+    the text that a pipe or a file gives to a shell, an encoded PowerShell command, the here-strings of PowerShell and,
+    without `powershell`, its escapes, aliases, the body of a function at its call, and a pattern of `case` within `$(...)`, whose `)` ends it.
     """
-    walk = _Scanner(command)
+    walk = _Scanner(command, powershell)
     walk.commands()
-    return Scan([part for part in walk.parts if part.typed], walk.names, walk.uses)
+    caseless = walk.caseless | {name.lower() for name in walk.names} if powershell else walk.caseless
+    names = walk.names | {name for name in walk.uses if name.lower() in caseless or (powershell and SHELL_NAME_RE.fullmatch(name.upper()))}
+    return Scan([part for part in walk.parts if part.typed], names, walk.uses)
 
 
-def _shell_words(text):
+def _is_powershell(row, task=None):
+    """The `shell` of a command, or else of its task, is PowerShell."""
+    shell = next((obj["shell"] for obj in (row, task or {}) if _is_text(obj.get("shell"))), "")
+    return bool(re.match(r"\s*(?:powershell|pwsh)", shell, re.IGNORECASE))
+
+
+def _shell_words(text, powershell=False):
     """The words of one command, such as a pattern of `forbids`."""
-    return [word for part in _scan(text).parts if part.script == 0 and not part.nested for word in part.typed]
+    return [word for part in _scan(text, powershell).parts if part.script == 0 and not part.nested for word in part.typed]
 
 
 def _in_folder(folder, path):
@@ -2714,8 +2930,28 @@ def _options(words, valued, mixed=False):
                 next(rest, None)
 
 
+def _work_folders(bare):
+    """(the folders that the options of a program such as `make -C` name, the words without these options)."""
+    options = WORKS_IN.get(bare[0], ()) if bare else ()
+    if not options:
+        return [], bare
+    folders, kept, rest = [], bare[:1], iter(bare[1:])
+    for word in rest:
+        name, equals, value = word.partition("=")
+        if word == "--":
+            kept += [word, *rest]
+        elif word in options:
+            value = next(rest, None)
+            folders += [value] if value and not value.live else []
+        elif (equals and name.startswith("--") and name in options) or (word[:2] in options and word[2:]):
+            folders += [value if name.startswith("--") else word[2:]] if not word.live else []
+        else:
+            kept.append(word)
+    return folders, kept
+
+
 def _bare_words(words):
-    """(the words from the program on, the folder that git takes in `-C`, the wrappers and the options of git before it)."""
+    """(the words from the program on, the folder of git or of a wrapper, the wrappers and the options of git before it)."""
     rest, front, folder, alone = deque(words), [], None, []
     while rest:
         wrapper = posixpath.basename(rest[0])
@@ -2737,8 +2973,12 @@ def _bare_words(words):
                 front.append(option)
                 if option == "--":
                     break
+                value = option.partition("=")[2]
                 if valued and valued.fullmatch(option) and rest:
                     front.append(rest.popleft())
+                    value = front[-1]
+                if value and option.partition("=")[0] in WRAPPER_FOLDERS.get(wrapper, ()) and not (option.live or front[-1].live):
+                    folder = _in_folder(folder or "", value)
             if wrapper == "timeout" and rest:  # the duration
                 front.append(rest.popleft())
         else:
@@ -2832,13 +3072,13 @@ def _names_set(part):
     return names
 
 
-def _shell_scripts(command):
+def _shell_scripts(command, powershell=False):
     """The simple commands of a command line, one list for the line and one for each script in it.
 
     A command that only closes a loop or a subshell stands here for its redirect, and its `bare` is empty.
     """
     scripts = {0: []}
-    for part in _scan(command).parts:
+    for part in _scan(command, powershell).parts:
         if part.bare or part.redirects:
             scripts.setdefault(part.script, []).append(part)
     return [scripts[number] for number in sorted(scripts)]
@@ -2877,7 +3117,7 @@ def _is_stream(sign, target):
 def _replaces(part):
     """A command deletes or overwrites a path. `>>` adds to a file, and the null device is none."""
     for sign, target in part.redirects:
-        if re.fullmatch(r"\d*>[|&]?|&>", sign) and not _is_stream(sign, target) and not re.match(r"/dev/|(?:NUL|nul|\$null)\b|$", target):
+        if re.fullmatch(r"\d*>[|&]?|&>", sign) and not _is_stream(sign, target) and not re.match(r"/dev/|(?i:NUL|\$null)\b|$", target):
             return True
     if not part.bare:
         return False
@@ -2899,8 +3139,13 @@ def _replaces(part):
 INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "poetry", "npm", "pnpm", "yarn", "bun", "gem", "cargo", "go", "dotnet", "apt",
               "apt-get", "apk", "dnf", "yum", "brew", "choco", "scoop", "winget", "claude", "make"}
 INSTALL_WORDS = {"install", "i", "ci", "add", "sync", "uninstall", "remove", "update", "upgrade"}
-# Options of the installers with a value behind them that names no package.
-INSTALL_VALUES = {"-i", "--index-url", "--extra-index-url", "-c", "--constraint", "-t", "--target", "--prefix", "--registry", "-n", "--name", "--python"}
+# Options of the installers with a value behind them, in front of the verb or behind it, and those of one program.
+FRONT_VALUES = {"-C", "--prefix", "--cwd", "--directory", "--dir", "--project", "--registry", "--index-url", "--python", "--proxy", "--log", "--cache",
+                "--cache-dir", "--loglevel", "--filter", "--workspace", "--userconfig", "--config-file", "--manifest-path"}
+OWN_VALUES = {"npm": {"-w"}, "pnpm": {"-F"}, "make": {"-f", "--file", "--makefile", "-I", "-o", "-W"}, "uv": {"--color", "-p"}, "cargo": {"--color", "--config", "-Z"},
+              "poetry": {"-P"}, "claude": {"--plugin-dir", "--model", "--settings"}, **{name: {"-o", "--option", "-c", "-t", "--target-release"} for name in ("apt", "apt-get")}}
+# Options of the verb with a value that names no package.
+INSTALL_VALUES = FRONT_VALUES | {"-i", "--index-url", "--extra-index-url", "-c", "--constraint", "-t", "--target", "--prefix", "--registry", "-n", "--name", "--python"}
 
 
 def _installed(bare):
@@ -2913,7 +3158,8 @@ def _installed(bare):
         return None
     rest = bare[1:]
     while rest and (rest[0].startswith("-") or rest[0] in ("pip", "tool", "plugin", "global")):
-        del rest[0]
+        valued = rest[0] in FRONT_VALUES or rest[0] in OWN_VALUES.get(bare[0], ())
+        del rest[:2 if valued else 1]
     if not rest or rest[0] not in INSTALL_WORDS or (bare[0] == "make" and rest[0] != "install"):
         return None
     names = [word for k, word in enumerate(rest[1:], 1) if not word.startswith("-") and not word.live and rest[k - 1] not in INSTALL_VALUES]
@@ -2982,19 +3228,20 @@ def _joined_words(parts):
 def _bars(command, row, up):
     """(pattern, who forbids it) for each pattern of an item in scope, or of a `repos` entry, that a command matches."""
     task, plan, found = up.get("task"), up.get("plan") or {}, []
-    scripts = _shell_scripts(command)
+    powershell = _is_powershell(row, task)
+    scripts = _shell_scripts(command, powershell)
     lines = [_joined_words(script) for script in scripts]
 
     def hits(patterns, used):
         for pattern in patterns if isinstance(patterns, list) else []:
-            own = _shell_scripts(pattern)[0] if _is_text(pattern) else []
-            words = _shell_words(pattern) or pattern.split() if _is_text(pattern) else []
+            own = _shell_scripts(pattern, powershell)[0] if _is_text(pattern) else []
+            words = _shell_words(pattern, powershell) or pattern.split() if _is_text(pattern) else []
             if not words:
                 continue
             if len(own) > 1:  # the pattern itself joins two commands
                 form, texts = _pattern_re(_joined_words(own)), lines
             else:
-                form, texts = _pattern_re(words), [one for part in used for one in (part.typed, part.bare)]
+                form, texts = _pattern_re(words), [one for part in used for one in (part.typed, part.bare, part.plain)]
             if any(form.search(" ".join(word.replace(" ", "\0") for word in one)) for one in texts):
                 yield pattern
 
@@ -3011,7 +3258,7 @@ def _bars(command, row, up):
     folder = next((obj["folder"] for obj in (row, task or {}) if _is_text(obj.get("folder"))), "")
     entries, held = {}, {}
     for part in (part for script in scripts for part in script):
-        named = part.bare[1:] + [target for sign, target in part.redirects if "<<" not in sign]
+        named = part.plain[1:] + [target for sign, target in part.redirects if "<<" not in sign]
         paths = [word for word in named if "/" in word and "://" not in word and not word.startswith("-") and not word.live]
         for path in ["", *paths]:
             place = _in_folder(_in_folder(folder, part.folder), path)
@@ -3032,17 +3279,37 @@ def _lint_bars(command, row, where, errors, up, key="command"):
                   for pattern, who in _bars(command, row, up))
 
 
-def _lint_shell(typed, kind, where, errors, up):
+def _joined_replacement(script):
+    """A command that deletes or overwrites a path has a neighbour: a command in another entry of its list, or of a list
+    around it. The commands of one pipe share an entry. The `read` that feeds a loop, with the test beside it, is no neighbour."""
+    fed = {part.list for part in script if part.head and part.bare[:1] == ["read"]}
+    entries = {}
+    for part in script:
+        if part.list in fed and part.head and part.bare and part.bare[0] in ("read", "test", "[", "[["):
+            continue
+        level, place = part.list, part.place
+        while level and place not in entries.setdefault(level, set()):
+            entries[level].add(place)
+            level, place = level.above, level.place
+    alone = set()
+    for part in filter(_replaces, script):
+        level = part.list
+        while level and level not in alone:
+            if len(entries.get(level, ())) > 1:
+                return True
+            alone.add(level)
+            level = level.above
+    return False
+
+
+def _lint_shell(typed, kind, where, errors, up, powershell=False):
     """What a runner may not do: a forbidden git verb, a delete that is joined with its check, and an install that nobody asked for."""
-    scripts = _shell_scripts(typed)
+    scripts = _shell_scripts(typed, powershell)
     parts = [part for script in scripts for part in script]
     for verb in dict.fromkeys(filter(None, (_forbidden_verb(part.bare, kind) for part in parts))):
         errors.append(f"{where}: 'command' runs `git {verb}`, which rewrites the shared tree or index. The orchestrator stages and commits. "
                       f"To read an earlier state, use `git show <commit>:<path>`: {_quoted(typed)}")
-    units = [[part.unit for part in script] or [0] for script in scripts]
-    # A command stands alone when no other one lies outside the compound command that it closes.
-    if any((low < part.since or high > part.unit) and _replaces(part)
-           for script, low, high in zip(scripts, map(min, units), map(max, units), strict=True) for part in script):
+    if any(map(_joined_replacement, scripts)):
         errors.append(f"{where}: 'command' deletes or overwrites a path and is joined with another command by `&&`, `||` or `;`. Give the "
                       f"delete a run of its own, and its check the next one: {_quoted(typed)}")
     if any(names is not None and not _names_install(names, up.get("step") if kind == "run" else None) for names in (_installed(p.bare) for p in parts)):
@@ -3057,7 +3324,7 @@ def _lint_command(row, kind, where, errors, known, up):
     the objects around it, with "task" and "step" when the command stands in one.
     """
     from lint_verification_gates import _holds_slot
-    typed = row["command"]
+    typed, powershell = row["command"], _is_powershell(row, up.get("task"))
     command = re.sub(r"(?<!\$)\{([^{}]*)\}", lambda m: "x" if m[1] in known else m[0], typed)
     unknown = re.search(r"(?<!\$)\{(?:fact|claim):[^{}]*\}", command)
     if unknown:
@@ -3066,18 +3333,18 @@ def _lint_command(row, kind, where, errors, known, up):
         errors.append(f"{where}: 'command' holds an open slot, which no fact and no claim fills: {_quoted(typed)}")
     if any(word.strip("\"'`") == "..." for word in command.split()):
         errors.append(f"{where}: 'command' holds a word that is only `...`: {_quoted(typed)}")
-    scan = _scan(command)
+    scan = _scan(command, powershell)
     names = scan.names | {name.removeprefix("fact:") for name in known if name.startswith("fact:")}
     errors.extend(f"{where}: 'command' uses ${name}, which neither the command nor a fact sets: {_quoted(typed)}"
                   for name in dict.fromkeys(scan.uses) if name not in names and not SHELL_NAME_RE.fullmatch(name))
-    word = _program(command)
+    word = _program(command, powershell)
     if not scan.parts or (word is not None and not _is_program(word)):
         errors.append(f"{where}: 'command' must open with a program or a script, got {_quoted(typed)}")
     owed, expects = SCHEMA_2[kind].get("expect"), list(_spec_strings(row.get("expect")))
-    if owed and (expects or ALWAYS not in owed) and all(re.fullmatch(r"\s*exit \d+\s*", e) for e in expects) and _prints_count(command):
+    if owed and (expects or ALWAYS not in owed) and all(re.fullmatch(r"\s*exit \d+\s*", e) for e in expects) and _prints_count(command, powershell):
         errors.append(f"{where}: 'expect' must state the count, for example `= 0`, because the exit code of this program passes a "
                       f"wrong count: {_quoted(typed)}")
-    _lint_shell(typed, kind, where, errors, up)
+    _lint_shell(typed, kind, where, errors, up, powershell)
     _lint_bars(typed, row, where, errors, up)
 
 
@@ -3102,25 +3369,25 @@ EXPECT_RE = re.compile(rf'exit \d+|(?:=|>=|<=) {_NUMBER}|empty|(?:has|not) ".+"|
 PUBLISH_RE = re.compile(r"(?<![A-Za-z])(?:push|publish|release|upload)(?![A-Za-z])")
 
 
-def _step_files(task, number):
+def _step_files(task, number, up):
     """The outputs of a task that a step reads or names in a command. A step that names none stands for all of them."""
     step = _rows(task, "steps")[number - 1]
     paths = [out["path"] for out in _rows(task, "outputs") if _is_text(out.get("path"))]
     texts = [r["command"] for r in _rows(step, "runs") if _is_text(r.get("command"))]
     reads = [r["path"] for r in _rows(step, "reads") if _is_text(r.get("path"))]
-    return [p for p in paths if any(p in text for text in texts) or any(_same_file(p, r) for r in reads)] or paths
+    return [p for p in paths if any(p in text for text in texts) or any(_same_file(p, r, up) for r in reads)] or paths
 
 
 def _live_checks(task, number, target, up):
     """(check id, command or None, live step) of each check of a live step on the output that this step sends out."""
-    tasks, files = _rows(up["session"], "tasks"), _step_files(task, number)
+    tasks, files = _rows(up["session"], "tasks"), _step_files(task, number, up)
     for other in tasks[:_place(task, tasks)]:
         steps = _rows(other, "steps")
         for effect in _rows(other, "effects"):
             live = effect.get("step")
             if effect.get("kind") != "live" or not is_int(live) or not 1 <= live <= len(steps) or (other is task and live == number):
                 continue
-            if effect.get("target") != target and not any(_same_file(a, b) for a in _step_files(other, live) for b in files):
+            if effect.get("target") != target and not any(_same_file(a, b, up) for a in _step_files(other, live, up) for b in files):
                 continue
             named = set(_spec_strings(steps[live - 1].get("checks")))
             for criterion in _rows(other, "criteria"):
@@ -3272,11 +3539,11 @@ def _own_files(task):
     for out in _rows(task, "outputs"):
         if _is_text(out.get("path")):
             files.append((out["path"], out.get("action") in ("create", "move")))
-            files += [(name, True) for name in (out["split"] if _is_texts(out.get("split")) else []) if not _same_file(name, out["path"])]
+            files += [(name, True) for name in _split_paths(out) if name != posixpath.normpath(out["path"].replace("\\", "/"))]
     return files
 
 
-def _names_file(text, path, above=False):
+def _names_file(text, path, up, above=False):
     """A word of the text names this file, or a file in this folder. With `above`, a folder or a glob that covers it counts too."""
     own = posixpath.normpath(path.replace("\\", "/"))
     for word in _words_of(text):
@@ -3285,8 +3552,8 @@ def _names_file(text, path, above=False):
             if above and name == ".":
                 return True
             continue
-        covers = f"/{name}/" in f"/{own}/" or ("*" in name and fnmatch.fnmatch(own, name))
-        if _same_file(name, own) or f"/{own}/" in f"/{name}/" or (above and covers):
+        covers = f"/{name}/" in f"/{own}/" and not f"/{own}".endswith(f"/{name}") or ("*" in name and fnmatch.fnmatch(own, name))
+        if _same_file(name, own, up) or f"/{own}/" in f"/{name}/" or (above and covers):
             return True
     return False
 
@@ -3304,14 +3571,12 @@ def _own_evidence(text, task, up):
     for out in _rows(task, "outputs"):
         if any(_is_text(part.get("name")) and part["name"].strip() == text for part in _rows(out, "holds")):
             return f"{text} is a part of an output of this task"
-    root = up["site"].root
     for path, _new in _own_files(task):
         key = _file_key(path, up)
         for word in _words_of(text):
             if f"{_file_key(word, up)}/".startswith(f"{key}/"):
                 return f"{path} is an output of this task"
-            # The end of a path names the output only when no other file has that name.
-            if _same_file(word, path) and not (root and (root / word).exists()):
+            if _same_file(word, path, up):
                 return f"{path} is an output of this task"
     return None
 
@@ -3367,10 +3632,14 @@ def _search_words(words, kind):
     return flags, files + operands[0 if given else 1:]
 
 
-def _counted_by(command):
+def _counted_by(command, powershell=False):
     """What a command counts: for each program its name with its wrappers, its options and its other words, without a bare number."""
     counted = []
-    for part in _scan(command).parts:
+
+    def spelled(path):
+        return posixpath.normpath(path.replace("\\", "/") if powershell else path)
+
+    for part in _scan(command, powershell).parts:
         program, *words = part.bare or [w for w in part.words if not ASSIGN_RE.match(w)] or [""]
         read = [target.outer for sign, target in part.redirects if "<" in sign and not _is_stream(sign, target)]
         if program in ("true", ":") or not (program or read):
@@ -3384,22 +3653,23 @@ def _counted_by(command):
         else:
             flags = [w.outer for w in words if w.startswith("-")]
             others = [w.outer for w in words if not w.startswith("-") and not re.fullmatch(r"\d+", w)]
-        counted.append((" ".join([*front, program]), sorted(flags), sorted(posixpath.normpath(w) for w in others + read)))
+        counted.append((" ".join([*front, program]), sorted(flags), sorted(map(spelled, others + read))))
     return counted
 
 
-def _counts_alike(command, other, folder):
-    """Two commands have the same programs, flags and paths. `folder` is where the first one runs, when it is not the project root."""
-    one, two = _counted_by(command), _counted_by(other)
+def _counts_alike(command, other, folder, powershell=False):
+    """Two commands have the same programs, flags and paths. `folder` is where the first one runs, when it is not the project
+    root. The shell of the first one reads both, because a fact names no shell."""
+    one, two = _counted_by(command, powershell), _counted_by(other, powershell)
     if folder and len(one) == len(two):
         one = [(program, flags, sorted(w if w in theirs else posixpath.normpath(posixpath.join(folder, w)) for w in words))
                for (program, flags, words), (_p, _f, theirs) in zip(one, two, strict=True)]
     return one == two
 
 
-def _judges_nothing(command):
+def _judges_nothing(command, powershell=False):
     """The command holds only shell words and literals: no path, and no program that reads the repository."""
-    parts = _scan(command).parts
+    parts = _scan(command, powershell).parts
     for part in parts:
         bare = part.bare
         if bare and bare[0] not in SHELL_WORDS and not bare[0].startswith("(("):
@@ -3450,7 +3720,7 @@ def _lint_source(row, where, errors, up, task, criterion=None):
         other = (_cited(name, up, task) or {}).get("command")
         # A fact is measured from the project root, and a claim from the folder of the task.
         folder = row.get("folder") or (task.get("folder") if name.startswith("fact:") else None)
-        if _is_text(other) and not _counts_alike(row["command"], other, folder if _is_text(folder) else None):
+        if _is_text(other) and not _counts_alike(row["command"], other, folder if _is_text(folder) else None, _is_powershell(row, task)):
             errors.append(f"{where}: 'expect' takes its number from {{{name}}}, whose command has another program, flag or path, so it counts "
                           f"something else: {_quoted(other)} against {_quoted(row['command'])}. State the arithmetic in 'expect_from', such as "
                           f"`{{{name}}} + 2`, or give the command a fact of its own")
@@ -3488,16 +3758,16 @@ def _lint_check(check, where, errors, up, criterion):
                           "`not \"<text>\"`, `same as items`, `same as base`, `same as {fact:<id>}`, or `seen \"<text>\"` for a method, "
                           f"got {_quoted(entry)}")
     files = _own_files(task)
-    if command and files and not _has(check, "proves") and not any(_names_file(command, path, above=True) for path, _new in files):
+    if command and files and not _has(check, "proves") and not any(_names_file(command, path, up, above=True) for path, _new in files):
         errors.append(f"{where}: missing required key 'proves': the command names no output, so list the outputs or the parts that the "
                       f"result speaks about, for example [{_quoted(files[0][0])}]")
-    if typed and _judges_nothing(typed):
+    if typed and _judges_nothing(typed, _is_powershell(check, task)):
         errors.append(f"{where}: 'command' reads nothing of the repository, so it only compares two typed values. Name the file or the "
                       f"program that gives the value, such as `test -s docs/guide.md`, got {_quoted(typed)}")
     if check.get("fails_on") == "today" and any(re.fullmatch(r"empty|(?:=|<=) 0+(?:\.0+)?", entry) for entry in expects):
         reads = check["reads"] if _is_texts(check.get("reads")) else []
         texts = [command or "", *reads, *(check["proves"] if _is_texts(check.get("proves")) else [])]
-        absent = next((path for path, new in files if new and any(_names_file(text, path) for text in texts)), None)
+        absent = next((path for path, new in files if new and any(_names_file(text, path, up) for text in texts)), None)
         absent = absent or next((path for path in reads if path.strip() != "none" and up["pending"]
                                  and not _path_fault(path, site.root or Path.cwd()) and _lost(path, up["before"], up)), None)
         if absent:
