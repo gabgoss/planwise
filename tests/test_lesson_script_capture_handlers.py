@@ -364,6 +364,18 @@ class TestCaptureRecordKeeping(_PinCase):
             span = _span(LESSONS, "### Step 4: Write", "### Step 5: Skip")
             self.assert_names("56", span, "undo this capture")
 
+    def test_a_changed_script_is_not_captured_unattended(self):
+        spans = {"60": _capture_step(), "61": self.policy_row("61")}
+        for pin, span in spans.items():
+            with self.subTest(pin=pin):
+                self.assert_names(pin, span, "`LL-NNN (changed)`")
+
+    def test_an_unread_record_stops_the_unattended_capture(self):
+        spans = {"62": (_capture_step(), "captures nothing then"), "63": (self.policy_row("63"), "is no proof: capture nothing")}
+        for pin, (span, needle) in spans.items():
+            with self.subTest(pin=pin):
+                self.assert_order(pin, span, "`BAD RECORD:`", "`UNREADABLE:`", needle)
+
     def test_policy_row_reads_only_folders_of_this_session(self):
         with self.subTest(pin="57"):
             self.assert_names("57", self.policy_row("57"), "entry that holds `{session}`")

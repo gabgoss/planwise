@@ -19,6 +19,13 @@ The load-bearing property is still NOT the rewrite. It is the REFUSALS:
   * a flip to `superseded` is refused from any status outside `HUB_STATUSES`
     (`documented` / `orphaned`) — an owned or landed lesson is already out of
     the hub, so it keeps its status;
+  * a target the project's `lesson_statuses:` list does not declare is
+    refused, because the index generator refuses a lesson at that status. The
+    refusal names the config line to add;
+  * a `discarded` lesson is final: a flip to any other status is refused;
+  * a flip to `discarded` is refused from any status but `documented`,
+    `promoted` and `orphaned` — a landed or superseded lesson was used, not
+    rejected;
   * a file with no parseable `status:` line inside its frontmatter bounds
     is reported rather than skipped in silence.
 
@@ -77,15 +84,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from config_loader import load_config
 from generate_lessons_index import _strip_quotes
-from lessons_index_schema import HUB_STATUSES
+from lessons_index_scan import undeclared_status_fix
+from lessons_index_schema import HUB_STATUSES, _resolve_valid_statuses
 from parse_lessons import format_id, lesson_files
 from reconcile_common import (
     read_text_preserving_newlines,
     write_text_preserving_newlines,
 )
 
-VALID = ("documented", "promoted", "rule", "applied", "orphaned", "superseded")
+VALID = ("documented", "promoted", "rule", "applied", "orphaned", "superseded", "discarded")
 LANDED = ("rule", "applied")
+DISCARDABLE = ("documented", "promoted", "orphaned")
 
 # Matches a frontmatter `status:` line and captures only the value WORD
 # (group 2) so the splice below can replace exactly that span. `\s` in
@@ -204,6 +213,7 @@ def main() -> int:
     archive_dir = lessons_dir / "Archive"
 
     target = parse_map(Path(positionals[0]))
+    declared = _resolve_valid_statuses(config)
 
     id_to_paths: dict[int, list[Path]] = {}
     for lesson_id, path in lesson_files(lessons_dir, archive_dir):
@@ -234,6 +244,26 @@ def main() -> int:
         current, spliced = result
         if current == want:
             skipped.append((lid, f"already {want}"))
+            continue
+        if want not in declared:
+            # `parse_map` admits shipped statuses only, so the fix text is never empty.
+            reason = (
+                f"REFUSED: {want!r} is not a declared lesson status of this project — "
+                f"{undeclared_status_fix(want)}"
+            )
+            skipped.append((lid, reason))
+            continue
+        if current == "discarded":
+            skipped.append(
+                (lid, f"REFUSED: will not flip 'discarded' -> {want!r} — a discarded lesson is final")
+            )
+            continue
+        if want == "discarded" and current not in DISCARDABLE:
+            reason = (
+                f"REFUSED: will not flip {current!r} -> 'discarded' — only a documented, "
+                "promoted or orphaned lesson takes that status"
+            )
+            skipped.append((lid, reason))
             continue
         # Ahead of the LANDED rule, so a landed lesson gets this reason too.
         if want == "superseded" and current not in HUB_STATUSES:

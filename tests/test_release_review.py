@@ -1996,6 +1996,104 @@ class PacketTest(ReviewCase):
                 self.assertEqual(json.loads((folder / "packet.json").read_text(encoding="utf-8"))["files"],
                                  ["src/app.py", "src/new.py", "libs/engine/core.py"])
 
+    def test_ignore_rule_that_matches_the_top_folder_hides_no_new_file(self):
+        for name, rules in (("blank line with CRLF", "ignored.txt\r\n\r\nlibs/\r\n"),
+                            ("everything but the code", "*\n!*/\n!*.py\nlibs/\n")):
+            with self.subTest(name):
+                project = self.project()
+                project.write(".gitignore", rules)
+                project.commit()
+                self.assertEqual(project.git("check-ignore", "--no-index", "--", "."), ".")
+                project.ready()
+                project.write("src/new.py", "new\n")
+                code, lines = project.packet()
+                self.assertEqual((code, lines[2], lines[4:]), (0, "files: 2", []), lines)
+                folder = Path(lines[0].removeprefix("packet: "))
+                self.assertEqual(self.manifest(folder)["files"], ["src/app.py", "src/new.py"])
+                self.assertEqual((folder / "files/src/new.py").read_bytes(), b"new\n")
+
+    def test_new_file_in_an_ignored_folder_with_a_tracked_file_is_named(self):
+        project = self.project()
+        project.write("libs/kept/k.py", "one\n")
+        project.git("add", "-f", "libs/kept/k.py")
+        project.commit()
+        project.capture("--repo", project.root / "libs/kept")
+        project.write("libs/kept/k.py", "two\n")
+        code, lines = project.packet()
+        self.assertEqual((code, [line for line in lines if line.startswith("not copied")]), (0, []), lines)
+        project.write("libs/kept/new.py", "new\n")
+        reason = "git ignores new files in libs/kept, so the diff lacks it"
+        code, lines = project.packet()
+        self.assertEqual((code, [line for line in lines if line.startswith("not copied")]),
+                         (0, [f"not copied: libs/kept/new.py: {reason}"]), lines)
+        folder = Path(lines[0].removeprefix("packet: "))
+        # The packet holds the folder itself, so only the file is named as not seen.
+        self.assertEqual(self.manifest(folder)["skipped_repos"], [{"label": "libs/kept/new.py", "reason": reason}])
+
+        listing = rr._git
+        with simulated_errors() as sim:
+            def fail(cwd, *args, **options):
+                if "--exclude-standard" in args and "--others" in args:
+                    raise sim.error(rr.GitFailed("git ls-files did not finish in 60 s"))
+                return listing(cwd, *args, **options)
+            with mock.patch.object(rr, "_git", fail):
+                code, lines = project.packet()
+        self.assertEqual((code, lines[2], [line for line in lines if line.startswith("not copied")]), (0, "files: 1", [
+            "not copied: libs/kept/new files: git cannot list them (git ls-files did not finish in 60 s)"]), lines)
+
+    def test_file_that_a_rule_names_is_no_missing_file(self):
+        caches = [f"__pycache__/{number}.pyc" for number in range(6)]
+        libs, both = "libs/\n__pycache__/\n", "libs/\nkept/\n__pycache__/\n"
+        new = {"new.py": "it"}
+        for name, rules, folder, untracked, missed in (
+                ("only caches", {".gitignore": libs}, "libs/kept", caches, {}),
+                ("caches and work", {".gitignore": libs}, "libs/kept", [*caches, "new.py"], new),
+                ("rule for another folder", {".gitignore": "libs/\n/out/\n"}, "libs/kept", ["out/new.py"], {"out": "out/new.py"}),
+                ("rule for the full path", {".gitignore": "libs/\n/libs/kept/out/\n"}, "libs/kept", ["out/x", "new.py"], new),
+                ("rules below the top", {"pkg/.gitignore": "libs/\n*.log\n"}, "pkg/libs/kept", ["a.log", "new.py"], new),
+                ("rules in the folder", {".gitignore": "libs/\n", "libs/kept/.gitignore": "*.log\ncache/\n"}, "libs/kept",
+                 ["a.log", "cache/x", "new.py"], new),
+                ("rules in an ignored folder above", {".gitignore": "libs/\n", "libs/.gitignore": "*.log\n"}, "libs/kept",
+                 ["a.log", "new.py"], new),
+                ("rule for every folder", {".gitignore": "libs/*/\n"}, "libs/kept", ["new.py"], new),
+                ("rule for the lower folder too", {".gitignore": both}, "libs/kept", [*caches, "new.py"], new),
+                ("folder name with a pattern sign", {".gitignore": "libs/\n"}, "libs/[k]", ["new.py"], new),
+                ("rule for every file", {".gitignore": "*\n"}, "libs/kept", ["new.py"], new),
+                *((f"rule for all below: {rule}", {".gitignore": f"{rule}\n"}, "libs/kept", ["new.py", "gen/a"], {"gen": "gen/a", **new})
+                  for rule in ("libs/**", "libs/**/*", "**/*", "**", "/**")),
+                ("a new folder", {".gitignore": "libs/\n"}, "libs/kept", ["gen/a", "gen/b/c", "new.py"],
+                 {"gen": "gen/a, gen/b/c", **new})):
+            why = "a rule for every file ignores" if name.startswith(("rule for every file", "rule for all")) else "git ignores new files in"
+            with self.subTest(name):
+                project = self.project()
+                for path, text in rules.items():
+                    project.write(path, text)
+                project.write(f"{folder}/k.py", "one\n")
+                project.git("--literal-pathspecs", "add", "-f", *rules, f"{folder}/k.py")
+                project.commit()
+                project.capture("--repo", project.root / folder)
+                project.write(f"{folder}/k.py", "two\n")
+                for path in untracked:
+                    project.write(f"{folder}/{path}", "new\n")
+                code, lines = project.packet()
+                self.assertEqual((code, lines[2], lines[4:]), (0, "files: 1", [
+                    f"not copied: {folder}/{path}: {why} {folder}, so the diff lacks {what}"
+                    for path, what in missed.items()]), lines)
+
+    def test_new_folder_beside_no_tracked_file_has_one_line(self):
+        project = self.project()
+        project.write("libs/kept/k.py", "one\n")
+        project.git("add", "-f", "libs/kept/k.py")
+        project.commit()
+        project.capture("--repo", project.root / "libs/kept")
+        project.git("rm", "-q", "--cached", "libs/kept/k.py")
+        for name in "abc":
+            project.write(f"libs/kept/gen/{name}", "new\n")
+        code, lines = project.packet()
+        self.assertEqual((code, [line for line in lines if line.startswith("not copied")]), (0, [
+            f"not copied: libs/kept/{path}: git ignores new files in libs/kept, so the diff lacks {what}"
+            for path, what in (("gen", "gen/a, gen/b, gen/c"), ("k.py", "it"))]), lines)
+
     def unignored_repo(self, project):
         """A repo inside the project that no ignore rule covers."""
         project.write("vendor/kit/core.py", "core\n")
@@ -2460,6 +2558,45 @@ class SkipTest(ReviewCase):
 
 
 # --------------------------------------------------------------- check
+
+
+class IgnoredFolderCheckTest(ReviewCase):
+    def test_cache_below_a_rule_for_every_file_does_not_outdate_the_packet(self):
+        """Such a rule hides which files another rule names, so a cache looks like a new file."""
+        project = self.project()
+        project.write(".gitignore", "*\n!*.py\n__pycache__/\n")
+        project.write("lib/k.py", "one\n")
+        project.git("add", "-f", ".gitignore", "lib/k.py")
+        project.commit()
+        project.capture("--repo", project.root / "lib")
+        project.write("lib/k.py", "two\n")
+        project.write("lib/new.py", "in the packet\n")
+        code, lines = project.packet()
+        self.assertEqual((code, lines[4:]), (0, [
+            "not copied: lib/new.py: a rule for every file ignores lib, so the diff lacks it"]), lines)
+        folder = Path(lines[0].removeprefix("packet: "))
+        rows = [row.replace("src/app.py", "lib/k.py") for row in GOOD_ROWS]
+        (folder / "review.md").write_text(report(rows), encoding="utf-8")
+        project.write("lib/__pycache__/k.pyc", "a cache\n")
+        self.assertEqual(project.check(folder)[0], 0)
+
+    def test_new_file_after_the_packet_makes_it_outdated(self):
+        project = self.project()
+        project.write("libs/kept/k.py", "one\n")
+        project.git("add", "-f", "libs/kept/k.py")
+        project.commit()
+        project.capture("--repo", project.root / "libs/kept")
+        project.write("libs/kept/k.py", "two\n")
+        project.write("libs/kept/old.py", "in the packet\n")
+        folder = project.packed()
+        rows = [row.replace("src/app.py", "libs/kept/k.py") for row in GOOD_ROWS]
+        (folder / "review.md").write_text(report(rows), encoding="utf-8")
+        self.assertEqual(project.check(folder)[0], 0)
+        project.review.unlink()
+        project.write("libs/kept/late.py", "after the packet\n")
+        code, lines = project.check(folder)
+        reason = "the change is not the one that the packet holds, so build a new packet"
+        self.assertEqual((code, lines[0]), (4, f"refused: {reason} (different now: libs/kept/late.py)"), lines)
 
 
 class CheckTest(ReviewCase):

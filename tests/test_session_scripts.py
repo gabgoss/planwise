@@ -25,6 +25,7 @@ ENTRY = "import argparse\n"
 JSON_KEYS = {"scanned", "missing", "not_a_repo", "ignored", "auto_capture", "scripts"}
 ROW_KEYS = {
     "path", "root", "lines", "bytes", "mtime", "first_line", "flags", "reusable_shaped", "attached",
+    "attached_changed",
 }
 
 
@@ -748,6 +749,7 @@ class TestOutput(_TreeBase):
         self.assertEqual(row, {
             "path": "scratch/a.py", "root": str(self.scratch), "lines": 4, "bytes": 37,
             "first_line": "Count things.", "flags": ["argparse"], "reusable_shaped": True, "attached": None,
+            "attached_changed": False,
         })
 
     def test_the_table_row(self):
@@ -1033,6 +1035,178 @@ class TestConfig(_ConfigBase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("REFUSED: cannot read the config", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+
+
+class TestCaptureRecord(_ConfigBase):
+    """The lessons and their records come from the real `lesson_scripts.py`."""
+
+    def setUp(self):
+        super().setUp()
+        self.yaml = self.config(self.dirs_line(self.scratch.as_posix()))
+        self.script = self.write(self.scratch / "a.py", "import argparse  # one\n")
+
+    def lesson_scripts(self, lesson, *args):
+        result = self.run_cli(
+            "--config", self.yaml, "--lesson", lesson, *args, script=SCRIPTS_DIR / "lesson_scripts.py"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def capture(self, lesson, script):
+        path = self.write(self.lessons / f"{lesson}-A.md", f"---\nid: {lesson}\ntitle: A\nstatus: captured\n---\n\nText.\n")
+        self.lesson_scripts(lesson, "--attach", script)
+        return path
+
+    def attached(self):
+        """{path: (lesson, changed)}, after a check that the table says the same."""
+        rows = self.run_json("--config", self.yaml)["scripts"]
+        cells = [
+            line.split(" | ")[-1].removesuffix(" |")
+            for line in self.run_cli("--config", self.yaml).stdout.splitlines() if line.startswith("| ")
+        ][1:]
+        expected = [f"{row['attached'] or '-'}{' (changed)' * row['attached_changed']}" for row in rows]
+        self.assertEqual(cells, expected)
+        return {row["path"]: (row["attached"], row["attached_changed"]) for row in rows}
+
+    def test_an_edited_script_names_its_lesson_as_changed(self):
+        self.write(self.scratch / "other.py", "import argparse  # other\n")
+        self.capture("LL-001", self.script)
+        other = ("scratch/other.py", (None, False))
+        self.assertEqual(self.attached(), dict([("scratch/a.py", ("LL-001", False)), other]))
+        self.write(self.script, "import argparse  # two\n")
+        self.assertEqual(self.attached(), dict([("scratch/a.py", ("LL-001", True)), other]))
+        self.assertIn("| LL-001 (changed) |", self.run_cli("--config", self.yaml).stdout)
+
+    def test_the_newest_lesson_of_a_path_is_named(self):
+        for number in range(1, 4):
+            self.write(self.script, f"import argparse  # {number}\n")
+            self.capture(f"LL-{number:03d}", self.script)
+        self.write(self.script, "import argparse  # new\n")
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-003", True)})
+        self.write(self.script, "import argparse  # 2\r\n")
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-002", False)})
+
+    def test_equal_content_comes_before_an_equal_path(self):
+        moved = self.write(self.scratch / "b.py", "import argparse  # b\n")
+        self.capture("LL-001", self.script)
+        self.capture("LL-002", moved)
+        self.write(moved, self.script.read_bytes())
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-001", False), "scratch/b.py": ("LL-001", False)})
+
+    def test_a_record_comes_before_a_stored_folder(self):
+        self.write(self.lessons / "LL-001-Old.md", "lesson\n")
+        self.write(self.lessons / "Scripts" / "LL-001" / "a.py", self.script.read_bytes())
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-001", False)})
+        self.capture("LL-002", self.script)
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-002", False)})
+
+    def test_a_detached_script_still_names_its_lesson(self):
+        landed = self.write(self.scratch / "landed.py", "import argparse  # landed\n")
+        self.capture("LL-001", self.script)
+        path = self.capture("LL-002", landed)
+        self.lesson_scripts("LL-001", "--detach", "--discard")
+        path.write_bytes(path.read_bytes().replace(b"status: captured", b"status: applied"))
+        self.lesson_scripts("LL-002", "--detach")
+        (self.lessons / "Archive").mkdir()
+        path.rename(self.lessons / "Archive" / path.name)
+        self.assertEqual(list((self.lessons / "Scripts").glob("LL-*")), [])
+        self.assertEqual(
+            self.attached(), {"scratch/a.py": ("LL-001", False), "scratch/landed.py": ("LL-002", False)}
+        )
+        self.write(landed, "import argparse  # edited\n")
+        self.assertEqual(self.attached()["scratch/landed.py"], ("LL-002", True))
+
+    def test_a_lesson_that_cannot_be_read_is_named_and_the_others_count(self):
+        self.capture("LL-002", self.script)
+        broken = self.write(self.lessons / "LL-001-Broken.md", b"---\nid: LL-001\ntitle: \xff\n---\n")
+        result = self.run_cli("--config", self.yaml)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, f"UNREADABLE: {broken}\n")
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-002", False)})
+
+    def test_a_record_line_in_another_form_is_named(self):
+        other = self.write(self.scratch / "b.py", "import argparse  # b\n")
+        path = self.capture("LL-001", self.script)
+        self.lesson_scripts("LL-001", "--attach", other)
+        self.lesson_scripts("LL-001", "--detach", "--discard")
+        self.assertEqual(self.run_cli("--config", self.yaml).stderr, "")
+        path.write_bytes(path.read_bytes().replace(b" a.py", b" a.py # note"))
+        self.assertEqual(self.run_cli("--config", self.yaml).stderr, f"BAD RECORD: {path}\n")
+        self.assertEqual(self.attached(), {"scratch/a.py": (None, False), "scratch/b.py": ("LL-001", False)})
+
+    def test_a_record_behind_a_damaged_fence_is_named(self):
+        path = self.capture("LL-001", self.script)
+        path.write_bytes(path.read_bytes().replace(b"\n---\n", b"\n--- \n"))
+        self.assertEqual(self.run_cli("--config", self.yaml).stderr, f"BAD RECORD: {path}\n")
+
+    def test_the_check_reports_each_record_that_the_listing_calls_bad(self):
+        path = self.capture("LL-001", self.script)
+        self.lesson_scripts("LL-001", "--detach", "--discard")
+        good = path.read_bytes().replace(b"\r\n", b"\n")
+        key, status, fence, bom = b"captured-scripts:", b"status: captured", b"\n---\n\nText.", b"\xef\xbb\xbf"
+        record = good[good.index(key):good.index(fence)]
+        item = record.split(b"- ")[1]
+        single = good.replace(item, b"'" + item + b"'")
+        none = good.replace(record + b"\n", b"")
+        indented = good.replace(key, b"  " + key)
+        bad = {
+            "space before the colon": good.replace(key, b"captured-scripts :"),
+            "double-quoted key": good.replace(key, b'"captured-scripts":'),
+            "single-quoted key": good.replace(key, b"'captured-scripts':"),
+            "indented key": indented,
+            "key line lost": good.replace(key + b"\n", b""),
+            "closing fence lost": good.replace(fence, b"\n\nText."),
+            "closing fence lost, indented key": indented.replace(fence, b"\n\nText."),
+            "byte order mark, indented key": bom + indented,
+            "empty status, quoted key": good.replace(status, b"status:").replace(key, b'"captured-scripts":'),
+            "comment behind an entry": good.replace(b" a.py", b" a.py # note"),
+            "misspelled key": good.replace(key, b"captured-script:"),
+            "misspelled key, single quotes": single.replace(key, b"captured-script:"),
+            "quoted key, inline list": good.replace(record, b'"captured-scripts": [' + item + b"]"),
+        }
+        fine = {
+            "no record": none,
+            "no record, byte order mark": bom + none,
+            "no record, empty status": none.replace(status, b"status:"),
+            "no frontmatter": b"Text.\n",
+        }
+        self.assertNotIn(b"captured", none.replace(status, b""))
+        for name, data in {"good record": good, **bad, **fine}.items():
+            with self.subTest(name):
+                self.assertEqual(data == good, name == "good record")
+                path.write_bytes(data)
+                listing = self.run_cli("--config", self.yaml)
+                check = self.run_cli("--config", self.yaml, "--check", script=SCRIPTS_DIR / "lesson_scripts.py")
+                lines = check.stdout.splitlines()
+                if name in bad:
+                    self.assertEqual(listing.stderr, f"BAD RECORD: {path}\n")
+                    self.assertEqual((check.returncode, len(lines)), (1, 2), check.stdout)
+                    self.assertIn("LL-001", lines[0])
+                else:
+                    self.assertEqual(listing.stderr, "")
+                    self.assertEqual((check.returncode, len(lines)), (0, 1), check.stdout)
+
+    def test_a_config_leaves_the_encoding_of_the_console(self):
+        self.write(self.script, "# caf\u00e9 \u2192\n")
+        gone = self.tmp / "gone-\u2192"
+        self.lessons.mkdir()
+        result = self.run_cli(
+            "--config", self.yaml, "--scratchpad", gone, PYTHONIOENCODING="ascii", PYTHONUTF8="0"
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("gone-?\n", result.stdout)
+        self.assertIn("# caf? ?", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_an_archive_that_cannot_be_listed_is_named(self):
+        self.capture("LL-001", self.script)
+        archive = self.write(self.lessons / "Archive", "no folder\n")
+        self.assertEqual(self.run_cli("--config", self.yaml).stderr, f"UNREADABLE: {archive}\n")
+        self.assertEqual(self.attached(), {"scratch/a.py": ("LL-001", False)})
+        archive.unlink()
+        archive.mkdir()
+        with locked_folder(archive) as held:
+            if held:
+                self.assertEqual(self.run_cli("--config", self.yaml).stderr, f"UNREADABLE: {archive}\n")
 
 
 class TestSession(_ConfigBase):

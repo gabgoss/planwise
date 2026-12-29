@@ -411,7 +411,7 @@ Enumerate the script files this session wrote before drafting anything:
 python "{plugin_root}/scripts/session_scripts.py" --config "{planwise_root}/config.yaml" --session "{session id}" --scratchpad "{session scratchpad}" --project-root "{project root}"
 ```
 
-`{session scratchpad}` is the `Scratchpad directory:` line of the environment block. `{session id}` is the current session id, as the skill's Argument Forwarding table shows it. The `--config` flag adds the folders of `lessons.script_dirs`, and `--session` fills the `{session}` part of an entry. Add a second `--project-root` for a nested repository this session wrote in. `MISSING:` means nothing was written there; continue. `REFUSED` with no table means that the script could not read the config: fix it and run the command again. Skip a row whose `Attached` column names a lesson: an earlier pass captured it. Skip a file that the session made as a deliverable, such as an output of a task or of a backlog item: it stays in the project. Never capture a script while it holds a credential, because the attached copy is committed. The `secret` flag marks the common forms only, so read each script before you attach it. Present the other rows and classify each one:
+`{session scratchpad}` is the `Scratchpad directory:` line of the environment block. `{session id}` is the current session id, as the skill's Argument Forwarding table shows it. The `--config` flag adds the folders of `lessons.script_dirs`, and `--session` fills the `{session}` part of an entry. Add a second `--project-root` for a nested repository this session wrote in. `MISSING:` means nothing was written there; continue. `REFUSED` with no table means that the script could not read the config: fix it and run the command again. `BAD RECORD:`, or `UNREADABLE:` with the path of a lesson file or folder, means that a captured script may show no lesson: repair the lesson and run the command again. An unattended run captures nothing then, and names the lesson and the reusable-shaped scripts in the summary. Skip a row whose `Attached` column holds only a lesson id: an earlier pass captured it. `LL-NNN (changed)` marks a script that LL-NNN was captured from and that changed since. An unattended run skips such a row too, and names it in the summary. In a session with the user, present it with the other rows: a kept one becomes a new lesson. Skip a file that the session made as a deliverable, such as an output of a task or of a backlog item: it stays in the project. Never capture a script while it holds a credential, because the attached copy is committed. The `secret` flag marks the common forms only, so read each script before you attach it. Present the other rows and classify each one:
 
 | Class | Meaning | Action |
 |---|---|---|
@@ -505,7 +505,7 @@ If skipped, discard the draft. No file is written.
 
 ## Lesson Status Lifecycle
 
-Lessons graduate through a branching set of six statuses. The value list is declared once, as `lesson_statuses:` in `config.yaml` beside the backlog `statuses:` (declarative — the workflows below match the literals as written; the template's comment records the decision):
+Lessons graduate through a branching set of seven statuses. The value list is declared once, as `lesson_statuses:` in `config.yaml` beside the backlog `statuses:` (declarative — the workflows below match the literals as written; the template's comment records the decision):
 
 ```
                   ┌─ single-lesson promote / already-landed ──────────────────────┐
@@ -520,6 +520,8 @@ Lessons graduate through a branching set of six statuses. The value list is decl
    orphaned ─→ promoted    (re-bundled into a new owning item)
 
    documented | orphaned ─→ superseded    (a newer lesson replaces it; user-directed)
+
+   documented | promoted | orphaned ─→ discarded    (its owner closed with the decision not to land it; final)
 ```
 
 - `documented → applied | rule` directly: single-lesson promote, or a lesson already landed at capture time (capture and landing simultaneous; never enters `promoted`).
@@ -527,6 +529,7 @@ Lessons graduate through a branching set of six statuses. The value list is decl
 - `promoted → applied | rule`: curate `--phase=promote`, when its content is verified present in the destination artifact (landing).
 - `promoted → orphaned`: the owning backlog item closed without this content ever landing, and no other live item owns it.
 - `orphaned → promoted`: re-bundled into a new owning backlog item.
+- `documented | promoted | orphaned → discarded`: the owning backlog item closed with the decision not to land the lesson. The state is final. Set it with `scripts/flip_lesson_status.py`.
 - `documented | orphaned → superseded`: a newer lesson replaces it, and the user directs the change. Follow [the supersede procedure](../references/lessons-curate-workflow.md#46-supersede-a-lesson-user-directed).
 
 | Status | Meaning |
@@ -537,6 +540,7 @@ Lessons graduate through a branching set of six statuses. The value list is decl
 | `applied` | Lesson has been manually applied in practice (proven useful) |
 | `rule` | Lesson promoted to a Claude Code artifact |
 | `superseded` | Replaced by a newer lesson that its `superseded-by:` key names. |
+| `discarded` | Owner closed with the decision not to land it. Final and archived, so no promotion pass takes it up again. `promoted-to:` names the item that records the decision. |
 
 The fifth status, `orphaned`, covers content that was fully captured into an owning backlog item, but where that item closed without the content ever landing and no other live item owns it. `orphaned` is a work-surfacing state, not a resting one — it sorts ahead of `documented` in the next batch-promotion scope resolution rather than hiding inside `documented`. Pair it with an `owner-anomaly:` frontmatter key carrying the evidence: which owner closed, what grep proved the content absent, and the date.
 

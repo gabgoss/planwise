@@ -101,8 +101,9 @@ The value list is declared in `config.yaml` as `lesson_statuses:` (beside the ba
 | `rule` | Lesson promoted to a `.claude/` artifact |
 | `orphaned` | Content was fully captured into an owning item that has since closed without landing it, and no live item currently owns it. Work-surfacing: resurfaces ahead of `documented` in the next promotion pass. |
 | `superseded` | Replaced by a newer lesson that its `superseded-by:` key names. Routed to an Archive shard, never the hub. Only a `documented` or `orphaned` lesson takes it. A `promoted`, `applied` or `rule` lesson keeps its status. |
+| `discarded` | The owning backlog item closed with the decision not to land the lesson. The state is final. Routed to an Archive shard, never the hub. Only a `documented`, `promoted` or `orphaned` lesson takes it. `promoted-to:` names the item that records the decision. |
 
-`applied` and `rule` are the two terminal ("landed") statuses; they differ only in *what kind* of artifact absorbed the lesson, never in which pointer field records it — see Pointer Fields below, where `applied-as:` is the single artifact pointer for both.
+`applied` and `rule` are the two terminal ("landed") statuses; they differ only in *what kind* of artifact absorbed the lesson, never in which pointer field records it — see Pointer Fields below, where `applied-as:` is the single artifact pointer for both. `discarded` is final but not landed, so it takes no `applied-as:` value and no promotion-log row.
 
 ## Quick Reference
 
@@ -129,7 +130,7 @@ Adapted from the seed for the generated shape — the `Create new lesson` row no
 
 ## Archive
 
-A lesson is moved to `Archive/` when **fully captured** — either single-promote (→ `applied`/`rule`) or promote-batch (→ `promoted`). Archived lessons remain searchable via `/lessons <terms>` (search globs recurse into `Archive/`). A lesson's `Scripts/LL-{NNN}/` folder does not move with the lesson. Its paths are relative to `{lessons_dir}`, so they stay valid from either directory.
+A lesson is moved to `Archive/` when **fully captured** — either single-promote (→ `applied`/`rule`) or promote-batch (→ `promoted`). A `discarded` lesson moves there too. Archived lessons remain searchable via `/lessons <terms>` (search globs recurse into `Archive/`). A lesson's `Scripts/LL-{NNN}/` folder does not move with the lesson. Its paths are relative to `{lessons_dir}`, so they stay valid from either directory.
 
 **Location:** `{lessons-dir}/Archive/`
 
@@ -247,7 +248,15 @@ The question applies the principle in the section "A Rule Is Not a Control" of [
 
 ## Session Scripts
 
-A lesson captured from a session's helper script carries the script under `{lessons_dir}/Scripts/LL-{NNN}/` and lists it in its `scripts:` field. The folder is written by `scripts/lesson_scripts.py --attach`, proven by `--check`, and deleted by `--detach` when the lesson lands (`rule` or `applied`) or is superseded. `--attach` and `--detach` edit the `scripts:` field themselves, and nobody edits it by hand. `scripts/reconcile_lessons.py --renumber` gives a lesson a new id, and it moves the folder and rewrites the entries with it. Neither `--detach` nor `--renumber` touches an existing folder while any other lesson file cannot be read: repair that file first. Before a landing deletes the folder, each script, or the file that replaced it, exists at its destination. The folder stays through archive-on-capture. The index generator never reads the folder: discovery is non-recursive and `.md`-only, so a script file never scans as a lesson. `/planwise doctor` runs the check as an advisory stage.
+A lesson captured from a session's helper script carries the script under `{lessons_dir}/Scripts/LL-{NNN}/` and lists it in its `scripts:` field. The folder is written by `scripts/lesson_scripts.py --attach`, proven by `--check`, and deleted by `--detach` when the lesson lands (`rule` or `applied`), is superseded, or is discarded (`--detach --discard`). `--attach` and `--detach` edit the `scripts:` field themselves, and nobody edits it by hand. `scripts/reconcile_lessons.py --renumber` gives a lesson a new id, and it moves the folder and rewrites the entries with it. Neither `--detach` nor `--renumber` touches an existing folder while any other lesson file cannot be read: repair that file first. Before a landing deletes the folder, each script, or the file that replaced it, exists at its destination. The folder stays through archive-on-capture. The index generator never reads the folder: discovery is non-recursive and `.md`-only, so a script file never scans as a lesson. `/planwise doctor` runs the check as an advisory stage.
+
+The `captured-scripts:` field is the record of what was captured, and it outlives the stored file. It holds one entry per captured script, `{content digest} {source digest} {name}`:
+
+- **Content digest:** the first 16 hex characters of sha256 over the script's bytes, with each CRLF read as LF.
+- **Source digest:** the first 16 hex characters of sha256 over the normalized absolute path that the script came from. No path is stored.
+- **Name:** the file name of the script.
+
+`scripts/lesson_scripts.py --attach` is the one writer of `captured-scripts:`. It adds the entry in the same write as the `scripts:` entry, and it refuses a record that holds a line in another form. `--detach` leaves the record, also with `--discard`. Nobody edits it by hand. `--renumber` needs no edit of it, because an entry holds no lesson id. `scripts/capture_record.py` reads the record. `scripts/session_scripts.py` matches each script of a session with the records of all lessons, so a script keeps its lesson after a detach, and an edited one still names it. `--check` compares the record with the stored files too: it reports a line in another form (`bad-record`), a listed file with no entry (`unrecorded-file`) and a listed file whose content no entry of its name holds (`record-mismatch`). When the damage makes the lesson itself unreadable, `--check` prints one `UNREADABLE` line for the lesson instead.
 
 ## Title Cap
 

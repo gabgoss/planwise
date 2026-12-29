@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 from flip_lesson_status import main
+from lessons_index_scan import undeclared_status_fix
 
 CONFIG_YAML_FIXTURE = (
     b'project:\n'
@@ -58,6 +59,8 @@ CONFIG_YAML_FIXTURE = (
     b'- applied\n'
     b'- rule\n'
     b'- orphaned\n'
+    b'- superseded\n'
+    b'- discarded\n'
 )
 
 
@@ -590,6 +593,78 @@ class TestSupersededFlipOnlyFromHubStatuses(FlipLessonStatusTestCase):
         self.assertIn("check its status: line by hand", out)
         self.assertNotIn("keeps its status", out)
         self.assertEqual(target.read_bytes(), before)
+
+
+class TestDiscardedFlip(FlipLessonStatusTestCase):
+    """`discarded` records a rejected lesson. Only a lesson nobody used yet can
+    take it, and no flip leaves it. A target the project does not declare is
+    refused, because the index generator refuses a lesson at that status. Each
+    refusal asserts its own text, since other refusals also exit 1."""
+
+    def _flip(self, number: int, status: str, want: str):
+        target = self.write_lesson(number, status)
+        before = target.read_bytes()
+        map_file = self._write_map(f"LL-{number:03d}: {want}\n")
+        code, out = self._run_main(self._argv(map_file))
+        return target, before, code, out
+
+    def test_an_unused_lesson_flips_to_discarded(self):
+        for number, status in enumerate(("documented", "promoted", "orphaned"), 240):
+            with self.subTest(status=status):
+                target, _before, code, out = self._flip(number, status, "discarded")
+
+                self.assertEqual(code, 0)
+                self.assertIn(f"LL-{number:03d}: {status} -> discarded", out)
+                self.assertIn(b"status: discarded\n", target.read_bytes())
+
+    def test_a_used_or_unrecognized_lesson_is_not_discarded(self):
+        for number, status in enumerate(("rule", "applied", "superseded", "draft"), 245):
+            with self.subTest(status=status):
+                target, before, code, out = self._flip(number, status, "discarded")
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"REFUSED: will not flip {status!r} -> 'discarded'", out)
+                self.assertIn("only a documented, promoted or orphaned lesson", out)
+                self.assertEqual(target.read_bytes(), before)
+
+    def test_a_discarded_lesson_never_changes_status(self):
+        wanted = ("orphaned", "promoted", "documented", "applied", "rule", "superseded")
+        for number, want in enumerate(wanted, 250):
+            with self.subTest(want=want):
+                target, before, code, out = self._flip(number, "discarded", want)
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"REFUSED: will not flip 'discarded' -> {want!r}", out)
+                self.assertIn("a discarded lesson is final", out)
+                self.assertEqual(target.read_bytes(), before)
+
+    def test_discarded_to_discarded_is_a_skip(self):
+        target, before, code, out = self._flip(257, "discarded", "discarded")
+
+        self.assertEqual(code, 0)
+        self.assertIn("already discarded", out)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_an_undeclared_target_is_refused_and_names_the_config_line(self):
+        self.config_path.write_bytes(CONFIG_YAML_FIXTURE.replace(b"- discarded\n", b""))
+
+        target, before, code, out = self._flip(258, "documented", "discarded")
+
+        self.assertEqual(code, 1)
+        self.assertIn("REFUSED: 'discarded' is not a declared lesson status", out)
+        self.assertIn(undeclared_status_fix("discarded"), out)
+        self.assertIn("`- discarded` under `lesson_statuses:`", out)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_a_config_without_the_list_accepts_every_shipped_status(self):
+        self.config_path.write_bytes(CONFIG_YAML_FIXTURE.split(b"lesson_statuses:")[0])
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            target, _before, code, _out = self._flip(259, "documented", "discarded")
+
+        self.assertEqual(code, 0)
+        self.assertIn("declares no lesson_statuses", err.getvalue())
+        self.assertIn(b"status: discarded\n", target.read_bytes())
 
 
 class TestF5IndexNeverTouchedAndRegenerateCommandPrinted(FlipLessonStatusTestCase):
