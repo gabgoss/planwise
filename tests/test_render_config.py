@@ -129,6 +129,48 @@ def test_template_holds_an_empty_test_command_after_lint(tmp_path):
     assert names.index("test") == names.index("lint") + 1
 
 
+def repo_errors(config):
+    errors = []
+    sp._lint_repos(config, errors)
+    return errors
+
+
+def test_template_holds_an_empty_repos_list_behind_build_commands(tmp_path):
+    config = real_config(tmp_path)
+    assert config["repos"] == []
+    names = list(config)
+    assert names.index("repos") == names.index("build_commands") + 1
+    assert repo_errors(config) == []
+
+
+def test_a_config_without_repos_gives_no_error(tmp_path):
+    path = copy_template(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert text.count("\nrepos: []\n") == 1
+    path.write_text(text.replace("\nrepos: []\n", "\n"), encoding="utf-8")
+    config = config_loader.load_config(config_path=path)
+    assert "repos" not in config
+    assert repo_errors(config) == []
+
+
+@pytest.mark.parametrize("has_yaml", [True, False], ids=["pyyaml", "fallback"])
+def test_the_commented_repos_example_is_a_correct_entry(tmp_path, monkeypatch, has_yaml):
+    if has_yaml:
+        pytest.importorskip("yaml")
+    monkeypatch.setattr(config_loader, "HAS_YAML", has_yaml)
+    path = copy_template(tmp_path)
+    head, tail = path.read_text(encoding="utf-8").split("\nrepos: []\n")
+    example, rest = tail.split("\n\n", 1)
+    lines = example.split("\n")
+    assert all(line.startswith("#  ") for line in lines)
+    block = "\n".join(line[1:] for line in lines)
+    path.write_text(f"{head}\nrepos:\n{block}\n\n{rest}", encoding="utf-8")
+    config = config_loader.load_config(config_path=path)
+    assert len(config["repos"]) == 1
+    assert set(config["repos"][0]) == set(sp.REPO_KEYS["repos"])
+    assert repo_errors(config) == []
+
+
 PY_ROW_FILL = "| `.py` | `<!-- FILL: {per_type_lint_cmd} --> {run:py_path}` |"
 
 

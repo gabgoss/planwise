@@ -1451,9 +1451,9 @@ def test_every_caller_lints_at_the_config_root(tmp_path, outside, monkeypatch, c
     root, config, spec = outside
     seen, real = [], sp.lint_spec
 
-    def spy(spec, templates_dir=TEMPLATES, project_root=None):
+    def spy(spec, templates_dir=TEMPLATES, project_root=None, config=None, notes=None):
         seen.append(project_root)
-        return real(spec, templates_dir, project_root)
+        return real(spec, templates_dir, project_root, config=config, notes=notes)
 
     monkeypatch.setattr(sp, "lint_spec", spy)
     main = pb.main if command == "keys" else sp.main

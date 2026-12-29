@@ -69,6 +69,7 @@ from lint_verification_gates import (
     _PLUGIN_ROOT,
     ALLOWED_EXECUTABLES,
     _count_line_and_occurrence_totals,
+    _holds_slot,
     _lint,
     coverage_line,
     extract_commands,
@@ -732,6 +733,144 @@ class TestPlaceholderInsideQuotedSpan(unittest.TestCase):
         self.assertEqual(len(after_gates), 1)
         self.assertTrue(after_gates[0].is_placeholder)
         self.assertEqual(findings, [])
+
+
+class TestShellTextIsNoSlot(unittest.TestCase):
+    """Shell text that can run as typed holds no template slot, although it
+    holds braces or angle brackets. A real slot of each form stays one."""
+
+    def test_shell_text_holds_no_slot(self):
+        for command in (
+            "awk '{print $1}' a.txt",
+            "awk '/x/{n++} END{print n+0}' a.py",
+            "python -c \"print({'a': 1})\"",
+            "sort <in.txt >out.txt",
+            "jq '{a: .b}' f.json",
+            "xargs -I{} echo {}",
+            "git rev-parse HEAD^{commit}",
+            "awk 'NR==1{print} /x/{exit 1}' a.txt",
+            'python -c "print({a for a, b in rows})"',
+            "wc -l <a.md 2>err.txt",
+            "git log @{u}..HEAD",
+            "awk '{ n++ } END { print n }' a.txt",
+            "awk '{max=NR}' a.txt",
+            "awk '{s=0; n=0}' a.txt",
+            "awk '{s+=n}' a.txt",
+            "awk '{seen[x]++}' a.txt",
+            "awk '{if (NR==1) next}' a.txt",
+            "awk 'END{for (s in seen) printf s}' a.txt",
+            "awk '{gsub(/a/,\"b\"); print}' a.txt",
+            "awk '{print \"a b\" n}' a.txt",
+            "jq '{a: .b | length}' f.json",
+            "jq '{role: \"user\"}' f.json",
+            r'python -c "print({\"a\": 1})"',
+            'python -c "print({f(a, b) for a, b in rows})"',
+            r"grep '\{path\}' a.txt",
+            r"grep -E '\{\w+\}' a.txt",
+            "echo {1..5}",
+            "Get-ChildItem | Where-Object { $_.Name -match $x }",
+            "jq '{a: 1, b: .c}' f.json",
+            'python -c "print({k: v for k, v in rows})"',
+            "parallel echo {.} {/} {//} {/.}",
+            "{ ls a; ls b; } | wc -l",
+            "sort <in >out",
+            "sort <in.txt > out.txt",
+            "sort <in.txt >>out.txt",
+            'sort <in.txt >"$out"',
+            "wc -l <a.md 2>&1",
+            "wc -l <a.md 2>/dev/null",
+            "wc -l <a.md 2>/tmp/err.txt",
+            "find src -name '*.md' -exec wc -l {} +",
+            "python -c \"print({'a': x if x else 0})\"",
+            r"grep -oE '\{[^}]+\}' a.txt",
+            "wc -l <a.md 2> err.txt",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(_holds_slot(command))
+
+    def test_a_slot_of_each_form_is_still_a_slot(self):
+        for command in (
+            "cat {path}",
+            "grep <pattern> a.txt",
+            "grep '{path}' a.txt",
+            "grep '<pattern>' a.txt",
+            "grep '^{line}$' a.txt",
+            "wc -l {run:task_file}",
+            "wc -l {this session's paths}",
+            "wc -l {9 files}",
+            "wc -l {files...}",
+            "wc -l {...}",
+            "ls Session-{NN+1}",
+            r"grep '{PASS \| FAIL}' a.txt",
+            "wc -l <the paths of step 1>",
+            "awk '{print $1}' {path}",
+            "wc -l {…}",
+            "cat {names[XX]}",
+            "cat {names[XX][YY]}",
+            "cat {/abs/path}",
+            "cat {~/notes}",
+            "cat {*.md}",
+            "cat {.claude path}",
+            "cat {§3 path}",
+            "cat { path }",
+            "cat {path: the key file}",
+            "cat {print the path}",
+            "wc -l {the file for x in y}",
+            "cat <plan file >",
+            "cat <path >",
+            "cat <docs/file 2>",
+            "cat <step 2>/x.md",
+            "cat <Session 1>.md",
+            "cat {names[XX].path}",
+            "cat {task.files[0]}",
+            "cat {file [optional]}",
+            "cat {path or file; one}",
+            "cat {the $HOME path}",
+            "cat {(optional) path}",
+            "cat {the item's `x` rows}",
+            "cat {--flag}",
+            "cat {@file}",
+            r"cat {C:\path}",
+            "cat {file=path}",
+            "cat {files for step in plan}",
+            "cat {path: .claude file}",
+            "cat {print task-file path}",
+            "cat {exit code}",
+            "ls Session-{next}/a.md",
+            "wc -l {exit}",
+            "cat {print path}",
+            "cat {}",
+            "cat {???}",
+            "ls Session-{NN=01}",
+            "cat {step: 3}",
+            "cat {path: \"the key file\"}",
+            "cat {this one; that one;}",
+            "cat {path $1}",
+            "cat {C:\\dir\\}",
+            "cat <docs/Session 1>/x.md",
+            "grep '{print the path}' a.txt",
+            "grep '{path: the key file}' a.txt",
+            "grep '{the file for x in y}' a.txt",
+            "grep '{a limit of $20}' a.txt",
+            "grep '{if (the file exists) use path=x}' a.txt",
+            "grep '{total += the count}' a.txt",
+            "grep '{\"path\": the key file}' a.txt",
+            "grep '{a: 1, b: the path}' a.txt",
+            "grep '{\"the plan file\"}' a.txt",
+            "grep '{exit code}' a.txt",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(_holds_slot(command))
+
+    def test_a_slot_inside_shell_text_is_still_a_slot(self):
+        for command in (
+            "{ git -C <repo> diff --name-only <base-sha> -- <paths>; git status; } | sort -u | wc -l",
+            "awk '{print $<column>}' a.txt",
+            "jq '{a: <expr>}' f.json",
+            "wc -l <{path}/a.md 2>err.txt",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(_holds_slot(command))
 
 
 class TestPluginRootGateIsLinted(unittest.TestCase):
