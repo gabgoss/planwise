@@ -2138,6 +2138,23 @@ def test_a_command_names_the_file_that_has_the_name(orchard):
     assert len(errors()) == 1
 
 
+def test_a_folder_covers_an_output_below_it_with_its_own_name(orchard):
+    for folder in ("web", "docs/web"):
+        (orchard.root / folder).mkdir()
+    up = {"site": sp.Site(orchard.root, None, []), "plan": {}, "sprint": {}, "session": {}, "folder": None}
+    for command, path, named in (
+            ("grep -r x web", "web/web/", True), ("grep -r x web", "web/web", True), ("grep -r x web", "web/a.md", True), ("grep -r x web", "web/sub/web/", True),
+            ("grep -r x docs/web", "docs/web/docs/web", True), ("grep -r x web", "docs/web/", False), ("grep -r x web", "docs/web/a.md", True), ("grep -r x web", "webs/web", False)):
+        assert sp._names_file(command, path, up, above=True) == named, (command, path)
+        assert not sp._names_file(command, path, up), (command, path)
+
+    def change(task):
+        task["outputs"][0]["path"] = "web/web/"
+        task["criteria"][0]["checks"][0].pop("proves", None)
+        task["criteria"][0]["checks"][0]["command"] = "grep -r x web"
+    assert [e for e in _lint_in(orchard, _changed(1, change)) if "'proves'" in e] == []
+
+
 def _check_command(command):
     """The sample whose second task has a check with this command and no `proves`."""
     def change(task):
@@ -3459,6 +3476,21 @@ def test_an_option_with_a_value_hides_no_install(command, text, ok):
     assert len(errors) == (not ok), errors
 
 
+@pytest.mark.parametrize("command,refused", [
+    ("uv add evil", True), ("uv add --workspace evil", True), ("pnpm add --workspace evil", True), ("pnpm --workspace add evil", True), ("npm install --workspace web left-pad", False),
+    ("npm --workspace web install left-pad", False), ("npm install -w web left-pad", False), ("pnpm add -F web left-pad", False), ("npm install --workspace web evil", True),
+    ("conda install -C evil", True), ("mamba install -C evil", True), ("conda install -n web -c forge left-pad", False), ("dnf install -C evil", True), ("dnf -C install evil", True), ("yum install -C evil", True),
+    ("uv add -n evil", True), ("poetry add -n evil", True), ("npm install -n evil", True), ("cargo add -n evil", True), ("brew install -n evil", True), ("go install -n evil", True), ("dotnet add -n evil", True),
+    ("choco install -n evil", True), ("choco install -i evil", True), ("apk add -i evil", True), ("brew install -i evil", True), ("winget install -i evil", True), ("winget install --name evil", True),
+    ("pnpm update -i evil", True), ("yarn add -i evil", True), ("bun update -i evil", True), ("scoop install -i evil", True), ("make install -n evil", True), ("make install -i evil", True), ("make install -t evil", True),
+    ("pip install -i http://a -c b.txt -t web left-pad", False), ("gem install -n web -i web left-pad", False), ("apk add -t web left-pad", False), ("apt-get install -t stable -c b.txt left-pad", False),
+    ("uv pip install -i http://a -t web left-pad", False), ("uv add -c b.txt left-pad", False),
+])
+def test_an_option_without_a_value_hides_no_package(command, refused):
+    errors = [e for e in _run_errors(command, "Install left-pad.") if "installs, updates or removes" in e]
+    assert len(errors) == refused, errors
+
+
 def test_no_check_installs_a_package():
     _only(_check_with(0, 0, command="pip install src/orchard/parse.py"),
           _task_error(0, ".criteria[0].checks[0]: 'command' installs, updates or removes a package"))
@@ -3640,6 +3672,52 @@ WEB = {"repos": [{"path": ".", "forbids": ["go test *"]}, {"path": "web", "forbi
 def test_a_folder_option_names_the_folder_of_the_program(command, refused):
     errors = [e for e in _run_errors(command, config=WEB) if " matches `" in e]
     assert len(errors) == refused, errors
+
+
+OTHER = {"repos": [{"path": "other", "forbids": ["make *", "tar *", "just *", "npm *", "uv *", "uv publish", "poetry *", "cargo *", "cargo build"]}]}
+
+
+def _bars_in_other(command):
+    return len([e for e in _run_errors(command, config=OTHER) if " matches `" in e])
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("make build > other/log", True), ("make -C libs build > other/log", True), ("make -C libs build 2>> other/log", True), ("make -C libs build < other/list", True),
+    ("npm --prefix libs run build > other/log", True), ("env -C libs make build > other/log", True), ("cd other && make -C ../libs build > log", True), ("cd libs && make -C sub build > ../other/log", True),
+    ("make -C libs build > log", False), ("make -C libs build > libs/other/log", False), ("cd other && make -C ../libs build 2>&1", False), ("cd other && make -C ../libs build >/dev/null 2>&1", False),
+    ("cd other && make -C ../libs build > ../log", False), ("env -C libs bash -c 'make build > other/log'", False), ("env -C other bash -c 'make -C ../libs build > log'", True),
+    ("make -C libs build > $(cat other/name)", False),
+])
+def test_the_shell_opens_a_redirect_in_its_own_folder(command, refused):
+    assert _bars_in_other(command) == refused
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("tar -xf other/a.tar", True), ("tar -xf other/a.tar -C libs", True), ("tar -C libs -xf other/a.tar", True), ("tar -xzfother/a.tar -C libs", True), ("tar -x --file=other/a.tar -C libs", True),
+    ("tar -x -C libs --file other/a.tar", True), ("tar xf other/a.tar -C libs", True), ("tar xfC other/a.tar libs", True), ("cd other && tar -xf a.tar -C ../libs", True), ("cd other && tar xf a.tar -C ../libs", True),
+    ("tar -cf x.tar other/src -C libs b", True), ("tar -cf x.tar -C libs a -C ../other b", True), ("tar -xzC other -f a.tar", True), ("tar xfC a.tar other", True), ("tar -cf x.tar -C other a -C ../libs b", True),
+    ("tar -xf a.tar -C libs", False), ("tar -cf x.tar -C libs other/src", False), ("cd other && tar -xf ../a.tar -C ../libs", False), ("env -C libs tar -xf other/a.tar -C sub", False),
+    ("cd other && tar -xf - -C ../libs", False), ("tar -xvfC other", False), ("tar", False),
+    ("just -d libs -f other/justfile x", True), ("just --justfile=other/justfile --working-directory libs x", True), ("just -d libs -f justfile x", False), ("make -C libs -f other/Makefile x", False),
+])
+def test_a_program_opens_its_first_file_before_it_changes_the_folder(command, refused):
+    assert _bars_in_other(command) == refused
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("uv run x other/a.py", True), ("uv run --project tools x other/a.py", True), ("uv run --project other x", True), ("uv run --project=other x", True), ("uv --project other sync", True),
+    ("uv --directory other run x", True), ("uv --directory libs --project ../other run x", True), ("poetry -P tools run x other/a.py", True), ("poetry --project other run x", True), ("poetry -Pother run x", True),
+    ("poetry -C other run x", True), ("cargo --manifest-path=other/Cargo.toml test", True), ("cargo test --manifest-path other/Cargo.toml", True),
+    ("uv run --project tools x a.py", False), ("uv --directory libs --project other run x", False), ("uv --directory libs run x other/a.py", False), ("uv --project $(pwd) run x", False),
+    ("poetry -C libs run x other/a.py", False), ("cargo --manifest-path=libs/Cargo.toml test", False), ("npm --prefix other run x", True), ("npm --prefix libs run x other/a.js", False),
+])
+def test_an_option_that_selects_a_project_keeps_the_folder(command, refused):
+    assert _bars_in_other(command) == refused
+
+
+def test_a_pattern_sees_no_option_that_selects_a_project():
+    for command in ("uv --project other publish", "cargo --manifest-path=other/Cargo.toml build"):
+        assert _bars_in_other(command) == 2
 
 
 @pytest.mark.parametrize("command,powershell,refused", [

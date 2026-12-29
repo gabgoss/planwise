@@ -2380,9 +2380,16 @@ POWERSHELL_VALUES = re.compile(r"-(?:ex\w*|ep|w\w*|v\w*|inp\w*|if|o\w*|config\w*
 WRAPPER_FOLDERS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 WORKS_IN = {
     "make": ("-C", "--directory"), "gmake": ("-C", "--directory"), "ninja": ("-C",), "npm": ("-C", "--prefix"), "pnpm": ("-C", "--dir", "--prefix"),
-    "yarn": ("--cwd",), "bun": ("--cwd",), "uv": ("--directory", "--project"), "poetry": ("-C", "--directory", "-P", "--project"), "go": ("-C",),
+    "yarn": ("--cwd",), "bun": ("--cwd",), "uv": ("--directory",), "poetry": ("-C", "--directory"), "go": ("-C",),
     "cargo": ("-C",), "tar": ("-C", "--directory"), "just": ("-d", "--working-directory"),
 }
+# The options that only select a project, so the other paths still start from the folder of the caller.
+PROJECTS = {"uv": ("--project",), "poetry": ("-P", "--project"), "cargo": ("--manifest-path",)}
+# The options whose file a program opens before it changes its folder.
+OPENS_FIRST = {"tar": ("-f", "--file"), "just": ("-f", "--justfile")}
+# The letters of tar with a value, and a cluster of its letters in which `-C` or `-f` takes one.
+TAR_VALUES = "bCfFgHIKLNTVX"
+TAR_CLUSTER_RE = re.compile(rf"-([^\W{TAR_VALUES}]*)([Cf])(.*)", re.DOTALL)
 # Programs that set the variables named behind them, each with its options that take the next word as their value.
 SETTERS = {"read": _valued("dinNptu"), "mapfile": _valued("dnOsuCc"), "readarray": _valued("dnOsuCc"),
            **dict.fromkeys(("declare", "local", "typeset", "export", "readonly"))}
@@ -2441,14 +2448,15 @@ class Part:
     of git before it. `plain` is `bare` without the options that name a folder. `list` and `place` say which entry of
     which `CommandList` it is, where a word that closes a compound command stands beside the whole one, and `head` that
     it is a condition of a loop. `script` is 0 for the line itself, and `nested` marks a command of a substitution or
-    of `find -exec`. `folder` is where an option or an earlier `cd` lets it work. `before` and `after` are the operators
-    around it, and `behind` is the command in front of the parentheses that it follows.
+    of `find -exec`. `folder` is where an option or an earlier `cd` lets it work, and `shell` the folder of the shell,
+    which opens the redirects there. `named` holds (folder, path) for each other path that it names. `before` and
+    `after` are the operators around it, and `behind` is the command in front of the parentheses that it follows.
     """
 
     def __init__(self, script, nested, before="\n", behind=None):
-        self.words, self.typed, self.redirects, self.bare, self.front, self.plain = [], [], [], [], [], []
+        self.words, self.typed, self.redirects, self.bare, self.front, self.plain, self.named = [], [], [], [], [], [], []
         self.list, self.place, self.head = None, 0, False
-        self.script, self.nested, self.folder = script, nested, ""
+        self.script, self.nested, self.folder, self.shell = script, nested, "", ""
         self.before, self.after, self.behind = before, "\n", behind
 
 
@@ -2823,11 +2831,9 @@ class _Scanner:
     def finish(self, part):
         """Fill in the program, its folder and the names that it sets, and read the scripts that it runs."""
         part.bare, folder, part.front = _bare_words(part.words)
-        cwd = self.place[0][-1]
-        part.folder = _in_folder(cwd, folder) if folder else cwd
-        folders, part.plain = _work_folders(part.bare)
-        for folder in folders:
-            part.folder = _in_folder(part.folder, folder)
+        part.shell = self.place[0][-1]
+        begins = _in_folder(part.shell, folder) if folder else part.shell
+        part.folder, part.plain, part.named = _work_folders(part.bare, begins)
         if not self.quiet:
             self.names.update(_names_set(part))
         if self.depth >= self.DEEPEST or not part.bare:
@@ -2930,24 +2936,59 @@ def _options(words, valued, mixed=False):
                 next(rest, None)
 
 
-def _work_folders(bare):
-    """(the folders that the options of a program such as `make -C` name, the words without these options)."""
-    options = WORKS_IN.get(bare[0], ()) if bare else ()
-    if not options:
-        return [], bare
-    folders, kept, rest = [], bare[:1], iter(bare[1:])
+def _option_words(bare, valued):
+    """(option or "", its value, the words that both take) for the words behind a program. Only the options in `valued` take a value."""
+    rest, tar = iter(bare[1:]), bare[0] == "tar"
+    if tar and re.match(r"[^-]", "".join(bare[1:2])):  # the old form `tar xfC a.tar docs`: the values follow in the order of the letters
+        letters = next(rest)
+        yield "", None, [letters]
+        for letter in letters:
+            value = next(rest, None) if letter in TAR_VALUES else None
+            if value is not None:
+                yield f"-{letter}" if f"-{letter}" in valued else "", value, [value]
     for word in rest:
         name, equals, value = word.partition("=")
-        if word == "--":
-            kept += [word, *rest]
-        elif word in options:
-            value = next(rest, None)
-            folders += [value] if value and not value.live else []
-        elif (equals and name.startswith("--") and name in options) or (word[:2] in options and word[2:]):
-            folders += [value if name.startswith("--") else word[2:]] if not word.live else []
+        cluster = TAR_CLUSTER_RE.fullmatch(word) if tar else None
+        if cluster:
+            name, value = f"-{cluster[2]}", cluster[3]
+            if name == "-C" and cluster[1]:
+                yield "", None, [Word(f"-{cluster[1]}")]
+        elif word[:2] in valued:
+            name, value = word[:2], word[2:]
+        elif word == "--" or name not in valued or not name.startswith("--"):
+            yield "", None, [word]
+            if word == "--":
+                yield from (("", None, [operand]) for operand in rest)
+            continue
+        behind = next(rest, None) if not value and not equals else None
+        yield name, Word(value, word.outer) if behind is None else behind, [word] if behind is None else [word, behind]
+
+
+def _work_folders(bare, begins):
+    """(the folder in which a program works, its words without the options that name this folder or a project, the paths that it names).
+
+    `begins` is the folder in which the program starts. Each path stands as (the folder from which it counts, path). tar takes
+    its words in their order, so each `-C` holds for the words behind it only.
+    """
+    if not bare:
+        return begins, bare, []
+    works, projects, first = (table.get(bare[0], ()) for table in (WORKS_IN, PROJECTS, OPENS_FIRST))
+    folder, kept, named = begins, bare[:1], []
+    for option, value, typed in _option_words(bare, (*works, *projects, *first)):
+        if option in works:
+            to = _in_folder(folder, value) if value and not value.live else folder
+            folder = to if len(to) <= 1024 else folder  # a longer one comes from no real command
+            if bare[0] == "tar":
+                named.append((folder, ""))
+            continue
+        if option not in projects:
+            kept += typed
+        if option:
+            paths = [value] if value not in ("", "-") and not value.live else []
         else:
-            kept.append(word)
-    return folders, kept
+            paths = [word for word in typed if "/" in word and "://" not in word and not word.startswith("-") and not word.live]
+        named += [(begins if option in first else folder if bare[0] == "tar" else None, path) for path in paths]
+    return folder, kept, [(folder if start is None else start, path) for start, path in named]
 
 
 def _bare_words(words):
@@ -3114,10 +3155,15 @@ def _is_stream(sign, target):
     return target.startswith(">(") or (sign.endswith("&") and bool(re.fullmatch(r"\d+-?|-|\$\w+", target)))
 
 
+def _is_no_file(sign, target):
+    """A redirect goes to a stream or to the null device."""
+    return _is_stream(sign, target) or bool(re.match(r"/dev/|(?i:NUL|\$null)\b|$", target))
+
+
 def _replaces(part):
     """A command deletes or overwrites a path. `>>` adds to a file, and the null device is none."""
     for sign, target in part.redirects:
-        if re.fullmatch(r"\d*>[|&]?|&>", sign) and not _is_stream(sign, target) and not re.match(r"/dev/|(?i:NUL|\$null)\b|$", target):
+        if re.fullmatch(r"\d*>[|&]?|&>", sign) and not _is_no_file(sign, target):
             return True
     if not part.bare:
         return False
@@ -3141,11 +3187,15 @@ INSTALLERS = {"pip", "pip3", "pipx", "uv", "conda", "mamba", "poetry", "npm", "p
 INSTALL_WORDS = {"install", "i", "ci", "add", "sync", "uninstall", "remove", "update", "upgrade"}
 # Options of the installers with a value behind them, in front of the verb or behind it, and those of one program.
 FRONT_VALUES = {"-C", "--prefix", "--cwd", "--directory", "--dir", "--project", "--registry", "--index-url", "--python", "--proxy", "--log", "--cache",
-                "--cache-dir", "--loglevel", "--filter", "--workspace", "--userconfig", "--config-file", "--manifest-path"}
-OWN_VALUES = {"npm": {"-w"}, "pnpm": {"-F"}, "make": {"-f", "--file", "--makefile", "-I", "-o", "-W"}, "uv": {"--color", "-p"}, "cargo": {"--color", "--config", "-Z"},
+                "--cache-dir", "--loglevel", "--filter", "--userconfig", "--config-file", "--manifest-path"}
+OWN_VALUES = {"npm": {"-w", "--workspace"}, "pnpm": {"-F"}, "make": {"-f", "--file", "--makefile", "-I", "-o", "-W"}, "uv": {"--color", "-p"}, "cargo": {"--color", "--config", "-Z"},
               "poetry": {"-P"}, "claude": {"--plugin-dir", "--model", "--settings"}, **{name: {"-o", "--option", "-c", "-t", "--target-release"} for name in ("apt", "apt-get")}}
 # Options of the verb with a value that names no package.
 INSTALL_VALUES = FRONT_VALUES | {"-i", "--index-url", "--extra-index-url", "-c", "--constraint", "-t", "--target", "--prefix", "--registry", "-n", "--name", "--python"}
+# The names among them that take no value in one program, and `--name` of winget, whose value is the package.
+SWITCHES = {"conda": {"-C"}, "mamba": {"-C"}, "dnf": {"-C"}, "yum": {"-C"}, "npm": {"-n"}, "uv": {"-n"}, "poetry": {"-n"}, "cargo": {"-n"}, "dotnet": {"-n"},
+            "pnpm": {"-i"}, "yarn": {"-i"}, "bun": {"-i"}, "apk": {"-i"}, "scoop": {"-i"}, "brew": {"-i", "-n"}, "choco": {"-i", "-n"}, "go": {"-i", "-n"},
+            "make": {"-i", "-n", "-t"}, "winget": {"-i", "--name"}}
 
 
 def _installed(bare):
@@ -3156,13 +3206,13 @@ def _installed(bare):
         bare = bare[bare.index("-m") + 1:]
     if not bare or bare[0] not in INSTALLERS:
         return None
-    rest = bare[1:]
+    rest, own, switches = bare[1:], OWN_VALUES.get(bare[0], set()), SWITCHES.get(bare[0], set())
     while rest and (rest[0].startswith("-") or rest[0] in ("pip", "tool", "plugin", "global")):
-        valued = rest[0] in FRONT_VALUES or rest[0] in OWN_VALUES.get(bare[0], ())
-        del rest[:2 if valued else 1]
+        del rest[:2 if rest[0] in (FRONT_VALUES | own) - switches else 1]
     if not rest or rest[0] not in INSTALL_WORDS or (bare[0] == "make" and rest[0] != "install"):
         return None
-    names = [word for k, word in enumerate(rest[1:], 1) if not word.startswith("-") and not word.live and rest[k - 1] not in INSTALL_VALUES]
+    valued = (INSTALL_VALUES | own) - switches
+    names = [word for k, word in enumerate(rest[1:], 1) if not word.startswith("-") and not word.live and rest[k - 1] not in valued]
     return [name for word in names if re.search(r"\w", name := re.split(r"(?<=.)[=<>~!@\[;]", posixpath.basename(word.rstrip("/")))[0])]
 
 
@@ -3256,17 +3306,16 @@ def _bars(command, row, up):
             found += [(pattern, str(item.get("id"))) for pattern in hits(item["forbids"], [part for script in scripts for part in script])]
 
     folder = next((obj["folder"] for obj in (row, task or {}) if _is_text(obj.get("folder"))), "")
-    entries, held = {}, {}
+    entries, held = {}, {}  # the parts of an entry are the keys of a dict, so each part counts once
     for part in (part for script in scripts for part in script):
-        named = part.plain[1:] + [target for sign, target in part.redirects if "<<" not in sign]
-        paths = [word for word in named if "/" in word and "://" not in word and not word.startswith("-") and not word.live]
-        for path in ["", *paths]:
-            place = _in_folder(_in_folder(folder, part.folder), path)
+        opened = [(part.shell, target) for sign, target in part.redirects if "<<" not in sign and not _is_no_file(sign, target) and not target.live]
+        for start, path in [(part.folder, ""), *part.named, *opened]:
+            place = _in_folder(_in_folder(folder, start), path)
             if place not in held:
                 held[place] = _repo_of(place, up)
             repo = held[place]
             if repo:
-                entries.setdefault(repo[0], (repo[1], []))[1].append(part)
+                entries.setdefault(repo[0], (repo[1], {}))[1][part] = True
     for k, (entry, used) in entries.items():
         found += [(pattern, f"config.repos[{k}]") for pattern in hits(entry.get("forbids"), used)]
     return list(dict.fromkeys(found))
@@ -3552,7 +3601,7 @@ def _names_file(text, path, up, above=False):
             if above and name == ".":
                 return True
             continue
-        covers = f"/{name}/" in f"/{own}/" and not f"/{own}".endswith(f"/{name}") or ("*" in name and fnmatch.fnmatch(own, name))
+        covers = f"/{name}/" in f"/{own}" or ("*" in name and fnmatch.fnmatch(own, name))  # something of `own` stands below the folder
         if _same_file(name, own, up) or f"/{own}/" in f"/{name}/" or (above and covers):
             return True
     return False
