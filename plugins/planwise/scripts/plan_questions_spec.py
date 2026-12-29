@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 import sys
+from bisect import bisect_left
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,18 +96,52 @@ def _quote(item: dict) -> tuple[str, str]:
     return path, "" if part.lstrip().startswith("#") else part.strip().removeprefix('"').removesuffix('"')
 
 
-def _named_part(text: str, names: list[str]) -> tuple[str, str]:
-    """(the words in front of it, the name) of the part that a text names, with or without the marks of a heading.
+_WORD = re.compile(r"[^\W_]+")
+# The quote signs that may stand around the name of a design part.
+_QUOTES = "\"'\u201c\u201d\u2018\u2019"
 
-    `names` holds the headings that may be meant. The name is empty when the text names none of them, and a text in quotes names none.
+
+def _heading_marks(text: str, strict: bool) -> list[tuple[int, int]]:
+    """The place of each run of `#` that opens a heading in a text from a source, so that of `C#` is none.
+
+    It stands at the start, behind a blank or a backtick, or directly behind the path of a file. With `strict` a blank follows it, except
+    behind a path.
     """
-    if text.lstrip().startswith('"'):
-        return "", ""
-    for start, end in [(0, 0), *(mark.span() for mark in re.finditer(r"#+", text))]:
-        words = words_of(text[end:])
-        if name := next((name for name in names if words and words_of(name) == words), ""):
-            return text[:start].strip(" `*"), name
+    files = {name.end() for name in FILE_NAME.finditer(text)}
+    return [mark.span() for mark in re.finditer(r"#+", text) if mark.start() in files
+            or (not mark.start() or re.match(r"[\s`]", text[mark.start() - 1])) and (not strict or re.match(r"\s", text[mark.end():mark.end() + 1]))]
+
+
+def _named_part(text: str, names: list[str], marks: list[tuple[int, int]]) -> tuple[str, str]:
+    """(the words in front of it, the name) of the part that a text names, as a whole or behind one of the marks.
+
+    `names` holds the headings that may be meant. The name is empty when the text names none of them. A text that starts with a `#`
+    names a part only when this `#` is a mark.
+    """
+    known: dict[str, str] = {}
+    for name in names:
+        known.setdefault(words_of(name), name)
+    sizes = {len(_WORD.findall(name)) for name in known.values()} - {0}
+    starts, tried = [word.start() for word in _WORD.finditer(text)], set()
+    for start, end in [*([] if text.lstrip(" `").startswith("#") else [(0, 0)]), *marks]:
+        size = len(starts) - bisect_left(starts, end)
+        if size not in sizes or size in tried:
+            continue
+        tried.add(size)  # two marks in front of the same words name the same part
+        if name := known.get(words_of(text[end:]), ""):
+            return text[:start].strip(f" `*{_QUOTES}"), name
     return "", ""
+
+
+def _part_in_source(text: str, names: list[str], strict: bool) -> str:
+    """The heading that the part of a source names. A text in quotes holds words of the source and names none."""
+    quoted = text.lstrip(" `").startswith(('"', "\u201c"))
+    return "" if quoted else _named_part(text, names, _heading_marks(text, strict))[1]
+
+
+def _part_in_design(text: str, names: list[str]) -> tuple[str, str]:
+    """(the words in front of it, the name) of the part in `changes[].design`. This field holds no prose, so each `#` and each quote sign may open the name."""
+    return _named_part(text, names, [mark.span() for mark in re.finditer(rf"[#{_QUOTES}]+", text)])
 
 
 def _statement(subject: Subject, item: dict) -> str:
@@ -152,6 +188,7 @@ def _uncovered_source(subject: Subject) -> list[Hit]:
         design = parse_design(text, path)[0]
         text = without_answers(text) if kind == "design" else text
         units = _units(text, kind)
+        known = set(units)
 
         def below(heading, text=text, kind=kind, units=units):
             """The units of one section."""
@@ -170,12 +207,15 @@ def _uncovered_source(subject: Subject) -> list[Hit]:
                 hits.append(hit_of(spec, qid, about, {"unit": f"{texts[0]}{more}"}, needs_reason))
                 answered |= set(left)
 
-        def named_by(part, text=text, units=units, below=below):
-            """The units of a part: those of a heading, or those of the quoted words."""
+        def named_by(part, text=text, units=units, known=known, below=below):
+            """The units of a part: the one that it equals, those of a heading, or those of the quoted words."""
             part = part.strip()
-            if heading := _named_part(part, titles_of(text))[1]:
+            marked = part.lstrip(" `").startswith("#")
+            if not marked and words_of(part) in known:
+                return units.keys() & {words_of(part)}
+            if heading := _part_in_source(part, titles_of(text), strict=True):
                 return below(heading)
-            return set() if part.startswith("#") else _covered(units, part.removeprefix('"').removesuffix('"'))
+            return set() if marked else _covered(units, part.removeprefix('"').removesuffix('"'))
 
         left_to = {unit: row["left_to"] for row in rows if is_text(row.get("left_to")) and full_path(row["path"]) == full_path(path)
                    for unit in (named_by(part_of(row)) if part_of(row) else units)}
@@ -236,22 +276,60 @@ def _meets(form: str, record: dict) -> bool | None:
     return value == wanted if limit[1] == "=" else value >= wanted if limit[1] == ">=" else value <= wanted
 
 
-def _results(answer: str) -> list[tuple[list[str], str]]:
-    """(the facts in front of it, the form of `expect`) for each `holds when` of an answer. The form is empty when it is none.
+_FACT = r"\{fact:[^{}]+\}"
+# What joins two facts to one subject. A remark in parentheses may stand behind the first one.
+_JOINED = r"(?:[\s`]*\([^(){}]*\))?[\s`]*(?:,(?:\s*(?:and|or)\b)?|(?:and|or|plus)\b|as well as\b|&)(?:\s*also\b)?[\s`]*"
+# A fact that an answer cites for another reason than its result.
+_ASIDE = re.compile(rf"\bsee[\s`]*{_FACT}(?:{_JOINED}{_FACT})*|{_FACT}`?\s+is\s+(?:only|just)\b", re.IGNORECASE)
 
-    A comma, `and` or `or` joins two facts, and a result speaks of the facts of its own sentence.
+
+def _results(answer: str) -> list[tuple[list[str], str, tuple[int, int]]]:
+    """(the facts in front of it, the form of `expect`, the place of that form) for each `holds when` of an answer. The form is empty when it is none.
+
+    A result speaks of the joined facts of its own sentence.
     """
     from scaffold_plan import EXPECT_RE
 
-    fact, joined = r"\{fact:[^{}]+\}", r"[\s`]*(?:,(?:\s*(?:and|or)\b)?|(?:and|or)\b)[\s`]*"
-    found, says = [], re.compile(rf"((?:{fact}{joined})*{fact}(?:(?![.!?]\s|\n\s*\n)[^{{}};])*?)?\bholds when\s+")
-    match = says.search(answer)
+    says = re.compile(r"\bholds when\s+")
+    found, start, match = [], 0, says.search(answer)
     while match:
         behind = says.search(answer, match.end())
         # A quoted text may run over the next result, and `same as {fact:<id>}` may stand in front of one.
         form = EXPECT_RE.match(answer, match.end(), behind.start() if behind else len(answer)) or EXPECT_RE.match(answer, match.end())
-        found.append((re.findall(r"\{fact:([^{}]+)\}", match[1] or ""), form[0] if form else ""))
-        match = says.search(answer, form.end()) if form else behind
+        end = form.end() if form else match.end()
+        front = answer[start:match.start()]
+        facts, ids = list(re.finditer(_FACT, front)), []
+        if facts and re.fullmatch(r"(?:\s*\([^(){}]*\))?(?:(?![.!?]\s|\n\s*\n)[^{};])*", front[facts[-1].end():]):
+            ids = [facts[-1][0]]
+            for one, other in pairwise(reversed(facts)):
+                if not re.fullmatch(_JOINED, front[other.end():one.start()]):
+                    break
+                ids.append(other[0])
+        found.append(([fact[6:-1] for fact in reversed(ids)], form[0] if form else "", (match.end(), end)))
+        start, match = end, says.search(answer, end) if form else behind
+    return found
+
+
+def _open_facts(answer: str, places: list[tuple[int, int]]) -> set[str]:
+    """The facts of an answer that need a result of their own. `places` holds the place of the form of each result.
+
+    A fact in an earlier sentence than a result, behind `see`, in front of `is only`, behind another label or inside a form needs none.
+    """
+    said = answer
+    for start, end in places:
+        said = f"{said[:start]}{'x' * (end - start)}{said[end:]}"
+    ends = [mark.end() for mark in re.finditer(r"(?<!e\.g)(?<!i\.e)[.!?]\s+(?=[A-Z`\"'({\[\d])|\n\s*\n", said)]
+    last, found = max((start for start, _end in places), default=-1), set()
+    for start, end in zip([0, *ends], [*ends, len(said)], strict=True):
+        if end <= last and not any(start <= place < end for place, _end in places):
+            continue
+        # The text behind another label, such as `ends:`, does not speak of a result.
+        parts = [re.search(r"(.*\bholds when\b)?(.*)", part, re.DOTALL).groups("") for part in said[start:end].split(";")]
+        sentence = ";".join(front + re.split(r"(?<!\{)\b\w+:(?=\W)", rest, maxsplit=1)[0] for front, rest in parts)
+        # With such a word directly in front of it, a result speaks of each fact of the sentence.
+        shared = max((word.end() for word in re.finditer(r"\b(?:each|both|all)\s+holds when\b", sentence, re.IGNORECASE)), default=-1)
+        aside = _ASIDE.sub(lambda text, shared=shared: text[0] if text.end() <= shared else " ", sentence)
+        found |= set(re.findall(r"\{fact:([^{}]+)\}", aside))
     return found
 
 
@@ -263,14 +341,17 @@ def _branch_lacks(subject: Subject, item: dict, facts: list[dict], branch: bool,
             if not re.search(r"\bstop\b", answer, re.IGNORECASE) and not known_task(subject.spec, answer):
                 problems.append("a task of the plan that acts when the condition does not hold, or `stop`")
             results = _results(answer)
-            own = {fact["id"]: [form for ids, form in results if fact["id"] in ids] for fact in facts}
+            own = {fact["id"]: [form for ids, form, _place in results if fact["id"] in ids] for fact in facts}
             # A result without a fact in front of it holds for each fact that has none of its own.
-            forms = {fact: given or [form for ids, form in results if not ids] for fact, given in own.items()}
+            forms = {fact: given or [form for ids, form, _place in results if not ids] for fact, given in own.items()}
             stated = [form for given in forms.values() for form in given]
             if not facts and not re.search(rf"\bno fact{REASON}", answer, re.IGNORECASE):
                 problems.append("the measured fact that tests the condition, as `{fact:<id>} holds when <result>`, or `no fact because ...`")
             elif facts and (not stated or not all(stated)):
                 problems.append("the result with which the condition holds, as `holds when <result>` in a form of `expect`")
+            elif silent := sorted({fact for fact in forms if not forms[fact]} & _open_facts(answer, [place for _ids, _form, place in results])):
+                problems.append("the result of " + ", ".join(f"`{{fact:{fact}}}`" for fact in silent) + ", as `{fact:<id>} holds when <result>`, or the fact behind "
+                                "`see` when it does not test the condition")
             elif facts and not (item.get("owed_to") and item.get("owed_when")) and item.get("tasks"):
                 met = [_meets(form, record) for fact in facts if (record := _record(subject, fact)) for form in forms[fact["id"]]]
                 if False in met and not re.search(rf"\bstill run{REASON}", answer, re.IGNORECASE):
@@ -389,7 +470,7 @@ def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[Design, Part]]) -> lis
     """The design parts that a task builds: a change names it in `design`, or an item of the task names or quotes it."""
     names, designs = [part.name for _design, part in parts], [design for design, _part in parts]
     built = [(_designs_in(front, designs), name) for change in rows_of(task.row, "changes")
-             for front, name in [_named_part(text_of(change, "design"), names)] if name]
+             for front, name in [_part_in_design(text_of(change, "design"), names)] if name]
     paths = [out["path"] for out in rows_of(task.row, "outputs") if is_text(out.get("path"))]
     items = []
     for item in rows_of(spec, "items"):
@@ -402,7 +483,7 @@ def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[Design, Part]]) -> lis
         for item in items:
             source, quote = _quote(item)
             if source and design.stands_for(source):
-                heading = _named_part(text_of(item["source"], "part"), [part.name])[1]
+                heading = _part_in_source(text_of(item["source"], "part"), [part.name], strict=False)
                 named = named or bool(heading) or within(words_of(quote), words_of(part.text))
         if named:
             found.append((design, part))

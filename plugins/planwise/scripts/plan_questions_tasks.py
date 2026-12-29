@@ -11,6 +11,7 @@ import json
 import re
 import sys
 from collections.abc import Callable
+from fnmatch import fnmatch
 from functools import cache
 from itertools import pairwise
 from pathlib import Path
@@ -129,7 +130,7 @@ def _homes(task: TaskAt, change: dict) -> list[str]:
 def _changes_of(task: TaskAt, number: int, step: dict) -> list[dict]:
     """The changes that a step makes: `step` names it, or it alone reads each file of `home`."""
     def reads_all(row, homes):
-        return bool(homes) and set(homes) <= {read.get("path") for read in rows_of(row, "reads")}
+        return bool(homes) and set(homes) <= {text_of(read, "path") for read in rows_of(row, "reads")}
 
     steps = rows_of(task.row, "steps")
     found = []
@@ -224,7 +225,7 @@ def _speaks_of(text: str, path: str, owner: TaskAt, other: TaskAt | None) -> boo
             continue
         marks = re.findall(r"(Sprint|Session)-0*(\d+)", folder)
         numbers = dict(zip(("Sprint", "Session"), owner.id.split("-S")[-1].split("-"), strict=False))
-        if marks and all(int(number) == int(numbers[word]) for word, number in marks):
+        if marks and all(number.zfill(2) == numbers.get(word) for word, number in marks):
             return True
         if not marks and (other is None or other.at.split(".")[:2] == owner.at.split(".")[:2] or tail != path == f"{folder}{tail}"):
             return True
@@ -480,8 +481,39 @@ def _puts_in(text: str, part: str) -> bool:
     """True when a new text holds a part. A heading counts as a line of its own, or in a sentence with its marks."""
     if not part.strip().startswith("#"):
         return _part_text(text, part) is not None
-    words, inside = words_of(part), re.findall(r"[^\s#][ \t`\"']*#{1,6}\s+([^#\n]+)", text)
-    return bool(words) and (words in [words_of(name) for name in (text, *titles_of(text))] or any(f"{words_of(name)} ".startswith(f"{words} ") for name in inside))
+    # A block may show the heading with the mark of a list, a quote or a change in front of it.
+    lines = [match[2] for line, _fenced in read_lines(text) if (match := HEADING.match(line.lstrip(" \t>+-")))]
+    words, inside = words_of(part), re.findall(r"[^\s#][ \t]*#{1,6}\s+([^#\n]+)", text)
+    return bool(words) and (words in [words_of(name) for name in (text, *lines)] or any(f"{words_of(name)} ".startswith(f"{words} ") for name in inside))
+
+
+def _homes_of(spec: dict, path: str, reader: TaskAt, maker: TaskAt) -> list[TaskAt]:
+    """The tasks of the session whose folder a path names. A short `Outputs/` path is one of its reader, and a folder without a number may be that of the maker."""
+    folder, below, _name = _path(path).partition("Outputs/")
+    marks = re.findall(r"(Sprint|Session)-0*(\d+)", folder)
+    if not below or not folder:
+        return [reader]
+    if not marks:
+        return [maker]
+    tasks = [task for task, _new in all_tasks(spec)]
+    return [task for task in tasks if all(dict(zip(("Sprint", "Session"), task.id.split("-S")[-1].split("-"), strict=False)).get(word) == number.zfill(2) for word, number in marks)]
+
+
+def _names_place(spec: dict, text: str, path: str, reader: TaskAt, maker: TaskAt) -> bool:
+    """True when an output of the task `maker` is the path that `reader` reads, or a folder above it. A sentence or a pattern may name the output."""
+    names = [text]
+    for word in re.split(r"[\s`'\"(),;]+", text):
+        word = re.sub(r"^\*+(?=\w)", "", word)  # the start of a bold text
+        folder = word.partition("*")[0].rpartition("/")[0]
+        # A pattern such as `docs/*.md` stands for its folder when it fits the name of the file.
+        if re.search(r"\w", folder) and (word.endswith("/") or "*" in word and fnmatch(_path(path).rpartition("/")[2], word.rpartition("/")[2])):
+            names.append(f"{folder}/")
+    names += [f"{text.strip()}/"] if re.fullmatch(r"\s*[\w./\\-]*\w\s*", text) else []
+    if _path(text) in ("", "/", "."):
+        return True
+    if any(name.endswith("/") and not name.startswith("Outputs/") and _path(path).startswith(name) for name in map(_path, names)):
+        return True
+    return any(_speaks_of(name, path, home, maker) for home in _homes_of(spec, path, reader, maker) for name in names)
 
 
 def _may_be_made(subject: Subject, task: TaskAt, number: int, path: str, part: str) -> bool:
@@ -495,7 +527,7 @@ def _may_be_made(subject: Subject, task: TaskAt, number: int, path: str, part: s
         own = other == task
         if own and number == 1:
             return False
-        if not new and _writes(other, path, task):
+        if not new and any(_names_place(subject.spec, text, path, task, other) for text in (*texts_of(other.row, "outputs"), *(out["path"] for _at, out in _outputs(other)))):
             return True
 
         def is_late(step, own=own):
@@ -503,8 +535,7 @@ def _may_be_made(subject: Subject, task: TaskAt, number: int, path: str, part: s
 
         for _at, out in _outputs(other) if new else []:
             folder = path_kind(out["path"]) == "folder"
-            target = _path(out["path"]).rstrip("/.") + "/" * folder
-            if out.get("action") == "delete" or not (target == "/" or _speaks_of(path, out["path"], other, task) or _speaks_of(target, path, task, other)):
+            if out.get("action") == "delete" or not (_names_place(subject.spec, out["path"], path, task, other) if folder else _speaks_of(path, out["path"], other, task)):
                 continue
             parts, changes = rows_of(out, "holds"), [change for change in rows_of(other.row, "changes") if out["path"] in _homes(other, change)]
             if folder or not parts and not changes:
@@ -571,7 +602,7 @@ def _read_size(subject: Subject) -> list[Hit]:
 
 def _shown_task(task: TaskAt) -> str:
     outputs = [f"{out['path']} with {', '.join(str(held.get('name')) for held in rows_of(out, 'holds')) or 'no named part'}" for _at, out in _outputs(task)]
-    outputs = outputs or [text for text in task.row.get("outputs") or [] if is_text(text)]
+    outputs = outputs or texts_of(task.row, "outputs")
     checks = [command_of(task, check) or text_of(check, "method") for _at, criterion in criteria_of(task) for check in rows_of(criterion, "checks")]
     return f"{task.id} writes {'; '.join(outputs) or 'nothing'}, and checks {'; '.join(checks) or 'nothing'}"
 

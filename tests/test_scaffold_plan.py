@@ -3155,8 +3155,13 @@ def test_a_publish_tests_each_check_of_the_live_step_before_it():
     notes = "git push origin docs/parse-notes.md"
     for named, owed in (("src/orchard/parse.py", 0), ("./src/orchard/parse.py", 0), ("docs/parse-notes.md", 2), ("HEAD:docs/parse-notes.md", 2),
                         ("xsrc/orchard/parse.py", 2), ("src/orchard/parse.py.bak", 2), ("old/src/orchard/parse.pyc", 2), ("old/src/orchard/parse.py docs/parse-notes.md", 2), ("old/docs/parse-notes.md src/orchard/parse.py", 0),
-                        ("orchard/parse.py", 0), ("parse-notes.md", 2), ("--out=docs/parse-notes.md", 2)):
+                        ("orchard/parse.py", 0), ("parse-notes.md", 2), ("--out=docs/parse-notes.md", 2), ("$PWD/docs/parse-notes.md src/orchard/parse.py", 2),
+                        ("$PWD/src/orchard/parse.py", 2)):
         assert len(lint(notes, f"python tools/grade.py {named}")) == owed, named
+    # A file outside the repository may only look like an output, so such a name alone leaves each output open.
+    for config, owed in (("~/.tool/src/orchard/parse.py", 2), ("../tool/src/orchard/parse.py", 2), ("$HOME/src/orchard/parse.py", 2), ("src/orchard/parse.py", 0),
+                         ("~/.tool/docs/parse-notes.md src/orchard/parse.py", 2)):
+        assert len(lint(f"./publish.sh --config {config}", "python tools/grade.py docs/parse-notes.md")) == owed, config
 
 
 def test_a_step_names_an_output_by_its_path_and_not_by_that_of_a_copy(tmp_path):
@@ -3170,6 +3175,39 @@ def test_a_step_names_an_output_by_its_path_and_not_by_that_of_a_copy(tmp_path):
         read = text.split()[-1]
         if "HEAD" not in text:
             assert sp._step_files({**task, "steps": [{"reads": [{"path": read}]}]}, 1, up) == named, read
+
+
+@pytest.mark.parametrize("word,named", [
+    ("$PWD/src/p.py", "src/p.py"), ("${PWD}/src/p.py", "src/p.py"), ('"$PWD/src/p.py"', "src/p.py"), ('"$PWD"/src/p.py', "src/p.py"), ("$env:ROOT\\src\\p.py", "src/p.py"), ("%CD%\\src\\p.py", "src/p.py"),
+    ("../repo/src/p.py", "src/p.py"), ("../src/p.py", "src/p.py"), ("./../repo/src/p.py", "src/p.py"), ("~/repo/src/p.py", "src/p.py"), ("$X/a/b/src/p.py", "src/p.py"), ("$(pwd)/src/p.py", "src/p.py"),
+    ('"$(git rev-parse --show-toplevel)"/src/p.py', "src/p.py"), ("`pwd`/src/p.py", "src/p.py"), ("--in=$PWD/src/p.py", "src/p.py"), ("@$PWD/src/p.py", "src/p.py"), ("$PWD/src/p.py:12", "src/p.py"),
+    ("$X-old/src/p.py", "src/p.py"), ("$PWD/pages/a.md", "pages/"), ("$PWD/pages", "pages/"), ('"$PWD/my docs/a.md"', "my docs/a.md"), ("$PWD/Outputs/note.md", "Outputs/note.md"),
+    ("$P/Sprint-01-Rows/Session-02-Sort/Outputs/note.md", "Outputs/note.md"), ("$P/Sprint-01-Rows/Session-01-Sort/Outputs/note.md", None), ("$P/Sprint-02-Days/Session-02-Sort/Outputs/note.md", None),
+    ('$(dirname "$(pwd)")/src/p.py', "src/p.py"), ("${{ github.workspace }}/src/p.py", "src/p.py"), ("${X:=a}/src/p.py", "src/p.py"), ("file://$PWD/src/p.py", "src/p.py"),
+    ("old/src/p.py", None), ("/srv/src/p.py", None), ("$PWD/src/p.pyc", None), ("$PWD/xsrc/p.py", None), ("$PWD/src/p.py.bak", None), ("$PWD/p.py", None), ("$PWD/pages.md", None), ("a/../old/src/p.py", None),
+    ("$PWD/src/p.py/x", None), ("$PWD", None),
+])
+def test_a_step_names_an_output_behind_a_variable_or_a_parent_folder(tmp_path, word, named):
+    paths = ["src/p.py", "docs/b.md", "pages/", "Outputs/note.md", "my docs/a.md"]
+    task = {"outputs": [{"path": path} for path in paths]}
+    up = {"site": sp.Site(tmp_path, None, []), "plan": {}, "sprint": {"number": 1, "name": "Rows"}, "session": {"number": 2, "name": "Sort"}, "folder": None, "task": task}
+
+    def files(**step):
+        return sp._step_files({**task, "steps": [step]}, 1, up)
+
+    expected = [path for path in paths if path in ("docs/b.md", named)]
+    assert files(runs=[{"command": f"python g.py {word} docs/b.md"}]) == expected
+    if word[0] in "$~." and not {*" (="} & {*word}:
+        assert files(reads=[{"path": word}, {"path": "docs/b.md"}]) == expected
+
+
+@pytest.mark.parametrize("piece", ["$a", "$a ", "%a%", "%a", "${{", "../", "~/", "$(", "$(a)", "`", "` ", "${", "'", "src/p.py", "$a/src/", "a", "/", " ", "=$a/"])
+def test_a_long_command_is_searched_for_an_output_in_linear_time(tmp_path, piece):
+    task = {"outputs": [{"path": "src/p.py"}, {"path": "docs/"}], "steps": [{"runs": [{"command": (piece * 20000)[:20000]}]}]}
+    up = {"site": sp.Site(tmp_path, None, []), "plan": {}, "sprint": {"number": 1}, "session": {"number": 2}, "folder": None, "task": task}
+    start = time.perf_counter()
+    sp._step_files(task, 1, up)
+    assert time.perf_counter() - start < 5
 
 
 def test_no_wrong_value_of_a_step_or_an_effect_ends_in_a_traceback(orchard):

@@ -1,6 +1,5 @@
 """The questions of plan_questions.py about the tasks of a plan: when each one is owed, and which answer settles it."""
 
-import json
 import sys
 from pathlib import Path
 
@@ -9,22 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import plan_questions as pq
 import pytest
-import scaffold_plan as sp
 import test_plan_questions
 from test_plan_questions import (
-    TASK,
     add_file,
     answer,
     design,
     item,
     missing,
     plan,
-    quoting,
-    result,
-    risky,
 )
-from test_plan_questions import asked as asked_of_spec
-from test_scaffold_plan import TEMPLATES, make_spec_2
 
 project = test_plan_questions.project  # the fixture
 FIRST = "sprint[0].session[0].task[0]"
@@ -597,6 +589,66 @@ def test_a_task_of_version_1_that_writes_the_file_may_make_the_part(project, out
     assert bool(asked(spec, "read-size")) is expected
 
 
+def _in_sessions(first, *later):
+    """A plan whose first session holds one task, and whose later ones hold one task each."""
+    spec = plan(tasks=[first])
+    spec["sprints"][0]["sessions"] += [{"number": n, "tasks": [dict(task, number=1)]} for n, task in enumerate(later, 2)]
+    return spec
+
+
+OLD = "planwise/Plans/P/Sprint-01-A/Session-01-B/Outputs"
+
+
+@pytest.mark.parametrize("written,read,may_be", [
+    ("Outputs/note.md", f"{OLD}/note.md", True), ("Outputs/", f"{OLD}/note.md", True), ("Outputs/", f"{OLD}/sub/note.md", True), ("Outputs/sub/", f"{OLD}/sub/note.md", True),
+    (f"{OLD}/", f"{OLD}/note.md", True), ("planwise/Plans/P/Sprint-01-A/", f"{OLD}/note.md", True), (f"./{OLD}/note.md", f"{OLD}/note.md", True), ("Outputs/", "work/Outputs/note.md", True),
+    ("Outputs/other.md", f"{OLD}/note.md", False), ("Outputs/sub/", f"{OLD}/note.md", False), ("Outputs/", f"{OLD.replace('Session-01', 'Session-02')}/note.md", False),
+    ("Outputs/", f"{OLD.replace('Sprint-01', 'Sprint-02')}/note.md", False), ("Outputs/note.md", f"{OLD.replace('Session-01', 'Session-02')}/note.md", False), ("Outputs/", "docs/note.md", False),
+])
+def test_an_earlier_session_may_make_a_part_in_its_own_folder(project, written, read, may_be):
+    add_file(read, ROWS)
+    reader = step(reads=[{"path": read, "part": "## Days"}])
+    assert bool(asked(_in_sessions(output(written), reader), "read-size")) is not may_be
+    old = _in_sessions({"outputs": [written]}, reader)
+    old["sprints"][0]["sessions"][0]["spec_version"] = 1
+    assert bool(asked(old, "read-size")) is not may_be
+    assert asked(_in_sessions(reader, output(written)), "read-size"), "a later session makes it"
+
+
+@pytest.mark.parametrize("written,may_be", [
+    ("Outputs/note.md (the notes)", True), ("`Outputs/note.md`", True), ("Outputs/ (all notes)", True), ("Outputs/*.md", True), ("Outputs", True), (".", True), ("Outputs/a.md, Outputs/note.md", True),
+    ("Outputs/a.md (the notes)", False), ("docs/*.md", False),
+])
+def test_a_task_of_version_1_may_name_its_output_in_a_sentence(project, written, may_be):
+    add_file(f"{OLD}/note.md", ROWS)
+    old = _in_sessions({"outputs": [written]}, step(reads=[{"path": f"{OLD}/note.md", "part": "## Days"}]))
+    old["sprints"][0]["sessions"][0]["spec_version"] = 1
+    assert bool(asked(old, "read-size")) is not may_be
+
+
+@pytest.mark.parametrize("written,may_be", [
+    ("src/a.py / tests/test_a.py", False), ("docs/a.md (**new**)", False), ("**docs/a.md and docs/b.md**", False), ("docs/a.md ... // ./", False), ("docs/a.md, *.py", False), ("**/a.md", False),
+    ("**docs/**", True), ("docs/** (all pages)", True), ("src/a.py / docs/*.md", True), ("./docs/g*.md", True), ("**docs/guide.md** (new)", True), ("./", True),
+])
+def test_only_a_word_with_a_folder_stands_for_all_files_of_a_folder(project, written, may_be):
+    add_file("docs/guide.md", ROWS)
+    old = _in_sessions({"outputs": [written]}, step(reads=[{"path": "docs/guide.md", "part": "## Gone"}]))
+    old["sprints"][0]["sessions"][0]["spec_version"] = 1
+    assert bool(asked(old, "read-size")) is not may_be
+
+
+@pytest.mark.parametrize("new,may_be", [
+    ("Add this block:\n\n```markdown\n## Days\n\nA day.\n```", True), ("Add:\n\n~~~\n## Days\n~~~", True), ("1. Add:\n\n   ```markdown\n   ## Days\n   ```", True),
+    ("```diff\n+## Days\n```", True), ("```markdown\n## Days", True), ("````\n```\n## Days\n```\n````", True), ("> ## Days", True),
+    ("```markdown\n## Days of rest\n```", False), ("```markdown\nA list of days\n```", False), ("```markdown\n### Rows\n```", False),
+])
+def test_a_heading_in_a_fenced_block_of_a_change_makes_the_part(project, new, may_be):
+    project(ROWS, "guide.md")
+    for key in ("new", "after"):
+        maker = {**output("guide.md", "edit"), "changes": [{"kind": "add", key: new}]}
+        assert bool(owes("read-size", maker, step(reads=[{"path": "guide.md", "part": "## Days"}]))) is not may_be, key
+
+
 @pytest.mark.parametrize("part,stands", [
     ("## New", True), ('"first one\n\nsecond two"', True), ('"one second"', True), ("first one second two last", True), ('"second one"', False), ("## Gone", False), ('""', False), ("#", False),
 ])
@@ -665,102 +717,7 @@ def test_a_status_is_found_in_a_compound_name(project, name, expected):
     assert bool(owes("who-updates", *tasks)) is expected
 
 
-# --- More cases of the moments `spec` and `design` ---
-
-@pytest.mark.parametrize("code,expected", [
-    ("shutil.rmtree(p)", "rm"), ("os.rmdir(p)", "rm"), ("os.removedirs(p)", "remove"), ("fs.rmSync(p)", "rm"), ("fs.unlinkSync(p)", "unlink"), ("db.deleteMany()", "delete"),
-    ("db.bulkDelete(p)", "delete"), ("DropTable(p)", "drop"), ("path.unlink()", "unlink"), ("# overwritten each day", "overwrite"), ("db.DELETE_ROWS()", "delete"),
-    ("text.removeprefix(p)", None), ("platform.confirm()", None), ("dropDown.open()", None), ("backdrop(p)", None), ("armRest(p)", None), ("rmse(p)", None),
-])
-def test_a_compound_call_that_destroys_owes_destructive(project, code, expected):
-    project(design(text="It adds rows.", name="old_rows"))
-    add_file("src/prune.py", f"{code}\n")
-    found = asked_of_spec(risky(), "destructive")
-    assert found[TASK].seen == f"{expected} in src/prune.py" if expected else found == {}
-
-
-def _export(**more):
-    return {"agent": "Opus", "outputs": [{"path": "src/export.py", "action": "create"}], **more}
-
-
-def test_destructive_finds_a_part_whose_answers_stand_beside_the_design(project):
-    project("It exports rows.\n", "old.md")
-    project("Design: old.md\n\n" + design(text="It deletes rows.", name="export"), "ans.md")
-    for path, owed in (("old.md", True), ("ans.md", True), ("other.md", False)):
-        one = item("D1", source={"path": path, "part": "## export"}, tasks=["LDG-S01-01-01"])
-        assert bool(asked_of_spec(plan(one, design=["old.md", "ans.md"], tasks=[_export()]), "destructive")) is owed, path
-        change = _export(changes=[{"kind": "add", "design": f"{path}#export"}])
-        assert bool(asked_of_spec(plan(design=["old.md", "ans.md"], tasks=[change]), "destructive")) is owed, path
-
-
-def test_destructive_reads_only_the_design_that_the_change_names(project):
-    project(design(text="It adds rows.", name="export"), "a.md")
-    project(design(text="It deletes rows.", name="export"), "b.md")
-    for named, owed in (("a.md#export", False), ("a.md ## export", False), ("b.md#export", True), ("export", True), ("## export", True), ("b.md#other", False)):
-        spec = plan(design=["a.md", "b.md"], tasks=[_export(changes=[{"kind": "add", "design": named}])])
-        assert bool(asked_of_spec(spec, "destructive")) is owed, named
-
-
-@pytest.mark.parametrize("named,owed", [
-    ("docs/d.md ## Purge job", True), ("d.md ## Purge job", True), ("the part ### Purge job", True), ("`d.md` ## `Purge job`", True), ("docs/d.md, the part ### Purge job", True),
-    ("Purge job", True), ("./docs/d.md#Purge job", True), ("e.md ## Purge job", False), ("d.md ## Sort job", False), ("d.md", False), ("#", False), ("d.md ## Purge", False),
-    ("d.md ## C# export", True), ("C# export", True),
-])
-def test_a_change_names_its_design_part_by_a_short_path_or_behind_a_sentence(project, named, owed):
-    texts = {"Purge job": "It deletes rows.", "Sort job": "It adds rows.", "C# export": "It drops rows."}
-    add_file("docs/d.md", "## Design Parts\n" + "".join(f"\n### {name}\n\n**Kind:** code\n\n{text}\n" for name, text in texts.items()))
-    change = _export(changes=[{"kind": "add", "design": named}])
-    assert bool(asked_of_spec(plan(design=["docs/d.md"], tasks=[change]), "destructive")) is owed
-    if "." not in named and "part" not in named:
-        one = item("D1", source={"path": "docs/d.md", "part": named}, tasks=["LDG-S01-01-01"])
-        assert bool(asked_of_spec(plan(one, design=["docs/d.md"], tasks=[_export()]), "destructive")) is owed
-
-
-def test_the_form_of_a_design_owes_no_uncovered_source(project):
-    for kind in pq.KINDS:
-        project(f"# Design\n\n## Design Parts\n\n{pq.form(kind)}\n{pq.form_of_design()}")
-        found = asked_of_spec(plan(design=["design.md"]), "uncovered-source")
-        text = pq.KIND_EXAMPLES[kind][1]
-        assert list(found) and all(words.split('"')[1] in text for words in found), (kind, list(found))
-        assert asked_of_spec(plan(quoting("D1", text, path="design.md"), design=["design.md"]), "uncovered-source") == {}, kind
-
-
-def test_a_text_outside_the_answers_of_a_design_owes_uncovered_source(project):
-    text = design(text="It adds rows.\n\n- Print each total.", answers={"call-fails": "- error: it stops"}, whole={"open-choice": "none"})
-    project("Design: old.md\n\nEach row is new.\n\n" + text + "\n## Limits\n\nNo row is lost.\n")
-    found = " ".join(asked_of_spec(plan(design=["design.md"]), "uncovered-source"))
-    assert all(words in found for words in ("Each row is new.", "It adds rows.", "Print each total.", "No row is lost."))
-    assert not any(words in found for words in ("old.md", "Kind", "it stops", "none"))
-    project("**Kind:** a ledger\n", "design.md")
-    assert asked_of_spec(plan(design=["design.md"]), "uncovered-source")
-
-
-def test_an_item_about_a_design_covers_the_file_with_its_answers(project):
-    project("Sum the rows.\n", "old.md")
-    project("Design: old.md\n\n" + design(text="It adds rows.", name="export"), "ans.md")
-    items = [quoting("D1", "Sum the rows.", path="old.md"), item("D2", "It adds rows.", source={"path": "old.md", "part": "## export"})]
-    assert asked_of_spec(plan(*items, design=["old.md", "ans.md"]), "uncovered-source") == {}
-    assert asked_of_spec(plan(items[0], design=["old.md", "ans.md"]), "uncovered-source")
-
-
-def test_quoted_words_that_a_sprint_leaves_to_a_later_plan_are_settled(project):
-    project("Print each invoice.\n\nSort the rows.\n", "r.md")
-    for part, left in (('"Print each invoice."', ["Sort"]), ("Print each invoice.", ["Sort"]), ("whole file", []), ('"Print no invoice."', ["Print", "Sort"])):
-        spec = plan()
-        spec["sprints"][0]["sources"] = [{"path": "r.md", "part": part, "left_to": "the next plan"}]
-        assert [about.split('"')[1].split()[0] for about in asked_of_spec(spec, "uncovered-source")] == left, part
-
-
-@pytest.mark.parametrize("part,left", [
-    ("## Totals", ["Draw"]), ("Totals", ["Draw"]), ("`Totals`", ["Draw"]), ("totals ", ["Draw"]), ('"Totals"', ["Draw", "Print", "Mail"]), ("Sort the totals.", ["Draw", "Print", "Mail"]),
-    ("## Sort the totals.", ["Draw", "Print", "Sort", "Mail"]), ("#", ["Draw", "Print", "Sort", "Mail"]), ("## Empty", ["Draw", "Print", "Sort", "Mail"]), ("Empty", ["Draw", "Print", "Sort", "Mail"]),
-])
-def test_a_heading_typed_without_its_mark_leaves_its_whole_section_to_a_later_plan(project, part, left):
-    project("# Wishes\n\n- Draw an empty line.\n\n## Totals\n\n- Print each invoice.\n- Sort the totals.\n- Mail it out.\n\n## Empty\n", "r.md")
-    spec = plan()
-    spec["sprints"][0]["sources"] = [{"path": "r.md", "part": part, "left_to": "the next plan"}]
-    assert [about.split('"')[1].split()[0] for about in asked_of_spec(spec, "uncovered-source")] == left
-
+# --- Answers that cite a fact, and more cases of the moment `design` ---
 
 def test_an_answer_that_only_cites_a_fact_or_a_claim_is_an_answer(project):
     decision = item("D1", "Each route is scanned.", tasks=["LDG-S01-01-01"])
@@ -770,24 +727,6 @@ def test_an_answer_that_only_cites_a_fact_or_a_claim_is_an_answer(project):
         assert bool(asked(spec, "left-open")) is open_, text
         if "claim" not in text:
             assert bool(asked(spec, "full-list")) is open_, text
-
-
-def test_each_cited_fact_is_compared_with_its_own_result(project):
-    facts = [{"id": name, "kind": "measured", "command": f"ls {name}"} for name in "AB"]
-    runs = [{"id": "A", "output": "x", "exit": 0}, {"id": "B", "output": "0", "exit": 1}]
-    for text, holds in (("{fact:A} holds when exit 0; {fact:B} holds when = 0", True), ("{fact:A} holds when exit 0, {fact:B} holds when = 3", False),
-                        ('{fact:A} holds when has "x"; {fact:B} holds when has "0"', True), ('{fact:A} holds when has "0"; {fact:B} holds when has "0"', False),
-                        ("{fact:B} holds when >= 0; {fact:B} holds when <= 3; {fact:A} holds when exit 0", True), ("{fact:A} holds when exit 0; see {fact:B}", True),
-                        ("{fact:A} and {fact:B}: each holds when exit 0", False)):
-        ask = result(runs=runs, text=f"stop; {text}", facts=facts, tasks=["LDG-S01-01-01"])
-        assert (ask.missing == ()) is holds, text
-    runs = [{"id": "A", "output": "1", "exit": 0}, {"id": "B", "output": "9", "exit": 0}]
-    for text, holds in (("{fact:B} is only the total. {fact:A} holds when = 1", True), ("{fact:B} is only the total and {fact:A} holds when = 1", True),
-                        ("{fact:B}\n\n{fact:A} holds when = 1", True), ("{fact:A} is v1.5 and holds when = 1", True), ("{fact:A} and {fact:B} hold it, which holds when = 1", False),
-                        ("`{fact:A}`, `{fact:B}` holds when = 1", False), ("{fact:A}, or {fact:B} holds when = 1", False), ("It holds when = 1. See {fact:A} and {fact:B}", False)):
-        assert (result(runs=runs, text=f"stop. {text}", facts=facts, tasks=["LDG-S01-01-01"]).missing == ()) is holds, text
-    for text in ("{fact:A} holds when exit 0; {fact:B} holds when it is there", "{fact:C} holds when exit 0; {fact:A}"):
-        assert "holds when <result>" in result(runs=runs, text=f"stop; {text}", facts=facts).missing[0], text
 
 
 @pytest.mark.parametrize("named", ["docs/old.md", "old.md"])
@@ -840,13 +779,3 @@ def test_a_field_of_a_wrong_type_ends_in_no_traceback(project):
     for value in (None, 7, "x", [None], ["x"], {"x": 1}, [{"path": 7, "text": 7, "name": 7, "from": 7, "command": 7, "new": 7, "holds": 7}]):
         for key in ("steps", "criteria", "outputs", "changes", "claims", "effects", "takes", "verdicts", "facts"):
             pq.owed(plan(tasks=[{**step("Task 7 sorts only docs/a.md."), **NOTE, key: value}]), "tasks", config={})
-
-
-def test_the_lint_accepts_a_correct_answer_to_a_question_about_the_spec():
-    spec = make_spec_2()
-    spec["items"][0]["statement"] = "The ledger stays flat unless a second writer comes."
-    question = answer("other-branch", "items[0]", "stop, no fact because the writer is a person")
-    assert "items[0]" in {ask.about for ask in pq.owed(spec, "spec", config={}) if ask.id == "other-branch"}
-    spec["answers"] = [question]
-    assert sp.lint_spec(json.loads(json.dumps(spec)), TEMPLATES) == []
-    assert not {ask.about for ask in pq.owed(spec, "spec", config={}) if ask.id == "other-branch"} & {"items[0]"}

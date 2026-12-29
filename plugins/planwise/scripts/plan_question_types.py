@@ -345,11 +345,11 @@ def project_config(config: dict | None) -> dict:
 
 
 def design_files(spec: dict) -> list[str]:
-    """The design files that a spec names."""
-    files = spec.get("design") or []
-    if isinstance(files, str):
+    """The design files that a spec names. The lint of the spec reports a value of another type."""
+    files = spec.get("design")
+    if is_text(files):
         return [] if files.lower().startswith("none because") else [files]
-    return files
+    return texts_of(spec, "design")
 
 
 def parse_design(text: str, path: str) -> tuple[Design, list[str]]:
@@ -579,7 +579,7 @@ def exact_text(change: dict) -> bool:
 
     A single name says nothing about the code behind it, except where the change only takes a name or a place away.
     """
-    kind = change.get("kind")
+    kind = text_of(change, "kind")
     texts = [change.get(key) for key in ({"add": ("new",), "remove": ("old",)}.get(kind, ("old", "new")))]
     if kind == "design" or not all(is_text(text) for text in texts):
         return False

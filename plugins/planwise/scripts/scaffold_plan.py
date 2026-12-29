@@ -3526,8 +3526,36 @@ def _is_output(word, path, up):
     return _below(key, own) is not None or (f"/{own}".endswith(f"/{key}") and _same_file(word, path, up))
 
 
+# The start of a word that hides a folder: a variable of a shell, `~/` or `../`. An option or a sign such as `@` may stand in front of it.
+AFAR_RE = re.compile(r"(?:-\w|\w+:(?://)?|[^\w/\\$%~.]+)?(?:(?:\$(?:env:)?\w+|%\w+%)[^/]*|~|(?:\./)*\.\.)/")
+
+
+def _names_afar(text, path, up):
+    """A word of a text ends in the whole path of an output, and it starts with a variable, a command in its place, `~/` or `../`."""
+    own = posixpath.normpath(path.replace("\\", "/"))
+    # Each sign that would end a word inside the path gives way to one that does not.
+    joined = WORD_BREAK_RE.sub("\x01", own)
+    text = re.sub(r"`[^`\n]*`(?=/)", "$_", re.sub(r"[\"']", "", text.replace("\\", "/")))
+    for _depth in range(2):  # a command may stand inside another one
+        text = re.sub(r"\$\([^()]*\)|\$\{\{?[^{}]*\}\}?", "$_", text)
+    text = text.replace(own, joined)
+    ends = r"(?![\w.-])" if path.endswith(("/", "\\")) else r"(?![\w-]|[./]\w)"
+    for word in _words_of(text):
+        start = AFAR_RE.match(word)
+        rest = posixpath.normpath(word[start.end():]) if start else ""
+        found = re.search(rf"(?:^|/)({re.escape(joined)}){ends}", rest)
+        # The folder of another session in front of an `Outputs/` path makes it another file.
+        folder = re.search(r"(?:^|/)((?:Sprint|Session)-.*)$", rest[:found.end(1)]) if found and is_outputs_path(own) else None
+        if found and (not folder or f"/{_file_key(path, up)}".endswith(f"/{folder[1]}")):
+            return True
+    return False
+
+
 def _step_files(task, number, up):
-    """The outputs of a task that a step reads or names in a command. A step that names none stands for all of them."""
+    """The outputs of a task that a step reads or names in a command. A step that names none stands for all of them.
+
+    So does a step that names them only behind a folder which nobody can look up, because this may be another file.
+    """
     step = _rows(task, "steps")[number - 1]
     paths = [out["path"] for out in _rows(task, "outputs") if _is_text(out.get("path"))]
     texts = [r["command"] for r in _rows(step, "runs") if _is_text(r.get("command"))]
@@ -3537,7 +3565,8 @@ def _step_files(task, number, up):
         # The second test finds a path with a space, and one behind a colon as in `HEAD:docs/rows.md`.
         return any(_is_output(word, path, up) for word in _words_of(text)) or re.search(rf"(?<![\w./\\-]){re.escape(path)}(?![\w-]|[./\\]\w)", text)
 
-    return [p for p in paths if any(named(p, text) for text in texts) or any(_is_output(r, p, up) for r in reads)] or paths
+    near = [p for p in paths if any(named(p, text) for text in texts) or any(_is_output(r, p, up) for r in reads)]
+    return [p for p in paths if p in near or any(_names_afar(text, p, up) for text in texts + reads)] if near else paths
 
 
 def _live_checks(task, number, target, up):
