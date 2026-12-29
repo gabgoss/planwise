@@ -300,7 +300,8 @@ def undeclared_status_fix(status: str) -> str:
         return ""
     return (
         f"add the line `- {status}` under `lesson_statuses:` in config.yaml, "
-        "or run /planwise upgrade"
+        "or run /planwise upgrade. For an inline `[a, b]` list or an empty `[]`, "
+        "add the value inside the brackets, because the upgrade does not edit that form"
     )
 
 

@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import config_gen
 import config_loader
 import detect_verify_commands
 import doctor_cli
@@ -450,6 +451,24 @@ def test_feedback_enabled_header_states(tmp_path, capsys):
     card = run_card(capsys, root)
     assert "feedback_enabled: absent" in card
     assert upgrade_preflight.UNATTENDED_POSTING_ABSENT in next_block(card)
+
+
+@pytest.mark.parametrize("block", ["lesson_statuses:\n- documented\n- promoted", "lesson_statuses: [documented, promoted]"])
+def test_a_missing_lesson_status_breaks_the_noop_proof(tmp_path, capsys, monkeypatch, block):
+    """The lessons scripts send the user to the upgrade for a missing status, so the card must run the writer."""
+    root = ucp.make_up_to_date(tmp_path)
+    monkeypatch.setattr(doctor_probes, "_gh_environment", lambda: dict(GH_OK))
+    assert "Nothing to do" in run_card(capsys, root)  # control: the untouched project
+    config_path = ucp.config_path(root)
+    text = config_path.read_text(encoding="utf-8")
+    shipped = config_gen.extract_top_level_block(text, "lesson_statuses")
+    listed = shipped[shipped.index("\nlesson_statuses:") + 1:]
+    config_path.write_text(text.replace(listed, block, 1), encoding="utf-8")
+    card = run_card(capsys, root)
+    assert "Nothing to do" not in card and "upgrade_run.py" in card
+    config_path, config = upgrade_preflight.resolve_config(root.resolve())
+    ok, reason, _ = upgrade_preflight.noop_proof("up-to-date", [], config, config_path, {}, "project")
+    assert not ok and reason == "lesson_statuses lacks applied, rule, orphaned, superseded, discarded"
 
 
 def test_noop_proof_reason_when_posting_off(tmp_path, capsys, monkeypatch):

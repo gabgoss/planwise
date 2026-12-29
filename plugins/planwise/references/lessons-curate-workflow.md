@@ -247,7 +247,7 @@ Some lessons reference each other (e.g., LL-X cites LL-Y). When a referenced les
 
 Run this only when the user says a newer lesson replaces an older one. Curate detects no overlap between lessons, so it never proposes this itself. It is not a Phase 1 or Phase 2 step.
 
-A project whose `config.yaml` declares `lesson_statuses:` without `superseded` adds `- superseded` to that list first. Without it, the generator refuses a `superseded` lesson.
+The generator refuses a `superseded` lesson when the `lesson_statuses:` list in `config.yaml` lacks that value. `/planwise upgrade` adds the missing `- superseded` line to the list. The upgrade does not edit an empty list or an inline `[a, b]` list, so add `superseded` to such a list by hand first.
 
 1. Set `superseded-by: LL-{NNN}` in the older lesson's frontmatter, naming the newer lesson. [`lessons-schema.md` § Pointer Fields](lessons-schema.md#pointer-fields--authoritative-definition) defines the key.
 2. Flip a `documented` or `orphaned` lesson to `superseded` with `flip_lesson_status.py` (§4.3 shows the command), from a one-line map file: `LL-{NNN}: superseded`. A `promoted`, `applied` or `rule` lesson keeps its status. The script refuses that flip, so skip steps 2 and 3 for it.
