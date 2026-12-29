@@ -379,7 +379,8 @@ class TestShippedManifest(unittest.TestCase):
 
     def test_every_listed_rule_has_a_row(self):
         self.assertEqual(len(self.listed), 22)
-        self.assertEqual(sorted(self.doc["rules"]), self.listed)
+        # A rule that leaves the lists keeps its row, so an extra row is correct.
+        self.assertEqual([n for n in self.listed if n not in self.doc["rules"]], [])
         for name, digests in self.doc["rules"].items():
             with self.subTest(rule=name):
                 self.assertTrue(digests, f"{name} lists no digest")
