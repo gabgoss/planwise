@@ -1069,7 +1069,7 @@ def test_a_condition_looks_at_the_project_through_its_subject_only():
     questions = [question for question in pq.QUESTIONS if question.moment != "design"]
     names = {question.condition.__module__ for question in questions}
     assert names and all(name.startswith("plan_questions_") for name in names), names
-    for name in names:
+    for name in (*names, "plan_question_commands"):
         text = (SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
         assert not LOOKS_RE.findall(text), name
     assert LOOKS_RE.search((SCRIPTS / "plan_question_types.py").read_text(encoding="utf-8"))

@@ -2,7 +2,8 @@
 
 It holds the classes of the registry, the readers of a design file and of a spec, and the helpers
 that the question files share. `plan_questions.py` asks about a design, `plan_questions_spec.py`
-about the spec, and `plan_questions_tasks.py` about its tasks. This module imports none of them.
+about the spec, and `plan_questions_tasks.py` about its tasks. `plan_question_commands.py` reads a
+typed command. This module imports none of them.
 
 A condition reads version 2 only: the plan and its items when the plan has this version, and the
 tasks of each session that has it. It returns its hits through `hit_of`, which finds the answer in
@@ -39,6 +40,18 @@ MOMENTS = ("design", "spec", "tasks")
 # How a reason follows a word of an answer, as in `none because ...`.
 REASON = r",?\s+because\W+\w"
 
+# Where a word starts and ends in a text or in a name. A digit or a small letter behind it goes on with the word. An
+# underscore ends it, and so does the capital of the next word, as in `deleteMany`. Both stand in a pattern without case.
+WORD_STARTS = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[A-Za-z0-9])(?=[A-Z][a-z])))"
+WORD_ENDS = r"(?:(?![A-Za-z0-9])|(?-i:(?<=[a-z])(?=[A-Z])))"
+
+# The name of a file in a sentence: one with a folder, whose last part is no number, or one with a known ending.
+FILE_ENDINGS = "md|txt|rst|py|js|mjs|ts|tsx|jsx|sh|ps1|rb|go|rs|java|c|h|cpp|cs|php|sql|toml|ya?ml|jsonl?|csv|tsv|ini|cfg|html|css|xml|log"
+FILE_NAME = re.compile(r"(?<![\w./\\@-])(?:(?:[\w.-]+/)+(?=[\w.-]*[A-Za-z])(?!\d+(?:\.\d+)+[A-Za-z]{0,3}(?![\w.-]))[\w.-]*\w\.\w+"
+                       rf"|[\w-][\w.-]*\.(?:{FILE_ENDINGS}))(?![\w/-]|\.\w)")
+# Products whose names look like files.
+PRODUCT_NAME = re.compile(r"(?:node|next|nuxt|nest|vue|react|angular|ember|backbone|express|three|d3|p5|chart|moment|alpine|require|discord)\.js", re.IGNORECASE)
+
 
 class DesignError(ValueError):
     """A design file whose form is wrong. `errors` holds one sentence per fault."""
@@ -67,6 +80,11 @@ class Design:
     answers: dict[str, str]
     has_parts: bool
     answers_for: str | None
+
+    def stands_for(self, path: str) -> bool:
+        """True when a path names this file, or the design to which this file holds the answers."""
+        about = (self.answers_for, os.path.join(os.path.dirname(self.path), self.answers_for)) if self.answers_for else ()
+        return full_path(path) in map(full_path, (self.path, *about))
 
 
 @dataclass(frozen=True)
@@ -124,7 +142,8 @@ class Hit:
     """One thing that owes a question, with the evidence for the braces in the words.
 
     A condition that needs the plan to judge the answer puts what the answer lacks into `lacking`.
-    `who` names the one who answers, when that is not the one that the question names.
+    `who` names the one who answers, when that is not the one that the question names. `designs` holds
+    the designs that were read together with the one that owes the question.
     """
 
     about: str
@@ -133,6 +152,7 @@ class Hit:
     kinds: tuple[str, ...] = ()
     lacking: tuple[str, ...] = ()
     who: str = ""
+    designs: tuple[Design, ...] = field(default=(), repr=False)
 
 
 def _typed(hit: Hit) -> list[str]:
@@ -186,7 +206,9 @@ class Ask:
 FENCE = re.compile(r"\s{0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"(#{1,6})\s+(.+?)\s*#*$")
 _KIND = re.compile(r"\s*(?:[-*+]\s+)?(?:\*\*)?Kind(?:\*\*)?\s*:(?:\*\*)?(.*)$", re.IGNORECASE)
-_SLOT = re.compile(r"\{[^{}]*\}|<[^<>]*>")
+# A slot of a template. The citation of a fact or a claim is none, unless its id is a slot.
+_SLOT = re.compile(r"\{(?!(?:fact|claim):[^{}<>\s]+\})[^{}]*\}|<[^<>]*>")
+_ANSWERS_FOR = re.compile(r"(?:\*\*)?Design(?:\*\*)?:(?:\*\*)?\s*(\S.*)$")
 
 
 def read_lines(text: str, left_open: list[str] | None = None):
@@ -367,9 +389,36 @@ def parse_design(text: str, path: str) -> tuple[Design, list[str]]:
         errors.append(f"{path}: `## Design Parts` holds no part. Add a `### <name>` heading for each one")
 
     first = next((line for line, _ in read_lines(text) if line.strip()), "")
-    names = re.match(r"(?:\*\*)?Design(?:\*\*)?:(?:\*\*)?\s*(\S.*)$", first.strip())
+    names = _ANSWERS_FOR.match(first.strip())
     answers = {key: "\n".join(value) for key, value in whole.items()}
     return Design(path, tuple(made), answers, has_parts, plain(names[1]) if names else None), errors
+
+
+def without_answers(text: str) -> str:
+    """The text of a design without its form: the line that names another design, the kinds and the answers.
+
+    A file without `## Design Parts` keeps its whole text.
+    """
+    kept, section, in_part, answer, kind, begun, has_parts = [], "", False, False, False, False, False
+    for line, fenced in read_lines(text):
+        heading = None if fenced else HEADING.match(line)
+        level = len(heading[1]) if heading else 0
+        if level == 2:
+            section = plain(heading[2]).lower()
+            in_part, answer, has_parts = False, section == "design questions", has_parts or section == "design parts"
+        elif level == 3 and section == "design parts":
+            in_part, answer, kind = True, False, True
+        elif level == 4 and in_part:
+            answer = True
+        names_design = not begun and bool(_ANSWERS_FOR.match(line.strip()))
+        begun = begun or bool(line.strip())
+        if answer or names_design:
+            continue
+        if in_part and kind and not fenced and _KIND.match(line):
+            kind = False
+            continue
+        kept.append(line)
+    return "\n".join(kept) if has_parts else text
 
 
 # --- Reading the spec ---
@@ -398,6 +447,16 @@ def texts_of(holder: dict, key: str) -> list[str]:
     return [text for text in value if is_text(text)] if isinstance(value, list) else []
 
 
+def text_of(holder: dict, key: str) -> str:
+    return holder[key] if is_text(holder.get(key)) else ""
+
+
+def part_of(read: dict) -> str:
+    """The part of a file that a read or a source names, or an empty text for the whole file."""
+    part = text_of(read, "part")
+    return "" if one_word(part) == "whole file" else part
+
+
 def is_new(spec: dict) -> bool:
     return spec.get("spec_version") == 2
 
@@ -416,6 +475,22 @@ def all_tasks(spec: dict) -> list[tuple[TaskAt, bool]]:
 
 def new_tasks(spec: dict) -> list[TaskAt]:
     return [task for task, new in all_tasks(spec) if new]
+
+
+def steps_of(task: TaskAt) -> list[tuple[int, str, dict]]:
+    """(number, path, step) of each step."""
+    return [(n, f"{task.at}.steps[{n - 1}]", step) for n, step in enumerate(rows_of(task.row, "steps"), 1)]
+
+
+def criteria_of(task: TaskAt) -> list[tuple[str, dict]]:
+    return [(f"{task.at}.criteria[{n}]", criterion) for n, criterion in enumerate(rows_of(task.row, "criteria"))]
+
+
+def checks_of(task: TaskAt, step: dict) -> list[dict]:
+    """The checks that a step runs. The id of a criterion stands for all of its checks."""
+    named = texts_of(step, "checks")
+    return [check for _at, criterion in criteria_of(task) for check in rows_of(criterion, "checks")
+            if check.get("id") in named or criterion.get("id") in named]
 
 
 def place_of(about: str, at: str = "") -> str:
@@ -464,6 +539,11 @@ def words_of(text: str) -> str:
 
 def within(words: str, text: str) -> bool:
     return bool(words) and f" {words} " in f" {text} "
+
+
+def files_in(text: str, subject: Subject) -> list[str]:
+    """The files that a text names. The name of a product such as Node.js counts only where such a file stands."""
+    return [name for name in FILE_NAME.findall(text) if not PRODUCT_NAME.fullmatch(name) or subject.text(name) is not None]
 
 
 def full_path(path: str) -> str:

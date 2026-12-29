@@ -9,24 +9,37 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 import sys
 from collections.abc import Callable
+from functools import cache
 from itertools import pairwise
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 
 from markdown_parser import split_row_cells
+from plan_question_commands import (
+    command_of,
+    commands_of,
+    config_commands,
+    has_command,
+    is_unknown,
+)
 from plan_question_types import (
+    FILE_NAME,
     HEADING,
     REASON,
+    WORD_ENDS,
+    WORD_STARTS,
     Hit,
     Question,
     Subject,
     TaskAt,
     all_tasks,
+    checks_of,
+    criteria_of,
     exact_text,
+    files_in,
     hit_of,
     is_new,
     is_text,
@@ -34,11 +47,14 @@ from plan_question_types import (
     names_nobody,
     needs_reason,
     new_tasks,
+    part_of,
     plain,
     read_lines,
     rows_of,
     sample,
     section_of,
+    steps_of,
+    text_of,
     texts_of,
     within,
     words_of,
@@ -51,7 +67,8 @@ EARLY_WORDS = re.compile(r"\b(?:if|when|unless|already|skip(?:s|ped|ping)?)\b", 
 MEASURE_WORDS = re.compile(r"\b(?:record(?:s|ed|ing)?|measur(?:es?|ed|ing)|hash(?:es|ed|ing)?|dry[ -]runs?)\b", re.IGNORECASE)
 BEHAVIOR_WORDS = re.compile(r"\b(?:returns|prints|reads|writes|exits|calls|accepts|refuses|ignores)\b", re.IGNORECASE)
 STAY_WORDS = re.compile(r"\b(?:unchanged|only|equal to)\b", re.IGNORECASE)
-TOTAL_WORDS = re.compile(r"(?<![A-Za-z0-9])(?:total|sum|count)s?(?![A-Za-z0-9])", re.IGNORECASE)
+TOTAL_WORDS = re.compile(rf"{WORD_STARTS}(?:total|sum|count)s?{WORD_ENDS}", re.IGNORECASE)
+STATE_WORDS = re.compile(rf"{WORD_STARTS}(?:status|state){WORD_ENDS}", re.IGNORECASE)
 ORDER_WORDS = re.compile(r"\b(?:before|after|then|afterwards)\b", re.IGNORECASE)
 MEMBER_WORDS = re.compile(r"\b(?:all|none|only)\b", re.IGNORECASE)
 STATE_NAMES = ("status", "verdict")
@@ -59,8 +76,6 @@ WHOLE_READ_TOKENS = 5000
 
 _SPAN = re.compile(r"`([^`\n]+)`")
 _URL = re.compile(r"https?://[^\s`\"')>]+")
-_ENDINGS = "md|txt|rst|py|js|mjs|ts|tsx|jsx|sh|ps1|rb|go|rs|java|c|h|cpp|cs|php|sql|toml|ya?ml|jsonl?|csv|tsv|ini|cfg|html|css|xml|log"
-_FILE = re.compile(rf"(?<![\w./\\@-])(?:(?:[\w.-]+/)+[\w.-]*\w\.\w+|[\w-][\w.-]*\.(?:{_ENDINGS}))(?![\w/-]|\.\w)")
 _DEFINES = re.compile(r"^\s*(?:(?:export|default|public|async)\s+)*(?:def|function|class)\s+(\w+)", re.MULTILINE)
 # These keys hold sentences. All other fields are typed.
 _PROSE = ("text", "answers", "title", "agent_reason", "why", "if_fails", "reason")
@@ -77,27 +92,14 @@ def _strings(value) -> list[str]:
     return [value] if is_text(value) else []
 
 
-def _text(row: dict, key: str) -> str:
-    return row[key] if is_text(row.get(key)) else ""
-
-
-def _steps(task: TaskAt) -> list[tuple[int, str, dict]]:
-    """(number, path, step) of each step."""
-    return [(n, f"{task.at}.steps[{n - 1}]", step) for n, step in enumerate(rows_of(task.row, "steps"), 1)]
-
-
-def _criteria(task: TaskAt) -> list[tuple[str, dict]]:
-    return [(f"{task.at}.criteria[{n}]", criterion) for n, criterion in enumerate(rows_of(task.row, "criteria"))]
-
-
 def _outputs(task: TaskAt) -> list[tuple[str, dict]]:
     return [(f"{task.at}.outputs[{n}]", out) for n, out in enumerate(rows_of(task.row, "outputs")) if is_text(out.get("path"))]
 
 
 def _statements(task: TaskAt) -> list[tuple[str, str, int]]:
     """(path, text, number of the step or 0) of each text of a task that states something."""
-    found = [(f"{at}.{key}", step[key], n) for n, at, step in _steps(task) for key in ("text", "if_fails") if is_text(step.get(key))]
-    return found + [(f"{at}.text", criterion["text"], 0) for at, criterion in _criteria(task) if is_text(criterion.get("text"))]
+    found = [(f"{at}.{key}", step[key], n) for n, at, step in steps_of(task) for key in ("text", "if_fails") if is_text(step.get(key))]
+    return found + [(f"{at}.text", criterion["text"], 0) for at, criterion in criteria_of(task) if is_text(criterion.get("text"))]
 
 
 def _pieces(text: str) -> tuple[list[str], list[str]]:
@@ -114,18 +116,6 @@ def _pieces(text: str) -> tuple[list[str], list[str]]:
             prose.append("")
         prose[-1] = f"{prose[-1]} {line.strip()}".strip()
     return [part for text in prose for part in re.split(r"(?<=[.!?])\s+(?=[A-Z`\"'(\[0-9])", text) if part], blocks
-
-
-def _checks_of(task: TaskAt, step: dict) -> list[dict]:
-    """The checks that a step runs. The id of a criterion stands for all of its checks."""
-    named = texts_of(step, "checks")
-    return [check for _at, criterion in _criteria(task) for check in rows_of(criterion, "checks")
-            if check.get("id") in named or criterion.get("id") in named]
-
-
-def _has_command(task: TaskAt, step: dict) -> bool:
-    return (any(is_text(run.get("command")) for run in rows_of(step, "runs")) or "lint" in texts_of(step, "checks")
-            or any(is_text(check.get("command")) for check in _checks_of(task, step)))
 
 
 def _homes(task: TaskAt, change: dict) -> list[str]:
@@ -250,13 +240,13 @@ def _one_thing(answer: str) -> bool:
     return bool(re.match(rf"\W*one thing{REASON}", answer, re.IGNORECASE))
 
 
-def _criteria_of(spec: dict, own: str) -> list[dict]:
+def _proven_by(spec: dict, own: str) -> list[dict]:
     """The criteria that prove an item: those that cover it, and those of a task with a step that covers it."""
-    return [criterion for task in new_tasks(spec) for _at, criterion in _criteria(task)
+    return [criterion for task in new_tasks(spec) for _at, criterion in criteria_of(task)
             if own in texts_of(criterion, "covers") or any(own in texts_of(step, "covers") for step in rows_of(task.row, "steps"))]
 
 
-def _members_lack(spec: dict, item: dict) -> Callable[[str], list[str]]:
+def _members_lack(subject: Subject, item: dict) -> Callable[[str], list[str]]:
     """What an answer about the members of an item lacks: each member in the list of a criterion that proves the item."""
     def lacks(answer: str) -> list[str]:
         if names_nobody(answer):
@@ -264,8 +254,8 @@ def _members_lack(spec: dict, item: dict) -> Callable[[str], list[str]]:
         if _one_thing(answer):
             return []
         own = str(item.get("id"))
-        criteria = _criteria_of(spec, own)
-        if "`" in answer or "{fact:" in answer or _FILE.search(answer):
+        criteria = _proven_by(subject.spec, own)
+        if "`" in answer or "{fact:" in answer or files_in(answer, subject):
             listed = any(criterion.get("items") or criterion.get("items_from") for criterion in criteria)
             return [] if listed else [f"`items_from` or `items` in a criterion that covers {own}"]
         given = [words_of(text) for criterion in criteria for text in texts_of(criterion, "items")]
@@ -279,16 +269,16 @@ def _full_list(subject: Subject) -> list[Hit]:
     spec, hits = subject.spec, []
     for n, item in enumerate(rows_of(spec, "items") if is_new(spec) else []):
         source = item.get("source") if isinstance(item.get("source"), dict) else {}
-        text = _text(item, "statement") or _text(source, "part")
+        text = text_of(item, "statement") or text_of(source, "part")
         if ITEM_WORDS.search(text) and not (item.get("owed_to") and not item.get("tasks")):
-            hits.append(hit_of(spec, "full-list", f"items[{n}]", {"text": text}, _members_lack(spec, item), who="planner"))
+            hits.append(hit_of(spec, "full-list", f"items[{n}]", {"text": text}, _members_lack(subject, item), who="planner"))
 
     def lacks(answer: str) -> list[str]:
         return [] if _one_thing(answer) else ["`items` or `items_from` of the criterion, or `one thing because ...`"]
 
     for task in new_tasks(spec):
-        for at, criterion in _criteria(task):
-            text = _text(criterion, "text")
+        for at, criterion in criteria_of(task):
+            text = text_of(criterion, "text")
             if (LIST_WORDS.search(text) or _has_list(text)) and not criterion.get("items") and not criterion.get("items_from"):
                 hits.append(hit_of(spec, "full-list", at, {"text": text}, lacks))
     return hits
@@ -297,19 +287,19 @@ def _full_list(subject: Subject) -> list[Hit]:
 def _early_ends(spec: dict, task: TaskAt) -> list[str]:
     """Why the steps of a task can end early."""
     found = []
-    for n, _at, step in _steps(task):
+    for n, _at, step in steps_of(task):
         found += [f"step {n} has `{key}`" for key in ("only_if", "if_absent") if any(read.get(key) for read in rows_of(step, "reads"))]
         if step.get("fail_status") and step["fail_status"] != "BLOCKED":
             found.append(f"step {n} has the fail_status {step['fail_status']}")
-        if words := EARLY_WORDS.findall(_text(step, "text")):
+        if words := EARLY_WORDS.findall(text_of(step, "text")):
             found.append(f"step {n} says {', '.join(dict.fromkeys(word.lower() for word in words))}")
-    lists = [(criterion.get("id") or "a criterion", _text(criterion, "items_from")) for _at, criterion in _criteria(task)]
-    lists += [(out["path"], _text(out, "names_from")) for _at, out in _outputs(task)]
+    lists = [(criterion.get("id") or "a criterion", text_of(criterion, "items_from")) for _at, criterion in criteria_of(task)]
+    lists += [(out["path"], text_of(out, "names_from")) for _at, out in _outputs(task)]
     commands = [run["command"] for step in rows_of(task.row, "steps") for run in rows_of(step, "runs") if is_text(run.get("command"))]
     for owner, text in lists:
         facts = _fact(spec, task, text)
         command = any(fact.get("command") for fact in facts) if facts else (
-            bool(re.match(r"\W*[a-z][\w-]* +(?!#)\S", text)) and not _FILE.match(text.strip("` ")) or text.strip("` ") in commands)
+            bool(re.match(r"\W*[a-z][\w-]* +(?!#)\S", text)) and not FILE_NAME.match(text.strip("` ")) or text.strip("` ") in commands)
         if text and command:
             found.append(f"a command gives the list of {owner}")
     return found
@@ -320,7 +310,7 @@ def _endings(subject: Subject) -> list[Hit]:
     for task in new_tasks(subject.spec):
         why = _early_ends(subject.spec, task)
         always = [out["path"] for _at, out in _outputs(task) if not out.get("when")]
-        for at, criterion in _criteria(task) if why else []:
+        for at, criterion in criteria_of(task) if why else []:
             if not criterion.get("outcomes"):
                 hits.append(hit_of(subject.spec, "endings", at, {
                     "why": "; ".join(why), "outputs": f"outputs without `when`: {', '.join(always) or 'none'}"}, needs_reason))
@@ -338,7 +328,7 @@ def _state_in(text: str, part: bool) -> bool:
 def _is_state(part: dict) -> bool:
     from scaffold_plan import _gives_verdict
 
-    return _gives_verdict(part) or part.get("kind") == "column" and _text(part, "name").lower() in STATE_NAMES
+    return _gives_verdict(part) or part.get("kind") == "column" and text_of(part, "name").lower() in STATE_NAMES
 
 
 def _go_on_values(subject: Subject) -> list[Hit]:
@@ -347,19 +337,24 @@ def _go_on_values(subject: Subject) -> list[Hit]:
     hits, tasks = [], [task for task, _new in all_tasks(subject.spec)]
     for task in new_tasks(subject.spec):
         earlier = tasks[:tasks.index(task)]
-        for _n, at, step in _steps(task):
+        for _n, at, step in steps_of(task):
             for k, read in enumerate(rows_of(step, "reads")):
-                path, part = _text(read, "path"), _text(read, "part")
+                path, part = text_of(read, "path"), part_of(read)
                 if not path or read.get("only_if") or read.get("use") in ("run", "copy") or path_kind(path) != "text":
                     continue
                 made = [held for other in earlier for _at, out in _outputs(other) if _speaks_of(path, out["path"], other, task)
                         for held in rows_of(out, "holds") if _is_state(held)]
-                own = words_of(_text(read, "for") + " " + part)
+                own = words_of(text_of(read, "for") + " " + part)
                 text = subject.text(path) or ""
-                text = (_part_text(text, part) or "") if part else text
-                if any(not part or within(words_of(_text(held, "name")), own) for held in made) or _state_in(text, bool(part)):
+                held_part = _part_text(text, part) if part else None  # a part that does not stand there may be any one
+                if any(not part or within(words_of(text_of(held, "name")), own) for held in made) or _state_in(held_part or text, bool(held_part)):
                     hits.append(hit_of(subject.spec, "go-on-values", f"{at}.reads[{k}]", {"part": f"{path} {part}".strip()}, needs_reason))
     return hits
+
+
+def _named_in(name: str, text: str) -> bool:
+    """True when a text holds this command or path as a whole, and not as a piece of a longer word."""
+    return bool(re.search(rf"(?<![\w./\\-]){re.escape(name)}(?![\w-]|[./\\]\w)", text))
 
 
 def _source_of(task: TaskAt, origin: str) -> tuple[str, bool]:
@@ -367,12 +362,12 @@ def _source_of(task: TaskAt, origin: str) -> tuple[str, bool]:
     form = re.match(r"\s*step\s+(\d+)\s*(?::\s*(.+))?$", origin, re.DOTALL)
     if not form:
         return origin.strip(), False
-    step = next((step for n, _at, step in _steps(task) if n == int(form[1])), {})
+    step = next((step for n, _at, step in steps_of(task) if n == int(form[1])), {})
     commands = [run["command"] for run in rows_of(step, "runs") if is_text(run.get("command"))]
     reads = [read["path"] for read in rows_of(step, "reads") if is_text(read.get("path"))]
     if form[2]:
         named = form[2].strip().strip("`").strip()
-        return named, any(named in command or command in named for command in commands) and named not in reads
+        return named, any(_named_in(named, command) or _named_in(command, named) for command in commands) and named not in reads
     supply = [*commands, *reads]
     return (supply[0] if len(supply) == 1 else f"step {form[1]}"), bool(commands) and not reads
 
@@ -381,8 +376,8 @@ def _who_judges(subject: Subject) -> list[Hit]:
     hits = []
     for task in new_tasks(subject.spec):
         names = [f"the column {held.get('name')} of {out['path']}" for _at, out in _outputs(task) for held in rows_of(out, "holds")
-                 if held.get("kind") == "column" and not _source_of(task, _text(held, "from"))[1]] if not task.row.get("verdicts") else []
-        names += [f"the result of `{check['method']}`" for _at, criterion in _criteria(task) for check in rows_of(criterion, "checks")
+                 if held.get("kind") == "column" and not _source_of(task, text_of(held, "from"))[1]] if not task.row.get("verdicts") else []
+        names += [f"the result of `{check['method']}`" for _at, criterion in criteria_of(task) for check in rows_of(criterion, "checks")
                   if is_text(check.get("method"))]
         if names:
             hits.append(hit_of(subject.spec, "who-judges", task.at, {"names": ", ".join(names)}, needs_reason))
@@ -395,7 +390,7 @@ def _data_steps(subject: Subject) -> list[Hit]:
         for at, out in _outputs(task):
             parts = rows_of(out, "holds")
             sources = list(dict.fromkeys(_source_of(task, part["from"])[0] for part in parts if is_text(part.get("from"))))
-            totals = [part["name"] for part in parts if TOTAL_WORDS.search(_text(part, "name"))]
+            totals = [part["name"] for part in parts if TOTAL_WORDS.search(text_of(part, "name"))]
             found = [f"sources: {', '.join(sources)}"] if len(sources) > 1 else []
             found += [f"totals: {', '.join(totals)}"] if totals else []
             if found:
@@ -409,28 +404,28 @@ def _left_open(subject: Subject) -> list[Hit]:
     hits = []
     for task in new_tasks(subject.spec):
         found = []
-        for n, _at, step in _steps(task):
-            if _has_command(task, step):
+        for n, _at, step in steps_of(task):
+            if has_command(task, step):
                 continue
             changes = _changes_of(task, n, step)
             if not changes or not all(map(exact_text, changes)):
                 found.append(f"step {n} has neither a command nor an exact old and new text")
-            elif words := MEASURE_WORDS.findall(_text(step, "text")):
+            elif words := MEASURE_WORDS.findall(text_of(step, "text")):
                 found.append(f"step {n} says {', '.join(dict.fromkeys(word.lower() for word in words))} and has no command")
         if found:
             hits.append(hit_of(subject.spec, "left-open", task.at, {"found": "; ".join(found)}))
     return hits
 
 
-def _untyped(task: TaskAt, step: dict) -> list[str]:
+def _untyped(subject: Subject, task: TaskAt, step: dict) -> list[str]:
     """The sentences and blocks of a step that name a file, state a behavior or design a function that no field holds."""
     typed = [_path(text) for text in _strings(task.row)]
     changes = [words_of(" ".join(_strings(change))) for change in rows_of(task.row, "changes")]
-    reads = [words_of(" ".join(_strings(read) + [_text(read, "for")])) for row in rows_of(task.row, "steps") for read in rows_of(row, "reads")]
+    reads = [words_of(" ".join(_strings(read) + [text_of(read, "for")])) for row in rows_of(task.row, "steps") for read in rows_of(row, "reads")]
     claims = [words_of(" ".join(_strings(claim))) for claim in rows_of(task.row, "claims")]
 
     def names_file(text):
-        return any(not re.search(rf"(?<![\w.-]){re.escape(_path(file))}(?![\w-]|\.\w)", held) for file in _FILE.findall(_URL.sub("", text))
+        return any(not re.search(rf"(?<![\w.-]){re.escape(_path(file))}(?![\w-]|\.\w)", held) for file in files_in(_URL.sub("", text), subject)
                    for held in ["\n".join(typed)])
 
     def behaves(text):
@@ -438,14 +433,14 @@ def _untyped(task: TaskAt, step: dict) -> list[str]:
         return (bool(spans) and bool(BEHAVIOR_WORDS.search(_SPAN.sub("", text))) and "{claim:" not in text and "{fact:" not in text
                 and not any(all(within(span, held) for span in spans) for held in (*claims, *changes, *reads)))
 
-    sentences, blocks = _pieces(_text(step, "text"))
+    sentences, blocks = _pieces(text_of(step, "text"))
     return [text for text in sentences if names_file(text) or behaves(text)] + [
         block for block in blocks if names_file(block) or any(not any(within(words_of(name), held) for held in changes) for name in _DEFINES.findall(block))]
 
 
 def _untyped_statement(subject: Subject) -> list[Hit]:
     return [hit_of(subject.spec, "untyped-statement", f"{at}.text", {"text": _quoted(found)}, needs_reason)
-            for task in new_tasks(subject.spec) for _n, at, step in _steps(task) if (found := _untyped(task, step))]
+            for task in new_tasks(subject.spec) for _n, at, step in steps_of(task) if (found := _untyped(subject, task, step))]
 
 
 def _heading_sizes(text: str, model: str | None) -> str:
@@ -473,6 +468,19 @@ def _stands(name: str, text: str) -> re.Match | None:
     return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text)
 
 
+def _is_made(subject: Subject, task: TaskAt, path: str, part: str) -> bool:
+    """True when this task or an earlier one puts a part into a file, by a part of its output or by the text of a change."""
+    tasks, words = [other for other, _new in all_tasks(subject.spec)], words_of(part)
+    for other in tasks[:tasks.index(task) + 1]:
+        for _at, out in _outputs(other):
+            if _speaks_of(path, out["path"], other, task):
+                texts = [text_of(held, "name") for held in rows_of(out, "holds")]
+                texts += [text_of(change, key) for change in rows_of(other.row, "changes") if out["path"] in _homes(other, change) for key in ("new", "after")]
+                if any(within(words, words_of(text)) for text in texts):
+                    return True
+    return False
+
+
 def _read_size(subject: Subject) -> list[Hit]:
     from read_limits import estimate_tokens
 
@@ -483,19 +491,26 @@ def _read_size(subject: Subject) -> list[Hit]:
         return [] if re.match(rf"\W*whole{REASON}", answer, re.IGNORECASE) else ["`reads[].part`, or `whole because ...`"]
 
     for task in new_tasks(subject.spec):
-        model = _text(task.row, "agent").lower() or None
-        for n, at, step in _steps(task):
+        model = text_of(task.row, "agent").lower() or None
+        for n, at, step in steps_of(task):
             reads = rows_of(step, "reads")
             texts = {k: subject.text(read["path"]) for k, read in enumerate(reads) if is_text(read.get("path"))}
-            parts = {k: _part_text(text, _text(reads[k], "part")) if _text(reads[k], "part") else text for k, text in texts.items() if text is not None}
-            used = [_text(step, "text"), *_strings(rows_of(step, "runs")), *_strings(_checks_of(task, step)), *_strings(_changes_of(task, n, step)),
-                    *(_text(held, "name") for _at, out in _outputs(task) for held in rows_of(out, "holds") if re.match(rf"\s*step\s+{n}\b", _text(held, "from")))]
+            parts = {k: _part_text(text, part_of(reads[k])) if part_of(reads[k]) else text for k, text in texts.items() if text is not None}
+            checks = checks_of(task, step)
+            used = [text_of(step, "text"), *_strings(rows_of(step, "runs")), *_strings(checks), *(command_of(task, check) for check in checks),
+                    *_strings(_changes_of(task, n, step)),
+                    *(text_of(held, "name") for _at, out in _outputs(task) for held in rows_of(out, "holds") if re.match(rf"\s*step\s+{n}\b", text_of(held, "from")))]
             for k, read in enumerate(reads):
                 text, part = texts.get(k), parts.get(k)
-                if read.get("use") or text is None or part is None:
+                if read.get("use") or text is None:
                     continue
                 evidence = {"file": read["path"], "n": str(n)}
-                if not _text(read, "part"):
+                if part is None:
+                    if not _is_made(subject, task, read["path"], read["part"]):
+                        hits.append(hit_of(subject.spec, "read-size", f"{at}.reads[{k}]", {**evidence, slot: f"The part {read['part']} stands nowhere in the file: "
+                                    f"{_heading_sizes(text, model)}."}, needs_reason))
+                    continue
+                if not part_of(read):
                     size = estimate_tokens(len(text.encode("utf-8")), model)
                     if size > WHOLE_READ_TOKENS:
                         hits.append(hit_of(subject.spec, "read-size", f"{at}.reads[{k}]", {**evidence, slot: f"The whole file has ~{size} tokens: "
@@ -505,7 +520,7 @@ def _read_size(subject: Subject) -> list[Hit]:
                            for name in dict.fromkeys(span.strip() for span in _SPAN.findall(used[0]))
                            if (found := _stands(name, text)) and not any(_stands(name, other) for other in parts.values() if other)]
                 held = _names_in(part)
-                nothing = held and not any(_stands(name, own) for name in held for own in (*used, _text(read, "for")))
+                nothing = held and not any(_stands(name, own) for name in held for own in (*used, text_of(read, "for")))
                 if outside or nothing:
                     found = "; ".join(outside) or f"The step takes no name, value or id from {read['part']}, which holds {', '.join(held[:5])}"
                     hits.append(hit_of(subject.spec, "read-size", f"{at}.reads[{k}]", {**evidence, slot: f"{found}."}, needs_reason))
@@ -515,13 +530,13 @@ def _read_size(subject: Subject) -> list[Hit]:
 def _shown_task(task: TaskAt) -> str:
     outputs = [f"{out['path']} with {', '.join(str(held.get('name')) for held in rows_of(out, 'holds')) or 'no named part'}" for _at, out in _outputs(task)]
     outputs = outputs or [text for text in task.row.get("outputs") or [] if is_text(text)]
-    checks = [_text(check, "command") or _text(check, "method") for _at, criterion in _criteria(task) for check in rows_of(criterion, "checks")]
+    checks = [command_of(task, check) or text_of(check, "method") for _at, criterion in criteria_of(task) for check in rows_of(criterion, "checks")]
     return f"{task.id} writes {'; '.join(outputs) or 'nothing'}, and checks {'; '.join(checks) or 'nothing'}"
 
 
 def _shown_step(n: int, step: dict) -> str:
     commands = [run["command"] for run in rows_of(step, "runs") if is_text(run.get("command"))]
-    return f"step {n}: {_text(step, 'text')}" + (f" It runs {'; '.join(commands)}" if commands else "")
+    return f"step {n}: {text_of(step, 'text')}" + (f" It runs {'; '.join(commands)}" if commands else "")
 
 
 def _short(text: str) -> str:
@@ -543,7 +558,7 @@ def _named_targets(subject: Subject, task: TaskAt, own_step: int, sentence: str)
         other = next((other for other in session if str(other.row.get("number")) == str(int(number))), None)
         if other != task:
             found.append(_shown_task(other) if other else f"task {number}: the session has no such task")
-    steps = {n: step for n, _at, step in _steps(task)}
+    steps = {n: step for n, _at, step in steps_of(task)}
     for number in map(int, re.findall(r"\bsteps?\s+(\d+)\b", sentence, re.IGNORECASE)):
         if number != own_step:
             found.append(_shown_step(number, steps[number]) if number in steps else f"step {number}: the task has no such step")
@@ -583,7 +598,7 @@ def _notices(spec: dict, task: TaskAt, sentence: str) -> list[str]:
     """The decisions beside a sentence that tells the user what will happen."""
     if not (re.search(r"\b(?:users?|you)\b", sentence, re.IGNORECASE) and re.search(r"\bwill\b", sentence, re.IGNORECASE)):
         return []
-    decisions = [f"{item.get('id')}: {_text(item, 'statement')}" for item in rows_of(spec, "items")
+    decisions = [f"{item.get('id')}: {text_of(item, 'statement')}" for item in rows_of(spec, "items")
                  if item.get("kind") == "decision" and task.id in texts_of(item, "tasks")]
     return decisions or ["no decision of the plan names this task"]
 
@@ -600,13 +615,13 @@ def _true_of_target(subject: Subject) -> list[Hit]:
         sessions.setdefault(".".join(task.at.split(".")[:2]), []).append(task)
     for at, tasks in sessions.items():
         a, b = map(int, re.findall(r"\d+", at))
-        objective = _text(rows_of(rows_of(spec, "sprints")[a], "sessions")[b], "objective")
-        steps = [f"{task.id} {_shown_step(n, step)}" for task in tasks for n, _at, step in _steps(task)]
+        objective = text_of(rows_of(rows_of(spec, "sprints")[a], "sessions")[b], "objective")
+        steps = [f"{task.id} {_shown_step(n, step)}" for task in tasks for n, _at, step in steps_of(task)]
         add(f"{at}.objective", [objective], steps if ORDER_WORDS.search(objective) else [])
     for task in new_tasks(spec):
-        title = _text(task.row, "title")
-        add(f"{task.at}.title", [title], [_shown_step(n, step) for n, _at, step in _steps(task)] if ORDER_WORDS.search(title) else [])
-        holders = {f"{at}.text": criterion for at, criterion in _criteria(task)}
+        title = text_of(task.row, "title")
+        add(f"{task.at}.title", [title], [_shown_step(n, step) for n, _at, step in steps_of(task)] if ORDER_WORDS.search(title) else [])
+        holders = {f"{at}.text": criterion for at, criterion in criteria_of(task)}
         for about, text, number in _statements(task):
             sentences, targets = [], []
             for sentence in _pieces(text)[0]:
@@ -616,110 +631,25 @@ def _true_of_target(subject: Subject) -> list[Hit]:
                     targets += found
             add(about, sentences, targets)
         for k, change in enumerate(rows_of(task.row, "changes")):
-            told = [(sentence, found) for sentence in _pieces(_text(change, "new"))[0] if (found := _notices(spec, task, sentence))]
+            told = [(sentence, found) for sentence in _pieces(text_of(change, "new"))[0] if (found := _notices(spec, task, sentence))]
             add(f"{task.at}.changes[{k}].new", [sentence for sentence, _found in told], [text for _sentence, found in told for text in found])
     return hits
 
 
 # --- What a command or a file takes from others ---
 
-def _stages(command: str) -> list[list[str]] | None:
-    """The single commands of a line, or None for a line that writes a file or runs a command inside another one."""
-    if re.search(r"`|\$\(", re.sub(r"'[^']*'", "''", command)):
-        return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
-    try:
-        words = list(lexer)
-    except ValueError:
-        return None
-    stages = [[]]
-    for n, word in enumerate(words):
-        if re.fullmatch(r"[<>&]*>[<>&]*", word):
-            if words[n + 1:n + 2] != ["/dev/null"] and not (word == ">&" and re.fullmatch(r"\d", "".join(words[n + 1:n + 2]))):
-                return None
-        elif re.fullmatch(r"[();|&]+", word):
-            stages.append([])
-        elif word != "<":
-            stages[-1].append(word)
-    return [stage for stage in stages if stage]
-
-
-def _only_reads(argv: list[str]) -> bool:
-    """True for a command that the gate linter runs, because it only reads."""
-    from lint_verification_gates import _NATIVE_TOOLS, _argv_refusal
-
-    return argv[0] in _NATIVE_TOOLS or _argv_refusal(argv) is None
-
-
-def _program(subject: Subject, argv: list[str]) -> tuple[list[str], set[str]]:
-    """(the words that name the program and its subcommand, the options behind them)."""
-    head, size = [argv[0]], 1
-    if re.fullmatch(r"(?:python[\d.]*|py)", argv[0]):
-        while size < len(argv) and argv[size].startswith("-") and argv[size] != "-m":
-            size += 1
-        end = size + (2 if argv[size:size + 1] == ["-m"] else 1)
-        head, size = ["python", *argv[size:end]], end
-    while size < len(argv) and re.fullmatch(r"[a-z][a-z:_-]*", argv[size]) and not subject.is_folder(argv[size]):
-        head.append(argv[size])
-        size += 1
-    return head, {word for word in argv[size:] if word.startswith("-")}
-
-
-def _is_gate(subject: Subject, argv: list[str], gates: list[str]) -> bool:
-    """True for a gate of the config, also over other paths. Another option can make it write, so only a quiet one may differ."""
-    head, options = _program(subject, argv)
-    for gate in gates:
-        for stage in _stages(gate) or []:
-            named, own = _program(subject, stage)
-            if stage == argv or head[:len(named)] == named and options <= own | {"-q", "-v", "-x"} and {word for word in own if word.startswith("--")} <= options:
-                return True
-    return False
-
-
-def _config_commands(config: dict) -> tuple[list[str], list[str]]:
-    """(the gates of the config, the commands of its generated files, whose outputs the config names)."""
-    build = config.get("build_commands") if isinstance(config.get("build_commands"), dict) else {}
-    repos = rows_of(config, "repos")
-    gates = [_text(build, "lint"), _text(build, "test"), *texts_of(build, "verify"), *(_text(gate, "command") for repo in repos for gate in rows_of(repo, "gates"))]
-    return [gate for gate in gates if gate], [_text(row, "command") for repo in repos for row in rows_of(repo, "generated")]
-
-
-def _commands(task: TaskAt) -> dict[str, tuple[str, set[str]]]:
-    """Each command of a task once: its text, where it first stands, and the steps that run it."""
-    found = {}
-
-    def add(command, about, steps):
-        if command:
-            found.setdefault(" ".join(command.split()), (about, set()))[1].update(steps)
-
-    for n, at, step in _steps(task):
-        for k, run in enumerate(rows_of(step, "runs")):
-            add(_text(run, "command"), f"{at}.runs[{k}]", {str(n)})
-    for at, criterion in _criteria(task):
-        for k, check in enumerate(rows_of(criterion, "checks")):
-            add(_text(check, "command"), f"{at}.checks[{k}]", {str(n) for n, _at, step in _steps(task) if any(own is check for own in _checks_of(task, step))})
-    for k, claim in enumerate(rows_of(task.row, "claims")):
-        add(_text(claim, "command"), f"{task.at}.claims[{k}]", set())
-    return found
-
-
 def _unknown_command(subject: Subject) -> list[Hit]:
-    hits, config = [], None
+    hits = []
+
+    @cache
+    def known():
+        return config_commands(subject.settings())
+
     for task in new_tasks(subject.spec):
-        makers = [" ".join(out["made_by"].split()) for _at, out in _outputs(task) if is_text(out.get("made_by"))]
+        makers = [out["made_by"] for _at, out in _outputs(task) if is_text(out.get("made_by"))]
         effects = {str(effect.get("step")) for effect in rows_of(task.row, "effects")}
-        for command, (about, steps) in _commands(task).items():
-            stages = _stages(command)
-            open_ones = [stage for stage in stages if not _only_reads(stage)] if stages is not None else [[command]]
-            if not open_ones or steps & effects or any(command in maker or maker in command for maker in makers):
-                continue
-            if config is None:
-                config = _config_commands(subject.settings())
-            gates, generated = config
-            if command in (" ".join(text.split()) for text in generated) or stages is not None and all(_is_gate(subject, stage, gates) for stage in open_ones):
-                continue
-            hits.append(hit_of(subject.spec, "unknown-command", about, {"command": f"`{command}`"}))
+        hits += [hit_of(subject.spec, "unknown-command", command.about, {"command": f"`{command.flat}`"}) for command in commands_of(task)
+                 if not command.steps & effects and is_unknown(subject, command, makers, known)]
     return hits
 
 
@@ -758,15 +688,15 @@ def _shared_number(subject: Subject) -> list[Hit]:
         if any(take.get("kind") in ("number", "port") for take in rows_of(task.row, "takes")):
             continue
         found = []
-        news = [(change, _text(change, "new")) for change in rows_of(task.row, "changes")]
-        opened = _ports(" ".join([*(text for _change, text in news), *_commands(task)]))
+        news = [(change, text_of(change, "new")) for change in rows_of(task.row, "changes")]
+        opened = _ports(" ".join([*(text for _change, text in news), *(command.flat for command in commands_of(task))]))
         for _at, out in _outputs(task):
             path, siblings = out["path"], subject.names_in(Path(out["path"]).parent.as_posix())
             made = [path] if out.get("action") in ("create", "move") and path_kind(path) != "folder" else []
             found += [(Path(file).name, _neighbor(Path(file).name, siblings)) for file in (*made, *texts_of(out, "split"))]
             text = subject.text(path) or ""
-            added = [_text(held, "name").lstrip("# ") for held in rows_of(out, "holds") if held.get("kind") in ("item", "key") or _text(held, "name").startswith("#")]
-            added += [label for change, new in news if path in _homes(task, change) for label in _labels(new) if label not in _labels(_text(change, "old"))]
+            added = [text_of(held, "name").lstrip("# ") for held in rows_of(out, "holds") if held.get("kind") in ("item", "key") or text_of(held, "name").startswith("#")]
+            added += [label for change, new in news if path in _homes(task, change) for label in _labels(new) if label not in _labels(text_of(change, "old"))]
             found += [(label, _neighbor(label, _labels(text))) for label in added]
             if opened:
                 texts = [subject.text((Path(path).parent / name).as_posix()) or "" for name in siblings if path_kind(name) != "media"]
@@ -787,9 +717,15 @@ def _must_stay(subject: Subject) -> list[Hit]:
     return hits
 
 
-def _uses(task: TaskAt) -> list[str]:
-    """The typed texts of the steps and checks of a task. A task of version 1 counts with all of its texts."""
-    texts = _strings([task.row.get("steps"), task.row.get("criteria")])
+def _uses(spec: dict, task: TaskAt) -> list[str]:
+    """The typed texts that say what a task reads: its steps, criteria and claims, the evidence of its verdicts, the files that its
+    changes keep something from or search, what it looks at before an effect, and the facts that it cites. A task of version 1
+    counts with all of its texts.
+    """
+    keys = {"verdicts": ("evidence", "recompute"), "changes": ("keeps_from", "search"), "effects": ("before", "control")}
+    texts = _strings([task.row.get(key) for key in ("steps", "criteria", "claims", "facts")])
+    texts += _strings([row.get(name) for key, names in keys.items() for row in rows_of(task.row, key) for name in names])
+    texts += _strings(_fact(spec, task, json.dumps(task.row, ensure_ascii=False)))
     return texts if "steps" in task.row or "criteria" in task.row else [json.dumps(task.row, ensure_ascii=False)]
 
 
@@ -803,13 +739,14 @@ def _who_reads(subject: Subject) -> list[Hit]:
     tasks = [task for task, _new in all_tasks(spec)]
     handed = [text for sprint in rows_of(spec, "sprints") for session in rows_of(sprint, "sessions") for gate in rows_of(session, "gates")
               for text in _strings([gate.get("hands")])]
-    handed += [text for item in rows_of(spec, "items") if item.get("kind") == "deliverable" for text in (*_strings(item), _text(item, "statement"))]
+    handed += [row["path"] for sprint in rows_of(spec, "sprints") for row in rows_of(sprint, "sources") if is_text(row.get("path"))]
+    handed += [text for item in rows_of(spec, "items") if item.get("kind") == "deliverable" for text in (*_strings(item), text_of(item, "statement"))]
     for task in new_tasks(spec):
         for at, out in _outputs(task):
             path = out["path"]
             if "Outputs" not in _path(path).split("/") or out.get("action") == "delete":
                 continue
-            later = [(text, other) for other in tasks[tasks.index(task) + 1:] for text in _uses(other)]
+            later = [(text, other) for other in tasks[tasks.index(task) + 1:] for text in _uses(spec, other)]
             if not any(_speaks_of(text, path, task, other) for text, other in (*later, *((text, None) for text in handed))):
                 hits.append(hit_of(spec, "who-reads", at, {"output": path}, _a_reader))
     return hits
@@ -827,8 +764,8 @@ def _who_updates(subject: Subject) -> list[Hit]:
         later = tasks[tasks.index(task) + 1:]
         for at, out in _outputs(task):
             columns = [part for part in rows_of(out, "holds") if part.get("kind") == "status"
-                       or part.get("kind") == "column" and re.search(r"\b(?:status|state)\b", _text(part, "name"), re.IGNORECASE)]
-            readers = [n for n, other in enumerate(later) if any(_speaks_of(text, out["path"], task, other) for text in _uses(other))]
+                       or part.get("kind") == "column" and STATE_WORDS.search(text_of(part, "name"))]
+            readers = [n for n, other in enumerate(later) if any(_speaks_of(text, out["path"], task, other) for text in _uses(spec, other))]
             between = later[:readers[-1]] if readers else []
             if out.get("action") == "create" and columns and between and not any(_writes(other, out["path"], task) for other in between):
                 hits.append(hit_of(spec, "who-updates", at, {"file": out["path"], "tasks": ", ".join(other.id for other in between)}, needs_reason))

@@ -14,6 +14,9 @@ sys.dont_write_bytecode = True
 from markdown_parser import split_row_cells
 from plan_question_types import (
     REASON,
+    WORD_ENDS,
+    WORD_STARTS,
+    Design,
     Hit,
     Part,
     Question,
@@ -34,13 +37,16 @@ from plan_question_types import (
     new_tasks,
     one_word,
     parse_design,
+    part_of,
     plain,
     read_lines,
     rows_of,
     sample,
     section_of,
+    text_of,
     texts_of,
     within,
+    without_answers,
     words_of,
 )
 
@@ -80,9 +86,9 @@ def _units(text: str, kind: str) -> dict[str, str]:
 
 
 def _quote(item: dict) -> tuple[str, str]:
-    """(file, quoted words) of the source of an item. The words are empty when the source names a heading."""
+    """(file, quoted words) of the source of an item. The words are empty when the source names a heading or the whole file."""
     source = item.get("source") if isinstance(item.get("source"), dict) else {}
-    path, part = (source.get(key) if is_text(source.get(key)) else "" for key in ("path", "part"))
+    path, part = text_of(source, "path"), part_of(source)
     return path, "" if part.lstrip().startswith("#") else part.strip().removeprefix('"').removesuffix('"')
 
 
@@ -127,6 +133,8 @@ def _uncovered_source(subject: Subject) -> list[Hit]:
             if full_path(path) not in made:
                 hits.append(hit_of(spec, qid, path, {"unit": f"{path}, no such file stands in the project"}, needs_reason))
             continue
+        design = parse_design(text, path)[0]
+        text = without_answers(text) if kind == "design" else text
         units = _units(text, kind)
 
         def below(heading, text=text, kind=kind, units=units):
@@ -135,7 +143,7 @@ def _uncovered_source(subject: Subject) -> list[Hit]:
 
         for item in rows_of(spec, "items"):
             source, quote = _quote(item)
-            if source and full_path(source) == full_path(path):
+            if source and design.stands_for(source):
                 for unit in _covered(units, quote or str(item.get("statement") or "")):
                     del units[unit]
         answered = set()
@@ -145,8 +153,15 @@ def _uncovered_source(subject: Subject) -> list[Hit]:
                 more = f" and {len(texts) - 1} more" if len(texts) > 1 else ""
                 hits.append(hit_of(spec, qid, about, {"unit": f"{texts[0]}{more}"}, needs_reason))
                 answered |= set(left)
+
+        def named_by(part, units=units, below=below):
+            """The units of a part: those of a heading, or those of the quoted words."""
+            part = part.strip()
+            quoted = set() if part.startswith("#") else _covered(units, part.removeprefix('"').removesuffix('"'))
+            return quoted or below(part.strip("#"))
+
         left_to = {unit: row["left_to"] for row in rows if is_text(row.get("left_to")) and full_path(row["path"]) == full_path(path)
-                   for unit in (below(row["part"].strip().strip("#")) if is_text(row.get("part")) else units)}
+                   for unit in (named_by(part_of(row)) if part_of(row) else units)}
         hits += [hit_of(spec, qid, f'{path} "{text}"', {"unit": text}, needs_reason, left_to.get(unit, ""))
                  for unit, text in units.items() if unit not in answered]
     return hits
@@ -204,24 +219,40 @@ def _meets(form: str, record: dict) -> bool | None:
     return value == wanted if limit[1] == "=" else value >= wanted if limit[1] == ">=" else value <= wanted
 
 
+def _results(answer: str) -> list[tuple[list[str], str]]:
+    """(the facts in front of it, the form of `expect`) for each `holds when` of an answer. The form is empty when it is none."""
+    from scaffold_plan import EXPECT_RE
+
+    found, says = [], re.compile(r"((?:\{fact:[^{}]+\}[^{};]*?)*)\bholds when\s+")
+    match = says.search(answer)
+    while match:
+        behind = says.search(answer, match.end())
+        # A quoted text may run over the next result, and `same as {fact:<id>}` may stand in front of one.
+        form = EXPECT_RE.match(answer, match.end(), behind.start() if behind else len(answer)) or EXPECT_RE.match(answer, match.end())
+        found.append((re.findall(r"\{fact:([^{}]+)\}", match[1]), form[0] if form else ""))
+        match = says.search(answer, form.end()) if form else behind
+    return found
+
+
 def _branch_lacks(subject: Subject, item: dict, facts: list[dict], branch: bool, state: bool) -> Callable[[str], list[str]]:
     """What an answer about a condition lacks. `branch` stands for a condition and `state` for a state that lasts."""
     def lacks(answer: str) -> list[str]:
-        from scaffold_plan import EXPECT_RE
-
         problems = []
         if branch:
             if not re.search(r"\bstop\b", answer, re.IGNORECASE) and not known_task(subject.spec, answer):
                 problems.append("a task of the plan that acts when the condition does not hold, or `stop`")
-            starts = re.search(r"\bholds when\s+", answer)
-            form = EXPECT_RE.match(answer, starts.end()) if starts else None
+            results = _results(answer)
+            own = {fact["id"]: [form for ids, form in results if fact["id"] in ids] for fact in facts}
+            # A result without a fact in front of it holds for each fact that has none of its own.
+            forms = {fact: given or [form for ids, form in results if not ids] for fact, given in own.items()}
+            stated = [form for given in forms.values() for form in given]
             if not facts and not re.search(rf"\bno fact{REASON}", answer, re.IGNORECASE):
                 problems.append("the measured fact that tests the condition, as `{fact:<id>} holds when <result>`, or `no fact because ...`")
-            elif facts and not form:
+            elif facts and (not stated or not all(stated)):
                 problems.append("the result with which the condition holds, as `holds when <result>` in a form of `expect`")
             elif facts and not (item.get("owed_to") and item.get("owed_when")) and item.get("tasks"):
-                records = [record for fact in facts if (record := _record(subject, fact))]
-                if any(_meets(form[0], record) is False for record in records) and not re.search(rf"\bstill run{REASON}", answer, re.IGNORECASE):
+                met = [_meets(form, record) for fact in facts if (record := _record(subject, fact)) for form in forms[fact["id"]]]
+                if False in met and not re.search(rf"\bstill run{REASON}", answer, re.IGNORECASE):
                     problems.append("`owed_to` and `owed_when` in place of `tasks`, because the condition does not hold today, "
                                     "or `its tasks still run because ...`")
         if state:
@@ -273,17 +304,21 @@ def _other_branch(subject: Subject) -> list[Hit]:
 
 # --- The questions about risk ---
 
+# The forms that no ending gives: `overwritten`, and the calls `rmtree`, `rmdir` and `removedirs`.
+_MORE_FORMS = {"rm": "(?:tree|dirs?)?", "remove": "|removedirs", "overwrite": "|overwritten"}
+
+
 def _forms(word: str) -> str:
     """The pattern of a verb in each of its forms: delete, deletes, deleted, deleting. A shell command has one form."""
     if len(word) == 2:
-        return word
+        return word + _MORE_FORMS.get(word, "")
     if word.endswith("e"):
-        return f"{word[:-1]}(?:es?|ed|ing)"
+        return f"{word[:-1]}(?:es?|ed|ing){_MORE_FORMS.get(word, '')}"
     return f"{word}(?:s|{word[-1]}?(?:ed|ing))?"
 
 
-# An underscore ends a word here, so `delete_rows` counts.
-_DESTROYS = re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(f'(?P<w{n}>{_forms(word)})' for n, word in enumerate(DESTRUCTIVE_WORDS))})(?![A-Za-z0-9])",
+# `delete_rows` and `deleteRows` count, and the `dropDown` of a page does not.
+_DESTROYS = re.compile(rf"{WORD_STARTS}(?!(?-i:[dD]ropDown))(?:{'|'.join(f'(?P<w{n}>{_forms(word)})' for n, word in enumerate(DESTRUCTIVE_WORDS))}){WORD_ENDS}",
                        re.IGNORECASE)
 
 
@@ -315,15 +350,19 @@ def _present_code(subject: Subject, out: dict) -> list[tuple[str, str]]:
     return found
 
 
-def _design_parts(subject: Subject) -> list[tuple[str, Part]]:
-    """(file, part) for each part of the designs that can be read."""
-    return [(path, part) for path in design_files(subject.spec) if is_text(path) and (text := subject.text(path)) is not None
-            for part in parse_design(text, path)[0].parts]
+def _design_parts(subject: Subject) -> list[tuple[Design, Part]]:
+    """(design, part) for each part of the designs that can be read."""
+    designs = [parse_design(text, path)[0] for path in design_files(subject.spec) if is_text(path) and (text := subject.text(path)) is not None]
+    return [(design, part) for design in designs for part in design.parts]
 
 
-def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[str, Part]]) -> list[tuple[str, Part]]:
-    """The design parts that a task builds: a change names it in `design`, or an item of the task names or quotes it."""
-    headings = [change["design"].rpartition("#")[2] for change in rows_of(task.row, "changes") if is_text(change.get("design"))]
+def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[Design, Part]]) -> list[tuple[Design, Part]]:
+    """The design parts that a task builds: a change names it in `design`, or an item of the task names or quotes it.
+
+    A change names a part by its heading alone, or behind the path of its design.
+    """
+    built = [(file.strip(), heading.strip("# ")) for change in rows_of(task.row, "changes") if is_text(change.get("design"))
+             for file, mark, heading in [change["design"].partition("#") if "#" in change["design"] else ("", "", change["design"])]]
     paths = [out["path"] for out in rows_of(task.row, "outputs") if is_text(out.get("path"))]
     items = []
     for item in rows_of(spec, "items"):
@@ -331,15 +370,15 @@ def _parts_of(spec: dict, task: TaskAt, parts: list[tuple[str, Part]]) -> list[t
         if task.id in texts_of(item, "tasks") or any(path.startswith(folder) for path in paths for folder in folders):
             items.append(item)
     found = []
-    for path, part in parts:
-        named = any(words_of(heading) == words_of(part.name) for heading in headings)
+    for design, part in parts:
+        named = any(words_of(heading) == words_of(part.name) and (not file or design.stands_for(file)) for file, heading in built)
         for item in items:
             source, quote = _quote(item)
-            if source and full_path(source) == full_path(path):
+            if source and design.stands_for(source):
                 heading = "" if quote else item["source"].get("part") or ""
                 named = named or words_of(heading) == words_of(part.name) or within(words_of(quote), words_of(part.text))
         if named:
-            found.append((path, part))
+            found.append((design, part))
     return found
 
 
@@ -360,7 +399,7 @@ def _destructive(subject: Subject) -> list[Hit]:
     spec, hits, parts = subject.spec, [], _design_parts(subject)
     for task in new_tasks(spec):
         outputs = _code_outputs(task)
-        texts = [(f"{path}#{part.name}", f"{part.name}\n{part.text}") for path, part in _parts_of(spec, task, parts)] if outputs else []
+        texts = [(f"{design.path}#{part.name}", f"{part.name}\n{part.text}") for design, part in _parts_of(spec, task, parts)] if outputs else []
         texts += [pair for out in outputs for pair in _present_code(subject, out)]
         found = [f"{', '.join(words)} in {where}" for where, text in dict(texts).items() if (words := _destroys(text))]
         if found:

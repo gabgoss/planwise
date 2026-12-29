@@ -2523,7 +2523,7 @@ class Part:
         self.before, self.after, self.behind = before, "\n", behind
 
 
-Scan = namedtuple("Scan", "parts names uses")
+Scan = namedtuple("Scan", "parts names uses left_open")
 
 
 class _Scanner:
@@ -2541,11 +2541,12 @@ class _Scanner:
         # file may have set any name.
         self.place = self.begun = (("",), "", False)
         self.waiting = []  # the here-documents whose text starts on the next line
+        self.left_open = False  # a quote, a parenthesis, a brace or a backtick never closes
 
     # ---- the walk
 
     def commands(self, inside=False):
-        """Read commands up to the end of the text, or `inside` parentheses up to the closing one."""
+        """Read commands up to the end of the text, or `inside` parentheses up to the closing one, and then return True."""
         part, sign, opened, behind, leading, test = None, "", "\n", None, True, False
         base, blanks = self.list, BLANK_PS_RE if self.powershell else BLANK_RE
         while self.at < len(self.text):
@@ -2576,7 +2577,7 @@ class _Scanner:
                 if opened == "\n":
                     self.heredocs()
                 elif opened == ")" and inside:
-                    return
+                    return True
                 elif opened == "(" and self.depth < self.DEEPEST:
                     opened = ")"
                     self.group(self.nested)
@@ -2606,6 +2607,7 @@ class _Scanner:
                 test = (leading and word == "[[") or (test and word != "]]")
                 leading = leading and word in SHELL_KEYWORDS
         self.end(part, opened, "\n", base)
+        return False
 
     def word(self, first=False):
         """One word. `first` says that it opens a command, where PowerShell sets a variable."""
@@ -2650,6 +2652,7 @@ class _Scanner:
         closed = end >= 0 and self.text.startswith("'", end)
         text = self.text[start:end] if closed else "'" + self.text[start:]
         self.at = end + 1 if closed else len(self.text)
+        self.left_open = self.left_open or not closed
         return text, text
 
     def quoted(self):
@@ -2658,6 +2661,7 @@ class _Scanner:
         self.at += 1
         text, outer, closed = self.expand('"')
         self.script = script
+        self.left_open = self.left_open or not closed
         return (text, outer) if closed else ('"' + text, '"' + outer)
 
     def escaped(self):
@@ -2762,6 +2766,8 @@ class _Scanner:
                 outer.append(char)
                 if char == "}":
                     break
+        else:
+            self.left_open = True
         self.depth -= 1
         return self.text[start:self.at], "".join(outer)
 
@@ -2770,7 +2776,7 @@ class _Scanner:
         kept = self.place, self.begun, self.nested, self.list
         self.begun, self.nested, self.list = self.place, nested, CommandList(None if nested else self.list)
         self.depth += 1
-        self.commands(inside=True)
+        self.left_open = not self.commands(inside=True) or self.left_open
         self.depth -= 1
         self.place, self.begun, self.nested, self.list = kept
 
@@ -2787,6 +2793,7 @@ class _Scanner:
             return "`", "`"
         found = IN_BACKTICKS_RE.match(self.text, self.at + 1)
         self.at = found.end() + 1
+        self.left_open = self.left_open or self.at > len(self.text)
         text = re.sub(r"\\([\\$`])", r"\1", found[0])
         kept = self.place, self.begun, self.nested, self.list
         self.begun, self.nested, self.list = self.place, True, CommandList()
@@ -2954,6 +2961,7 @@ def _scan(command, powershell=False):
     `parts` holds one `Part` for each simple command, in the order in which they begin. `names` holds the variables that
     the text sets. `uses` holds those that it reads, and a variable of the environment only when nothing set it before.
     Behind a sourced file no use counts, because the file may set each name. A name that `$name =` sets has no case.
+    `left_open` says that a quote, a parenthesis, a brace or a backtick never closes, so a shell would run nothing.
     With `powershell` a backslash separates folders, a backtick is the escape sign, and no name has a case.
     The walk knows escapes, a backslash at a line end, the quotes, `$(...)`, backticks, `<(...)`, `${...}`, `$((...))`,
     `((...))`, `[[...]]`, arrays, comments and here-documents, each in the others. The commands of a substitution stand
@@ -2968,7 +2976,7 @@ def _scan(command, powershell=False):
     walk.commands()
     caseless = walk.caseless | {name.lower() for name in walk.names} if powershell else walk.caseless
     names = walk.names | {name for name in walk.uses if name.lower() in caseless or (powershell and SHELL_NAME_RE.fullmatch(name.upper()))}
-    return Scan([part for part in walk.parts if part.typed], names, walk.uses)
+    return Scan([part for part in walk.parts if part.typed], names, walk.uses, walk.left_open)
 
 
 def _is_powershell(row, task=None):
@@ -3518,7 +3526,12 @@ def _step_files(task, number, up):
     paths = [out["path"] for out in _rows(task, "outputs") if _is_text(out.get("path"))]
     texts = [r["command"] for r in _rows(step, "runs") if _is_text(r.get("command"))]
     reads = [r["path"] for r in _rows(step, "reads") if _is_text(r.get("path"))]
-    return [p for p in paths if any(p in text for text in texts) or any(_same_file(p, r, up) for r in reads)] or paths
+
+    def named(path, text):
+        # The second test finds a path with a space, and one behind a colon as in `HEAD:docs/rows.md`.
+        return _names_file(text, path, up) or re.search(rf"(?<![\w./\\-]){re.escape(path)}(?![\w-]|[./\\]\w)", text)
+
+    return [p for p in paths if any(named(p, text) for text in texts) or any(_same_file(p, r, up) for r in reads)] or paths
 
 
 def _live_checks(task, number, target, up):
@@ -3897,8 +3910,11 @@ _AUX = (r"(?:is|are|was|were|be|been|being|do|does|did|has|have|must|may|might|c
 _GIVE = (r"(?:count|scor|treat|mark|rat|grad|us|enter|earn|receiv|add|contribut|weigh|becom|equal|set)(?:e|s|es|ed|d|ing)?|gets?|got|getting")
 _READ = r"(?:read|record|log|report|tak|regard|consider|class|judg|giv|return|yield)(?:e|s|es|ed|d|en|n|ing)?|classif(?:y|ies|ied)|took|gave"
 _FILL = rf"(?:(?:it|them|this|that|these|the|a|an|its|their|such|each|every|all|any|in|of|as|for|with|or|bad|{_RECORDS}|{_RESULTS}|mean|average|total)\s+|(?:{_KIND_FORM}|{WRONG_SETTING})\s+){{0,9}}?"
-_TAIL = (r"(?=\W*$|\s+(?:points?|scores?|percent|in\s+the|for\s+the|to\s+the|for\s+it|of\s+the\s+(?:run|work|task|check)|by|on|or|today)\b|\s*%)")
-_ZERO, _FAIL = rf"(?:0(?!\.\d)|zero){_TAIL}", rf"(?:fail(?:s|ed|ures?)?)(?:\s+(?:runs?|records?|checks?))?{_TAIL}"
+_UNIT = r"(?:points?|scores?|percent)"
+# What may stand behind a value that alone is the action: its unit, and what the value is for.
+_BEHIND = (rf"(?:\s*%|\s+{_UNIT})?(?:\s+(?:in|for|to|of)\s+(?:it|(?:the|this|that)\s+(?:(?:run|work|task|check|criterion|session|mean|average|total|sum)|{_RESULTS})))*")
+_TAIL = (rf"(?=\W*$|\s+(?:{_UNIT}|in\s+the|for\s+the|to\s+the|for\s+it|of\s+the\s+(?:run|work|task|check)|by|on|or|today)\b|\s*%)")
+_ZERO, _FAIL = rf"(?:0(?:\.0+)?(?!\.?\d)|zero){_TAIL}", rf"(?:fail(?:s|ed|ures?)?)(?:\s+(?:runs?|records?|checks?))?{_TAIL}"
 _IS = r"(?:is|are|was|were|means?|equals?|becomes?)\s+(?:then\s+|always\s+|also\s+)?(?:an?\s+|the\s+)?"
 _WORK = r"(?:the|this|that|its)\s+(?:run|work|check|task|test|criterion|session)|it|them"
 CLAUSE_RE = re.compile(r"\s*(?:,\s|[()]|\b(?:and|but|while|whereas|then|so)\s)\s*", re.IGNORECASE)
@@ -3928,8 +3944,8 @@ def _gives(value, read, more=""):
 
 GIVES_0_RE = _gives(_ZERO, rf"(?:{_FILL}(?:as|to|for|of)|it|them|{_RESULTS})\s+")
 GIVES_FAIL_RE = _gives(_FAIL, rf"(?:{_FILL}(?:as|to|for)\s+)?", f"|{WRONG_SETTING}")
-IS_0_RE = re.compile(rf"(?:as\s+)?(?:(?:the\s+|its\s+)?{_RESULTS}\s+)?(?:an?\s+)?{_ZERO}", re.IGNORECASE)
-IS_FAIL_RE = re.compile(rf"(?:an?\s+|the\s+)?{_FAIL}", re.IGNORECASE)
+IS_0_RE = re.compile(rf"(?:as\s+)?(?:(?:the\s+|its\s+|an?\s+)?{_RESULTS}\s+(?:of\s+)?)?(?:an?\s+)?{_ZERO}{_BEHIND}", re.IGNORECASE)
+IS_FAIL_RE = re.compile(rf"(?:an?\s+|the\s+)?{_FAIL}{_BEHIND}", re.IGNORECASE)
 MAKES_FAIL_RE = re.compile(rf"\b(?P<verb>fail(?:s|ed)?\s+(?:{_WORK})\b|(?:makes?|making|lets?)\s+(?:{_WORK})\s+(?:an?\s+)?{_FAIL})", re.IGNORECASE)
 ENDS_FAILED_RE = re.compile(r"(?P<verb>\bfails|\b(?:has|have)\s+failed)\W*$", re.IGNORECASE)
 

@@ -26,6 +26,7 @@ import scaffold_render as sr
 import token_saver_derived as tsd
 import token_saver_scan as tss
 import token_saver_writeback as tsw
+from simulated_error import simulated_errors
 
 TEMPLATES = sp.DEFAULT_TEMPLATES
 VERSION_1_NOTE = "NOTE: the spec is read as version 1, so no rule of version 2 runs on its plan"
@@ -960,11 +961,11 @@ def test_an_answer_is_not_judged_when_its_condition_looked_at_an_absent_project(
 
 
 def test_an_answer_is_not_judged_when_the_condition_cannot_read_the_project(orchard, monkeypatch):
-    def condition(subject):
-        raise OSError("the config is broken")
-    question = pq.Question("row-order", "tasks", "author", condition, "Which one comes first?", "`task.answers`", None, None)
-    monkeypatch.setattr(pq, "QUESTIONS", (*pq.QUESTIONS, question))
-    assert _lint_in(orchard, _answered(_answer("row-order"))) == []
+    with simulated_errors() as sim:
+        question = pq.Question("row-order", "tasks", "author", sim.side_effect(OSError("the config is broken")), "Which one comes first?",
+                               "`task.answers`", None, None)
+        monkeypatch.setattr(pq, "QUESTIONS", (*pq.QUESTIONS, question))
+        assert _lint_in(orchard, _answered(_answer("row-order"))) == []
 
 
 def test_an_answer_to_a_question_about_a_file_is_not_judged_without_a_project_root(orchard, monkeypatch):
@@ -3135,10 +3136,10 @@ def test_a_publish_tests_each_check_of_the_live_step_before_it():
     live = dict(PAID, step=2, kind="live")
     push = dict(_without(PAID, "before"), step=3, kind="outside write", target="https://cider.example/rows")
 
-    def lint(command="git push origin rows", **more):
+    def lint(command="git push origin rows", live_command="python tools/grade.py", **more):
         """The errors of the push alone. The checks of a live step owe a record rule, which other cases test."""
         def change(task):
-            task["steps"][1].update(runs=[{"command": "python tools/grade.py"}])
+            task["steps"][1].update(runs=[{"command": live_command}])
             task["steps"].append({"text": "Send it.", "runs": [{"command": command}], "if_fails": "Report it"})
             task["effects"] = [live, dict(push, **more)]
         return [e for e in _task_errors(0, change, _with_gate(before="QZX-S01-01-01")) if e.startswith(at)]
@@ -3150,6 +3151,11 @@ def test_a_publish_tests_each_check_of_the_live_step_before_it():
     _only(lint(before=[first]), f"{at}: 'before' lacks a `condition:` with the command of the check C2.1 of live step 2")
     assert len(lint()) == 2
     assert lint(command="python tools/send.py") == []
+    # The live step names the module or the notes, and the push sends the notes. A longer path that holds the name of an output is none.
+    notes = "git push origin docs/parse-notes.md"
+    for named, owed in (("src/orchard/parse.py", 0), ("./src/orchard/parse.py", 0), ("docs/parse-notes.md", 2), ("HEAD:docs/parse-notes.md", 2),
+                        ("xsrc/orchard/parse.py", 2), ("src/orchard/parse.py.bak", 2), ("old/src/orchard/parse.pyc", 2)):
+        assert len(lint(notes, f"python tools/grade.py {named}")) == owed, named
 
 
 def test_no_wrong_value_of_a_step_or_an_effect_ends_in_a_traceback(orchard):
@@ -3878,6 +3884,8 @@ FAIR = ("Missing: run it again. Empty: run it again. Double: keep the first one.
     "A record with a wrong version counts as 0", "Empty: run it twice. It then counts as 0", "A missing record is noted, which reads as 0",
     "A run with a wrong setting counts as 0", "A record counts as 0 when it is empty", "a missing record becomes 0", "Missing or empty: 0",
     "empty: value 0", "empty: give it 0 points", "empty: as 0", "For a missing record, use 0", "An empty record gives a score of 0", "missing: treated as 0",
+    "empty: 0 points", "missing -> zero points", "empty: 0%", "empty: 0 %", "empty: 0.0", "empty: 0.00 points", "An empty record counts as 0.0", "missing: a score of 0.0",
+    "empty: 0 for the run", "empty: 0 percent in the mean",
 ])
 def test_a_bad_record_whose_action_gives_0_is_refused(text):
     _only(_measured(record_rule=f"{FAIR}{text}."), f"{ONCE_CHECK}: 'record_rule' lets a record that does not count read as 0")
@@ -3889,6 +3897,7 @@ def test_a_bad_record_whose_action_gives_0_is_refused(text):
     "A wrong setting is a failed run", "Another input means a failure", "A record with a wrong model setting is graded as FAIL", "A run with a wrong switch fails",
     "Count a run with a wrong option as a FAIL", "wrong parameter -> FAIL", "A wrong setting makes the check fail", "The header shows a wrong switch. Such a run counts as a FAIL",
     "wrong setting: record a FAIL", "A run with a wrong setting has failed", "A mismatched flag counts as a FAIL", "wrong setting or input: FAIL",
+    "wrong setting: FAIL for the run", "wrong setting: a failed run of the check",
 ])
 def test_a_wrong_setting_whose_action_is_a_fail_is_refused(text):
     _only(_measured(record_rule=f"{FAIR}{text}."), f"{ONCE_CHECK}: 'record_rule' counts a run with a wrong setting as a FAIL")
@@ -3908,6 +3917,8 @@ def test_a_wrong_setting_whose_action_is_a_fail_is_refused(text):
     "An empty record is dropped, and only a wrong answer counts as 0", "empty: drop it, because a record with 0 rows is no result",
     "Missing, empty, double: none of them counts as 0", "wrong setting: drop it. FAIL: the total is wrong", "wrong setting: drop it, a FAIL has the right header",
     "A run with a wrong setting is told from a FAIL by its header, and dropped", "wrong setting: rerun it rather than mark it as a FAIL",
+    "empty: 0.5 points", "empty: 0.05", "empty: 0 rows in the file, run it again", "empty: 0 points are never given", "A wrong answer: 0 points",
+    "wrong setting: FAIL in the header means that it is dropped",
 ])
 def test_a_rule_that_only_looks_like_a_wrong_pair_passes(text):
     assert _measured(record_rule=f"{FAIR}{text}.") == []
@@ -4505,6 +4516,15 @@ def test_a_pattern_names_whole_words_of_a_command(pattern, command, refused):
 def test_a_pattern_is_compared_with_the_words_of_the_shell(pattern, command, refused):
     errors = [e for e in _run_errors(command, spec=_with_item(dict(BAR, forbids=[pattern]))) if " matches `" in e]
     assert len(errors) == refused, errors
+
+
+@pytest.mark.parametrize("text,left_open", [
+    ("grep 'rows", True), ('grep "rows', True), ("grep $'rows", True), ("ls $(grep x", True), ("(ls", True), ("ls `grep x", True), ("ls ${a", True),
+    ("bash -c 'grep \"x'", True), ("grep 'rows' \"$(ls 'a b')\" `ls` ${a}", False), ("(ls) # it's fine", False), ("cat <<E\nit's fine\nE", False),
+    ("grep \\' x.md", False), ("", False),
+])
+def test_the_scanner_says_whether_a_sign_stays_open(text, left_open):
+    assert sp._scan(text).left_open is left_open
 
 
 def _nested(opened, closed, depth, core):

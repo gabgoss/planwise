@@ -6,8 +6,8 @@ answers, the condition under which it is owed, its words, where the answer goes,
 samples. The condition returns one `Hit` per thing that owes the question. Without a hit
 nothing is printed. `owed` returns the questions of one moment, and `missing_answers`
 returns the open questions of a list of design files. The questions about the spec stand in
-`plan_questions_spec.py`, those about its tasks in `plan_questions_tasks.py`, and the shared
-classes in `plan_question_types.py`.
+`plan_questions_spec.py`, those about its tasks in `plan_questions_tasks.py`, the reader of a typed
+command in `plan_question_commands.py`, and the shared classes in `plan_question_types.py`.
 
 Command (run with `python -B` from the project root):
 
@@ -63,6 +63,7 @@ from plan_question_types import (
     KIND_EXAMPLES,
     KINDS,
     MOMENTS,
+    PRODUCT_NAME,
     REASON,
     Ask,
     Design,
@@ -160,7 +161,11 @@ _INSTRUCTS = re.compile(
 
 
 def _named_calls(part: Part) -> list[str]:
-    return _CALLS.findall(f"{part.name}\n{part.text}")
+    return [call for call in _CALLS.findall(f"{part.name}\n{part.text}") if not PRODUCT_NAME.fullmatch(call)]
+
+
+def _names_record(cell: str) -> bool:
+    return any(not PRODUCT_NAME.fullmatch(name) for name in re.findall(rf"`[^`]+`|{_FILE_NAME}", cell, re.IGNORECASE))
 
 
 def _named_acts(part: Part) -> list[str]:
@@ -188,7 +193,7 @@ def _per_part(qid: str, kinds: tuple[str, ...], says: Callable[[Part], list[str]
                 found = says(part) if says else []
                 if (of_kind or found) if any_kind else (of_kind and (found or not says)):
                     hits.append(Hit(f"{design.path}#{part.name}", {"found": ", ".join(dict.fromkeys(found or part.kinds))},
-                                    part.answers.get(qid, ""), part.kinds))
+                                    part.answers.get(qid, ""), part.kinds, designs=subject.designs))
         return hits
     return condition
 
@@ -322,7 +327,7 @@ def _check_separates(hit: Hit) -> list[str]:
     shown = [plain(row["Shows"]).lower() for row in rows if not blank(row["Shows"])]
     problems += [f"two outcomes show the same: `{text}`" for text in dict.fromkeys(shown) if shown.count(text) > 1]
     problems += [f"in the row `{row['Outcome']}`: a Record that names the file or the command of a program, not the report of a person"
-                 for row in rows if not blank(row["Record"]) and not re.search(rf"`[^`]+`|{_FILE_NAME}", row["Record"], re.IGNORECASE)]
+                 for row in rows if not blank(row["Record"]) and not _names_record(row["Record"])]
     fields = labelled(hit.answer, labels)
     problems += lacking_lines(fields, labels)
     needed, measured = (plain(fields.get(label, "")).lower() for label in ("needed in", "measured in"))
@@ -380,9 +385,8 @@ def _check_already_there(hit: Hit) -> list[str]:
                  for row in rows if not blank(row["Decision"])
                  and not re.match(rf"(?:extend|replace)\b|both stay{REASON}.*\bequal:\s*\w", plain(row["Decision"]), re.IGNORECASE)]
     if not blank(fields.get("search", "")):
-        design = hit.about.partition("#")[0]
-        unnamed = [file for file in _printed_files(_run(fields["search"], design))
-                   if file != Path(design).as_posix() and not _is_named(file, [row["Hit"] for row in rows])]
+        unnamed = [file for file in _printed_files(_run(fields["search"], hit.about.partition("#")[0]))
+                   if not any(design.stands_for(file) for design in hit.designs) and not _is_named(file, [row["Hit"] for row in rows])]
         if unnamed:
             more = f" and {len(unnamed) - 5} more" if len(unnamed) > 5 else ""
             problems.append(f"a row for each hit that the search prints: {', '.join(f'`{file}`' for file in unnamed[:5])}{more}")
