@@ -57,7 +57,7 @@ The same fixed overhead applies on both tiers; only the available-for-work budge
 | Practical session limit | ~100K | ~400K | Soft target — above this, recovery + review get harder even if it fits |
 | Meta-Plan threshold | > 100K | > 500K | `min(80% × available, 500K)` |
 | Subagent window (by model) | Haiku 4.5 → 200K | every other current model → 1M | **Set by the DISPATCHED model, NOT the parent tier.** See [§ Subagent Context Window](#subagent-context-window). |
-| DELEGATED check (per subagent) | `task + rules + 54K < 200K` (Haiku 4.5) | `task + rules + 54K < 1M` (every other current model) | Check the **dispatched model's** window — not the parent `context_window`. |
+| DELEGATED check (per subagent) | `task + rules + start cost < 200K` (Haiku 4.5) | `task + rules + start cost < 1M` (every other current model) | Start cost: see [the check](#subagent-context-window). |
 
 The Max practical session limit (400K) is intentionally below the available budget (900K). Sessions beyond ~400K become harder to review, recover, and reason about even when they technically fit — Meta-Plan is preferred for sustained work above this point.
 
@@ -130,7 +130,7 @@ Handlers that branch on a hardcoded number (e.g., "if total > 100K → Meta-Plan
 >
 > **Outside its own domain, each constant is non-operative.** `fixed_overhead` never enters a Token-Saver per-actor budget, and a calibrated per-actor overhead never enters `available_for_work` / `meta_plan_threshold` / `practical_session_limit`. Neither replaces the other; deleting either would break a live consumer.
 >
-> **Which figure a formula uses.** Formulas in *this* file consume the tier model: `available_for_work = context_window − fixed_overhead`, and the `~54K` that appears in the Tier-Specific Budget Table, the DELEGATED checks, and the Context Budget Gate is the **always-loaded static component of that same 100,000** — not the calibrated per-actor constant. Formulas in [token-saver-profile.md](token-saver-profile.md) consume the calibrated constants by name. Token Saver's *uncalibrated fallback* starts near that same ~54K figure by construction; once `/planwise calibrate` has run, the Token-Saver formulas use the **measured** value while this file's tier tables keep their documented ones.
+> **Which figure a formula uses.** Formulas in *this* file consume the tier model: `available_for_work = context_window − fixed_overhead`, and the `~54K` in the Tier-Specific Budget Table and the Context Budget Gate is the **always-loaded static component of that same 100,000** — not the calibrated per-actor constant. Formulas in [token-saver-profile.md](token-saver-profile.md) consume the calibrated constants by name. Token Saver's *uncalibrated fallback* starts near that same ~54K figure by construction; once `/planwise calibrate` has run, the Token-Saver formulas and the DELEGATED checks use the **measured** value while this file's tier tables keep their documented ones.
 
 ### Session Limits
 

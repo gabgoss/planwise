@@ -74,7 +74,12 @@ def parts_named(change, parts, root):
 
 
 LABEL_RE = re.compile(r"\s*[`*]*(accepted|rejected)[`*]*\s*:\s*(?=\S)", re.IGNORECASE)
-EXIT_RE = re.compile(r"\b(?:exit(?:s|ed)?(?: with)?(?: (?:code|status))?|return ?code)(?: is)?\s*[:=]?\s*([0-9]+)", re.IGNORECASE)
+# A code stands behind a blank or a sign, because `rc1` and `exit1` are names. The `rc` behind a number belongs to a version, as in `2.0 rc 1`.
+EXIT_RE = re.compile(r"\b(?:(?:System|sys\.)?exit(?:s|ed)?(?: with)?(?:[ -](?:code|status))?|return[ -]?code|(?<![0-9.-])(?<![0-9.-]\s)rc|errorlevel)(?: is| of)?"
+                     r"(?:\s*[:=(]{1,2}\s*|\s+)(-?[0-9]+)", re.IGNORECASE)
+# Two codes for one result, such as `exit 0 or 1`.
+EITHER_RE = re.compile(r"\b0\s*(?:or|/|\|)\s*-?[1-9]|\b[1-9][0-9]*\s*(?:or|/|\|)\s*0\b", re.IGNORECASE)
+STATUS_RE = re.compile(r"\bstatus(?: code)?(?: is| of)?(?:\s*[:=]{1,2}\s*|\s+)([1-5][0-9]{2})\b", re.IGNORECASE)
 _FAILS = r"\b(?:(?:refus|reject|fail|abort|crash|den(?:y|ie))\w*|(?:error|exception|traceback)s?\b|invalid\b|non-?zero\b|\w+(?:Error|Exception)\b)"
 _NONE = r"(?:(?<![\w.,-])(?:no|not|never|neither|nothing|cannot|without(?: an?)?|0|zero)|\w+n['\u2019]t)"
 _SHOWS = r"(?:(?:rais|throw|return|report|print|show|giv|produc|log)\w*|ends? (?:with|in))"
@@ -90,8 +95,19 @@ PERHAPS_DENIED_RE = re.compile(rf"{_NONE}(?:\s+\w+){{1,2}}\s+{_FAILS}|\b0 of \d+
 GOES_ON_RE = re.compile(r"(?<!\bnot )(?<!n['\u2019]t )(?<!\bcannot )\b(?:kept|counted|accepted|passes|succeeds|goes on|gone|fixed|ignored|handled|caught|cleared)\b", re.IGNORECASE)
 # Words that can mean a failure and can mean none.
 UNCLEAR_RE = re.compile(
+    r"\b(?:unauthori[sz]|unknown|missing|panic|seg(?:mentation )?fault|terminat|stop|kill|quit|interrupt|cancel|declin|disallow|unsupported|unexpected|unavailable|unreachable|unresolved|"
+    r"unaccept|undefined|corrupt|brok|break|wrong|bad\b|conflict|mismatch|overflow|violat|complain|nothing\b|signal|code\b|status:?\s*\d|SIG[A-Z]{2,}|SystemExit)\w*|(?<!\bno )(?<!\bnor )\bwarn\w*|"
+    r"\b[45]xx\b|(?:^\s*|\b(?:returns?|gives?|answers?|responds?|with|an?|HTTP(?:/[\d.]+)?)\s+)[45]\d\d\b(?!\s+\w+s\b)|"
     r"\b(?:rais|throw|block|forbid|prohibit|halt|hang|skip)\w*|\breturns?\s+(?:false|none|null|-1)\b|\b(?:lost|dropped|ignored|illegal|unable|unsuccessful|time(?:s|d)? ?out)\b|\b(?:ok|success|valid|passed)[\"'`]?\s*[:=]\s*(?:false|no|0)\b|\bHTTP\s+[45]\d\d\b|"
     r"(?:\b(?:not|never|cannot)|n['\u2019]t)\s+(?:be\s+)?(?:accept|allow|valid|permit|support|found|possible|pass|succe|work|start|run|ok\b|open|load|pars|read|writ)\w*", re.IGNORECASE)
+
+
+# Words that say that something comes out: a number, or a verb of a result.
+CLEAR_RE = re.compile(
+    r"\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|all|each|every|both|same|unchanged|ok|true|valid|kept|made|sent|found|held|written|wrote|read|done|"
+    r"(?:print|return|show|giv|writ|keep|list|creat|add|count|pass|succeed|exist|appear|see|shown|work|accept|allow|load|sav|stor|updat|send|open|render|convert|pars|match|find|contain|hold|equal|sort|report|"
+    r"start|run|end|finish|complet|stay|remain|cop(?:y|i)|mov|mak|produc|generat|replac|merg|print|answer|respond|end|becom|go|get|us|tak|name|set|call|build)(?:e|s|es|ed|d|ing|eed|eeds|eeded|ied|ies)?)\b",
+    re.IGNORECASE)
 
 
 def case_key(given):
@@ -100,15 +116,24 @@ def case_key(given):
 
 
 def result_kind(result):
-    """`works` or `fails` for the words of a result. None: they say both or neither clearly, so the author types the kind."""
-    codes, said = {int(code) > 0 for code in EXIT_RE.findall(result)}, DENIED_RE.sub(" ", result)
-    if re.search(r"(?:\b(?:not|never)|n['\u2019]t)\s+exit", result, re.IGNORECASE) or len(codes) > 1:
+    """`works` or `fails` for the words of a result. None: they say both or neither clearly, so the author types the kind.
+
+    An exit code other than 0 fails, and so does a status code from 400 on. A result without a word of `CLEAR_RE` says nothing clearly.
+    """
+    exits, said = {int(code) != 0 for code in EXIT_RE.findall(result)}, STATUS_RE.sub(" ", EXIT_RE.sub(" ", DENIED_RE.sub(" ", result)))
+    states = {int(code) >= 400 for code in STATUS_RE.findall(EXIT_RE.sub(" ", result))}
+    codes = exits | states
+    if re.search(r"(?:\b(?:not|never)|n['\u2019]t)\s+exit", result, re.IGNORECASE) or len(codes) > 1 or (codes and EITHER_RE.search(result)):
+        return None
+    if True in states and not exits and (GOES_ON_RE.search(said) or re.search(rf"{_NONE}\s+(?:\w+\s+)?status\b", result, re.IGNORECASE)):
         return None
     if True in codes:
         return "fails"
     if FAILS_RE.search(PERHAPS_DENIED_RE.sub(" ", said)):
         return None if codes or GOES_ON_RE.search(said) else "fails"
-    return None if FAILS_RE.search(said) or UNCLEAR_RE.search(said) else "works"
+    if FAILS_RE.search(said) or UNCLEAR_RE.search(said):
+        return None
+    return "works" if codes or CLEAR_RE.search(result) or DENIED_RE.search(result) else None
 
 
 def design_cases(part):
@@ -315,12 +340,29 @@ def _target_folder(answer, part):
     return None
 
 
+# A path that starts outside every folder of the code: above the project, at a root, at a drive or at a home folder.
+OUTSIDE_RE = re.compile(r"\.\.(?:[/\\]|$)|~(?:[/\\]|$)|[/\\]+[\w.]|[A-Za-z]:[/\\]|\$\{?\w+\}?[/\\]")
+# One slash in front can also open a route or a slash command. The folder of a system behind it says that it is a path.
+ROUTE_RE = re.compile(r"[/\\](?![/\\]|(?:tmp|etc|home|usr|var|opt|mnt|Users|root|srv|dev)(?:[/\\]|$))")
+
+
 def _target(given):
-    """The path that an input consists of, such as `../orders`, "the target data/a.csv" or `--out data`, or None."""
-    words = _words_of(given)
-    if not words or (len(words) > 5 and "outside" not in words) or not (_is_path_word(words[-1]) or (len(words) == 2 and words[0].startswith("-"))):
+    """The path that an input names at any place, such as `../orders`, "the target data/a.csv" or `--out data --force`, or None.
+
+    A path that lies outside at first sight counts in a text of any length. Another one, and what `ROUTE_RE` matches, counts in a short
+    text, or beside the word `outside`, because a long sentence may only speak of a file, a route or a slash command.
+    """
+    words = [word if re.search(r"(?:^|[/\\])\.{1,2}$", word) else word.rstrip(".:") for word in _words_of(given)]
+    short = len(words) <= 5 or "outside" in words
+    outside = [word for word in words if OUTSIDE_RE.match(word) and (short or not ROUTE_RE.match(word))]
+    if outside:
+        return outside[-1]
+    if not words or not short:
         return None
-    return words[-1]
+    paths = [word for word in words if _is_path_word(word) and re.search(r"\w", word)]
+    if not paths and len(words) > 1 and words[0].startswith("-") and all(word.startswith("-") for word in words[2:]) and not words[1].startswith("-"):
+        paths = words[1:2]
+    return paths[-1] if paths else None
 
 
 def _lint_outside(at, change, answer, part, errors, up):

@@ -431,6 +431,17 @@ def test_an_entry_of_a_caller_is_taken_apart(text, task, path, symbol):
     assert pf.caller_of(text) == (task, path, symbol)
 
 
+@pytest.mark.parametrize(("text", "task", "path", "symbol"), [
+    ("`QZX-S01-01-02`", "QZX-S01-01-02", "", ""), ("'QZX-S01-01-02'", "QZX-S01-01-02", "", ""), ("(QZX-S01-01-02)", "QZX-S01-01-02", "", ""), ("`QZX-S01-01-02` wires it", "QZX-S01-01-02", "", "wires it"),
+    ("`QZX-S01-01-02`: `src/a.py` load", "QZX-S01-01-02", "src/a.py", "load"), ("`QZX-S01-01-02 src/a.py load`", "QZX-S01-01-02", "src/a.py", "load"),
+    ("QZX-S01-01-02 (src/a.py load)", "QZX-S01-01-02", "src/a.py", "load"), ("QZX-S01-01-02 (src/a.py)", "QZX-S01-01-02", "src/a.py", ""), ("QZX-S01-01-02 (`src/a.py` `load`)", "QZX-S01-01-02", "src/a.py", "`load`"),
+    ("(src/a.py::load(rows))", None, "src/a.py", "load(rows)"), ("(src/a.py) load", None, "src/a.py", "load"), ("`src/a.py load`", None, "src/a.py", "load"), ("src/a.py load(rows)", None, "src/a.py", "load(rows)"),
+    ("`C:/x/a.py` load", None, "C:/x/a.py", "load"), ("QZX-S01-01-02 (C:/x/a.py: load)", "QZX-S01-01-02", "C:/x/a.py", "load"),
+    ("src/(app)/a.py load", None, "src/(app)/a.py", "load"), ("(app)/a.py load", None, "(app)/a.py", "load"), ("`QZX-S01-01-02.md` Rows", None, "QZX-S01-01-02.md", "Rows")])
+def test_the_marks_around_a_task_and_a_path_do_not_count(text, task, path, symbol):
+    assert pf.caller_of(text) == (task, path, symbol)
+
+
 def test_a_caller_with_a_known_path_keeps_the_blank_and_the_sign_in_it():
     known = {"docs/a b.md", "docs/c#.md"}.__contains__
     assert pf.caller_of("docs/a b.md Rows", known) == (None, "docs/a b.md", "Rows")

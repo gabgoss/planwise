@@ -3314,6 +3314,33 @@ def test_only_a_command_that_removes_the_scratch_folder_itself_frees_it(name, co
         _only(errors, _task_error(0, ".takes[0]: missing required key 'freed_in' (owed when not exactly one step removes the scratch folder"))
 
 
+@pytest.mark.parametrize(("command", "words"), [
+    ("ls a{,.bak}", ["a", "a.bak"]), ("ls {a,b}{1,2}", ["a1", "a2", "b1", "b2"]), ("ls {a,b", ["{a,b"]), ("ls {a,{b,c}", ["{a,b", "{a,c"]), ("ls {a,b}}", ["a}", "b}"]), ("ls {}", ["{}"]),
+    ("ls {3..1}", ["3", "2", "1"]), ("ls {1..5..2}", ["1", "3", "5"]), ("ls {-1..1}", ["-1", "0", "1"]), ("ls {a..c}", ["a", "b", "c"]), ("ls {a..3}", ["{a..3}"]), ("ls {1..99999}", ["{1..99999}"]),
+    ("ls $(pwd)/{a,b}", ["$(pwd)/a", "$(pwd)/b"]), ("ls ${A}{b,c}", ["${A}b", "${A}c"]), ("ls --x={a,b}", ["--x=a", "--x=b"]), ("ls " + "{a,b}" * 40, ["{a,b}" * 40]),
+    ("ls f" + "{a,b}" * 11, ["f" + "{a,b}" * 11]), ("ls {x,y{1..600}{a,b}}", ["{x,y{1..600}{a,b}}"]), ("ls {1..99999}{a,b}", ["{1..99999}{a,b}"]),
+    ("ls {a,b}{x}", ["a{x}", "b{x}"]),
+    ("ls " + "{a," * 5000, ["{a," * 5000])], ids=lambda value: str(value)[:24])
+def test_a_brace_list_is_expanded_as_bash_does(command, words):
+    part = sp._scan(command).parts[0]
+    assert part.bare[1:] == words
+    assert [word.outer for word in part.bare[1:]] == [word.replace("$(pwd)", "$()") for word in words]
+
+
+def test_only_a_brace_list_of_a_bash_command_is_expanded():
+    assert sp._scan("ls {a,b}", True).parts[0].bare[1:] == ["{a,b}"]
+    assert sp._scan("X={a,b} ls").parts[0].words == ["X={a,b}", "ls"]
+    assert sp._scan("[[ {a,b} == x ]]").parts[0].words[1] == "{a,b}"
+    assert sp._scan("ls {a,b}").parts[0].typed == ["ls", "{a,b}"], "`typed` holds the text of the author"
+
+
+@pytest.mark.parametrize(("command", "powershell", "programs"), [
+    ("setsid rm -rf work", False, ["rm"]), ("stdbuf -oL rm work", False, ["rm"]), ("cmd /c del work", False, ["cmd", "del"]), ("cmd /k", False, ["cmd"]), ("cmd /d //c \"del work\"", False, ["cmd", "del"]),
+    ("iex 'Remove-Item work'", True, ["iex", "Remove-Item"]), ("Invoke-Expression -Command 'Remove-Item a, b'", True, ["Invoke-Expression", "Remove-Item"]), ("iex", True, ["iex"])])
+def test_the_command_behind_a_wrapper_is_read(command, powershell, programs):
+    assert [part.bare[0] for part in sp._scan(command, powershell).parts] == programs
+
+
 def test_a_publish_tests_each_check_of_the_live_step_before_it():
     live = dict(PAID, step=2, kind="live")
     push = dict(_without(PAID, "before"), step=3, kind="outside write", target="https://cider.example/rows")

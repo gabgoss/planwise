@@ -31,7 +31,7 @@ Functions:
 * `session_copy(spec, session)`: the text of the fields copy of one session of the merged spec.
 * `read_copy(session_dir)`: the parsed fields copy of a session folder, or None.
 
-The rules of `derive` stand in `plan_derive_rules.py` and `plan_producer_rules.py`, and those of `resolve` in `plan_resolve_rules.py` and `plan_output_rules.py`, each with their order.
+The rules of `derive` stand in `plan_derive_rules.py`, `plan_producer_rules.py` and `plan_program_texts.py`, and those of `resolve` in `plan_resolve_rules.py` and `plan_output_rules.py`, each with their order.
 These modules import this one, so `derive` and `resolve` import them when they run. A helper that several of them need stands here.
 
 What it cannot see: a key that stands twice in the shared spec, which its caller reads, unless the caller uses `read_json`.
@@ -682,16 +682,30 @@ def _mean_line(out, like, up, task, tasks, root, config, size):
 # ---- a caller in `wired_at`
 
 # The id of the task that adds a call. The name of a file can open with the same words.
-WIRING_TASK_RE = re.compile(r"([A-Z][A-Z0-9]*(?:-META)?-S\d+-\d+-\d+)(?![\w/\\-]|\.\w)[:,]?\s*")
+WIRING_TASK_RE = re.compile(r"[`\"'(]*([A-Z][A-Z0-9]*(?:-META)?-S\d+-\d+-\d+)(?![\w/\\-]|\.\w)[`\"')]*[:,]?\s*")
 # What can stand between a path and the symbol or the part behind it. The colon of a drive has a slash behind it.
 CUT_RE = re.compile(r"::|#+|[:,]?\s+|[:,]+$")
 Caller = namedtuple("Caller", "task path symbol")
 
 
+def _unmarked(text, path=True):
+    """A path without the quotes and the round brackets around it, or with `path` False the text behind one without a mark that opens in front of it.
+    A bracket in a name, as in `src/(app)/a.py`, stays."""
+    while text:
+        opens = text.count("(") - text.count(")")
+        if path and (text[0] in "`\"'" or (text[0] == "(" and (opens > 0 or re.fullmatch(r"\([^()]*\)", text)))):
+            text = text[1:]
+        elif (text[-1] in "`\"'" and (path or text.count(text[-1]) % 2)) or (text[-1] == ")" and opens < 0):
+            text = text[:-1]
+        else:
+            break
+    return text
+
+
 def starts_of(text):
     """[(a path, the text behind it)] for each place at which a path can end, the longest path first."""
     cuts = [(text, ""), *reversed([(text[:m.start()], text[m.end():]) for m in CUT_RE.finditer(text)])]
-    return [(path.strip("`\"'"), rest.strip()) for path, rest in cuts if path.strip("`\"' ")]
+    return [(_unmarked(path), _unmarked(rest.strip(), path=False)) for path, rest in cuts if _unmarked(path).strip()]
 
 
 def is_caller_path(text):
@@ -703,7 +717,7 @@ def caller_of(text, known=lambda path: False):
     """The task, the path and the symbol that an entry of `wired_at` names, or None for `none, <reason>`.
 
     The task is None and the path empty when the entry names none. `known` says whether a file has a path, because a name can hold a
-    blank. Without a known one the path is the first word.
+    blank. Without a known one the path is the first word. Quotes, backticks and round brackets around the id and the path do not count.
     """
     text = text.strip()
     if re.match(r"none(?![\w./\\#-])", text, re.IGNORECASE):
@@ -713,7 +727,7 @@ def caller_of(text, known=lambda path: False):
     starts = starts_of(rest) or [("", "")]
     path, symbol = next((row for row in starts if known(row[0])), starts[-1])
     if form and not known(path) and not is_caller_path(path):
-        path, symbol = "", rest
+        path, symbol = "", _unmarked(rest, path=False)
     return Caller(form[1] if form else None, path, symbol)
 
 

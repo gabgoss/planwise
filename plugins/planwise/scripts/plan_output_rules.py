@@ -13,7 +13,7 @@
   `static_because`.
 * effects: a path that a command redirects into, copies or moves to, or removes stands in `outputs`, `takes` or `effects`. A command
   that starts a program of `repos[].paid` is the run of a `paid` or `live` effect, or a rehearsal that differs from this run. No check
-  starts one.
+  starts one. A NOTE names a command that holds the words of an entry and may start it, as in `ssh box claude -p x`.
 * readers: a file below `Outputs/` has a reader: a later task, an item of the kind `deliverable`, a user gate, or the answer to
   `who-reads`. No two tasks create one path.
 
@@ -47,7 +47,23 @@ FILE_WRITERS = {"tee", "tee-object", "out-file", "set-content", "add-content"}
 OTHER_VALUES = {"truncate": {"-s", "--size", "-r", "--reference"}, "shred": {"-n", "--iterations", "-s", "--size"}, "rsync": {"-e", "--rsh"},
                 "cp": {"-S", "--suffix"}, "mv": {"-S", "--suffix"}, "scp": {"-P", "-i", "-o", "-F", "-l", "-c", "-J", "-S"}}
 OTHER_VALUES_PS = {"-filter", "-include", "-exclude", "-erroraction", "-encoding", "-value", "-width", "-inputobject"}
-GLOB_RE = re.compile(r"[*?\[]|\{[^{}]*,[^{}]*\}")
+GLOB_RE = re.compile(r"[*?\[]|\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# Programs beside `READERS` of `scaffold_plan.py` that only look a program up, install it or name it.
+NAMES_ONLY = {"which", "where", "whereis", "type", "man", "whatis", "command", "get-command", "gcm", "get-help", "hash", "pip", "pipx", "apt", "apt-get",
+              "choco", "winget", "scoop", "chmod", "icacls", "tar", "gzip", "zip", "unzip", "write-output", "write-host", "echo", "printf"}
+# Package managers that also start programs, and their verbs that only name a package.
+MANAGERS = {"npm", "pnpm", "yarn", "gh", "brew"}
+PACKAGE_VERBS = {"install", "i", "ci", "add", "remove", "rm", "uninstall", "un", "view", "info", "show", "outdated", "search", "update", "upgrade", "list", "ls", "why"}
+# The options with which a packer runs a command.
+PACKER_RUNS_RE = re.compile(r"--(?:to-command|checkpoint-action|use-compress-program|info-script|new-volume-script|rmt-command|rsh-command|unzip-command)\b|-I|-TT$")
+# The verbs of git that run a command of the caller.
+GIT_RUNS = {"bisect", "rebase", "submodule", "filter-branch"}
+# Commands of PowerShell that run the block behind them.
+BLOCK_RUNNERS = {"start-job", "start-threadjob", "invoke-command", "icm", "foreach-object", "foreach", "%", "where-object", "?", "measure-command", "try", "do", "else"}
+STARTERS = {"start-process", "saps", "start"}
+START_SWITCHES = ("nonewwindow", "wait", "passthru", "usenewenvironment", "loaduserprofile", "whatif", "confirm")
+# What a variable of PowerShell takes: `$x =`, `[string]$x=`, `$env:X +=`.
+SETS_RE = re.compile(r"(?:\[[\w.\[\]]+\])?\$\{?[\w:]+\}?(?:\.\w+|\[[^\[\]]*\])*")
 
 
 def _tasks(tasks):
@@ -74,9 +90,13 @@ def _parts(command, up, row):
 
 def _words_of(part):
     """The words of a command from its program on, with the folder of the program, which `bare` leaves out."""
+    return _from_program(part.words, part.bare)
+
+
+def _from_program(typed, bare):
     import scaffold_plan as sp
-    words = sp._launched(list(part.bare))
-    return part.words[len(part.words) - len(part.bare):] if words == part.bare else words
+    words = sp._launched(list(bare))
+    return typed[len(typed) - len(bare):] if words == bare and len(bare) <= len(typed) else words
 
 
 # ---- the step that writes each output
@@ -196,7 +216,12 @@ def _operands(words, valued):
 
 
 def _name_of(words):
-    return re.sub(r"\.exe$", "", os.path.basename(str(words[0]).replace("\\", "/")).lower()) if words else ""
+    return _without_ending(os.path.basename(str(words[0]).replace("\\", "/"))).lower() if words else ""
+
+
+def _without_ending(name):
+    """The name of a program without the ending that Windows finds by itself."""
+    return re.sub(r"(?<=.)\.(?:exe|cmd|bat)$", "", name, flags=re.IGNORECASE)
 
 
 def _spoken(command, row, up):
@@ -204,7 +229,7 @@ def _spoken(command, row, up):
     import scaffold_plan as sp
     found, base = [], _folder(row, up)
     for part in _parts(command, up, row):
-        words = _words_of(part)
+        words = sp._listed(_words_of(part))
         program, folder = _name_of(words), sp._in_folder(base, part.folder)
         if words[:2] == ["git", "grep"] or program in sp._SEARCHES:
             whole = program in ("git", "rg")
@@ -221,7 +246,7 @@ def _spoken(command, row, up):
         else:
             names = words[1:] if words[:1] != ["echo"] else []
             names = [*words[:1], *names]
-        for name in [*names, *(target for sign, target in part.redirects if sign == "<")]:
+        for name in [*(name for word in names for name in sp._members(word)), *(target for sign, target in part.redirects if sign == "<")]:
             text = re.sub(r"\$\([^()]*\)", "", getattr(name, "outer", name)) if getattr(name, "live", False) else str(name)
             found.append(sp._in_folder(folder, text) if folder and not re.search(r"[\s='\"]|^-", text) else text)
     return [text for text in found if text]
@@ -360,7 +385,7 @@ def _targets(command, row, up):
         for sign, target in part.redirects:
             if ">" in sign and "<" not in sign and not sp._is_no_file(sign, target):
                 found.append(("writes", [sp._in_folder(sp._in_folder(base, part.shell), str(target))], []))
-        words = sp._launched(list(part.bare))
+        words = sp._listed(sp._launched(list(part.bare)))
         program, rest = _name_of(words), words[1:]
         if program == "git" and rest[:1] in (["rm"], ["mv"]):
             if "--cached" in rest or {"-n", "--dry-run"} & set(rest):
@@ -371,13 +396,14 @@ def _targets(command, row, up):
             roots = [sp._in_folder(folder, str(word)) for word in rest[:starts] if not word.startswith("-")] or [folder or "."]
             found += [("removes", [name], []) for name in roots] if "-delete" in rest else []
             continue
-        names = [str(name) for name in _operands(rest, OTHER_VALUES_PS if "-item" in program or program in FILE_WRITERS else OTHER_VALUES.get(program, ()))]
+        names = _operands(rest, OTHER_VALUES_PS if "-item" in program or program in FILE_WRITERS else OTHER_VALUES.get(program, ()))
+        names = names[:1] if program in ("set-content", "add-content", "out-file") else names
+        names = [str(name) for word in names for name in sp._members(word)]
         if program in COPIERS:
             found += _copies(program, [str(word) for word in rest], names, folder, up)
         elif program in sp.DELETERS or program in FILE_WRITERS:
             verb = "removes" if program in sp.DELETERS else "writes"
             names = [name for name in names if not (program in ("del", "erase", "rd", "rmdir") and re.fullmatch(r"/[A-Za-z]", name))]
-            names = names[:1] if program in ("set-content", "add-content", "out-file") else names
             if verb == "removes" and names in ([], ["{}"]):  # `find -exec` and `xargs` give the names
                 found += [(verb, [name], []) for name in (roots if part.nested else ["$names"] if part.before in sp.PIPES else [])]
                 continue
@@ -430,12 +456,90 @@ def _is_covered(path, keys, up):
     return any(sp._below(key, own) is not None for own in keys)
 
 
-def _started(part):
-    """[(program, script or module that a command starts, the words behind it)]."""
+def _own_words(typed, bare):
+    """The words of a command from its program on, behind an assignment of PowerShell such as `$x =` or `[string]$x=` too."""
     import scaffold_plan as sp
-    words = [str(word) for word in _words_of(part)]
+    words = list(_from_program(typed, bare))
+    while words and (sets := SETS_RE.match(words[0])):
+        text = "".join(words[:2]) if sets.end() == len(words[0]) else str(words[0])
+        sign = re.compile(r"(?:[-+*/%]|\?\?)?=(?!=)").match(text, sets.end())
+        if not sign:
+            break
+        used = 2 if sets.end() == len(words[0]) else 1
+        words = [*([sp.Word(text[sign.end():])] if text[sign.end():] else []), *words[used:]]
+        words = list(_from_program(words, sp._bare_words(words)[0]))
+    return words
+
+
+def _started(part):
+    """[(program, script or module that a command starts, the words behind it)]. The last one is what an entry of `paid` names."""
+    return _starts(_own_words(part.words, part.bare), 0)
+
+
+def _starts(words, depth):
+    """The starts of one command. A wrapper of Windows or PowerShell hands on the command in its words or in its text."""
+    import scaffold_plan as sp
     if not words:
         return []
+    name = _name_of(words)
+    found, inner = [(str(words[0]), [str(word) for word in words[1:]])], []
+    if depth > 4:
+        return found
+    if name in STARTERS:
+        inner = _start_process(words[1:])
+    elif name in sp.LAUNCHERS and words[0] != name:  # `npx.cmd`
+        inner = [own] if (own := sp._launched([name, *words[1:]]))[:1] != [name] else _managed(name, words)
+    elif name in ("npm", "pnpm", "yarn"):
+        inner = _managed(name, words)
+    elif name in BLOCK_RUNNERS:
+        inner = [[word[1:], *words[k + 1:]] if len(word) > 1 else words[k + 1:] for k, word in enumerate(words) if k and word.startswith("{")]
+    elif depth or name in sp.TEXT_RUNNERS:  # the scan reads the script of a plain command, and not that of a command behind a wrapper
+        text = sp._script_of([sp.Word(name), *(word if isinstance(word, sp.Word) else sp.Word(word) for word in words[1:])])[0]
+        inner = [_own_words(part.words, part.bare) for part in sp._scan(text, True).parts] if text else []
+    if inner:
+        for own in filter(None, inner):
+            own = [sp.Word(word) for word in own]
+            found += _starts(_from_program(own, sp._bare_words(own)[0]), depth + 1)
+        return found
+    return _interpreted([str(word) for word in words])
+
+
+def _managed(name, words):
+    """[the command] that `npm x`, `yarn <program>`, `yarn run <program>` or `pnpm <program>` starts, or an empty list for a verb of the manager."""
+    import scaffold_plan as sp
+    valued = sp.FRONT_VALUES | sp.LAUNCHERS[name][1]
+    rest = sp._behind_options(words[1:], valued)
+    if name == "npm" or rest[:1] == ["run"]:
+        rest = sp._behind_options(rest[1:], valued) if rest[:1] == ["x" if name == "npm" else "run"] else []
+    return [[re.sub(r"(?<=.)@.*", "", rest[0]), *rest[1:]]] if rest and rest[0] not in PACKAGE_VERBS else []
+
+
+def _start_process(words):
+    """The command that `Start-Process` or `start` starts, in each way to read its words."""
+    import scaffold_plan as sp
+    given, more, plain, rest = None, [], [], iter(sp._listed(words))
+    for word in rest:
+        option = word[1:].lower() if re.match(r"-[A-Za-z]", word) else None
+        if option is None:
+            plain.append(word)
+        elif "filepath".startswith(option):
+            given = next(rest, None)
+        elif "argumentlist".startswith(option) or option == "args":
+            more.append(next(rest, ""))
+        elif not any(switch.startswith(option) for switch in START_SWITCHES):
+            next(rest, None)
+    file, *others = [word for word in ([given] if given else []) + plain if word and not re.match(r"/\w+$", word)] or [""]
+    first = next((k for k, word in enumerate(words) if word and not re.match(r"/\w+$|-", word)), len(words))
+
+    def parted(texts):
+        return [piece for text in texts for piece in re.split(r"[\s,'\"]+", text) if piece]
+
+    return [[file, *parted([*others, *more])] if file else [], [*words[first:first + 1], *parted(words[first + 1:])]]
+
+
+def _interpreted(words):
+    """The program in front of these words, and the script or the module that an interpreter runs."""
+    import scaffold_plan as sp
     if words[0] == "-m":  # an entry of `paid` that names a module of Python
         words = ["python", *words]
     found, name = [(words[0], words[1:])], _name_of(words)
@@ -478,27 +582,86 @@ def _holds_words(rest, wanted):
     return (not verb or any(rest[k:k + len(verb)] == verb for k in range(front + 1))) and all(stands(*option) for option in options)
 
 
+def _paid_entries(config):
+    """[(entry of `repos[].paid`, the path of its repository, its program, the words behind that)]."""
+    import scaffold_plan as sp
+    paid = []
+    for repo in sp._rows(config or {}, "repos"):
+        for entry in repo["paid"] if sp._is_texts(repo.get("paid")) else []:
+            first = next((starts for part in sp._scan(entry).parts if (starts := _started(part))), None)
+            if first:  # `yarn deploy` names a script of the project, and no program `deploy`
+                paid.append((entry, str(repo.get("path") or "."), *first[0 if _name_of(first[0][:1]) in ("pnpm", "yarn") else -1]))
+    return paid
+
+
+def _is_named(name, folder, wanted, repo, up):
+    """A word names the program of an entry: the same name without the ending of Windows, or the same script."""
+    import scaffold_plan as sp
+    plain, place, bare = _without_ending(name.replace("\\", "/")), sp._in_folder(folder, name), _without_ending(wanted)
+    script = "/" in bare or os.path.splitext(bare)[1].lower() in sp.EXECUTED
+    if plain == bare or f"{plain.replace('.', '/')}.py" == wanted:
+        return True
+    if script:
+        return sp._file_key(place, up) in (sp._file_key(wanted, up), sp._file_key(posixpath.join(repo, wanted), up)) or (
+            "/" not in wanted and sp._same_file(place, wanted, up))
+    return posixpath.basename(plain).lower() == bare.lower()
+
+
 def _paid_programs(command, row, config, up):
     """The entries of `repos[].paid` that a command starts."""
     import scaffold_plan as sp
-    paid, found, base = [], [], _folder(row, up)
-    for repo in sp._rows(config or {}, "repos"):
-        for entry in repo["paid"] if sp._is_texts(repo.get("paid")) else []:
-            first = next((part for part in sp._scan(entry).parts if part.bare), None)
-            if first:
-                paid.append((entry, str(repo.get("path") or "."), *_started(first)[-1]))
+    paid, found, base = _paid_entries(config), [], _folder(row, up)
     for part in _parts(command, up, row) if paid else ():
         for name, rest in _started(part):
-            plain = re.sub(r"\.exe$", "", name.replace("\\", "/"))
-            place = sp._in_folder(sp._in_folder(base, part.folder), name)
-            for entry, repo, wanted, behind in paid:
-                script = "/" in wanted or os.path.splitext(wanted)[1].lower() in sp.EXECUTED
-                same = plain == wanted or f"{plain.replace('.', '/')}.py" == wanted or (
-                    sp._file_key(place, up) in (sp._file_key(wanted, up), sp._file_key(posixpath.join(repo, wanted), up)) or
-                    ("/" not in wanted and sp._same_file(place, wanted, up)) if script else posixpath.basename(plain) == wanted)
-                if same and _holds_words(rest, behind):
-                    found.append(entry)
+            found += [entry for entry, repo, wanted, behind in paid
+                      if _is_named(name, sp._in_folder(base, part.folder), wanted, repo, up) and _holds_words(rest, behind)]
     return list(dict.fromkeys(found))
+
+
+def _only_names(part):
+    """A command reads, looks up or prints what stands behind its program, and starts nothing of it."""
+    import scaffold_plan as sp
+    words = [str(word) for word in _own_words(part.words, part.bare)]
+    name = _name_of(words)
+    if re.fullmatch(r"py(?:thon)?[\d.]*", name):
+        words = next((words[k + 1:] for k, word in enumerate(words) if word == "-m" and all(own.startswith("-") for own in words[1:k])), [])
+        name = _name_of(words)
+    if set(words[1:]) & set(sp.SYNTAX_ONLY.get(name, ())) or (name == "awk" and not any(re.search(r"\bsystem\s*\(|\|", word) for word in words)):
+        return True
+    if name == "git":
+        return words[1:2] == [] or words[1] not in GIT_RUNS
+    if name in MANAGERS:
+        verbs = [word for word in _operands(words[1:], sp.FRONT_VALUES | sp.LAUNCHERS.get(name, ((), set()))[1]) if word != "global"][:2 if name == "gh" else 1]  # `gh extension install`
+        return not verbs or bool(PACKAGE_VERBS & set(verbs))
+    if name in ("tar", "zip") and any(map(PACKER_RUNS_RE.match, words[1:])):
+        return False
+    return name not in ("awk", "gawk", "xargs") and name in sp.READERS | TEXT_READERS | COPIERS | sp.DELETERS | FILE_WRITERS | NAMES_ONLY
+
+
+def _perhaps_paid(command, row, config, up):
+    """The entries of `repos[].paid` whose words a command holds where nobody sees a start: behind an unknown program, in a text or in a variable."""
+    import scaffold_plan as sp
+    paid, base = _paid_entries(config), _folder(row, up)
+    parts = _parts(command, up, row) if paid else []
+    # A shell at the end of a pipe runs the text that an `echo` prints.
+    runs_text = any(part.before in sp.PIPES and _name_of(part.bare) in sp.SHELLS | sp.TEXT_RUNNERS and "-n" not in part.bare for part in parts)
+
+    def tokens(part):
+        texts = [re.sub(r"^\$?\w+=", "", word) for word in part.words] + [text for sign, text in part.redirects if "<<" in sign]
+        return [piece for text in texts for piece in re.split(r"[\s'\"`,;()\[\]{}|&<>]+", text) if piece]
+
+    found, whole = set(), [word for part in parts for word in tokens(part)]
+    for at, part in enumerate(parts):
+        if _only_names(part) and not runs_text:
+            continue
+        own = tokens(part)
+        behind = tokens(parts[at + 1]) if part.after == "(" and parts[at + 1:] else []  # a list such as `@('-p', 'x')`
+        for k, word in enumerate(own):
+            rest = [*own[k + 1:], *behind]
+            rest += whole if any(re.match(r"[$@]\w", other) for other in rest) else []
+            found |= {entry for entry, repo, wanted, needs in paid
+                      if _is_named(word, sp._in_folder(base, part.folder), wanted, repo, up) and _holds_words(rest, needs)}
+    return [entry for entry in dict.fromkeys(row[0] for row in paid) if entry in found and entry not in _paid_programs(command, row, config, up)]
 
 
 def _words(command, row, up):
@@ -549,6 +712,10 @@ def effects(_spec, config, _root, tasks, errors, notes):
                     continue
                 errors.append(f"{at}: the command {verb} {told}, which stands in no `outputs`, `takes` or `effects` of the task. Add the file to `outputs`, take its "
                               "folder as `scratch` in `takes`, or name it as the `target` of an entry in `effects`")
+            for entry in _perhaps_paid(command, row, config, up) if number is None or number not in spends else ():
+                line = (f"{at}: the command holds the words of {entry}, which `paid` of the config names, and nobody can tell whether it starts it. If it does, " + (
+                    "type it in `runs` of a step with an effect of the kind paid" if number is None else f"add an effect of the kind paid with `step` {number}"))
+                notes += [line] if line not in notes else []
             for entry in _paid_programs(command, row, config, up):
                 if number is None:
                     errors.append(f"{at}: the command starts {entry}, which `paid` of the config names, and a {'claim' if '.claims[' in at else 'check'} must not spend. "

@@ -254,6 +254,34 @@ def test_a_design_with_a_wrong_form_is_reported_once(orchard):
     _only(_lint(orchard, _designed(0)), "plan.design: ")
 
 
+@pytest.mark.parametrize(("result", "kind"), [
+    ("exit -1", "fails"), ("exits with code -1", "fails"), ("exit code: -1", "fails"), ("return code == 2", "fails"), ("SystemExit(2)", "fails"), ("SystemExit(0)", "works"), ("raises SystemExit(2)", "fails"),
+    ("sys.exit(3)", "fails"), ("SystemExit", None), ("exit 0 or 1", None),
+    ("status 500", "fails"), ("status 404", "fails"), ("status code: 401", "fails"), ("responds with status 503", "fails"), ("status 200", "works"), ("status 204 and an empty body", "works"),
+    ("status 200 with an error", None), ("no status 500", None), ("status 500 is ignored", None), ("exit status 255", "fails"), ("returns 404", None), ("404 Not Found", None), ("returns 500 rows", "works"), ("exit 1 or 0", None), ("exit-code 3", "fails"), ("rc 3", "fails"), ("exit code of 3", "fails"), ("rc=0", "works"), ("status 1", None), ("code 3", None),
+    ("prints 1.5.0-rc1", "works"), ("the tag v2.0.0-rc2 exists", "works"), ("writes the version 2.0 rc 1", "works"), ("the build 2.0-rc 1 is sent", "works"), ("rc: 1", "fails"), ("rc is 2", "fails"),
+    ("ends with rc 1", "fails"), ("writes the file exit1.txt", "works"), ("sends status500.json", None), ("rc 0", "works"),
+    ("killed by signal 9", None), ("succeeds", "works"), ("the file exists", "works"), ("the default", None), ("HTTP 500", None), ("a 5xx answer", None),
+    ("unauthorized", None), ("unknown", None), ("the key is missing", None), ("panics", None), ("segfault", None), ("the process terminates", None), ("it stops", None), ("forbidden", None),
+    ("the wrong row is written", None), ("a conflict in 2 rows", None), ("nothing is written", None), ("prints a warning", None), ("unsupported", None), ("killed by SIGTERM", None),
+    ("odd", None), ("the second path", None), ("the row is kept", "works"), ("two rows", "works"), ("3", "works"), ("`2024-01-31`", "works"), ("returns the same list", "works")])
+def test_a_result_without_a_clear_word_has_no_kind(result, kind):
+    assert rules.result_kind(result) == kind
+
+
+@pytest.mark.parametrize(("given", "target"), [
+    ("--out ../orders --force", "../orders"), ("../orders (outside the folder)", "../orders"), ("`../orders` as the output folder", "../orders"), ("--out=../orders --force", "../orders"),
+    ("the user types ../orders/a.csv as the new place of the rows", "../orders/a.csv"), ("a copy of out/a.csv to ../orders, by hand", "../orders"), ("C:/temp/a.csv behind the option for the output", "C:/temp/a.csv"),
+    ("~/orders is the folder that the user types", "~/orders"), ("..", ".."), ("--out data --force", "data"), ("data/a.csv (a link)", "data/a.csv"), ("--out data", "data"), ("the target ../orders.", "../orders"),
+    ("a GET request to /api/orders without a token", None), ("the slash command /planwise run with no plan", None), ("GET /api/orders", "/api/orders"), ("/orders", "/orders"),
+    ("the user types /srv/orders as the new place of the rows", "/srv/orders"), ("the user types /tmp as the new place of the rows", "/tmp"), ("a request to /users/3 that has no token at all", None),
+    ("the path /orders/a.csv, which lies outside the folder of the code", "/orders/a.csv"), ("the user types //box/orders as the new place of the rows", "//box/orders"),
+    ("a request to /api/orders that writes to ../orders by hand", "../orders"),
+    ("a row of data/invoices.csv with no customer", None), ("one row of the file data/a.csv is empty", None), ("a row with no customer", None), ("--force", None), ("a / b", None), ("", None)])
+def test_the_path_of_an_input_stands_at_any_place(given, target):
+    assert rules._target(given) == target
+
+
 # ---- a target outside the folder of new code
 
 def _writer(orchard, folder=", because it lies outside the folder `out/`"):
@@ -268,6 +296,7 @@ def _writer(orchard, folder=", because it lies outside the folder `out/`"):
     ("data/invoices.csv", None), ("the target `../orders/keys.json`", None), ("out/../data/invoices.csv", None), ("--out data", None), ("output/a.csv", None),
     ("a folder that lies outside its own root: `../orders`", None),
     ("out/a.csv", "lies inside out/"), ("./out", "lies inside out/"), ("data/../out/a.csv", "lies inside out/"),
+    ("a GET request to /api/orders without a token", "holds no case of the kind fails"),
     ("a row of data/invoices.csv with no customer", "holds no case of the kind fails"), (None, "holds no case of the kind fails")])
 def test_code_that_writes_owes_a_refused_target_outside_its_folder(orchard, given, said):
     _writer(orchard)

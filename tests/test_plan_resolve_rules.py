@@ -209,7 +209,8 @@ def test_a_task_that_wires_a_name_must_write_the_file(sample):
 
 
 @pytest.mark.parametrize("entry", ["src/orchard/index.py::index_rows", "src/orchard/index.py#index_rows", "src/orchard/index.py: index_rows", "index.py: index_rows", "QZX-S01-01-02",
-                                   "QZX-S01-01-02 wires it", "QZX-S01-02-01 Outputs/report.md::rows", "{fact:wirer}"])
+                                   "QZX-S01-01-02 wires it", "QZX-S01-02-01 Outputs/report.md::rows", "`QZX-S01-01-02`", "`QZX-S01-01-02`: `index.py` index_rows",
+                                   "QZX-S01-01-02 (src/orchard/index.py index_rows)", "(src/orchard/index.py) index_rows", "{fact:wirer}"])
 def test_each_form_of_a_caller_that_exists_is_accepted(sample, entry):
     sample.spec["facts"].append({"id": "wirer", "kind": "name", "value": "QZX-S01-01-02", "from": "assumption"})
     sample.task["changes"][0]["wired_at"] = [entry]

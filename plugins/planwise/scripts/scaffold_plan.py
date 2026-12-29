@@ -942,8 +942,8 @@ def _removes(run, name, up):
     for part in _scan(_plain_text(run["command"], up), powershell).parts:
         program = (part.bare or [""])[0].lower()
         # A script in another language names the folder between quotes, as in `shutil.rmtree('work')`.
-        words = part.bare[1:] if program in DELETERS else [m[2] for word in part.words
-                                                           for m in re.finditer(r"\b(?:rmtree|rmdir|rmSync)\(\s*(['\"])(.+?)\1", word)]
+        words = [name for word in _listed(part.bare[1:]) for name in _members(word)] if program in DELETERS else [
+            m[2] for word in part.words for m in re.finditer(r"\b(?:rmtree|rmdir|rmSync)\(\s*(['\"])(.+?)\1", word)]
         for word in words:
             keys = {_file_key(_in_folder(folder, word), up) for folder in {part.folder, _in_folder(base, part.folder)}}
             if not word.startswith("-") and any(_below(wanted, key) is not None for key in keys):
@@ -2504,9 +2504,12 @@ SHELL_WRAPPERS = {
     "env": _valued("uCP", "unset|chdir"), "command": None, "exec": _valued("a"), "nohup": None, "nice": _valued("n", "adjustment"),
     "timeout": _valued("sk", "signal|kill-after"), "time": _valued("fo", "format|output"),
     "xargs": _valued("adEILnPs", "arg-file|delimiter|max-args|max-chars|max-lines|max-procs|process-slot-var"),
+    "setsid": None, "stdbuf": _valued("ioe", "input|output|error"), "winpty": None, "unbuffer": None, "ionice": _valued("cnpPu", "class|classdata"), "doas": _valued("uC"),
 }
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell"}
 SHELL_VALUES = _valued("oO", "rcfile|init-file")
+# The commands of PowerShell that run a text.
+TEXT_RUNNERS = {"iex", "invoke-expression"}
 # The options of PowerShell with a value behind them. Each may be cut short.
 POWERSHELL_VALUES = re.compile(r"-(?:ex\w*|ep|w\w*|v\w*|inp\w*|if|o\w*|config\w*|cus\w*|ps\w*|se\w*)")
 # The options of a wrapper and of a program that name the folder in which the command works. `-C` of git stands in `_bare_words`.
@@ -2547,16 +2550,104 @@ BRACE_RE = re.compile(r"(?i:env):(?P<outer>\w+)\}|(?P<name>[A-Za-z_]\w*)(?P<defa
 
 
 class Word(str):
-    """A word as the program gets it, without its quotes. `outer` has `$()` for each substitution and 0 for arithmetic."""
+    """A word as the program gets it, without its quotes. `outer` has `$()` for each substitution and 0 for arithmetic.
 
-    def __new__(cls, text, outer=None):
+    `marks` is None, or it holds `text` and `outer` once more with NUL in place of each sign that a quote or a backslash
+    protects or a variable gives. A word has it where a brace of bash or a comma of PowerShell may part it.
+    """
+
+    def __new__(cls, text, outer=None, marks=None):
         word = super().__new__(cls, text)
         word.outer = text if outer is None else outer
+        word.marks = marks
         return word
 
     @property
     def live(self):
         return "$()" in self.outer and self.outer != self
+
+
+# A word whose brace lists give more names than this stays one word.
+MOST_NAMES = 1000
+RANGE_RE = re.compile(r"\{(?:(-?\d{1,9})\.\.(-?\d{1,9})|([A-Za-z])\.\.([A-Za-z]))(?:\.\.(-?\d{1,9}))?\}")
+
+
+def _expanded(word):
+    """The words for which a word of bash with `{x,y}` or `{1..3}` stands. A quoted brace, `${name}` and `{x}` stand for themselves."""
+    if word.marks is None:
+        return [word]
+    try:
+        pairs = zip(_brace_names(word, word.marks[0]), _brace_names(word.outer, word.marks[1]), strict=True)
+    except OverflowError:
+        return [Word(word, word.outer)]
+    return [Word(text, outer) for text, outer in pairs if text] or [Word(word, word.outer)]
+
+
+def _brace_names(text, marks):
+    """The names for which a text stands. More than `MOST_NAMES` of them end in an OverflowError, so no caller sees a part of them."""
+    start = marks.find("{") if marks.count("{") <= 20 else -1
+    while start >= 0:
+        depth, cuts, end = 0, [start], None
+        for k in range(start, len(marks)):
+            depth += {"{": 1, "}": -1}.get(marks[k], 0)
+            if depth == 0:
+                end = k
+                break
+            if depth == 1 and marks[k] == ",":
+                cuts.append(k)
+        if end is not None:
+            ranged, names = RANGE_RE.fullmatch(marks, start, end + 1), []
+            if len(cuts) > 1:
+                names = [name for a, b in pairwise([*cuts, end]) for name in _brace_names(text[a + 1:b], marks[a + 1:b])]
+            elif ranged:
+                names = _range_names(ranged)
+            if names:
+                tails = _brace_names(text[end + 1:], marks[end + 1:])
+                if len(names) * len(tails) > MOST_NAMES:
+                    raise OverflowError
+                return [text[:start] + name + tail for name in names for tail in tails]
+        start = marks.find("{", start + 1)
+    return [text]
+
+
+def _range_names(found):
+    """The members of `{1..3}`, `{01..10}` or `{a..e..2}`."""
+    first, last, letter, end, step = found.groups()
+    one, two = (ord(letter), ord(end)) if letter else (int(first), int(last))
+    step = max(abs(int(step or 1)), 1)
+    if abs(two - one) // step >= MOST_NAMES:
+        raise OverflowError
+    numbers = range(one, two + 1, step) if one <= two else range(one, two - 1, -step)
+    if letter:
+        return [chr(number) for number in numbers]
+    width = max(len(first), len(last)) if any(re.match(r"-?0\d", side) for side in (first, last)) else 0
+    return [f"{number:0{width}d}" for number in numbers]
+
+
+def _listed(words):
+    """The words of a command of PowerShell in which each list is one word, as in `out1, out2`. In bash a comma is a letter."""
+    found = []
+    for word in words:
+        marks = getattr(word, "marks", None)
+        before = getattr(found[-1], "marks", None) if found else None
+        if (before and before[0].endswith(",")) or (found and marks and marks[0].startswith(",")):
+            last = found.pop()
+            before, marks = (own or ("\0" * len(one), "\0" * len(getattr(one, "outer", one))) for own, one in ((before, last), (marks, word)))
+            word = Word(str(last) + word, getattr(last, "outer", last) + getattr(word, "outer", word), (before[0] + marks[0], before[1] + marks[1]))
+        found.append(word)
+    return found
+
+
+def _members(word):
+    """The members of a list of PowerShell that stands in one word."""
+    marks = getattr(word, "marks", None)
+    if not marks or "," not in marks[0]:
+        return [word]
+
+    def pieces(text, own):
+        cuts = [-1, *(k for k, sign in enumerate(own) if sign == ","), len(own)]
+        return [text[a + 1:b] for a, b in pairwise(cuts)]
+    return [Word(text, outer) for text, outer in zip(pieces(word, marks[0]), pieces(word.outer, marks[1]), strict=True) if text]
 
 
 class CommandList:
@@ -2576,7 +2667,7 @@ class CommandList:
 class Part:
     """One simple command.
 
-    `words` are its words, and `typed` holds the redirects between them too. `redirects` holds [sign, target], where the
+    `words` are its words, with each brace list of bash expanded, and `typed` holds them as they were typed, with the redirects. `redirects` holds [sign, target], where the
     target of a here-document is its text. `bare` starts at the program, and `front` holds the wrappers and the options
     of git before it. `plain` is `bare` without the options that name a folder. `list` and `place` say which entry of
     which `CommandList` it is, where a word that closes a compound command stands beside the whole one, and `head` that
@@ -2673,7 +2764,8 @@ class _Scanner:
                 part.redirects.append([sign, word])
                 sign = ""
             else:
-                part.words.append(word)
+                sets = ASSIGN_RE.match(word) and all(ASSIGN_RE.match(own) for own in part.words)
+                part.words += [word] if self.powershell or test or sets else _expanded(word)
                 test = (leading and word == "[[") or (test and word != "]]")
                 leading = leading and word in SHELL_KEYWORDS
         self.end(part, opened, "\n", base)
@@ -2681,7 +2773,7 @@ class _Scanner:
 
     def word(self, first=False):
         """One word. `first` says that it opens a command, where PowerShell sets a variable."""
-        start, text, outer = self.at, [], []
+        start, text, outer, plains, parted = self.at, [], [], [], False
         windows = self.powershell or WINDOWS_RE.match(self.text, start)  # outside quotes, the backslash of a Windows path separates folders
         while self.at < len(self.text):
             plain = PLAIN_RE.match(self.text, self.at)
@@ -2689,6 +2781,7 @@ class _Scanner:
             if plain:
                 self.at = plain.end()
                 piece = plain[0], plain[0]
+                parted = parted or ("," if self.powershell else "{") in plain[0]
             elif char == "'":
                 piece = self.single(self.at + 1)
             elif char == '"':
@@ -2713,7 +2806,9 @@ class _Scanner:
                 piece = char, char
             text.append(piece[0])
             outer.append(piece[1])
-        return Word("".join(text), "".join(outer))
+            plains.append(plain is not None)
+        marks = tuple("".join(one if plain else "\0" * len(one) for one, plain in zip(own, plains, strict=True)) for own in (text, outer)) if parted else None
+        return Word("".join(text), "".join(outer), marks)
 
     def single(self, start, form=None):
         """The text between single quotes. An open quote stays in the word, which then runs to the end of the text."""
@@ -3001,7 +3096,8 @@ class _Scanner:
         kept = self.place, self.begun, self.script, self.nested, self.quiet, self.list, self.powershell
         self.place = self.begun = ((part.folder,), "", False)
         self.script, self.nested, self.quiet, self.list = self.new_script(), False, True, CommandList()
-        self.powershell = self.powershell and part.bare[0].lower() in ("pwsh", "powershell")
+        # `cmd` reads a backslash as PowerShell does, as the sign between two folders.
+        self.powershell = part.bare[0].lower() == "cmd" or (self.powershell and part.bare[0].lower() in ("pwsh", "powershell", *TEXT_RUNNERS))
         self.depth += self.RUNS
         self.within(text, self.commands)
         self.depth -= self.RUNS
@@ -3036,7 +3132,7 @@ def _scan(command, powershell=False):
     The walk knows escapes, a backslash at a line end, the quotes, `$(...)`, backticks, `<(...)`, `${...}`, `$((...))`,
     `((...))`, `[[...]]`, arrays, comments and here-documents, each in the others. The commands of a substitution stand
     beside the others, and those between double quotes or in a here-document form a script of their own. So do the texts
-    that `bash -c`, `pwsh -Command`, `eval`, or a shell with a here-document or `<<<` runs.
+    that `bash -c`, `pwsh -Command`, `cmd /c`, `eval`, `iex`, or a shell with a here-document or `<<<` runs.
 
     An open sign runs to the end of the text, and an open quote stays in its word. No text raises an error. Left out are
     the text that a pipe or a file gives to a shell, an encoded PowerShell command, the here-strings of PowerShell and,
@@ -3186,6 +3282,13 @@ def _script_of(bare):
     program, rest = (bare or [""])[0].lower(), deque(bare[1:])
     if program == "eval":
         return " ".join(word.outer for word in rest), False
+    if program in TEXT_RUNNERS:
+        return " ".join(word.outer for word in rest if not re.fullmatch(r"-c\w*", word, re.IGNORECASE)) or None, False
+    if program == "cmd":  # Git Bash writes `//c`
+        while rest and re.fullmatch(r"//?[A-Za-z](?::\w+)?", rest[0]):
+            if rest.popleft().lower().strip("/") in ("c", "k"):
+                return " ".join(word.outer for word in rest) or None, False
+        return None, False
     if program not in SHELLS:
         return None, False
     if program in ("pwsh", "powershell"):

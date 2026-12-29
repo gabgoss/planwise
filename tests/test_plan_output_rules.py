@@ -415,6 +415,125 @@ def test_the_options_of_a_paid_entry_count_at_any_place(sample, paid, command, s
         assert errors == []
 
 
+ASKS = {"repos": [{"path": ".", "paid": ["claude -p", "tools/ask_rows.py"]}]}
+
+
+@pytest.mark.parametrize(("said", "shell", "command"), [
+    *(("owed", "powershell", command) for command in (
+        "$x = claude -p x", "$x=claude -p x", "[string]$x = claude -p x", "$a = $b = claude -p x", "$env:OUT = claude -p x", "& 'C:/x/claude.cmd' -p x",
+        "Start-Process claude -ArgumentList '-p','x'", "Start-Process -FilePath claude.cmd -Wait -ArgumentList '-p x'", "saps claude '-p', 'x'",
+        "$p = Start-Process claude -PassThru -ArgumentList '-p', 'x'", "Start-Process cmd -ArgumentList '/c claude -p x'",
+        "Start-Process powershell -ArgumentList '-Command','claude -p x'", "Invoke-Expression \"claude -p x\"", "iex 'claude -p x'", "Invoke-Expression -Command 'claude -p x'",
+        "$x = iex 'claude -p x'", "Start-Job { claude -p x }", "1..3 | % {claude -p $_}", "try { claude -p x } catch { }", "$x = python tools/ask_rows.py")),
+    *(("owed", "bash", command) for command in (
+        "claude -p x", "setsid claude -p x", "setsid -w claude -p x", "stdbuf -oL claude -p x", "stdbuf -o L claude -p x", "winpty claude -p x", "cmd /c claude -p x",
+        "cmd //c \"claude -p x\"", "cmd.exe /d /c claude -p x", "claude.cmd -p x", "claude.exe -p x", "Claude.CMD -p x", "start claude -p x", "cmd /c start \"\" /wait claude -p x",
+        "nohup setsid claude -p x &", "setsid python tools/ask_rows.py", "npx.cmd claude -p x",
+        "yarn claude -p x", "pnpm claude -p x", "npm x claude -p x", "npm x --yes -p tools -- claude@latest -p x", "yarn run claude -p x", "yarn.cmd claude -p x", "yarn -s claude -p x",
+        "pnpm --dir web claude -p x", "npm exec claude -p x")),
+    *(("note", "powershell", command) for command in (
+        "Start-Process claude -ArgumentList @('-p','x')", "$a = '-p','x'; claude @a", "'claude -p x' | iex", "$c = 'claude -p x'; iex $c")),
+    *(("note", "bash", command) for command in (
+        "ssh box claude -p x", "wsl claude -p x", "python -c \"import subprocess; subprocess.run(['claude', '-p', 'x'])\"", "X='claude -p x'; $X", "A='-p x'; claude $A",
+        "echo 'claude -p x' | bash", "coverage run tools/ask_rows.py", "docker run box claude -p x", "taskset 1 claude -p x", "gh extension exec claude -p x", "npm run claude -- -p x", "yarn workspace web claude -p x",
+        "brew bundle exec claude -p x", "tar -cf a.tar docs --to-command 'claude -p x'", "awk 'BEGIN { system(\"claude -p x\") }'")),
+    *(("free", "powershell", command) for command in (
+        "$x = Get-Content tools/ask_rows.py", "Get-Command claude", "Select-String -Pattern 'claude -p' -Path docs/orchard-guide.md", "Start-Process notepad", "iex 'ls docs'",
+        "Write-Output 'claude -p x'")),
+    *(("free", "bash", command) for command in (
+        "ruff check tools/ask_rows.py", "python -m ruff check tools/ask_rows.py", "uv run ruff check tools/ask_rows.py", "setsid ruff check tools/ask_rows.py", "grep -c x tools/ask_rows.py",
+        "grep -c 'claude -p' docs/orchard-guide.md", "echo 'claude -p x'", "which claude", "claude --version", "claude.cmd --version", "git log --grep 'claude -p'",
+        "python -m py_compile tools/ask_rows.py", "bash -n tools/ask_rows.py", "sha256sum tools/ask_rows.py", "wc -l tools/ask_rows.py | cat", "setsid ls docs", "claude-lint -p x",
+        "cat tools/ask_rows.py | bash -n", "pip install claude -p x", "npm install claude -p x", "yarn add claude -p x", "yarn global add claude -p x", "pnpm --dir web remove claude -p x", "npm view claude -p",
+        "gh search code 'claude -p'", "gh extension install claude -p x", "brew info claude -p", "npm --version", "pnpm -F web add claude -p x", "npm -w web install claude -p x", "yarn outdated claude -p", "tar -cf docs.tar docs"))])
+def test_a_start_of_a_paid_program_owes_an_effect_and_words_that_may_start_it_a_note(sample, said, shell, command):
+    _write(sample.root, "tools/ask_rows.py")
+    _runs(sample, command, shell=shell)
+    notes = []
+    errors, told = _only(sample.errors(notes, config=ASKS), "the command starts"), _only(notes, "nobody can tell whether it starts")
+    assert (len(errors), len(dict.fromkeys(told))) == {"owed": (1, 0), "note": (0, 1), "free": (0, 0)}[said], (errors, told)
+
+
+def test_an_entry_that_names_a_script_of_a_package_manager_keeps_its_words(sample):
+    for command, count in (("yarn deploy --all", 1), ("yarn test", 0), ("deploy", 0)):
+        _runs(sample, command)
+        assert len(_only(sample.errors(config={"repos": [{"path": ".", "paid": ["yarn deploy"]}]}), "the command starts")) == count
+
+
+def test_an_effect_of_the_step_answers_the_note_and_a_check_gets_one(sample):
+    _runs(sample, "ssh box claude -p x")
+    sample.report["effects"] = [{"step": 1, "kind": "live", "target": "the service of the rows", "approval": "G1"}]
+    notes = []
+    sample.errors(notes, config=ASKS)
+    assert _only(notes, "nobody can tell whether it starts") == []
+    sample.report["criteria"][0]["checks"][0]["command"] = "ssh box claude -p Outputs/report.md"
+    sample.errors(notes, config=ASKS)
+    assert f"{LATE}.criteria[0].checks[0]: the command holds the words of claude -p" in _only(notes, "nobody can tell whether it starts")[0]
+
+
+@pytest.mark.parametrize(("paid", "command"), [("claude.cmd -p", "claude -p x"), ("claude.cmd -p", "C:/x/claude.cmd -p x"), ("source", "wc -l docs/orchard-guide.md")])
+def test_an_entry_with_the_ending_of_a_windows_program_names_the_program(sample, paid, command):
+    _runs(sample, command)
+    errors = _only(sample.errors(config={"repos": [{"path": ".", "paid": [paid]}]}), "the command starts")
+    assert len(errors) == (paid != "source")
+
+
+# ---- the lists of names in one word
+
+@pytest.mark.parametrize(("command", "lost"), [
+    ("cp docs/orchard-guide.md{,.bak}", ["writes docs/orchard-guide.md.bak"]), ("mv docs/orchard-guide.{md,txt}", ["writes docs/orchard-guide.txt", "removes docs/orchard-guide.md"]),
+    ("rm docs/{a,b}.md", ["removes docs/a.md", "removes docs/b.md"]), ("rm docs/{a,{b,c}}.md", ["removes docs/a.md", "removes docs/b.md", "removes docs/c.md"]),
+    ("rm docs/{1..3}.md", ["removes docs/1.md", "removes docs/2.md", "removes docs/3.md"]), ("rm docs/{08..10}.md", ["removes docs/08.md", "removes docs/09.md", "removes docs/10.md"]),
+    ("rm docs/{c..a..2}.md", ["removes docs/c.md", "removes docs/a.md"]), ("rm docs/{x}.md", ["removes docs/{x}.md"]), ("rm docs/{a{b,c}}.md", ["removes docs/{ab}.md", "removes docs/{ac}.md"]),
+    ("rm 'docs/{a,b}.md'", ["removes docs/{a,b}.md"]), ("rm docs/\"{a,b}\".md", ["removes docs/{a,b}.md"]), ("rm docs/{'a,b',c}.md", ["removes docs/a,b.md", "removes docs/c.md"]),
+    ("rm docs/\\{a,b\\}.md", ["removes docs/{a,b}.md"]), ("rm docs/a,b.md", ["removes docs/a,b.md"]), ("tee docs/{a,b}.md", ["writes docs/a.md", "writes docs/b.md"]),
+    ("cp docs/orchard-guide.md{,}", []), ("cp Outputs/report.md{,}", []), ("bash -c 'rm docs/{a,b}.md'", ["removes docs/a.md", "removes docs/b.md"])])
+def test_a_brace_list_of_bash_stands_for_each_of_its_names(sample, command, lost):
+    _runs(sample, command)
+    told = [error.split("the command ")[1].split(", which stands")[0] for error in _only(sample.errors(), "the command ")]
+    if command == "cp docs/orchard-guide.md{,}":
+        lost = ["writes docs/orchard-guide.md"]
+    assert told == lost
+
+
+def test_a_variable_in_braces_is_no_list(sample):
+    _runs(sample, "OUT=docs; rm ${OUT}/a.md ${OUT:-a,b}")
+    notes = []
+    assert sample.errors(notes) == []
+    assert _only(notes, "removes ${OUT}/a.md,") and _only(notes, "removes ${OUT:-a,b},")
+
+
+def test_a_brace_list_in_a_check_reads_each_file(sample):
+    _second_note(sample, command="wc -l Outputs/{report,sizes}.md")
+    assert _only(sample.errors(), ": no check of ") == []
+    sample.report["criteria"][0]["checks"][0]["command"] = "wc -l 'Outputs/{report,sizes}.md'"
+    assert _only(sample.errors(), ": no check of ")
+
+
+@pytest.mark.parametrize(("command", "shell", "lost"), [
+    ("Remove-Item -Recurse out1, out2", "powershell", []), ("Remove-Item out1,out2 -Recurse", "powershell", []), ("Remove-Item 'out1' ,'out2'", "powershell", []),
+    ("Remove-Item -Path out1 , out2", "powershell", []), ("Remove-Item -Exclude docs, src out1, out2", "powershell", []), ("Remove-Item out1, docs/x.md", "powershell", ["docs/x.md"]),
+    ("Remove-Item 'out1,out2'", "powershell", ["out1,out2"]), ("Remove-Item out1/{a,b}.md", "powershell", ["b}.md"]), ("rm out1, out2", "bash", ["out1,"]), ("rm out1,out2", "bash", ["out1,out2"])])
+def test_a_comma_of_powershell_parts_two_paths(sample, command, shell, lost):
+    sample.report["takes"] = [{"kind": "scratch", "name": "out1"}, {"kind": "scratch", "name": "out2"}]
+    _runs(sample, command, shell=shell)
+    assert [error.split("removes ")[1].split(", which stands")[0] for error in _only(sample.errors(), "the command removes")] == lost
+
+
+def test_the_lists_of_powershell_name_what_a_command_copies_writes_and_reads(sample):
+    _runs(sample, "Copy-Item docs/orchard-guide.md, docs/index-notes.md -Destination docs/old/", "Set-Content -Path docs/a.md, Outputs/report.md -Value 'x','y'", shell="powershell")
+    errors = _only(sample.errors(), "the command writes")
+    assert len(errors) == 2 and "docs/old/orchard-guide.md, docs/old/index-notes.md," in errors[0] and "writes docs/a.md," in errors[1]
+
+
+def test_a_powershell_check_reads_each_member_of_its_list(sample):
+    _second_note(sample, shell="powershell")
+    check = sample.report["criteria"][0]["checks"][0]
+    for command in ("Get-Content Outputs/report.md, Outputs/sizes.md", "cd Outputs; Get-Content report.md,sizes.md", "Select-String -Path Outputs/report.md, Outputs/sizes.md -Pattern '^## Rows'"):
+        check["command"] = command
+        assert _only(sample.errors(), ": no check of ") == []
+
+
 # ---- the reader of each output
 
 def test_a_file_below_outputs_that_nobody_names_is_refused(sample):

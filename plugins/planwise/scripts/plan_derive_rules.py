@@ -6,7 +6,8 @@
 1. repeated text: each command gets the text of the `text` facts that it cites, and `{plugin_root}` for an installed path of the
    plugin. Two forms of one program of the repository give a note.
 2. deliverable scope: the smallest of plan, sprint and session that holds the tasks of a deliverable.
-3. short names: a file name alone in `reads`, `home` or `wired_at` becomes the path of the one file with this name.
+3. short names: a file name alone in `reads`, `home` or `wired_at` becomes the path of the one file with this name,
+   on the disk or in an output of a task up to this one. An output of the own task comes first, for `home` before every other file.
 4. design cases: a change that names a design part gets the cases of this part, without a test. When several changes name one part, each
    of them keeps the cases that it types. The `given` of a typed case says which design case it is.
 5. dependency tasks: the tasks that read, run or cite what another plan delivers.
@@ -244,35 +245,47 @@ def _short_names(_spec, config, root, tasks, _last, errors, _notes):
     import scaffold_plan as sp
     by_name, by_id = {}, {sp._numbered_id(up, task): task for _where, up, task in _version_2_tasks(tasks)}
 
-    def matches(name, writers, up):
-        """The path of each file with this name, as its output spells it or from the project root."""
+    def matches(name, writers, up, field="wired_at"):
+        """The path of each file with this name, as its output spells it or from the project root. An author writes the `Outputs/` of another
+        session with its session, so it does not count beside one of the own session. `home` holds an output of the own task, and `wired_at` can name another task."""
         found = {}
-        for out in (out for task in writers for out in sp._rows(task, "outputs") if sp._is_text(out.get("path"))):
-            for path in (_plain(out["path"], up), *sp._split_paths(out)):
+        for around, out in ((around, out) for around, task in writers for out in sp._rows(task, "outputs") if sp._is_text(out.get("path"))):
+            for path in (_plain(out["path"], around), *sp._split_paths(out)):
                 if os.path.basename(path.replace("\\", "/").rstrip("/")) == name:
-                    found.setdefault(sp._file_key(path, up), path)
+                    key = sp._file_key(path, around)
+                    found.setdefault(key, path if key == sp._file_key(path, up) else key)  # the `Outputs/` of another session
         if root and not by_name:
             for path in _files(config, root):
                 by_name.setdefault(os.path.basename(path), []).append(path)
         for path in by_name.get(name, []):
             if (root / path).is_file():
                 found.setdefault(sp._file_key(path, up), path)
+        for key in list(found):  # an earlier task deletes or moves a file or a folder above it, and a later one may write it again
+            acts = [act for act in up["before"].acts if sp._below(key, act.key) is not None]
+            if acts and acts[-1].kind == "remove" and not any(sp._below(key, act.key) is not None for act in up["site"].acts[len(up["before"].acts):]):
+                del found[key]
+        own = {sp._file_key(_plain(path, up), up) for out in sp._rows(up["task"], "outputs") if sp._is_text(out.get("path")) for path in (out["path"], *sp._split_paths(out))}
+        if field == "home" and own & set(found):
+            return sorted(path for key, path in found.items() if key in own)
+        here = posixpath.dirname(sp._file_key("Outputs/x", up))
+        if field != "wired_at" and any(key in own or sp._below(key, here) is not None for key in found):
+            found = {key: path for key, path in found.items() if sp._below(key, here) is not None or not re.search(r"(?:^|/)Session-\d+[^/]*/Outputs/", key)}
         return sorted(found.values())
 
     def full(where, key, text, change, up):
         """The text with the full path in place of the name in front. `change` is that of a caller, and None for a path alone."""
-        typed, writers = _plain(text.strip(), up), [up["task"]]
+        typed, writers = _plain(text.strip(), up), [*earlier, (up, up["task"])]
         name, at = typed.rstrip(":,"), 0
         if change:
             task = (caller_of(typed) or (None,))[0]
-            writers += [by_id[task]] if task in by_id else []
+            writers += [(up, by_id[task])] if task in by_id else []
             caller = caller_of(typed, lambda start: bool(matches(start, writers, up)))
             if not _wires_a_file(caller, change.get("kind") == "design"):
                 return text
             name, at = caller.path, len(task or "")
         if not name or re.search(r"[/\\{*]", name):
             return text
-        found = matches(name, writers, up)
+        found = matches(name, writers, up, key)
         if len(found) == 1:
             return typed[:at] + typed[at:].replace(name, found[0], 1)
         if root and (found or not (root / name).exists()) and up["pending"]:
@@ -280,6 +293,7 @@ def _short_names(_spec, config, root, tasks, _last, errors, _notes):
             errors.append(f"{where}: '{key}' names {name}, {told}. Type the full path, or `./` in front of a file at the root")
         return text
 
+    earlier = []
     for where, up, task in _version_2_tasks(tasks):
         for at, step in sp._located(task, "steps", where):
             for spot, read in sp._located(step, "reads", at):
@@ -294,6 +308,7 @@ def _short_names(_spec, config, root, tasks, _last, errors, _notes):
                 change["home"] = [full(at, "home", path, None, up) for path in change["home"]]
             if sp._is_texts(change.get("wired_at")):
                 change["wired_at"] = [full(at, "wired_at", text, change, up) for text in change["wired_at"]]
+        earlier.append((up, task))
 
 
 def _design_cases(spec, _config, root, tasks, _last, errors, _notes):
@@ -762,6 +777,8 @@ def _span(lines, old, kind):
     """(the lines that `old` holds, the lines below a heading that it names, the lines without the text of `old`)."""
     from plan_change_rules import HEADING_RE, _headings, _norm
     from scaffold_plan import fenced_lines
+    if not lines:
+        return set(), set(), []
     text, titles = "\n".join(lines), _headings(lines, fenced_lines(lines))
     pieces = r"\s+".join(map(re.escape, old.split()))
     left = re.sub(rf"(?<!\S){pieces}(?!\S)", lambda m: "\n" * m[0].count("\n"), text).split("\n")

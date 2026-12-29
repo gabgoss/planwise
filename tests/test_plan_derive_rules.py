@@ -82,6 +82,93 @@ def test_a_file_name_without_exactly_one_file_is_refused(sample, files, name, sa
     _one(errors, f"{AT}.steps[0].reads[1]: 'path'", said, "Type the full path, or `./` in front of a file at the root")
 
 
+def _of_three(sample, *files, **output):
+    """The third task reads `parse-notes.md`, which the first task creates, and the second task has one more output."""
+    _write(sample.root, *files)
+    if output:
+        sample.spec["sprints"][0]["sessions"][0]["tasks"][1]["outputs"].append(output)
+        sample.index["outputs"].append({"path": output["path"]})
+    sample.report["steps"][0]["reads"][0]["path"] = "parse-notes.md"
+    spec, errors = sample.derived()
+    return spec["sprints"][0]["sessions"][1]["tasks"][0]["steps"][0]["reads"][0]["path"], errors
+
+
+def test_a_file_name_alone_finds_the_output_of_an_earlier_task(sample):
+    assert _of_three(sample) == ("docs/parse-notes.md", [])
+    assert sample.errors() == []
+
+
+def test_a_file_name_alone_names_the_new_place_of_a_moved_file(sample):
+    path, errors = _of_three(sample, path="docs/old/parse-notes.md", action="move", moved_from="docs/parse-notes.md")
+    assert (path, errors) == ("docs/old/parse-notes.md", [])
+
+
+@pytest.mark.parametrize(("files", "output"), [
+    (("src/parse-notes.md",), {}), ((), {"path": "src/parse-notes.md", "action": "create"})], ids=["on_the_disk", "of_two_tasks"])
+def test_a_file_name_of_an_earlier_output_and_another_file_is_refused(sample, files, output):
+    _one(_of_three(sample, *files, **output)[1], "names parse-notes.md, which 2 files hold: docs/parse-notes.md, src/parse-notes.md")
+
+
+def _reports(sample, *files):
+    """The first task creates `Outputs/report.md` too, and the task of the second session names its own one by the file name alone."""
+    _write(sample.root, *files)
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append({"path": "Outputs/report.md", "action": "create"})
+    sample.task["outputs"].append({"path": "Outputs/report.md"})
+    sample.report["changes"] = [{"kind": "add", "new": "rows", "home": ["report.md"], "step": 1}]
+    sample.report["criteria"][0]["checks"].append({"method": "Read it", "reads": ["report.md"]})
+    spec, errors = sample.derived()
+    task = spec["sprints"][0]["sessions"][1]["tasks"][0]
+    return task["changes"][0]["home"], task["criteria"][0]["checks"][-1]["reads"], [error for error in errors if "names report.md" in error]
+
+
+def test_a_file_name_alone_names_the_output_of_the_own_session_first(sample):
+    assert _reports(sample) == (["Outputs/report.md"], ["Outputs/report.md"], [])
+
+
+def test_a_caller_in_another_session_is_not_taken_for_the_own_output(sample):
+    _reports(sample)
+    sample.report["changes"][0]["wired_at"] = ["QZX-S01-01-01: report.md rows"]
+    _one([error for error in sample.derived()[1] if "names report.md" in error], "'wired_at' names report.md, which 2 files hold")
+
+
+def test_the_home_of_a_change_is_the_own_output_and_a_read_with_another_file_is_refused(sample):
+    home, _reads, errors = _reports(sample, "docs/report.md")
+    assert home == ["Outputs/report.md"]
+    _one(errors, "'reads' names report.md, which 2 files hold: Outputs/report.md, docs/report.md")
+
+
+def test_two_outputs_of_other_sessions_with_one_name_are_refused(sample):
+    _reports(sample)
+    session = sample.spec["sprints"][0]["sessions"][1]
+    session["tasks"][0]["outputs"][0]["path"] = "Outputs/rows.md"
+    sample.report["outputs"][0]["path"] = "Outputs/rows.md"
+    sample.report["changes"] = []
+    _write(sample.root, "docs/report.md")
+    _one([error for error in sample.derived()[1] if "names report.md" in error], "which 2 files hold")
+
+
+@pytest.mark.parametrize(("again", "ok"), [((), True), (("docs/old/words.md",), False)])
+def test_a_file_below_a_folder_that_an_earlier_task_deletes_is_gone(sample, again, ok):
+    _write(sample.root, "docs/old/words.md", "docs/words.md")
+    first, second = sample.spec["sprints"][0]["sessions"][0]["tasks"]
+    first["outputs"].append({"path": "docs/old/", "action": "delete"})
+    sample.task["outputs"].append({"path": "docs/old/"})
+    for path in again:
+        second["outputs"].append({"path": path, "action": "create"})
+        sample.index["outputs"].append({"path": path})
+    sample.report["steps"][0]["reads"][0]["path"] = "words.md"
+    spec, errors = sample.derived()
+    if ok:
+        assert spec["sprints"][0]["sessions"][1]["tasks"][0]["steps"][0]["reads"][0]["path"] == "docs/words.md" and "names words.md" not in str(errors)
+    else:
+        assert "which 2 files hold: docs/old/words.md, docs/words.md" in str(errors)
+
+
+def test_a_file_name_alone_does_not_find_the_output_of_a_later_task(sample):
+    sample.task["steps"][0]["reads"].append(_read("report.md"))
+    _one(sample.derived()[1], "names report.md, and no output of the task")
+
+
 @pytest.mark.parametrize(("path", "files"), [
     ("./register.md", ("register.md", "docs/register.md")), ("register.md", ("register.md",)), ("docs/register.md", ("docs/register.md",)),
     ("register.md", ("register.md", "docs/old-register.md")), ("docs", ()), ("{plugin_root}", ())])
@@ -128,7 +215,7 @@ def test_a_claim_takes_no_number_that_an_item_holds(sample):
 
 def test_an_entry_of_the_last_fields_copy_keeps_its_number(sample):
     more = sample.index["criteria"]
-    more.append({"text": "The notes name the file.", "checks": [{"command": "grep -c file docs/index-notes.md", "expect": ["= 0"], "fails_on": "today"},
+    more.append({"text": "The notes name the file.", "checks": [{"command": "grep -c file docs/index-notes.md", "expect": ["= 1"], "fails_on": "today"},
                                                                {"method": "Read it", "reads": ["none"], "expect": ['seen "it"'], "fails_on": "today"}]})
     sample.index["claims"] = [dict(sample.task["claims"][0]), dict(sample.task["claims"][0], statement="Two modules read it.")]
     spec, _errors = sample.derived()
@@ -184,6 +271,7 @@ def test_a_reference_with_no_target_or_several_stays_missing(sample):
     (["ls", "rm -rf work/rows"], 2), (["ls", "rm -rf work"], 2), (["rm -rf work/rows && ls", "ls"], 1), (["ls", "Remove-Item -Recurse work/rows"], 2),
     (["ls", "cd work && rm -rf rows"], 2), (["ls", "python -c \"import shutil; shutil.rmtree('work/rows')\""], 2), (["ls", "bash -c 'rm -rf work/rows'"], 2),
     (["rm -rf work/rows", "rm -rf work/rows"], None), (["ls", "rm -rf work/rows-old"], None), (["ls", "rm -f work/rows/a.md"], None),
+    (["ls", "rm -rf work/{rows,old}"], 2), (["ls", "rm -rf 'work/{rows,old}'"], None),
     (["ls work/rows", "rm -rf other"], None), (["ls", "python -c \"import shutil; shutil.rmtree('work/rows/old')\""], None)])
 def test_only_a_command_that_removes_the_folder_itself_frees_it(sample, commands, step):
     sample.index["takes"] = [{"kind": "scratch", "name": "work/rows"}, {"kind": "port", "name": "8080", "freed_in": 1}]
@@ -881,6 +969,26 @@ def test_what_stands_beside_a_moved_section_stays(sample):
 
 # ---- the shared things in the commands of a task
 
+@pytest.mark.parametrize(("files", "change", "said"), [
+    ({"src/orchard/index.py": "def load_rows():\n    pass\n"}, {"kind": "move", "old": "load_rows", "new": "src/orchard/io2.py"}, "missing required key 'keeps'"),
+    ({}, {"kind": "copy", "old": "docs/none.md ## Order", "new": "src/orchard/io2.py"}, "docs/none.md"),
+    ({"docs/empty.md": ""}, {"kind": "copy", "old": "docs/empty.md ## Order", "new": "src/orchard/io2.py"}, "docs/empty.md")], ids=["no_source", "a_missing_source", "an_empty_source"])
+def test_a_named_part_of_a_file_without_text_is_an_error_and_no_crash(sample, files, change, said):
+    for name, text in files.items():
+        (sample.root / name).write_text(text, encoding="utf-8")
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][1]["outputs"] = [{"path": "src/orchard/io2.py", "action": "create"}]
+    sample.index["outputs"] = [{"path": "src/orchard/io2.py", "adds_bytes": 400, "size_from": "assumption"}]
+    sample.index["changes"] = [{**change, "step": 1}]
+    sample.index["criteria"][0]["checks"] = [{"command": "grep -c '^def load_rows' src/orchard/io2.py", "expect": ["= 1"], "fails_on": "today"}]
+    errors = _lints(sample)
+    assert any(said in error for error in errors), errors
+
+
+@pytest.mark.parametrize("kind", ["move", "remove"])
+def test_no_line_holds_a_named_part(kind):
+    assert plan_derive_rules._span([], "## Order", kind) == (set(), set(), [])
+
+
 def _takes(sample, *commands, config=None, **task):
     sample.index.update(task)
     sample.index["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md"
@@ -941,6 +1049,15 @@ def test_the_sweep_of_the_config_is_a_run_over_the_whole_tree(sample):
 def test_a_temp_or_scratch_name_is_taken(sample, command, name):
     _write(sample.root, "src/temp/rows.py")
     assert _takes(sample, command) == ([(*name, command)] if name else [])
+
+
+@pytest.mark.parametrize(("command", "shell", "step"), [
+    ("Remove-Item -Recurse out1, out2", "powershell", 2), ("Remove-Item out1,out2", "powershell", 2), ("Remove-Item 'out1,out2'", "powershell", None), ("rm -r out1, out2,", "bash", None)])
+def test_a_list_of_powershell_frees_each_of_its_folders(sample, command, shell, step):
+    sample.index["takes"] = [{"kind": "scratch", "name": "out1"}, {"kind": "scratch", "name": "out2"}]
+    sample.index["steps"] = [{"text": "Do part 1.", "runs": [{"command": "ls"}], "if_fails": "Stop"},
+                             {"text": "Do part 2.", "runs": [{"command": command, "shell": shell}], "if_fails": "Stop"}]
+    assert [take.get("freed_in") for take in sample.tasks()[1]["takes"]] == [step, step]
 
 
 def test_a_temp_name_gets_the_step_that_removes_it(sample):

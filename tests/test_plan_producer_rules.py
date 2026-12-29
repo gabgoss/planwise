@@ -20,11 +20,11 @@ NOTES, TOOL = "docs/index-notes.md", "tools/rows.py"
 AT_2 = "sprint[0].session[0].task[1]"
 
 
-def _checked(sample, command, expect="exit 0", task=1, **more):
+def _checked(sample, command, expect="exit 0", task=1, notes=None, **more):
     """The check of a task behind `derive`, when its first criterion has this one check, and the errors."""
     entry = [sample.task, sample.index, sample.report][task]
     entry["criteria"][0]["checks"] = [{"command": command, "expect": [expect] if isinstance(expect, str) else expect, "fails_on": "today", **more}]
-    spec, errors = sample.derived()
+    spec, errors = sample.derived(notes)
     return sp._plan_tasks(spec)[task]["criteria"][0]["checks"][0], errors
 
 
@@ -41,14 +41,6 @@ def test_a_text_that_its_only_writer_spells_in_another_way_is_refused(sample):
     check, errors = _checked(sample, f"grep -c 'Status: DONE' {NOTES}", ">= 1")
     _one(errors, f'{AT_2}.criteria[0].checks[0]: the check searches "Status: DONE"', "'literal_from'")
     assert "literal_from" not in check
-
-
-@pytest.mark.parametrize("text", ["keys_missing", "keys_missing: 0"])
-def test_a_line_that_the_program_never_prints_is_refused(sample, text):
-    _write(sample.root, TOOL)
-    (sample.root / TOOL).write_text("print('keys_lost: 0')\n", encoding="utf-8")
-    _one(_checked(sample, f"python {TOOL}", f'has "{text}"')[1], f'the check searches "{text}"')
-    _one(_checked(sample, f"python {TOOL} | grep -c '{text}'", "= 1")[1], f'the check searches "{text}"')
 
 
 def test_the_change_that_writes_the_text_is_its_producer(sample):
@@ -106,21 +98,6 @@ def test_a_text_that_an_earlier_task_removes_has_no_producer_today(sample):
     _one(search(literal_from=[f"today: {NOTES}"])[1], f"'literal_from' says that today: {NOTES} writes", "which an earlier task takes away")
     sample.index["changes"][0].update(old="## Keys", new="## Row Keys")
     assert search()[1] == [] and search(literal_from=[f"today: {NOTES}"])[1] == []
-
-
-@pytest.mark.parametrize(("source", "ok"), [("print('keys_missing: 0')\n", True), ("from words import LINE\nprint(LINE)\n", True), ("print('keys')\n", False)])
-def test_a_program_of_the_repository_counts_when_its_source_holds_the_text(sample, source, ok):
-    _write(sample.root, TOOL)
-    (sample.root / TOOL).write_text(source, encoding="utf-8")
-    (sample.root / "tools" / "words.py").write_text("LINE = 'keys_missing: 0'\n", encoding="utf-8")
-    check, errors = _checked(sample, f"python {TOOL}", 'has "keys_missing"')
-    assert (errors == []) is ok and check.get("literal_from") == ([f"tool: {TOOL}"] if ok else None)
-    assert (_checked(sample, f"python {TOOL}", 'has "keys_missing"', literal_from=[f"tool: {TOOL}"])[1] == []) is ok
-
-
-def test_a_program_from_outside_the_repository_is_taken_at_its_name(sample):
-    assert _checked(sample, "python -m pytest tests/test_parse.py", 'has "1 passed"')[0]["literal_from"] == ["tool: pytest"]
-    assert _checked(sample, "git log --oneline | grep -c rows", ">= 1")[0]["literal_from"] == ["tool: git"]
 
 
 @pytest.mark.parametrize("command", [f'grep -c "$NAME" {NOTES}', f"grep -c -f words.txt {NOTES}", f"grep -cE 'Key(' {NOTES}"])
@@ -235,10 +212,36 @@ SPLIT = {"outputs": [{"path": "docs/keys.md", "action": "create"}, {"path": "doc
          "changes": [{"kind": "split", "old": NOTES, "new": "docs/keys.md and docs/order.md", "home": ["docs/keys.md", "docs/order.md", NOTES], "step": 1,
                       "keeps": ["# Notes -> docs/keys.md", "## Keys -> docs/keys.md", "### Sub -> docs/order.md", "## Order -> docs/order.md"], "keeps_from": f"{NOTES} headings"}]}
 OUT = "python tools/gen.py | "
+CUT = {"files": {NOTES: KEYS}, "changes": [{"old": "Keys are sorted.", "new": "Keys keep the file order."}]}
+AWAY = {"files": {NOTES: KEYS}, "outputs": [{"path": NOTES}, {"path": "docs/order.md", "action": "create"}],
+        "changes": [{"kind": "move", "old": "## Order", "new": "docs/order.md", "home": [NOTES, "docs/order.md"], "step": 1}]}
+PARTED = {**AWAY, "changes": [{"kind": "split", "old": NOTES, "new": "docs/order.md", "home": [NOTES, "docs/order.md"], "step": 1, "keeps_from": f"{NOTES} headings",
+                               "keeps": ["# Notes -> stays", "## Keys -> stays", "### Sub -> docs/order.md", "## Order -> docs/order.md"]}]}
+GONE = {"files": {NOTES: KEYS}, "outputs": [{"path": NOTES, "action": "delete"}], "changes": [{"kind": "remove", "old": "# Notes", "new": None}]}
+COLUMNS = [{"name": "File", "kind": "column", "from": "step 1"}, {"name": "Verdict", "kind": "column", "from": "step 1"}]
+TABLE = {"outputs": [{"path": "docs/z.md", "action": "create", "holds": COLUMNS}], "changes": []}
+RATED = {**GRADED, "outputs": [{"path": "docs/z.md", "action": "create", "holds": COLUMNS}]}
+SHEET = {"outputs": [{"path": "docs/z.csv", "action": "create", "holds": [{**part, "name": part["name"].lower()} for part in COLUMNS]}], "changes": []}
+RENAMED = {"files": {GEN: "def parse_row(text):\n    pass\n"}, "outputs": [{"path": GEN}], "changes": [{"kind": "rename", "old": "parse_row", "new": "parse_rows"}]}
+ROWS = "src/orchard/rows.py"
+VALUES = "def show(rows):\n    for row in rows:\n        print(row)\n\n\nshow(['rows', 'read'])\n"  # the rule cannot follow what it prints
+
+
+TWO = [{"name": name, "kind": "column", "from": "step 1"} for name in ("File", "Verdict", "Name", "Score")]
+TABLES = {"outputs": [{"path": "docs/z.md", "action": "create", "holds": TWO}], "changes": []}
+PARTS = {"outputs": [{"path": "docs/z.md", "action": "create", "holds": [
+    {"name": "## Files", "from": "step 1"}, *TWO[:2], {"name": "## Names", "from": "step 1"}, *TWO[2:]]}], "changes": []}
+TWICE = {"files": {NOTES: "a: 3\nlimit: 3\nb: 1\nlimit: 3\n"}, "changes": [{"old": "limit: 3", "new": "limit: 9"}]}
+FIELDS = "import json\nfrom dataclasses import asdict, dataclass\n\n\n@dataclass\nclass Row:\n    lost_rows: int = 0\n\n\n"
 
 
 def _program(text, name=GEN):
     return {"files": {name: text}}
+
+
+def _defined(new, name=GEN):
+    """The task adds this new code to a file."""
+    return {"files": {name: "n = 3\n"}, "outputs": [{"path": name}], "changes": [{"kind": "add", "old": None, "new": new, "after": "n = 3"}]}
 
 
 # Each row: what the plan holds, the command, `expect`, and the typed writer or None.
@@ -285,8 +288,86 @@ RIGHT = {
     "a script below the home folder": ({}, "python ~/bin/x.py | grep -c '^3 rows'", "= 1", None),
     "a program with an absolute path": ({}, "/opt/tools/count docs", 'has "3 rows"', "tool: /opt/tools/count"),
     "a program of a package folder": ({}, "./node_modules/.bin/eslint src", 'has "0 problems"', None),
+    "a line that the task leaves in place": (CUT, f"grep -c '^## Keys' {NOTES}", "= 1", f"today: {NOTES}"),
+    "a line that the task takes away and wants absent": (CUT, f"grep -c '^Keys are sorted' {NOTES}", "= 0", None),
+    "a line beside a section that moves": (AWAY, f"grep -c '^## Keys' {NOTES}", "= 1", None),
+    "a member beside those that a split sends away": (PARTED, f"grep -c '^One key for each' {NOTES}", "= 1", None),
+    "a word of a verdict that must not stand there": (GRADED, "grep -c '| BLOCKED |' docs/verdicts.md", "= 0", "docs/verdicts.md Verdict"),
+    "a word that holds the changed one": ({"files": {NOTES: "Arrows lead.\nOne row.\n"}, "changes": [{"old": "row", "new": "line"}]}, f"grep -c '^Arrows lead' {NOTES}", "= 1", None),
+    "an old name that a rename takes away": (RENAMED, rf"grep -c 'parse_row\b' {GEN}", "= 0", None),
+    "the path of a new file that must not stand there": (AWAY, "grep -rc 'docs/order.md' docs", "= 0", "step 1"),
+    "one of two columns": (TABLE, "grep -cE 'File|Verdict' docs/z.md", ">= 1", None),
+    "the header of a table": (TABLE, "grep -c '| File | Verdict |' docs/z.md", "= 1", None),
+    "the header of a table as a whole line": (TABLE, "grep -c '^| File | Verdict |$' docs/z.md", "= 1", "docs/z.md Verdict"),
+    "the header of a table with a typed step": (TABLE, r"rg -c '^\|\s*File\s*\|\s*Verdict\s*\|$' docs/z.md", "= 1", "step 1"),
+    "one column of a table with two": (TABLE, "grep -c '| Verdict |$' docs/z.md", "= 1", "docs/z.md Verdict"),
+    "the header of a table in bold": (TABLE, r"grep -cF '| **File** | **Verdict** |' docs/z.md", "= 1", None),
+    "the header of a sheet": (SHEET, "grep -c '^file,verdict$' docs/z.csv", "= 1", None),
+    "a row of a table with a word of the verdict": (RATED, "grep -c '^| docs/a.md | PASS |$' docs/z.md", "= 1", None),
+    "the signature of a new function": (_defined("parse_rows(text)"), f"grep -c '^def parse_rows(text)' {GEN}", "= 1", None),
+    "the signature of a new function with its colon": (_defined("parse_rows(text)"), f"grep -c '^def parse_rows(text):$' {GEN}", "= 1", "step 1"),
+    "the signature of a new function with its arrow": (_defined("parse_rows(text)"), f"grep -c '^def parse_rows(text) ->' {GEN}", "= 1", None),
+    "a new function with its first word": (_defined("def parse_rows(text)"), f"grep -c '^def parse_rows(text):' {GEN}", "= 1", None),
+    "a new method with its first word": (_defined("def parse_rows(self)"), f"grep -c '^    def parse_rows(self):' {GEN}", "= 1", None),
+    "a new JavaScript function": (_defined("load(path)", "tools/gen.js"), "grep -c '^export function load(path) {' tools/gen.js", "= 1", None),
+    "a new JavaScript function with its first word": (_defined("function load(path)", "tools/gen.js"), "grep -c '^function load(path) {$' tools/gen.js", "= 1", None),
+    "one of two patterns": ({"changes": [ADDED]}, f"grep -c -e '^## Rows' -e '^## Lines' {NOTES}", ">= 1", None),
+    "one of two patterns with a typed step": ({"changes": [ADDED]}, f"grep -c -e '^## Lines' -e '^## Rows' {NOTES}", ">= 1", "step 1"),
+    "a line of a module that the task changes": ({"files": {"tools/words.py": "X = 1\n", GEN: "import words\nprint(words.LINE)\n"}, "outputs": [{"path": "tools/words.py"}],
+                                                "changes": [{"kind": "add", "old": None, "new": "LINE = 'rows: 3'", "after": "X = 1"}]}, f"python {GEN}", 'has "rows: 3"', None),
+    "a line of a module beside the program": ({"files": {"tools/pk/a.py": "from .b import (\n    f,\n)\nprint(f())\n", "tools/pk/b.py": "def f():\n    return 'rows: 3'\n"}},
+                                              "python tools/pk/a.py", 'has "rows: 3"', None),
+    "a raised error": (_program("raise ValueError('no rows')\n"), f"python {GEN}", 'has "ValueError: no rows"', None),
+    "a raised error of the program": (_program("n = 3\nraise errors.RowError(f'no row {n}')\n"), f"{OUT}grep -c '^orchard.errors.RowError: no row 3$'", "= 1", None),
+    "a failed assertion": (_program("n = 3\nassert n > 4, 'too few rows'\n"), f"python {GEN}", 'has "AssertionError: too few rows"', None),
+    "a key that a statement sets": (_program("import json\nd = {}\nd['rows'] = 3\nprint(json.dumps(d))\n"), f"python {GEN}", "has \"\"rows\": 3\"", None),
+    "a key of a call": (_program("import json\nprint(json.dumps(dict(rows=3)))\n"), f"{OUT}grep -c '\"rows\": 3'", "= 1", None),
+    "a key as Python shows it": (_program("print({'rows': 3})\n"), f"{OUT}grep -c \"'rows': 3\"", "= 1", None),
+    "a row of a sheet": (_program("import csv\nimport sys\ncsv.writer(sys.stdout).writerow(['id', 'name'])\n"), f"{OUT}grep -c '^id,name'", "= 1", None),
+    "the header of a sheet with fields": (_program("import csv\nimport sys\ncsv.DictWriter(sys.stdout, fieldnames=['id', 'name']).writeheader()\n"), f"{OUT}grep -c '^id,name'", "= 1", None),
+    "joined words": (_program("print(' | '.join(['id', 'name']))\n"), f"{OUT}grep -cx 'id | name'", "= 1", None),
+    "a message of argparse": (_program("import argparse\np = argparse.ArgumentParser()\np.add_argument('--out', required=True)\np.parse_args()\n"),
+                              f"python {GEN}", 'has "the following arguments are required"', None),
+    "words that a computed line holds": (_program(VALUES), f"python {GEN}", 'has "rows read"', f"tool: {GEN}"),
+    "words that a computed line holds with a short name": (_program(VALUES), f"python {GEN}", 'has "rows read"', "tool: gen.py"),
+    "words of a computed line in a log": ({**_program(VALUES), "runs": f"python {GEN} > build/run.log"}, "grep -c 'rows read' build/run.log", "= 1", f"tool: {GEN}"),
+    "a message of logging": (_program("import logging\nlogging.warning('no rows')\n"), f"python {GEN}", 'has "WARNING:root:no rows"', f"tool: {GEN}"),
+    "the report of unittest": (_program("import unittest\nunittest.main()\n"), f"python {GEN}", 'has "Ran 3 tests"', f"tool: {GEN}"),
+    "a text of a module behind code on the command line": (_program("def f():\n    return 'rows: 3'\n", ROWS), "PYTHONPATH=src python -c \"from orchard import rows; print(rows.f())\"", 'has "rows: 3"', None),
+    "a text of a module in another folder": (_program("def f():\n    return 'rows: 3'\n", "lib/rows.py"), "PYTHONPATH=lib python -c 'import rows; print(rows.f())'", 'has "rows: 3"', None),
+    "a value that code on the command line computes": (_program("def f(x):\n    return x + 1\n", ROWS), "PYTHONPATH=src python -c \"from orchard.rows import f; print(f(2))\"", 'has "3"', "tool: python"),
+    "a value of a file behind code on the command line": ({**BUMP, "files": VERSION}, "python -c \"import json; print(json.load(open('plugin.json'))['version'])\"", 'has "1.5.0"', "tool: python"),
+    "a line of code in a here-document": (_program("def f():\n    return 'rows: 3'\n", ROWS), "python - <<'EOF' | grep -c '^rows: 3$'\nfrom orchard import rows\nprint(rows.f())\nEOF", "= 1", None),
+    "a module with a file of options": ({}, "python -m pytest -c pytest.ini tests/test_parse.py", 'has "1 passed"', None),
+    "bare words of a shell script": (_program("# Rows\necho rows read  # the count\n", "tools/gen.sh"), "bash tools/gen.sh | grep -cx 'rows read'", "= 1", None),
+    "a heading in a here-document": (_program("cat <<EOF\n# Rows\nEOF\n", "tools/gen.sh"), "bash tools/gen.sh | grep -c '^# Rows'", "= 1", None),
+    "an object of a node script": (_program("const rows = 3;\nconsole.log(JSON.stringify({rows: rows}));\n", "tools/gen.js"), "node tools/gen.js | grep -c '\"rows\":3'", "= 1", None),
+    "a new constant of JavaScript": (_defined("const LIMIT", "tools/gen.js"), "grep -c 'const LIMIT =' tools/gen.js", "= 1", None),
+    "a new constant with a typed step": (_defined("export const load", "tools/gen.ts"), "grep -c '^export const load = ' tools/gen.ts", "= 1", "step 1"),
+    "a new constant without blanks": (_defined("const LIMIT", "tools/gen.js"), "grep -c '^const LIMIT=' tools/gen.js", "= 1", None),
+    "two dashes in a shell script": (_program('npm run build -- --prod && echo "Build ok"\n', "tools/gen.sh"), "bash tools/gen.sh", 'has "Build ok"', "tool: tools/gen.sh"),
+    "globs of a shell script": (_program('cp src/* out\necho "Build ok"\nls out/*/a\n', "tools/gen.sh"), "bash tools/gen.sh", 'has "Build ok"', None),
+    "a private field of a node script": (_program("class A { #n = 0; show() { console.log('rows: 3') } }\nnew A().show();\n", "tools/gen.js"), "node tools/gen.js", 'has "rows: 3"', None),
+    "two slashes in a text of a node script": (_program("console.log('see http://a.b // rows: 3');\n", "tools/gen.js"), "node tools/gen.js | grep -c 'rows: 3$'", "= 1", None),
+    "a number sign in a text of a shell script": (_program("echo \"a # rows\" ${#n} b#c\n", "tools/gen.sh"), "bash tools/gen.sh", 'has "a # rows"', None),
+    "a line that stands there twice": (TWICE, f"grep -c '^limit: 3' {NOTES}", "= 1", None),
+    "a line that stands there twice with a typed file": (TWICE, f"grep -c '^limit: 3' {NOTES}", "= 1", f"today: {NOTES}"),
+    "the header of the second table with a typed part": (TABLES, "grep -c '^| Name | Score |$' docs/z.md", "= 1", "docs/z.md Name"),
+    "the start of the second header with a typed step": (TABLES, "grep -c '^| Name |' docs/z.md", "= 1", "step 1"),
+    "the header of all columns of two tables": (TABLES, "grep -c '| Verdict | Name |' docs/z.md", "= 1", None),
+    "the header of the second table behind its heading": (PARTS, "grep -c '^| Name | Score |$' docs/z.md", "= 1", None),
+    "the start of the second header behind its heading": (PARTS, "grep -c '^| Name |' docs/z.md", "= 1", None),
+    "a field of a class": (_program(f"{FIELDS}print(json.dumps(asdict(Row())))\n"), f"python {GEN}", 'has "lost_rows"', f"tool: {GEN}"),
+    "a field of a class in a longer line": (_program(f"{FIELDS}print(f'row: {{json.dumps(asdict(Row()))}}')\n"), f"python {GEN}", 'has "lost_rows"', f"tool: {GEN}"),
+    "a member of an enum": (_program("import enum\n\n\nclass State(enum.Enum):\n    READY = 1\n\n\nprint(State.READY.name)\n"), f"python {GEN}", 'has "READY"', f"tool: {GEN}"),
+    "a short key of a node script": (_program("const lost = 3, a = 1;\nconsole.log(JSON.stringify({a, lost}));\n", "tools/gen.js"), "node tools/gen.js", 'has "lost"', "tool: tools/gen.js"),
+    "a piece of a line that must not stand alone": ({**BUMP, "files": VERSION}, f"grep -cx '1.5.0' {PLUGIN}", "= 0", None),
+    "a text that must be absent from the other files": (_defined("print('x')"), "grep -rn 'print(' --include='*.md' tools", "empty", None),
 }
-CUT = {"files": {NOTES: KEYS}, "changes": [{"old": "Keys are sorted.", "new": "Keys keep the file order."}]}
+# The rows of `RIGHT` whose writer passes with a note, because the rule cannot follow the output.
+NOTED = {"words that a computed line holds", "words that a computed line holds with a short name", "words of a computed line in a log", "a message of logging", "the report of unittest",
+         "a value that code on the command line computes", "a value of a file behind code on the command line",
+         "a field of a class", "a field of a class in a longer line", "a member of an enum", "a short key of a node script"}
 STATUS = {"files": {NOTES: "# Notes\n\n**Status:** OPEN\n"}, "changes": [{"old": "**Status:** OPEN", "new": "**Status:** COMPLETE"}]}
 OTHER = {"files": {NOTES: KEYS, "docs/b.md": "# B\n"}, "outputs": [{"path": NOTES}, {"path": "docs/b.md"}],
          "changes": [{**ADDED, "home": ["docs/b.md"], "step": 1}, {"old": "Keys are sorted.", "new": "Keys keep the file order.", "home": [NOTES], "step": 1}]}
@@ -321,10 +402,73 @@ WRONG = {
     "a pattern of the shell": (STATUS, f'grep -c "$NAME" {NOTES}', ">= 1", None),
     "a missing program of the repository": ({}, "python tools/none.py", 'has "3 rows"', None),
     "a missing shell script of the repository": ({}, "bash tools/none.sh", 'has "3 rows"', None),
+    "a line that the task itself changes": (CUT, f"grep -c '^Keys are sorted' {NOTES}", "= 1", None),
+    "a line that the task itself changes with a typed file": (CUT, f"grep -c '^Keys are sorted' {NOTES}", "= 1", f"today: {NOTES}"),
+    "a section that the task removes": ({"files": {NOTES: KEYS}, "changes": [{"kind": "remove", "old": "## Keys", "new": None}]}, f"grep -c '^### Sub' {NOTES}", "= 1", None),
+    "a text of a file that the task deletes": (GONE, f"grep -c 'Keys are sorted' {NOTES}", "= 1", None),
+    "a text of a file that the task deletes with a typed file": (GONE, f"grep -c 'Keys are sorted' {NOTES}", "= 1", f"today: {NOTES}"),
+    "a text of a file that the task moves": ({**MOVE, "files": {NOTES: KEYS}}, f"grep -c 'Keys are sorted' {NOTES}", "= 1", None),
+    "a name that a rename writes and wants absent": (RENAMED, f"grep -c 'parse_rows' {GEN}", "= 0", None),
+    "a heading of a file that a merge removes": ({**MERGE, "files": PAIR}, "grep -c '^## Two' docs/b.md", "= 1", None),
+    "a section that the task moves": (AWAY, f"grep -c '^The order text' {NOTES}", "= 1", None),
+    "a section that the task moves with its file in front": ({**AWAY, "changes": [{**AWAY["changes"][0], "old": f"{NOTES} ## Order"}]}, f"grep -c '^The order text' {NOTES}", "= 1", None),
+    "a member that a split sends away": (PARTED, f"grep -c '^The sub text' {NOTES}", "= 1", f"today: {NOTES}"),
+    "a text that the task writes and wants absent": (CUT, f"grep -c '^Keys keep' {NOTES}", "= 0", None),
+    "a text that the task writes and wants absent with a typed step": (CUT, f"! grep -q '^Keys keep' {NOTES}", "exit 0", "step 1"),
+    "a text that the task writes and wants absent with a typed file": (CUT, f"grep -c '^Keys keep' {NOTES}", "= 0", f"today: {NOTES}"),
+    "a text that the task moves here and wants absent": ({**MOVE, "files": {NOTES: KEYS}}, f"grep -c 'Keys are sorted' {MOVED}", "= 0", None),
+    "a printed line that the task changes": ({**_program("print('keys: 3')\n"), "outputs": [{"path": GEN}], "changes": [{"old": "'keys: 3'", "new": "'rows: 3'"}]}, f"python {GEN}", 'has "keys: 3"', None),
+    "one column as the whole header": (TABLE, "grep -c '^| Verdict |$' docs/z.md", "= 1", None),
+    "one column as the whole header with a typed part": (TABLE, "grep -c '^| Verdict |$' docs/z.md", "= 1", "docs/z.md Verdict"),
+    "one column as the whole header of a sheet": (SHEET, "grep -c '^verdict$' docs/z.csv", "= 1", None),
+    "the columns in another order": (TABLE, "grep -c '| Verdict | File |' docs/z.md", "= 1", None),
+    "the column of another part": (TABLE, "grep -c '| Verdict |' docs/z.md", "= 1", "docs/z.md File"),
+    "a word of the verdict as the whole row": (RATED, "grep -c '^| PASS |$' docs/z.md", "= 1", None),
+    "another signature": (_defined("parse_rows(text)"), f"grep -c '^def parse_rows(text, limit)' {GEN}", "= 1", None),
+    "a signature with other words behind it": (_defined("parse_rows(text)"), f"grep -c '^def parse_rows(text): return' {GEN}", "= 1", None),
+    "a function without its first word": (_defined("def parse_rows(text)"), f"grep -c '^parse_rows(text)' {GEN}", "= 1", None),
+    "two patterns that nobody writes": ({"changes": [ADDED]}, f"grep -cE -e '^## Lines|^## Cols' {NOTES}", ">= 1", None),
+    "two patterns that must be absent": ({"changes": [ADDED]}, f"grep -c -e '^## Rows' -e '^## Lines' {NOTES}", "= 0", None),
+    "a word of a comment": (_program("# keys_missing is not printed\nprint('ok')\n"), f"python {GEN}", 'has "keys_missing"', None),
+    "a word of a comment with a typed tool": (_program("# keys_missing is not printed\nprint('ok')\n"), f"python {GEN}", 'has "keys_missing"', f"tool: {GEN}"),
+    "a word of a name": (_program("def keys_missing():\n    pass\n\n\nprint('ok')\n"), f"python {GEN}", 'has "keys_missing"', None),
+    "a word of a docstring": (_program('"""The keys_missing line is gone."""\nprint(\'ok\')\n'), f"python {GEN}", 'has "keys_missing"', None),
+    "a word of a comment in a shell script": (_program("# keys_missing is gone\necho ok  # no keys_missing\n", "tools/gen.sh"), "bash tools/gen.sh", 'has "keys_missing"', None),
+    "a word of a name in a shell script": (_program("keys_missing() {\n  echo ok\n}\nkeys_missing\n", "tools/gen.sh"), "bash tools/gen.sh", 'has "keys_missing"', None),
+    "a word of a comment in a node script": (_program("/* keys_missing\n * is gone */\nconsole.log('ok'); // keys_missing\n", "tools/gen.js"), "node tools/gen.js", 'has "keys_missing"', "tool: tools/gen.js"),
+    "a word of a comment beside a computed line": (_program(f"# keys_missing\n{VALUES}"), f"python {GEN}", 'has "keys_missing"', f"tool: {GEN}"),
+    "a word of a name beside a computed line": (_program(f"def keys_missing():\n    pass\n\n\n{VALUES}"), f"python {GEN}", 'has "keys_missing"', f"tool: {GEN}"),
+    "a word that stands nowhere beside a computed line": (_program(VALUES), f"python {GEN}", 'has "keys_missing"', f"tool: {GEN}"),
+    "a word that stands nowhere with a short name": (_program(VALUES), f"python {GEN}", 'has "keys_missing"', "tool: gen.py"),
+    "a word that stands nowhere with the name of the interpreter": (_program(VALUES), f"python {GEN}", 'has "keys_missing"', "tool: python"),
+    "a word that stands nowhere beside argparse": (_program("import argparse\nargparse.ArgumentParser().parse_args()\n"), f"python {GEN}", 'has "keys_missing"', f"tool: {GEN}"),
+    "words of a computed line without a typed tool": (_program(VALUES), f"python {GEN}", 'has "rows read"', None),
+    "words of a computed line of a program that does not run": (_program(VALUES), "python -m pytest tests", 'has "rows read"', f"tool: {GEN}"),
+    "words of two fixed lines beside an exit code": (_program("import sys\n\n\ndef main():\n    print('rows')\n    print('lost')\n    return 0\n\n\nsys.exit(main())\n"),
+                                                   f"python {GEN}", 'has "rows lost"', f"tool: {GEN}"),
+    "a word of a comment in Python without its ending": (_program("#!/usr/bin/env python3\n# keys_missing\nprint('ok')\n", "tools/gen"), "python tools/gen", 'has "keys_missing"', None),
+    "words of two fixed lines": (_program("print('rows')\nprint('lost')\n"), f"python {GEN}", 'has "rows lost"', f"tool: {GEN}"),
+    "another text of code on the command line": ({}, "python -c \"print('ok')\"", 'has "ok rows"', "tool: python"),
+    "a word that stands nowhere behind code on the command line": (_program("def f(x):\n    return x + 1\n", ROWS), "PYTHONPATH=src python -c 'from orchard.rows import f; print(f(2))'", 'has "keys_missing"', "tool: python"),
+    "a computed value without a typed tool": (_program("def f(x):\n    return x + 1\n", ROWS), "PYTHONPATH=src python -c 'from orchard.rows import f; print(f(2))'", 'has "3"', None),
+    "a constant with another name": (_defined("const LIMIT", "tools/gen.js"), "grep -c 'const LIMITS =' tools/gen.js", "= 1", None),
+    "a constant with a value that no change names": (_defined("const LIMIT", "tools/gen.js"), "grep -c 'const LIMIT = 5' tools/gen.js", "= 1", "step 1"),
+    "a word of a comment behind a command of a shell script": (_program("echo ok; # keys_missing\n", "tools/gen.sh"), "bash tools/gen.sh", 'has "keys_missing"', "tool: tools/gen.sh"),
+    "a word of a comment of a node script beside an address": (_program("console.log('http://a.b'); // keys_missing\n", "tools/gen.js"), "node tools/gen.js", 'has "keys_missing"', None),
+    "a word of a comment line in another language": (_program("# keys_missing\nputs 'ok'\n", "tools/gen.rb"), "ruby tools/gen.rb", 'has "keys_missing"', "tool: tools/gen.rb"),
+    "a name that a rename changes at every place": ({**RENAMED, "files": {GEN: "def parse_row(text):\n    return parse_row(text)\n"}}, rf"grep -c 'parse_row\b' {GEN}", "= 1", f"today: {GEN}"),
+    "the start of the second header without a typed part": (TABLES, "grep -c '^| Name |' docs/z.md", "= 1", None),
+    "the columns between two tables": (TABLES, "grep -c '^| Verdict | Name |$' docs/z.md", "= 1", "docs/z.md Name"),
+    "the last column of two tables as a header": (TABLES, "grep -c '^| Score |$' docs/z.md", "= 1", "docs/z.md Score"),
+    "the header of the second table for a column of the first one": (TABLES, "grep -c '^| Name | Score |$' docs/z.md", "= 1", "docs/z.md File"),
+    "a part of a table behind its heading": (PARTS, "grep -c '^| Score |$' docs/z.md", "= 1", "docs/z.md Score"),
+    "a field of a class without a typed tool": (_program(f"{FIELDS}print(json.dumps(asdict(Row())))\n"), f"python {GEN}", 'has "lost_rows"', None),
+    "a word of the docstring of a class": (_program('class RowError(Exception):\n    """keys_missing"""\n\n\nprint("ok")\n'), f"python {GEN}", 'has "keys_missing"', f"tool: {GEN}"),
+    "a word of the docstring of a function": (_program('def f():\n    """keys_missing"""\n\n\nprint("ok")\n'), f"python {GEN}", 'has "keys_missing"', None),
 }
 
 
-def _planned(sample, plan, command, expect, typed):
+def _planned(sample, plan, command, expect, typed, notes=None):
     """The check and the errors of a plan whose second or third task has these fields."""
     for name, text in plan.get("files", {}).items():
         (sample.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -343,13 +487,17 @@ def _planned(sample, plan, command, expect, typed):
         if "changes" in fields and "step" not in str(fields["changes"]):
             for change in own["changes"]:
                 change["step"] = 1
-    return _checked(sample, command, expect, plan.get("task", 1), **({"literal_from": [typed]} if typed else {}))
+    if "runs" in plan:
+        sample.index["steps"][0].update(runs=[{"command": plan["runs"]}], if_fails="Report it")
+    return _checked(sample, command, expect, plan.get("task", 1), notes, **({"literal_from": [typed]} if typed else {}))
 
 
 @pytest.mark.parametrize("name", RIGHT)
 def test_a_correct_check_finds_the_place_that_writes_its_line(sample, name):
-    check, errors = _planned(sample, *RIGHT[name])
+    notes = []
+    check, errors = _planned(sample, *RIGHT[name], notes)
     assert errors == [] and len(check["literal_from"]) == 1
+    assert sum("cannot follow the output" in note for note in notes) == (name in NOTED)
     # The place that the rule names passes when somebody types it.
     typed = check["literal_from"]
     assert _checked(sample, RIGHT[name][1], RIGHT[name][2], RIGHT[name][0].get("task", 1), literal_from=typed)[1] == []
@@ -359,6 +507,60 @@ def test_a_correct_check_finds_the_place_that_writes_its_line(sample, name):
 def test_a_check_for_a_line_that_nobody_writes_there_is_refused(sample, name):
     errors = _planned(sample, *WRONG[name])[1]
     assert len(errors) == 1 and ("the check searches" in errors[0] or "'literal_from' says" in errors[0]), errors
+
+
+@pytest.mark.parametrize(("command", "expect", "refused"), [
+    *((command, expect, True) for command, expect in (
+        (f"grep -c TODO {NOTES}", "= 0"), (f"! grep -q TODO {NOTES}", "exit 0"), (f"grep -q TODO {NOTES}", "exit 1"), (f"grep TODO {NOTES}", "empty"), ("grep -rc TODO docs", "= 0"),
+        (f"cat {NOTES}", 'not "TODO"'), ("cd docs && grep -c TODO index-notes.md", "= 0"), (f"grep -c TODO < {NOTES}", "= 0"), ("rg TODO docs", "empty"),
+        (f"grep -n --color=never TODO {NOTES} 2>/dev/null", "empty"), ("grep -c TODO docs/*.md", "= 0"), (f"grep -c -m 1 '^TODO rows ok$' {NOTES}", "= 0"))),
+    *((command, expect, False) for command, expect in (
+        (f"grep TODO {NOTES} | grep -v ok", "empty"), (f"head -1 {NOTES} | grep -c TODO", "= 0"), (f"tail -n 1 {NOTES} | grep -c TODO", "= 0"), (f"sed -n '1,1p' {NOTES}", 'not "TODO"'),
+        (f"head -1 {NOTES}", 'not "TODO"'), (f"cat {NOTES} | head -1", 'not "TODO"'), ("grep -rn TODO --include='*.py' docs", "empty"), ("grep -rc TODO --exclude=index-notes.md docs", "= 0"),
+        ("rg TODO -g '*.py' docs", "empty"), (f"grep -q TODO {NOTES}", ["exit 0", "empty"]), (f"grep TODO {NOTES} > build/x.txt", "empty"), ("grep -c TODO docs", "= 0"),
+        (f"grep -c TODO {NOTES} | tail -1", "= 0"), (f"if true; then grep -c TODO {NOTES}; fi", "= 0"), (f"grep TODO {NOTES}", 'not "TODO"')))])
+def test_only_a_search_that_alone_reads_the_whole_file_proves_that_a_text_is_absent(sample, command, expect, refused):
+    plan = {"files": {NOTES: "# Notes\n\nKeys\n"}, "changes": [{"kind": "add", "old": None, "new": "TODO rows ok", "after": "# Notes"}]}
+    errors = _planned(sample, plan, command, expect, None)[1]
+    assert [("wants it absent, and step 1 writes it" in error) for error in errors] == [True] * refused, errors
+
+
+@pytest.mark.parametrize(("change", "refused"), [
+    ({"old": "limit: 3", "new": "limit: 9"}, True), ({"old": "limit: 4", "new": "limit: 9"}, False), ({"kind": "design", "old": None, "new": "limit: 9"}, False),
+    ({"kind": "change setting", "old": None, "new": "limit: 9 or 10"}, False)])
+def test_new_proves_a_written_text_only_when_it_surely_stands_in_the_file(sample, change, refused):
+    errors = _planned(sample, {**TWICE, "changes": [change]}, f"grep -c 'limit: 9' {NOTES}", "= 0", None)[1]
+    assert sum("wants it absent" in error for error in errors) == refused
+
+
+def test_a_filter_behind_a_search_for_a_text_that_the_task_writes_is_no_error(sample):
+    plan = {**_defined("def new_name(x)"), "files": {GEN: "def old_name(x):\n    n = 3\n"}}
+    assert _planned(sample, plan, f"grep 'def ' {GEN} | grep old_name", "empty", None)[1] == []
+
+
+def test_a_header_that_can_be_one_of_two_tables_gets_a_note(sample):
+    for name, count in (("the header of the second table with a typed part", 1), ("the header of the second table behind its heading", 0), ("the header of a table as a whole line", 0)):
+        notes = []
+        assert _planned(sample, *RIGHT[name], notes)[1] == []
+        assert sum("which columns stand in one table" in note for note in notes) == count
+
+
+@pytest.mark.parametrize(("plan", "command", "count"), [
+    (TWICE, f"grep -c '^limit: 3' {NOTES}", 1), (TWICE, f"grep -c '^limit: 9' {NOTES}", 0), (TWICE, f"grep -c '^a: 3' {NOTES}", 0), (CUT, f"grep -c '^## Keys' {NOTES}", 0),
+    ({**TWICE, "changes": [{"old": "b: 1\nlimit: 3", "new": "b: 1\nlimit: 9"}]}, f"grep -c '^limit: 3' {NOTES}", 0)])
+def test_an_old_text_that_stands_there_twice_gets_one_note(sample, plan, command, count):
+    notes = []
+    assert _planned(sample, plan, command, "= 1", None, notes)[1] == []
+    assert sum("stands 2 times in" in note for note in notes) == count
+
+
+@pytest.mark.parametrize(("text", "change", "command", "line"), [
+    ("rows = 1\nrow = 2\n", {"old": "row", "new": "line"}, "grep -c 'line'", "line = 2"),
+    ("a limit: 3\nb limit: 3\n", {"old": "limit: 3", "new": "limit: 9"}, "grep -c '^b limit: 9'", "b limit: 9"),
+    ("row = f(row)\n", {"kind": "rename", "old": "row", "new": "line"}, "grep -c 'line'", "line = f(line)")])
+def test_a_sample_is_a_line_that_the_file_will_hold(sample, text, change, command, line):
+    check, errors = _planned(sample, {"files": {NOTES: text}, "changes": [change]}, f"{command} {NOTES}", ">= 1", None)
+    assert errors == [] and check["passes_on"] == line
 
 
 @pytest.mark.parametrize(("status", "ok"), [("PENDING", False), ("IN_PROGRESS", True), ("COMPLETE", True)])
@@ -374,15 +576,6 @@ def test_a_typed_step_may_write_a_file_that_a_command_makes(sample, name, source
     outs = [{"path": GEN}] + ([{"path": name, "action": "create", "made_by": f"python {GEN}", "adds_bytes": 0}] if name.startswith("docs/v") else [])
     plan = {"files": {GEN: "n = 3\n"}, "outputs": outs, "changes": [{"kind": "add", "old": None, "new": source, "after": "n = 3", "home": [GEN], "step": 1}]}
     assert (_planned(sample, plan, f"grep -c PASS {name}", ">= 1", "step 1")[1] == []) is ok
-
-
-@pytest.mark.parametrize(("pattern", "line", "ok"), [
-    ("^rows: [0-9]+$", "rows: \0", True), ("^rows: [0-9]+ of", "rows: \0", True), ("^rows: x$", "rows: \0 of 9", False), ("^rows: x of 9$", "rows: \0 of 9", True),
-    ("^(?:rows|cols): .{3}$", "cols: \0", True), ("^(?:rows|cols): .{3}$", "colt: \0", False), (r"\brows\b", "\0rows\0", True), (r"\brows\b", "brows 3", False),
-    (r"(?<!\w)rows(?!\w)", "xrows 3", False), (r"(?<!\w)rows(?!\w)", "x rows \0", True), ("^a*b$", "aaab\0", True), ("^a{2}b$", "aaab\0", False), ("^[^:]+: x", "\0: x", True),
-    (r"^\d+ rows$", "\0 rows", True), (r"^\D+ rows$", "3 rows\0", False), ("(?:a|b)*c$", "abab\0", True), ("^$", "\0", True), ("^$", "a\0", False), (r"(a)\1", "aa\0", True)])
-def test_a_hole_of_a_printed_line_can_hold_each_value(pattern, line, ok):
-    assert rules._fits(rules.re.compile(pattern), line) is ok
 
 
 # ---- the texts that a new test compares
@@ -422,6 +615,19 @@ def test_a_change_whose_line_does_not_hold_the_text_is_refused(sample):
 def test_a_typed_sample_must_hold_the_text(sample, typed, ok):
     errors = _checked(sample, f"grep -c '^## Key Order' {NOTES}", ">= 1", passes_on=typed)[1]
     assert errors == [] if ok else len(errors) == 1 and "'passes_on' is" in errors[0]
+
+
+@pytest.mark.parametrize(("typed", "ok"), [("## Rows", True), ("## Lines", True), ("## Cols", False)])
+def test_a_typed_sample_holds_one_of_the_patterns(sample, typed, ok):
+    errors = _planned(sample, {"changes": [ADDED]}, f"grep -c -e '^## Rows' -e '^## Lines' {NOTES}", ">= 1", None)[1]
+    assert errors == []
+    errors = _checked(sample, f"grep -c -e '^## Rows' -e '^## Lines' {NOTES}", ">= 1", passes_on=typed)[1]
+    assert errors == [] if ok else len(errors) == 1 and "'passes_on' is" in errors[0]
+
+
+def test_one_of_two_patterns_gives_the_sample(sample):
+    check, errors = _planned(sample, CUT, f"grep -c -e '^Rows keep' -e '^Keys keep' {NOTES}", ">= 1", None)
+    assert errors == [] and check["passes_on"] == "Keys keep the file order."
 
 
 # ---- the growth
