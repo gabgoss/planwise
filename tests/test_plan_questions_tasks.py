@@ -1,0 +1,487 @@
+"""The questions of plan_questions.py about the tasks of a plan: when each one is owed, and which answer settles it."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import plan_questions as pq
+import pytest
+import scaffold_plan as sp
+import test_plan_questions
+from test_plan_questions import answer, item, plan
+from test_scaffold_plan import TEMPLATES, make_spec_2
+
+project = test_plan_questions.project  # the fixture
+FIRST = "sprint[0].session[0].task[0]"
+SECOND = "sprint[0].session[0].task[1]"
+
+
+def asked(spec, qid, answered=False, config=None):
+    """The questions with this id about the tasks, by the thing that each one is about."""
+    return {ask.about: ask for ask in pq.owed(spec, "tasks", answered=answered, config=config or {}) if ask.id == qid}
+
+
+def owes(qid, *tasks, config=None, **more):
+    return asked(plan(tasks=tasks, **more), qid, config=config)
+
+
+def step(text="Sort the rows.", **more):
+    return {"steps": [{"text": text, **more}]}
+
+
+def criterion(text="The rows are sorted.", **more):
+    return {"criteria": [{"id": "C1", "text": text, **more}]}
+
+
+def output(path, action="create", **more):
+    return {"outputs": [{"path": path, "action": action, **more}]}
+
+
+def column(name, origin="step 1"):
+    return {"kind": "column", "name": name, "from": origin}
+
+
+# --- Full lists, other endings and judges ---
+
+def test_a_criterion_on_each_handler_with_no_field_for_the_handlers_owes_full_list(project):
+    text = "Each handler has the new line."
+    assert text in owes("full-list", criterion(text))[f"{FIRST}.criteria[0]"].seen
+    assert owes("full-list", criterion(text, items=["print", "sort"])) == {}
+    assert owes("full-list", criterion(text, items_from="ls handlers")) == {}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("All rows are sorted.", True), ("Both pages are new.", True), ("No page is empty.", True), ("Only the head is new.", True),
+    ("The table has three columns.", True), ("The page names the clerk, the day and the sum.", True), ("It holds a, b, c.", True),
+    ("The rows are sorted.", False), ("The overall small note is new.", False), ("When the file is gone, the parser stops and prints.", False),
+    ("The page, which is new, is clear.", False),
+])
+def test_a_set_word_a_number_word_or_a_comma_list_owes_full_list(project, text, expected):
+    assert bool(owes("full-list", criterion(text))) is expected
+
+
+def test_a_decision_on_every_outgoing_text_owes_full_list_until_each_route_has_its_criterion(project):
+    decision = item("D1", "Every outgoing text is scanned.", tasks=["LDG-S01-01-01"])
+    scan = criterion("The reply is scanned.", covers=["D1"], items=["the reply"])
+    ask = asked(plan(decision, tasks=[scan]), "full-list")["items[0]"]
+    assert ask.who == "planner"
+    answers = [answer("full-list", "items[0]", "the reply, the report")]
+    left = asked(plan(decision, tasks=[scan], answers=answers), "full-list")["items[0]"]
+    assert [line for line in left.missing if "report" in line] == list(left.missing)
+    both = criterion("The routes are scanned.", covers=["D1"], items=["the reply", "the report"])
+    assert asked(plan(decision, tasks=[both], answers=answers), "full-list") == {}
+
+
+def test_an_item_may_name_the_source_of_its_members_or_speak_of_one_thing(project):
+    decision = item("D1", "No row is lost.", tasks=["LDG-S01-01-01"])
+
+    def left(text, *tasks):
+        return asked(plan(decision, tasks=tasks, answers=[answer("full-list", "items[0]", text)]), "full-list")
+
+    assert left("one thing because the file has one row") == {}
+    assert left("one thing") != {}
+    assert left("`ls data`", criterion(covers=["D1"])) != {}
+    assert left("`ls data`", {**step(covers=["D1"]), **criterion(items_from="ls data")}) == {}
+
+
+@pytest.mark.parametrize("text,expected", [("The state is kept per session.", True), ("The ledger is flat.", False), ("Only the clerk writes.", False)])
+def test_an_item_owes_full_list_by_its_own_words(project, text, expected):
+    assert bool(asked(plan(item("D1", text)), "full-list")) is expected
+
+
+def test_a_postponed_item_owes_no_full_list(project):
+    assert asked(plan(item("D1", "Every page is new.", owed_to="S02")), "full-list") == {}
+
+
+@pytest.mark.parametrize("task", [
+    step(reads=[{"path": "a.md", "only_if": ["open"]}]), step(reads=[{"path": "a.md", "if_absent": "stop"}]), step(fail_status="PARTIAL"),
+    step("Sort the rows if they are open."), step("Skip the head."), step("Stop, unless a row is left."), step("The rows may be sorted already."),
+    step("Sort them when they are new."),
+])
+def test_a_criterion_in_a_task_that_can_end_early_owes_endings(project, task):
+    assert list(owes("endings", {**task, **criterion()})) == [f"{FIRST}.criteria[0]"]
+    assert owes("endings", {**task, **criterion(outcomes=[{"value": "sorted", "then": "stop"}])}) == {}
+
+
+def test_a_list_that_a_command_gives_owes_endings(project):
+    assert owes("endings", {**step(), **criterion(items_from="ls data")})
+    assert owes("endings", {**step(), **criterion(items_from="docs/rows.md ## Rows")}) == {}
+    listed = {**step(), **criterion(), **output("docs/", names_from="{fact:pages}")}
+    assert owes("endings", listed, facts=[{"id": "pages", "kind": "handoff", "command": "ls docs"}])
+    assert owes("endings", listed, facts=[{"id": "pages", "kind": "set", "value": ["a.md"]}]) == {}
+
+
+def test_a_task_with_one_way_to_end_owes_no_endings(project):
+    assert owes("endings", {**step("Sort the rows of the notified clerk.", fail_status="BLOCKED"), **criterion()}) == {}
+
+
+def test_endings_prints_the_outputs_that_have_no_condition(project):
+    task = {**step("Sort if needed."), **criterion(), "outputs": [{"path": "a.md", "action": "create"}, {"path": "b.md", "action": "create", "when": "a row is open"}]}
+    seen = owes("endings", task)[f"{FIRST}.criteria[0]"].seen
+    assert "a.md" in seen and "b.md" not in seen
+
+
+@pytest.mark.parametrize("text,part,expected", [
+    ("**Status:** open\n", "", True), ("Verdict: accepted\n", "", True), ("| Row | Status |\n|---|---|\n| 1 | open |\n", "", True),
+    ("## Rows\n\nA row is one of: open, closed.\n", "## Rows", True), ("## Rows\n\nA row is one of: open, closed.\n", "", False),
+    ("The status line is gone.\n", "", False), ("## Rows\n\nA row.\n\n## End\n\nStatus: open\n", "## Rows", False),
+])
+def test_a_read_of_a_status_owes_go_on_values(project, text, part, expected):
+    project(text, "review.md")
+    read = {"path": "review.md", **({"part": part} if part else {})}
+    assert bool(owes("go-on-values", step(reads=[read]))) is expected
+    assert owes("go-on-values", step(reads=[{**read, "only_if": ["open"]}])) == {}
+
+
+def test_a_read_of_the_verdict_of_an_earlier_task_owes_go_on_values(project):
+    judge = output("Outputs/review.md", holds=[column("Verdict"), column("Row")])
+    words = owes("go-on-values", judge, step(reads=[{"path": "Outputs/review.md"}]))[f"{SECOND}.steps[0].reads[0]"].words
+    assert "Outputs/review.md" in words
+    assert owes("go-on-values", judge, step(reads=[{"path": "Outputs/review.md", "part": "Row"}])) == {}
+
+
+def test_a_column_without_a_command_and_a_check_by_a_person_owe_who_judges(project):
+    task = {**output("a.md", holds=[column("Class")]), **step(reads=[{"path": "b.md"}])}
+    assert "Class" in owes("who-judges", task)[FIRST].words
+    assert owes("who-judges", {**task, "verdicts": [{"name": "Class"}]}) == {}
+    by_hand = criterion(checks=[{"method": "Read the page"}])
+    assert "Read the page" in owes("who-judges", {**by_hand, "verdicts": [{"name": "Class"}]})[FIRST].words
+
+
+def test_a_column_that_a_command_supplies_owes_no_who_judges(project):
+    runs = [{"command": "wc -l b.md"}]
+    assert owes("who-judges", {**output("a.md", holds=[column("Lines")]), **step(runs=runs)}) == {}
+    both = step(runs=runs, reads=[{"path": "b.md"}])
+    assert owes("who-judges", {**output("a.md", holds=[column("Lines", "step 1: wc -l b.md")]), **both}) == {}
+    assert owes("who-judges", {**output("a.md", holds=[column("Lines", "step 1: b.md")]), **both})
+
+
+def test_an_output_with_two_sources_or_a_total_owes_data_steps(project):
+    reads = step(reads=[{"path": "a.csv"}, {"path": "b.csv"}])
+
+    def seen(*parts):
+        return owes("data-steps", {**output("out.md", holds=list(parts)), **reads})
+
+    assert "a.csv, b.csv" in seen(column("Row", "step 1: a.csv"), column("Clerk", "step 1: b.csv"))[f"{FIRST}.outputs[0]"].seen
+    assert seen(column("Row", "step 1: a.csv"), column("Clerk", "step 1: a.csv")) == {}
+    for name, expected in (("Total", True), ("row_count", True), ("Sum of rows", True), ("Country", False), ("Summary", False)):
+        assert bool(seen(column(name, "step 1: a.csv"))) is expected, name
+
+
+# --- What the text of a task leaves open ---
+
+def test_left_open_stands_once_per_task(project):
+    task = {"steps": [{"text": "Describe the rows."}, {"text": "Word the head."}, {"text": "Sort.", "runs": [{"command": "make sort"}]}]}
+    asks = owes("left-open", task)
+    assert list(asks) == [FIRST]
+    assert "step 1" in asks[FIRST].seen and "step 2" in asks[FIRST].seen and "step 3" not in asks[FIRST].seen
+
+
+def test_a_step_with_an_exact_old_and_new_text_owes_no_left_open(project):
+    change = {"kind": "change text", "old": "Rows are sorted.", "new": "Rows keep their order.", "step": 1}
+    assert owes("left-open", {**step("Change the sentence."), "changes": [change]}) == {}
+    assert owes("left-open", {**step("Change the sentence."), "changes": [{**change, "new": ""}]})
+    assert owes("left-open", {"steps": [{"text": "Change it."}, {"text": "Word the head."}], "changes": [change]})
+
+
+@pytest.mark.parametrize("text", ["Record the size.", "Measure the file.", "Hash the page.", "Do a dry run first."])
+def test_a_step_that_measures_without_a_command_owes_left_open(project, text):
+    change = {"kind": "change text", "old": "Rows are sorted.", "new": "Rows keep their order.", "step": 1}
+    assert owes("left-open", {**step(text), "changes": [change]})
+    assert owes("left-open", {**step(text, runs=[{"command": "wc -c a.md"}]), "changes": [change]}) == {}
+
+
+def test_a_check_with_a_command_is_a_command_of_its_step(project):
+    def left(**check):
+        return owes("left-open", {**step("Run the check.", checks=["C1"]), **criterion(checks=[check])})
+    assert left(command="grep -c Rows a.md") == {}
+    assert left(method="Read the page")
+
+
+def test_none_settles_left_open(project):
+    task = {**step("Describe the rows."), "answers": [answer("left-open", "task", "none")]}
+    assert owes("left-open", task) == {}
+
+
+def test_a_sentence_that_names_a_file_owes_untyped_statement_until_a_field_holds_it(project):
+    text = "Follow docs/guide.md. Sort the rows, e.g. by day."
+    ask = owes("untyped-statement", step(text))[f"{FIRST}.steps[0].text"]
+    assert "Follow docs/guide.md." in ask.words and "by day" not in ask.words
+    assert owes("untyped-statement", step(text, reads=[{"path": "docs/guide.md"}])) == {}
+    assert owes("untyped-statement", {**step(text), **output("docs/guide.md", "edit")}) == {}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("The command `rows` returns 0.", True), ("`rows` ignores the head.", True), ("The command returns 0.", False),
+    ("Sort `rows` by day.", False), ("Call `rows` once.", False),
+])
+def test_a_sentence_on_how_code_behaves_owes_untyped_statement(project, text, expected):
+    assert bool(owes("untyped-statement", step(text))) is expected
+    claims = [{"kind": "behavior", "statement": "`rows` returns 0 and ignores the head."}]
+    assert owes("untyped-statement", {**step(text), "claims": claims}) == {}
+
+
+def test_a_block_that_designs_a_function_owes_untyped_statement_until_a_change_holds_it(project):
+    text = "Write it.\n\n```\ndef sort_rows(rows):\n    ...\n```\n"
+    assert "def sort_rows" in owes("untyped-statement", step(text))[f"{FIRST}.steps[0].text"].words
+    assert owes("untyped-statement", {**step(text), "changes": [{"kind": "design", "new": "sort_rows(rows)"}]}) == {}
+    assert owes("untyped-statement", step("Write it.\n\n```\nsorted rows\n```\n")) == {}
+
+
+ROWS = "# Guide\n\n## Rows\n\nA row starts with `row_key`.\n\n## Totals\n\nThe sum stands in `row_total`.\n"
+
+
+def test_a_name_outside_the_part_owes_read_size_with_its_line(project):
+    project(ROWS, "guide.md")
+    read = {"path": "guide.md", "part": "## Rows", "for": "The key"}
+    words = owes("read-size", step("Print `row_key` and `row_total`.", reads=[read]))[f"{FIRST}.steps[0].reads[0]"].words
+    assert "row_total stands at line 9 outside the part" in words
+    assert owes("read-size", step("Print `row_key`.", reads=[read])) == {}
+    assert owes("read-size", step("Print `row_key` and `row_total`.", reads=[read, {"path": "guide.md", "part": "## Totals"}])) == {}
+
+
+def test_a_part_from_which_the_step_takes_nothing_owes_read_size(project):
+    project(ROWS, "guide.md")
+    read = {"path": "guide.md", "part": "## Rows", "for": "The order"}
+    assert "takes no name" in owes("read-size", step("Sort the lines.", reads=[read]))[f"{FIRST}.steps[0].reads[0]"].words
+    assert owes("read-size", step("Sort the lines.", reads=[{**read, "for": "The name row_key"}])) == {}
+    assert owes("read-size", step("Sort the lines.", reads=[{**read, "use": "copy"}])) == {}
+
+
+def test_a_large_whole_read_owes_read_size_with_the_size_of_each_heading(project):
+    project("# Guide\n\n## Rows\n\n" + "A row is long.\n" * 1500 + "\n## Totals\n\nA sum.\n", "guide.md")
+    about = f"{FIRST}.steps[0].reads[0]"
+    task = step(reads=[{"path": "guide.md"}])
+    words = owes("read-size", task)[about].words
+    assert "## Rows ~" in words and "## Totals ~" in words
+    assert owes("read-size", step(reads=[{"path": "guide.md", "use": "search"}])) == {}
+    assert owes("read-size", {**task, "answers": [answer("read-size", "steps[0].reads[0]", "all of it")]})
+    assert owes("read-size", {**task, "answers": [answer("read-size", "steps[0].reads[0]", "whole because each row counts")]}) == {}
+    project(ROWS, "guide.md")
+    assert owes("read-size", task) == {}
+
+
+def test_the_part_of_a_code_file_is_its_symbol(project):
+    project("def first(rows):\n    return KEY_A\n\n\ndef second(rows):\n    return KEY_B\n", "rows.py")
+    read = {"path": "rows.py", "part": "first", "for": "KEY_A"}
+    assert owes("read-size", step("Use `KEY_A`.", reads=[read])) == {}
+    assert "line 6" in owes("read-size", step("Use `KEY_B`.", reads=[read]))[f"{FIRST}.steps[0].reads[0]"].words
+
+
+def test_a_sentence_on_an_earlier_task_is_printed_beside_the_outputs_of_that_task(project):
+    tasks = [output(f"docs/{name}.md", holds=[{"name": f"## {name}", "from": "step 1"}]) for name in ("days", "clerks", "rows")]
+    words = owes("true-of-target", *tasks, step("Task 03 has checked the config."))["sprint[0].session[0].task[3].steps[0].text"].words
+    assert "docs/rows.md with ## rows" in words and "docs/days.md" not in words
+    assert "no such task" in owes("true-of-target", step("Task 07 has checked the config."))[f"{FIRST}.steps[0].text"].words
+    assert owes("true-of-target", step("Task 1 sorts the rows.")) == {}
+
+
+def test_a_title_or_an_objective_that_names_an_order_is_printed_beside_the_steps(project):
+    steps = {"steps": [{"text": "Build the page."}, {"text": "Lint the page."}]}
+    words = owes("true-of-target", {**steps, "title": "Lint the page before the build"})[f"{FIRST}.title"].words
+    assert words.index("step 1: Build the page.") < words.index("step 2: Lint the page.")
+    assert owes("true-of-target", {**steps, "title": "Lint and build the page"}) == {}
+    spec = plan(tasks=[steps])
+    spec["sprints"][0]["sessions"][0]["objective"] = "Run the lint, then the build"
+    assert "step 2: Lint the page." in asked(spec, "true-of-target")["sprint[0].session[0].objective"].words
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["answers"] = [answer("true-of-target", "session.objective", "yes, the build lints first")]
+    assert asked(spec, "true-of-target") == {}
+
+
+def test_a_sentence_on_a_step_a_section_or_a_page_is_printed_beside_what_it_holds(project):
+    project(ROWS, "guide.md")
+    steps = [{"text": "Read the key.", "reads": [{"path": "guide.md"}]}]
+
+    def words(text):
+        return next((ask.words for ask in owes("true-of-target", {"steps": [*steps, {"text": text}]}).values()), "")
+
+    assert "step 1: Read the key." in words("Sort by the key of step 1.")
+    assert words("Do step 2 once.") == ""
+    assert "row_total" in words("The sum stands in `guide.md ## Totals`.")
+    assert "row_key" in words("The section Rows names the key.")
+    assert "stands in no file" in words("The section Clerks names the key.")
+    assert "no script reads" in words("The page https://example.com/rows lists them.")
+
+
+def test_a_sentence_with_all_none_or_only_is_printed_beside_a_declared_list(project):
+    asks = owes("true-of-target", criterion("All pages are new.", items=["head", "foot"]))
+    assert "head, foot" in asks[f"{FIRST}.criteria[0].text"].words
+    assert owes("true-of-target", criterion("The pages are new.", items=["head", "foot"])) == {}
+    assert owes("true-of-target", criterion("All pages are new.")) == {}
+    fact = [{"id": "pages", "kind": "set", "value": ["head", "foot"]}]
+    assert "head, foot" in owes("true-of-target", step("Sort only {fact:pages}."), facts=fact)[f"{FIRST}.steps[0].text"].words
+
+
+def test_a_notice_to_the_user_is_printed_beside_the_decision_on_it(project):
+    change = {"kind": "add", "new": "You will be asked before each delete."}
+    decision = item("D1", "A delete asks nobody.", kind="decision", tasks=["LDG-S01-01-01"])
+    asks = asked(plan(decision, tasks=[{"changes": [change]}]), "true-of-target")
+    assert "A delete asks nobody." in asks[f"{FIRST}.changes[0].new"].words
+    assert "no decision" in owes("true-of-target", step("Tell the user that the row will go."))[f"{FIRST}.steps[0].text"].words
+    assert owes("true-of-target", {"changes": [{**change, "new": "The row is gone."}]}) == {}
+
+
+# --- What a command or a file takes from others ---
+
+REPORT = "python tools/report.py --all"
+
+
+def test_a_project_script_whose_report_no_output_lists_owes_unknown_command(project):
+    task = {**step(runs=[{"command": REPORT}]), **output("docs/rows.md")}
+    assert REPORT in owes("unknown-command", task)[f"{FIRST}.steps[0].runs[0]"].seen
+    assert owes("unknown-command", {**task, **output("docs/report.md", made_by=REPORT)}) == {}
+    assert owes("unknown-command", {**task, "effects": [{"step": 1, "kind": "paid"}]}) == {}
+    assert owes("unknown-command", {**task, "effects": [{"step": 2, "kind": "paid"}]})
+    assert owes("unknown-command", {**task, "answers": [answer("unknown-command", "steps[0].runs[0]", "nothing")]}) == {}
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("grep -c 'a|b' x.md", False), ("grep -rl rows docs | wc -l", False), ("git log --oneline", False), ("grep -c rows x.md 2>/dev/null", False),
+    ("git push origin main", True), ("grep rows x.md > y.md", True), ("grep -c rows x.md && make send", True), ("wc -l $(make list)", True),
+    ("grep 'rows", True),
+])
+def test_only_a_command_that_the_gate_linter_runs_counts_as_read_only(project, command, expected):
+    assert bool(owes("unknown-command", step(runs=[{"command": command}]))) is expected
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("python -m pytest -q", False), ("python -m pytest -q tests/test_rows.py", False), ("ruff check docs", False), ("make lint", False),
+    ("ruff check --fix docs", True), ("ruff format docs", True), ("python -m build", True), ("make send", True), ("python tools/render.py", False),
+])
+def test_a_gate_of_the_config_owes_no_unknown_command(project, command, expected):
+    config = {"build_commands": {"lint": "ruff check", "test": "python -m pytest -q"},
+              "repos": [{"path": ".", "gates": [{"kind": "lint", "command": "make lint"}], "generated": [{"command": "python tools/render.py"}]}]}
+    assert bool(owes("unknown-command", step(runs=[{"command": command}]), config=config)) is expected
+    checked = {**step(checks=["C1"]), **criterion(checks=[{"command": command}])}
+    assert bool(owes("unknown-command", checked, config=config)) is expected
+
+
+def test_the_effect_of_a_step_covers_the_checks_that_it_runs(project):
+    task = {**step(checks=["C1"]), **criterion(checks=[{"command": REPORT}])}
+    assert list(owes("unknown-command", task)) == [f"{FIRST}.criteria[0].checks[0]"]
+    assert owes("unknown-command", {**task, "effects": [{"step": 1, "kind": "live"}]}) == {}
+
+
+def test_a_file_a_heading_a_row_or_a_port_that_differs_only_in_its_number_owes_shared_number(project):
+    project("# Checks\n\n## Check 11: days\n\n| Id | Rule |\n|---|---|\n| R4 | one |\n\nThe port: 8080\n", "checks-1.md")
+
+    def series(task):
+        return next((ask.words for ask in owes("shared-number", task).values()), "")
+
+    def adds(new):
+        return {**output("checks-1.md", "edit"), "changes": [{"kind": "add", "new": new}]}
+
+    assert "checks-2.md beside checks-1.md" in series(output("checks-2.md"))
+    assert "Check 12: rows beside Check 11: days" in series(output("checks-1.md", "edit", holds=[{"name": "## Check 12: rows"}]))
+    assert "Check 12: rows" in series(adds("## Check 12: rows"))
+    assert "R5 beside R4" in series(adds("| R5 | two |"))
+    assert "port 8081 beside port 8080" in series(adds("The port: 8081"))
+    for task in (output("rows-2.md"), output("checks-1.md", "edit"), adds("## Rows"), adds("| R4 | two |"), adds("The port: 8080")):
+        assert series(task) == "", task
+    assert series({**output("checks-2.md"), "takes": [{"kind": "number", "name": "checks"}]}) == ""
+    assert series({**output("checks-2.md"), "takes": [{"kind": "scratch", "name": "tmp"}]})
+
+
+def test_a_text_that_keeps_something_owes_must_stay(project):
+    for text in ("The other pages are unchanged.", "Change only the head.", "The sum is equal to the old one."):
+        assert list(owes("must-stay", step(text), step(text))) == [f"{FIRST}.untouched", f"{SECOND}.untouched"], text
+        assert owes("must-stay", {**step(text), "untouched": [{"path": "a.md", "why": "It is frozen"}]}) == {}
+    assert owes("must-stay", step("Change the commonly used head.")) == {}
+
+
+NOTE = output("Outputs/note.md")
+
+
+def test_an_output_that_nobody_names_owes_who_reads(project):
+    assert "Outputs/note.md" in owes("who-reads", NOTE)[f"{FIRST}.outputs[0]"].words
+    assert owes("who-reads", output("docs/note.md")) == {}
+    assert owes("who-reads", step(reads=[{"path": "Outputs/note.md"}]), NOTE), "an earlier read is no later one"
+    for later in (step(reads=[{"path": "Outputs/note.md"}]), step(reads=[{"path": "Outputs/"}]),
+                  criterion(checks=[{"command": "grep -c Rows Outputs/note.md"}])):
+        assert owes("who-reads", NOTE, later) == {}, later
+    assert owes("who-reads", NOTE, step(reads=[{"path": "Outputs/other-note.md"}]))
+
+
+def test_a_deliverable_or_a_gate_that_names_the_output_reads_it(project):
+    deliverable = item("D1", "The note Outputs/note.md reaches the clerk.", kind="deliverable")
+    assert asked(plan(deliverable, tasks=[NOTE]), "who-reads") == {}
+    assert asked(plan(dict(deliverable, kind="decision"), tasks=[NOTE]), "who-reads")
+    spec = plan(tasks=[NOTE])
+    spec["sprints"][0]["sessions"][0]["gates"] = [{"id": "G1", "hands": "The note, Outputs/note.md"}]
+    assert asked(spec, "who-reads") == {}
+
+
+def test_another_session_names_an_output_with_the_folder_of_its_session(project):
+    def spec(path):
+        found = plan(tasks=[NOTE])
+        found["sprints"][0]["sessions"].append({"number": 2, "tasks": [{"number": 1, **step(reads=[{"path": path}])}]})
+        return found
+    assert asked(spec("Sprint-01-Rows/Session-01-Sort/Outputs/note.md"), "who-reads") == {}
+    assert asked(spec("Sprint-01-Rows/Session-02-Sort/Outputs/note.md"), "who-reads")
+    assert asked(spec("Outputs/note.md"), "who-reads")
+
+
+def test_who_reads_takes_a_reader_and_not_nobody(project):
+    def left(text):
+        return owes("who-reads", {**NOTE, "answers": [answer("who-reads", "outputs[0]", text)]})
+    assert left("the clerk, at the end of the day") == {}
+    assert left("none") and left("nobody, it is a log")
+
+
+def test_a_status_file_with_silent_tasks_between_its_writer_and_its_reader_owes_who_updates(project):
+    board = output("docs/board.md", holds=[column("Status")])
+    reader = step(reads=[{"path": "docs/board.md"}])
+    silent, writer = output("docs/rows.md"), output("docs/board.md", "edit")
+    ask = owes("who-updates", board, silent, reader)[f"{FIRST}.outputs[0]"]
+    assert ask.who == "planner" and "LDG-S01-01-02" in ask.words and "LDG-S01-01-03" not in ask.words
+    for tasks in ((board, reader), (board, silent), (board, writer, silent, reader), (output("docs/board.md", holds=[column("Row")]), silent, reader)):
+        assert owes("who-updates", *tasks) == {}, tasks
+    answers = [answer("who-updates", f"{FIRST}.outputs[0]", "none because the day is over")]
+    assert owes("who-updates", board, silent, reader, answers=answers) == {}
+
+
+# --- The registry as a whole ---
+
+SPEC_IDS = {"uncovered-source", "source-says", "other-branch", "destructive", "no-gate", "agent-tier"}
+TASK_IDS = {"full-list", "endings", "go-on-values", "who-judges", "data-steps", "left-open", "untyped-statement", "read-size", "true-of-target",
+            "unknown-command", "shared-number", "must-stay", "who-reads", "who-updates"}
+
+
+def test_the_registry_names_each_question_about_the_spec_and_the_tasks_once():
+    for moment, ids in (("spec", SPEC_IDS), ("tasks", TASK_IDS)):
+        assert sorted(question.id for question in pq.QUESTIONS if question.moment == moment) == sorted(ids)
+    assert not {question.id for question in pq.QUESTIONS if question.moment == "design"} & (SPEC_IDS | TASK_IDS)
+
+
+def test_an_answered_question_about_a_task_returns_on_request(project):
+    task = {**step("Describe the rows."), "answers": [answer("left-open", "task", "none")]}
+    assert owes("left-open", task) == {}
+    assert asked(plan(tasks=[task]), "left-open", answered=True)[FIRST].missing == ()
+
+
+def test_the_questions_about_the_tasks_read_only_sessions_of_version_2(project):
+    spec = plan(item("D1", "Every page is new."), tasks=[{**step("Task 7 sorts only docs/a.md."), **NOTE}])
+    assert pq.owed(spec, "tasks", config={})
+    assert pq.owed(dict(spec, spec_version=1), "tasks", config={}) == []
+    spec["sprints"][0]["sessions"][0]["spec_version"] = 2
+    assert "full-list" not in {ask.id for ask in pq.owed(dict(spec, spec_version=1), "tasks", config={})}
+    assert pq.owed(dict(spec, spec_version=1), "tasks", config={})
+
+
+def test_a_field_of_a_wrong_type_ends_in_no_traceback(project):
+    for value in (None, 7, "x", [None], ["x"], {"x": 1}, [{"path": 7, "text": 7, "name": 7, "from": 7, "command": 7, "new": 7, "holds": 7}]):
+        for key in ("steps", "criteria", "outputs", "changes", "claims", "effects", "takes", "verdicts", "facts"):
+            pq.owed(plan(tasks=[{**step("Task 7 sorts only docs/a.md."), **NOTE, key: value}]), "tasks", config={})
+
+
+def test_the_lint_accepts_a_correct_answer_to_a_question_about_the_spec():
+    spec = make_spec_2()
+    spec["items"][0]["statement"] = "The ledger stays flat unless a second writer comes."
+    question = answer("other-branch", "items[0]", "stop, no fact because the writer is a person")
+    assert "items[0]" in {ask.about for ask in pq.owed(spec, "spec", config={}) if ask.id == "other-branch"}
+    spec["answers"] = [question]
+    assert sp.lint_spec(json.loads(json.dumps(spec)), TEMPLATES) == []
+    assert not {ask.about for ask in pq.owed(spec, "spec", config={}) if ask.id == "other-branch"} & {"items[0]"}

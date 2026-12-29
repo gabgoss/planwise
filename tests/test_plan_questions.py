@@ -595,6 +595,13 @@ def test_binding_rules_reads_the_rules_of_the_config(project):
     assert asked() == ["docs/x.md"]
 
 
+def test_missing_answers_reads_the_config_that_its_caller_gives(project):
+    path = project(design(answers=FULL["code"], whole=WHOLE))
+    assert pq.missing_answers([path]) == []
+    config = {"repos": [{"path": ".", "rules": ["docs/rules.md"]}]}
+    assert [(ask.id, ask.seen) for ask in pq.missing_answers([path], config=config)] == [("binding-rules", "docs/rules.md")]
+
+
 def test_a_config_that_cannot_be_read_ends_the_command_with_exit_2(project, monkeypatch, capsys):
     path = project(design())
     add_file("planwise/config.yaml", "project:\n  name: Ledger\nplanwise_root: planwise\n")
@@ -691,3 +698,405 @@ def test_the_example_answers_of_the_template_settle_every_question(project, tmp_
     asked = {(ask.about.partition("#")[2], ask.id) for ask in pq.owed({"design": [path]}, "design", answered=True)}
     shown = pq.read_design(path)
     assert asked == {(part.name, qid) for part in shown.parts for qid in part.answers} | {("", qid) for qid in shown.answers}
+
+
+# --- The questions about the sources of a plan ---
+
+WISHES = "# Wishes\n\n1. Print each row.\n2. Sort the rows.\n3. Count the rows.\n4. Name the clerk.\n5. Close the day.\n"
+
+
+def item(qid="D1", statement="The ledger is flat.", **more):
+    return {"id": qid, "kind": "requirement", "statement": statement, **more}
+
+
+def quoting(qid, words, path="wishes.md", **more):
+    return item(qid, **{"statement": words, **more}, source={"path": path, "part": words})
+
+
+def plan(*items, tasks=(), **more):
+    """A plan of version 2 with these items, and with its tasks in one session."""
+    return {"spec_version": 2, "abbrev": "LDG", "items": list(items),
+            "sprints": [{"number": 1, "sessions": [{"number": 1, "tasks": [dict(task, number=n) for n, task in enumerate(tasks, 1)]}]}], **more}
+
+
+def answer(ask, about, text):
+    return {"ask": ask, "about": about, "answer": text}
+
+
+def asked(spec, qid, runs=None, answered=False, config=None):
+    """The questions with this id, by the thing that each one is about."""
+    return {ask.about: ask for ask in pq.owed(spec, "spec", runs=runs, answered=answered, config={} if config is None else config) if ask.id == qid}
+
+
+def test_a_wish_that_no_item_quotes_is_printed(project):
+    project(WISHES, "wishes.md")
+    items = [quoting(f"D{n}", words) for n, words in enumerate(("Print each row.", "Sort the rows", "3. Count the rows.", "Name the clerk"), 1)]
+    assert list(asked(plan(*items, requirements="wishes.md"), "uncovered-source")) == ['wishes.md "Close the day."']
+    assert "Close the day." in asked(plan(*items, requirements="wishes.md"), "uncovered-source")['wishes.md "Close the day."'].words
+    assert asked(plan(*items, requirements="none"), "uncovered-source") == {}
+
+
+def test_the_design_and_each_sprint_source_are_read_for_uncovered_text(project):
+    project("Sum the rows.\n", "design.md")
+    project("Draw a line.\n", "source.md")
+    spec = plan(design=["design.md"])
+    spec["sprints"][0]["sources"] = [{"path": "source.md", "use": "primary"}]
+    assert list(asked(spec, "uncovered-source")) == ['design.md "Sum the rows."', 'source.md "Draw a line."']
+    assert asked(plan(design="none because the request is one line"), "uncovered-source") == {}
+
+
+def test_a_quote_covers_only_the_text_that_it_names(project):
+    project("- total\n- the total per day\n\n| Id | Wish |\n|---|---|\n| W1 | sort |\n| W2 | count |\n", "wishes.md")
+    items = [quoting("D1", "the total per day"), quoting("D2", "| W1 | sort |"), quoting("D3", "count", path="other.md")]
+    assert list(asked(plan(*items, requirements="wishes.md"), "uncovered-source")) == ['wishes.md "total"', 'wishes.md "W2 / count"']
+
+
+def test_each_id_of_a_table_that_no_unit_shows_is_a_unit_too(project):
+    project("```\n| Id | Wish |\n|---|---|\n| W1 | sort |\n```\n", "wishes.md")
+    assert 'wishes.md "W1"' in asked(plan(requirements="wishes.md"), "uncovered-source")
+    assert 'wishes.md "W1"' not in asked(plan(quoting("D1", "| W1 | sort |"), requirements="wishes.md"), "uncovered-source")
+
+
+def test_an_item_that_names_only_a_heading_covers_the_text_of_its_statement(project):
+    project("## Rows\n\nSort the rows.\n\nCount the rows.\n", "wishes.md")
+    one = item("D1", "Sort the rows.", source={"path": "wishes.md", "part": "## Rows"})
+    assert list(asked(plan(one, requirements="wishes.md"), "uncovered-source")) == ['wishes.md "Count the rows."']
+
+
+def test_one_answer_leaves_out_a_whole_section(project):
+    project("Print each row.\n\n## Later\n\nSort the rows.\n\nCount the rows.\n", "wishes.md")
+    spec = plan(quoting("D1", "Print each row."), requirements="wishes.md", answers=[answer("uncovered-source", "wishes.md ## Later", "The owner wants it next year")])
+    assert asked(spec, "uncovered-source") == {}
+    assert list(asked(spec, "uncovered-source", answered=True)) == ["wishes.md ## Later"]
+    spec["answers"][0]["answer"] = "none"
+    assert "reason" in asked(spec, "uncovered-source")["wishes.md ## Later"].missing[0]
+    spec["answers"][0]["about"] = "wishes.md ## Sooner"
+    assert len(asked(spec, "uncovered-source")) == 2
+
+
+def test_each_of_two_answers_about_one_text_counts_as_asked(project):
+    project("## Later\n\n### Rows\n\nSort the rows.\n", "wishes.md")
+    abouts = ["wishes.md ## Later", "wishes.md ### Rows", 'wishes.md "Sort the rows."']
+    spec = plan(requirements="wishes.md", answers=[answer("uncovered-source", about, "The owner wants it next year") for about in abouts])
+    assert list(asked(spec, "uncovered-source", answered=True)) == abouts
+    assert asked(spec, "uncovered-source") == {}
+
+
+def test_a_part_that_a_sprint_leaves_to_another_one_is_answered_by_the_field(project):
+    project("## Later\n\nSort the rows.\n", "source.md")
+    spec = plan()
+    spec["sprints"][0]["sources"] = [{"path": "source.md", "part": "## Later", "left_to": "S02"}]
+    assert asked(spec, "uncovered-source") == {}
+    assert len(asked(spec, "uncovered-source", answered=True)) == 1
+    del spec["sprints"][0]["sources"][0]["left_to"]
+    assert len(asked(spec, "uncovered-source")) == 1
+
+
+def test_a_source_file_that_does_not_exist_is_reported_unless_a_task_writes_it(project):
+    assert "no such file" in asked(plan(requirements="gone.md"), "uncovered-source")["gone.md"].seen
+    writer = {"agent": "Opus", "outputs": [{"path": "gone.md", "action": "create"}]}
+    assert asked(plan(requirements="gone.md", tasks=[writer]), "uncovered-source") == {}
+
+
+def test_source_says_names_each_number_and_limiting_word_that_the_statement_lacks(project):
+    quote = "A clerk must close the day within 5 hours"
+    lacks = {text: [ask.seen for ask in asked(plan(quoting("D1", quote, statement=text)), "source-says").values()] for text in (
+        "A clerk closes the day.", "A clerk must close the day.", "A clerk must close the day within five hours.")}
+    assert ["must" in seen[0] and "5" in seen[0] for seen in list(lacks.values())[:1]] == [True]
+    assert "must" not in lacks["A clerk must close the day."][0].split(quote)[1]
+    assert lacks["A clerk must close the day within five hours."] == []
+
+
+def test_source_says_reads_no_number_out_of_a_list_mark_or_a_name(project):
+    assert asked(plan(quoting("D1", "3. Sort the W1 rows", statement="Sort the rows")), "source-says") == {}
+
+
+def test_source_says_asks_for_a_reason_that_the_source_does_not_hold(project):
+    project("Keep it flat, because one clerk writes.\n", "wishes.md")
+
+    def owed(**more):
+        return bool(asked(plan(quoting("D1", "Keep it flat", **more)), "source-says"))
+
+    assert owed(reason="A tree is slow")
+    assert not owed(reason="one clerk writes")
+    assert not owed(reason="There is one writer", reason_from='wishes.md "one clerk writes"')
+    assert owed(reason="There is one writer", reason_from='wishes.md "two clerks write"')
+    assert not owed(reason="There is one writer", reason_from="own judgment")
+
+
+def test_source_says_takes_an_own_conclusion_with_its_reason(project):
+    spec = plan(quoting("D1", "Rows may repeat", statement="Rows repeat"), answers=[answer("source-says", "items[0]", "It is fine")])
+    assert "own conclusion because" in asked(spec, "source-says")["items[0]"].missing[0]
+    spec["answers"][0]["answer"] = "own conclusion because the ledger repeats rows today"
+    assert asked(spec, "source-says") == {}
+
+
+FOLDER = {"id": "folder", "kind": "measured", "command": "ls archive"}
+BRANCH = "Move old rows only when the archive exists"
+
+
+def result(statement=BRANCH, runs=None, text="", facts=(FOLDER,), **more):
+    """What `other-branch` prints for one item, answered or not."""
+    given = [answer("other-branch", "items[0]", text)] if text else []
+    return asked(plan(item("D1", statement, **more), facts=list(facts), answers=given, tasks=[{"agent": "Opus"}]), "other-branch", runs, True).get("items[0]")
+
+
+def test_an_item_that_depends_on_a_folder_that_does_not_exist_is_printed_with_the_stored_result(project):
+    runs = [{"id": "folder", "output": "No such file or directory", "exit": 2}]
+    ask = result(f"{BRANCH} ({{fact:folder}})", runs)
+    assert "No such file or directory" in ask.words
+    assert "exit 2" in ask.words
+    assert "ls archive" in ask.words
+
+
+def test_other_branch_says_that_the_fact_did_not_run_yet(project):
+    for runs in (None, [], [{"id": "other", "output": "1", "exit": 0}]):
+        ask = result(f"{BRANCH} ({{fact:folder}})", runs)
+        assert "not run yet" in ask.words
+        assert "ls archive" in ask.words
+
+
+def test_other_branch_says_that_no_fact_tests_the_condition(project):
+    assert "no fact tests this condition" in result().words
+    assert "no fact tests this condition" in result(f"{BRANCH} ({{fact:folder}})", facts=[dict(FOLDER, kind="value")]).words
+
+
+def test_the_answer_may_cite_the_fact(project):
+    ask = result(text="stop; {fact:folder} holds when exit 0")
+    assert "not run yet" in ask.words
+    assert ask.missing == ()
+
+
+def test_other_branch_needs_a_task_or_stop_and_the_result_that_holds(project):
+    for text, lacks in (("{fact:folder} holds when exit 0", "stop"), ("stop; {fact:folder}", "holds when"), ("stop", "fact"),
+                        ("LDG-S01-01-07; {fact:folder} holds when exit 0", "stop"), ("stop; {fact:folder} holds when it is there", "holds when"),
+                        ("LDG-S01-01-01; {fact:folder} holds when exit 0", None), ("stop, no fact because a user decides it", None)):
+        ask = result(text=text)
+        assert (lacks in " ".join(ask.missing)) if lacks else ask.missing == (), text
+
+
+def test_a_condition_that_does_not_hold_leaves_the_tasks_of_its_item_without_work(project):
+    runs = [{"id": "folder", "output": "", "exit": 2}]
+    right = "stop; {fact:folder} holds when exit 0"
+    tasks = {"tasks": ["LDG-S01-01-01"]}
+    assert "owed_to" in result(runs=runs, text=right, **tasks).missing[0]
+    assert result(runs=runs, text=f"{right}; its tasks still run because they make the folder", **tasks).missing == ()
+    assert result(runs=runs, text=right, owed_to="S02", owed_when="exists archive").missing == ()
+    assert result(runs=[{"id": "folder", "output": "", "exit": 0}], text=right, **tasks).missing == ()
+
+
+def test_each_form_of_a_result_is_compared_with_the_record(project):
+    for form, output, holds in (("= 3", "3", True), ("= 3", "4", False), (">= 3", "4", True), ("<= 3", "4", False), ("empty", "", True),
+                                ("empty", "x", False), ('has "row"', "a row", True), ('not "row"', "a row", False), ("= 3", "none", False)):
+        ask = result(runs=[{"id": "folder", "output": output, "exit": 0}], text=f"stop; {{fact:folder}} holds when {form}", tasks=["LDG-S01-01-01"])
+        assert (ask.missing == ()) == holds, form
+
+
+def test_a_state_that_lasts_needs_the_event_that_starts_it_and_the_one_that_ends_it(project):
+    for word in ("until", "while", "after", "hold"):
+        ask = result(f"Keep the rows {word} the day", text="fine")
+        assert ["starts" in ask.missing[0], "ends" in ask.missing[1]] == [True, True]
+    assert result("Keep the rows until noon", text="starts: the first row; ends: the noon bell").missing == ()
+
+
+def test_each_condition_word_owes_other_branch_and_a_word_inside_another_one_does_not(project):
+    for word in ("if", "unless", "when", "otherwise", "fallback"):
+        assert result(f"Sort the rows {word} new"), word
+    assert result("Shift the whenever rows of the household") is None
+
+
+def test_an_outcome_or_another_item_that_names_the_item_settles_other_branch(project):
+    spec = plan(item("D1", BRANCH), item("D12", "Sort the rows"))
+    assert list(asked(spec, "other-branch")) == ["items[0]"]
+    named = dict(spec, facts=[{"id": "state", "kind": "words", "outcomes": [{"value": "GONE", "then": "stop, D1 does not hold"}]}])
+    assert asked(named, "other-branch") == {}
+    assert asked(dict(spec, items=[*spec["items"], item("D3", "Without the archive of D1 the rows stay")]), "other-branch") == {}
+    assert asked(dict(spec, items=[*spec["items"], item("D3", "The archive of D12 stays")]), "other-branch")
+
+
+def test_other_branch_reads_the_paragraph_of_an_item_without_a_statement(project):
+    project("Move the rows.\n\nMove old rows\nwhen the day ends.\n", "wishes.md")
+    one = {"id": "D1", "kind": "requirement", "source": {"path": "wishes.md", "part": "Move old rows"}}
+    assert list(asked(plan(one), "other-branch")) == ["items[0]"]
+
+
+# --- The questions about risk ---
+
+TASK = "sprint[0].session[0].task[0]"
+PRUNE = {"agent": "Opus", "outputs": [{"path": "src/prune.py", "action": "create"}], "changes": [{"kind": "add", "new": "prune_rows", "design": "## old_rows"}]}
+PRUNE_DESIGN = design(text="It deletes the rows of last year.", name="old_rows")
+YES = "yes: rows of last year; review: LDG-S01-01-02; fix: LDG-S01-01-03; second review: LDG-S01-01-04"
+
+
+def risky(text="", task=PRUNE):
+    given = [answer("destructive", TASK, text)] if text else []
+    return plan(design=["design.md"], tasks=[task, *[{"agent": "Opus"}] * 3], answers=given)
+
+
+def test_a_yes_without_its_review_task_leaves_destructive_open(project):
+    project(PRUNE_DESIGN)
+    assert "design.md#old_rows" in asked(risky(), "destructive")[TASK].seen
+    assert "`review:`" in " ".join(asked(risky("yes: rows of last year"), "destructive")[TASK].missing)
+    assert asked(risky(YES), "destructive") == {}
+    assert asked(risky(YES), "destructive", answered=True)[TASK].missing == ()
+
+
+def test_a_yes_names_its_branch_and_three_tasks_that_the_plan_has(project):
+    project(PRUNE_DESIGN)
+    for old, new, lacks in (("review: LDG-S01-01-02; ", "", "`review:`"), ("; second review: LDG-S01-01-04", "", "`second review:`"),
+                            ("fix: LDG-S01-01-03", "fix: LDG-S01-01-09", "`fix:`"), ("rows of last year", "", "branch"),
+                            ("fix: LDG-S01-01-03", "fix: later", "`fix:`")):
+        missing_parts = asked(risky(YES.replace(old, new, 1)), "destructive")[TASK].missing
+        assert len(missing_parts) == 1 and lacks in missing_parts[0], new
+    assert asked(risky(YES.replace("LDG-", "")), "destructive") == {}
+
+
+def test_a_no_to_destructive_gives_its_reason(project):
+    project(PRUNE_DESIGN)
+    assert asked(risky("no"), "destructive")
+    assert asked(risky("no because the rows are copies"), "destructive") == {}
+
+
+def test_destructive_reads_the_present_text_of_a_code_output_and_of_no_text_file(project):
+    project(design(text="It adds rows.", name="old_rows"))
+    assert asked(risky(), "destructive") == {}
+    add_file("src/prune.py", "os.unlink(path)\n")
+    assert "unlink in src/prune.py" in asked(risky(), "destructive")[TASK].seen
+    folder = dict(PRUNE, outputs=[{"path": "src/", "action": "edit", "endings": [".py"]}])
+    assert "src/prune.py" in asked(risky(task=folder), "destructive")[TASK].seen
+    add_file("docs/prune.md", "delete the row\n")
+    assert asked(risky(task=dict(PRUNE, outputs=[{"path": "docs/prune.md", "action": "edit"}])), "destructive") == {}
+
+
+def test_destructive_finds_the_design_part_through_the_items_of_the_task(project):
+    project(PRUNE_DESIGN)
+    task = {"agent": "Opus", "outputs": PRUNE["outputs"]}
+    for part, tasks, owed in (("### old_rows", ["LDG-S01-01-01"], True), ("the rows of last year", ["LDG-S01-01-01"], True),
+                              ("### old_rows", ["writes: src/"], True), ("### old_rows", ["LDG-S01-01-02"], False)):
+        spec = dict(risky(task=task), items=[item("D1", source={"path": "design.md", "part": part}, tasks=tasks)])
+        assert bool(asked(spec, "destructive")) == owed, (part, tasks)
+
+
+def test_the_destructive_words_match_as_whole_words_in_each_form(project):
+    from plan_questions_spec import DESTRUCTIVE_WORDS
+    assert DESTRUCTIVE_WORDS == ("delete", "remove", "unlink", "overwrite", "truncate", "prune", "purge", "drop", "migrate", "rm", "mv")
+    for text in (*DESTRUCTIVE_WORDS, "It deletes rows", "removing", "dropped", "migrated", "delete_rows()", "Truncates"):
+        project(design(text=f"Now {text} here.", name="old_rows"))
+        assert asked(risky(), "destructive"), text
+    for text in ("form", "platform", "dropdown", "removal", "backdrop"):
+        project(design(text=f"Now {text} here.", name="old_rows"))
+        assert asked(risky(), "destructive") == {}, text
+
+
+CODE = {"agent": "Opus", "outputs": [{"path": "src/rows.py", "action": "create"}]}
+
+
+def test_no_gate_is_owed_once_while_a_lint_or_a_test_command_is_absent(project):
+    add_file("pytest.ini", "[pytest]\n")
+    for config, lacks in (({}, ["lint", "test"]), ({"build_commands": {"lint": "ruff check", "test": ""}}, ["test"]),
+                          ({"build_commands": {"test": "pytest"}}, ["lint"]), ({"build_commands": {"lint": "ruff check", "test": "pytest"}}, []),
+                          ({"build_commands": {"lint": "ruff check", "verify": ["pytest"]}}, []),
+                          ({"repos": [{"path": ".", "gates": [{"kind": "test", "command": "pytest"}, {"kind": "lint", "command": "ruff check"}]}]}, []),
+                          ({"repos": [{"path": ".", "gates": [{"kind": "test"}, {"kind": "lint", "command": "ruff check"}]}]}, ["test"]),
+                          ({"repos": [{"path": "other", "gates": [{"kind": "test", "command": "pytest"}]}]}, ["lint", "test"])):
+        asks = asked(plan(tasks=[CODE, CODE]), "no-gate", config=config)
+        assert list(asks) == (["sprints"] if lacks else []), config
+        assert [kind for kind in ("lint", "test") if f"no {kind} command" in "".join(ask.seen for ask in asks.values())] == lacks
+
+
+def test_no_gate_prints_the_candidates_and_takes_a_reason(project):
+    add_file("pytest.ini", "[pytest]\n")
+    assert "`pytest`" in asked(plan(tasks=[CODE]), "no-gate")["sprints"].words
+    for text, settled in (("pytest", True), ("none", False), ("none because no tool reads this language", True)):
+        assert (asked(plan(tasks=[CODE], answers=[answer("no-gate", "sprints", text)]), "no-gate") == {}) == settled, text
+
+
+def test_no_gate_is_not_owed_by_a_plan_that_writes_no_code(project):
+    assert asked(plan(tasks=[{"agent": "Opus", "outputs": [{"path": "docs/rows.md", "action": "edit"}]}]), "no-gate") == {}
+
+
+def tier(agent, changes=(), path="docs/rows.md", action="edit", **more):
+    return bool(asked(plan(tasks=[{"agent": agent, "outputs": [{"path": path, "action": action}], "changes": list(changes), **more}]), "agent-tier"))
+
+
+def test_a_smaller_model_that_edits_a_text_or_rule_file_owes_agent_tier(project):
+    assert [tier(agent) for agent in ("Haiku", "Sonnet", "Opus")] == [True, True, False]
+    assert tier("Haiku", path=".claude/rules/rows")
+    assert not tier("Haiku", path="src/rows.py")
+    assert not tier("Haiku", action="create")
+    assert not tier("Haiku", agent_reason="One word changes, and a test reads it")
+
+
+def test_an_opus_task_that_copies_code_which_the_plan_holds_owes_agent_tier(project):
+    copy = {"kind": "copy", "old": "src/rows.py read_rows", "new": "def read_rows(path):\n    return open(path).readlines()"}
+    assert tier("Opus", [copy], "src/other.py", "create")
+    assert not tier("Opus", [copy, {"kind": "add", "new": "sort_rows"}], "src/other.py", "create")
+    assert not tier("Opus", [], "src/other.py", "create")
+
+
+def test_an_opus_task_with_a_test_for_each_case_owes_agent_tier(project):
+    cases = [{"given": "a | b", "kind": "works", "result": "2", "test": "test_rows"}, {"given": "a", "kind": "fails", "result": "error"}]
+    add = {"kind": "add", "new": "sort_rows", "cases": cases}
+    assert not tier("Opus", [add], "src/rows.py", "create")
+    assert tier("Opus", [dict(add, cases=[dict(case, test="test_rows") for case in cases])], "src/rows.py", "create")
+
+
+def test_the_questions_about_the_spec_stay_silent_in_a_plan_of_version_1(project):
+    project(PRUNE_DESIGN)
+    project(WISHES, "wishes.md")
+    spec = dict(risky(), items=[item("D1", BRANCH)], requirements="wishes.md")
+    assert {ask.id for ask in pq.owed(spec, "spec", config={})} == {"uncovered-source", "other-branch", "destructive", "no-gate"}
+    assert pq.owed(dict(spec, spec_version=1), "spec", config={}) == []
+    spec["sprints"][0]["sessions"][0]["spec_version"] = 2
+    assert {ask.id for ask in pq.owed(dict(spec, spec_version=1), "spec", config={})} == {"destructive", "no-gate"}
+
+
+def test_an_answer_may_spell_the_place_of_its_task_in_each_form(project):
+    project(PRUNE_DESIGN)
+    for about in ("plan.sprints[0].sessions[0].tasks[0]", "sprints[0].sessions[0].tasks[0]"):
+        spec = dict(risky(), answers=[answer("destructive", about, YES)])
+        assert asked(spec, "destructive") == {}, about
+    task = dict(PRUNE, answers=[answer("destructive", "task", YES)])
+    assert asked(risky(task=task), "destructive") == {}
+
+
+SCRIPTS = Path(pq.__file__).parent
+LOOKS_RE = re.compile(r"\b(?:isfile|isdir|is_file|is_dir|exists|iterdir|listdir|scandir|walk|rglob|glob|read_text|read_bytes|open|stat|detect|project_config)\s*\(")
+
+
+def test_a_condition_looks_at_the_project_through_its_subject_only():
+    """Each condition of the spec and of its tasks stands in one of these files, so none can look without a record."""
+    questions = [question for question in pq.QUESTIONS if question.moment != "design"]
+    names = {question.condition.__module__ for question in questions}
+    assert names and all(name.startswith("plan_questions_") for name in names), names
+    for name in names:
+        text = (SCRIPTS / f"{name}.py").read_text(encoding="utf-8")
+        assert not LOOKS_RE.findall(text), name
+    assert LOOKS_RE.search((SCRIPTS / "plan_question_types.py").read_text(encoding="utf-8"))
+
+
+def test_each_look_of_a_subject_is_recorded(project):
+    subject = pq.Subject(config={})
+    subject.settings()
+    assert subject.looked == []
+    for look in (lambda s: s.text("docs/gone.md"), lambda s: s.files_below("data"), lambda s: s.names_in("data"), lambda s: s.commands_in("."), lambda s: s.is_folder("data"),
+                 lambda s: s.settings()):
+        subject = pq.Subject()
+        look(subject)
+        assert len(subject.looked) == 1
+    assert "data/rows.csv" in pq.Subject().files_below("data") and "rows.csv" in pq.Subject(files={"data/new.csv": ""}).names_in("data")
+
+
+def test_owed_names_each_question_that_looked_at_the_project(project):
+    """A question that looks only for some plans is named for these plans only."""
+    def looked(**task):
+        spec = {"spec_version": 2, "abbrev": "SHOP", "sprints": [{"number": 1, "sessions": [{"number": 1, "tasks": [{"number": 1, "agent": "Opus", **task}]}]}]}
+        found = set()
+        for moment in ("spec", "tasks"):
+            pq.owed(spec, moment, looked=found)
+        return found
+    assert looked() == set()
+    run = looked(steps=[{"text": "Load it.", "runs": [{"command": "make load"}]}])
+    assert "unknown-command" in run and "agent-tier" not in run
+    code = looked(outputs=[{"path": "tools/clean.py", "action": "edit"}])
+    assert {"destructive", "no-gate", "shared-number"} <= code and "unknown-command" not in code

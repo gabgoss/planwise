@@ -816,13 +816,23 @@ def _answered(*answers, on=TASK_1):
     return _spec_2_with((*on, "answers"), list(answers))
 
 
-def _answer(ask="read-size", about="steps[0]", **more):
+SAMPLE_ID = "sample-question"
+
+
+@pytest.fixture
+def sample_id(monkeypatch):
+    """An id that only a clause of the schema holds, so no condition decides whether somebody asked it."""
+    monkeypatch.setattr(sp, "READER_IDS", sp.READER_IDS | {SAMPLE_ID})
+
+
+def _answer(ask=SAMPLE_ID, about="steps[0]", **more):
     return {"ask": ask, "about": about, "answer": "The first one", **more}
 
 
 ANSWER_AT = _task_error(0, ".answers[0]: ")
 
 
+@pytest.mark.usefixtures("sample_id")
 def test_an_answer_about_a_step_that_the_task_does_not_have_is_refused():
     spec = _answered(_answer(about="steps[4]"))
     spec["sprints"][0]["sessions"][0]["tasks"][0]["steps"].append({"text": "Write the last note."})
@@ -840,6 +850,7 @@ def test_an_answer_to_an_unknown_question_is_refused():
     _only(sp.lint_spec(_answered(_answer(ask="hidden-spend"), on=()), TEMPLATES), "plan.answers[0]: 'ask' must be the id of a question")
 
 
+@pytest.mark.usefixtures("sample_id")
 def test_an_answer_to_a_question_owes_its_place():
     spec = _answered(_without(_answer(), "about"))
     assert sp.lint_spec(spec, TEMPLATES) == [f"{ANSWER_AT}missing required key 'about' (owed when `ask` names a question)"]
@@ -864,6 +875,7 @@ def test_an_answer_names_the_place_that_the_question_is_about(monkeypatch):
     _only(errors, f"{ANSWER_AT}'about' is steps[0], and row-order is asked about sprint[0].session[0].task[0].steps[1]")
 
 
+@pytest.mark.usefixtures("sample_id")
 @pytest.mark.parametrize("about,ok", [
     ("steps", True), ("steps[0].reads[0].part", True), ("steps[1].retries", True), ("outputs[1].holds[0]", True),
     ("untouched", True), ("task", True), ("session.mode_reason", True), ("plan.items[1].check.command", True),
@@ -890,6 +902,7 @@ def test_an_answer_to_a_question_about_the_design_needs_a_design_that_owes_it(or
     _only(_lint_in(orchard, spec), f"{ANSWER_AT}'ask' answers open-choice, which nobody asked")
 
 
+@pytest.mark.usefixtures("sample_id")
 def test_an_answer_in_a_version_2_session_of_an_old_plan_is_tested():
     spec = make_spec()
     session = _answered(_answer(about="steps[4]"))["sprints"][0]["sessions"][0]
@@ -897,6 +910,7 @@ def test_an_answer_in_a_version_2_session_of_an_old_plan_is_tested():
     _only(sp.lint_spec(spec, TEMPLATES), "sprint[0].session[2].task[0].answers[0]: 'about' ")
 
 
+@pytest.mark.usefixtures("sample_id")
 def test_no_wrong_answer_ends_in_a_traceback(monkeypatch):
     _asks(monkeypatch, "steps[0]")
     for on in ((), TASK_1):
@@ -908,6 +922,86 @@ def test_no_wrong_answer_ends_in_a_traceback(monkeypatch):
 def test_the_questions_that_only_the_schema_holds():
     assert {"absent-fields", "branches", "endings", "full-list", "go-on-values", "left-open", "must-stay", "read-size", "shared-number",
             "uncovered-source", "unknown-command", "untyped-statement", "who-judges"} == sp.READER_IDS
+
+
+@pytest.mark.usefixtures("sample_id")
+@pytest.mark.parametrize("about", ["plan", "sprint", "session", "task"])
+def test_an_answer_about_a_whole_object_is_read_and_stored(orchard, monkeypatch, about):
+    assert _lint_in(orchard, _answered(_answer(about=about))) == []
+    in_plan = _lint_in(orchard, _answered(_answer(about=about), on=()))
+    assert in_plan == [] if about == "plan" else in_plan[0].startswith("plan.answers[0]: 'about' ")
+    place = {"plan": "plan", "sprint": "sprint[0]", "session": "sprint[0].session[0]", "task": "sprint[0].session[0].task[0]"}[about]
+    _asks(monkeypatch, place)
+    spec = _answered(_answer("row-order", about))
+    assert _lint_in(orchard, spec) == []
+    first = _stored(orchard, spec)[0]
+    assert first["question"] == "Which of two rows comes first?"
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["title"] = "Read the rows of the ledger"
+    assert _stored(orchard, spec)[0]["hash"] != first["hash"]
+
+
+def test_the_place_of_the_whole_plan_is_no_missing_place(monkeypatch):
+    _asks(monkeypatch, "sprint[0]")
+    _only(sp.lint_spec(_answered(_answer("row-order", "plan")), TEMPLATES), f"{ANSWER_AT}'about' is plan, and row-order is asked about sprint[0]")
+
+
+def test_an_answer_is_not_judged_when_its_condition_looked_at_an_absent_project(monkeypatch):
+    """The condition decides it for this spec, so the same question is judged when it looked at nothing."""
+    def ask(looks):
+        def condition(subject):
+            assert not looks or subject.text("docs/gone.md") is None
+            return []
+        question = pq.Question("row-order", "tasks", "author", condition, "Which one comes first?", "`task.answers`", None, None)
+        monkeypatch.setattr(pq, "QUESTIONS", (*pq.QUESTIONS[:-1], question))
+        return sp.lint_spec(_answered(_answer("row-order")), TEMPLATES)
+    monkeypatch.setattr(pq, "QUESTIONS", (*pq.QUESTIONS, None))
+    assert ask(looks=True) == []
+    _only(ask(looks=False), f"{ANSWER_AT}'ask' answers row-order, which nobody asked")
+
+
+def test_an_answer_is_not_judged_when_the_condition_cannot_read_the_project(orchard, monkeypatch):
+    def condition(subject):
+        raise OSError("the config is broken")
+    question = pq.Question("row-order", "tasks", "author", condition, "Which one comes first?", "`task.answers`", None, None)
+    monkeypatch.setattr(pq, "QUESTIONS", (*pq.QUESTIONS, question))
+    assert _lint_in(orchard, _answered(_answer("row-order"))) == []
+
+
+def test_an_answer_to_a_question_about_a_file_is_not_judged_without_a_project_root(orchard, monkeypatch):
+    guide = orchard.root / "docs" / "orchard-guide.md"
+    guide.write_text("# Notes\n\n1. Print each invoice.\n", encoding="utf-8")
+    parse = orchard.root / "src" / "orchard" / "parse.py"
+    parse.parent.mkdir(parents=True)
+    parse.write_text("os.unlink(path)\n", encoding="utf-8")
+    step = "sprint[0].session[0].task[0]"
+
+    def edited():
+        spec = _changed(0, _set("outputs", 0, "action", value="edit"))
+        task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+        task["changes"][0]["after"] = "os.unlink(path)"
+        task["outputs"][1]["holds"][0]["from"] = "step 1: docs/orchard-guide.md"
+        task["steps"][0]["reads"].append({"path": "src/orchard/parse.py", "part": "whole file", "for": "The old text"})
+        spec["requirements"] = "docs/orchard-guide.md"
+        return spec
+
+    def judged(root, *names):
+        spec = edited()
+        asked = [ask for ask in pq.owed(spec, "spec", answered=True, config=orchard.config) if ask.id in names]
+        spec["answers"] = [_answer(ask.id, ask.about, answer="no because each row has a copy") for ask in asked]
+        return asked, sp.lint_spec(spec, TEMPLATES, root, config=orchard.config)
+    monkeypatch.chdir(orchard.root)
+    names = ("uncovered-source", "destructive")
+    asked, errors = judged(orchard.root, *names)
+    assert {ask.id for ask in asked} == set(names) and errors == []
+    elsewhere = orchard.root / "elsewhere"
+    elsewhere.mkdir()
+    spec = edited()
+    spec["answers"] = [_answer("uncovered-source", "docs/orchard-guide.md # Notes"), _answer("destructive", step, answer="no because each row has a copy")]
+    monkeypatch.chdir(elsewhere)
+    assert sp.lint_spec(spec, TEMPLATES) == []
+    parse.write_text("print(path)\n", encoding="utf-8")
+    spec["answers"] = spec["answers"][1:]
+    _only(_lint_in(orchard, spec), "plan.answers[0]: 'ask' answers destructive, which nobody asked")
 
 
 def _stored(orchard, spec):
@@ -932,6 +1026,7 @@ def test_the_answers_file_holds_one_line_per_answer(orchard, monkeypatch):
          "evidence": "two rows", "answer": "Zuerst die \u00e4ltere", "reason": "It is older"}]
 
 
+@pytest.mark.usefixtures("sample_id")
 @pytest.mark.parametrize("about,edit", [
     ("steps[0]", lambda task, guide: task["steps"][0].update(text="Write the notes.")),
     ("steps[0].text", lambda task, guide: task["steps"][0].update(text="Write the notes.")),
@@ -949,6 +1044,7 @@ def test_a_stored_answer_changes_its_hash_only_with_the_text_behind_it(orchard, 
     assert second[0]["hash"] != first[0]["hash"] and second[1]["hash"] == first[1]["hash"]
 
 
+@pytest.mark.usefixtures("sample_id")
 def test_a_plan_without_answers_stores_no_file_and_empties_an_old_one(orchard):
     assert sp.store_answers(make_spec_2(), orchard.root, orchard.root) is None
     assert sp.store_answers(make_spec(), orchard.root, orchard.root) is None
@@ -1043,6 +1139,51 @@ def test_a_line_of_the_design_that_no_item_cites_is_refused(orchard, left_out, l
     assert len(_lint_in(orchard, elsewhere)) == 1
 
 
+WINS = "- wins: the rule about amounts, before the form of the old sheet"
+
+
+@pytest.mark.parametrize("words,winner", [
+    ("no rule, they do not clash", False), ("none of them", False), ("neither", False), ("No rule wins over another", False), ("no conflict", False),
+    ("n/a", False), ("there is no conflict between the rules", False), ("neither of the two rules wins", False), ("the two rules do not clash", False),
+    ("no one, one rule applies", False), ("no rule beats the rule about amounts", True), ("no rule wins over the rule about amounts", True),
+    ("neither beats the rule about amounts", True), ("the rule about amounts, no conflict stands", True), ("`a|b` before c", True),
+    ("the rule about `str|None`", True), ("the rule about amounts\n  before `a|b`", True),
+])
+def test_a_line_that_names_a_winner_is_told_from_one_that_names_none(orchard, words, winner):
+    found = sp._answer_lines(f"- wins: {words}")
+    assert found == ([" ".join(f"- wins: {words}".split())] if winner else [])
+    _write_design(orchard, WINS, f"- wins: {words}")
+    errors = _lint_in(orchard, _with_design(cited=(CITED[0], CITED[2])))
+    if winner:
+        _only(errors, f"plan.design: {DESIGN}: no item cites this line of `binding-rules`: - wins: ")
+        assert "`none because <reason>`" in errors[0]
+    else:
+        assert errors == []
+
+
+def test_a_line_with_a_bar_hides_no_table_and_a_table_no_winner():
+    table = "| Path | Heading | Limits |\n|---|---|---|\n| a.md | Rows | one unit |"
+    row = "| a.md | Rows | one unit |"
+    assert sp._answer_lines(f"A type `str|None` is a value.\n{table}\n\n- wins: `a|b`") == [row, "- wins: `a|b`"]
+    assert sp._answer_lines(f"{table}\n- wins: `a|b`") == [row, "- wins: `a|b`"]
+    assert sp._answer_lines(f"- wins: the first one\n{table}") == ["- wins: the first one", row]
+    assert sp._answer_lines("Path | Heading | Limits\n--- | --- | ---\na.md | Rows | one unit") == ["a.md | Rows | one unit"]
+    assert sp._answer_lines("The type is `a|b`.") == []
+
+
+def test_the_config_of_the_caller_says_whether_the_project_has_rules(orchard):
+    """A project without a rule file owes the answer to `binding-rules` only when its config names one."""
+    _write_design(orchard)
+    text = (orchard.root / DESIGN).read_text(encoding="utf-8")
+    head, _name, tail = text.partition("### binding-rules")
+    (orchard.root / DESIGN).write_text(head + tail[tail.index("\n### ") + 1:], encoding="utf-8")
+    (orchard.root / "CLAUDE.md").unlink()
+    spec = _with_design(cited=CITED[2:])
+    assert _lint_in(orchard, spec) == []
+    config = {**orchard.config, "repos": [{"path": ".", "rules": ["docs/orchard-guide.md"]}]}
+    _only(sp.lint_spec(spec, TEMPLATES, orchard.root, config=config), "plan.design: ASK: binding-rules")
+
+
 def test_an_answer_that_names_no_rule_and_no_choice_needs_no_item(orchard):
     whole = pq.form_of_design()
     text = f"# Totals\n\n## Design Parts\n\n{pq.form('code')}\n{whole.partition('### binding-rules')[0]}"
@@ -1072,6 +1213,27 @@ def test_a_design_part_that_nothing_names_is_refused_only_on_demand(orchard):
         assert errors(spec, design_parts=True) == [], heading
     spec["sprints"][0]["sessions"][0]["tasks"][0]["changes"][0]["design"] = "totals"
     assert len(errors(spec, design_parts=True)) == 1
+
+
+def test_a_change_names_the_part_of_one_design_file_only(orchard):
+    other = "docs/other-design.md"
+    for name in (DESIGN, other):
+        _write_design(orchard, name=name)
+
+    def missing(*designs):
+        spec = _with_design(_with_design(path=other))
+        for k, item in enumerate(spec["items"]):
+            item["id"] = f"N{k}"
+        spec["design"] = [DESIGN, other]
+        first, second = spec["sprints"][0]["sessions"][0]["tasks"]
+        for task, design in zip((first, second), designs, strict=False):
+            task["changes"][0]["design"] = design
+        errors = sp.lint_spec(spec, TEMPLATES, orchard.root, config=orchard.config, design_parts=True)
+        assert all("no item names this part" in e for e in errors), errors
+        return [e.partition("#")[0].removeprefix("plan.design: ") for e in errors]
+    assert missing(f"{DESIGN}#totals per customer") == [other] and missing(f"{other} ### totals per customer") == [DESIGN]
+    assert missing(f"./{DESIGN}#totals per customer", f"{other}#totals per customer") == []
+    assert missing("totals per customer") == [DESIGN, other]  # the bare name says of neither file that a task builds it
 
 
 def test_the_answers_file_of_a_design_without_parts_stands_beside_it(orchard):
@@ -2898,6 +3060,17 @@ def test_a_cost_of_none_stands_only_where_the_kind_allows_it():
     _only(_effect_errors(dict(PAID, kind="run once", cost_total="none")), f"{EFFECT_AT}: 'cost_total' must read `<number> <unit>`")
 
 
+def test_an_effect_that_costs_none_carries_no_other_cost():
+    for word in ("none", "None"):
+        free = dict(PAID, kind="run once", cost_expected=word)
+        errors = _effect_errors(free)
+        assert [e.split(" is ")[0] for e in errors] == [f"{EFFECT_AT}: '{key}'" for key in ("cost_per_launch", "cost_total")], errors
+        assert all("'cost_expected' is none" in e for e in errors)
+        _only(_effect_errors(dict(free, cost_per_launch="none")), f"{EFFECT_AT}: 'cost_total' is 8 USD, and 'cost_expected' is none")
+        assert _effect_errors(dict(free, cost_per_launch="none", cost_total="None")) == []
+        assert _effect_errors(_without(free, "cost_per_launch", "cost_total")) == []
+
+
 @pytest.mark.parametrize("place,entry,ok", [
     (0, "review: none, the script is one line", True), (0, "review: none", False), (0, "review: none,", False), (0, "review: somebody", False),
     (0, "review: step 1", True), (0, "review: step 2", False), (0, "review: step 9", False),
@@ -3497,6 +3670,54 @@ def test_a_check_runs_an_output_when_its_program_does_more_than_read_text(comman
         _only(errors, f"{LOAD_AT}no check runs db/load.sql")
 
 
+@pytest.mark.parametrize("command,runs", [
+    ("uv run --python 3.12 ruff check db/load.sql", False), ("uv --directory a run ruff check db/load.sql", False), ("uv run -p 3.12 --with rich ruff check db/load.sql", False),
+    ("uvx --from ruff ruff check db/load.sql", False), ("uvx ruff@0.16 check db/load.sql", False), ("uv tool run ruff check db/load.sql", False),
+    ("uv run -m ruff check db/load.sql", False), ("uv run -- ruff check db/load.sql", False), ("poetry -C a run ruff check db/load.sql", False),
+    ("npx -p eslint eslint db/load.sql", False), ("npx --package=eslint eslint db/load.sql", False), ("pnpm --filter web exec eslint db/load.sql", False),
+    ("npm exec eslint db/load.sql", False), ("uv run --python 3.12 python -m ruff check db/load.sql", False), ("bash -o pipefail -c 'grep x db/load.sql'", False),
+    ("bash -o pipefail -n db/load.sql", False), ("uv run --python 3.12 pytest tests/test_load.py", True), ("uv --directory a run psql -f db/load.sql", True),
+    ("uv run --with rich db/load.sql", True), ("uvx --from pytest pytest tests/test_load.py", True), ("bash -o pipefail -c 'psql -f db/load.sql'", True),
+    ("npx -p tsx tsx db/load.sql", True), ("bash -o pipefail db/load.sql -n", True),
+    ("python db/load.sql --version 2", True), ("python db/load.sql --co 3", True), ("python db/load.sql --collect-only rows", True),
+    ("python db/load.sql --version", False), ("python --version db/load.sql", False), ("pytest --co tests/test_load.py", False),
+    ("pytest tests/test_load.py --collect-only -q", False), ("uv run --python 3.12 pytest --co tests/test_load.py", False),
+])
+def test_an_option_and_its_value_say_nothing_about_the_program(command, runs):
+    errors = _executed({"command": command, "proves": ["db/load.sql"]})
+    if runs:
+        assert errors == []
+    else:
+        _only(errors, f"{LOAD_AT}no check runs db/load.sql")
+
+
+@pytest.mark.parametrize("new,check,settled", [
+    ("run(path)", {"command": "npm run build", "proves": ["docs/index-notes.md"]}, False),
+    ("run(path)", {"command": "npm --silent run build", "proves": ["docs/index-notes.md"]}, False),
+    ("load(path)", {"command": "python tools/reload.py", "proves": ["docs/index-notes.md"]}, False),
+    ("load(path)", {"command": "python tools/build.py", "proves": ["the reloaded docs/index-notes.md"]}, False),
+    ("main(path)", {"command": "python tools/build.py", "proves": ["docs/index-notes.md, the main table"]}, False),
+    ("run(path)", {"command": "python -m pytest tests -k run", "proves": ["docs/index-notes.md"]}, True),
+    ("run(path)", {"command": "python -m pytest tests/test_job.py::run", "proves": ["docs/index-notes.md"]}, True),
+    ("run(path)", {"command": "python tools/build.py", "proves": ["run"]}, True),
+    ("run(path)", {"command": "python tools/build.py", "proves": ["db/load.sql run"]}, True),
+    ("run(path)", {"command": "python -c 'import load; load.run(1)'", "proves": ["docs/index-notes.md"]}, True),
+    ("load_rows(path)", {"command": "cargo test load_rows", "proves": ["docs/index-notes.md"]}, True),
+])
+def test_the_name_of_a_part_is_a_word_of_its_own(new, check, settled):
+    """The check stands behind the criterion of the other output, so only its words can tell that it runs the script."""
+    def change(task):
+        task["outputs"].append(copy.deepcopy(LOADS))
+        task["changes"].append({"kind": "add", "new": new, "home": ["db/load.sql"], "step": 1, "criterion": "C1", "wired_at": ["src/orchard/index.py index_rows"],
+                                "cases": [{"given": "one row", "kind": "works", "result": "one row", "test": "test_load.py::test_row"},
+                                          {"given": "none", "kind": "fails", "result": "no input can fail", "test": "none"}]})
+        task["changes"][0].update(home=["docs/index-notes.md"])
+        task["criteria"][0]["id"] = "C1"
+        task["criteria"].append({"id": "C2", "text": "The notes are built.", "checks": [{"expect": ["exit 0"], "fails_on": "today", **check}]})
+    errors = [e for e in _task_errors(1, change) if "no check runs" in e]
+    assert errors == [] if settled else len(errors) == 1, errors
+
+
 @pytest.mark.parametrize("output,owed", [
     ({"path": "db/rows.ipynb"}, True), ({"path": "db/run.sh"}, True), ({"path": "db/rows.py", "action": "edit"}, True),
     ({"path": "db/rows.css"}, False), ({"path": "db/Makefile"}, False),
@@ -3597,6 +3818,24 @@ def test_only_a_typed_figure_of_a_measured_run_is_refused(expect, ok):
         _only(errors, f"{ONCE_CHECK}: 'expect' lets a figure")
 
 
+@pytest.mark.parametrize("command,expect,source,ok", [
+    ("grep -c '^## Result' docs/index-notes.md", "= 1", "docs/orchard-guide.md ## Ledger", True), ("wc -l docs/index-notes.md", "= 12", "docs/orchard-guide.md ## Ledger", True),
+    ("uv run --python 3.12 ruff check docs/index-notes.md", "= 1", "docs/orchard-guide.md ## Ledger", True),
+    ("grep -c PASS docs/index-notes.md", ">= 4", "docs/orchard-guide.md ## Ledger", False), ("grep -c PASS docs/index-notes.md", "= {fact:limit}", "{fact:limit}", False),
+    ("python tools/time.py docs/index-notes.md", "= 40", "docs/orchard-guide.md ## Ledger", False),
+])
+def test_an_exact_count_in_a_text_is_no_figure_of_the_run(command, expect, source, ok):
+    errors = _measured("paid", spec=_with_items(), command=command, expect=[expect], expect_from=source, proves=["docs/index-notes.md"])
+    errors = [e for e in errors if "a figure of a measured run" in e]
+    assert errors == [] if ok else len(errors) == 1, errors
+
+
+def test_a_fact_that_holds_0_types_no_figure():
+    spec = _with_items()
+    spec["facts"] += [{"id": "zero", "kind": "value", "value": 0, "from": "assumption"}]
+    assert _measured(spec=spec, expect=["= {fact:zero}"], expect_from="{fact:zero}", fails_on="a broken row", fails_with="1 failed") == []
+
+
 def test_a_check_of_a_plain_step_may_hold_a_figure_from_a_fact():
     def errors(source):
         return _criterion_with(0, 0, [{"command": "python tools/key.py src/orchard/parse.py", "expect": ["<= 40"], "expect_from": source,
@@ -3625,6 +3864,58 @@ def test_a_run_with_the_wrong_switch_that_counts_as_a_fail_is_refused():
                  "Wrong input: failure of the harness, so run it again.",
                  "A wrong setting is told from a failed run by the header, and is run again."):
         assert _measured(record_rule=head + text) == [], text
+
+
+FAIR = ("Missing: run it again. Empty: run it again. Double: keep the first one. Wrong version: drop it. Not exercised: drop it. "
+        "Wrong setting: drop it, the header shows it. ")
+
+
+@pytest.mark.parametrize("text", [
+    "A run with no output counts as 0", "empty: counts 0", "missing records score 0", "Missing records count for zero", "empty: the record gets 0 points",
+    "Treat an empty record as 0", "Empty records are counted as 0", "Not exercised: 0", "A record that was not exercised counts as 0", "empty = 0",
+    "When a record is empty, it counts as 0", "If empty then count it as 0", "empty: note it, and then use 0", "An empty record is 0", "| empty | 0 |",
+    "empty -> its score is 0", "A run whose output is empty counts as 0", "A run without a result counts as 0 in the mean", "empty: set the value to 0",
+    "A record with a wrong version counts as 0", "Empty: run it twice. It then counts as 0", "A missing record is noted, which reads as 0",
+    "A run with a wrong setting counts as 0", "A record counts as 0 when it is empty", "a missing record becomes 0", "Missing or empty: 0",
+    "empty: value 0", "empty: give it 0 points", "empty: as 0", "For a missing record, use 0", "An empty record gives a score of 0", "missing: treated as 0",
+])
+def test_a_bad_record_whose_action_gives_0_is_refused(text):
+    _only(_measured(record_rule=f"{FAIR}{text}."), f"{ONCE_CHECK}: 'record_rule' lets a record that does not count read as 0")
+
+
+@pytest.mark.parametrize("text", [
+    "A wrong setting fails the run", "a wrong input makes the run a FAIL", "a wrong setting, treat as a FAIL", "Wrong flag: mark it failed",
+    "Wrong flag: it counts as a FAIL of the work", "A run whose flag is wrong counts as a FAIL", "If the setting is wrong, the run counts as a FAIL",
+    "A wrong setting is a failed run", "Another input means a failure", "A record with a wrong model setting is graded as FAIL", "A run with a wrong switch fails",
+    "Count a run with a wrong option as a FAIL", "wrong parameter -> FAIL", "A wrong setting makes the check fail", "The header shows a wrong switch. Such a run counts as a FAIL",
+    "wrong setting: record a FAIL", "A run with a wrong setting has failed", "A mismatched flag counts as a FAIL", "wrong setting or input: FAIL",
+])
+def test_a_wrong_setting_whose_action_is_a_fail_is_refused(text):
+    _only(_measured(record_rule=f"{FAIR}{text}."), f"{ONCE_CHECK}: 'record_rule' counts a run with a wrong setting as a FAIL")
+
+
+@pytest.mark.parametrize("text", [
+    "empty: run it again when the size is 0", "empty: a file whose row count is 0, run it again", "empty: the size is 0, so run it again",
+    "An empty record has 0 rows and is run again", "empty: the tool reports 0, run it again", "empty: drop it, never count it as 0", "Do not treat a missing record as 0",
+    "empty: run it again instead of counting it as 0", "A missing record must not be read as 0", "No record that is empty counts as 0", "Nothing here counts as 0",
+    "A missing record is neither dropped nor counted as 0", "empty: the exit code is 0, run it again", "An empty record that counts as 0 today is dropped",
+    "A non-empty answer without the key counts as 0", "A wrong answer counts as 0", "empty: drop it. Another answer scores 0", "Double: keep the first one, a wrong answer gets 0",
+    "a record with a wrong flag is dropped and other runs count as FAIL", "wrong setting: drop it. An answer other than the option A is a FAIL",
+    "A wrong setting is dropped, an answer without the key is a FAIL", "A run with the right flag and a wrong answer is a FAIL", "wrong flag: the start fails, so run it again",
+    "A wrong flag fails to parse, so drop the record", "A run with a wrong flag fails, so run it again", "An empty record counts as a FAIL", "wrong input: drop it, never mark it failed",
+    "A wrong setting is no failure", "wrong setting: a FAIL of the harness, run it again", "A wrong setting is handled by hand", "The version is 0.4", "The input holds 0 rows",
+    "A wrong setting: set the flag to 0 and run it again", "Unless the record is empty, it counts as 0 or 1",
+    "An empty record is dropped, and only a wrong answer counts as 0", "empty: drop it, because a record with 0 rows is no result",
+    "Missing, empty, double: none of them counts as 0", "wrong setting: drop it. FAIL: the total is wrong", "wrong setting: drop it, a FAIL has the right header",
+    "A run with a wrong setting is told from a FAIL by its header, and dropped", "wrong setting: rerun it rather than mark it as a FAIL",
+])
+def test_a_rule_that_only_looks_like_a_wrong_pair_passes(text):
+    assert _measured(record_rule=f"{FAIR}{text}.") == []
+
+
+def test_the_message_on_a_record_rule_states_the_accepted_form():
+    for text in ("empty: counts 0", "wrong setting: FAIL"):
+        assert "`<case>: <action>`, such as `" in _measured(record_rule=f"{FAIR}{text}.")[0]
 
 
 @pytest.mark.parametrize("old,new,ok", [
@@ -3740,6 +4031,30 @@ def test_an_absence_whose_search_saw_no_file_is_refused():
     assert _claim_errors(figure) == []
 
 
+@pytest.mark.parametrize("value,ok", [(0, False), ("0", False), ("0 files", False), (0.0, False), (12, True), ("12 files", True), ("0.4", True), ("docs", True)])
+def test_an_absence_reads_the_number_behind_a_citation(value, ok):
+    spec = make_spec_2()
+    spec["facts"].append({"id": "seen", "kind": "value", "value": value, "from": "assumption"})
+    absent = {"kind": "absence", "statement": "No other script reads the key.", "command": "grep -rl key src", "counted": "{fact:seen} files below src"}
+    errors = _task_errors(0, _set("claims", value=[absent]), spec)
+    figure = {"id": "K9", "kind": "figure", "statement": "The files.", "command": "ls src", "value": value, "counted": "The files below src"}
+    cited = _task_errors(0, _set("claims", value=[figure, dict(absent, id="K8", counted="{claim:K9} files below src")]))
+    for found, at in ((errors, CLAIM_AT), (cited, _task_error(0, ".claims[1]"))):
+        if ok:
+            assert found == []
+        else:
+            _only(found, f"{at}: 'counted' must open with the number of members that the search saw")
+
+
+def test_a_cited_0_on_a_new_file_proves_nothing_today():
+    for value in (0, 3):
+        spec = make_spec_2()
+        spec["facts"].append({"id": "todos", "kind": "value", "value": value, "from": "assumption"})
+        spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append({"path": "tests/test_new.py", "action": "create", "adds_bytes": "40 lines"})
+        errors = _check_with(0, 0, spec, command="grep -c TODO tests/test_new.py", expect=["= {fact:todos}"], expect_from="{fact:todos}", proves=["parse.py"])
+        assert len([e for e in errors if "'fails_on' is today" in e]) == (value == 0), errors
+
+
 @pytest.mark.parametrize("path,ok", [
     ("planwise/Plans/CiderPress/CDR-Master-Plan.md", False), ("Outputs/count.md", False), ("Outputs/count.py", False), ("docs/Reviews/round-1.md", False),
     ("labs/Outputs/count.csv", False), ("planwise/Backlog/BLI-012-Press.md", False), ("BLI-012", False), ("notes/CDR-S01-01-02-Opus-Press.md", False),
@@ -3769,6 +4084,14 @@ def test_the_config_says_where_the_plans_and_the_backlog_stand(orchard):
         return any("'source' names" in e for e in errors)
     assert refused("work/roadmaps/CiderPress/notes.md") and refused("work/todo/press.md") and refused(str(root / "work" / "todo" / "press.md"))
     assert not refused("work/guide.md") and not refused("src/todo/press.py")
+
+
+def test_a_code_file_below_the_configured_plans_folder_is_evidence(orchard):
+    config = {**orchard.config, "_plans_dir": orchard.root / "work" / "roadmaps", "_backlog_dir": orchard.root / "work" / "todo"}
+    for path, ok in (("work/roadmaps/Lab/run.py", True), ("work/todo/press.py", True), ("work/roadmaps/Lab/run.md", False)):
+        claim = dict(SOURCED, source={"path": path, "part": "load_rows"})
+        errors = sp.lint_spec(_changed(0, _set("claims", value=[claim])), TEMPLATES, orchard.root, config=config)
+        assert (not any("'source' names" in e for e in errors)) == ok, (path, errors)
 
 
 def test_a_status_owes_a_command_that_reads_something():
