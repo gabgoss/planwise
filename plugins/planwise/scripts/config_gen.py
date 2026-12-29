@@ -102,7 +102,10 @@ PLAN_TIER_WINDOWS = {
 # Top-level keys that `--migrate` will copy from config.yaml.template into an
 # existing user config when absent. Existing keys are NEVER overwritten — the
 # flow is purely additive. Order matches the on-disk layout of the template
-# so merged output stays readable.
+# so merged output stays readable. One existing key also gains values:
+# merge_lesson_statuses() adds each shipped value that an existing
+# `lesson_statuses:` list lacks, because the lessons scripts refuse a status
+# the list does not declare. It removes and rewrites nothing.
 MIGRATABLE_TOP_LEVEL_KEYS = [
     "plugin_root",
     "plugin_version",   # paired with plugin_root: version pin set on init, bumped by upgrade
@@ -244,6 +247,65 @@ def merge_context_subkeys(text: str, token_saver_value: str = "false") -> str:
     return "\n".join(new_lines)
 
 
+def merge_lesson_statuses(text: str, shipped: list, declared: object) -> tuple[str, list[str]]:
+    """Add each shipped lesson status that an existing `lesson_statuses:` list lacks.
+
+    `shipped` is the template's list and `declared` is the user's parsed value.
+    Returns (new_text, added), where `added` lists the names written as
+    `lesson_statuses.<value>`, in shipped order. Targeted, comment-preserving,
+    in-place text edit, like merge_context_subkeys: each missing value becomes
+    one `- value` line after the last item, at that item's indent, and no other
+    character changes. A value the project added itself stays. A second run adds
+    nothing.
+
+    The item lines are located here, not through find_top_level_block, because
+    that helper ends a block at a list item in column 0, which is a valid form.
+
+    Returns the text unchanged, with nothing added, for an absent key, an empty
+    list, an inline `[a, b]` list, and any list whose lines do not match the
+    parsed value one to one. backfill_lesson_statuses() names the values such a
+    list still lacks.
+    """
+    if not isinstance(declared, list) or not declared:
+        return text, []
+    missing = [value for value in shipped if value not in declared]
+    if not missing:
+        return text, []
+
+    lines = text.split("\n")
+    header_idx = next(
+        (i for i, line in enumerate(lines) if re.match(r"^lesson_statuses:\s*(?:#.*)?$", line)),
+        None,
+    )
+    if header_idx is None:
+        return text, []
+
+    indent: str | None = None
+    last_item = header_idx
+    count = 0
+    for i in range(header_idx + 1, len(lines)):
+        line = lines[i]
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            continue
+        item = re.match(r"^(\s*)-\s+\S", line)
+        if item is None:
+            if line[0].isspace():
+                return text, []  # a value that spans lines: no safe insertion point
+            break
+        if indent is None:
+            indent = item.group(1)
+        elif item.group(1) != indent:
+            return text, []
+        last_item = i
+        count += 1
+    if indent is None or count != len(declared):
+        return text, []
+
+    additions = [f"{indent}- {value}" for value in missing]
+    merged = "\n".join(lines[: last_item + 1] + additions + lines[last_item + 1 :])
+    return merged, [f"lesson_statuses.{value}" for value in missing]
+
+
 def merge_project_subkeys(text: str, planwise_root: str) -> tuple[str, list[str]]:
     """Add any missing path keys to an existing `project:` block.
 
@@ -314,6 +376,52 @@ def backfill_project_dirs(cfg: "InitConfig", config_path: Path) -> str | None:
     return (
         f"Project directories: added {', '.join(added)} to {config_path.name} "
         "(the folders this project already resolves to by default)."
+    )
+
+
+def missing_lesson_statuses(plugin_root: Path, config: dict) -> list:
+    """The shipped lesson statuses that a declared `lesson_statuses:` list lacks.
+
+    `config` is the parsed project config. Returns an empty list when nothing is
+    missing, when the key is absent or holds no list (the lessons scripts then
+    use the shipped set), and when the template cannot be read. The upgrade card
+    calls this too, so its "Nothing to do" answer and the writer agree.
+    """
+    declared = config.get("lesson_statuses") if isinstance(config, dict) else None
+    template_path = plugin_root / "config.yaml.template"
+    if not HAS_YAML or not isinstance(declared, list) or not template_path.is_file():
+        return []
+    block = extract_top_level_block(template_path.read_text(encoding="utf-8"), "lesson_statuses")
+    shipped = (yaml.safe_load(block) or {}).get("lesson_statuses") if block else None
+    return [value for value in shipped or [] if value not in declared]
+
+
+def backfill_lesson_statuses(cfg: "InitConfig", config_path: Path) -> str | None:
+    """Add missing shipped lesson statuses to the config on disk, or name them.
+
+    Runs on every upgrade path that reaches an existing config, and on
+    `init --migrate`. migrate_config() already merged the list on the paths that
+    run it, so there this call only reports. A re-run at a current version pin
+    skips migrate_config(), so there this call does the merge.
+
+    Returns one line to print, or None when nothing is missing. The line names
+    the values added, or the values to add by hand when the list has a form that
+    merge_lesson_statuses() does not edit, which includes an empty list.
+    """
+    if not HAS_YAML or not config_path.is_file():
+        return None
+    text = config_path.read_text(encoding="utf-8")
+    config = yaml.safe_load(text)
+    missing = missing_lesson_statuses(cfg.plugin_root, config)
+    if not missing:
+        return None
+    merged, added = merge_lesson_statuses(text, missing, config["lesson_statuses"])
+    if added:
+        write_config_checked(config_path, merged)
+        return f"Lesson statuses: added {', '.join(added)} to {config_path.name}."
+    return (
+        f"Lesson statuses: {config_path.name} lacks {', '.join(missing)}, and its "
+        "`lesson_statuses:` list has a form this step does not edit. Add each value by hand."
     )
 
 
@@ -561,9 +669,12 @@ def generate_config(cfg: InitConfig) -> tuple[ConfigResult, str]:
 def migrate_config(cfg: InitConfig) -> tuple[str, list[str], list[str]]:
     """Merge missing top-level keys from config.yaml.template into the user's config.
 
-    Idempotent. Existing top-level keys are NEVER overwritten. Reports both
-    the keys that were added and the keys that were already present so the
-    caller can build a Step 10 banner section.
+    Idempotent. Existing top-level keys are NEVER overwritten. Two existing
+    blocks are filled in place: `context:` gains missing sub-keys, and
+    `lesson_statuses:` gains missing shipped values. Reports both the keys that
+    were added and the keys that were already present so the caller can build a
+    Step 10 banner section. An added status is reported as
+    `lesson_statuses.<value>`.
 
     Returns (config_path_str, added_keys, present_keys).
     Raises FileNotFoundError when the user's config is absent (run /planwise
@@ -618,16 +729,24 @@ def migrate_config(cfg: InitConfig) -> tuple[str, list[str], list[str]]:
         elif key in user_data:
             present.append(key)
 
+    # Runs before the branches below, so both write its result.
+    base_text, statuses_added = merge_lesson_statuses(
+        user_text,
+        template_data.get("lesson_statuses") or [],
+        user_data.get("lesson_statuses"),
+    )
+
     if not added:
         # No top-level keys to add — but an existing `context:` block may still
         # be missing the Token Saver sub-keys. Do a targeted, comment-preserving
         # nested merge directly on the user's file text (NO yaml round-trip, so
         # comments/order survive and re-running stays byte-for-byte idempotent).
-        merged_text = merge_context_subkeys(user_text)
+        merged_text = merge_context_subkeys(base_text)
         if merged_text != user_text:
             write_config_checked(config_path, merged_text)
             sub_added = _context_subkeys_delta(user_text, merged_text)
             added.extend(sub_added)
+            added.extend(statuses_added)
         return str(config_path), added, present
 
     # Adding a key is the SAME targeted, comment-preserving text edit as the
@@ -643,7 +762,7 @@ def migrate_config(cfg: InitConfig) -> tuple[str, list[str], list[str]]:
     # Each block is lifted from the rendered template as TEXT, so the template's
     # own layout and commentary come across intact. A key that cannot be located
     # as text falls back to a dump of THAT KEY'S BLOCK ONLY.
-    merged_text = user_text
+    merged_text = base_text
     for key in added:
         block = extract_top_level_block(template_text, key)
         if block is None:
@@ -663,7 +782,7 @@ def migrate_config(cfg: InitConfig) -> tuple[str, list[str], list[str]]:
     merged_text = merge_context_subkeys(merged_text)
 
     write_config_checked(config_path, merged_text)
-    return str(config_path), added, present
+    return str(config_path), added + statuses_added, present
 
 
 def _bump_plugin_version(config_path: Path, new_version: str) -> None:

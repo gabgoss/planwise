@@ -483,7 +483,7 @@ python "{plugin_root}/scripts/init_project.py" --name "{project_name}" --migrate
 2. Reads `config.yaml.template`, replaces the placeholders, and parses both files.
 3. For each top-level key in the script's `MIGRATABLE_TOP_LEVEL_KEYS` list (defined in `scripts/config_gen.py`):
    - If the key is **absent** in the user's config → copies the template value in.
-   - If the key is **present** → leaves it untouched, no value overwriting.
+   - If the key is **present** → leaves it untouched, no value overwriting. Two present blocks only gain what they lack: `context:` gains missing sub-keys, and `lesson_statuses:` gains missing shipped values.
 4. Re-emits the merged config preserving the user's leading comment header.
 5. Reports which keys were added vs. which were already present.
 
@@ -499,7 +499,7 @@ python "{plugin_root}/scripts/init_project.py" --name "{project_name}" --migrate
 
 - Does NOT re-render seed files, rules, or agents (those are install-time only).
 - Does NOT modify `settings.json` (use plain `/planwise init` for settings drift).
-- Does NOT touch existing keys — even if the template's default differs from the user's value, the user's value wins.
+- Does NOT change an existing value — even if the template's default differs from the user's value, the user's value wins.
 
 ---
 
