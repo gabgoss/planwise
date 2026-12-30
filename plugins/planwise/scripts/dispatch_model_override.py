@@ -39,6 +39,10 @@ Inputs:
   ``--doctor-report FILE`` (a saved ``--doctor`` stdout; the script reads its
   "Total always-on injected budget from flagged rules" line).
 * ``--token-saver on|off``: the effective Token Saver setting for the plan.
+* the project config, found upward from the folder of the task file. It gives
+  the measured start cost of a context window. Without a config, or with one
+  that cannot be read or holds no measurement, the ``~54K`` above applies and
+  the log line prints ``assumed`` behind it.
 
 Output: ``model: <chosen>`` on the first line, then the log line(s).
 
@@ -60,7 +64,13 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
-OVERHEAD_K = 54.0
+from config_loader import (
+    CONFIG_READ_ERRORS,
+    find_config_upward,
+    get_window_overhead,
+    load_config,
+)
+
 HEADROOM_K = 35.0
 SURFACE_ALONE_K = 110.0
 HEADER_DRIFT = 2.0  # measured runs reported 2.1x to 2.3x the task header estimate
@@ -113,13 +123,24 @@ def fmt(value: float) -> str:
     return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
+def window_overhead(task: Path) -> tuple[int, bool]:
+    """(tokens, measured) of a window's start cost, by the config of the project that holds the task file."""
+    try:
+        found = find_config_upward(task.parent)
+        config = load_config(config_path=found) if found else {}
+    except CONFIG_READ_ERRORS:
+        config = {}
+    return get_window_overhead(config)
+
+
 def decide(task_id: str, declared: str, i_k: float, o_k: float, r_tokens: int,
-           token_budget: str | None, token_saver: bool,
+           token_budget: str | None, token_saver: bool, overhead: tuple[int, bool],
            header_figures: tuple[bool, bool] = (False, False)) -> tuple[str, list[str]]:
     """Return (chosen model, log lines) for one task.
 
     ``i_k`` and ``o_k`` are final figures. ``header_figures`` says which of them
     were already multiplied by ``HEADER_DRIFT``, so the log line can say so.
+    ``overhead`` is the start cost of a window in tokens, and whether it was measured.
     """
     key = re.sub(r"[\s_-]+", " ", declared.strip().lower())
     if key not in WINDOW_K:
@@ -137,11 +158,12 @@ def decide(task_id: str, declared: str, i_k: float, o_k: float, r_tokens: int,
                      "(declared model already has a 1M window)")
     r_k = r_tokens / 1000.0
     b_k = window - HEADROOM_K
-    total = i_k + r_k + OVERHEAD_K + o_k
+    overhead_k = overhead[0] / 1000.0
+    total = i_k + r_k + overhead_k + o_k
     i_note = f" (header x{fmt(HEADER_DRIFT)})" if header_figures[0] else ""
     o_note = f" (header x{fmt(HEADER_DRIFT)})" if header_figures[1] else ""
-    terms = (f"inputs ~{fmt(i_k)}K{i_note} + plan-path rules ~{fmt(r_k)}K + overhead ~{fmt(OVERHEAD_K)}K"
-             f" + output ~{fmt(o_k)}K{o_note} = ~{fmt(total)}K")
+    terms = (f"inputs ~{fmt(i_k)}K{i_note} + plan-path rules ~{fmt(r_k)}K + overhead ~{fmt(overhead_k)}K"
+             f"{'' if overhead[1] else ' (assumed)'} + output ~{fmt(o_k)}K{o_note} = ~{fmt(total)}K")
     chosen = declared
     if window <= 200.0 and (total > b_k or r_k >= SURFACE_ALONE_K):
         chosen = RAISED_MODEL
@@ -209,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise UsageError(f"cannot read doctor report {args.doctor_report}: {exc}") from exc
             r_tokens = surface_from_report(report)
         chosen, lines = decide(task_id, declared, i_k, o_k, r_tokens,
-                               field(text, "Token Budget"), args.token_saver == "on",
+                               field(text, "Token Budget"), args.token_saver == "on", window_overhead(Path(args.task)),
                                (i_from_header, o_from_header))
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)

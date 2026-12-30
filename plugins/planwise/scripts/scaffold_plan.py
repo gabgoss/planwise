@@ -186,8 +186,8 @@ Lint rules of version 2: a key that is missing while one of its conditions holds
 the condition); a key of version 1 (the error names what replaces it); a value that has not the
 form of its key; a word outside a closed list (the error prints the list); and a wrong entry of
 the config's `repos` list. A condition that only the author or a later check can decide is stored
-in the table and refuses nothing. The lint writes one value into the spec: each gate without the
-outcome `no answer` receives it. The config is the one --config names, or the one below the
+in the table and refuses nothing. The lint changes two things in the spec: each gate without the
+outcome `no answer` receives it, and an entry of `depends_on` that the fields explain goes. The config is the one --config names, or the one below the
 project root. With neither one, no rule on `repos`, on the plan folder or on the abbreviation runs.
   Write targets. A path of `outputs`, `untouched` or a `scratch` take that is a glob, prose or more
 than one path; `endings` on a file; `line_ends` with an action other than edit or move; a `freed_in`
@@ -235,8 +235,8 @@ read or command of a step with several; a `rows` entry that names no column of `
 neither `= {fact:<id>}` of a measured fact, `items of <criterion>` nor `>= 1`.
   Commands. `_lint_command` tests the text of each typed `command`, and runs none. The rules on commands read the
 result of one scanner, `_scan`, whose docstring says what it knows and what it leaves out. Tested are an open slot, a citation
-that names no fact or claim, a word that is only `...`, a `$NAME` that neither the command, a fact nor the
-shell sets, a first word that is no program or script, and a program that prints a count, such as `wc`, whose
+that names no fact or claim, a word that is only `...`, a `$NAME` that neither the command, a fact, the
+shell nor the host sets, where the host sets the names of the temp folder and of the profile, a first word that is no program or script, and a program that prints a count, such as `wc`, whose
 `expect` is absent or names the exit code only. A filter such as `tr` and a fallback such as `|| echo 0` keep the count, and a
 property such as `(...).Count` of PowerShell is one. With `shell: powershell` in the row or in its task, a backslash
 separates folders. A name that PowerShell sets has no case, and behind `source <file>` no name counts as unset. A name between single quotes, in a comment or in a here-document with a
@@ -255,6 +255,17 @@ cost beside it is refused.
 `method` or beside a `command`; a command that names no output, no folder above one and no `proves`; and a command
 of shell words and literals only, such as `test 12 -eq 12`. A check with `same as {claim:<id>}` takes the command of
 that claim. A check that expects `empty` or 0 may fail on `today` only when its files exist before the task.
+A criterion whose checks all expect `empty`, `not`, 0 or an upper limit owes a check that something is present. A task with an
+output owes a check of the kind `work` in a criterion that is no `report`. The second rule reads the kind that `derive` of `plan_fields.py` writes.
+  Searched texts. `searched_texts` of `plan_lint_rules.py` tests a check that searches a text: one without `literal_from`, which names the writer of the
+text, and one without `passes_on`, a line of correct output on which the pattern hits. `derive` of `plan_fields.py` fills both where it can.
+  Earlier states. `earlier_state` tests `base`, which is a commit, a fact or `copy in step <n>`, and a `git status` without `--porcelain`,
+`--untracked-files=all` or typed paths. `stored_values` tests a hash, a size or a count that a step stores before a later step writes the file.
+  Order. An entry of `depends_on` without `why`. When `edges` finds the order from the fields, `explained_order` drops the entry, and a NOTE line gives the cause.
+  Dependencies. An entry of `dependencies` that lacks `plan`, `artifact`, `needs`, `command` or `expect`, whose `expect` has another form than
+that of a check, or whose `tasks` names no task of the plan. A `needs` with "and" or a comma gives a NOTE line that asks for one entry for each state.
+  An old plan. In a plan of version 1 with a session of version 2, `facts` and `items` hold the rows of the new sessions, whose ids open
+with the session, such as `S01-02.rows`.
   Numbers of a check or a run. An `expect_from` that is neither `items`, a fact, a claim, a file part, the `cap` of an
 output nor arithmetic on them. Text behind a colon or a comma may explain it. When the number is that of a fact or a
 claim, the two commands must have the same programs, flags and paths, or `expect_from` states the arithmetic. The spelling
@@ -278,6 +289,7 @@ such as "a missing record is dropped" is read too. Two pairs are refused: a case
 action is a FAIL. A clause whose action the lint cannot read is no error.
   Endings. A criterion owes `outcomes` when its output has `when` or `split`, when it judges a verdict, and when a
 step of its change may end PARTIAL or go on. A list with one value, or without a word of the verdict, is refused.
+  Changes. `_lint_changes` tests the place, the cases and the callers of each change, what a cut or a move keeps, the test of a repair and each used helper. The docstring of `plan_change_rules.py` names each rule.
   Claims. `_lint_claims` tests the evidence of each claim, and the table owes a command, a source or `unverified`.
 A claim with a source and no command owes its `commit` and `date`. A `commit` is `base`, a commit id or a fact, a
 `date` is YYYY-MM-DD, and `unverified` gives a reason of more than one word. A plan file, a file below `Outputs/` or `Reviews/` or
@@ -757,19 +769,32 @@ def _twins(path, up):
             for out in _rows(task, "outputs") if out.get("path") == path]
 
 
-def _home_outputs(change, task):
+def _outputs_named(names, task, up=None):
+    """The outputs that these names of `home` mean: by the path, by the old path of a move or by a part of a split, or by its end."""
+    def spelled(path):
+        return posixpath.normpath(_plain_text(path, up or {}).replace("\\", "/"))
+    outputs = [(out, {spelled(p) for p in (out["path"], out.get("moved_from"), *_split_paths(out)) if _is_text(p)})
+               for out in _rows(task, "outputs") if _is_text(out.get("path"))]
+    whole, wanted = set().union(*(own for _out, own in outputs)), [spelled(name) for name in names if _is_text(name)]
+    return [out for out, own in outputs if any(
+        name in own or (name not in whole and any(f"/{path}".endswith(f"/{name}") for path in own)) for name in wanted)]
+
+
+def _home_outputs(change, task, up=None):
     """The outputs in which a change is made. A task with one output needs no `home`."""
     outputs = [out for out in _rows(task, "outputs") if isinstance(out.get("path"), str)]
     if len(outputs) == 1:
         return outputs
-    home = change.get("home")
-    names = [n for n in home if isinstance(n, str)] if isinstance(home, list) else []
-    paths = {out["path"] for out in outputs}
-    return [out for out in outputs if any(out["path"] == n or (n not in paths and f"/{out['path']}".endswith(f"/{n}")) for n in names)]
+    return _outputs_named(change["home"] if isinstance(change.get("home"), list) else [], task, up)
 
 
 def _is_code(out):
     return isinstance(out.get("path"), str) and path_kind(out["path"]) == "code"
+
+
+def _owes_change(out):
+    """An output that some change explains: an edited, deleted or moved one, or a new code file, unless a command writes it."""
+    return not _has(out, "made_by") and (out.get("action") in ("edit", "delete", "move") or _is_code(out))
 
 
 def _step_named(step, up):
@@ -827,7 +852,7 @@ def _conditional_output(criterion, up):
 
     return any((_has(out, "when") or _has(out, "split"))
                and (names(_rows(out, "holds"))
-                    or names(c for c in _rows(task, "changes") if any(o is out for o in _home_outputs(c, task))))
+                    or names(c for c in _rows(task, "changes") if any(o is out for o in _home_outputs(c, task, up))))
                for out in _rows(task, "outputs"))
 
 
@@ -876,7 +901,7 @@ def _ends_in_part(criterion, up):
     for change in _rows(task, "changes"):
         if alone or change.get("criterion") == name:
             numbers = {change["step"]} if is_int(change.get("step")) else {
-                n for out in _home_outputs(change, task) for n in _writing_steps(out, task, up)}
+                n for out in _home_outputs(change, task, up) for n in _writing_steps(out, task, up)}
             if any(1 <= n <= len(steps) and steps[n - 1].get("fail_status") in ("PARTIAL", "go on") for n in numbers):
                 return True
     return False
@@ -884,17 +909,16 @@ def _ends_in_part(criterion, up):
 
 def _no_single_reader(change, up):
     """No single step reads each file in which the change is made."""
-    paths = [out["path"] for out in _home_outputs(change, up["task"])]
+    paths = [out["path"] for out in _home_outputs(change, up["task"], up)]
     reads = [[str(r.get("path")) for r in _rows(step, "reads")] for step in _rows(up["task"], "steps")]
     return sum(all(any(_same_file(read, path, up) for read in names) for path in paths) for names in reads) != 1
 
 
-def _names_paid_program(task, up):
-    repos = _rows(up.get("config") or {}, "repos")
-    paid = [p for repo in repos for p in _spec_strings(repo.get("paid"))]
-    commands = [r.get("command") for step in _rows(task, "steps") for r in _rows(step, "runs")]
-    commands += [c.get("command") for crit in _rows(task, "criteria") for c in _rows(crit, "checks")]
-    return any(p in command for p in paid for command in _spec_strings(commands))
+def _starts_paid_program(task, up):
+    """A step or a check of the task starts a program of `repos[].paid`, by the same rule as the test of its effects."""
+    from plan_output_rules import _paid_programs
+    rows = [run for step in _rows(task, "steps") for run in _rows(step, "runs")] + [check for crit in _rows(task, "criteria") for check in _rows(crit, "checks")]
+    return any(_is_text(row.get("command")) and _paid_programs(row["command"], row, up.get("config"), {**up, "task": task}) for row in rows)
 
 
 def _postponed_finding(item, up):
@@ -905,12 +929,38 @@ def _postponed_finding(item, up):
     return item.get("kind") == "deferral" and (_has(item, "finding") or bool({"Reviews", Path(str(backlog)).name} & set(folders)))
 
 
+def _plain_text(text, up):
+    """A text with each fact that holds one text or number in place of its citation."""
+    def value(match):
+        given = (_cited(f"fact:{match[1]}", up, {}) or {}).get("value")
+        return str(given) if isinstance(given, str) or is_number(given) else match[0]
+    return re.sub(r"(?<!\{)\{fact:([^{}]+)\}(?!\})", value, text)
+
+
+def _removes(run, name, up):
+    """A command removes a folder itself, or one above it."""
+    if not _is_text(run.get("command")):
+        return False
+    from plan_fields import _spread
+    task, powershell = up["task"], _is_powershell(run, up["task"])
+    base = next((_plain_text(obj["folder"], up) for obj in (run, task) if _is_text(obj.get("folder"))), "")
+    wanted = _file_key(_plain_text(name, up), up)
+    for part in _scan(_spread(run["command"], up), powershell).parts:
+        program = (part.bare or [""])[0].lower()
+        # A script in another language names the folder between quotes, as in `shutil.rmtree('work')`.
+        words = [name for word in _listed(part.bare[1:]) for name in _members(word)] if program in DELETERS else [
+            m[2] for word in part.words for m in re.finditer(r"\b(?:rmtree|rmdir|rmSync)\(\s*(['\"])(.+?)\1", word)]
+        for word in words:
+            keys = {_file_key(_in_folder(folder, word), up) for folder in {part.folder, _in_folder(base, part.folder)}}
+            if not word.startswith("-") and any(_below(wanted, key) is not None for key in keys):
+                return True
+    return False
+
+
 def _unremoved_scratch(take, up):
-    name = str(take.get("name", "")).rstrip("/")
-    commands = [[r.get("command") for r in _rows(step, "runs")] for step in _rows(up["task"], "steps")]
-    removed = [any(name in c and re.search(r"\b(rm|rmdir|rmtree|Remove-Item|unlink)\b", c) for c in _spec_strings(cs))
-               for cs in commands]
-    return take.get("kind") == "scratch" and sum(removed) != 1
+    if take.get("kind") != "scratch" or not _is_text(take.get("name")):
+        return take.get("kind") == "scratch"
+    return sum(any(_removes(run, take["name"], up) for run in _rows(step, "runs")) for step in _rows(up["task"], "steps")) != 1
 
 
 def _gives_verdict(part):
@@ -961,7 +1011,7 @@ _IF_REPEATED = When("the check or its step runs more than once", _repeated)
 _IF_WRITTEN = _is("action", "create", "edit")
 _IF_FOLDER = _both(When("`path` is a folder", lambda o, up: str(o.get("path", "")).endswith("/")), _IF_WRITTEN)
 _IF_NEW_CODE = _both(_is("kind", "add"), When("`home` holds a code file", lambda o, up: any(
-    _is_code(out) for out in _home_outputs(o, up["task"]))))
+    _is_code(out) for out in _home_outputs(o, up["task"], up))))
 _IF_NO_RULE = When("the item is no `rule` whose `check` has a command", lambda o, up: not (
     o.get("kind") == "rule" and isinstance(o.get("check"), dict) and _has(o["check"], "command")))
 _IF_FINDING = When("the item postpones a finding", _postponed_finding)
@@ -1046,10 +1096,8 @@ SCHEMA_2 = {
         "takes": ("[take]", "asked:shared-number"), "steps": ("[step]", ALWAYS), "criteria": ("[criterion]", ALWAYS),
         "claims": ("[claim]",),
         "changes": ("[change]", When("an output without `made_by` is edited, deleted or moved, or is a new code file",
-                                     lambda o, up: any(not _has(out, "made_by") and (
-                                         out.get("action") in ("edit", "delete", "move") or _is_code(out))
-                                         for out in _rows(o, "outputs"))), "asked:untyped-statement"),
-        "effects": ("[effect]", When("a command names a program of `repos[].paid`", _names_paid_program), UNTESTED,
+                                     lambda o, up: any(map(_owes_change, _rows(o, "outputs")))), "asked:untyped-statement"),
+        "effects": ("[effect]", When("a command starts a program of `repos[].paid`", _starts_paid_program), UNTESTED,
                     "check:hidden-spend", "check:hidden-write", "asked:unknown-command"),
         "verdicts": ("[verdict]", When("an output holds a status or a verdict column", _states_verdict),
                      "asked:who-judges"),
@@ -1070,7 +1118,7 @@ SCHEMA_2 = {
         "rows": ("texts", When("`holds` has a `column`", lambda o, up: any(
             p.get("kind") == "column" for p in _rows(o, "holds")))),
         "holds": ("[part]", _both(_IF_WRITTEN, When("the file is no code file in `home` of a change", lambda o, up: not (
-            _is_code(o) and any(out is o for c in _rows(up["task"], "changes") for out in _home_outputs(c, up["task"]))))))},
+            _is_code(o) and any(out is o for c in _rows(up["task"], "changes") for out in _home_outputs(c, up["task"], up))))))},
     "part": {
         "name": ("text", ALWAYS),
         "kind": (("column", "key", "symbol", "status", "item"), When("`name` does not begin with `#`", lambda o, up: (
@@ -1082,7 +1130,7 @@ SCHEMA_2 = {
         "name": ("text", ALWAYS), "freed_in": ("amount", _is("kind", "temp name", "port"), When(
             "not exactly one step removes the scratch folder by a command", _unremoved_scratch))},
     "step": {
-        "text": ("text", ALWAYS), "number": ("int", _IF_STEP_NAMED), "covers": ("texts", UNTESTED),
+        "text": ("text", ALWAYS), "number": ("int", _IF_STEP_NAMED), "covers": ("texts", LINTED, UNTESTED),
         "reads": ("[read]", LINTED, "check:text-read", "asked:left-open"), "checks": ("texts", ASKED),
         "runs": ("[run]", "check:loose-command"), "retries": ("int",),
         "fail_status": (("BLOCKED", "PARTIAL", "go on"),),
@@ -1138,14 +1186,14 @@ SCHEMA_2 = {
     "change": {
         "kind": (CHANGE_KINDS, ALWAYS), "old": ("text", _is_not("kind", "add", "design")),
         "new": ("text", _is_not("kind", "remove")),
-        "after": ("text", _both(_is("kind", "add"), When("`home` names an edited file", lambda o, up: any(
-            out.get("action") == "edit" for out in _home_outputs(o, up["task"]))))),
+        "after": ("text", _both(_is("kind", "add"), When("`home` names an edited or a moved file", lambda o, up: any(
+            out.get("action") in ("edit", "move") and path_kind(out["path"]) != "folder" for out in _home_outputs(o, up["task"], up))))),
         "defect": ("text", _is("kind", "repair")), "design": ("text", UNTESTED),
         "search": ("text", _is_not("kind", "add", "copy", "design", "rename", "change signature")),
         "dismiss": ("[kept path]", UNTESTED),
         "home": ("texts", When("the task has more than one output", lambda o, up: len(_rows(up["task"], "outputs")) > 1)),
         "step": ("int", When("not exactly one step reads each file of `home`", _no_single_reader)),
-        "criterion": ("text", _IF_CRITERIA), "wired_at": ("texts", _is("kind", "design"), _IF_NEW_CODE, ASKED),
+        "criterion": ("text", _IF_CRITERIA), "wired_at": ("texts", _is("kind", "design"), _IF_NEW_CODE, LINTED, ASKED),
         "keeps": ("texts", _is("kind", "copy", "remove", "move", "split", "merge", "shorten", "change member list")),
         "keeps_from": ("text", _given("keeps")),
         "cases": ("[case]", _is("kind", "repair", "design", "change signature", "change setting"), _IF_NEW_CODE,
@@ -1169,6 +1217,11 @@ SCHEMA_2 = {
     "omission": {"name": ("text", ALWAYS), "reason": ("text", ALWAYS)},
 }
 SCHEMA = {1: SCHEMA_1, 2: SCHEMA_2}
+# The keys that the build computes and nobody types, by the kind of object of version 2. `derive` writes them, `load` of
+# `plan_fields.py` refuses one that somebody typed, and `_keys` accepts them. `because` holds the reason of each typed value
+# that differs from the computed one, by its key.
+COMPUTED = {"check": ("kind", "because"), "take": ("cause", "because"), "change": ("because",), "part": ("because",),
+            "item": ("because",), "dependency": ("because",), "case": ("because",)}
 # The ids of the questions in the clauses of version 2. `plan_questions.QUESTIONS` holds a condition for some of them.
 READER_IDS = {clause.partition(":")[2] for keys in SCHEMA_2.values() for _form_of, *clauses in keys.values()
               for clause in clauses if isinstance(clause, str) and clause.startswith("asked:")}
@@ -1233,7 +1286,7 @@ def _keys_2(obj, kind, where, errors, up):
     for k in obj:
         if k in DROPPED.get(kind, ()):
             errors.append(f"{where}: key '{k}' belongs to version 1; version 2 takes {DROPPED[kind][k]}")
-        elif k not in schema:
+        elif k not in schema and k not in COMPUTED.get(kind, ()):
             errors.append(f"{where}: unknown key '{k}' (the keys are {', '.join(schema)})")
     for k, (form, *clauses) in schema.items():
         # Another rule tests a key without a form, so a list of sprints, sessions or tasks may stand empty here.
@@ -1350,15 +1403,17 @@ def _found_config(root):
     return load_render_config(config_loader.find_config_upward(Path(root), stop_at=Path(root)))
 
 
-def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=None, notes=None, design_parts=False):
+def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=None, notes=None, design_parts=False, *, shared=None):
     """Return a list of error strings; an empty list means the spec obeys the schema of its version.
 
     `config` is the loaded project config. Without it a version 2 spec reads the config below `project_root`.
     With neither one, the rules that need the config do not run. Without `project_root` no version 2 rule
     looks for a file on disk. `notes` is a list that receives each line that is no error. With `design_parts` a
     design part that no item and no change names is an error. Set it when the spec holds the changes of all tasks.
+    `shared` is the dict that a build also gives to `resolve`, `edges` and `to_core` of `plan_fields.py`, so one index serves them all.
 
-    The lint writes one value into the spec: the outcome `no answer` of each version 2 gate that has none.
+    The lint changes two things in the spec. Each version 2 gate without the outcome `no answer` receives it, and each entry of
+    `depends_on` that `edges` of `plan_fields.py` finds itself goes, with a line in `notes`.
     """
     errors, site = [], None
     version = _version(spec, 1, "plan", errors)
@@ -1366,18 +1421,26 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
         return errors
     if version == 1 and notes is not None:
         notes.append("the spec is read as version 1, so no rule of version 2 runs on its plan")
-    if version == 2 or any(se.get("spec_version") == 2 for sp in (_rows(spec, "sprints") if isinstance(spec, dict) else [])
-                           for se in _rows(sp, "sessions")):
+    late = version == 1 and any(se.get("spec_version") == 2 for sp in (_rows(spec, "sprints") if isinstance(spec, dict) else [])
+                                for se in _rows(sp, "sessions"))
+    if version == 2 or late:
         if config is None and project_root:
             config = _found_config(project_root)
         _lint_repos(config, errors)
         site = Site(Path(project_root) if project_root else None, _plan_folder(spec, config), [])
-    up = {"config": config}
+    up = {"config": config, "notes": notes, "design_parts": design_parts, "texts": {}, "search": shared}
     root = Path(project_root) if project_root else Path.cwd()
     opt = optional_headings(templates_dir)
-    if not _keys(spec, "plan", "plan", errors, version, up):
+    # The merged spec of an old plan holds the facts and items of its new sessions.
+    added = {key: spec[key] for key in ("facts", "items") if key in spec} if late else {}
+    if not _keys({key: value for key, value in spec.items() if key not in added} if added else spec, "plan", "plan", errors, version, up):
         return errors
     up.update(plan=spec, site=site)
+    for key, value in added.items():
+        _form(value, key, SCHEMA_2["plan"][key][0], "plan", errors, up)
+        errors.extend(f"{at}: 'id' is {row['id']}, and a plan of version 1 holds only the {key} of its sessions of version 2, such as "
+                      f"S01-02.{row['id']}. Type this one in the fields file of its session"
+                      for at, row in _located(spec, key, "plan") if _is_text(row.get("id")) and not re.match(r"S\d{2,}-\d{2,}\.", row["id"]))
     if not ABBREV_RE.match(str(spec["abbrev"])):
         errors.append(f"plan: 'abbrev' must be 2-6 of A-Z and 0-9, letter first, got {json.dumps(spec['abbrev'])}")
     elif version == 2 and (other := _other_plan(spec, config)):
@@ -1399,7 +1462,12 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
         _lint_facts(spec, errors, site)
         _lint_design(spec, errors, site, design_parts, config)
         _lint_items(spec, errors, site, notes)
+        _lint_dependencies(spec, errors, up, notes)
         _lint_commands(spec, "plan", "plan", errors, _citations(spec), up)
+    elif added:
+        _lint_facts(spec, errors, site)
+        _lint_items(spec, errors, site, notes)
+        _lint_commands(added, "plan", "plan", errors, _citations(spec), up)
     _lint_empty(spec, errors, version)
     numbers = {s["number"] for s in spec["sprints"] if isinstance(s, dict) and is_int(s.get("number"))}
     _pairs(spec, numbers, errors)
@@ -1438,7 +1506,9 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
 
 
 def _lint_tasks(tasks, ew, opt, root, errors, version, up):
+    from plan_lint_rules import drop_order, explained_order
     seen, task_numbers = set(), set()
+    explained = explained_order(tasks, ew, up) if version == 2 else []
     task_files, statuses = _on_disk(up["folder"], NUMBERED_TASK_RE), _recovery_statuses(up["folder"])
     for ti, t in enumerate(tasks):
         tw = f"{ew}.task[{ti}]"
@@ -1486,6 +1556,7 @@ def _lint_tasks(tasks, ew, opt, root, errors, version, up):
             _lint_steps(t, tw, errors, up)
             _lint_effects(t, tw, errors, up)
             _lint_criteria(t, tw, errors, around)
+            _lint_changes(t, tw, errors, {**around, "task": t})
             _lint_claims(t, tw, errors, up)
             _lint_verdicts(t, tw, errors, up)
             _lint_commands(t, "task", tw, errors, _citations(up["plan"], t), {**up, "task": t})
@@ -1509,6 +1580,15 @@ def _lint_tasks(tasks, ew, opt, root, errors, version, up):
                 _lint_rc_row(row, f"{tw}.required_context[{ri}]", root, errors)
             if len(errors) == found:
                 _lint_cross_sprint_refs(t, tw, errors)
+    if explained:
+        drop_order(explained, up["notes"])
+
+
+def _lint_changes(task, where, errors, up):
+    """The changes of one version 2 task: where each one is made, which examples prove it and who calls what is new."""
+    from plan_change_rules import CHANGE_RULES
+    for _name, rule in CHANGE_RULES:
+        rule(task, where, errors, up)
 
 
 # What the rules of version 2 know of the files: the project root, or None; the folder that the build writes the plan
@@ -1739,9 +1819,9 @@ def _same_file(one, other, up):
 
 
 def _fact_ids(plan, task, *kinds):
-    """The ids of the facts of these kinds, or of each kind. A version 1 plan holds no facts, so there each id counts
-    that the task cites."""
-    if plan.get("spec_version") != 2:
+    """The ids of the facts of these kinds, or of each kind. A version 1 plan holds only the facts of its new sessions, and
+    without any of them each id counts that the task cites."""
+    if plan.get("spec_version") != 2 and "facts" not in plan:
         return {name for text in _spec_strings(task or {}, skip=None) for name in re.findall(r"\{fact:([^{}]+)\}", text)}
     return {fact["id"] for fact in _rows(plan, "facts") if _is_text(fact.get("id")) and (not kinds or fact.get("kind") in kinds)}
 
@@ -1779,7 +1859,7 @@ def _lint_sizes(task, where, errors, up):
                               f"number of bytes{f', and of {named} {fault}' if fault else ''}, got {_quoted(adds)}")
             elif not share:
                 for kind in ("split", "merge"):
-                    if any(c.get("kind") == kind and any(o is out for o in _home_outputs(c, task)) for c in _rows(task, "changes")):
+                    if any(c.get("kind") == kind and any(o is out for o in _home_outputs(c, task, up)) for c in _rows(task, "changes")):
                         errors.append(f"{at}: 'adds_bytes' must be a share, such as 0.5 x <path>, because a change of the kind "
                                       f"{kind} follows the size of its input, got {_quoted(adds)}")
         if _is_text(cap):
@@ -2202,7 +2282,7 @@ def _writing_steps(out, task, up):
     """The numbers of the steps that write an output: by its changes, else by the reads, else by its parts."""
     steps = _rows(task, "steps")
     changed = {c.get("step") for c in _rows(task, "changes")
-               if is_int(c.get("step")) and any(o is out for o in _home_outputs(c, task))}
+               if is_int(c.get("step")) and any(o is out for o in _home_outputs(c, task, up))}
     reading = {k for k, step in enumerate(steps, 1) if any(
         _is_text(r.get("path")) and _same_file(r["path"], out["path"], up) for r in _rows(step, "reads"))}
     parts = {source[0] for part in _rows(out, "holds") if (source := _step_of(part))}
@@ -2324,6 +2404,8 @@ SHELL_NAME_RE = re.compile(
     "HOME|PATH|PWD|OLDPWD|SHELL|IFS|RANDOM|SECONDS|LINENO|REPLY|PPID|UID|EUID|HOSTNAME|OSTYPE|HOSTTYPE|MACHTYPE|BASH|BASHPID|"
     "BASH_SOURCE|BASH_VERSION|BASH_REMATCH|FUNCNAME|OPTARG|OPTIND|PIPESTATUS|EPOCHSECONDS|EPOCHREALTIME|_|"
     "(?i:null|true|false|args|input|this|LASTEXITCODE|PSScriptRoot|PSVersionTable)")
+# The variables of the temp folder and of the profile, which the host sets. PowerShell reads them behind `$env:` only.
+HOST_NAME_RE = re.compile("TMPDIR|TEMP|TMP|LOCALAPPDATA|APPDATA|USERPROFILE")
 ASSIGN_RE = re.compile(r"([A-Za-z_]\w*)(?:\[[^\[\]]*\])?\+?=")
 _SEARCHES = ("grep", "egrep", "fgrep", "zgrep", "rg")
 
@@ -2434,9 +2516,12 @@ SHELL_WRAPPERS = {
     "env": _valued("uCP", "unset|chdir"), "command": None, "exec": _valued("a"), "nohup": None, "nice": _valued("n", "adjustment"),
     "timeout": _valued("sk", "signal|kill-after"), "time": _valued("fo", "format|output"),
     "xargs": _valued("adEILnPs", "arg-file|delimiter|max-args|max-chars|max-lines|max-procs|process-slot-var"),
+    "setsid": None, "stdbuf": _valued("ioe", "input|output|error"), "winpty": None, "unbuffer": None, "ionice": _valued("cnpPu", "class|classdata"), "doas": _valued("uC"),
 }
 SHELLS = {"bash", "sh", "zsh", "dash", "pwsh", "powershell"}
 SHELL_VALUES = _valued("oO", "rcfile|init-file")
+# The commands of PowerShell that run a text.
+TEXT_RUNNERS = {"iex", "invoke-expression"}
 # The options of PowerShell with a value behind them. Each may be cut short.
 POWERSHELL_VALUES = re.compile(r"-(?:ex\w*|ep|w\w*|v\w*|inp\w*|if|o\w*|config\w*|cus\w*|ps\w*|se\w*)")
 # The options of a wrapper and of a program that name the folder in which the command works. `-C` of git stands in `_bare_words`.
@@ -2477,16 +2562,104 @@ BRACE_RE = re.compile(r"(?i:env):(?P<outer>\w+)\}|(?P<name>[A-Za-z_]\w*)(?P<defa
 
 
 class Word(str):
-    """A word as the program gets it, without its quotes. `outer` has `$()` for each substitution and 0 for arithmetic."""
+    """A word as the program gets it, without its quotes. `outer` has `$()` for each substitution and 0 for arithmetic.
 
-    def __new__(cls, text, outer=None):
+    `marks` is None, or it holds `text` and `outer` once more with NUL in place of each sign that a quote or a backslash
+    protects or a variable gives. A word has it where a brace of bash or a comma of PowerShell may part it.
+    """
+
+    def __new__(cls, text, outer=None, marks=None):
         word = super().__new__(cls, text)
         word.outer = text if outer is None else outer
+        word.marks = marks
         return word
 
     @property
     def live(self):
         return "$()" in self.outer and self.outer != self
+
+
+# A word whose brace lists give more names than this stays one word.
+MOST_NAMES = 1000
+RANGE_RE = re.compile(r"\{(?:(-?\d{1,9})\.\.(-?\d{1,9})|([A-Za-z])\.\.([A-Za-z]))(?:\.\.(-?\d{1,9}))?\}")
+
+
+def _expanded(word):
+    """The words for which a word of bash with `{x,y}` or `{1..3}` stands. A quoted brace, `${name}` and `{x}` stand for themselves."""
+    if word.marks is None:
+        return [word]
+    try:
+        pairs = zip(_brace_names(word, word.marks[0]), _brace_names(word.outer, word.marks[1]), strict=True)
+    except OverflowError:
+        return [Word(word, word.outer)]
+    return [Word(text, outer) for text, outer in pairs if text] or [Word(word, word.outer)]
+
+
+def _brace_names(text, marks):
+    """The names for which a text stands. More than `MOST_NAMES` of them end in an OverflowError, so no caller sees a part of them."""
+    start = marks.find("{") if marks.count("{") <= 20 else -1
+    while start >= 0:
+        depth, cuts, end = 0, [start], None
+        for k in range(start, len(marks)):
+            depth += {"{": 1, "}": -1}.get(marks[k], 0)
+            if depth == 0:
+                end = k
+                break
+            if depth == 1 and marks[k] == ",":
+                cuts.append(k)
+        if end is not None:
+            ranged, names = RANGE_RE.fullmatch(marks, start, end + 1), []
+            if len(cuts) > 1:
+                names = [name for a, b in pairwise([*cuts, end]) for name in _brace_names(text[a + 1:b], marks[a + 1:b])]
+            elif ranged:
+                names = _range_names(ranged)
+            if names:
+                tails = _brace_names(text[end + 1:], marks[end + 1:])
+                if len(names) * len(tails) > MOST_NAMES:
+                    raise OverflowError
+                return [text[:start] + name + tail for name in names for tail in tails]
+        start = marks.find("{", start + 1)
+    return [text]
+
+
+def _range_names(found):
+    """The members of `{1..3}`, `{01..10}` or `{a..e..2}`."""
+    first, last, letter, end, step = found.groups()
+    one, two = (ord(letter), ord(end)) if letter else (int(first), int(last))
+    step = max(abs(int(step or 1)), 1)
+    if abs(two - one) // step >= MOST_NAMES:
+        raise OverflowError
+    numbers = range(one, two + 1, step) if one <= two else range(one, two - 1, -step)
+    if letter:
+        return [chr(number) for number in numbers]
+    width = max(len(first), len(last)) if any(re.match(r"-?0\d", side) for side in (first, last)) else 0
+    return [f"{number:0{width}d}" for number in numbers]
+
+
+def _listed(words):
+    """The words of a command of PowerShell in which each list is one word, as in `out1, out2`. In bash a comma is a letter."""
+    found = []
+    for word in words:
+        marks = getattr(word, "marks", None)
+        before = getattr(found[-1], "marks", None) if found else None
+        if (before and before[0].endswith(",")) or (found and marks and marks[0].startswith(",")):
+            last = found.pop()
+            before, marks = (own or ("\0" * len(one), "\0" * len(getattr(one, "outer", one))) for own, one in ((before, last), (marks, word)))
+            word = Word(str(last) + word, getattr(last, "outer", last) + getattr(word, "outer", word), (before[0] + marks[0], before[1] + marks[1]))
+        found.append(word)
+    return found
+
+
+def _members(word):
+    """The members of a list of PowerShell that stands in one word."""
+    marks = getattr(word, "marks", None)
+    if not marks or "," not in marks[0]:
+        return [word]
+
+    def pieces(text, own):
+        cuts = [-1, *(k for k, sign in enumerate(own) if sign == ","), len(own)]
+        return [text[a + 1:b] for a, b in pairwise(cuts)]
+    return [Word(text, outer) for text, outer in zip(pieces(word, marks[0]), pieces(word.outer, marks[1]), strict=True) if text]
 
 
 class CommandList:
@@ -2506,7 +2679,7 @@ class CommandList:
 class Part:
     """One simple command.
 
-    `words` are its words, and `typed` holds the redirects between them too. `redirects` holds [sign, target], where the
+    `words` are its words, with each brace list of bash expanded, and `typed` holds them as they were typed, with the redirects. `redirects` holds [sign, target], where the
     target of a here-document is its text. `bare` starts at the program, and `front` holds the wrappers and the options
     of git before it. `plain` is `bare` without the options that name a folder. `list` and `place` say which entry of
     which `CommandList` it is, where a word that closes a compound command stands beside the whole one, and `head` that
@@ -2603,7 +2776,8 @@ class _Scanner:
                 part.redirects.append([sign, word])
                 sign = ""
             else:
-                part.words.append(word)
+                sets = ASSIGN_RE.match(word) and all(ASSIGN_RE.match(own) for own in part.words)
+                part.words += [word] if self.powershell or test or sets else _expanded(word)
                 test = (leading and word == "[[") or (test and word != "]]")
                 leading = leading and word in SHELL_KEYWORDS
         self.end(part, opened, "\n", base)
@@ -2611,7 +2785,7 @@ class _Scanner:
 
     def word(self, first=False):
         """One word. `first` says that it opens a command, where PowerShell sets a variable."""
-        start, text, outer = self.at, [], []
+        start, text, outer, plains, parted = self.at, [], [], [], False
         windows = self.powershell or WINDOWS_RE.match(self.text, start)  # outside quotes, the backslash of a Windows path separates folders
         while self.at < len(self.text):
             plain = PLAIN_RE.match(self.text, self.at)
@@ -2619,6 +2793,7 @@ class _Scanner:
             if plain:
                 self.at = plain.end()
                 piece = plain[0], plain[0]
+                parted = parted or ("," if self.powershell else "{") in plain[0]
             elif char == "'":
                 piece = self.single(self.at + 1)
             elif char == '"':
@@ -2643,7 +2818,9 @@ class _Scanner:
                 piece = char, char
             text.append(piece[0])
             outer.append(piece[1])
-        return Word("".join(text), "".join(outer))
+            plains.append(plain is not None)
+        marks = tuple("".join(one if plain else "\0" * len(one) for one, plain in zip(own, plains, strict=True)) for own in (text, outer)) if parted else None
+        return Word("".join(text), "".join(outer), marks)
 
     def single(self, start, form=None):
         """The text between single quotes. An open quote stays in the word, which then runs to the end of the text."""
@@ -2730,7 +2907,7 @@ class _Scanner:
             return
         elif name:
             self.uses.append(name)
-        elif outer.upper() not in self.exported and not SHELL_NAME_RE.fullmatch(outer.upper()):
+        elif outer.upper() not in self.exported and not any(names.fullmatch(outer.upper()) for names in (SHELL_NAME_RE, HOST_NAME_RE)):
             self.uses.append(outer)
 
     def brace(self, quoted, first):
@@ -2931,7 +3108,8 @@ class _Scanner:
         kept = self.place, self.begun, self.script, self.nested, self.quiet, self.list, self.powershell
         self.place = self.begun = ((part.folder,), "", False)
         self.script, self.nested, self.quiet, self.list = self.new_script(), False, True, CommandList()
-        self.powershell = self.powershell and part.bare[0].lower() in ("pwsh", "powershell")
+        # `cmd` reads a backslash as PowerShell does, as the sign between two folders.
+        self.powershell = part.bare[0].lower() == "cmd" or (self.powershell and part.bare[0].lower() in ("pwsh", "powershell", *TEXT_RUNNERS))
         self.depth += self.RUNS
         self.within(text, self.commands)
         self.depth -= self.RUNS
@@ -2966,7 +3144,7 @@ def _scan(command, powershell=False):
     The walk knows escapes, a backslash at a line end, the quotes, `$(...)`, backticks, `<(...)`, `${...}`, `$((...))`,
     `((...))`, `[[...]]`, arrays, comments and here-documents, each in the others. The commands of a substitution stand
     beside the others, and those between double quotes or in a here-document form a script of their own. So do the texts
-    that `bash -c`, `pwsh -Command`, `eval`, or a shell with a here-document or `<<<` runs.
+    that `bash -c`, `pwsh -Command`, `cmd /c`, `eval`, `iex`, or a shell with a here-document or `<<<` runs.
 
     An open sign runs to the end of the text, and an open quote stays in its word. No text raises an error. Left out are
     the text that a pipe or a file gives to a shell, an encoded PowerShell command, the here-strings of PowerShell and,
@@ -3116,6 +3294,13 @@ def _script_of(bare):
     program, rest = (bare or [""])[0].lower(), deque(bare[1:])
     if program == "eval":
         return " ".join(word.outer for word in rest), False
+    if program in TEXT_RUNNERS:
+        return " ".join(word.outer for word in rest if not re.fullmatch(r"-c\w*", word, re.IGNORECASE)) or None, False
+    if program == "cmd":  # Git Bash writes `//c`
+        while rest and re.fullmatch(r"//?[A-Za-z](?::\w+)?", rest[0]):
+            if rest.popleft().lower().strip("/") in ("c", "k"):
+                return " ".join(word.outer for word in rest) or None, False
+        return None, False
     if program not in SHELLS:
         return None, False
     if program in ("pwsh", "powershell"):
@@ -3440,11 +3625,13 @@ def _lint_shell(typed, kind, where, errors, up, powershell=False):
 def _lint_command(row, kind, where, errors, known, up):
     """One typed command, by its text alone: the slots, the variables, the program and the expected count.
 
-    `kind` is the kind of its object in `SCHEMA_2`. `known` holds the citations that a brace may name. `up` holds
-    the objects around it, with "task" and "step" when the command stands in one.
+    `kind` is the kind of its object in `SCHEMA_2`. `known` holds the citations that a brace may name, and a check or a run
+    of a task may name `{base}` too. `up` holds the objects around it, with "task" and "step" when the command stands in one.
     """
     from lint_verification_gates import _holds_slot
     typed, powershell = row["command"], _is_powershell(row, up.get("task"))
+    if kind in ("check", "run") and up.get("task"):
+        known = {*known, "base"}  # the run writes the base commit into `{base}`
     command = re.sub(r"(?<!\$)\{([^{}]*)\}", lambda m: "x" if m[1] in known else m[0], typed)
     unknown = re.search(r"(?<!\$)\{(?:fact|claim):[^{}]*\}", command)
     if unknown:
@@ -3455,6 +3642,10 @@ def _lint_command(row, kind, where, errors, known, up):
         errors.append(f"{where}: 'command' holds a word that is only `...`: {_quoted(typed)}")
     scan = _scan(command, powershell)
     names = scan.names | {name.removeprefix("fact:") for name in known if name.startswith("fact:")}
+    # `derive` writes the text of a `text` fact into the command, and this text may read a variable.
+    names |= {name for fact in _rows(up["plan"], "facts") if fact.get("kind") == "text" and _is_text(fact.get("value"))
+              for name in re.findall(r"\$\{?(?:(?i:env):)?([A-Za-z_]\w*)", fact["value"])}
+    names |= {name for name in scan.uses if not powershell and HOST_NAME_RE.fullmatch(name)}
     errors.extend(f"{where}: 'command' uses ${name}, which neither the command nor a fact sets: {_quoted(typed)}"
                   for name in dict.fromkeys(scan.uses) if name not in names and not SHELL_NAME_RE.fullmatch(name))
     word = _program(command, powershell)
@@ -4207,7 +4398,7 @@ def _lint_executed(task, where, errors, up):
         endings = out["endings"] if path.endswith("/") and _is_texts(out.get("endings")) else [Path(path).suffix]
         if not EXECUTED & {ending.lower() for ending in endings}:
             continue
-        changes = [change for change in _rows(task, "changes") if any(o is out for o in _home_outputs(change, task))]
+        changes = [change for change in _rows(task, "changes") if any(o is out for o in _home_outputs(change, task, up))]
         serves = {row.get("criterion") for row in [*_rows(out, "holds"), *changes] if _is_text(row.get("criterion"))}
         parts = [str(name).split("(")[0].strip() for name in [*(p.get("name") for p in _rows(out, "holds")), *(c.get("new") for c in changes)]
                  if _is_text(name)]
@@ -4241,21 +4432,53 @@ def _lint_executed(task, where, errors, up):
 
 def _lint_criteria(task, where, errors, up):
     """The criteria of a version 2 task: the evidence of each check, the full lists and the accepted endings."""
+    from plan_lint_rules import earlier_state, searched_texts, stored_values
     up = {**up, "task": task}
     for at, criterion in _located(task, "criteria", where):
         for spot, check in _located(criterion, "checks", at):
             _lint_check(check, spot, errors, up, criterion)
+            searched_texts(check, spot, errors, up)
+            earlier_state(check, spot, errors, {**up, "criterion": criterion})
         _lint_members(criterion, at, errors, up)
         _lint_endings(criterion, at, errors, up)
         if _is_text(criterion.get("static_because")) and len(criterion["static_because"].split()) < 2:
             errors.append(f"{at}: 'static_because' must say why nothing can run the output, such as \"No database stands on this machine\", got "
                           f"{_quoted(criterion['static_because'])}")
+        if _is_all_absence(criterion, up):
+            errors.append(f"{at}: each check expects `empty`, `not`, 0 or an upper limit, which an empty file and a wrong path meet too. Add a "
+                          "check that something is present, such as `>= 1` or `has \"<text>\"`")
+    # A criterion with the strength `report` refuses nothing, and before `derive` a check has no kind.
+    checks = [(criterion, check) for criterion in _rows(task, "criteria") for check in _rows(criterion, "checks")]
+    if _rows(task, "outputs") and checks and all(_has(check, "kind") for _criterion, check in checks) and not any(
+            check["kind"] == "work" and criterion.get("strength") != "report" for criterion, check in checks):
+        errors.append(f"{where}: each check of the task passes on the tree that the task receives, so its gates pass with no work done. Add a check "
+                      "with `fails_on: today`, in a criterion that is no `report`")
     _lint_executed(task, where, errors, up)
+    stored_values(task, where, errors, up)
     for at, change in _located(task, "changes", where):
         own = _own_evidence(change["keeps_from"], task, up) if _is_text(change.get("keeps_from")) else None
         if own:
             errors.append(f"{at}: 'keeps_from' names the work of the task itself, because {own}. Name a source outside the task, or "
                           f"`<path> <part> at <commit>`, got {_quoted(change['keeps_from'])}")
+
+
+def _is_all_absence(criterion, up):
+    """Each check of a criterion expects that something is absent or small, and none that something is there.
+
+    `exit 0` beside `not` or a limit says that the program ran through. Beside an empty result, and alone with another code, it says no more.
+    """
+    def nothing(entry):
+        form = re.fullmatch(r"[<>]?= (?:0+(?:\.0+)?|\{((?:fact|claim):[^{}]+)\})", entry)
+        return entry == "empty" or bool(form and (not form[1] or _cites_zero(form[1], up, up["task"])))
+
+    def absent(check):
+        entries = [entry.strip() for entry in _spec_strings(check.get("expect"))]
+        results = [entry for entry in entries if not re.fullmatch(r"exit \d+", entry)]
+        small = [entry for entry in results if not nothing(entry)]
+        return bool(results) and all(re.match(r"not\b|<=", entry) for entry in small) and not (small and "exit 0" in entries)
+
+    checks = _rows(criterion, "checks")
+    return bool(checks) and all(map(absent, checks))
 
 
 def _lint_check(check, where, errors, up, criterion):
@@ -4525,6 +4748,23 @@ def _lint_items(spec, errors, site, notes):
             _lint_reason(item, at, errors, site, notes)
 
 
+def _lint_dependencies(spec, errors, up, notes):
+    """What another plan must deliver: a result that a command can meet, tasks that exist, and one state in each entry."""
+    own = f"{spec.get('abbrev')}{'-META' if spec.get('meta') else ''}"
+    for at, row in _located(spec, "dependencies", "plan"):
+        for entry in row["expect"] if _is_texts(row.get("expect")) else []:
+            if not EXPECT_RE.fullmatch(entry.strip()):
+                errors.append(f"{at}: 'expect' must hold entries such as `exit 0`, `>= 1`, `empty` or `has \"<text>\"`, which the output of "
+                              f"'command' can meet, got {_quoted(entry)}")
+        for name in row["tasks"] if _is_texts(row.get("tasks")) else []:
+            form = TASK_ID_RE.fullmatch(name.strip())
+            if not form or name.strip().rpartition("-S")[0] != own or not _knows_task(tuple(map(int, form.groups())), up):
+                errors.append(f"{at}: 'tasks' names {name}, which is no task of this plan")
+        needs = re.sub(r"`[^`]*`|\"[^\"]*\"", "Q", row["needs"]) if _is_text(row.get("needs")) else ""
+        if notes is not None and re.search(r",\s|\band\b", needs, re.IGNORECASE):
+            notes.append(f"{at}: 'needs' may join two states: {_quoted(row['needs'])}. Write one entry for each state, with a 'command' of its own")
+
+
 def _lint_reason(item, where, errors, site, notes):
     """Look for the quoted words of `reason_from` in the named file, and note them beside the reason."""
     form = re.fullmatch(r'([^\s"][^"]*?)\s+"(.*\S.*)"', item["reason_from"].strip(), re.DOTALL)
@@ -4644,16 +4884,18 @@ def _lint_design(spec, errors, site, design_parts, config=None):
                        + (". When no rule wins, write `none because <reason>` behind `wins:`" if WINS_RE.fullmatch(line) else "")
                        for line in _answer_lines(one.answers.get(name, "")) if not any(words in line for words in quotes)]
         if design_parts:
-            def of_this(path, one=one):
-                return _on_disk_same(root, path, one.path) or bool(one.answers_for) and any(
-                    _on_disk_same(folder, path, one.answers_for, root) for folder in (root, (root / one.path).parent))
-
-            named = {_heading_words(part) for path, part in sources if part.lstrip().startswith("#") and of_this(path)}
+            named = {_heading_words(part) for path, part in sources if part.lstrip().startswith("#") and _is_design(root, one, path)}
             # A name that two parts bear says of neither one that a task builds it.
-            named |= {heading for path, heading in named_by if (of_this(path) if path else names.count(heading) == 1)}
+            named |= {heading for path, heading in named_by if (_is_design(root, one, path) if path else names.count(heading) == 1)}
             errors += [f"plan.design: {one.path}#{part.name}: no item names this part in `source.part` and no change names it in `design`, "
                        "so no task builds it. Name it by its path and its heading" for part in one.parts
                        if part.name not in named and not any(words in _flat(part.text) for words in quotes)]
+
+
+def _is_design(root, design, path):
+    """A path names a design file, or the design to which this file holds the answers."""
+    return _on_disk_same(root, path, design.path) or bool(design.answers_for) and any(
+        _on_disk_same(folder, path, design.answers_for, root) for folder in (root, (root / design.path).parent))
 
 
 def _on_disk_same(folder, path, other, root=None):

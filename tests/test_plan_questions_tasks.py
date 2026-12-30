@@ -749,9 +749,10 @@ def test_a_product_name_is_no_record_of_a_program(project):
 
 # --- The registry as a whole ---
 
-SPEC_IDS = {"uncovered-source", "source-says", "other-branch", "destructive", "no-gate", "agent-tier"}
+SPEC_IDS = {"uncovered-source", "source-says", "other-branch", "destructive", "no-gate", "agent-tier", "absent-fields"}
 TASK_IDS = {"full-list", "endings", "go-on-values", "who-judges", "data-steps", "left-open", "untyped-statement", "read-size", "true-of-target",
-            "unknown-command", "shared-number", "must-stay", "who-reads", "who-updates"}
+            "unknown-command", "shared-number", "must-stay", "who-reads", "who-updates", "absent-fields", "rule-binds", "whole-item", "fact-moved",
+            "like-neighbor", "branches", "rollback", "described-where", "roster"}
 
 
 def test_the_registry_names_each_question_about_the_spec_and_the_tasks_once():

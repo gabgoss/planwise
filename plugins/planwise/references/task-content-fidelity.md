@@ -121,7 +121,7 @@ Fix: Measure with measure_files.py and write the numeric value per references/ta
 >
 > ## Notes for Agent
 > - Notebook measured at {K} KiB → ~{T}K tokens (notebook ratio, cleared file).
->   Subagent budget: ~{task_T}K + 54K overhead = ~{total_T}K, well within 200K.
+>   Subagent budget: ~{task_T}K + {start_K}K start cost (54K until measured) = ~{total_T}K, well within 200K.
 > ```
 >
 > Content-class ratio guide (Claude 5 family — Opus, Sonnet and Fable share
@@ -589,7 +589,7 @@ A row can cite a file that an earlier task of the same session produces. The fil
 Give that row the Role cell `READ (plan-time estimate)`. Older plans mark such a row with the word `projected`, the legacy spelling that readers still accept. Never write a split or HALT threshold against its figure. A runner that halts to ask has already spent its dispatch. The orchestrator re-measures before dispatch (`agent-orchestration-delegated-Part-2-DispatchMechanicsAndReturns.md` §1.19) and decides from three measured numbers:
 
 - the input bytes of the cited files
-- the dispatched model's window, less the `--doctor` rule surface and the ~54K overhead
+- the dispatched model's window, less the `--doctor` rule surface and the start cost (about 54K until measured)
 - the expected size of the output
 
 > [!constraint] A threshold against an estimated size is a guess

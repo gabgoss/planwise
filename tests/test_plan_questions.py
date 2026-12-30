@@ -1045,7 +1045,7 @@ def test_the_questions_about_the_spec_stay_silent_in_a_plan_of_version_1(project
     project(PRUNE_DESIGN)
     project(WISHES, "wishes.md")
     spec = dict(risky(), items=[item("D1", BRANCH)], requirements="wishes.md")
-    assert {ask.id for ask in pq.owed(spec, "spec", config={})} == {"uncovered-source", "other-branch", "destructive", "no-gate"}
+    assert {ask.id for ask in pq.owed(spec, "spec", config={})} == {"uncovered-source", "other-branch", "destructive", "no-gate", "absent-fields"}
     assert pq.owed(dict(spec, spec_version=1), "spec", config={}) == []
     spec["sprints"][0]["sessions"][0]["spec_version"] = 2
     assert {ask.id for ask in pq.owed(dict(spec, spec_version=1), "spec", config={})} == {"destructive", "no-gate"}

@@ -3,8 +3,20 @@
 
 Usage: ``turn_estimate.py <task file>...``
 
-The formula exists here only. The derived count is (Output paths x 2) + Required
-Context rows + verification commands, each counted from the task file:
+The formula exists here only. When a fields copy stands beside the task file and holds the
+task, the count comes from its fields, and the typed numbers of the header line do not count:
+
+* reads -- the files or parts of files that the steps read, each one once.
+* edits -- one for each file in `home` of a change, and one for each output that no change
+  names and no command makes.
+* runs -- the commands of the steps, each one as often as its `times` says.
+* checks -- the checks of the runner in the blocks before and after the work, each one as
+  often as its `repeats` says. A check of a paid, live or run-once step runs in that step only.
+
+One dispatch ends after each step that `stops` names before the last step.
+
+Without such a copy the derived count is (Output paths x 2) + Required Context rows +
+verification commands, each counted from the task file:
 
 * E -- the distinct paths named in code spans on the first unfenced
   ``**Output:**`` line, as the dispatch preflight reads them. HTML comments are
@@ -18,7 +30,7 @@ Context rows + verification commands, each counted from the task file:
   that keeps a quote open, ends in a backslash, a pipe or ``&&``, or opens a
   heredoc takes the lines that belong to it.
 
-The author adds what the file cannot show on one header line::
+There the author adds what the file cannot show on one header line::
 
     **Turn estimate:** derived count + about <extra> tool calls, in <D> dispatch(es)
 
@@ -31,13 +43,14 @@ error, because its extra calls would be lost.
 The limit is the ``maxTurns`` of the dispatched agent. A task is over when its
 total per dispatch is above 80 percent of it.
 
-Exit 0 when every file is OK, 1 when any is over, and 2 when a file, its
+Exit 0 when every file is OK, 1 when any is over, and 2 when a file, its fields copy, its
 estimate line or the limit is unreadable. The error for an unreadable estimate
 line prints the limit and its 80 percent figure too.
 
 Cannot see: batched commands and scripted writes, which make the derived count
 run high; a dispatch split worded another way; an estimate written in free prose
-away from a line that starts ``Turn estimate:``.
+away from a line that starts ``Turn estimate:``. In a fields copy: a check that a step
+runs beside the two blocks.
 """
 
 from __future__ import annotations
@@ -208,8 +221,65 @@ def _command_count(lines: list[str]) -> int:
     return count
 
 
-def derived_terms(lines: list[str]) -> tuple[int, int, int]:
-    """(Output paths, Required Context rows, verification commands) of a task file."""
+def _times(row: dict, key: str) -> int:
+    """How often a run or a check is expected to run. A missing or wrong number counts as 1."""
+    count = row.get(key)
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 1
+
+
+def _field_terms(task: dict) -> tuple[int, int, int, int]:
+    """(reads, edits, runs, checks) from the fields of a task."""
+    from scaffold_plan import _home_outputs, _once, _outputs_named, _rows, _split_paths
+
+    def files(out: dict, change: dict) -> int:
+        """The files of an output that a change edits: each part of a split that `home` names, else the one file."""
+        names = change["home"] if isinstance(change.get("home"), list) else []
+        parts = [{"path": part} for part in _split_paths(out)]
+        return max(len(_outputs_named(names, {"outputs": parts})), 1)
+
+    steps, changes = _rows(task, "steps"), _rows(task, "changes")
+    reads = {(str(read.get("path")), str(read.get("part"))) for step in steps for read in _rows(step, "reads")}
+    homes = [_home_outputs(change, task) for change in changes]
+    edits = sum(sum(files(out, change) for out in home) or 1 for change, home in zip(changes, homes, strict=True))
+    named = {id(out) for home in homes for out in home}
+    written = [out for out in _rows(task, "outputs") if id(out) not in named and not out.get("made_by")]
+    runs = sum(_times(run, "times") for step in steps for run in _rows(step, "runs"))
+    checks = 0
+    for criterion in _rows(task, "criteria"):
+        for check in _rows(criterion, "checks"):
+            if check.get("owner") != "orchestrator":
+                blocks = 1 if _once(check, {"task": task, "criterion": criterion}) else 2
+                checks += blocks * _times(check, "repeats")
+    return len(reads), edits + len(written), runs, checks
+
+
+def fields_of(path: Path) -> dict | None:
+    """The fields of a task file from the fields copy of its session, or ``None``. A copy that is no JSON raises ValueError.
+
+    Each text that cites a fact of the plan holds the value of the fact, so two spellings of one path count once.
+    """
+    from plan_fields import read_copy
+    from scaffold_plan import NUMBERED_TASK_RE, _plain_text, _rows
+    form, copy = NUMBERED_TASK_RE.match(path.name), read_copy(path.parent)
+    session = copy.get("session") if isinstance(copy, dict) else None
+    if not form or not isinstance(session, dict):
+        return None
+
+    def plain(value):
+        if isinstance(value, dict):
+            return {key: plain(row) for key, row in value.items()}
+        return [plain(row) for row in value] if isinstance(value, list) else _plain_text(value, copy) if isinstance(value, str) else value
+
+    return next((plain(task) for task in _rows(session, "tasks") if task.get("number") == int(form.group(1))), None)
+
+
+def derived_terms(lines: list[str], task: dict | None = None) -> tuple[int, ...]:
+    """(Output paths, Required Context rows, verification commands) of a task file.
+
+    With ``task``, the fields of the task, it is (reads, edits, runs, checks).
+    """
+    if task is not None:
+        return _field_terms(task)
     return _output_count(lines), _required_context_count(lines), _command_count(lines)
 
 
@@ -231,8 +301,14 @@ def read_line(lines: list[str]) -> EstimateLine | None:
     return None
 
 
-def estimate(lines: list[str]) -> Estimate:
-    """The turn estimate of a task file's lines."""
+def estimate(lines: list[str], task: dict | None = None) -> Estimate:
+    """The turn estimate of a task file's lines, or of the fields of its task when they are given."""
+    if task is not None:
+        from scaffold_plan import _rows
+        total, last = sum(derived_terms(lines, task)), len(_rows(task, "steps"))
+        ends = [stop.get("after_step") for stop in _rows(task, "stops")]
+        dispatches = 1 + sum(step in ends for step in range(1, last))
+        return Estimate(total, dispatches, -(-total // dispatches), total, "fields copy")
     outputs, rows, commands = derived_terms(lines)
     derived = outputs * 2 + rows + commands
     stated = read_line(lines)
@@ -257,13 +333,16 @@ def _limit_text(limit: int) -> str:
     return f"{DISPATCHED_AGENT} limit {limit}, 80 percent {4 * limit // 5}"
 
 
-def report_line(path: Path, lines: list[str], limit: int) -> tuple[str, bool]:
-    """The one output line of a task file, and whether it is over the limit."""
-    outputs, rows, commands = derived_terms(lines)
-    result = estimate(lines)
+def report_line(path: Path, lines: list[str], limit: int, task: dict | None = None) -> tuple[str, bool]:
+    """The one output line of a task file, and whether it is over the limit. ``task`` holds its fields, when a copy does."""
+    terms, result = derived_terms(lines, task), estimate(lines, task)
+    if task is None:
+        shown = f"{2 * terms[0]} + {terms[1]} + {terms[2]} derived"
+    else:
+        shown = " + ".join(f"{count} {name}" for count, name in zip(terms, ("reads", "edits", "runs", "checks"), strict=True))
     over = over_limit(result, limit)
     text = (
-        f"{path}: about {result.total} tool calls ({2 * outputs} + {rows} + {commands} derived, "
+        f"{path}: about {result.total} tool calls ({shown}, "
         f"{result.source}), {result.dispatches} dispatch(es), {result.per_dispatch} per dispatch; "
         f"{_limit_text(limit)}: {'OVER' if over else 'OK'}"
     )
@@ -286,14 +365,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: cannot read {path}: {exc}", file=sys.stderr)
             status = 2
             continue
-        stated = read_line(lines)
+        try:
+            task = fields_of(path)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: cannot read the fields copy beside {path}: {exc}", file=sys.stderr)
+            status = 2
+            continue
+        stated = read_line(lines) if task is None else None
         if stated is not None and stated.kind == "unreadable":
             print(f"ERROR: {path}:{stated.number}: the Turn estimate line is not readable. Write "
                   f"'derived count + about <number> tool calls, in <number> dispatch(es)'; {_limit_text(limit)}",
                   file=sys.stderr)
             status = 2
             continue
-        text, over = report_line(path, lines, limit)
+        text, over = report_line(path, lines, limit, task)
         print(text)
         if over and status == 0:
             status = 1

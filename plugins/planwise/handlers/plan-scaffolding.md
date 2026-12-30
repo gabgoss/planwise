@@ -89,10 +89,10 @@ It prints Step 4's block, with the `FAN_OUT:` line and, on a fan-out pass, the `
 
 **The estimate is a floor.** `2 × S_src` omits the plan files the pass writes and the templates it reads. A pass just under the threshold can still exceed the limit, so record the floor, never a claim that the pass fits.
 
-**Per-agent fit.** Each extractor must also fit one session: `2 × S_src(sprint) + 54,000 < practical_session_limit`. `S_src(sprint)` is the measured sum of that sprint's primary and reference `source_map` rows. So one sprint's sources stay under `(practical_session_limit - 54,000) / 2` tokens: 173,000 on a 1M window, 23,000 on a 200K window. Split a sprint over that bound here, before any dispatch. A split cannot help when the reference rows alone reach the bound. Keep that sprint, print `over`, and let the user decide at Step 4's question. On a fan-out pass, require one line per sprint in Step 4's Scaffolding Write Confirmation block:
+**Per-agent fit.** Each extractor must also fit one session: `2 × S_src(sprint) + overhead < practical_session_limit`. The overhead is the start cost measured in the config, or 54,000 and the word `assumed` when nobody measured one. `S_src(sprint)` is the measured sum of that sprint's primary and reference `source_map` rows. One sprint's sources stay under `(practical_session_limit - overhead) / 2` tokens. For the assumed value only, that is 173,000 on a 1M window and 23,000 on a 200K window. Split a sprint over that bound here, before any dispatch. A split cannot help when the reference rows alone reach the bound. Keep that sprint, print `over`, and let the user decide at Step 4's question. On a fan-out pass, require one line per sprint in Step 4's Scaffolding Write Confirmation block:
 
 ```
-AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over
+AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+overhead> (overhead <overhead>[ assumed]) limit=<practical_session_limit> -> fits | split | over
 ```
 
 **Print the verdict.** Write this line into Step 4's Scaffolding Write Confirmation block. The gate is that block's user confirmation, which shows the line beside the file count:
@@ -123,7 +123,7 @@ FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-o
 > Per-sprint session count: Sprint-{XX}: K1 sessions, Sprint-{YY}: K2 sessions, ...
 > Total file count: F files (Σ session-folder × per-session file count + Master Plan + EIs + Deferred logs + Sprint Plans + Sprint Signoffs)
 > FAN_OUT: S_src=<n> inline_estimate=<2n> limit=<practical_session_limit> -> fan-out | fan-out (forced) | inline
-> AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+54000> limit=<practical_session_limit> -> fits | split | over   (fan-out only, one line per sprint)
+> AGENT_FIT: {sprint id} S_src=<n> estimate=<2n+overhead> (overhead <overhead>[ assumed]) limit=<practical_session_limit> -> fits | split | over   (fan-out only, one line per sprint)
 > SCAFFOLD_UNITS: {sprint id} U{k} | {session ids, or close} | {sprint files, or none} | <n> files   (fan-out only, one line per unit)
 > Next Action: Write {first file path}
 > ```

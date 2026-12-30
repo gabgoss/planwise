@@ -6,11 +6,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts" / "dispatch_model_override.py"
 
 
 def task_file(tmp_path: Path, agent: str = "Sonnet", subtotal: str | None = None,
               budget: str | None = None) -> Path:
+    # The search for a config goes upward to the first folder with `.git`, so it never leaves `tmp_path`.
+    (tmp_path / ".git").mkdir(exist_ok=True)
     if subtotal is None:
         subtotal = "~25.1K (reads: 4.6 + 20.5) + ~12.0K (output) + ~14.9K (working) = **~52K total**"
     lines = ["# Task: Sample", "", "**Task ID:** ABC-T01", f"**Agent:** {agent}"]
@@ -224,6 +228,35 @@ def test_declared_opus_is_never_raised(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[0] == "model: Opus"
     assert "MODEL FLOOR: inert" in result.stdout
+
+
+def measured_config(tmp_path: Path, context: str) -> None:
+    folder = tmp_path / "planwise"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(f"project:\n  name: fixture\n{context}", encoding="utf-8")
+
+
+START_RANGE = "context:\n  token_saver_session_start_range:\n    min: {0}\n    median: {1}\n    max: {2}\n"
+
+
+def test_a_measured_start_cost_replaces_the_assumed_one(tmp_path):
+    measured_config(tmp_path, START_RANGE.format(61000, 70000, 82000))
+    result = run(str(task_file(tmp_path)), "--surface-tokens", "10000", "--token-saver", "off",
+                 "--input-k", "40", "--output-k", "20")
+    assert result.returncode == 0, result.stderr
+    assert "overhead ~70K + output ~20K = ~140K" in result.stdout
+    assert "assumed" not in result.stdout
+
+
+@pytest.mark.parametrize("context", [None, "", START_RANGE.format(0, 0, 0), "context: [\n"],
+                         ids=["no_config", "no_range", "a_range_of_0", "an_unreadable_config"])
+def test_a_start_cost_that_nobody_measured_is_printed_as_assumed(tmp_path, context):
+    if context is not None:
+        measured_config(tmp_path, context)
+    result = run(str(task_file(tmp_path)), "--surface-tokens", "10000", "--token-saver", "off",
+                 "--input-k", "40", "--output-k", "20")
+    assert result.returncode == 0, result.stderr
+    assert "overhead ~54K (assumed) + output ~20K = ~124K" in result.stdout
 
 
 def test_doctor_report_input(tmp_path):
