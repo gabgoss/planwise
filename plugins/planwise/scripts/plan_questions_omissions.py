@@ -827,7 +827,7 @@ _FULL_PLAN = Subject(spec={"spec_version": 2, "abbrev": "SHOP", "dependencies": 
     {"path": "docs/guide.md", "part": "## Rows"}], "sessions": [{"number": 1, "gates": [{"id": "A1"}], "tasks": []}]}]}, config={})
 _TWO_PARTS = {"id": "D1", "kind": "requirement", "statement": "Rename the flag and update its help text."}
 _LIMIT = {"id": "F1", "kind": "value", "value": 5}
-_BUILT = {"plans/Shop/Sprint-01-Rows/Session-01-Rows/SHOP-S01-01-Fields.json": json.dumps({"plan": {"facts": [{**_LIMIT, "value": 3}]}})}
+_BUILT = {f"plans/Shop/Sprint-{1:02d}-Rows/Session-{1:02d}-Rows/SHOP-S01-01-Fields.json": json.dumps({"plan": {"facts": [{**_LIMIT, "value": 3}]}})}
 _TESTS = {"tests/test_rows.py": "class TestRows:\n    def test_one(self):\n        assert 1\n\n    def test_two(self):\n        assert 2\n"}
 _ROSTER = {"tools/one.py": "x = 1\n", "tools/two.py": "x = 2\n", "docs/tools.md": "Use one.py, then two.py.\n"}
 

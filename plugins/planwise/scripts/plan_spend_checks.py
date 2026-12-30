@@ -474,11 +474,14 @@ def _denied_command(plan):
 
 # ---- the list
 
+SAMPLE_FOLDER = f"Sprint-{1:02d}-One/Session-{1:02d}-One"
+
+
 def _sample(*tasks, files=None):
     """A plan with one session, and project files."""
     data = {"plan": {"spec_version": 2, "plan_name": "One", "abbrev": "ABC"}, "sprint": {"number": 1, "name": "One"}, "session": {
         "number": 1, "name": "One", "mode": "DELEGATED", "tasks": [{"number": n, "name": "One", "outputs": [], **task} for n, task in enumerate(tasks, 1)]}}
-    return {"tree": {"Sprint-01-One/Session-01-One/ABC-S01-01-Fields.json": json.dumps(data, indent=1)}, "files": files or {}}
+    return {"tree": {f"{SAMPLE_FOLDER}/ABC-S01-01-Fields.json": json.dumps(data, indent=1)}, "files": files or {}}
 
 
 def _step(command, text="Rate the page."):

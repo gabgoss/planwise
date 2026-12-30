@@ -491,7 +491,7 @@ def test_a_command_of_powershell_needs_a_file_only_outside_of_a_condition(sample
     ("cd web && docker build .", True), ("cd web && docker compose up -d", True), ("cd web && git add -A && npm run build", True), ("cd web && rm -rf dist/old && cargo build", True), ("cd web && go vet ./...", True),
     ("cd web && git branch --show-current", False), ("cd web && git tag", False), ("cd web && git remote -v", False), ("cd web && which node", False), ("cd web && npm --version", False), ("cd web && npm -v", False), ("cd web && go version", False),
     ("cd web && vite build", True), ("cd web && npx next build", True), ("cd web && python -m build", True), ("cd web && node --test", True), ("cd web && npx playwright test", True), ("cd web && docker-compose build", True),
-    ("cd web && git commit -m test", False), ("cd web && echo build", False), ("cd web && gh run view build", False), ("cd web && mkdir build", False), ("cd web && mv build dist", False), ("cd web && cat build", False), ("cd web && tar -cf ../a.tar test", False),
+    ("cd web && git commit -m test", False), ("cd web && echo build", False), ("cd web && gh run view build", False), ("cd web && mkdir build", False), ("cd web; Move-Item build dist", False), ("cd web && du build", False), ("cd web && npx webpack", True), ("cd web && npx webpack --mode production", True), ("cd web && npx webpack info", False), ("cd web && uv build", True), ("cd web && mv build dist", False), ("cd web && cat build", False), ("cd web && tar -cf ../a.tar test", False),
     ("cd web && gh pr list", False), ("cd web && docker ps", False), ("cd web; Write-Output ok", False)])
 def test_a_program_in_a_folder_waits_for_the_files_of_this_folder(sample, command, found):
     _planned(sample)["depends_on"] = []

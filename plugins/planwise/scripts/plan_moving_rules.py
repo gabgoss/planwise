@@ -102,7 +102,9 @@ def _writes(around):
 # ---- what a command reads
 
 BUILD_VERBS = {"build", "test", "compile", "bundle"}
-NO_BUILDERS = {"git", "gh", "echo", "printf", "cd", "which", "mkdir", "rmdir", "touch", "rm", "mv", "cp", "ls", "cat", "head", "tail", "wc", "diff", "tar", "zip", "find", "grep", "rg", "chmod", "stat"}
+# Tools that build or test with one of these words behind them, and tools that do nothing else.
+BUILD_TOOLS = {"vite", "next", "nuxt", "astro", "ng", "nx", "turbo", "parcel", "playwright", "cypress", "node", "docker-compose", "uv", "poetry", "hatch"}
+ONLY_BUILD = {"build", "webpack", "rollup", "esbuild"}
 
 
 def _builds(words):
@@ -114,9 +116,9 @@ def _builds(words):
         return False
     if verbs:
         return _name(words) != "docker" or tuple(words[1:2]) in verbs
-    # The front end tools say what they do in the first word behind the program, as in `vite build` and `npx playwright test`.
     words = words[1:] if _name(words) in ("npx", "bunx", "pnpx") else words
-    return _name(words) in BUILD_VERBS or (len(words) > 1 and _name(words) not in NO_BUILDERS and words[1].lstrip("-") in BUILD_VERBS)
+    verb = words[1] if len(words) > 1 else ""
+    return (_name(words) in BUILD_TOOLS and verb.lstrip("-") in BUILD_VERBS) or (_name(words) in ONLY_BUILD and (not verb or verb.startswith("-") or verb in BUILD_VERBS))
 
 
 def _looks(command, row, up, *, folders=False):

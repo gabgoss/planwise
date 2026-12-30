@@ -61,7 +61,7 @@ from pathlib import Path
 import plan_fields as pf
 import plan_spend_checks
 from lint_verification_gates import SEVERITY_ERROR, SEVERITY_WARNING, make_finding
-from plan_spend_checks import PAID_COMMANDS, reachable
+from plan_spend_checks import PAID_COMMANDS, SAMPLE_FOLDER, reachable
 
 __all__ = ["CHECKS", "MOMENTS", "PAID_COMMANDS", "Plan", "PlanError", "finding", "main", "reachable", "run_checks"]
 
@@ -138,7 +138,7 @@ def _read_sessions(tree):
                 copies.append(name)
     if not folders:
         halves = sorted({name.split("/")[0] for name in tree.names if re.match(r"[^/]+/Sprint-\d+-[^/]*/Session-\d+-", name)})
-        raise PlanError("the plan holds no session folder such as `Sprint-01-Name/Session-01-Name`. " + (
+        raise PlanError("the plan holds no session folder such as `Sprint-{NN}-{Name}/Session-{NN}-{Name}`. " + (
             f"Name the folder below it: {', '.join(halves)}" if halves else "Name the folder that holds the `Sprint-NN-*` folders"))
     new, old = {}, {}
     for key, (folder, copies) in sorted(folders.items()):
@@ -457,7 +457,7 @@ def _growth_cap(plan):
 
 def _sample(*tasks, facts=(), items=(), listed="ABC-S01-01-Recovery.md"):
     """A plan with one session."""
-    folder = "Sprint-01-One/Session-01-One"
+    folder = SAMPLE_FOLDER
     data = {"plan": {"spec_version": 2, "plan_name": "One", "abbrev": "ABC", "facts": list(facts), "items": list(items)}, "sprint": {"number": 1, "name": "One"}, "session": {
         "number": 1, "name": "One", "mode": "DELEGATED", "tasks": [{"number": n, "name": "One", "outputs": [], **task} for n, task in enumerate(tasks, 1)]}}
     return {"tree": {f"{folder}/ABC-S01-01-Fields.json": json.dumps(data, indent=1), f"{folder}/ABC-S01-01-Orchestration.md": (
