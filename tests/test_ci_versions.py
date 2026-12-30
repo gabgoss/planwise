@@ -62,7 +62,7 @@ def test_the_check_names_branch_protection_requires_stay():
 def test_ci_keeps_the_result_of_every_test_by_name():
     step = CI[CI.index("- name: Upload the suite results"):].split("\n      - ", 1)[0]
     assert "if: always()" in step
-    assert ".pytest_cache/planwise-suite/last-full.xml" in step
+    assert "name: suite-results-${{ matrix.os }}" in step and "path: suite-results/" in step
 
 
 def test_the_dockerfile_takes_every_version_as_a_build_argument():
