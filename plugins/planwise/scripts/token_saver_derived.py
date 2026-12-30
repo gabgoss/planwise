@@ -29,11 +29,12 @@ from file_checks import is_file
 from markdown_parser import CLOSING_TASK, PLAN_TIME_FLAG
 from read_limits import bytes_per_token
 from token_saver_scan import (
-    _BRACKETED,
+    _QUALIFIER_RE,
     _clean_file_cell,
     content_class_for,
     is_command_corpus,
     parse_agent,
+    path_spellings,
     resolve_context_path,
     substitute_roots,
     unresolved_reason,
@@ -124,10 +125,6 @@ def _write_orchestration(buf: _Buffers, report: dict, orch: Path,
 _ROLE_RANK = {"READ": 0, "EDIT": 1, "CREATE": 2}
 _SURFACE_COLUMNS = ["path", "role", "kib", "~tokens", "cited by"]
 _SURFACE_LABEL = "**Session surface:**"
-# A trailing `:line`, `:line-line` or parenthetical, spaced or glued to the name. A drive colon is not
-# a qualifier, and neither is text that fills a whole path component, as `(shop)` in `app/(shop)`.
-_QUALIFIER_RE = re.compile(
-    r"(?:(?<!^[A-Za-z])(?<=[^/]):\d+(?:[-–]\d+)?|(?:(?<=\S)\s+|(?<=[^/\s]))" + _BRACKETED + ")$")
 _ORCHESTRATION_GLOB = "*-Orchestration.md"
 # A session id ends in its session number. A task's file name holds its number and agent before the name.
 _ORCHESTRATION_RE = re.compile(r"-S\d+-\d+-Orchestration\.md$")
@@ -213,15 +210,10 @@ def _file_key(cell: str, task_path: Path, own: dict[str, Path], plan_root: Path,
     text = plain_path(_clean_file_cell(cell))
     if not text or is_command_corpus(cell):
         return None, False
-    bare = text
-    while True:
-        key = _known_key(bare, task_path, own, plan_root, project_root)
+    for spelling in path_spellings(text):
+        key = _known_key(spelling.rstrip("/"), task_path, own, plan_root, project_root)
         if key is not None:
             return key, True
-        m = _QUALIFIER_RE.search(bare)
-        if m is None:
-            break
-        bare = bare[:m.start()].rstrip("/")
     if text.startswith("Outputs/"):
         text = f"{_folder_text(task_path.parent)}/{text}"
     if unresolved_reason(text, project_root).startswith("not a path"):

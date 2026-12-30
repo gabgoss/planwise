@@ -83,6 +83,7 @@ from token_saver_scan import (
     is_command_corpus,
     parse_agent,
     resolve_context_path,
+    resolve_noted_path,
     unresolved_reason,
 )
 
@@ -475,7 +476,8 @@ def price_row(
         # A head with no extension needs a number or `§` after it. Without
         # one, `dir/My Notes.md` is a spaced path, not a range on `dir/My`.
         narrows = head != raw and (Path(head).suffix or re.search(r"[\d§]", raw[len(head):]))
-        if narrows and _resolve(head) is not None:
+        noted = resolve_noted_path(path_text, task_path, plan_root, project_root)
+        if noted is not None or narrows and _resolve(head) is not None:
             return {"priced": False, "reason": _QUALIFIED_ROW}
         return {"priced": False, "reason": unresolved_reason(path_text, project_root)}
 
