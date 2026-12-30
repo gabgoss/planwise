@@ -1211,6 +1211,25 @@ def get_auto_run_questions(config: dict) -> str:
     return "leave-open"
 
 
+AUTO_RUN_DECISIONS_VALUES = ("recommend", "stop")
+
+
+def get_auto_run_decisions(config: dict) -> str:
+    """How an unattended plan chain or auto run treats a question of its own.
+
+    `context.auto_run_decisions` is one of AUTO_RUN_DECISIONS_VALUES. A string is
+    matched without case or padding. An absent key, a value that is not a string
+    and an unknown word all read "stop", so a typo never decides anything.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        return "stop"
+    value = context.get("auto_run_decisions")
+    if isinstance(value, str) and value.strip().lower() in AUTO_RUN_DECISIONS_VALUES:
+        return value.strip().lower()
+    return "stop"
+
+
 def get_release_review(config: dict) -> str:
     """Whether a finished plan gets a release review: "on" or "off".
 

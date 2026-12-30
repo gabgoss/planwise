@@ -56,7 +56,11 @@ except ImportError:
         "installed"
     )
 
-from config_loader import LAUNCH_EFFORT_LEVELS, LAUNCH_MODEL_RE
+from config_loader import (
+    AUTO_RUN_DECISIONS_VALUES,
+    LAUNCH_EFFORT_LEVELS,
+    LAUNCH_MODEL_RE,
+)
 from recovery_surfaces import (
     DEFAULT_ACTION,
     classify_backup_pair,
@@ -714,7 +718,8 @@ def _doctor_config_parse_check(cfg: "InitConfig") -> dict | None:
 
     Returns None when there is nothing to check (no config on disk, or no YAML
     parser available), otherwise {"state": "ok"|"unparseable", "report": str},
-    plus "missing_project_keys" (a list) when the state is "ok".
+    plus "missing_project_keys" (a list) when the state is "ok". An unknown
+    decisions value is listed under "bad_decision_keys" and is an advisory too.
     Never mutates anything — doctor only reports and recommends.
     """
     if not HAS_YAML:
@@ -785,9 +790,18 @@ def _doctor_config_parse_check(cfg: "InitConfig") -> dict | None:
         lines.append(
             "      action:  set the key in config.yaml to true or false, or delete it."
         )
+    bad_decision = _bad_decision_keys(parsed)
+    if bad_decision:
+        lines.append("  ! This decisions key holds an unknown value, so it reads stop:")
+        for key, value in bad_decision:
+            lines.append(f"      context.{key}: {value!r} (use {' or '.join(AUTO_RUN_DECISIONS_VALUES)})")
+        lines.append(
+            "      action:  set the key in config.yaml to recommend or stop, or delete it."
+        )
     return {"state": "ok", "report": "\n".join(lines), "missing_project_keys": missing,
             "bad_launch_keys": [key for key, _ in bad_launch],
-            "bad_chain_keys": [key for key, _ in bad_chain]}
+            "bad_chain_keys": [key for key, _ in bad_chain],
+            "bad_decision_keys": [key for key, _ in bad_decision]}
 
 
 def _bad_launch_keys(parsed) -> list[tuple[str, object]]:
@@ -822,6 +836,21 @@ def _bad_chain_keys(parsed) -> list[tuple[str, object]]:
         return []
     return [(key, context[key]) for key in ("plan_auto_run", "skip_review")
             if key in context and not isinstance(context[key], bool)]
+
+
+def _bad_decision_keys(parsed) -> list[tuple[str, object]]:
+    """The `context` decisions key, when it is set to a value the loader does not know.
+
+    An absent key is fine: the loader reads stop. A string is compared without
+    case or padding, as the loader compares it.
+    """
+    context = parsed.get("context") if isinstance(parsed, dict) else None
+    if not isinstance(context, dict) or "auto_run_decisions" not in context:
+        return []
+    value = context["auto_run_decisions"]
+    if isinstance(value, str) and value.strip().lower() in AUTO_RUN_DECISIONS_VALUES:
+        return []
+    return [("auto_run_decisions", value)]
 
 
 def _norm_path(p: "str | Path") -> str:

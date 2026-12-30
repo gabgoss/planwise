@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-25",
+  "generated_on": "2026-12-30",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, sha256 hex (doctor_sweeps.history_digest)",
   "purpose": "Every body each formerly-mirrored agent has ever shipped with. doctor's orphaned-agent-mirror sweep marks an installed mirror matching any listed digest REMOVABLE (historical-exact). Regenerate with tools/gen_agent_history.py after editing a listed agent; tests/test_agent_history.py enforces it.",
   "agents": {
@@ -97,17 +97,21 @@
       "471aa55b5f155384a15d8cdc3ff4471b906a1c4dee422b89699e8e73dcde95bb",
       "4d13e6e898fcc607af778acd347da7a6d9cfbd20871af54fb51c6982ac2b0557",
       "4fcade1628f503f43d244e1268021c7d48b465ffe88cdd1a0c594cb18efae39d",
+      "76c07863a5de40605e53dde4257166713cb044ac563401001ee15a04cd169f83",
       "7b4c8a4018893dee517649b156235f564ed9bdbff65672f4f4d4e1b95c1abc62",
       "8097dd135abc240df2960a9725eeb85d991c5078b625ba89e4e895427d4029a3",
       "8706473ea8921784dbea1a631361c1d9ba4ccc1fec6ee74db027f9905dede6b3",
       "90f2e5563073e97afaf94bfb37194d7bca39793df2f72ac84c28b0ef31ac3070",
       "919dca1c3e6f8dc3742f623c52b6b14bda0033a73782795aec29ceb6d61bda8f",
+      "a12af9f75cfce7ef2e9787f449f170191216c7cb56607bc5e6201e5e1a9e8246",
       "ad08081329b4f492423dd8dc34ccf27567356b69ca52b3f032350f384a8074b2",
       "c11e34ca47de9bb198db03ba5673b4595acf0a8cb21e7384b30e9d411ea7d322",
       "c620c20a38b5a456d40be216af83583512c115ab8fe3fd651f5615f979471fa3",
+      "dbb7732a529ade1855d6a8b4bba3651b099912092b496d3401fea2386b6c15be",
       "df4ca740b04f3620661838bc4d1640c4bcbadcb9b202471f10add779f948be11",
       "ed88c04c85a1f62308f4aadfe391042afd1d86a7e39ef75cf7649a5d52cf7211",
-      "f41ec8479f43df0574b7c6049708e6c1a51ef937ce0d82088475cff8ed950598"
+      "f41ec8479f43df0574b7c6049708e6c1a51ef937ce0d82088475cff8ed950598",
+      "fe582b4fc58b6b438175bc5bf3d00316300baacab88528463dcf6b05db06729b"
     ],
     "task-runner.md": [
       "027d59732a985e54479b359e8dd6f0414cbd76818f207df4e8bce74df01b356b",

@@ -50,6 +50,10 @@ overturned decision makes the decisions that rest on it `stale`, through every l
 applied decision and a decision that is overturned itself keep their status, and `answer` names them
 under `keeps_status`. The user's answer to an overturned one thus stays due until `apply`.
 
+`assume` and `park` write only while `context.auto_run_decisions` in config.yaml is `recommend`. With
+`stop`, an absent key or an unknown value they refuse, and the run stops at a critical question. The
+other subcommands never read the key, so a gate that was parked before still holds its work.
+
 `assume` refuses a record with a gate class and a record of a refused tool call. Such a question
 belongs to the user, so it goes to `park`. A new record may rest on an overturned or a withdrawn one,
 and then one `note:` line, which is also in `notes`, names each of them in `based_on`.
@@ -102,7 +106,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 from atomic_replace import remove_retrying, write_text_atomic
 from backlog_loop import LoopExit, emit, now_iso, state_text
 from backlog_questions import QuestionError, validate_answer_text
-from config_loader import load_config
+from config_loader import get_auto_run_decisions, load_config
 from constants import PLAN_BUILD_DIRNAME, PLAN_DECISIONS_DIRNAME
 from file_lock import NO_LOCKS, try_lock
 from install_check import linked_worktrees, main_checkout_root
@@ -1223,7 +1227,21 @@ def _fallen_bases(target: Target, ledger: dict, based_on: "list[str]") -> "list[
     return [note]
 
 
+def _check_decisions_key(config: dict) -> None:
+    """Refuse a new record unless the config lets an unattended run record one."""
+    if get_auto_run_decisions(config) == "recommend":
+        return
+    context = config.get("context")
+    value = context.get("auto_run_decisions") if isinstance(context, dict) else None
+    known = isinstance(value, str) and value.strip().lower() == "stop"
+    unknown = "" if known or not (isinstance(context, dict) and "auto_run_decisions" in context) \
+        else f" (its value {value!r} is unknown)"
+    raise _refuse(f"context.auto_run_decisions reads stop{unknown}, so the run stops at a critical question and "
+                  "nothing was written. Set it to recommend to record assumed decisions and gates")
+
+
 def _add_record(args, config: dict, kind: str) -> "tuple[dict, Path, str, list[str]]":
+    _check_decisions_key(config)
     values = read_record_file(args.record_file, kind)
     target = resolve_plan(config, args.plan)
     notes = target.notes

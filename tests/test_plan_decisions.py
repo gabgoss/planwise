@@ -4,8 +4,9 @@
 `test_record_*` covers what the ledger stores and lists, `test_refuse_*` the refusals,
 `test_answer_*` the answers and `test_writer_*` the lock and the save. `test_search_*` covers the
 checkouts of a real repository, `test_hold_*` what a gate holds, `test_apply_*`, `test_withdraw_*`
-and `test_affected_*` what follows an answer, and `test_summary_*` the final message. The run and
-chain state files and the plan trees come from their real writers.
+and `test_affected_*` what follows an answer, and `test_summary_*` the final message. `test_policy_*`
+compares the policy section on real user gates with the script. The run and chain state files and the
+plan trees come from their real writers.
 
 Run with:  python -m pytest tests/test_plan_decisions.py -q
 """
@@ -2445,6 +2446,101 @@ def test_summary_of_reviewed_records_is_empty(built):
     _withdraw(built, "D4")
     assert plan_decisions.summary_lines(_ledger(built)) == []
     assert plan_decisions.summary_lines(None) == []
+
+
+# ------------------------------------------------------------------ the policy section
+
+PLUGIN = SCRIPTS.parent
+POLICY = PLUGIN / "references" / "auto-mode-policy.md"
+GATE_ROW = re.compile(r"(?m)^\| `([^`]+)` \|.*\n")
+
+
+def _gate_section(text: str) -> str:
+    """The section on real user gates alone, up to the next heading of its level."""
+    parts = text.split("\n## § Real User Gates\n")
+    assert len(parts) == 2, f"the policy holds {len(parts) - 1} sections on real user gates"
+    return parts[1].split("\n## ", 1)[0]
+
+
+def _policy_section() -> str:
+    return _gate_section(POLICY.read_text(encoding="utf-8"))
+
+
+def _folded_section() -> str:
+    return " ".join(_policy_section().split())
+
+
+def _check_classes(section: str) -> None:
+    names = GATE_ROW.findall(section)
+    missing = sorted(set(plan_decisions.GATE_CLASSES) - set(names))
+    extra = sorted(set(names) - set(plan_decisions.GATE_CLASSES))
+    assert not missing and not extra, f"missing in the table: {missing}, extra in the table: {extra}"
+    assert len(names) == len(set(names)), f"a class stands twice: {names}"
+
+
+def test_policy_classes_equal_the_constant():
+    _check_classes(_policy_section())
+
+
+def test_policy_comparison_fails_on_a_removed_and_on_an_added_row():
+    section = _policy_section()
+    rows = list(GATE_ROW.finditer(section))
+    assert rows
+    for row in rows:
+        with pytest.raises(AssertionError, match=re.escape(f"missing in the table: ['{row[1]}'], extra in the table: []")):
+            _check_classes(section.replace(row[0], ""))
+    last = rows[-1][0]
+    with pytest.raises(AssertionError, match=re.escape("missing in the table: [], extra in the table: ['taste']")):
+        _check_classes(section.replace(last, last + "| `taste` | Only the user likes oak. |\n"))
+    with pytest.raises(AssertionError, match="a class stands twice"):
+        _check_classes(section.replace(last, last * 2))
+
+
+def test_policy_table_has_one_home():
+    spans = [f"`{name}`" for name in plan_decisions.GATE_CLASSES]
+    texts = {path: path.read_text(encoding="utf-8") for path in PLUGIN.rglob("*.md")}
+    homes = [path for path, text in texts.items() if all(span in text for span in spans)]
+    assert homes == [POLICY]
+
+
+def test_policy_reads_the_motto_before_it_settles_or_parks():
+    section = _policy_section()
+    motto = section.index("(do-the-hard-things.md)")
+    for command in ("assume", "park"):
+        assert motto < section.index(f"`scripts/plan_decisions.py {command}`"), command
+
+
+def test_policy_declared_gate_and_refused_call_are_fixed():
+    section = _folded_section()
+    assert "A row of a `## User-Action Gate` table in an Orchestration is always a gate" in section
+    assert f"**A refused tool call.** Its class is always `{plan_decisions.PERMISSION}`." in section
+
+
+def test_policy_only_the_driving_turn_calls_the_script():
+    section = _folded_section()
+    assert "Only the turn that drives the chain or the run calls `scripts/plan_decisions.py`." in section
+    assert "No subagent and no workflow agent calls the script." in section
+
+
+# ------------------------------------------------------------------ the key set to stop
+
+
+def test_stop_keeps_a_ledger_that_exists_in_use(built):
+    built.park(blocks=["PNT-S01-01-01"])
+    built.assume()
+    before = _hold(built)
+    assert "PNT-S01-01-01" in before.nodes
+    built.config.write_text(CONFIG.replace("auto_run_decisions: recommend", "auto_run_decisions: stop"),
+                            encoding="utf-8")
+    assert _hold(built) == before
+    built.refused(lambda: built.add("assume", decision()), "context.auto_run_decisions")
+    built.refused(lambda: built.add("park", gate()), "context.auto_run_decisions")
+    assert [entry["id"] for entry in built.entries("--plan", "Pantry")] == ["D1", "D2"]
+    assert _runnable(built, "PNT-S01-01")["held"] == ["PNT-S01-01-01"]
+    _withdraw(built, "D2")
+    built.answered("--id", "D1")
+    _apply(built, "D1")
+    assert (built.record("D1")["status"], built.record("D2")["status"]) == ("answered", "withdrawn")
 
 
 if __name__ == "__main__":
