@@ -6,13 +6,15 @@ owns only what the write-back needs: it prices each Required Context row of
 the NAMED task files, writes the measured `KiB` and `~Tokens` cells, and
 re-rolls the totals that depend on them. Those totals are the task's
 `**Context subtotal:**` reads term and total, its `**Estimated Tokens:**`
-header, the session Orchestration's task-list cell and `**Total Estimated:**`,
+header and, in a file of spec version 2, its `**Token Budget:**` line, the
+session Orchestration's task-list cell and `**Total Estimated:**`,
 and in the Sprint Plan the session row, the `**Estimated Tokens:**` header
 re-summed from the Sessions table, and the task's cell and session total
 under `## Session Details`. Each file is re-rolled whole or left as authored.
 It also rewrites the Orchestration's `## Session Surface` block: the rows and
 the total line, derived from every task file of the session folder. An
-Orchestration without that heading gets no block.
+Orchestration without that heading gets no block. The line of its pair
+`window` takes the new sizes, by `roll_window` of `render_window.py`.
 In the Sprint Plan it prices the `KiB` and `~Tokens` cells of the `## Write-Set`
 rows. A Write-Set table without those columns is left alone.
 In the Master Plan beside the sprint folders it re-rolls the `Count`, `KiB` and
@@ -956,6 +958,11 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
                                   "Estimated Tokens"):
             report["unreadable"].append({"file": where, "what": "Estimated Tokens",
                                          "reason": "header line not found"})
+        # The build owns the budget line of a file with this comment. In any other one an author typed the figure.
+        head = next((n for n, text in enumerate(lines) if text.startswith("## ")), 0)
+        budget = r"^\*\*Token Budget:\*\*(?=\s*~)"
+        if lines[i - 1].strip() == "<!-- from: subtotal -->" and any(re.match(budget, text) for text in lines[:head]):
+            _set_k_after_label(buf, report, task_path, budget, total_text, "Token Budget")
         return total_text
     # No subtotal line: no identity ties the row cells to a total, so they stay.
     report["unreadable"].append({"file": where, "what": "Context subtotal",
@@ -1037,7 +1044,8 @@ def _report_unknown_roles(buf: _Buffers, report: dict, task_paths: list[Path]) -
 def _write_pass(buf: _Buffers, report: dict, task_paths: list[Path], plan_root: Path,
                 project_root: Path, cache: _FileCache, stamp: str) -> None:
     """One pass of `write_estimates` over the authored text: every edit, in memory."""
-    # Imported here, not at the top: the derived module imports this one.
+    # Imported here, not at the top: these modules import this one.
+    from render_window import roll_window
     from token_saver_derived import (
         _one_file,
         _session_orchestration,
@@ -1063,7 +1071,8 @@ def _write_pass(buf: _Buffers, report: dict, task_paths: list[Path], plan_root: 
             if orch is None:
                 continue
             total_text = _write_orchestration(buf, report, orch, totals)
-            _write_session_surface(buf, report, orch, plan_root, project_root, cache)
+            roll_window(buf, report, orch,
+                        lambda orch=orch: _write_session_surface(buf, report, orch, plan_root, project_root, cache))
             if total_text is None:
                 continue
             sprint_plan = _one_file(session_dir.parent, "*Sprint-Plan*.md", report,

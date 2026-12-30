@@ -13,7 +13,8 @@ Rendering rules: the body is the text between a template's first ```markdown
 line and its last fence line, so reference text after the closing fence (the
 recovery template's status-value tables) is never rendered. HTML comments on
 plain lines are stripped, except a trailing single-line REQUIRED, OPTIONAL or
-CONDITIONAL marker and the pairs of version 2. Callouts, fenced code and the spawn-prompt skeleton fence
+CONDITIONAL marker and the pairs of version 2. `render_blocks.py` then drops each block whose mark
+says that the document does not need it. A block without a mark stops the render of version 2. Callouts, fenced code and the spawn-prompt skeleton fence
 pass through unchanged, comments included (the skeleton keeps only its Abbrev,
 XX and YY substitutions). A comment that opens on a plain line is stripped up
 to its close, even across a line that looks like a callout or a fence.
@@ -28,7 +29,8 @@ own section.
 The typed fields: `render_all(..., fields=<merged spec>)` gives each environment `typed_plan`,
 `typed_sprint`, `typed_session` and `typed_task`, the typed objects beside the plain `spec`,
 `sprint`, `session` and `task`, matched by number. They are None without the argument. `version`
-is 1 or 2, by `version_of` for the session, and for the Master Plan and a Sprint Plan by the plan.
+is 1 or 2, by `version_of` for the session, and for the Master Plan and a Sprint Plan by the plan. `holds` has the names of the conditions
+of `plan_conditions.py` that hold for a document of version 2.
 A handler reads the typed objects only when `version` is 2, and it returns None when a field is
 missing, so the author marker stays. The task lists of `spec` hold typed outputs then, so a
 handler reads outputs with `output_entries` of `render_rows.py`.
@@ -37,6 +39,14 @@ A document of version 2 keeps the comments `<!-- from: <name> -->` and `<!-- /fr
 of its template. A handler for a whole pair matches the first one, takes the lines with
 `read_pair` of `render_rows.py` and prints both comments again. A pair inside a callout or a
 fence reaches no handler. `render_rows.py` holds what the handlers of every script share.
+
+The handlers stand in one script per subject, and each script gives a list of its own for a document: `render_reads.py` (the
+reading list), `render_rules.py` (pasted rules), `render_checks.py` (verification commands), `render_parts.py` (outputs and
+deliverables), `render_steps.py`, `render_criteria.py`, `render_acceptance.py`, `render_closing.py` (the files that a close
+changes), `render_totals.py`, `render_links.py` (links, dates and change logs), `render_signoff.py` (the Sprint Signoff),
+`render_claims.py`, `render_window.py`, `render_shared.py`, `render_readers.py` and `render_tables.py`. `render_blocks.py` says
+which template blocks a document keeps. `render_prompt.py` fills the spawn prompt, and `render_writeback.py` writes the lines of
+a Sprint Plan that the build itself owns. This module joins the lists and holds `render_all`.
 """
 
 import copy
@@ -44,6 +54,7 @@ import os
 import posixpath
 import re
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,7 +62,6 @@ from types import SimpleNamespace
 sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
 from dispatch_preflight import paths_meet
 from lint_gate_checks_layers import (
     _SPRINT_FOLDER_RE,
@@ -61,11 +71,73 @@ from lint_gate_checks_layers import (
     row_path_words,
 )
 from lint_plan_strategy import plan_file_cell
-from markdown_parser import data_rows as _data_rows
-from markdown_parser import fence_step, retried_cells, split_row_cells
-from markdown_parser import fenced_lines as _fenced
-from markdown_parser import section_span as _section_span
+from markdown_parser import fence_step, split_row_cells
 from read_limits import estimate_tokens
+from render_acceptance import (
+    ORCH_ACCEPTANCE,
+)
+from render_blocks import (
+    OMITTED,
+    kept_sections,
+)
+from render_checks import (
+    _PLAN_ROOT,
+    TASK_CHECKS,
+    _renderable,
+    _suite_command,
+    _t_per_type_lint,
+    _t_size_gate,
+    lint_command,
+)
+from render_claims import (
+    ORCH_CLAIMS,
+    SPRINT_CLAIMS,
+    TASK_CLAIMS,
+)
+from render_closing import (
+    closing_rows,
+)
+from render_criteria import (
+    MASTER_CRITERIA,
+    ORCH_CRITERIA,
+    SPRINT_CRITERIA,
+    TASK_CRITERIA,
+)
+from render_links import (
+    BUILD_DAY,
+    MASTER_LINKS,
+    ORCH_LINKS,
+    RECOVERY_LINKS,
+    SPRINT_LINKS,
+    TASK_LINKS,
+    finished,
+)
+from render_parts import (
+    SPRINT_PARTS,
+    TASK_PARTS,
+)
+from render_prompt import (
+    r_prompt_values,
+    skel_line,
+)
+from render_readers import (
+    ORCH_READERS,
+)
+from render_reads import (
+    ROW_CLASS,
+    SELF_LABEL,
+    SELF_ROW_RENDERS,
+    TASK_READS,
+    names_absent_file,
+    rc_kind,
+    resolution_forms,
+    resolution_gaps,
+    row_cell,
+    row_forms,
+    row_role,
+    self_row,
+    t_context_rows,
+)
 from render_rows import (
     FIELD_RE,
     FILL,
@@ -108,6 +180,19 @@ from render_rows import (
     with_outputs,
     write_paths,
 )
+from render_rules import (
+    TASK_RULES,
+)
+from render_shared import (
+    SPRINT_SHARED,
+)
+from render_signoff import (
+    SIGNOFF,
+    linked,
+)
+from render_steps import (
+    TASK_STEPS,
+)
 from render_tables import (
     m_costs,
     m_input_lines,
@@ -119,7 +204,20 @@ from render_tables import (
     t_effects,
     t_turns,
 )
-from scaffold_depends import MASTER_FILE_RE, depends_writeback
+from render_totals import (
+    MASTER_TOTALS,
+    ORCH_TOTALS,
+    SPRINT_TOTALS,
+)
+from render_window import (
+    ORCH_WINDOW,
+    TASK_WINDOW,
+)
+from render_writeback import (
+    _COVERAGE_CMD_RE,
+    build_owned_lines,
+    sprint_writeback,
+)
 from token_saver_derived import (
     _QUALIFIER_RE,
     _names_no_path,
@@ -128,7 +226,6 @@ from token_saver_derived import (
     keyed_write_set,
     path_figures,
     plain_path,
-    role_spellings,
     surface_entries,
     surface_row,
     surface_total,
@@ -139,12 +236,15 @@ from token_saver_derived import (
 from token_saver_scan import (
     _clean_file_cell,
     content_class_for,
-    is_command_corpus,
 )
 from token_saver_writeback import _fmt_k, _fmt_kib
 
 # Names that this module offers its callers and does not use itself.
-__all__ = ["FIELD_RE", "FILL", "RUNTIME_NAME_RE", "brace_spans", "lookup"]
+__all__ = [
+    "FIELD_RE", "FILL", "ROW_CLASS", "RUNTIME_NAME_RE", "SELF_LABEL", "brace_spans", "brace_sub",
+    "build_owned_lines", "context_row", "lookup", "names_absent_file", "rc_kind", "resolution_gaps", "role_column",
+    "role_key", "row_forms", "row_role", "self_row", "sprint_writeback",
+]
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATES = PLUGIN_ROOT / "templates"
@@ -154,6 +254,7 @@ TEMPLATE_FILES = {
     "orchestration": "orchestration.md",
     "recovery": "recovery.md",
     "task": "task-file.md",
+    "signoff": "sprint-signoff.md",
 }
 KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
 SEPARATOR = "---"
@@ -314,20 +415,6 @@ def optional_headings(templates_dir):
 # ---------------------------------------------------------------- substitution
 
 
-def skel_line(line, env):
-    keep = {k: env.vals[k] for k in ("Abbrev", "XX", "YY") if k in env.vals}
-
-    def repl(inner, whole):
-        name = norm(inner)
-        if name in keep:
-            env.rec.add(env.tmpl, name, keep[name][0])
-            return str(keep[name][1])
-        env.rec.add(env.tmpl, name, "inert")
-        return whole
-
-    return brace_sub(line, repl)
-
-
 def session_total(session):
     return sum(t["estimate_k"] for t in session["tasks"])
 
@@ -377,6 +464,10 @@ def process(lines, env, handlers):
             continue
         if not depth and line.startswith("```markdown"):
             skel = True
+            out.append(line)
+            i += 1
+            continue
+        if line.startswith(OMITTED):  # the reason of the author can hold a brace
             out.append(line)
             i += 1
             continue
@@ -529,6 +620,9 @@ def m_sprint_criteria(lines, i, env):
 
 
 MASTER = [
+    *MASTER_CRITERIA,
+    *MASTER_LINKS,
+    *MASTER_TOTALS,
     H(r"\*\*Token Saver:\*\*", h_field("token_saver")),
     H(r"\*\*Resolves:\*\*", h_field("resolves")),
     H(r"\*\*Requirements:\*\*", h_field("requirements")),
@@ -597,6 +691,7 @@ def s_writeset_rows(lines, i, env):
         cells = {"path": output_text(entry), "task": tid, "role": role, "action": entry.get("action") or "-",
                  "section": entry.get("section") or "-", "growth": output_growth(entry) or "-", "kib": kib, "~tokens": tokens}
         rows.append(sized_row(header, cells))
+    rows.extend(closing_rows(env, header))
     if not rows:
         rows.append(sized_row(header, {"path": "none", "action": "-", "section": "-", "growth": "-", "kib": "0.0",
                                        "~tokens": _fmt_k(0)}))
@@ -635,6 +730,12 @@ def task_rows(lines, i, env):
 
 SPRINT_INNER = [H(r"\| 1 \| \{Task description\} \|", task_rows)]
 SPRINT = [
+    *SPRINT_PARTS,
+    *SPRINT_CRITERIA,
+    *SPRINT_LINKS,
+    *SPRINT_TOTALS,
+    *SPRINT_CLAIMS,
+    *SPRINT_SHARED,
     H(r"\*\*Estimated Tokens:\*\* ~\{XX\}K", h_derived("XX", lambda env: sprint_total(env.sprint))),
     H(r"\| 1 \| \{ABBREV\}-S\{XX\}-01 \|", s_session_rows),
     H(r"\| `\{path/or/directory\}` \| \{ABBREV\}", s_writeset_rows),
@@ -734,26 +835,6 @@ def o_surface(lines, i, env):
 def o_surface_total(lines, i, env):
     consume(env, lines, i, 1, "derived")
     return ([surface_total(env.surface)], 1)
-
-
-# The plan folder is known only at run time, so each derived path keeps the run-time plan root.
-_PLAN_ROOT = "{run:plan_root}"
-
-
-def _suite_command(config):
-    """The `build_commands.test` value of a loaded config, or None when the config, the key or the value
-    is missing or blank, or holds the old placeholder that the upgrade retires. `build_commands.default`
-    is the build command, so the test command never falls back to it."""
-    commands = config.get("build_commands") if isinstance(config, dict) else None
-    value = commands.get("test") if isinstance(commands, dict) else None
-    value = value.strip() if isinstance(value, str) else ""
-    return value if value and value != OLD_BUILD_DEFAULT_PLACEHOLDER else None
-
-
-def _renderable(command):
-    """A configured command the render can place, or None. A command that holds `{` or `}` would read
-    as a surviving placeholder in the rendered file, so its line keeps the FILL marker, as for no value."""
-    return None if command is None or "{" in command or "}" in command else command
 
 
 def _context_path(session_folder, path):
@@ -862,7 +943,6 @@ def _session_doc_values(spec, sprint, session, day, config):
     return vals
 
 
-_COVERAGE_CMD_RE = re.compile(r"`python -B [^`]*--side (producer|receiver)[^`]*`")
 _COVERAGE_COUNT_RE = re.compile(r"`count` with `[^`]*` exits 1 when a count claim differs from the file count")
 
 
@@ -900,6 +980,13 @@ def _o_coverage(lines, i, env):
 
 
 ORCH = [
+    *ORCH_ACCEPTANCE,
+    *ORCH_CRITERIA,
+    *ORCH_LINKS,
+    *ORCH_TOTALS,
+    *ORCH_CLAIMS,
+    *ORCH_READERS,
+    *ORCH_WINDOW,
     H(r"\| `\{path\}` \| \{Role\}", o_surface),
     H(r"\*\*Session surface:\*\*", o_surface_total),
     H(r"\| Priority \| File \| Purpose \|", o_required_context),
@@ -933,9 +1020,11 @@ def passthrough(lines, i, env):
 
 
 RECOVERY = [
+    *RECOVERY_LINKS,
     H(r"\| 1 \| \{Task 1\} \| \{Agent\} \|", r_step_rows),
     H(r"\| Source Task \|", passthrough),
     H(r"<!-- from: gates -->", o_gates),
+    H(r"\*A comparison of a task that names no base commit", r_prompt_values),
 ]
 
 
@@ -949,156 +1038,6 @@ def t_depends(lines, i, env):
 def t_output(lines, i, env):
     consume(env, lines, i, 1, "derived")
     return ([field_sub(lines[i], output_phrase(env.task["outputs"]))], 1)
-
-
-ROW_CLASS = {"span": "span row", "command": "command-corpus row"}
-
-
-def row_forms(example_rows):
-    """Per typed kind, the template example row's purpose suffix and (for commands) its size tail.
-
-    The template marks each typed example row by its class name in the purpose cell
-    ("… — span row, …", "… — command-corpus row, …"); the text after the purpose
-    placeholder is kept verbatim, so a rendered row reads in the template's own form.
-    """
-    forms = {}
-    for kind, label in ROW_CLASS.items():
-        row = next((r for r in example_rows if label in r), None)
-        if row is None:
-            forms[kind] = ("", None)
-            continue
-        suffix = re.search(r"\{why needed\}([^|]*?)\s*\|\s*$", row)
-        tail = re.search(r"(\s+—\s+)(\{N\}[^|]*?)\s*\|", row)
-        forms[kind] = (suffix.group(1) if suffix else "", tail.groups() if tail else None)
-    return forms
-
-
-def resolution_forms(body):
-    """Per typed kind, the template's resolution-record form, split around its description.
-
-    The task template's Required Context comment gives one record form per typed
-    row class, each under a bullet naming the class (`span row`, `command-corpus
-    row`) and each dated `{YYYY-MM-DD}:`. Returns {kind: (lead, tail)} where the
-    description between them is replaced by the row's own span or command.
-    """
-    forms, bullet = {}, ""
-    for ln in body.split("\n"):
-        if ln.lstrip().startswith("- "):
-            bullet = ln.lower()
-        m = re.search(r"([A-Z][\w-]*(?: [a-z]+)*) \{YYYY-MM-DD\}:\s*(.*)$", ln)
-        if not m:
-            continue
-        parts = re.match(r"^(.*?)(\s+\S+\s+\{N\}.*)$", m.group(2))
-        kind = next((k for k, label in ROW_CLASS.items() if label in bullet), None)
-        if kind and parts and kind not in forms:
-            forms[kind] = (m.group(1) + " {YYYY-MM-DD}: ", parts.group(2))
-    return forms
-
-
-def row_cell(row):
-    if rc_kind(row) == "command":
-        return f"`{row['command']}`"
-    if rc_kind(row) == "span":
-        return f"`{row['path']}` {row['span']}"
-    return f"`{row['path']}`"
-
-
-def resolution_gaps(text, task):
-    """Typed rows of `task` with no resolution record line in the rendered task text."""
-    records = [ln for ln in text.split("\n") if not ln.startswith("|")]
-    return [r for r in task["required_context"]
-            if rc_kind(r) in ROW_CLASS and not any(row_cell(r) in ln for ln in records)]
-
-
-# A bold mark: a `**` pair around a name, with no slash just inside it. Any other `**` is a glob.
-_BOLD_PAIR_RE = re.compile(r"\*\*(?![/\\])([^*]+)(?<![/\\])\*\*")
-
-
-def names_absent_file(path, env):
-    """Whether a row's path names one file or folder that is not on disk.
-
-    A command cell names its own output, `n/a` or `none` names nothing and a
-    pattern names a set, so none of them is one absent file. A session
-    `Outputs/` path is absent, as `role_for` reads it.
-    """
-    # The cell cleaner drops every `**`, so a glob one is kept as `*` before it runs.
-    name = _clean_file_cell(_BOLD_PAIR_RE.sub(r"\1", path).replace("**", "*"))
-    while m := _QUALIFIER_RE.search(name):
-        name = name[:m.start()].rstrip("/")
-    if _names_no_path(path) or is_command_corpus(path) or "*" in name or "?" in name:
-        return False
-    key = role_key(path, env.sprint, env.session, env.project_root)[0]
-    return not os.path.exists(env.project_root / role_spellings(key, env.project_root)[-1])
-
-
-def row_role(row, env):
-    if rc_kind(row) == "command":
-        return "READ"
-    role = role_for(row["path"], env.task, env.sprint, env.session, env.project_root)
-    return role_cell(role, estimated=role == "READ" and names_absent_file(row["path"], env))
-
-
-def t_context_rows(lines, i, env):
-    n = table_run(lines, i)
-    role_at, header = role_column(lines, i), header_cells(lines, i)
-    consume(env, lines, i, n, "metadata")
-    forms = row_forms(lines[i:i + n])
-    rows, records = [], []
-    for r in env.task["required_context"]:
-        kind = rc_kind(r)
-        suffix, tail = forms.get(kind, ("", None))
-        record = env.res_forms.get(kind)
-        if kind in ROW_CLASS and record is None:
-            suffix = ""  # the suffix points to a resolution record the template gives no form for
-        elif record:
-            vals = {"YYYY-MM-DD": M(env.vals["today"][1])}
-            if kind == "command":
-                vals.update({"N": M(r["lines"]), "B": M(r["bytes"])})
-            records.append(sub_line(record[0], env, vals) + row_cell(r) + sub_line(record[1], env, vals))
-        cell = row_cell(r)
-        if kind == "command" and tail:
-            cell += tail[0] + sub_line(tail[1], env, {"N": M(r["lines"]), "B": M(r["bytes"])})
-        rows.append(context_row([r["priority"], cell, f"{r['kib']:.1f}", f"~{r['tokens_k']:.1f}K",
-                                 f"{r['purpose']}{suffix}"], row_role(r, env), role_at, header))
-    own = self_row(lines[i:i + n], env, role_at, header)
-    if own:
-        rows.append(own)
-    if records:
-        # Plain lines, not an HTML comment: a FILL marker nested in a comment would close it early.
-        rows.append("")
-        rows.extend(records)
-    return (rows, n)
-
-
-SELF_LABEL = "self row"
-SELF_ROW_RENDERS = 6  # re-renders of one task file; the figure settles in two or three
-
-
-def self_row(example_rows, env, role_at, header=None):
-    """The task file's own Required Context row, or "" when the template gives no self row.
-
-    The File cell is the task file's bare name, which the write-back resolves
-    against the task file's own folder. The KiB and ~Tokens figures are a seed
-    from `env.self_bytes`: the size of the previous render of this file. The
-    build write-back replaces them with the measured figures. The Role is READ
-    unless the task's `outputs` name this file.
-    """
-    example = next((r for r in example_rows if SELF_LABEL in r), None)
-    if example is None:
-        return ""
-    purpose = [c for k, c in enumerate(split_row_cells(example)) if k != role_at][-1].strip()
-    prios = [int(r["priority"]) for r in env.task["required_context"]
-             if str(r["priority"]).isdigit()]
-    own = next((o for o in (entry["path"] for entry in output_entries(env.task))
-                if any(name.split("/")[-1] == env.self_name for name in role_spellings(
-                    role_key(o, env.sprint, env.session, env.project_root)[0], env.project_root))),
-               env.self_name)
-    role = role_cell(role_for(own, env.task, env.sprint, env.session, env.project_root))
-    size = env.self_bytes
-    tokens = estimate_tokens(size, env.task["agent"].lower(), content_class_for(Path("x.md"))[1])
-    env.self_k = float(_fmt_k(tokens)[1:-1])
-    return context_row([max(prios, default=0) + 1, f"`{env.self_name}`", _fmt_kib(size),
-                        _fmt_k(tokens), purpose], role, role_at, header)
 
 
 def _rc_cells(task):
@@ -1151,51 +1090,6 @@ def t_subtotal(lines, i, env):
     return ([sub_line(lines[i], env, {"R": D(reads), "T": D(env.task["estimate_k"])})], 1)
 
 
-def lint_command(config):
-    """The `build_commands.lint` value of a loaded config, or None when the config, the key or the value is missing or blank."""
-    commands = config.get("build_commands") if isinstance(config, dict) else None
-    value = commands.get("lint") if isinstance(commands, dict) else None
-    return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def _t_per_type_lint(lines, i, env):
-    """The `.py` row of Per-File-Type Commands, with the lint command from config `build_commands.lint`.
-
-    With no config, no key, a blank value or a value that holds a brace, the handler declines, so the
-    row renders as before: the command is an author FILL marker. The path stays a run-time name either way.
-    """
-    value = _renderable(lint_command(env.config))
-    if value is None:
-        return None
-    return ([sub_line(lines[i], env, {"per_type_lint_cmd": D(value)})], 1)
-
-
-def _t_size_gate(lines, i, env):
-    """The measured output-size gate, with the task's markdown Outputs as its paths.
-
-    The template gives the heading, a blank line and one row. A session `Outputs/` path is
-    written from the run-time plan root, because the gate runs from the project root. A task
-    that writes no markdown file gets no section: the three lines and the blank line after
-    them are dropped. A template with another layout is declined, so no other line is lost.
-    """
-    if i + 2 >= len(lines) or "{size_gate_files}" not in lines[i + 2]:
-        return None
-    folder = f"{_PLAN_ROOT}/{session_dir(env.sprint, env.session)}"
-    paths = []
-    for output in (entry["path"] for entry in output_entries(env.task)):
-        text = plain_path(_clean_file_cell(output))
-        while m := _QUALIFIER_RE.search(text):
-            text = text[:m.start()].rstrip("/")
-        if text.lower().endswith(".md"):
-            paths.append(f"{folder}/{text}" if is_outputs_path(output) else text)
-    if not paths:
-        consume(env, lines, i, 3, "inert")
-        return ([], 4 if i + 3 < len(lines) and not lines[i + 3].strip() else 3)
-    # The shell must expand a glob, and the script does not, so a glob goes unquoted.
-    files = " ".join(path if set("*?[") & set(path) else f'"{path}"' for path in paths)
-    return ([lines[i], lines[i + 1], sub_line(lines[i + 2], env, {"size_gate_files": D(files)})], 3)
-
-
 _BUDGET_WORDS = {"1M": "1M (cost)", "paged read": "paged-read (read)"}  # as the model rule and the read gate look for them
 
 
@@ -1214,6 +1108,15 @@ def _t_token_budget(lines, i, env):
 
 
 TASK = [
+    *TASK_READS,
+    *TASK_RULES,
+    *TASK_CHECKS,
+    *TASK_PARTS,
+    *TASK_STEPS,
+    *TASK_CRITERIA,
+    *TASK_LINKS,
+    *TASK_CLAIMS,
+    *TASK_WINDOW,
     H(r"\*\*Token Budget:\*\*", _t_token_budget),
     H(r"\*\*Runs In:\*\*", h_field("runs_in", drop_if_absent=True)),
     H(r"\*\*Cross-Sprint Refs:\*\*", t_cross_sprint_refs),
@@ -1231,196 +1134,34 @@ TASK = [
 
 # Each kind of `TEMPLATE_FILES` with its handler lists. The first one renders the document, and the others a part of it.
 KIND_HANDLERS = {"master": (MASTER,), "sprint": (SPRINT, SPRINT_INNER), "orchestration": (ORCH,), "recovery": (RECOVERY,),
-                 "task": (TASK,)}
+                 "task": (TASK,),
+                 # A line that names nothing from the plan is for the close to fill, so it stays as the template writes it.
+                 "signoff": ([*SIGNOFF, H(r"(?![^\r\n]*\{(?:Abbrev|XX|Sprint Name)\})", passthrough)],)}
 
 
 # ---------------------------------------------------------------- documents
-
-
-_SPRINT_PLAN_NAME_RE = re.compile(r"-S(\d{2})-Sprint-Plan\.md$")
-_TOTAL_RE = re.compile(r"(\*\*Total: )(\{writeback:deliverables_total\}|\d+)( deliverables\*\*)")
-_TOTAL_REF_RE = re.compile(r"(rather than repeating )(\{writeback:deliverables_total_ref\}|\d+)(\.)")
-_WB_DELIVERABLES = "## Deliverables"
-_WB_KEYS = "## Contract Keys"
-
-
-_WB_NAME_RE = re.compile(r"\{writeback:[^}]+\}")
-_KEY_COLUMNS = (6, (4, 5))  # the template's width and its Defining Task and Consuming Tasks columns
-
-
-def _writeback_total(lines, doc, notes, findings):
-    span = _section_span(lines, _WB_DELIVERABLES)
-    if span is None:  # no heading is skipped; a heading the author changed is a finding
-        fenced = _fenced(lines)
-        findings.extend(f"NOTE: doc={doc} key=section: {line.strip()}: the heading is not the template's "
-                        f"`{_WB_DELIVERABLES}`, so the write-back writes no count. Fix: rename the heading to "
-                        f"`{_WB_DELIVERABLES}`."
-                        for i, line in enumerate(lines) if i not in fenced and line.startswith(_WB_DELIVERABLES))
-        return lines
-    rows = _data_rows(lines, span)
-    count = 0 if rows is None else rows[1] - rows[0]
-    held, body, totals = [], [], 0
-
-    def put(m):
-        if m.group(2).isdigit() and int(m.group(2)) != count:
-            held.append(m.group(2))
-        return f"{m.group(1)}{count}{m.group(3)}"
-
-    for line in lines[span[0]:span[1]]:
-        totals += bool(_TOTAL_RE.search(line))
-        body.append(_TOTAL_REF_RE.sub(put, _TOTAL_RE.sub(put, line)))
-    if held:
-        notes.append(f"NOTE: doc={doc} key=section: {_WB_DELIVERABLES}: the body states {held[0]}, and the build "
-                     f"writes {count} from the Deliverables rows. Fix: delete the body, or correct its Total to the row count.")
-    if not totals:
-        findings.append(f"NOTE: doc={doc} key=section: {_WB_DELIVERABLES}: the section holds no Total line, so the "
-                        "write-back writes no count. Fix: restore the template's Total line under the table.")
-    return lines[:span[0]] + body + lines[span[1]:]
-
-
-def _key_columns(header):
-    """(width, (Defining Task column, Consuming Tasks column)) of a Contract Keys header row."""
-    cells = split_row_cells(header)
-    named = {cell: k for k, cell in enumerate(cells)}
-    default = _KEY_COLUMNS[1]
-    return len(cells), (named.get("Defining Task", default[0]), named.get("Consuming Tasks", default[1]))
-
-
-def _names_sprint(row, abbrev, number, columns=_KEY_COLUMNS):
-    """True when a task id in the Defining Task or Consuming Tasks cell of `row` carries sprint `number`."""
-    width, at = columns
-    cells = retried_cells(row, split_row_cells(row), width)  # a `|` inside a code span shifts the plain cells
-    ids = re.compile(rf"(?<![\w-]){re.escape(abbrev)}-S(\d{{2}})-\d{{2}}-\d{{2}}(?!\d)")
-    return any(int(m.group(1)) == number for k in at if k < len(cells) for m in ids.finditer(cells[k]))
-
-
-def _key_names(rows):
-    return ", ".join((split_row_cells(row) or [row])[0] for row in rows)
-
-
-def _writeback_keys(lines, doc, number, abbrev, master, notes, findings):
-    named = [([row for row in rows if _names_sprint(row, abbrev, number, columns)], head) for rows, columns, head in master]
-    plain = [row for rows, _head in named for row in rows]
-    head = next((head for rows, head in named if rows), [])  # the header of the table that gave the rows
-    span = _section_span(lines, _WB_KEYS)
-    if span and "<!-- from: facts -->" in (line.rstrip("\r") for line in lines[span[0]:span[1]]):
-        return lines  # the render wrote the rows of version 2 from the facts
-    rows = _data_rows(lines, span) if span else None
-    if rows is None:
-        if plain:  # the register names this sprint, and no table can take its rows
-            what = "section" if span is None else "table"
-            findings.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the Sprint Plan has no Contract Keys {what}, "
-                            f"and the Master Plan holds rows {_key_names(plain)} for this sprint. Fix: add the "
-                            "template's Contract Keys section (and Contract Keys in the sprint's optional_sections), "
-                            "or drop the rows from the Master Plan.")
-        return lines
-    crlf = lines[rows[0] - 1].endswith("\r")  # the separator row carries the Sprint Plan's own line ending
-    authored = [row.rstrip("\r") for row in lines[rows[0]:rows[1]] if "{writeback:" not in row]
-    removed = [row for row in authored if row not in plain]
-    kept = {_key_names([row]) for row in plain}
-    # Dropping a key the table held is a finding. A corrected row of a kept key and an empty table stay a NOTE.
-    sink = findings if any(_key_names([row]) not in kept for row in removed) else notes
-    if not plain:
-        sink.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the Master Plan holds no Contract Keys row for this "
-                    "sprint, so the table has no rows. Fix: add the rows to the Master Plan, or drop Contract Keys "
-                    "from the sprint's optional_sections.")
-    elif authored and authored != plain:
-        added = [row for row in plain if row not in authored]
-        held = f"rows {_key_names(removed)}" if removed else "the same rows in another order"
-        wrote = f"rows {_key_names(added)}" if added else "them in master order"
-        sink.append(f"NOTE: doc={doc} key=section: {_WB_KEYS}: the body states {held}, and the build writes {wrote} "
-                    "from the Master Plan Contract Keys rows. Fix: delete the body, or correct the Master Plan row.")
-    # The rows keep the Master Plan's cells, so a table with other columns takes its header too. A plan
-    # authored before the template gained a column keeps its own shape this way.
-    own = lines[rows[0] - 2:rows[0]]
-    if plain and head and split_row_cells(own[0]) != split_row_cells(head[0]):
-        own = [line + ("\r" if crlf else "") for line in head]
-    return lines[:rows[0] - 2] + own + [row + ("\r" if crlf else "") for row in plain] + lines[rows[1]:]
-
-
-def _master_register(text):
-    """(data rows, key columns, header and separator rows) of the first `## Contract Keys` table in `text`, without CR."""
-    lines = text.split("\n")
-    span = _section_span(lines, _WB_KEYS)
-    rows = _data_rows(lines, span) if span else None
-    if rows is None:
-        return [], _KEY_COLUMNS, []
-    head = [line.rstrip("\r") for line in lines[rows[0] - 2:rows[0]]] if rows[0] - 2 > span[0] else []
-    return ([row.rstrip("\r") for row in lines[rows[0]:rows[1]]],
-            _key_columns(head[0]) if head else _KEY_COLUMNS, head)
-
-
-def _register_findings(registers):
-    """Finding NOTE lines for register rows no reader can cut, and for tables whose columns differ."""
-    lead = f"NOTE: doc=MASTER key=section: {_WB_KEYS}: "
-    found = [f"{lead}the row {_key_names([row])} has another cell count than its header, so its task cells cannot "
-             "be read. Fix: escape each `|` inside a cell as `\\|`."
-             for rows, (width, _at), _head in registers for row in rows
-             if len(retried_cells(row, split_row_cells(row), width)) != width]
-    if len({tuple(split_row_cells(head[0])) for rows, _columns, head in registers if rows and head}) > 1:
-        found.append(f"{lead}the Master Plan and its Part files hold tables with different columns, and a Sprint Plan "
-                     "takes one header. Fix: give every table the same columns.")
-    return found
-
-
-def build_owned_lines(text):
-    """The lines of a built document the build derives, without CR: Orchestration coverage
-    commands, Sprint Plan Total lines and Contract Keys data rows."""
-    lines = [line.rstrip("\r") for line in text.split("\n")]
-    owned = [line for line in lines if _COVERAGE_CMD_RE.search(line) or _TOTAL_RE.search(line)
-             or _TOTAL_REF_RE.search(line)]
-    span = _section_span(lines, _WB_KEYS)
-    rows = _data_rows(lines, span) if span else None
-    return owned + ([] if rows is None else lines[rows[0]:rows[1]])
-
-
-def sprint_writeback(files, abbrev, master=None):
-    """Write the build-owned values of every Sprint Plan in `files`, and the derived Depends On entries.
-
-    Return (new files, NOTE lines, finding NOTE lines). A finding is a `{writeback:` name that
-    survives, a Deliverables section with no Total line, Contract Keys rows a table held whose key
-    the write-back removed, a register row with a wrong cell count, or register tables with different columns. Pure: reads only the given text. The Deliverables Total line and its "rather than repeating"
-    line take the count of the data rows of the first table under `## Deliverables`. The data rows
-    of `## Contract Keys` become the Master Plan rows whose Defining Task or Consuming Tasks cell
-    names a task of the sprint, verbatim and in master order, each in the Sprint Plan's own line
-    ending, under the Master Plan's header when the two headers differ. `master` is the Master Plan text to read instead of the copy in `files`. The
-    cross-session and cross-sprint Depends On entries are build-owned too: `depends_writeback`
-    writes them into the three layers of each consumer task whose file is in `files`. A second
-    pass over the result changes nothing.
-    """
-    if master is None:  # the Master Plan first, then its Part files
-        names = sorted((r for r in files if MASTER_FILE_RE.search(r.replace("\\", "/"))), key=lambda r: ("-Part-" in r, r))
-        texts = [files[r] for r in names]
-    else:
-        texts = [master]
-    register = [_master_register(text) for text in texts]
-    out, notes, findings = dict(files), [], _register_findings(register)
-    for rel, text in files.items():
-        m = _SPRINT_PLAN_NAME_RE.search(rel.replace("\\", "/"))
-        if not m:
-            continue
-        doc, number = f"S{m.group(1)}", int(m.group(1))
-        new = _writeback_total(text.split("\n"), doc, notes, findings)
-        new = "\n".join(_writeback_keys(new, doc, number, abbrev, register, notes, findings))
-        findings.extend(f"NOTE: doc={doc} key={name[1:-1]}: no template line takes this name, so it stays literal. "
-                        "Fix: restore the template line that holds it, then run the write-back again."
-                        for name in dict.fromkeys(_WB_NAME_RE.findall(new)))
-        if new != text:
-            out[rel] = new
-    out, depends_notes, depends_findings = depends_writeback(out, abbrev, master)
-    return out, notes + depends_notes, findings + depends_findings
 
 
 def sprint_plan_path(spec, sprint):
     return f"{sprint_dir(sprint)}/{spec['abbrev']}-S{sprint['number']:02d}-Sprint-Plan.md"
 
 
+def signoff_path(spec, sprint):
+    return f"{sprint_dir(sprint)}/{spec['abbrev']}-S{sprint['number']:02d}-Sprint-Signoff.md"
+
+
 def plan_paths(spec):
-    """Every path the render writes, relative to the plan folder, in render order."""
+    """Every path the render writes, relative to the plan folder, in render order.
+
+    A sprint with two or more sessions has a Signoff in a plan of version 2. `to_core` drops that number, so give the merged spec.
+    """
+    from plan_fields import version_of
     a = spec["abbrev"]
     paths = [f"{a}-Master-Plan.md"]
     for sp in spec["sprints"]:
         paths.append(sprint_plan_path(spec, sp))
+        if version_of(spec) == 2 and len(sp["sessions"]) > 1:
+            paths.append(signoff_path(spec, sp))
         for se in sp["sessions"]:
             sd, sid = session_dir(sp, se), session_id(spec, sp, se)
             paths.append(f"{sd}/{sid}-Orchestration.md")
@@ -1446,22 +1187,18 @@ def footer_separator(lines, start, end):
 
 
 def render_doc(body, env, handlers, include_optional=()):
-    pairs = getattr(env, "version", 1) == 2
     pre, secs = split_sections(body)
     footer = []
     if secs:
         # The file footer sits inside the last section. It renders even when that section is dropped.
         cut = footer_separator(secs[-1], 1, len(secs[-1]))
         secs[-1], footer = secs[-1][:cut], secs[-1][cut:]
-    out = process(strip_plain_comments("\n".join(pre), pairs).split("\n"), env, handlers)
-    for sec in secs:
-        raw = "\n".join(sec)
-        if "<!-- OPTIONAL" in sec[0] and heading_text(sec[0]) not in include_optional:
-            env.rec.names(env.tmpl, raw, "inert")
-            continue
-        out.extend(process(strip_plain_comments(raw, pairs).split("\n"), env, handlers))
+    parts = [strip_plain_comments("\n".join(part), True).split("\n") if part else [] for part in (pre, *secs, footer)]
+    # The blocks go before a handler sees a line, so a dropped block calls none.
+    *parts, footer = kept_sections(parts, env, TEMPLATE_FILES.get(env.tmpl, env.tmpl), include_optional)
+    out = [line for part in parts for line in process(part, env, handlers)]
     if footer:
-        tail = process(strip_plain_comments("\n".join(footer), pairs).split("\n"), env, handlers)
+        tail = process(footer, env, handlers)
         # A dropped section takes its own lines only, so the footer's `---` would double the one above.
         if next((ln for ln in reversed(out) if ln.strip()), "").strip() == SEPARATOR:
             tail = tail[1:]
@@ -1470,8 +1207,12 @@ def render_doc(body, env, handlers, include_optional=()):
     return text.rstrip("\n") + "\n"
 
 
+def _today():
+    return time.strftime("%Y-%m-%d")
+
+
 def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root=None, plan_dir=None,
-               fields=None, config=None):
+               fields=None, bodies=None, changes=None, config=None):
     """Return ({relative path: text}, Rec). The spec must already pass lint_spec.
 
     `project_root` (default: the working directory) is where a `Role` cell looks for an output.
@@ -1479,12 +1220,22 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     `config` is the loaded project config dict, or None. Each render environment carries it as `config`.
     `fields` is the merged spec behind `derive` of `plan_fields.py`, and `spec` is what `to_core` made of it. The module
     docstring says what a handler gets from it. A row that would break its table raises a ValueError.
+    `bodies` maps the id of a document, such as `S01-02-03`, to its body texts as `parse_bodies` of `plan_build.py` returns them.
+    `changes` holds the entries that `changed` of `plan_fields.py` returns. Each environment carries both.
+    `date` is the day of the build. Without it a plan of version 2 takes today, and one of version 1 the date of its creation. In a plan of version 2 the
+    line `Created` and the row `CREATED` take `created` of the spec.
     """
     root = Path(project_root) if project_root else Path.cwd()
     spec = with_outputs(spec, fields, root)
-    rec, files = Rec(), {}
-    bodies = {k: extract_body(Path(templates_dir) / f) for k, f in TEMPLATE_FILES.items()}
-    day = date or spec["created"]
+    rec, files, held = Rec(), {}, {}
+    templates = {k: extract_body(Path(templates_dir) / f) for k, f in TEMPLATE_FILES.items()}
+    two = False
+    if fields is not None:
+        from plan_fields import version_of
+        two = version_of(fields) == 2
+    if two:
+        spec = {**spec, "spec_version": 2}  # `plan_paths` reads it, also for the links of each document
+    day = date or (_today() if two else spec["created"])
     base = {
         "PlanName": M(spec["plan_name"]), "ABBREV": M(spec["abbrev"]), "Abbrev": M(spec["abbrev"]),
         "today's date": M(day), "today": M(day), "timestamp": M(day),
@@ -1494,15 +1245,30 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     def env_for(tmpl, item, **kw):
         e = SimpleNamespace(tmpl=tmpl, rec=rec, spec=spec, item=item, vals=dict(base),
                             sprint=None, session=None, task=None, project_root=root, config=config,
+                            bodies=bodies or {}, changes=changes, day=day,
                             plan_dir=str(Path(plan_dir).resolve()) if plan_dir else None)
         for k, v in kw.items():
             setattr(e, k, v)
         e.typed_plan, e.typed_sprint, e.typed_session, e.typed_task = typed_objects(fields, e.sprint, e.session, e.task)
         e.version = 1
         if fields is not None and (e.session is None or e.typed_session is not None):
-            from plan_fields import version_of
             e.version = version_of(fields, e.typed_session)
+        if e.version == 2:
+            # `finished` writes the date, because only the whole text of a file shows which one it keeps.
+            e.vals.update({name: M(BUILD_DAY) for name in ("today's date", "today", "timestamp")})
+            # A document renders more than once, and its conditions stay the same.
+            name = tuple(obj["number"] if obj else None for obj in (e.sprint, e.session, e.task))
+            if name not in held:
+                from plan_fields import conditions
+                texts = e.bodies.get("S{:02d}-{:02d}-{:02d}".format(*name), {}) if e.task else {}
+                texts = [text for key in ("fills", "sections") for text in texts.get(key, {}).values()]
+                held[name] = conditions(e.typed_session, e.typed_task, spec=fields, sprint=e.typed_sprint, root=root, config=config, texts=texts)
+            e.holds = held[name]
         return e
+
+    def document(kind, env, chosen):
+        text = render_doc(templates[kind], env, KIND_HANDLERS[kind][0], chosen)
+        return linked(text, env) if kind == "signoff" else finished(text, env)
 
     def put(rel, text):
         # lint_spec rejects duplicate numbers; this guard keeps a missed case from dropping a file silently.
@@ -1522,7 +1288,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
         return text
 
     a = spec["abbrev"]
-    res_forms = resolution_forms(bodies["task"])
+    res_forms = resolution_forms(templates["task"])
     menv = env_for("master", spec)
     menv.vals["sum of all sessions"] = D(sum(len(s["sessions"]) for s in spec["sprints"]))
     plan_files, write_sets, all_tasks = [], [], []
@@ -1538,7 +1304,9 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
             opt = se.get("optional_sections", ())
             renv = env_for("recovery", se, sprint=sp, session=se)
             renv.vals.update(common)
-            recovery = render_doc(bodies["recovery"], renv, KIND_HANDLERS["recovery"][0], opt)
+            if two:  # the one row with this name says when somebody made the plan
+                renv.vals["today"] = M(spec["created"])
+            recovery = document("recovery", renv, opt)
             task_texts = []
             for t in se["tasks"]:
                 name = task_filename(spec, sp, se, t)
@@ -1550,7 +1318,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
                     tenv.vals.update({"##": M(f"{t['number']:02d}"), "Agent": M(t["agent"]),
                                       "TaskName": M(t["name"]), "Haiku|Sonnet|Opus": M(t["agent"]),
                                       "X": M(t["estimate_k"])})
-                    return render_doc(bodies["task"], tenv, KIND_HANDLERS["task"][0], t.get("optional_sections", ()))
+                    return document("task", tenv, t.get("optional_sections", ()))
 
                 task_texts.append((name, settle(render_task)))
 
@@ -1573,8 +1341,8 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
                 oenv.vals.update(common)
                 oenv.vals.update({"DIRECT | DELEGATED": M(se["mode"]), "previous session*": M(se["prerequisite"]),
                                   "2-3 sentences describing what this session*": M(se["objective"])})
-                oenv.vals.update(_session_doc_values(spec, sp, se, day, config))
-                return render_doc(bodies["orchestration"], oenv, KIND_HANDLERS["orchestration"][0], opt)
+                oenv.vals.update(_session_doc_values(spec, sp, se, oenv.vals["today"][1], config))
+                return document("orchestration", oenv, opt)
 
             # The surface reads the task texts, so the Orchestration renders last and is put first.
             session_files.append((f"{sd}/{sid}-Orchestration.md", settle(render_orchestration)))
@@ -1585,7 +1353,11 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
         # The Write-Set reads every task text of the sprint, so the Sprint Plan renders last and is put first.
         senv.write_set = sprint_write_set(senv)
         plan_files.append((sprint_plan_path(spec, sp),
-                           render_doc(bodies["sprint"], senv, KIND_HANDLERS["sprint"][0], sp.get("optional_sections", ()))))
+                           document("sprint", senv, sp.get("optional_sections", ()))))
+        if two and len(sp["sessions"]) > 1:
+            genv = env_for("signoff", sp, sprint=sp)
+            genv.vals.update({"XX": M(xx), "Sprint Name": M(sp["name"])})
+            plan_files.append((signoff_path(spec, sp), document("signoff", genv, ())))
         plan_files.extend(session_files)
         write_sets.append((root / sprint_dir(sp), [(o["path"], tid, kib, tok) for o, tid, _, kib, tok in senv.write_set]))
         all_tasks.extend(senv.task_texts)
@@ -1597,7 +1369,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     menv.write_sets = [path_figures(rows) or {} for rows in keyed]
     # Per sprint, each path key with its first authored spelling.
     menv.spellings = [{key: row[0] for key, row in reversed(rows)} for rows in keyed]
-    put(f"{a}-Master-Plan.md", render_doc(bodies["master"], menv, KIND_HANDLERS["master"][0], spec.get("optional_sections", ())))
+    put(f"{a}-Master-Plan.md", document("master", menv, spec.get("optional_sections", ())))
     for rel, text in plan_files:
         put(rel, text)
     return files, rec
@@ -1613,5 +1385,3 @@ def write_tree(files, out_dir):
         p.write_bytes(text.encode("utf-8"))
 
 
-def rc_kind(row):
-    return row.get("kind", "path") if isinstance(row, dict) else None

@@ -145,6 +145,22 @@ def test_a_read_of_a_part_owes_no_entry_and_may_not_choose_1m(sample):
     _one(_limits(sample), "'choice' is 1M")
 
 
+def test_a_large_file_that_only_a_source_names_owes_an_entry(sample):
+    _fill(sample, "docs/limits.md", 30_000)
+    check = sample.task["criteria"][0]["checks"][0]
+    check["expect_from"] = "docs/limits.md"
+    _one(_limits(sample), "docs/limits.md holds about 30,000 tokens before this task")
+    _entry(sample.task, "paged read", "docs/limits.md")
+    assert _limits(sample) == [] and _limits(sample, lint=True) == []
+    del sample.task["over_limit"]
+    check["expect_from"] = 'docs/limits.md "A crate of rows"'
+    assert _limits(sample) == []
+    check.pop("expect_from")
+    sample.task["claims"][0]["source"] = {"path": "docs/limits.md"}
+    _entry(sample.task, "paged read", "docs/limits.md")
+    assert _limits(sample) == [] and _limits(sample, lint=True) == []
+
+
 def _grows(sample, today, by, choice=None, why="none, because nobody edits the file again"):
     _fill(sample, NOTES, today)
     sample.index["outputs"][0].update(adds_bytes=round(by * 2.6), size_from="docs/orchard-guide.md")

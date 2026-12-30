@@ -530,7 +530,7 @@ EI-section-length estimates for verbatim-copy tasks (instead of body-block estim
      here explicitly. A brief that anticipates the breach routes it; a brief that is silent
      leaves the runner to decide. -->
 
-**DELEGATED retry-limited error recovery:** When this task runs as a delegated task-runner subagent, retry a failed step up to 3 times before reporting BLOCKED in the Recovery file (per `handlers/run.md` Self-Correction Pattern — never loop indefinitely).
+**DELEGATED retry-limited error recovery:** When this task runs as a delegated task-runner subagent, repeat a failed step as often as its `If it fails:` line or the line in front of step 1 says. When the file has no such line, repeat it up to 3 times. Then report the status that the line names, or BLOCKED without one, in the Recovery file (per `handlers/run.md` Self-Correction Pattern — never loop indefinitely).
 
 ---
 

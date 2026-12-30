@@ -127,7 +127,8 @@ def _owed(item, plan, root):
         when = f"{code(plan_text(str(when.get('command')), plan, place, root, True))} gives {_joined(expected or ['a result'])}"
     else:
         when = plan_text(when, plan, place, root) if _is_text(when) else ""
-    return f"owed to {plan_text(item['owed_to'].strip(), plan, f'item {item.get("id")}, `owed_to`', root)}{f', when: {when}' if when else ''}"
+    owed = plan_text(item["owed_to"].strip(), plan, f"item {item.get('id')}, `owed_to`", root)
+    return f"owed to {owed}{f', when: {when}' if when else ''}"
 
 
 def _source(item, plan, root):

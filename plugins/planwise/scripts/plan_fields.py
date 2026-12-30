@@ -27,9 +27,9 @@ Functions:
 * `size_after(spec, path, task, root=None, config=None)`: the bytes of a file behind the work of a task, or None for another task. It is the
   size on the disk plus the growth of each writer up to the task. `root` is the working folder when it is absent.
 * `ceiling(spec, output, root=None, config=None)`: `(number, unit)`, the limit of an output in `bytes`, `lines` or `tokens`, or None when it has none.
-* `substitute(text, spec, task=None, command=False, root=None)`: `(text, errors)`, with the value in place of each `{fact:<id>}` and
+* `substitute(text, spec, task=None, command=False, root=None, written=None)`: `(text, errors)`, with the value in place of each `{fact:<id>}` and
   `{claim:<id>}`, and of each reference of `plan_references.py`, such as `{count:criteria}`. A value that can move, or that nobody knows yet, becomes `{census:<id>}`, in a text with `(after task <id>)` when an earlier
-  task moves it. Doubled braces become single ones.
+  task moves it. Doubled braces become single ones. `{link:<path>}` and a typed link to a local file start at the folder of the file `written`.
 * `to_core(spec, root=None, shared=None)`: a copy in the shape of version 1, which the renderer knows. `prerequisite` of each session names the sessions whose state it
   needs, by `plan_order_rules.py`. `depends_on` of each task holds the producers that `edges` finds in its session, beside the typed ones, and a
   task stands behind them in the list. Without `root` nobody searches for the readers of an edited file.
@@ -65,6 +65,10 @@ import re
 import subprocess
 from collections import namedtuple
 from pathlib import Path
+
+from plan_conditions import (
+    conditions,  # noqa: F401  -- offered to the callers of this module
+)
 
 # The keys that the author of a session types, by the kind of object. Every other key of a task or an output is the planner's.
 AUTHOR_KEYS = {
@@ -674,11 +678,13 @@ def _wires_a_file(caller, design):
 
 # ---- the citations
 
-def substitute(text, spec, task=None, command=False, *, root=None):
+def substitute(text, spec, task=None, command=False, *, root=None, written=None):
     """(the text with a value in place of each citation, errors).
 
     `spec` is behind `derive`, and `task` is the object of the task whose text it is, because a claim belongs to its task. In a
     `command` the members of a list stand as words, and each name in braces must be known. `root` is the working folder when it is absent.
+    `written` is the file that shows the text, and each link starts there: `{link:<path from the project root>}`, and a typed link to a local file. Without
+    it such a link reads `{link:<path>}`, and `with_links` of `render_links.py` writes it when the file is known. A command holds no link.
     """
     import scaffold_plan as sp
     from plan_moving_rules import moved_after
@@ -718,7 +724,8 @@ def substitute(text, spec, task=None, command=False, *, root=None):
         return f"{{census:{key}}}" + (f" (after task {after})" if after else "")
 
     def allowed():
-        run_time = [name.replace(r"\S+", "<name>") for name in re.findall(r"[^|]+", RUNTIME_NAME_RE.pattern)]
+        run_time = [name.replace(r"\S+", "<name>") for name in re.findall(r"[^|]+", RUNTIME_NAME_RE.pattern)
+                    if not name.startswith("prompt:")]  # only the skeleton of the spawn prompt holds such a slot
         return ", ".join(f"{{{name}}}" for name in ("base", *run_time, *FORMS, *sorted(sp._citations(spec, task) - {"plugin_root"})))
 
     def write(match):
@@ -742,11 +749,16 @@ def substitute(text, spec, task=None, command=False, *, root=None):
         value = shown(name) if cites else None
         if value is not None:
             return value
-        if name != "fact:own_ids" and (cites or (command and name != "base" and not RUNTIME_NAME_RE.fullmatch(name))):
+        if name != "fact:own_ids" and (cites or (command and name != "base" and (name.startswith("prompt:") or not RUNTIME_NAME_RE.fullmatch(name)))):
             errors.append(f"{match[0]} names nothing. The allowed names are {allowed()}. Double a brace that stands for itself")
         return match[0]
 
-    return BRACES_RE.sub(write, text), errors
+    text = BRACES_RE.sub(write, text)
+    if not command and ("](" in text or "{link:" in text):
+        from render_links import waiting_links, with_links
+        text = waiting_links(text, root)
+        text = with_links(text, spec, written, root) if written else text
+    return text, errors
 
 
 # ---- the shape of version 1

@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import token_saver_writeback as writeback  # for the one settle-pass limit, read at each use
-from markdown_parser import PLAN_TIME_FLAG
+from markdown_parser import CLOSING_TASK, PLAN_TIME_FLAG
 from read_limits import bytes_per_token
 from token_saver_scan import (
     _BRACKETED,
@@ -117,7 +117,7 @@ def _write_orchestration(buf: _Buffers, report: dict, orch: Path,
     lines, fail = _guard(buf, report, orch)
     bounds = _section_bounds(lines, "Session Task List") or (0, len(lines))
     return _reroll_task_table(buf, report, orch, bounds, task_totals, fail,
-                              "Session Task List", total_required=True)
+                              "Session Task List", total_required=True, folders=[orch.parent])
 
 
 _ROLE_RANK = {"READ": 0, "EDIT": 1, "CREATE": 2}
@@ -639,7 +639,10 @@ def _write_set_table(lines: list[str], bounds: tuple[int, int] | None,
 
 
 def _sprint_plan_rows(buf: _Buffers, sprint_dir: Path) -> list[tuple] | None:
-    """The sized Write-Set rows of a sprint folder's Sprint Plan, or None when it has no readable table."""
+    """The sized Write-Set rows of a sprint folder's Sprint Plan, or None when it has no readable table.
+
+    A row of a file that only closing a session changes joins no total, so it is left out.
+    """
     found = sorted(sprint_dir.glob("*Sprint-Plan*.md"))
     if len(found) != 1:
         return None
@@ -653,7 +656,7 @@ def _sprint_plan_rows(buf: _Buffers, sprint_dir: Path) -> list[tuple] | None:
     rows = [_cells(_split_eol(lines[i])[0], width) for i in _table_rows(lines, head)]
     if any(len(cells) != width for cells in rows):
         return None
-    return [tuple(cells[at] for at in columns) for cells in rows]
+    return [tuple(cells[at] for at in columns) for cells in rows if not cells[columns[1]].strip().startswith(CLOSING_TASK)]
 
 
 def _write_master(buf: _Buffers, report: dict, plan_dir: Path, plan_root: Path,
@@ -864,9 +867,42 @@ def _write_session_surface(buf: _Buffers, report: dict, orch: Path, plan_root: P
                               "old": old, "new": new} for old, new in pairs)
 
 
+# The windows behind a total, as `window_text` of `render_totals.py` writes them.
+_WINDOWS_RE = re.compile(r"\d+ windows, the largest ~\S*K \([^()\r\n]*\)")
+
+
+def _session_windows(buf: _Buffers, folder: Path) -> list[tuple[str, Decimal]] | None:
+    """The windows of the session in `folder`, from the headers of its Orchestration and its task files. None when one of them says too little."""
+    from dispatch_preflight import header_field
+    from render_totals import session_windows
+    from turn_estimate import read_line
+    orchs = [p for p in sorted(folder.glob(_ORCHESTRATION_GLOB)) if _is_orchestration(p)]
+    if len(orchs) != 1:
+        return None
+    is_delegated, tasks = any(re.match(r"\*\*Mode:\*\* DELEGATED\b", line) for line in buf.get(orchs[0])), []
+    for path, text in _surface_tasks(buf, folder):
+        size = _K_TERM_RE.search(header_field(text, "Estimated Tokens")[0])
+        if size is None:
+            return None
+        lines = text.replace("\r", "").split("\n")
+        stated = read_line(lines)
+        tasks.append((_task_id(lines, path), Decimal(size[1].replace(",", "")), stated.dispatches if stated else 1, bool(header_field(text, "Runs In")[0].strip())))
+    return session_windows(orchs[0].stem.removesuffix("-Orchestration"), is_delegated, tasks)
+
+
+def _reroll_windows(buf: _Buffers, line: str, folders: list[Path]) -> str | None:
+    """`line` with the windows of these session folders in its text on windows. A line without such a text stays, and None says that the headers do not give them."""
+    if not _WINDOWS_RE.search(line):
+        return line
+    from render_totals import window_text
+    found = [_session_windows(buf, folder) for folder in folders]
+    text = "" if None in found else window_text([window for windows in found for window in windows])
+    return _WINDOWS_RE.sub(lambda _: text, line, count=1) if text else None
+
+
 def _reroll_task_table(buf: _Buffers, report: dict, path: Path, bounds: tuple[int, int],
                        task_totals: list[tuple[str, str, str]], fail, label: str,
-                       total_required: bool) -> str | None:
+                       total_required: bool, folders: list[Path]) -> str | None:
     """Copy each task's header into its row; re-sum `**Total Estimated:**`.
 
     The table is the one in `bounds` with `#`, Task and token columns. A row
@@ -875,6 +911,7 @@ def _reroll_task_table(buf: _Buffers, report: dict, path: Path, bounds: tuple[in
     searched for in the row: a Depends On cell cites other tasks' IDs. Any
     task row not found exactly once, or a total that cannot be re-rolled with
     its breakdown, calls `fail`, which leaves the whole file as authored.
+    `folders` holds the session folder, for the text on its windows.
     Returns the total text ("" when the optional total line is absent).
     """
     lines = buf.get(path)
@@ -920,12 +957,13 @@ def _reroll_task_table(buf: _Buffers, report: dict, path: Path, bounds: tuple[in
     if idx is None and not total_required:
         return ""
     return _reroll_k_line(lines, idx, [v / 1000 for v in values], fail, report, where,
-                          "Total Estimated")
+                          "Total Estimated", buf, folders)
 
 
 def _reroll_k_line(lines: list[str], idx: int | None, values_k: list[Decimal], fail,
-                   report: dict, where: str, what: str) -> str | None:
-    """Set the first `~NK` of line `idx` to the sum of `values_k`, with its breakdown."""
+                   report: dict, where: str, what: str, buf: _Buffers,
+                   folders: list[Path]) -> str | None:
+    """Set the first `~NK` of line `idx` to the sum of `values_k`, with its breakdown and the windows of `folders`."""
     km = _K_TERM_RE.search(lines[idx]) if idx is not None else None
     if km is None:
         fail(what, "line not found")
@@ -935,6 +973,10 @@ def _reroll_k_line(lines: list[str], idx: int | None, values_k: list[Decimal], f
     line = _reroll_breakdown(line, km.start() + len(total_text), values_k)
     if line is None:
         fail(what, "its breakdown does not match the rows one-to-one")
+        return None
+    line = _reroll_windows(buf, line, folders)
+    if line is None:
+        fail(what, "the headers of the session files do not give its windows")
         return None
     if line != lines[idx]:
         report["changes"].append({"file": where, "line": idx + 1, "what": what,
@@ -979,9 +1021,21 @@ def _write_sprint_plan(buf: _Buffers, report: dict, sprint_plan: Path, session_i
         return
     idx = next((i for i, ln in enumerate(lines)
                 if re.match(r"^\*\*Estimated Tokens:\*\*", ln)), None)
+    folders = {path.stem.removesuffix("-Orchestration"): path.parent
+               for path in sorted(sprint_plan.parent.glob(f"*/{_ORCHESTRATION_GLOB}")) if _is_orchestration(path)}
     if _reroll_k_line(lines, idx, [v / 1000 for v in values], fail, report,
-                      str(sprint_plan), "Estimated Tokens") is None:
+                      str(sprint_plan), "Estimated Tokens", buf, list(folders.values())) is None:
         return
+    own = next((i for i, ln in enumerate(lines) if ln.startswith(f"- {session_id}: ")), None)
+    if own is not None and session_id in folders:
+        line = _reroll_windows(buf, lines[own], [folders[session_id]])
+        if line is None:
+            fail(f"windows of {session_id}", "the headers of the session files do not give them")
+            return
+        if line != lines[own]:
+            report["changes"].append({"file": str(sprint_plan), "line": own + 1, "what": f"windows of {session_id}",
+                                      "old": _split_eol(lines[own])[0], "new": _split_eol(line)[0]})
+            lines[own] = line
     details = _section_bounds(lines, "Session Details")
     id_re = rf"(?<![\w-]){re.escape(session_id)}(?![\w-])"
     start = next((i for i in range(*details) if re.match(r"^###\s", lines[i])
@@ -992,4 +1046,5 @@ def _write_sprint_plan(buf: _Buffers, report: dict, sprint_plan: Path, session_i
     stop = next((j for j in range(start + 1, details[1])
                  if re.match(r"^#{1,3}\s", lines[j])), details[1])
     _reroll_task_table(buf, report, sprint_plan, (start, stop), task_totals, fail,
-                       "Session Details", total_required=False)
+                       "Session Details", total_required=False,
+                       folders=[folders[session_id]] if session_id in folders else [])

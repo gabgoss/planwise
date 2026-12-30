@@ -423,7 +423,7 @@ FROM_PAIRS = {
                      "steps", "helpers", "parts", "checks", "criteria"),
     "sprint-plan.md": ("links", "sessions", "prerequisites", "write_set", "criteria", "deliverables", "guardrails",
                        "objective", "tasks", "key_requirements", "shared", "consumes", "facts", "change_log"),
-    "recovery.md": ("links", "steps", "base", "census", "consumes", "commit_pin", "gates"),
+    "recovery.md": ("links", "steps", "received", "base", "census", "consumes", "commit_pin", "gates"),
     "sprint-signoff.md": ("links", "objective", "sessions", "criteria", "anchors"),
     "scaffolding-master-plan.md": ("part_lines", "input_lines", "sprints", "tracking", "ordering", "write_sets",
                                    "pairs", "dependencies", "decisions", "items", "criteria", "facts", "change_log"),

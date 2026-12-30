@@ -56,7 +56,9 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`. A file writte
 
 *Populated as steps complete*
 
+<!-- from: received -->
 *A comparison of a task that names no base commit uses the base commit of this session. The slot `BASE` holds that commit, with one line per repository in which the session has an output.*
+<!-- /from: received -->
 
 <!-- from: base -->
 <!-- /from: base -->

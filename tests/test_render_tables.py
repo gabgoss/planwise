@@ -133,13 +133,14 @@ def test_an_owed_item_shows_its_receiver_and_its_condition(sample):
     assert rows["F3"][-1].startswith(f"{TASK_1}: step 1") and rows["F3"][-1].endswith("; owed to BB-13")
 
 
-def test_a_plan_without_items_shows_two_empty_tables(sample):
+def test_a_plan_without_items_shows_an_empty_table_of_decisions(sample):
+    for task in (sample.task, sample.index, sample.report):
+        task["steps"][0].pop("covers", None)
     for rows in (sample.files["S01-01"], sample.files["S01-02"], sample.spec):
         rows["items"] = []
     _spec, files = render_2(sample)
-    for name, start in (("decisions", DECISIONS), ("items", ITEMS)):
-        assert len(dict(pairs_of(files[MASTER]))[name]) == 2
-        assert len(table_under(files[MASTER], start)) == 1
+    assert len(dict(pairs_of(files[MASTER]))["decisions"]) == 2 and len(table_under(files[MASTER], DECISIONS)) == 1
+    assert "## Requirement Traceability" not in files[MASTER]
 
 
 def test_a_plan_of_version_1_shows_no_cover():
@@ -329,7 +330,7 @@ def test_a_task_of_the_main_session_has_no_window_of_its_own(sample):
     files = render_2(sample)[1]
     assert _overhead(files).endswith("Windows of this session: task 2 (Opus) 1M.")
     # A DIRECT session dispatches nobody.
-    assert "Windows of this session" not in _overhead(files, REPORT.rpartition("/")[0] + "/QZX-S01-02-Orchestration.md")
+    assert "**Subagent overhead:**" not in files[REPORT.rpartition("/")[0] + "/QZX-S01-02-Orchestration.md"]
 
 
 @pytest.mark.parametrize(("config", "window", "runner"), [
@@ -415,14 +416,9 @@ def _paid(expected, launch, total, gate="G1", **more):
 def _with_gates(sample, *gates, at=0):
     sample.spec["sprints"][0]["sessions"][at]["gates"] = list(gates)
 
-    def ask(core):
-        for session in core["sprints"][0]["sessions"]:
-            session["optional_sections"] = ["User-Action Gate"]
-    return ask
-
 
 def test_the_gate_row_shows_the_sum_of_the_costs_behind_it(sample):
-    ask = _with_gates(sample, _gate(), _gate("G2", "session end"))
+    _with_gates(sample, _gate(), _gate("G2", "session end"))
     sample.task["effects"] = [_paid("2 USD", "2 USD", "5 USD")]
     sample.index["effects"] = [_paid("4 USD", "3 USD", "8 USD")]
     planned = sample.spec["sprints"][0]["sessions"][0]["tasks"]
@@ -430,7 +426,7 @@ def test_the_gate_row_shows_the_sum_of_the_costs_behind_it(sample):
     planned.append({**copy.deepcopy(planned[1]), **third})
     sample.files["S01-01"]["tasks"].append({**copy.deepcopy(sample.index), "number": 3, "effects": [_paid("9.50 USD", "1 USD", "12.25 USD")],
                                             "outputs": [{**sample.index["outputs"][0], "path": "docs/print-notes.md"}]})
-    _spec, files = render_2(sample, ask)
+    _spec, files = render_2(sample)
     rows = by_first(table_under(files[ORCHESTRATION], GATES))
     assert rows["G1"] == [TASK_1, "The costs, in Outputs/costs.md. Cost of the 3 paid effects behind this gate: 15.5 USD expected, 25.25 USD at most",
                           "go (allows the work); wait, please", "go: start the runs; wait, please: ask on Monday",
@@ -445,48 +441,52 @@ def test_the_gate_row_shows_the_sum_of_the_costs_behind_it(sample):
 
 @pytest.mark.parametrize("name", ["Gate  A", " G1 ", "Gate A"])
 def test_a_gate_finds_its_costs_by_the_id_as_typed(sample, name):
-    ask = _with_gates(sample, _gate(name))
+    _with_gates(sample, _gate(name))
     sample.task["effects"] = [_paid("2 USD", "2 USD", "5 USD", name)]
-    _spec, files = render_2(sample, ask)
+    _spec, files = render_2(sample)
     assert "Cost of the paid effect behind this gate: 2 USD expected, 5 USD at most" in table_under(files[ORCHESTRATION], GATES)[1][2]
     assert table_under(files[ORCHESTRATION], COSTS)[1][0] == table_under(files[ORCHESTRATION], GATES)[1][0] == name.strip()
 
 
 def test_the_recovery_file_opens_a_row_for_each_gate(sample):
-    ask = _with_gates(sample, _gate(), _gate("G2", "session end"))
-    rows = table_under(render_2(sample, ask)[1][RECOVERY], "| Gate | Status |")
+    _with_gates(sample, _gate(), _gate("G2", "session end"))
+    rows = table_under(render_2(sample)[1][RECOVERY], "| Gate | Status |")
     assert [row[:2] for row in rows[1:]] == [["G1", "OPEN"], ["G2", "OPEN"]]
     assert {tuple(row[2:]) for row in rows[1:]} == {("{run:gate_opened_date}", "{run:gate_answer_summary}", "-")}
 
 
 def test_a_brace_in_the_text_of_a_gate_stays_and_a_citation_gets_its_value(sample):
     sample.spec["facts"].append({"id": "logs", "kind": "value", "value": ["a.log", "b.log"], "from": "assumption"})
-    _spec, files = render_2(sample, _with_gates(sample, _gate(hands="{fact:logs} and `docs/{name}.md`")))
+    _with_gates(sample, _gate(hands="{fact:logs} and `docs/{name}.md`"))
+    _spec, files = render_2(sample)
     assert table_under(files[ORCHESTRATION], GATES)[1][2] == "a.log, b.log and `docs/{name}.md`"
+    _with_gates(sample, _gate(hands="{fact:gone}"))
     with pytest.raises(ValueError, match="QZX-S01-01, gate G1: `hands`: .*fact:gone"):
-        render_2(sample, _with_gates(sample, _gate(hands="{fact:gone}")))
+        render_2(sample)
 
 
 def test_a_typed_no_answer_is_told_once_and_a_gate_without_costs_shows_none(sample):
     gate = _gate()
     gate["outcomes"].append({"value": "no answer", "allows": "no", "then": "stop | wait"})
-    _spec, files = render_2(sample, _with_gates(sample, gate))
+    _with_gates(sample, gate)
+    _spec, files = render_2(sample)
     (row,) = table_under(files[ORCHESTRATION], GATES)[1:]
     assert row[-1] == "stop | wait. The gate stays `OPEN`" and not any("no answer" in cell for cell in row)
     assert "Cost of" not in files[ORCHESTRATION] and COSTS not in files[ORCHESTRATION]
 
 
-def test_a_session_without_a_typed_gate_keeps_the_text_of_today(sample):
-    _spec, files = render_2(sample, _with_gates(sample))
-    assert "FILL: {gate id}" in files[ORCHESTRATION] and "{run:gate_row_id}" in files[RECOVERY]
+def test_a_session_without_a_typed_gate_has_no_gate_section(sample):
+    _with_gates(sample)
+    _spec, files = render_2(sample)
+    assert not any("\n## User-Action Gate" in files[rel] for rel in (ORCHESTRATION, RECOVERY))
 
 
 def test_the_master_plan_adds_the_costs_of_the_sessions(sample):
-    ask = _with_gates(sample, _gate())
+    _with_gates(sample, _gate())
     _with_gates(sample, _gate("G2", TASK_3), at=1)
     sample.task["effects"] = [_paid("2 credits", "1 credit", "3 credits"), {"step": 2, "kind": "delete", "target": "docs/old.md"}]
     sample.report["effects"] = [_paid("1 credit", "1 credit", "1 credit", "G2", kind="live"), _paid("none", "none", "none", kind="outside write")]
-    _spec, files = render_2(sample, ask)
+    _spec, files = render_2(sample)
     assert table_under(files[MASTER], PAID)[1:] == [
         ["step 1, paid, the press service", TASK_1, "2 credits expected, 1 credit per launch, 3 credits at most", "G1"],
         ["step 1, live, the press service", TASK_3, "1 credit expected, 1 credit per launch, 1 credit at most", "G2"],
@@ -494,16 +494,17 @@ def test_the_master_plan_adds_the_costs_of_the_sessions(sample):
 
 
 def test_a_plan_without_a_paid_effect_shows_an_empty_cost_table(sample):
+    _with_gates(sample, _gate())
     assert len(table_under(render_2(sample)[1][MASTER], PAID)) == 1
 
 
 @pytest.mark.parametrize(("key", "cost"), [("cost_expected", "2-3 USD"), ("cost_expected", None), ("cost_expected", "none"), ("cost_total", "about 3 USD"),
                                             ("cost_per_launch", 4)])
 def test_a_cost_that_nobody_can_add_is_refused(sample, key, cost):
-    ask = _with_gates(sample, _gate())
+    _with_gates(sample, _gate())
     sample.task["effects"] = [_paid("2 USD", "2 USD", "5 USD", **{key: cost})]
     with pytest.raises(ValueError, match=rf"{TASK_1}, `effects`, step 1: `{key}`.*`3 USD`"):
-        render_2(sample, ask)
+        render_2(sample)
 
 
 def _effects(files, rel=PARSE):

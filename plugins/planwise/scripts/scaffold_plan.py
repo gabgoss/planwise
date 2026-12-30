@@ -468,6 +468,7 @@ from scaffold_render import (
     session_dir,
     session_id,
     session_total,
+    signoff_path,
     sized_row,
     skel_line,
     split_sections,
@@ -601,6 +602,7 @@ __all__ = [
     "session_dir",
     "session_id",
     "session_total",
+    "signoff_path",
     "sized_row",
     "skel_line",
     "split_row_cells",
@@ -1787,10 +1789,15 @@ def _lint_outputs(task, where, errors, up):
                 errors.append(f"{at}: 'freed_in' must name a step of the task, 1 to {steps}, got "
                               f"{json.dumps(row['freed_in'], ensure_ascii=False)}")
     files = [r.get("path") for r in _rows(task, "outputs") + [r for s in _rows(task, "steps") for r in _rows(s, "reads")]]
-    files += [r for c in _rows(task, "criteria") for check in _rows(c, "checks") for r in _spec_strings(check.get("reads"))]
+    checks = [check for c in _rows(task, "criteria") for check in _rows(c, "checks")]
+    files += [r for check in checks for r in _spec_strings(check.get("reads"))]
+    files += [claim["source"].get("path") for claim in _rows(task, "claims") if isinstance(claim.get("source"), dict)]
+    sources = [*checks, *(r for s in _rows(task, "steps") for r in _rows(s, "runs")), *(r for name in ("criteria", "verdicts", "changes") for r in _rows(task, name))]
+    sources = [row[key].replace("\\", "/") for row in sources for key in ("expect_from", "items_from", "keeps_from", "recompute") if _is_text(row.get(key))]
     for at, row in _located(task, "over_limit", where):
         what, choice = row.get("what"), row.get("choice")
-        if _is_text(what) and what != "task" and not any(_same_file(f, what, up) for f in files if _is_text(f)):
+        if _is_text(what) and what != "task" and not any(_same_file(f, what, up) for f in files if _is_text(f)) \
+                and not any(what.replace("\\", "/").strip() in text for text in sources):
             errors.append(f"{at}: 'what' must be `task` or a file that the task writes or reads, got "
                           f"{json.dumps(what, ensure_ascii=False)}")
         if _is_text(choice) and not re.fullmatch(r"1M|paged read|split|[A-Za-z]+-\d+", choice):

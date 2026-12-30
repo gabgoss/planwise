@@ -13,6 +13,8 @@ from `scaffold_render`, and `scaffold_render` still offers each name that it imp
 * `output_entries(task)` gives what a task writes, for both versions. `output_text(entry)` is the one text of a
   write target: the Output line, both Write-Sets and the write targets of the layers print it.
 * `item_text(name, plan, root)` is the one text of an item of the plan, for each step, criterion, rule and table that shows it.
+* `links_in(line)` finds the links of a line, and `replace_links(line, change)` writes each of them anew. `code_lines(lines)` says which lines are
+  code. Each script that changes a link takes them from here.
 * `with_outputs(spec, fields, root)` puts the typed outputs into the plain spec, with a value in place of each citation of its texts.
 * `printed_ids(text, plan)` turns each typed id of a Meta plan into the one that its task file prints. `plan_text` calls it, and so
   does each handler that prints an id from the fields.
@@ -28,15 +30,16 @@ import sys
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 from dispatch_preflight import _file_words
-from markdown_parser import PLAN_TIME_FLAG, split_row_cells
+from markdown_parser import PLAN_TIME_FLAG, fence_step, split_row_cells
 from token_saver_derived import _QUALIFIER_RE, plain_path, role_spellings, root_path
 from token_saver_scan import _clean_file_cell, substitute_roots
 from token_saver_writeback import _TOKEN_HEADERS
 
 FILL = "<!-- FILL: {%s} -->"
-# The run fills these names at dispatch, so a render keeps them literal. A `writeback:` name is
-# written by the build write-back after the render (the Measured footer), so it stays literal too.
-RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+|run:\S+|writeback:\S+")
+# The run fills these names at dispatch, so a render keeps them literal. A `prompt:` name is a slot of the
+# spawn prompt. A `writeback:` name is written by the build write-back after the render (the Measured
+# footer), so it stays literal too.
+RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+|run:\S+|writeback:\S+|prompt:\S+")
 FIELD_RE = re.compile(r"^(\*\*[^*]+:\*\*).*$", re.DOTALL)
 
 
@@ -312,6 +315,92 @@ def read_pair(lines, i):
     return lines[i + 1:end], end - i + 1
 
 
+# ---------------------------------------------------------------- the links and the code of a text
+
+CODE_SPAN_RE = re.compile(r"((?<!`)(`+)(?!`).*?(?<!`)\2(?!`))")
+# The target of a link or a picture. A target in the form `{link:<path>}` can hold blanks and brackets.
+LINK_RE = re.compile(r"(\]\(\s*)(\{link:[^{}]*\}[^\s(){}<>]*|<[^<>]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)(?=[\s)])")
+WAITING_RE = re.compile(r"\{link:([^{}]*)\}")
+TITLE_RE = re.compile(r"""(\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)|[^()]*)\s*)\)""")
+QUOTE_MARK_RE = re.compile(r" *> ?")
+LIST_MARK_RE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(?=`{3})")
+
+
+def code_lines(lines):
+    """The numbers of the lines inside a fence that closes, its own lines included, also in a quote or a list item. The end of a quote ends its fence."""
+    inside, depth, start, marks, indent = set(), (), 0, 0, 0
+
+    def unquoted(line, most=None):
+        count = 0
+        while (most is None or count < most) and (mark := QUOTE_MARK_RE.match(line)):
+            line, count = line[mark.end():], count + 1
+        return line, count
+
+    for k, line in enumerate(lines):
+        if depth:
+            rest, count = unquoted(line, marks)
+            if count == marks:
+                lead = len(rest) - len(rest.lstrip())
+                depth = fence_step(rest.lstrip() if lead <= indent + 3 else rest, depth)
+                if not depth:
+                    inside.update(range(start, k + 1))
+                continue
+            depth = ()
+        rest, marks = unquoted(line)
+        body = LIST_MARK_RE.sub("", rest, count=1).lstrip()
+        if "`" not in body.lstrip("`"):  # a line such as "```a``` is code" opens no fence
+            depth, start, indent = fence_step(body, ()), k, len(rest) - len(body)
+    return inside
+
+
+def _escaped(line, at):
+    return (at - len(line[:at].rstrip("\\"))) % 2 == 1
+
+
+def in_code(line):
+    """A test that says whether a place of this line stands in a code span."""
+    spans = [match.span() for match in CODE_SPAN_RE.finditer(line)]
+    return lambda at: any(start <= at < end for start, end in spans)
+
+
+def links_in(line):
+    """The match of `LINK_RE` for each link of a line. A code span holds none, and an escaped bracket ends no name."""
+    code = in_code(line)
+    return [match for match in LINK_RE.finditer(line) if not code(match.start()) and not _escaped(line, match.start())]
+
+
+def _opening(line):
+    """The place of the bracket that opens the name at the end of this text, or None."""
+    code, depth = in_code(line), 0
+    for at in range(len(line) - 1, -1, -1):
+        if line[at] not in "[]" or code(at) or _escaped(line, at):
+            continue
+        if line[at] == "[" and not depth:
+            return at
+        depth += 1 if line[at] == "]" else -1
+    return None
+
+
+def replace_links(line, change):
+    """The line with `change(<"!" of a picture or "">, name, target, title)` in place of each link, which stays where that is None.
+
+    A name can hold a code span, a bracket and a picture, whose link changes first. A link whose name opens on another line stays.
+    """
+    out, last = "", 0
+    for match in links_in(line):
+        if match.start() < last:
+            continue
+        out, last = out + line[last:match.start()], match.start()
+        opened, title = _opening(out), TITLE_RE.match(line, match.end())
+        if opened is None or title is None:
+            continue
+        front = "!" if out[:opened].endswith("!") and not _escaped(out, opened - 1) else ""
+        new = change(front, out[opened + 1:], match[2].removeprefix("<").removesuffix(">"), title[1])
+        if new is not None:
+            out, last = out[:opened - len(front)] + new, title.end()
+    return out + line[last:]
+
+
 # ---------------------------------------------------------------- what a task writes
 
 def output_entries(task):
@@ -331,12 +420,19 @@ def _attached(value):
     A bracket inside the text becomes a square one, a dash a hyphen and a section mark a word, because the readers cut a path cell
     there. They cut behind a blank, so the label belongs to `value`: a mark at the start of a typed value stands behind the blank of
     its label. A named file and a slash that joins no words stand in quotation marks, because a reader counts a bare one as a write.
+    A link becomes its name and its path in words, because its brackets change.
     """
+    def in_words(_front, name, target, _title):
+        path, name = WAITING_RE.sub(r"\1", target), name.replace("`", "").strip()
+        if not re.search(r"[/\\.#]", path) and path == target:  # an index before a bracket, as in `rows[0](x)`
+            return None
+        return name if path.startswith("#") else f"{name} at {path}" if name not in ("", path) else path
+
     def quoted(match):
         word = match[0].rstrip(".:")
         return f"“{word}”{match[0][len(word):]}" if _file_words(word) else match[0]
 
-    text = " ".join(str(value).replace("`", "").split())
+    text = WAITING_RE.sub(r"\1", replace_links(" ".join(str(value).split()), in_words)).replace("`", "")
     text = re.sub(r"(?<![\w/(*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w/*])", r"\1", text)  # bold marks, never a glob or a `**name`
     text = re.sub(r"(\blines? \d[\d,]*)\s*[-–]\s*(?=\d)", r"\1 to ", text)
     text = re.sub(r"[^\s,;()\[\]\"'*]+", quoted, text)
@@ -462,12 +558,16 @@ def printed_ids(text, plan):
 def plan_text(text, plan, place, root=None, command=False, task=None):
     """A text of the plan with a value in place of each citation. `place` says in an error where the text stands.
 
-    `task` is the typed task whose text it is, because a claim belongs to its task. A command keeps each id as typed.
+    `task` is the typed task whose text it is, because a claim belongs to its task. A command keeps each id as typed. With `root` a link can
+    name a file or a folder without an ending, such as `LICENSE`.
     """
     from plan_fields import substitute
     text, errors = substitute(text, plan, task, command, root=root)
     if errors:
         raise ValueError(f"{place}: {errors[0]}")
+    if root and not command and "](" in text:
+        from render_links import waiting_links
+        text = waiting_links(text, root)
     return text if command else printed_ids(text, plan)
 
 

@@ -56,7 +56,7 @@ Use this template when closing out a sprint as `{Abbrev}-S{XX}-Sprint-Signoff.md
 
 ## Mechanical Anchor Checks <!-- REQUIRED when: spec version is 2 -->
 
-For each exit criterion, document the mechanical anchor (grep / SQL / file presence) that verifies it. One row per criterion. Re-run BLI-cited anchors at signoff time even if previously checked (per `references/exit-criteria-fidelity.md` §16.3).
+For each exit criterion, document the mechanical anchor (grep / SQL / file presence) that verifies it. One row per check of a criterion. Re-run BLI-cited anchors at signoff time even if previously checked (per `references/exit-criteria-fidelity.md` §16.3).
 
 > [!constraint] A deliverable-count criterion anchors on the Sprint Plan table, never on a copied total <!-- REQUIRED -->
 > A criterion reading "all {N} deliverables landed" carries a number copied from somewhere else. Its anchor MUST resolve that number against the Sprint Plan's own `## Deliverables` table. Anchoring it on another copy of {N} confirms the copy, not the work.

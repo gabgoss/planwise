@@ -157,15 +157,13 @@ def test_the_write_back_finds_each_pair_with_its_table(sample):
     _spec, files = render_2(sample, ask_for_each_section)
     written, _notes, findings = sp.sprint_writeback(files, "QZX")
     assert findings == []
-    each_session = {"objective", "tasks", "key_requirements"}
     for rel, kind in ((MASTER, "master"), (SPRINT_PLAN, "sprint"), (ORCHESTRATION, "orchestration"), (PARSE, "task"),
                       (ORCHESTRATION.replace("Orchestration", "Recovery"), "recovery")):
         body = sp.extract_body(TEMPLATES / sp.TEMPLATE_FILES[kind])
-        owed, got = [name for name, _inner in pairs_of(body)], pairs_of(written[rel])
-        expected = sorted(owed + (sorted(each_session) if kind == "sprint" else []))
-        assert sorted(name for name, _inner in got) == expected, rel
+        expected, got = sorted(name for name, _inner in pairs_of(files[rel])), pairs_of(written[rel])
+        assert expected and sorted(name for name, _inner in got) == expected, rel
         # A table of the template still stands between its two comments.
-        tables = {name for name, inner in pairs_of(body) if any(line.startswith("|--") for line in inner)}
+        tables = {name for name, inner in pairs_of(body) if name in expected and any(line.startswith("|--") for line in inner)}
         assert {name for name, inner in got if any(line.startswith("|--") for line in inner)} == tables, rel
 
 
@@ -298,7 +296,7 @@ def test_each_line_of_a_handler_stands_in_a_pair(kind):
     first = body.index("\n## ")
     held = {name for name, inner in pairs_of(body) for line in inner for rx, fn in handlers
             if rx.match(line) and not line.startswith("#") and fn is not sr.passthrough and body.index(f"<!-- from: {name} -->") > first}
-    assert held
+    assert held or kind == "signoff"  # version 1 renders no Signoff, so no handler matches a line inside a pair
     for name in held:
         cut = body.replace(f"<!-- from: {name} -->\n", "").replace(f"<!-- /from: {name} -->\n", "")
         assert unpaired(cut, handlers) != [], name
@@ -401,6 +399,19 @@ def test_no_reader_takes_the_text_for_another_path(more, tmp_path):
     assert rr._clean_file_cell(text).startswith("docs/keys.md (edit") and rr._clean_file_cell(text).endswith(")")
 
 
+@pytest.mark.parametrize(("typed", "told"), [
+    ("[the guide](docs/orchard-guide.md) asks for it", "the guide at “docs/orchard-guide.md” asks for it"), ("{link:docs/orchard-guide.md} is open", "“docs/orchard-guide.md” is open"),
+    ("[`docs/a.md`](docs/a.md) is open", "“docs/a.md” is open"), ("[the page](https://example.org/a.md) is up", "the page at “https://example.org/a.md” is up"),
+    ("rows[0](x) is open", "rows[0][x] is open"), ('[a](docs/a.md "the (one)") is open', "a at “docs/a.md” is open"), ("[a](#rows) is open", "a is open")])
+def test_a_link_in_the_text_of_a_write_target_stands_in_words(sample, typed, told):
+    out = sample.spec["sprints"][0]["sessions"][0]["tasks"][1]["outputs"][0]
+    out.update(when=typed, section=typed)
+    files = render_2(sample)[1]
+    wanted = f"section: {told}; when: {told}; adds 400 bytes"
+    assert wanted in line_of(files[INDEX], "**Output:**") and wanted in table_under(files[MASTER], "| Sprint | Write-set |")[1][1]
+    assert rr.output_text(_entry(when=typed)) == f"`docs/keys.md` (edit, when: {told})"
+
+
 def _change_outputs(sample):
     sample.spec["sprints"][0]["sessions"][0]["tasks"][1]["outputs"][0].update(
         section="## Keys | Order (old) — kept", when="the count of {fact:row_size} is open")
@@ -408,6 +419,7 @@ def _change_outputs(sample):
 
 def test_each_surface_prints_the_same_text(sample):
     _change_outputs(sample)
+    sample.spec["sprints"][0]["sessions"][0]["mode"] = "DELEGATED"  # only such a session has the table of the layers
     spec, files = render_2(sample)
     parse = spec["sprints"][0]["sessions"][0]["tasks"][0]
     grown = [out["adds_bytes"] for out in parse["outputs"]]
@@ -479,7 +491,7 @@ def test_the_header_names_the_choice_of_a_task_over_its_limit(sample, choice, pr
     sample.task["over_limit"] = [{"what": "docs/orchard-guide.md", "choice": "split", "why": "Not the task"},
                                  {"what": "task", "choice": choice, "why": "One\nlong read"}]
     _spec, files = render_2(sample)
-    estimate = re.search(r"~(\d+)K", line_of(files[PARSE], "**Estimated Tokens:**"))[1]
+    estimate = re.search(r"~([\d.]+)K", line_of(files[PARSE], "**Estimated Tokens:**"))[1]
     assert line_of(files[PARSE], "**Token Budget:**") == f"**Token Budget:** ~{estimate}K (exception: {printed}, because: One long read)"
     assert "**Token Budget:**" not in files[INDEX]
 

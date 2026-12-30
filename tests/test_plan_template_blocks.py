@@ -650,7 +650,7 @@ def test_an_orchestration_without_the_closing_steps_of_version_2_gets_no_finding
     files = sp.render_all(make_spec(), TEMPLATES)[0]
     name = next(name for name in files if name.endswith("-Orchestration.md"))
     old = [line for line in files[name].split("\n") if not line.startswith("- [ ] <!-- REQUIRED when: spec version is 2")]
-    assert len(old) == len(files[name].split("\n")) - 6
+    assert old == files[name].split("\n")
     root = tmp_path / "Exec-QZX"
     (tmp_path / "Scaffold-QZX").mkdir()
     for lines, found in ((old, 0), ([line for line in old if "**Git commit and push**" not in line], 1)):
@@ -902,7 +902,7 @@ def test_the_recovery_header_links_its_orchestration_and_shows_its_review():
 def test_the_base_slot_and_the_commit_pin_hold_one_row_per_repository():
     text = body("recovery.md")
     findings = section(text, f"## Key Findings {VERSION_2}")
-    lead = findings[findings.index("<!-- from: base -->") - 2]
+    (lead,) = pair("\n".join(findings), "received")
     assert "names no base" in lead and "`BASE`" in lead and "per repository" in lead
     pin = section(text, f"## Session Commit Pin {VERSION_2}")
     rows = table(pair("\n".join(pin), "commit_pin"))
