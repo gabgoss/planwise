@@ -19,7 +19,7 @@ PLUGIN_ROOT = REPO_ROOT / "plugins" / "planwise"
 SCRIPT = PLUGIN_ROOT / "scripts" / "resolve_next_session.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
-from resolve_next_session import first_open_session, resolve
+from resolve_next_session import first_open_session, is_complete, resolve
 
 TABLE_HEAD = (
     "## Session Completion Tracking\n\n"
@@ -109,6 +109,63 @@ class ResolveNextSessionTests(unittest.TestCase):
             self._resolve(current),
             [f"NEXT: /planwise:planwise run @{self.tree.rel(nxt)}"],
         )
+
+    def test_is_complete_reads_the_first_word(self):
+        for status, expected in (
+            ("PARTIAL (2 of 3 tasks COMPLETE)", False),
+            ("🔄 IN PROGRESS, task 01 COMPLETE", False),
+            ("IN_PROGRESS, all sprints COMPLETE", False),
+            ("INCOMPLETE", False),
+            ("NOT COMPLETE", False),
+            ("", False),
+            ("✅ COMPLETE (2030-01-15)", True),
+            ("**COMPLETE**", True),
+            ("Completed 2030-01-15", True),
+            ("COMPLETE, zero incomplete", True),
+            ("COMPLETE (tasks 1-2), task 3 INCOMPLETE", True),
+            ("COMPLETE_PENDING_REVIEW", False),
+            ("100% COMPLETE", False),
+        ):
+            with self.subTest(status=status):
+                self.assertIs(is_complete(status), expected)
+
+    def test_partial_row_is_the_first_open_session(self):
+        self.tree.master([
+            ("Sprint-01", "Session-01-Work1", "✅ COMPLETE"),
+            ("Sprint-01", "Session-02-Work2", "PARTIAL (2 of 3 tasks COMPLETE)"),
+            ("Sprint-02", "Session-01-Work1", "⏳ NOT STARTED"),
+        ])
+        self.tree.orch(1, 1, "COMPLETE")
+        partial = self.tree.orch(1, 2)
+        self.tree.orch(2, 1)
+        lines = first_open_session(self.tree.plan_dir / "DEM-Master-Plan.md", self.tree.root)
+        self.assertEqual(lines, [
+            f"NEXT: /planwise:planwise run @{self.tree.rel(partial)}",
+            "Counts as open: Sprint-01 Session-02-Work2 (PARTIAL (2 of 3 tasks COMPLETE))",
+        ])
+
+    def test_an_open_session_that_mentions_complete_is_named(self):
+        odd = "DONE, all tasks COMPLETE, zero incomplete"
+        for table in (True, False):
+            with self.subTest(table=table):
+                self.tree.master([
+                    ("Sprint-01", "Session-01", odd),
+                    ("Sprint-01", "Session-02", "🔄 IN PROGRESS"),
+                    ("Sprint-02", "Session-01", "⏳ NOT STARTED, incomplete"),
+                ] if table else None)
+                first = self.tree.orch(1, 1, odd)
+                closing = self.tree.orch(1, 2)
+                last = self.tree.orch(2, 1, "NOT COMPLETE")
+                named = f"Counts as open: Sprint-01 Session-01 ({odd})"
+                opened = first_open_session(self.tree.plan_dir / "DEM-Master-Plan.md", self.tree.root)
+                self.assertEqual(opened[:2], [f"NEXT: /planwise:planwise run @{self.tree.rel(first)}", named])
+                lines = self._resolve(closing)
+                self.assertEqual(lines[:3], [
+                    f"NEXT: /planwise:planwise run @{self.tree.rel(last)}",
+                    "Unfinished earlier: Sprint-01 Session-01",
+                    named,
+                ])
+                self.assertEqual(len(lines), 3 if table else 4)
 
     def test_all_complete_gives_none(self):
         self.tree.master([

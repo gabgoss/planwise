@@ -24,6 +24,9 @@ Output: the first line is exactly one of these.
 When a session ordered before the closing one is not COMPLETE, an
 `Unfinished earlier: {label}; {label}` line follows and names each one. It
 never changes the first line.
+When a session counts as open and its status holds the word COMPLETE further
+on, a `Counts as open: {label} ({status}); ...` line names it, because a
+finished session with an odd status would otherwise be run again unseen.
 When the Master Plan is absent, when no file of the plan holds a tracking
 table, or when a file's table starts but does not parse, a `Coverage:` line
 comes last and names the fallback used. Session order then comes from the
@@ -43,7 +46,12 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
-from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
+from check_prior_sprint_outputs import (
+    is_complete,
+    only_mentions_complete,
+    plan_group_files,
+    read_plan_tracking_rows,
+)
 from config_loader import load_config
 
 _ORCH_RE = re.compile(r"-S(\d+)-(\d+)-Orchestration\.md$")
@@ -52,14 +60,6 @@ _SESSION_CELL_RE = re.compile(r"Session[-\s](\d+)|\bS\d+-(\d+)\b")
 _STATUS_LINE_RE = re.compile(r"^\**Status:?\**:?\s*([^\r\n][^\n]*?)(?=\r?$)", re.MULTILINE)
 
 RUN_PREFIX = "/planwise:planwise run @"
-
-
-def is_complete(status: str) -> bool:
-    """True when a status cell or line reads COMPLETE (with any suffix)."""
-    lower = status.lower()
-    if "incomplete" in lower or "not complete" in lower:
-        return False
-    return "complete" in lower
 
 
 def _first_int(match: re.Match | None) -> int | None:
@@ -123,8 +123,14 @@ def _open_rows(rows: list[tuple]) -> list[tuple[tuple[int, int], str]]:
     ]
 
 
+def _odd_status_notes(statuses: list[tuple[str, str]]) -> list[str]:
+    """Name each (label, status) that only mentions the word COMPLETE, on one line."""
+    odd = [f"{label} ({status.strip()})" for label, status in statuses if only_mentions_complete(status)]
+    return [f"Counts as open: {'; '.join(odd)}"] if odd else []
+
+
 def resolve(orchestration: Path, project_root: Path) -> list[str]:
-    """Return the outcome line, then any unfinished-earlier and coverage lines."""
+    """Return the outcome line, then any unfinished-earlier, counts-as-open and coverage lines."""
     match = _ORCH_RE.search(orchestration.name)
     if match is None or not orchestration.is_file():
         return [
@@ -161,6 +167,7 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
             later = [row for row in keyed if row[0] > current]
         candidates = _open_rows(later)
         unfinished = [label for _, label in _open_rows(earlier)]
+        statuses = [(f"{sprint} {session}", status) for _, sprint, session, status in earlier + later]
     else:
         reason = "no Master Plan" if master_plan is None else (
             f"no Session Completion Tracking table in {master_plan.name} or its Part files"
@@ -176,9 +183,10 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
         ]
         candidates = [row for row in open_sessions if row[0] > current]
         unfinished = [label for key, label in open_sessions if key < current]
+        statuses = [(label, _orchestration_status(on_disk[key])) for key, label in open_sessions]
 
     notes = [f"Unfinished earlier: {'; '.join(unfinished)}"] if unfinished else []
-    notes += coverage
+    notes += _odd_status_notes(statuses) + coverage
     if not candidates:
         return ["NEXT: none", *notes]
     key, label = candidates[0]
@@ -195,6 +203,8 @@ def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
     session can ask where a plan starts. The first line uses the same forms
     as resolve(): `NEXT: /planwise:planwise run @{path}`,
     `NEXT_UNSCAFFOLDED: {Sprint cell} {Session cell}` or `NEXT: none`.
+    A `Counts as open:` line follows when an open session's status only
+    mentions the word COMPLETE.
     A `Coverage:` line follows when the tracking table is absent. Session
     order and status then come from the orchestration files on disk.
     """
@@ -218,8 +228,12 @@ def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
                 "each orchestration's Status: line."
             )
         ]
-        for key in sorted(on_disk):
-            if not is_complete(_orchestration_status(on_disk[key])):
+        statuses = {key: _orchestration_status(on_disk[key]) for key in sorted(on_disk)}
+        notes = _odd_status_notes(
+            [(f"Sprint-{key[0]:02d} Session-{key[1]:02d}", status) for key, status in statuses.items()]
+        ) + notes
+        for key, status in statuses.items():
+            if not is_complete(status):
                 return [f"NEXT: {RUN_PREFIX}{display_path(on_disk[key], project_root)}", *notes]
         return ["NEXT: none", *notes]
 
@@ -233,11 +247,12 @@ def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
     open_rows = _open_rows(keyed)
     if not open_rows:
         return ["NEXT: none"]
+    notes = _odd_status_notes([(f"{sprint} {session}", status) for _, sprint, session, status in keyed])
     key, label = open_rows[0]
     path = on_disk.get(key)
     if path is None:
-        return [f"NEXT_UNSCAFFOLDED: {label}"]
-    return [f"NEXT: {RUN_PREFIX}{display_path(path, project_root)}"]
+        return [f"NEXT_UNSCAFFOLDED: {label}", *notes]
+    return [f"NEXT: {RUN_PREFIX}{display_path(path, project_root)}", *notes]
 
 
 def main() -> None:

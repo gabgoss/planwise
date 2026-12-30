@@ -853,6 +853,19 @@ class BoundaryTests(_AutoRunBase):
         self.assert_stopped(self.p, run, self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE"),
                             "next-session-unscaffolded", "boundary")
 
+    def test_boundary_and_enter_name_an_open_session_that_mentions_complete(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        self.p.set_row(1, "PARTIAL (2 of 3 tasks COMPLETE)")
+        named = "Counts as open: Sprint-01 Session-02-Work2 (PARTIAL (2 of 3 tasks COMPLETE))"
+        for call in (("--boundary", "--outcome", "COMPLETE"), ("--enter",)):
+            with self.subTest(call=call[0]):
+                code, lines, payload = self.p.auto(*call, "--run", run)
+                self.assertEqual(code, 0, payload)
+                self.assertIn(named, lines)
+        self.assertEqual(self.p.state(run)["current"]["session"], S2)
+
     def test_boundary_second_incomplete_stops_run(self):
         self.p.two_session_plan()
         run = self.start(self.p)

@@ -26,7 +26,9 @@ A plan is read as one group: its `{X}-Master-Plan.md` together with every
 `{X}-Master-Plan-Part-N-{Topic}.md` sibling in the same folder, so tracking
 rows that moved to a Part file are still protected. A file whose tracking
 table starts but does not parse is named on the coverage line, even when
-another file of the same plan holds a table.
+another file of the same plan holds a table. So is a row whose status holds
+the word COMPLETE but does not start with it: it counts as open, and its
+Outputs/ folder is not protected.
 
 Exit code: 1 when a BLOCKING finding is printed, 0 otherwise -- including
 when git is unavailable or no file of a plan (its Master Plan and Part
@@ -52,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 from config_loader import load_config
 from markdown_parser import split_row_cells
+from parse_plans import normalize_status
 
 BLOCKING = {"M", "D", "R", "T"}  # modify / delete / rename / typechange
 
@@ -236,6 +239,34 @@ def _plan_groups(plans_dir: Path) -> list[tuple[Path, str, list[Path]]]:
     return result
 
 
+# The word COMPLETE or COMPLETED, also inside `COMPLETE_PENDING_REVIEW`, but not
+# in `INCOMPLETE` or after `NOT `.
+_COMPLETE_WORD_RE = re.compile(r"(?<!not )(?<![a-z])completed?(?![a-z])", re.IGNORECASE)
+
+
+def is_complete(status: str) -> bool:
+    """True when a status cell or line reads complete.
+
+    Its first word decides, in any case: `COMPLETE` or `COMPLETED`, after an
+    emoji or `**`. A later word never counts, so
+    `PARTIAL (2 of 3 tasks COMPLETE)` is not complete and
+    `COMPLETE, zero incomplete` is. An underscore joins a word, so
+    `COMPLETE_PENDING_REVIEW` is another status and not complete.
+    """
+    return normalize_status(status.upper()) in ("COMPLETE", "COMPLETED")
+
+
+def only_mentions_complete(status: str) -> bool:
+    """True when a status holds the word complete but does not start with it.
+
+    `is_complete` reads such a status as open. A caller that would skip it
+    names it, so a finished session with an odd status is not lost unseen.
+    `INCOMPLETE` and `NOT COMPLETE` say that they are open, so they do not match
+    by themselves. `DONE, all tasks COMPLETE, zero incomplete` does.
+    """
+    return not is_complete(status) and _COMPLETE_WORD_RE.search(status) is not None
+
+
 def resolve_complete_outputs_dirs(plans_dir: Path) -> tuple[dict, int]:
     """Scan every plan under plans_dir for COMPLETE sessions.
 
@@ -245,18 +276,20 @@ def resolve_complete_outputs_dirs(plans_dir: Path) -> tuple[dict, int]:
     ("{Abbrev} {Sprint cell} {Session cell}"), and uncovered counts plans
     none of whose files holds a parseable Session Completion Tracking table.
     """
-    complete_dirs, uncovered, _unparsed = _resolve_coverage(plans_dir)
+    complete_dirs, uncovered, _unparsed, _mentions = _resolve_coverage(plans_dir)
     return complete_dirs, uncovered
 
 
-def _resolve_coverage(plans_dir: Path) -> tuple[dict, int, list[Path]]:
+def _resolve_coverage(plans_dir: Path) -> tuple[dict, int, list[Path], list[str]]:
     """resolve_complete_outputs_dirs, plus the files whose tracking table
-    starts but does not parse. Such a file is reported even when another
-    file of the same plan holds a table, so rows lost to a broken table in
-    one Part file never read as a clean run."""
+    starts but does not parse, plus the rows `only_mentions_complete` matches.
+    Such a file is reported even when another file of the same plan holds a
+    table, so rows lost to a broken table in one Part file never read as a
+    clean run. A row is given as "{owner label} ({Status cell})"."""
     complete_dirs: dict[Path, str] = {}
     uncovered = 0
     unparsed_files: list[Path] = []
+    mention_rows: list[str] = []
     for plan_dir, prefix, files in _plan_groups(plans_dir):
         rows, unparsed = _read_plan_files(files)
         unparsed_files.extend(unparsed)
@@ -272,7 +305,12 @@ def _resolve_coverage(plans_dir: Path) -> tuple[dict, int, list[Path]]:
         else:
             abbrev = prefix
         for cells in rows:
-            if len(cells) < 3 or "complete" not in cells[2].lower():
+            if len(cells) < 3:
+                continue
+            owner = f"{abbrev} {cells[0]} {cells[1]}"
+            if not is_complete(cells[2]):
+                if only_mentions_complete(cells[2]):
+                    mention_rows.append(f"{owner} ({cells[2].strip()})")
                 continue
             summary_cell = cells[3] if len(cells) > 3 else ""
             rel_path = _summary_cell_path(summary_cell)
@@ -280,8 +318,8 @@ def _resolve_coverage(plans_dir: Path) -> tuple[dict, int, list[Path]]:
             if outputs_rel is None:
                 continue  # row carries no resolvable Outputs/ path -- skip silently
             outputs_dir = (plan_dir / outputs_rel).resolve()
-            complete_dirs[outputs_dir] = f"{abbrev} {cells[0]} {cells[1]}"
-    return complete_dirs, uncovered, unparsed_files
+            complete_dirs[outputs_dir] = owner
+    return complete_dirs, uncovered, unparsed_files, mention_rows
 
 
 def _git_context(plans_dir: Path) -> tuple[Path | None, bytes, bool]:
@@ -390,7 +428,7 @@ def main() -> None:
     if args.current_session:
         current_session_outputs = (Path(args.current_session) / "Outputs").resolve()
 
-    complete_dirs, uncovered, unparsed_files = _resolve_coverage(plans_dir)
+    complete_dirs, uncovered, unparsed_files, mention_rows = _resolve_coverage(plans_dir)
     unparsed_names = [p.relative_to(plans_dir).as_posix() for p in unparsed_files]
     repo_root, raw, is_git_repo = _git_context(plans_dir)
 
@@ -432,6 +470,11 @@ def main() -> None:
             f"; {len(unparsed_names)} file(s) had a tracking table that did not parse: "
             + ", ".join(unparsed_names)
         )
+    if mention_rows:
+        coverage_line += (
+            f"; {len(mention_rows)} row(s) hold the word COMPLETE but do not start with it, "
+            "so they count as open and are not protected: " + ", ".join(mention_rows)
+        )
     coverage_line += "."
     if not is_git_repo:
         coverage_line += " Not a git repository -- guard inactive."
@@ -445,6 +488,7 @@ def main() -> None:
                         "complete_dirs_checked": len(complete_dirs),
                         "uncovered_plans": uncovered,
                         "unparsed_table_files": unparsed_names,
+                        "rows_that_only_mention_complete": mention_rows,
                         "git_repo": is_git_repo,
                     },
                 },

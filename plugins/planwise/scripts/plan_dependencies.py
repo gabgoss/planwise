@@ -93,7 +93,12 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
-from check_prior_sprint_outputs import plan_group_files, read_plan_tracking_rows
+from check_prior_sprint_outputs import (
+    is_complete,
+    only_mentions_complete,
+    plan_group_files,
+    read_plan_tracking_rows,
+)
 from dispatch_preflight import (
     BLIND_PROMPT_SUFFIX,
     declares_no_output,
@@ -112,7 +117,7 @@ from dispatch_preflight import (
 )
 from markdown_parser import fenced_lines, retried_cells, split_row_cells
 from parse_plans import normalize_status
-from resolve_next_session import is_complete, scan_orchestrations, session_key
+from resolve_next_session import scan_orchestrations, session_key
 from scaffold_depends import (
     _CONSUMES_TABLE,
     _KEYS_TABLE,
@@ -456,14 +461,13 @@ class _Loader:
                 self.statuses[numbers] = ("", False)
 
     def reads_complete(self, session: _Session, status: str) -> bool:
-        """Whether a session status reads complete. Its first word decides, because `is_complete`
-        also finds the word in `PARTIAL (2 of 3 tasks COMPLETE)`."""
-        if not is_complete(status):
-            return False
-        if normalize_status(status.upper()) in ("COMPLETE", "COMPLETED"):
+        """Whether a session status reads complete. A status that only holds the word further on,
+        such as `PARTIAL (2 of 3 tasks COMPLETE)`, counts as open and gets a warning."""
+        if is_complete(status):
             return True
-        self.warn(f"{session.id}: the status holds the word complete but does not start with it, so the session "
-                  f"counts as open: {status}")
+        if only_mentions_complete(status):
+            self.warn(f"{session.id}: the status holds the word complete but does not start with it, so the session "
+                      f"counts as open: {status}")
         return False
 
     # --- the nodes ----------------------------------------------------------

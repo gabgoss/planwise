@@ -840,6 +840,7 @@ def cmd_enter(args, config: dict) -> int:
         master = require_master(config, state)
         resolved = first_open_session(master, Path(config["_project_root"]))
         head = first_line(resolved)
+        notes += resolved[1:]
         if head == "NEXT: none" or is_complete(master_status(master)):
             # A finished plan is the run's normal end, as in --boundary: phase done, exit 0.
             lines = [*notes, end_plan_complete(state, "enter")]
@@ -1269,7 +1270,8 @@ def cmd_boundary(args, config: dict) -> int:
         else:
             master = require_master(config, state)
             status = master_status(master)
-            next_line = first_line(first_open_session(master, Path(config["_project_root"])))
+            resolved = first_open_session(master, Path(config["_project_root"]))
+            next_line = first_line(resolved)
             if is_complete(status) or next_line == "NEXT: none":
                 lines.append(end_plan_complete(state, "boundary"))
             elif awaits_user(status):
@@ -1277,7 +1279,7 @@ def cmd_boundary(args, config: dict) -> int:
             elif next_line.startswith("NEXT_UNSCAFFOLDED:"):
                 raise AutoRunStop(STOP_NEXT_UNSCAFFOLDED, next_line)
             else:
-                lines.append(next_line)
+                lines += resolved
         state["current"]["next"] = next_line
     except AutoRunStop as stop:
         return refuse(state, path, "boundary", stop)
