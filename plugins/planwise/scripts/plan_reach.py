@@ -4,11 +4,12 @@
 `reachable(command, *, root=None, folder="", powershell=False)` gives the files that a command starts, as paths from `root`: the scripts,
 the test files, the `conftest.py` and setup files above each test file, and what these files import or start in their turn. A skill, an
 agent, a workflow or a hook that `claude` or a typed tool call starts gives its installed text and the scripts that this text names. A file
-outside `root` has its full path. No command runs.
+outside `root` has its full path. Python code behind `-c`, in a here-document or in a here-string counts like a file, and a module behind `-m`
+brings the `__init__.py` of each package above it. No command runs.
 
 A folder, a glob and a script name are searched in the repository of `root` only. A file elsewhere counts when a command names it directly.
 
-What nobody can see here: the targets of `make` and the scripts of `package.json`, a name that a program builds when it runs, a command that
+What nobody can see here: code that a pipe hands to Python, code of another language on the command line, the targets of `make` and the scripts of `package.json`, a name that a program builds when it runs, a command that
 several lines put together, a plugin that the settings of a test runner load, and a module that code picks at run time and no text names.
 
 `plan_paid_calls.py` says whether a test can start a paid program.
@@ -146,8 +147,10 @@ class Reach:
             at = sp._in_folder(folder, part.folder)
             started = _started(part)
             for k, (program, rest) in enumerate(started):
-                if (k or re.search(r"[/\\]", program) or SCRIPT_NAME_RE.fullmatch(program)) and (path := self.script(program, at)):
-                    found.setdefault(path, False)
+                if k or re.search(r"[/\\]", program) or SCRIPT_NAME_RE.fullmatch(program):
+                    found.update((path, False) for path in self.scripts(program, at) if path not in found)
+                if (code := _python_code(part, program, rest)) is not None:
+                    found.update((path, False) for path in self._python(posixpath.join(at, "-.py"), code) if path and path not in found)
                 name = _base(program)
                 if name in TEST_RUNNERS:
                     found.update(dict.fromkeys(self.tests(name, rest, at, typed), False))
@@ -162,9 +165,15 @@ class Reach:
                 found.update((path, True) for path in ([direct] if direct else self.installed(text)))
         return found
 
-    def script(self, program, folder):
-        module = re.fullmatch(r"\w+(?:\.\w+)*", program) and program.replace(".", "/")
-        return self.find(program, folder) or (module and next(filter(None, (self.find(f"{module}{end}", folder) for end in (".py", "/__main__.py"))), None))
+    def scripts(self, program, folder):
+        """The file of a script, or the file of a module behind the `__init__.py` of each package above it."""
+        if direct := self.find(program, folder):
+            return [direct]
+        parts = program.split(".") if re.fullmatch(r"\w+(?:\.\w+)*", program) else []
+        for end, above in ((".py", parts[:-1]), ("/__main__.py", parts)) if parts else ():
+            if found := self.find(f"{'/'.join(parts)}{end}", folder):
+                return [*filter(None, (self.find(f"{'/'.join(above[:n])}/__init__.py", folder) for n in range(1, len(above) + 1))), found]
+        return []
 
     def tests(self, runner, rest, folder, whole=True):
         """The test files that a test runner starts, each with the setup files in the folders above it."""
@@ -234,16 +243,23 @@ class Reach:
             yield from self.starts(text, folder, typed=False)
             return
         if language == "python":
-            tree = texts._tree(text, language)
-            for module in texts._imports(tree) if tree is not None else ():
-                yield from self._imported(module, folder)
-            for command in _python_commands(tree) if tree is not None else ():
-                yield from self._named(command, folder)
-            yield from (self.find(path, "") for path in texts._modules_of(name, text, ()) if path.endswith("/__init__.py"))
+            yield from self._python(name, text)
             return
         yield from (self.find(path, "") for path in texts._modules_of(name, text, ()))
         for found in texts.STRING_RE.findall(texts._uncommented(text, language)):
             yield from self._named(found[1:-1], folder)
+
+    def _python(self, name, text):
+        """The files that Python code imports or starts. `name` ends in `.py`, and its folder is the first one that an import searches."""
+        import plan_program_texts as texts
+        tree, folder = texts._tree(text, "python"), posixpath.dirname(name)
+        if tree is None:
+            return
+        for module in texts._imports(tree):
+            yield from self._imported(module, folder)
+        for command in _python_commands(tree):
+            yield from self._named(command, folder)
+        yield from (self.find(path, "") for path in texts._modules_of(name, text, ()) if path.endswith("/__init__.py"))
 
     def _imported(self, module, folder):
         if (module, folder) not in self.modules:
@@ -324,6 +340,24 @@ def _python_commands(tree):
                      "python" if isinstance(own, ast.Attribute) and own.attr == "executable" else None for own in node.elts]
             if words[0]:
                 yield shlex.join([word or "x" for word in words])
+
+
+def _python_code(part, program, rest):
+    """The code that a start of Python takes from its command: the text behind `-c`, or its here-document or here-string. None for each other start."""
+    if not re.fullmatch(r"py(?:thon)?[\d.]*", _base(program)):
+        return None
+    k = 0
+    while k < len(rest) and re.match(r"-.", rest[k]):
+        option = re.fullmatch(r"-[bBdEhiIOPqRsSuvVx]*([cmWX])(.*)", rest[k], re.DOTALL)
+        if option and option[1] == "m":
+            return None
+        if option and option[1] == "c":
+            return option[2] or next(iter(rest[k + 1:]), None)
+        k += 2 if option and not option[2] else 1
+    if rest[k:] and rest[k] != "-":
+        return None
+    sign, text = next((pair for pair in reversed(part.redirects) if "<<" in pair[0]), ("", None))
+    return re.sub(r"^\t+", "", text, flags=re.MULTILINE) if sign.endswith("<<-") else text
 
 
 def reachable(command, *, root=None, folder="", powershell=False):

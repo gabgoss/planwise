@@ -117,3 +117,29 @@ def test_a_project_below_the_top_of_its_repository_reaches_the_whole_repository(
     for text in ("pytest ../tests", "pytest ../tests/test_*.py", "pytest .."):
         assert [Path(name).name for name in pr.reachable(text, root=root / "app")] == ["test_a.py", "test_b.py"], text
     assert pr.reachable("pytest ../..", root=root / "app") == []
+
+
+# --- code on the command line, and the packages of a module ---
+
+RATE = {"rate.py": "import more\n", "more.py": "", "tools/page.py": "", "tools/pkg/__init__.py": "", "tools/pkg/rows.py": "", "tools/other.py": "import more\n"}
+
+
+@pytest.mark.parametrize(("text", "wanted"), [
+    ("python -c 'import rate; rate.main()'", {"rate.py", "more.py"}), ("python3 -B -W ignore -c 'import rate'", {"rate.py", "more.py"}), ("python -Bc 'import rate'", {"rate.py", "more.py"}),
+    ("python -c'import rate'", {"rate.py", "more.py"}), ("uv run python -c 'import rate'", {"rate.py", "more.py"}), ("bash -c \"python -c 'import rate'\"", {"rate.py", "more.py"}),
+    ("python - <<'E'\nimport rate\nrate.main()\nE", {"rate.py", "more.py"}), ("python <<E\nimport rate\nE", {"rate.py", "more.py"}), ("python <<-E\n\timport rate\n\tE", {"rate.py", "more.py"}),
+    ("python - <<< 'import rate'", {"rate.py", "more.py"}), ("cd tools && python -c 'from pkg import rows'", {"tools/pkg/__init__.py", "tools/pkg/rows.py"}),
+    ("python -c \"import subprocess; subprocess.run(['python', 'tools/page.py'])\"", {"tools/page.py"}),
+    ("python -c 'print(1)' rate.py", set()), ("python -c 'import json, absent'", set()), ("python -c 'import rate; (' ", set()), ("grep -c 'import rate' docs/page.md", set()), ("echo 'import rate'", set()),
+    ("cat <<'E'\nimport rate\nE", set()), ("python tools/other.py <<'E'\nimport rate\nE", {"tools/other.py", "more.py"}), ("node -c 'import rate'", set())])
+def test_python_code_on_the_command_line_brings_what_it_imports(root, text, wanted):
+    write(root, RATE)
+    assert set(pr.reachable(text, root=root)) == wanted
+
+
+@pytest.mark.parametrize(("text", "wanted"), [
+    ("python -m pkg.deep.a", {"pkg/__init__.py", "pkg/deep/__init__.py", "pkg/deep/a.py", "seen.py"}), ("python -m pkg", {"pkg/__init__.py", "pkg/__main__.py", "seen.py"}),
+    ("python -m bare.a", {"bare/a.py"}), ("python pkg/deep/a.py", {"pkg/deep/a.py"}), ("python -m pkg.absent", set())])
+def test_a_module_brings_the_packages_above_it(root, text, wanted):
+    write(root, {"pkg/__init__.py": "import seen\n", "pkg/__main__.py": "", "pkg/deep/__init__.py": "", "pkg/deep/a.py": "", "bare/a.py": "", "seen.py": ""})
+    assert set(pr.reachable(text, root=root)) == wanted

@@ -292,7 +292,11 @@ def _absent_in_tasks(subject: Subject) -> list[Hit]:
 # --- Rules and items ---
 
 def _in_scope(item: dict, task: TaskAt) -> bool:
-    scope = re.search(r"\bS?0*(\d+)(?:-0*(\d+))?$", text_of(item, "scope"))
+    """An item without a scope binds the session in front of its id, or else each task."""
+    from plan_fields import SESSION_PREFIX_RE
+
+    own = SESSION_PREFIX_RE.match(str(item.get("id")))
+    scope = re.search(r"\bS?0*(\d+)(?:-0*(\d+))?$", text_of(item, "scope") or (own[1] if own else ""))
     numbers = task.id.rpartition("-S")[2].split("-")
     return not scope or all(own is None or own.zfill(2) == number for own, number in zip(scope.groups(), numbers, strict=False))
 

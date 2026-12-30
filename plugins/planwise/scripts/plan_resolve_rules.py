@@ -21,8 +21,11 @@
   decomposed item in `resolves` brings its open sub-items into the list. When all tasks that decide an outcome have started, its
   `then` may name a complete task.
 
-Behind these run the rules of `plan_output_rules.py`, which look at the outputs and the commands of each task: `writers`, `evidence`,
-`code_proofs`, `effects` and `readers`.
+Six other modules hold the rest of the list. `plan_part_rules.py` looks each heading, quote and symbol up,
+and compares a read with what an earlier task promises. `plan_source_rules.py` compares a typed statement with its source. `plan_cover_rules.py` compares the
+outcomes, the items and the callers of a new name with the tasks that act on them. `plan_output_rules.py` looks at the outputs and the commands of each task, with the rules
+`writers`, `evidence`, `code_proofs`, `effects` and `readers`, and `plan_named_files.py` at the files that a command reads. `plan_limit_rules.py` counts the turns of each task
+and compares the size of its files and of its work with their limits.
 
 What it cannot see: a path that holds a name which only the run knows; the order of tasks that run at the same time, because an
 earlier task is one that stands earlier in the spec; a rule file whose name a step writes without a folder; a second judge whose
@@ -43,6 +46,7 @@ from collections import namedtuple
 from pathlib import Path
 
 from constants import CLOSED_STATUSES
+from plan_cover_rules import callers, item_cover, outcomes, served
 from plan_fields import (
     CITATION_RE,
     CITES,
@@ -61,7 +65,17 @@ from plan_fields import (
     starts_of,
     version_of,
 )
-from plan_output_rules import code_proofs, effects, evidence, readers, writers
+from plan_limit_rules import limits, turns
+from plan_named_files import named_files
+from plan_output_rules import (
+    code_proofs,
+    effects,
+    evidence,
+    readers,
+    writers,
+)
+from plan_part_rules import parts, promises
+from plan_source_rules import quoted_statements
 
 # The words that stand in place of an id, and the form that names a folder in place of the tasks.
 NO_ID = {("gate", "before"): r"session end", ("step", "checks"): r"lint", ("item", "tasks"): r"writes:\s*\S.*"}
@@ -697,4 +711,5 @@ def _resolved(spec, look, errors):
 
 # The rules of `resolve`, in their order. Each one takes the spec, the config, the project root, the walk over the tasks,
 # and the lists of errors and notes.
-RULES = (_ids, _repositories, _paths, _verdicts, _agents, _receivers, writers, evidence, code_proofs, effects, readers)
+RULES = (_ids, _repositories, _paths, parts, promises, quoted_statements, _verdicts, _agents, _receivers, callers, outcomes, item_cover, served, writers, evidence, code_proofs, effects, named_files, readers, turns,
+         limits)

@@ -33,6 +33,11 @@ The checks of this file:
 * doubles: no two facts or claims run one command from one folder. It warns of two facts with one kind and value, of two tasks that exempt
   one thing with different reasons, and of two tasks with one gate and path of which only one names the exemption.
 * session-mode: the Required Context of a DELEGATED Orchestration names only plan files.
+* item-cover: each task that an item names performs or proves it, by the rule `item_cover` of `plan_cover_rules.py`.
+* lost-part: each named part stands in its file, and each read of an earlier task finds what that task promises, by two rules of `plan_part_rules.py`.
+* growth-cap: each file and task over its limit has a decision, by the rule `limits` of `plan_limit_rules.py`, and each built plan file that a runner reads
+  stays under the limits of one read. A message opens with `warn:` above 95 percent of the first limit and with `hard:` above the second one.
+  For a plan file `warn:` is a warning. Each other finding is an error.
 
 What it cannot see: a plan of version 2 in which no session has a fields copy. It reads as a plan of version 1.
 """
@@ -153,14 +158,18 @@ def _id(key):
 
 
 def _merged(found):
-    """The spec that the copies came from. Each copy leaves out the facts and items that its session does not use."""
-    spec, sprints = {}, {}
+    """The spec that the copies came from. Each copy leaves out the facts and items that its session does not use.
+
+    Copies of different builds can hold one fact or item with two values. The copy of the session with the highest number wins.
+    """
+    def named(rows):
+        return _groups((json.dumps(row["id"] if isinstance(row, dict) and "id" in row else {"row": row}, sort_keys=True), row) for row in (rows if isinstance(rows, list) else []))
+
+    spec, sprints, held = {}, {}, {"facts": {}, "items": {}}
     for (sprint, _session), (_folder, _copy, data) in found.items():
-        rows = {key: list(spec.get(key, [])) for key in ("facts", "items")}
-        for key, held in rows.items():
-            own = data["plan"].get(key)
-            held += [row for row in (own if isinstance(own, list) else []) if row not in held]
-        spec = {**data["plan"], **spec, **{key: held for key, held in rows.items() if held}}
+        for key, rows in held.items():
+            rows.update(named(data["plan"].get(key)))
+        spec = {**data["plan"], **spec, **{key: [row for own in rows.values() for row in own] for key, rows in held.items() if rows}}
         sprints.setdefault(sprint, {**data["sprint"], "sessions": []})["sessions"].append(data["session"])
     return {**spec, "sprints": list(sprints.values())}
 
@@ -251,12 +260,13 @@ def short(where):
 # ---- doubles
 
 def _spelled(command, up):
-    """One spelling of a command, whatever blanks and quotes it has. A `$` reads in another way between single quotes, so such a text stays."""
+    """One spelling of a command, whatever blanks and quotes it has. A `$` reads in another way between single quotes, so such a text stays.
+    The text of a here-document belongs to it, with each blank."""
     from scaffold_plan import _is_powershell, _scan
     text = pf._plain(command.text, up)
     if "$" in text or "`" in text:
-        return " ".join(text.split())
-    return tuple((part.before, *map(str, part.typed)) for part in _scan(text, _is_powershell(command.row, up["task"])).parts)
+        return text.strip() if "<<" in text else " ".join(text.split())
+    return tuple((part.before, *map(str, part.typed), *(target for sign, target in part.redirects if "<<" in sign)) for part in _scan(text, _is_powershell(command.row, up["task"])).parts)
 
 
 def _folder_of(command):
@@ -404,12 +414,51 @@ def _session_mode(plan):
                                    file=plan.tree.shown(name), line=int(number), session=session.id)
 
 
+# ---- item-cover
+
+def _item_cover(plan):
+    """The items that a task of the built plan neither performs nor proves."""
+    from plan_cover_rules import uncovered
+    for gap in uncovered(plan.spec, plan.walk):
+        session = plan.session_of(gap.up)
+        yield plan.finding(f"{plan.task_id(gap.up)}: {gap.message}", field=short(gap.place), session=session, **plan.place(session, gap.up["task"].get("name")))
+
+
+# ---- lost-part
+
+def _lost_part(plan):
+    """The parts that no file and no earlier task has."""
+    from plan_part_rules import lost_parts, unpromised
+    for place, message in (*lost_parts(plan.spec, plan.config, plan.root, plan.walk), *unpromised(plan.spec, plan.walk, plan.root)):
+        up = next((up for where, up, _task in plan.tasks if place.startswith(f"{where}.")), None)
+        session = plan.session_of(up) if up else ""
+        yield plan.finding(f"{plan.task_id(up)}: {message}" if up else message, field=re.sub(r"^sprint\[\d+\]\.session\[\d+\]\.(?=task)", "", place), session=session,
+                           **plan.place(session, up["task"].get("name") if up else None))
+
+
+# ---- growth-cap
+
+def _growth_cap(plan):
+    """The files and tasks over a limit that no entry settles, and the plan files over the limits of one read."""
+    from plan_limit_rules import excesses, oversized
+    from scaffold_plan import file_kind
+    for row in excesses(plan.spec, plan.config, plan.root, plan.walk):
+        session = plan.session_of(row.up)
+        yield plan.finding(f"{row.level}: {row.message}" if row.level else row.message, field=re.sub(r"^sprint\[\d+\]\.session\[\d+\]\.", "", row.place), session=session,
+                           **plan.place(session, row.up["task"].get("name")))
+    folders = {session.folder: session.id for session in plan.sessions}
+    for name in plan.tree.names:
+        folder = posixpath.dirname(name)
+        if file_kind(name) and not {"Outputs", "Reviews"} & set(folder.split("/")) and (found := oversized(plan.tree.text(name))):
+            yield plan.finding(f"{found[0]}: {found[1]}", severity=SEVERITY_WARNING if found[0] == "warn" else None, file=plan.tree.shown(name), session=folders.get(folder, ""))
+
+
 # ---- the list
 
-def _sample(*tasks, facts=(), listed="ABC-S01-01-Recovery.md"):
+def _sample(*tasks, facts=(), items=(), listed="ABC-S01-01-Recovery.md"):
     """A plan with one session."""
     folder = "Sprint-01-One/Session-01-One"
-    data = {"plan": {"spec_version": 2, "plan_name": "One", "abbrev": "ABC", "facts": list(facts)}, "sprint": {"number": 1, "name": "One"}, "session": {
+    data = {"plan": {"spec_version": 2, "plan_name": "One", "abbrev": "ABC", "facts": list(facts), "items": list(items)}, "sprint": {"number": 1, "name": "One"}, "session": {
         "number": 1, "name": "One", "mode": "DELEGATED", "tasks": [{"number": n, "name": "One", "outputs": [], **task} for n, task in enumerate(tasks, 1)]}}
     return {"tree": {f"{folder}/ABC-S01-01-Fields.json": json.dumps(data, indent=1), f"{folder}/ABC-S01-01-Orchestration.md": (
         f"# One\n\n## Execution Strategy\n\n**Mode:** DELEGATED\n\n## Required Context\n\n| Priority | File |\n|---|---|\n| 1 | `{listed}` |\n")}}
@@ -419,12 +468,34 @@ def _counted(name, command):
     return {"id": name, "kind": "measured", "command": command}
 
 
+_BOUND = {"id": "G1", "kind": "guardrail", "statement": "No row is lost.", "tasks": ["ABC-S01-01-01"]}
+_PROOF = {"id": "C1", "text": "No row is lost.", "checks": [{"command": "wc -l docs/rows.md", "expect": ["= 3"]}]}
+_ROWS = {"outputs": [{"path": "docs/rows.md", "action": "create", "adds_bytes": 40, "holds": [
+    {"name": name, "kind": "column", "from": "step 1"} for name in ("Id", "State")]}], "steps": [{"text": "Write the rows."}]}
+
+
+def _reader(column):
+    return {"steps": [{"text": "Count the rows.", "reads": [{"path": "docs/rows.md", "part": column, "for": "The rows"}]}]}
+
+
+def _with_master(rows):
+    """The same plan with a Master Plan of this many lines."""
+    sample = _sample({})
+    return {**sample, "tree": {**sample["tree"], "ABC-Master-Plan.md": "# One\n\n## Rows\n\n" + "A row.\n" * rows}}
+
+
 CHECKS = (
     {"id": "doubles", "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_ERROR, "run": _doubles,
      "bad": _sample({}, facts=(_counted("rows", "wc -l docs/rows.md"), _counted("S01-01.size", "wc  -l 'docs/rows.md'"))),
      "good": _sample({}, facts=(_counted("rows", "wc -l docs/rows.md"), _counted("S01-01.size", "wc -c docs/rows.md")))},
     {"id": "session-mode", "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_WARNING, "run": _session_mode,
      "bad": _sample({}, listed="docs/rows.md"), "good": _sample({})},
+    {"id": "item-cover", "versions": (2,), "moments": MOMENTS, "severity": SEVERITY_ERROR, "run": _item_cover,
+     "bad": _sample({"criteria": [_PROOF]}, items=[_BOUND]), "good": _sample({"criteria": [{**_PROOF, "covers": ["G1"]}]}, items=[_BOUND])},
+    {"id": "lost-part", "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_ERROR, "run": _lost_part,
+     "bad": _sample(_ROWS, _reader("Owner")), "good": _sample(_ROWS, _reader("State"))},
+    {"id": "growth-cap", "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_ERROR, "run": _growth_cap,
+     "bad": _with_master(9_000), "good": _with_master(90)},
     *plan_spend_checks.CHECKS,
 )
 

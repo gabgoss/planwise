@@ -21,6 +21,9 @@
 11. shared things: a `takes` entry for the git index, a run over the whole tree and each temp or scratch name in a command.
 12. producers, samples and growth: these rules stand in `plan_producer_rules.py`.
 
+The rule `resolved items` behind the second one stands in `plan_cover_rules.py`, `drift words` and `git bases` behind the shared things in
+`plan_moving_rules.py`, `copied statements` and `split documents` in `plan_source_rules.py`, and `own ids`, the last one, in `plan_private_ids.py`.
+
 A typed value beside another computed one needs `<value> because <reason>`, by `_settle`.
 
 What it cannot see: whether a word behind a flag of a repository program is its value, which it infers from the other commands.
@@ -39,6 +42,7 @@ import re
 from collections import namedtuple
 from pathlib import Path
 
+from plan_cover_rules import resolved_items
 from plan_fields import (
     CITATION_RE,
     PLACE_RE,
@@ -52,7 +56,10 @@ from plan_fields import (
     caller_of,
     repository_of,
 )
+from plan_moving_rules import drift_words, git_bases
+from plan_private_ids import own_ids
 from plan_producer_rules import growth, producers, samples
+from plan_source_rules import copied_statements, split_documents
 
 BECAUSE_RE = re.compile(r"\s*(\S.*?)\s+because\s+([^\s{<].*)", re.DOTALL)
 # The folder of an installed plugin of any version, with all that stands in front of it. Between quotes a folder name can hold a blank.
@@ -945,22 +952,26 @@ def _whole_tree(words, sweeps):
 # None is the place of a step that has no rule yet.
 DERIVE = (
     ("repeated text", _repeated_text),
+    ("copied statements", copied_statements),
     ("deliverable scope", _scopes),
+    ("resolved items", resolved_items),
     ("short names", _short_names),
     ("design cases", _design_cases),
     ("dependency tasks", _dependency_tasks),
-    ("split documents", None),
+    ("split documents", split_documents),
     ("generated files", _generated_files),
     ("numbers", _numbers),
     ("references", _references),
     ("kept members", _kept_members),
     ("check kinds", _check_kinds),
     ("shared things", _shared_things),
-    ("drift words", None),
+    ("drift words", drift_words),
+    ("git bases", git_bases),
     ("claim values", None),
     ("expected numbers", None),
     ("producers", producers),
     ("samples", samples),
     ("growth", growth),
     ("session modes", None),
+    ("own ids", own_ids),
 )

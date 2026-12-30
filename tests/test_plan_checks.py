@@ -1,4 +1,4 @@
-"""Tests for scripts/plan_checks.py: the list of checks, the reader of a built plan, the command, and the checks `doubles` and `session-mode`."""
+"""Tests for scripts/plan_checks.py: the list of checks, the reader of a built plan, the command, and the checks `doubles`, `session-mode`, `item-cover`, `lost-part` and `growth-cap`."""
 
 import json
 import os
@@ -171,6 +171,37 @@ def test_a_dismissed_path_or_finding_with_two_reasons_gives_a_warning(root):
     assert run(tree([answers("A sample")], [answers("Not run", "yes")]), root) == []
 
 
+@pytest.mark.parametrize(("first", "second", "doubled"), [
+    ("python - <<'E'\nprint(1)\nE", "python - <<'E'\nprint(2)\nE", False), ("python - <<'E'\nprint(1)\nE", "python  -  <<'E'\nprint(1)\nE", True),
+    ("python - <<'E'\nif a:\n  b()\nc('$x')\nE", "python - <<'E'\nif a:\n  b()\n  c('$x')\nE", False), ("wc -c <<< 'a'", "wc -c <<< 'b'", False)])
+def test_the_text_of_a_here_document_belongs_to_the_command(root, first, second, doubled):
+    found = run(tree([{}], facts=[fact("rows", first), fact("size", second)]), root, "doubles")
+    assert len(found) == doubled and (not doubled or "rows" in found[0]["message"])
+
+
+def copies(*rows, key="facts"):
+    """A plan whose sessions were built one after another, each with its own rows in the copy."""
+    files = tree(*([{}] for _row in rows))
+    for (name, text), own in zip([(name, text) for name, text in files.items() if name.endswith("Fields.json")], rows, strict=True):
+        data = json.loads(text)
+        data["plan"][key] = own
+        files[name] = json.dumps(data, indent=1)
+    return files
+
+
+def test_a_fact_that_two_copies_hold_with_two_values_is_one_fact_with_the_last_value(root):
+    files = copies([fact("rows", value=3), fact("size", "wc -c docs/a.md", value=1)], [fact("rows", value=4)])
+    assert run(files, root, "doubles") == []
+    assert [(row["id"], row["value"]) for row in pc.Plan(files, root).spec["facts"]] == [("rows", 4), ("size", 1)]
+    beside = copies([fact("rows", value=3)], [fact("rows", value=4), fact("size", value=4)])
+    one(run(beside, root, "doubles"), "ERROR", "the fact rows, the fact size")
+
+
+def test_an_item_with_two_versions_stands_once_and_one_without_an_id_stays(root):
+    files = copies([{"id": "G1", "statement": "Old"}, {"statement": "One"}], [{"id": "G1", "statement": "New"}, {"statement": "One"}, {"statement": "Two"}], key="items")
+    assert [row["statement"] for row in pc.Plan(files, root).spec["items"]] == ["New", "One", "Two"]
+
+
 # --- session-mode ---
 
 @pytest.mark.parametrize(("mode", "listed", "warned"), [
@@ -259,7 +290,7 @@ def test_a_folder_gives_what_the_tree_in_memory_gives(root, newline):
 def test_the_copy_that_the_build_writes_is_read(root):
     spec = {"spec_version": 2, "plan_name": "Ledger", "abbrev": "QZX", "facts": [fact("S01-01.rows"), fact("S01-02.rows")],
             "sprints": [{"number": 1, "name": "Ledger", "sessions": [{"number": n, "name": "Rows", "tasks": [{"number": 1, "name": "A", "outputs": []}]} for n in (1, 2)]}]}
-    files = {f"Sprint-01-Ledger/Session-0{n}-Rows/QZX-S01-0{n}-Fields.json": pf.session_copy(spec, session) for n, session in enumerate(spec["sprints"][0]["sessions"], 1)}
+    files = {f"Sprint-01-Ledger/Session-0{n}-Rows/QZX-S01-0{n}-Fields.json": pf.session_copy(spec, session, root=root) for n, session in enumerate(spec["sprints"][0]["sessions"], 1)}
     one(run(files, root, "doubles"), "ERROR", "S01-01.rows", "S01-02.rows")
 
 
@@ -332,3 +363,105 @@ def test_the_exit_code_says_whether_an_error_is_open(root):
 def test_a_call_that_cannot_read_a_plan_exits_2_and_says_what_to_type(root, args, words):
     code, _out, err = command(*args, cwd=root)
     assert code == 2 and words in err and "Traceback" not in err
+
+
+# --- item-cover ---
+
+def _bound(files, *tasks, kind="guardrail"):
+    """The same plan with one item for these tasks in each fields copy."""
+    for name, text in files.items():
+        if name.endswith("-Fields.json"):
+            data = json.loads(text)
+            data["plan"]["items"] = [{"id": "G2", "kind": kind, "statement": "No row is lost.", "tasks": list(tasks)}]
+            files[name] = json.dumps(data, indent=1)
+    return files
+
+
+@pytest.mark.parametrize("moment", pc.MOMENTS)
+def test_an_item_that_its_task_does_not_prove_is_an_error_at_each_moment(root, moment):
+    files = _bound(tree([{"criteria": [gate(COUNT)]}], [{"criteria": [gate(COUNT)]}]), "QZX-S01-02-01")
+    row = one(run(files, root, "item-cover", at=moment), "ERROR", "QZX-S01-02-01: no criterion of this task covers G2, a guardrail")
+    assert row["session"] == "S01-02" and row["field"] == "task[0]" and row["file"].endswith("QZX-S01-02-Fields.json")
+    assert run(files, root, "item-cover", at=moment, sessions=["S01-01"]) == []
+    proven = _bound(tree([{"criteria": [gate(COUNT)]}], [{"criteria": [{**gate(COUNT), "covers": ["G2"]}]}]), "QZX-S01-02-01")
+    assert run(proven, root, "item-cover", at=moment) == []
+
+
+def test_the_check_and_the_build_find_the_same_fault():
+    import plan_cover_rules
+    source = Path(plan_cover_rules.__file__).read_text(encoding="utf-8")
+    assert source.count("in uncovered(") == 1 and "import uncovered" in SCRIPT.read_text(encoding="utf-8")
+
+
+# --- lost-part ---
+
+def _handed(part, **more):
+    """A task that writes a table, and one of the next session that reads a part of it."""
+    holds = [{"name": name, "kind": "column", "from": "step 1"} for name in ("Id", "State")]
+    writer = {"outputs": [{"path": "docs/rows.md", "action": "create", "adds_bytes": 40, "holds": holds, **more}], "steps": [{"text": "Write the rows."}]}
+    return tree([writer], [{"steps": [{"text": "Count the rows.", "reads": [{"path": "docs/rows.md", "for": "The rows", **({"part": part} if part else {})}]}]}])
+
+
+@pytest.mark.parametrize("moment", ["lint", "build", "dispatch"])
+def test_a_read_that_no_producer_promises_is_an_error_on_a_built_plan(root, moment):
+    row = one(run(_handed("Owner"), root, "lost-part", at=moment), "ERROR", "'part' names Owner", "promises `Id`, `State`")
+    assert row["session"] == "S01-02" and row["field"] == "task[0].steps[0].reads[0]" and row["file"].endswith("QZX-S01-02-Fields.json")
+    assert run(_handed("State"), root, "lost-part", at=moment) == []
+
+
+def test_the_check_reports_a_missing_part_and_a_missing_if_absent(root):
+    one(run(_handed(None), root, "lost-part"), "ERROR", "missing 'part'")
+    one(run(_handed("Id", when="only when a row is new"), root, "lost-part"), "ERROR", "missing 'if_absent'")
+
+
+def test_a_fault_outside_a_session_names_the_whole_field(root):
+    files = tree([{}], facts=[{"id": "form", "kind": "value", "value": 1, "from": "convention: docs/guide.md ## Form"}])
+    (root / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    row = one(run(files, root, "lost-part"), "ERROR", "'from' names ## Form")
+    assert row["session"] == "" and row["field"] == "plan.facts[0]"
+
+
+# --- growth-cap ---
+
+def _long(tokens):
+    text = "# Plan\n\n## Rows\n\nA row.\n\n## Keys\n\n"
+    return text + "x" * (round(tokens * 2.6) - len(text))
+
+
+@pytest.mark.parametrize(("tokens", "level"), [(20_800, None), (24_000, "warn"), (26_000, "hard")])
+def test_a_built_plan_file_over_its_limit_is_reported_with_its_largest_section(root, tokens, level):
+    files = {**tree([{}]), "QZX-Master-Plan.md": _long(tokens)}
+    found = run(files, root, "growth-cap")
+    if level:
+        row = one(found, "WARNING" if level == "warn" else "ERROR", f"{level}: ", f"{tokens:,} tokens", "`## Keys`")
+        assert (row["file"], row["session"]) == ("QZX-Master-Plan.md", "")
+    else:
+        assert found == []
+
+
+def test_a_long_file_of_a_session_names_the_session_and_an_output_is_no_plan_file(root):
+    files, folder = tree([{}], [{}]), "Sprint-01-Ledger/Session-02-Rows"
+    files[f"{folder}/QZX-S01-02-01-Sonnet-Task1.md"] = _long(24_000)
+    files[f"{folder}/Outputs/QZX-S01-02-01-Report.md"] = _long(40_000)
+    assert one(run(files, root, "growth-cap"), "WARNING", "warn: ")["session"] == "S01-02"
+    assert run(files, root, "growth-cap", sessions=["S01-01"]) == []
+
+
+@pytest.mark.parametrize(("adds", "level"), [(300, None), (9_000, "warn"), (30_000, "hard")])
+def test_a_file_that_a_task_grows_over_its_limit_is_reported_on_a_built_plan(root, adds, level):
+    (root / "docs" / "rows.md").write_text("x" * 52_000, encoding="utf-8")
+    files = tree([{}], [{"outputs": [{"path": "docs/rows.md", "action": "edit", "adds_bytes": adds}]}])
+    found = run(files, root, "growth-cap")
+    if level:
+        assert one(found, "ERROR", f"{level}: docs/rows.md")["field"] == "task[0].over_limit"
+    else:
+        assert found == []
+
+
+def test_a_large_file_without_an_entry_is_reported_on_a_built_plan_too(root):
+    (root / "docs" / "rows.md").write_text("x" * 60_000, encoding="utf-8")
+    one(run(tree([{"steps": [{"text": "Read.", "reads": [{"path": "docs/rows.md", "for": "The rows"}]}]}]), root, "growth-cap"), "ERROR", "warn: docs/rows.md")
+
+
+def test_the_list_holds_nine_checks():
+    assert {"lost-part", "growth-cap"} < {row["id"] for row in pc.CHECKS} and len(pc.CHECKS) == 9

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuse an output that no step writes, no check reads or nobody uses, and a command that writes or spends without an entry.
 
-`RULES` of `plan_resolve_rules.py` runs these rules behind its own, in this order:
+`RULES` of `plan_resolve_rules.py` runs these rules behind its own, in this order. `named_files` of `plan_named_files.py` runs in front of `readers`:
 
 * writers: each output has a step that writes it, through `holds[].from`, `changes[].step` or a `made_by` command that stands in
   `runs`. The source that `from` names behind its step is a read, a command or a check of that step. No step reads what only a later
@@ -13,14 +13,14 @@
   `static_because`.
 * effects: a path that a command redirects into, copies or moves to, or removes stands in `outputs`, `takes` or `effects`. A command
   that starts a program of `repos[].paid` is the run of a `paid` or `live` effect, or a rehearsal that differs from this run. No check
-  starts one. A NOTE names a command that holds the words of an entry and may start it, as in `ssh box claude -p x`.
+  starts one. A NOTE names a command that holds the words of an entry and may start it, as in `ssh box <entry>`.
 * readers: a file below `Outputs/` has a reader: a later task, an item of the kind `deliverable`, a user gate, or the answer to
   `who-reads`. No two tasks create one path.
 
 The lint of `scaffold_plan.py` refuses a part of this too. `writers` and `code_proofs` add no second error at a place where it does.
 
-What they cannot see: a write inside a script or by an option such as `-o`, which the comparison of the files before and after a run
-shows; a path in a shell variable, which gives a note; and a paid program behind another script.
+What they cannot see: an operand such as `src` of a program that nobody knows; a write inside a script or by an option such as `-o`, which a
+comparison of the files before and after a run shows; and a paid program behind another script.
 """
 
 from __future__ import annotations

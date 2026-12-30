@@ -4558,6 +4558,56 @@ def _run_errors(command, text="Run the checks.", spec=None, config=None, **more)
     return sp.lint_spec(_changed(0, change, spec), TEMPLATES, config=config)
 
 
+COMMIT = "9f3c2ab41d7e8056c1b2a3948576e0fd1c2b3a49"
+
+
+def _of_command(errors):
+    return [error for error in errors if ": 'command' " in error]
+
+
+@pytest.mark.parametrize("command", ["git diff {base} -- src/load.py", "git show {base}:src/load.py", 'git diff "{base}" -- src/load.py'])
+def test_a_check_and_a_run_can_name_the_base_commit(command):
+    assert _of_command(_check_errors(command, ["empty"])) == [] and _run_errors(command) == []
+
+
+@pytest.mark.parametrize("slot", ["{bases}", "{base }", "{ base}", "{Base}", "<base>", "{run:base commit}"])
+def test_only_the_exact_name_of_the_base_commit_fills_a_slot(slot):
+    command = f"git diff {slot} -- src/load.py"
+    _only(_of_command(_check_errors(command, ["empty"])), _task_error(0, f"{CHECK_AT}: 'command' holds an open slot"))
+    _only(_run_errors(command), _task_error(0, ".steps[1].runs[0]: 'command' holds an open slot"))
+
+
+@pytest.mark.parametrize(("path", "where"), [
+    ((*TASK_1, "claims", 0, "command"), _task_error(0, ".claims[0]")), (("facts", 0, "command"), "plan.facts[0]"),
+    (("items", 1, "check", "command"), "plan.items[1].check")])
+def test_the_command_of_a_claim_a_fact_and_an_item_cannot_name_the_base_commit(path, where):
+    _only(sp.lint_spec(_spec_2_with(path, "git diff {base} -- src/load.py"), TEMPLATES), f"{where}: 'command' holds an open slot")
+
+
+def test_a_plan_of_version_1_cannot_name_the_base_commit():
+    item = {"id": "S01-03.R1", "kind": "rule", "statement": "x", "check": {"command": "git diff {base} -- src", "expect": ["empty"], "fails_on": "x", "fails_with": "1"}}
+    _only(_completed(_new_session(make_spec_2(), items=[item])), "plan.items[1].check: 'command' holds an open slot")
+
+
+@pytest.mark.parametrize("change", [
+    _set("outputs", 0, "cap", value="{base} lines"), _set("outputs", 0, "adds_bytes", value="{base} lines"), _set("outputs", 0, "size_from", value="{base}"),
+    _set("criteria", 1, "checks", 0, "expect", value=["= {base}"]), _set("criteria", 1, "checks", 0, "expect_from", value="{base}")])
+def test_a_field_that_is_no_command_cannot_take_a_value_from_the_base_commit(change):
+    assert _task_errors(0, change) != []
+
+
+@pytest.mark.parametrize("shell", ["bash", "powershell"])
+@pytest.mark.parametrize("command", [
+    "git diff @ -- src/load.py", "git show @:src/load.py > old.py", "git diff --name-only @ | wc -l", "git diff --quiet @ && rm old.py", "git reset --hard @", "git checkout @ -- src/load.py",
+    "git stash; git diff @", "bash -c 'git diff @ | grep -c x'", 'echo "$(git diff @ -- $MISSING)"', "if git diff --quiet @; then git add src; fi",
+    "git worktree add old @", "pip install rows@@", "git diff @..HEAD", "@ diff", "x=@; git diff $x", "for c in @ HEAD; do git show $c:a.py | grep -c x; done", "rm old.py; git log @", "git diff @ ..."])
+def test_the_base_commit_changes_no_other_finding_of_a_command(command, shell):
+    def told(name):
+        typed = command.replace("@", name)
+        return [error.replace(json.dumps(typed)[1:-1], "").replace(typed, "") for error in (*_check_errors(typed), *_run_errors(typed, shell=shell))]
+    assert told("{base}") == told(COMMIT)
+
+
 @pytest.mark.parametrize("command", [
     "git checkout -- src/load.py", "git -C tools/press checkout main", "git stash", "git stash pop", "git switch main", "git reset --hard",
     "git restore src/load.py", "git clean -fd", "git add src", "git add -N src/load.py", "git commit -m 'Keep the rows'",

@@ -12,10 +12,13 @@ Functions:
 
 * `version_of(spec, session=None)`: 1 or 2. The number of the session wins over the number of the plan.
 * `read_json(path)`: the value of a JSON file and its errors. A key that stands twice in one object is an error.
-* `load(spec, bodies_dir, sessions=None)`: `(merged spec, errors)`. The given spec stays as it is, and a spec without a
+* `load(spec, bodies_dir, sessions=None, last_copy=None)`: `(merged spec, errors)`. The given spec stays as it is, and a spec without a
   session of version 2 comes back itself. `sessions` limits the files to read to ids such as `S01-02`. The id of each
   fact and item of a fields file gets its session in front, as in `S01-02.row_size`. The fields of the session cite the
-  short id, and the merged spec holds the full one there too.
+  short id, and the merged spec holds the full one there too. With `last_copy`, a list of what `read_copy` gave, it adds each entry of
+  `changed` to `<ABBREV>-value-changes.jsonl` in the bodies folder, once.
+* `changed(old_copy, spec)`: a list with `field`, `old`, `new`, `date` and `tasks`, the ids of the tasks that use it, for each field of a merged
+  spec that differs from a fields copy or that the copy lacks. A field that only the copy holds is no change, because `derive` wrote it.
 * `resolve(spec, config, root, notes=None)`: every error that the rules of `plan_resolve_rules.py` find in a merged spec.
   `notes` is a list that receives each line that refuses nothing: the title behind each cited number, and what nobody could look up.
 * `derive(spec, root, last_copy=None, notes=None, config=None)`: writes the values that nobody types into a merged spec, by the
@@ -24,15 +27,20 @@ Functions:
 * `size_after(spec, path, task, root=None, config=None)`: the bytes of a file behind the work of a task, or None for another task. It is the
   size on the disk plus the growth of each writer up to the task. `root` is the working folder when it is absent.
 * `ceiling(spec, output, root=None, config=None)`: `(number, unit)`, the limit of an output in `bytes`, `lines` or `tokens`, or None when it has none.
-* `substitute(text, spec, task=None, command=False)`: `(text, errors)`, with the value in place of each `{fact:<id>}` and
-  `{claim:<id>}`. A value that can move, or that nobody knows yet, becomes `{census:<id>}`. Doubled braces become single ones.
+* `substitute(text, spec, task=None, command=False, root=None)`: `(text, errors)`, with the value in place of each `{fact:<id>}` and
+  `{claim:<id>}`, and of each reference of `plan_references.py`, such as `{count:criteria}`. A value that can move, or that nobody knows yet, becomes `{census:<id>}`, in a text with `(after task <id>)` when an earlier
+  task moves it. Doubled braces become single ones.
 * `to_core(spec, root=None)`: a copy in the shape of version 1, which the renderer knows.
 * `repository_of(path)`: the nearest folder at or above a path that holds `.git`, or None. The path need not exist.
-* `session_copy(spec, session)`: the text of the fields copy of one session of the merged spec.
+* `price(spec, session, task, root=None)`: `{"addends": {<name>: <tokens>}, "total": <sum>, "assumed": <count>}` of a task behind `derive`, or None for a
+  task that is not in the session or is of version 1. `plan_price_rules.py` holds the addends, and `assumed` counts its figures without a recorded run.
+* `session_copy(spec, session, root=None)`: the text of the fields copy of one session of the merged spec. Each output has `readers`, the
+  tests and scripts below `root` that `readers` of `impact_search.py` finds. `sizes` lists each place of `{size:}`, when there is one.
 * `read_copy(session_dir)`: the parsed fields copy of a session folder, or None.
 
-The rules of `derive` stand in `plan_derive_rules.py`, `plan_producer_rules.py` and `plan_program_texts.py`, and those of `resolve` in `plan_resolve_rules.py` and `plan_output_rules.py`, each with their order.
-These modules import this one, so `derive` and `resolve` import them when they run. A helper that several of them need stands here.
+The rules of `derive` stand in `plan_derive_rules.py`, `plan_cover_rules.py`, `plan_moving_rules.py`, `plan_source_rules.py`, `plan_producer_rules.py` and `plan_program_texts.py`, and those of `resolve` in `plan_resolve_rules.py`, `plan_part_rules.py`, `plan_source_rules.py`, `plan_cover_rules.py`, `plan_output_rules.py`, `plan_named_files.py` and `plan_limit_rules.py`. `DERIVE` and `RULES` give their order.
+`plan_record_rules.py` compares the values for `changed` and writes the record of `load`.
+These modules import this one, so its functions import them when they run. A helper that several of them need stands here.
 
 What it cannot see: a key that stands twice in the shared spec, which its caller reads, unless the caller uses `read_json`.
 """
@@ -80,8 +88,10 @@ CITES = {
 }
 
 CITATION_RE = re.compile(r"(?<!\{)\{(fact|claim):([^{}]+)\}(?!\})")
-# What `substitute` reads: a doubled brace, a variable of the shell, a citation in any spelling, and another name in braces.
-BRACES_RE = re.compile(r"\{\{|\}\}|\$\{(?!\{)|\{(?P<name>\s*(?:fact|claim):[^{}]*|[A-Za-z_][\w.<>-]*(?::[^{}\s]*)?)\}")
+# What `substitute` reads: a doubled brace, a variable of the shell, a citation in any spelling, a reference such as `{count:criteria}`, and another name in braces.
+# A blank behind the colon opens no reference, so `{size: 3}` stays as it is.
+REFERENCE_RE = re.compile(r"(?:count|list|owner|readers|size|lines):(?!\s)")
+BRACES_RE = re.compile(r"\{\{|\}\}|\$\{(?!\{)|\{(?P<name>\s*(?:fact|claim):[^{}]*|" + REFERENCE_RE.pattern + r"(?:[^{}]|\{fact:[^{}]*\})*|[A-Za-z_][\w.<>-]*(?::[^{}\s]*)?)\}")
 PLACE_RE = re.compile(r"([A-Z][A-Z0-9]*(?:-META)?)-S(\d+)(?:-(\d+)(?:-(\d+))?)?")
 SESSION_PREFIX_RE = re.compile(r"(S\d{2,}-\d{2,})\.")
 STEP_RE = re.compile(r"\s*(?:step\s+)?(\d+)\b(?!\.\d)")
@@ -256,7 +266,7 @@ def _scope_ids(data, name, held, file, errors):
                         obj[key] = [ids.get(entry.strip()) or cited(entry) if isinstance(entry, str) else entry for entry in value]
 
 
-def load(spec, bodies_dir, sessions=None):
+def load(spec, bodies_dir, sessions=None, *, last_copy=None):
     """(the spec merged with the fields file of each session of version 2, errors)."""
     from scaffold_plan import COMPUTED, _located, _rows
     if not isinstance(spec, dict):
@@ -295,6 +305,9 @@ def load(spec, bodies_dir, sessions=None):
         errors.extend(faults)
         if data is not None:
             _merge(merged, session, data, name, held, path.name, errors)
+    if last_copy and _has_version_2(spec):
+        from plan_record_rules import _keep_changes
+        _keep_changes(merged, last_copy, folder, errors)
     return merged if _has_version_2(spec) else spec, errors
 
 
@@ -329,7 +342,32 @@ def _merge(merged, session, data, name, held, file, errors):
             out.update((key, row[key]) for key in AUTHOR_KEYS["output"] if key in row)
 
 
-def session_copy(spec, session):
+# ---- the record of changed values
+
+def changed(old_copy, spec):
+    """The entries for the fields that differ from the last fields copy of a session."""
+    from plan_record_rules import changes_of
+    return changes_of(old_copy, spec)
+
+
+# ---- the fields copy
+
+def _with_readers(spec, sprint, session, root):
+    """A copy of a session with the readers of each output, from one index."""
+    from impact_search import _Index, readers
+    from scaffold_plan import _is_text, _rows
+    session, index = copy.deepcopy(session), None
+    for task in _rows(session, "tasks") if version_of(spec, session) == 2 else ():
+        up = {"plan": spec, "sprint": sprint, "session": session, "task": task}
+        for out in _rows(task, "outputs"):
+            index, found = index or _Index(root or Path.cwd()), []
+            for path in (out.get("path"), out.get("moved_from") if out.get("action") == "move" else None):
+                found += readers(_plain(path, up), index=index, action=out.get("action")) if _is_text(path) else []
+            out["readers"] = [row for k, row in enumerate(found) if row not in found[:k]]
+    return session
+
+
+def session_copy(spec, session, *, root=None):
     """The text of the fields copy: the plan without its sprints, the sprint without its sessions, and the session itself.
 
     The plan part leaves out each fact and item of another session that nothing of this one cites.
@@ -356,6 +394,10 @@ def session_copy(spec, session):
     plan = {key: value for key, value in spec.items() if key != "sprints"}
     plan.update({key: [row for k, row in enumerate(found) if (key, k) in kept] for key, found in rows.items() if key in spec})
     data = {"plan": plan, "sprint": {key: value for key, value in sprint.items() if key != "sessions"}, "session": session}
+    from plan_references import size_places
+    if places := size_places(data):
+        data["sizes"] = places
+    data["session"] = _with_readers(spec, sprint, session, root)
     return json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
 
 
@@ -486,6 +528,17 @@ def derive(spec, root, last_copy=None, notes=None, config=None):
 
 
 # ---- sizes
+
+def price(spec, session, task, *, root=None):
+    """The addends of a task estimate, their sum and the number of assumed figures, or None."""
+    from plan_price_rules import estimate
+    from scaffold_plan import _found_config, _rows
+    if not isinstance(spec, dict) or not any(row is task for row in _rows(session, "tasks")):
+        return None
+    root = Path(os.path.abspath(root or "."))
+    config = _found_config(root)
+    return estimate(spec, list(_walk(spec, config, root)), task, root, config)
+
 
 ASSUMED_LINE = 60  # the bytes of a line when no file of the same kind stands on the disk
 LINES_RE = re.compile(r"(-?\d{1,9}) lines?(?: like (\S.*))?")
@@ -738,13 +791,15 @@ def _wires_a_file(caller, design):
 
 # ---- the citations
 
-def substitute(text, spec, task=None, command=False):
+def substitute(text, spec, task=None, command=False, *, root=None):
     """(the text with a value in place of each citation, errors).
 
     `spec` is behind `derive`, and `task` is the object of the task whose text it is, because a claim belongs to its task. In a
-    `command` the members of a list stand as words, and each name in braces must be known.
+    `command` the members of a list stand as words, and each name in braces must be known. `root` is the working folder when it is absent.
     """
     import scaffold_plan as sp
+    from plan_moving_rules import moved_after
+    from plan_references import FORMS, NoReference, branches, makes_words, reference
     from scaffold_render import RUNTIME_NAME_RE
     errors, opened, up = [], 0, {"plan": spec}
     own = next((sp._numbered_id({"plan": spec, "sprint": sprint, "session": session}, task) for _at, sprint in _each(spec, "sprints")
@@ -753,11 +808,15 @@ def substitute(text, spec, task=None, command=False):
     def shown(name):
         """The text for one citation, or None when it names nothing."""
         row = sp._cited(name, up, task or {})
+        if row is None and name == "fact:own_ids":  # in a plan of version 1 each new session holds the fact
+            row = next((fact for fact in sp._rows(spec, "facts") if str(fact.get("id")).endswith(".own_ids")), None)
         if row is None:
             return None
         kind, _colon, key = name.partition(":")
         if sp._has(row, "unverified"):
             return f"UNVERIFIED ({row['unverified']})"
+        if row.get("kind") == "words" and not command and makes_words(row, task, own):
+            return branches(row)
         value = row.get("value")
         if kind == "claim" and value is None and not sp._has(row, "command"):
             value = row.get("statement")
@@ -765,18 +824,19 @@ def substitute(text, spec, task=None, command=False):
             value = [re.sub(r":\s*exit \d+\s*$", "", str(outcome.get("value"))) for outcome in sp._rows(row, "outcomes")]
         if value not in (None, "", []) and not sp._has(row, "on_drift"):
             if row.get("kind") == "text":
-                inner, faults = substitute(value, spec, task, command)
+                inner, faults = substitute(value, spec, task, command, root=root)
                 errors.extend(faults)
                 return inner
             return (" " if command else ", ").join(map(str, value)) if isinstance(value, list) else str(value)
         made = re.fullmatch(r"(\S+)(?:\s+step\s+(\d+))?", str(row.get("made_by")).strip()) if kind == "fact" else None
         if made and own and made[1] == own:
             return f"the value {key} of {f'step {made[2]}' if made[2] else 'this task'}"
-        return f"{{census:{key}}}"
+        after = None if command else moved_after(spec, row, task)
+        return f"{{census:{key}}}" + (f" (after task {after})" if after else "")
 
     def allowed():
         run_time = [name.replace(r"\S+", "<name>") for name in re.findall(r"[^|]+", RUNTIME_NAME_RE.pattern)]
-        return ", ".join(f"{{{name}}}" for name in ("base", *run_time, *sorted(sp._citations(spec, task) - {"plugin_root"})))
+        return ", ".join(f"{{{name}}}" for name in ("base", *run_time, *FORMS, *sorted(sp._citations(spec, task) - {"plugin_root"})))
 
     def write(match):
         nonlocal opened
@@ -789,6 +849,12 @@ def substitute(text, spec, task=None, command=False):
         name = match["name"]
         if name is None:
             return match[0]
+        if REFERENCE_RE.match(name):
+            try:
+                return reference(name, spec, task, command, Path(os.path.abspath(root or ".")))
+            except NoReference as exc:
+                errors.append(f"{match[0]} names nothing. {exc}{'. ' if str(exc) else ''}Double a brace that stands for itself")
+                return match[0]
         cites = re.match(r"\s*(?:fact|claim):", name)
         value = shown(name) if cites else None
         if value is not None:

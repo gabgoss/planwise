@@ -3613,11 +3613,13 @@ def _lint_shell(typed, kind, where, errors, up, powershell=False):
 def _lint_command(row, kind, where, errors, known, up):
     """One typed command, by its text alone: the slots, the variables, the program and the expected count.
 
-    `kind` is the kind of its object in `SCHEMA_2`. `known` holds the citations that a brace may name. `up` holds
-    the objects around it, with "task" and "step" when the command stands in one.
+    `kind` is the kind of its object in `SCHEMA_2`. `known` holds the citations that a brace may name, and a check or a run
+    of a task may name `{base}` too. `up` holds the objects around it, with "task" and "step" when the command stands in one.
     """
     from lint_verification_gates import _holds_slot
     typed, powershell = row["command"], _is_powershell(row, up.get("task"))
+    if kind in ("check", "run") and up.get("task"):
+        known = {*known, "base"}  # the run writes the base commit into `{base}`
     command = re.sub(r"(?<!\$)\{([^{}]*)\}", lambda m: "x" if m[1] in known else m[0], typed)
     unknown = re.search(r"(?<!\$)\{(?:fact|claim):[^{}]*\}", command)
     if unknown:

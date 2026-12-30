@@ -19,7 +19,7 @@ Each check reads the typed commands of the plan and warns:
 `paid_commands_of(plan, task)` gives the runs of the paid and live effects of a task and the commands of their rehearsals.
 
 `plan_reach.py` finds the files that a command starts. What nobody can see here: what that file cannot see, a write to a path from a parameter,
-and whether a session runs unattended.
+a write by a program that neither `_targets` of `plan_output_rules.py` nor `_other_writes` knows, and whether a session runs unattended.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 import json
 import os
 import re
+from itertools import pairwise
 from pathlib import Path
 
 import plan_fields as pf
@@ -163,7 +164,8 @@ def paid_commands_of(plan, task):
 HOME_RE = re.compile(r"expanduser|Path\.home\(|homedir\(|\$\{?HOME\b|[\"']HOME[\"']|USERPROFILE|CLAUDE_CONFIG_DIR|(?:^|[\"'`\s=(])~[/\\]|plugins[/\\]cache\b")
 CODE_WRITE_RE = re.compile(r"\.(?:write_text|write_bytes|touch|mkdir|unlink|rename|rmdir)\(|\bopen\([^\n]*[\"'][rb+t]*[wax][b+t]*[\"']|\.open\([\"'][wax]|\b(?:makedirs|rmtree|copyfile|copy2|copytree|"
                            r"(?:write|append|copy)File(?:Sync)?|createWriteStream|(?:mk|rm|cp|unlink|rename)(?:dir)?Sync)\(|\bshutil\.(?:copy|move)\(|\bos\.(?:remove|replace|rename|unlink)\(")
-SHELL_WRITE_RE = re.compile(r"(?:^|[\s;&|(])(?:tee|cp|mv|rm|mkdir|touch|ln)\s+\S|(?<![-=<>&\d])>>?\s*(?!/dev/null|&)[\w./~$\"'{]")
+SHELL_WRITE_RE = re.compile(r"(?:^|[\s;&|(])(?:tee|cp|mv|rm|mkdir|touch|ln)\s+\S|(?:^|[\s;&|(])(?:sed|perl)\s(?:[^\n;&|]*\s)?-(?:[abEFlnprsuwz0]*i(?![A-Za-z])|-in-place)|"
+                            r"(?:^|[\s;&|(])dd\s(?:[^\n;&|]*\s)?of=|(?:^|[;&|(])\s*(?:sudo\s+)?install\s+\S|(?<![-=<>&\d])>>?\s*(?!/dev/null|&)[\w./~$\"'{]")
 TEXT_WRITE_RE = re.compile(r"(?<![\w/.-])(?:write|save|create|append|overwrite|edit|delete|remove|move|copy)s?\s(?=[^.\n]*(?:\bfiles?\b|[\w~}/-]\.(?:md|json|txt|ya?ml|toml|csv|html|py|js|ts)\b))", re.IGNORECASE)
 NOT_RE = re.compile(r"\b(?:not|never|no|without|don't)\b[^.!?;\n]*$", re.IGNORECASE)
 SETS_RE = re.compile(r"\s*(?:(?:const|let|var|local|export)\s+)?\$?(\w+)\s*(?::[^=\n]+)?=(?!=)")
@@ -236,12 +238,93 @@ def _writes_in(name, text, installed, flag, covered):
         pattern = SHELL_WRITE_RE if shell or (prose and fenced) else CODE_WRITE_RE
         hit = pattern.search(line) if at_home or installed else None
         if hit and shell and not installed:  # `cp ~/a b` reads the home folder
-            hit = HOME_RE.search(line, hit.start()) if not re.match(r"[\s;&|(]*(?:cp|ln)\b", hit[0]) else HOME_RE.search(line.split()[-1])
+            begin = hit.end() - 1 if hit[0].endswith("of=") else hit.start()
+            hit = HOME_RE.search(line, begin) if not re.match(r"[\s;&|(]*(?:sudo\s+)?(?:cp|ln|install)\b", hit[0]) else HOME_RE.search(line.split()[-1])
         if not hit and installed and not language:
             hit = next((own for own in TEXT_WRITE_RE.finditer(line) if not NOT_RE.search(line[:own.start()])), None)
         if hit and not (flag and _excused(lines, k, flag, prose)) and not any(own in line.replace("\\", "/") for own in covered):
             return k + 1, line.strip()
     return None
+
+
+def _operands(words, valued):
+    """The words that are neither an option nor the value of one. `valued` is the pattern of an option with a value behind it."""
+    found, rest = [], iter(words)
+    for word in rest:
+        if word == "--":
+            return [*found, *rest]
+        if not re.match(r"-.", word):
+            found.append(word)
+        elif valued.fullmatch(word):
+            next(rest, None)
+    return found
+
+
+# Programs that write each of their operands, those that write their last one, and those that write where an option says. The first two name
+# the options with a value behind them.
+WRITE_ALL = {"touch": r"-[^\Wdrt]*[drt]|--(?:date|reference|time)", "mkdir": r"-[^\Wm]*m|--mode", **dict.fromkeys(("new-item", "ni", "md"), r"(?i:-(?:itemtype|type|value|name|target))")}
+WRITE_LAST = {"ln": r"-[^\WSt]*[St]|--(?:suffix|target-directory)", "install": r"-[^\WgmoSt]*[gmoSt]|--(?:group|mode|owner|suffix|target-directory)"}
+WRITE_BEHIND = {"curl": r"-[A-Za-z]*o|--output(?:-dir)?", "wget": r"-[A-Za-z]*[OP]|--(?:output-document|directory-prefix)", "sort": r"-[A-Za-z]*o|--output", "unzip": r"-[A-Za-z]*d",
+                "tar": r"-C|--directory"}
+
+
+def _fed(part, roots):
+    """A function that gives the operands of a program behind `xargs`: the paths of the `find` in front of it stand at the end, or in place of the
+    sign of `-I`."""
+    front = list(map(str, part.front))
+    behind = front[front.index("xargs") + 1:]
+    sign = next((word[2:] or (behind[k + 1] if word == "-I" and k + 1 < len(behind) else "{}") if word[:2] in ("-I", "-i") else word.partition("=")[2] or "{}"
+                 for k, word in enumerate(behind) if re.match(r"-[Ii]|--replace(?:=|$)", word)), None)
+    return lambda names: [*names, *roots] if sign is None else [own for name in names for own in ([name.replace(sign, root) for root in roots] if sign in name else [name])]
+
+
+def _other_writes(command, row, up):
+    """Each path that a command writes by a program which `_targets` leaves out: an edit in place, a new file, folder or link, a target behind an option,
+    and what a program behind `xargs` writes to the paths of a `find` in the same pipe."""
+    import scaffold_plan as sp
+    from plan_output_rules import (
+        COPIERS,
+        FILE_WRITERS,
+        OTHER_VALUES,
+        _copies,
+        _folder,
+        _name_of,
+    )
+    from plan_output_rules import _parts as parts
+    roots, pipe, base = [], None, _folder(row, up)
+    for part in parts(command, up, row):
+        words, folder = sp._listed(sp._launched(list(part.bare))), sp._in_folder(base, part.folder)
+        program, rest, names = _name_of(words), [str(word) for word in words[1:]], []
+        if pipe != (part.list, part.place):
+            roots, pipe = [], (part.list, part.place)
+        piped = part.before in sp.PIPES and "xargs" in part.front
+        fed = _fed(part, roots) if piped and roots else list
+        if program == "find":
+            roots = _operands(rest[:next((k for k, word in enumerate(rest) if re.match(r"-(?![HLP]$)|[(!]$", word)), len(rest))], re.compile("$^")) or ["."]
+        elif program in sp.IN_PLACE:
+            valued, switch = sp.IN_PLACE[program]
+            names = fed(_operands(rest, valued)) if any(switch.match(word) for word in sp._options(rest, valued, mixed=program == "sed")) else []
+        elif program in WRITE_ALL:
+            names = fed(_operands(rest, re.compile(WRITE_ALL[program])))
+        elif piped and roots and program in sp.DELETERS | FILE_WRITERS:
+            names = fed(_operands(rest, re.compile("$^")))
+        elif piped and roots and program in COPIERS:
+            names = fed(_operands(rest, re.compile("|".join(map(re.escape, OTHER_VALUES.get(program, ()))) or "$^")))
+            yield from (path for _verb, paths, _others in _copies(program, rest, names, folder, up) for path in paths)
+            continue
+        elif program in WRITE_LAST:
+            names = fed(_operands(rest, re.compile(WRITE_LAST[program])))
+            if program != "install" or not any(re.fullmatch(r"-[^\WgmoSt]*d\w*|--directory", word) for word in rest):
+                yield from (path for _verb, paths, _others in _copies(program, rest, names, folder, up) for path in paths)
+                continue
+        elif program == "dd":
+            names = [word[3:] for word in rest if word.startswith("of=")]
+        elif program == "git" and rest[:1] == ["clone"]:
+            names = _operands(rest[1:], re.compile(r"-[bcjou]|--(?:branch|config|depth|jobs|origin|reference|upload-pack)"))[1:]
+        elif program in WRITE_BEHIND and (program != "tar" or re.match(r"-?[A-Za-z]*x", " ".join(rest[:1])) or any(re.match(r"-[A-Za-z]*x|--(?:extract|get)$", word) for word in rest)):
+            names = [word for option, word in pairwise(rest) if re.fullmatch(WRITE_BEHIND[program], option)]
+            names += [word.partition("=")[2] for word in rest if "=" in word and re.fullmatch(WRITE_BEHIND[program], word.partition("=")[0])]
+        yield from (sp._in_folder(folder, name) for word in names for name in (roots if word == "{}" else [word]) if name)
 
 
 def _hidden_write(plan):
@@ -261,7 +344,8 @@ def _hidden_write(plan):
         keys = _covering(task, up)
         if command.step and any(row.get("step") == command.step and row.get("kind") in WRITING_KINDS and not _is_text(row.get("target")) for row in _rows(task, "effects")):
             continue
-        lost = [path for _verb, paths, _others in _targets(command.text, command.row, up) for path in paths if is_home(path, up) and not _is_covered(path, keys, up)]
+        written = [*(path for _verb, paths, _others in _targets(command.text, command.row, up) for path in paths), *_other_writes(command.text, command.row, up)]
+        lost = [path for path in written if is_home(path, up) and not _is_covered(path, keys, up)]
         effect = any(row.get("step") == command.step and row.get("kind") in WRITING_KINDS for row in _rows(task, "effects")) if command.step else False
         told = f"writes to {_list(list(dict.fromkeys(lost)))}" if lost else None
         if not told and not effect:
@@ -392,10 +476,12 @@ def _step(command, text="Rate the page."):
     return {"steps": [{"text": text, "runs": [{"command": command}]}]}
 
 
+# In one piece this text matches `PAID_COMMANDS`, and `paid_call` then takes each test that runs this module for a paid one.
+_PAID_TEXT = "client = Anthropic" + "()\n"
 _SETTINGS = {".claude/settings.json": json.dumps({"permissions": {"allow": ["Bash(python tools/*)"], "deny": ["Bash(rm *)"]}})}
 
 CHECKS = tuple({"id": name, "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_WARNING, "run": run, "bad": bad, "good": good} for name, run, bad, good in (
-    ("hidden-spend", _hidden_spend, _sample(_step("python tools/rate.py"), files={"tools/rate.py": "client = Anthropic()\n"}),
+    ("hidden-spend", _hidden_spend, _sample(_step("python tools/rate.py"), files={"tools/rate.py": _PAID_TEXT}),
      _sample(_step("python tools/rate.py"), files={"tools/rate.py": "print(1)\n"})),
     ("hidden-write", _hidden_write, _sample(_step("cp page.md ~/page.md")), _sample(_step("cp page.md docs/page.md"))),
     ("withheld-tool", _withheld_tool, _sample(_step("wc -l page.md", "Review the page with the Agent tool.")), _sample(_step("wc -l page.md", "Review the page with the Grep tool."))),

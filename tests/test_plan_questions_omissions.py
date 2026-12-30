@@ -203,6 +203,17 @@ def test_a_constraint_in_scope_owes_rule_binds(project, scope, binds):
     assert owes("rule-binds", step(covers=["G1"]), items=[dict(rule, kind="decision")]) == {}
 
 
+@pytest.mark.parametrize(("name", "scope", "first", "second"), [
+    ("S01-02.G9", None, False, True), ("S01-01.G9", None, True, False), ("G9", None, True, True), ("S01-02.G9", "plan", True, True), ("S02-01.G9", None, False, False)])
+def test_an_item_of_one_session_asks_only_the_tasks_of_that_session(project, name, scope, first, second):
+    rule = item(name, "Never write a total.", kind="guardrail", **({"scope": scope} if scope else {}))
+    spec = plan(rule, tasks=[step()])
+    sessions = spec["sprints"][0]["sessions"]
+    sessions.append({**json.loads(json.dumps(sessions[0])), "number": 2})
+    seen = "".join(ask.seen for ask in pq.owed(spec, "tasks", config={}) if ask.id == "rule-binds")
+    assert ("LDG-S01-01-01" in seen, "LDG-S01-02-01" in seen) == (first, second)
+
+
 def test_a_constraint_on_reading_shows_the_reads_of_the_task(project):
     reads = step(reads=[{"path": "docs/secret.md"}])
     assert "docs/secret.md" in owes("rule-binds", reads, items=[item("G1", "Read no bank file.", kind="guardrail")])["items[0]"].seen
@@ -265,39 +276,39 @@ def test_a_deliverable_whose_task_proves_a_number_that_it_does_not_name_owes_who
 COPY = "plans/Ledger/Sprint-01-Rows/Session-01-Rows/LDG-S01-01-Fields.json"
 
 
-def built(spec, name=COPY):
-    """Store the fields copy of the first session, as a build does."""
+def built(spec, root, name=COPY):
+    """Store the fields copy of the first session of a project at `root`, as a build does."""
     spec = json.loads(json.dumps(spec))
-    add_file(name, pf.session_copy(spec, spec["sprints"][0]["sessions"][0]))
+    add_file(name, pf.session_copy(spec, spec["sprints"][0]["sessions"][0], root=root))
 
 
 def limit(value=3, tasks=(), items=(), **more):
     return plan(*items, tasks=tasks or [step("Keep {fact:F1} rows."), step()], facts=[{"id": "F1", "kind": "value", "value": value}], **PLACES, **more)
 
 
-def test_a_fact_with_another_value_than_in_the_last_copy_owes_fact_moved_at_each_place(project):
+def test_a_fact_with_another_value_than_in_the_last_copy_owes_fact_moved_at_each_place(project, tmp_path):
     both = [{**step("Keep {fact:F1} rows."), **criterion("It has {fact:F1} rows.")}, step()]
     items = [item("D1", "Keep {fact:F1} rows.")]
     assert asked(limit(tasks=both), "fact-moved", CONFIG) == {}, "a session without a copy owes nothing"
-    built(limit(tasks=both, items=items))
+    built(limit(tasks=both, items=items), tmp_path)
     assert asked(limit(tasks=both, items=items), "fact-moved", CONFIG) == {}
     found = asked(limit(5, tasks=both, items=items), "fact-moved", CONFIG)
     assert set(found) == {f"{FIRST}.steps[0]", f"{FIRST}.criteria[0]", "items[0]"}
     assert "The value of F1 was 3 and is 5." in found["items[0]"].words
     both[0]["answers"] = [answer("fact-moved", about, "It holds, because the page is longer") for about in ("steps[0]", "criteria[0]", "items[0]")]
     assert asked(limit(5, tasks=both, items=items), "fact-moved", CONFIG) == {}
-    built(limit(tasks=both, items=items))
+    built(limit(tasks=both, items=items), tmp_path)
     assert asked(limit("3", tasks=both, items=items), "fact-moved", CONFIG) == {}, "the same value in another spelling"
-    built(limit(5, tasks=both, items=items))
+    built(limit(5, tasks=both, items=items), tmp_path)
     assert set(asked(limit(6, tasks=[dict(both[0], answers=[])], items=items), "fact-moved", CONFIG)) == set(found)
 
 
-def test_a_fact_that_moves_behind_another_fact_is_found(project):
+def test_a_fact_that_moves_behind_another_fact_is_found(project, tmp_path):
     def spec(value):
         rows = limit(value, tasks=[step("Run {fact:F2}.")])
         return dict(rows, facts=[*rows["facts"], {"id": "F2", "kind": "text", "value": "head -n {fact:F1} a.md"}])
 
-    built(spec(3))
+    built(spec(3), tmp_path)
     assert "F1" in asked(spec(5), "fact-moved", CONFIG)[f"{FIRST}.steps[0]"].seen
 
 
@@ -305,7 +316,7 @@ OPEN_POINT = "# Plan\n\nIt is open whether D12 keeps the old rows.\n\nThe rows a
 
 
 @pytest.mark.parametrize("place", ["plans/Plan-Build/Ledger/LDG-bodies-plan.md", "plans/Ledger/LDG-Master-Plan.md", "design.md"])
-def test_a_decision_that_settles_a_point_which_the_plan_still_calls_open_owes_fact_moved(project, place):
+def test_a_decision_that_settles_a_point_which_the_plan_still_calls_open_owes_fact_moved(project, place, tmp_path):
     add_file(place, OPEN_POINT)
 
     def spec(*items):
@@ -313,23 +324,23 @@ def test_a_decision_that_settles_a_point_which_the_plan_still_calls_open_owes_fa
 
     decision = item("D12", "Drop the old rows.", kind="decision")
     assert asked(spec(decision), "fact-moved", CONFIG) == {}, "nothing was built before"
-    built(spec())
+    built(spec(), tmp_path)
     (about, ask), = asked(spec(decision), "fact-moved", CONFIG).items()
     assert about.startswith(f'{place} "It is open whether D12') and "Drop the old rows." in ask.seen
     done = spec(decision)
     done["sprints"][0]["sessions"][0]["tasks"][0]["answers"] = [answer("fact-moved", about, "No: the paragraph goes")]
     assert asked(done, "fact-moved", CONFIG) == {}
-    built(spec(decision))
+    built(spec(decision), tmp_path)
     assert asked(spec(decision), "fact-moved", CONFIG) == {}
     assert list(asked(spec(dict(decision, statement="Keep the old rows.")), "fact-moved", CONFIG)) == [about]
     question = item("D12", "Do the old rows stay?", kind="question")
-    built(spec(question))
+    built(spec(question), tmp_path)
     assert "yes" in asked(spec(dict(question, answer="yes")), "fact-moved", CONFIG)[about].seen
 
 
-def test_a_paragraph_shares_a_path_or_a_name_with_a_moved_item(project):
+def test_a_paragraph_shares_a_path_or_a_name_with_a_moved_item(project, tmp_path):
     add_file("plans/Plan-Build/Ledger/LDG-notes.md", "Look at `load_rows` first.\n\nThe file docs/rows.md is old.\n\nD120 is far.\n\nNothing here.\n")
-    built(plan(tasks=[step()], **PLACES))
+    built(plan(tasks=[step()], **PLACES), tmp_path)
     found = asked(plan(item("D12", "Drop `load_rows` from docs/rows.md."), tasks=[step()], **PLACES), "fact-moved", CONFIG)
     assert [about.partition(' "')[2] for about in found] == ['Look at `load_rows` first."', 'The file docs/rows.md is old."']
 

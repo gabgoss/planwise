@@ -16,6 +16,7 @@ import pytest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+import impact_search
 import plan_derive_rules
 import plan_fields as pf
 import plan_resolve_rules
@@ -29,6 +30,11 @@ PLANNER_KEYS = {
 }
 FILE_1, FILE_2 = "QZX-fields-S01-01.json", "QZX-fields-S01-02.json"
 AT = "sprint[0].session[0].task[0]"
+# The files of the sample with each part that its fields name. The rules of `resolve` look the parts up.
+PARTS = {"docs/orchard-guide.md": "# Notes\n\n## Ledger\n\nA crate takes a line.\n",
+         "docs/index-notes.md": "# Notes\n\n## Keys\n\nKeys are sorted.\n",
+         "src/orchard/index.py": "def index_rows(text):\n    return sorted(parse_rows(text))\n",
+         "tests/test_parse.py": "def test_row():\n    pass\n\n\ndef test_short():\n    pass\n"}
 REPORT = {
     "number": 1, "name": "ReportRows", "title": "Report how many rows the ledger holds", "agent": "Sonnet",
     "agent_reason": "One document from two sources",
@@ -76,12 +82,15 @@ class Sample:
         self.config = {"_plans_dir": self.root / "planwise" / "Plans", "_planwise_root": self.root / "planwise"}
         self.bodies.mkdir(parents=True)
         _git(self.root, "init", "-q")
-        _write(self.root, "docs/orchard-guide.md", "docs/index-notes.md", "src/orchard/index.py", "tests/test_parse.py")
+        _write(self.root, *PARTS)
         (self.root / ".gitignore").write_text("build/\n", encoding="utf-8")
         merged = make_spec_2()
         merged["sprints"][0]["sessions"].append({"number": 2, "name": "WriteReport", "objective": "Report the ledger",
                                                  "tasks": [copy.deepcopy(REPORT)]})
+        for task, name in zip(merged["sprints"][0]["sessions"][0]["tasks"], ("D1", "N1"), strict=True):
+            task["steps"][0]["covers"] = [name]
         self.spec, self.files = _split(merged)
+        self.files["S01-01"]["items"] = [{"id": "N1", "kind": "flag", "statement": "The notes state the key order.", "tasks": ["QZX-S01-01-02"]}]
         self.files["S01-02"].update(
             facts=[{"id": "row_limit", "kind": "value", "value": 40, "from": "assumption"}],
             items=[{"id": "N1", "kind": "requirement", "statement": "The report stays short.", "tasks": ["QZX-S01-02-01"]}])
@@ -104,7 +113,14 @@ class Sample:
         spec = self.merged()
         return spec, pf.derive(spec, self.root, last, notes=notes, config={**self.config, **(config or {})})
 
+    def hold_parts(self):
+        """Write the parts into each file that no test has changed."""
+        for path, text in PARTS.items():
+            if (self.root / path).is_file() and (self.root / path).read_text(encoding="utf-8") == "# Notes\n":
+                (self.root / path).write_text(text, encoding="utf-8")
+
     def errors(self, notes=None, config=None):
+        self.hold_parts()
         spec, errors = self.derived(notes, config)
         return errors + pf.resolve(spec, {**self.config, **(config or {})}, self.root, notes=notes)
 
@@ -194,6 +210,7 @@ def test_the_correct_plan_gives_no_error_in_any_reader(sample):
 
 def test_load_puts_each_field_back_into_its_task_and_leaves_the_shared_spec_alone(sample):
     before = copy.deepcopy(sample.spec)
+    del sample.task["steps"][0]["covers"], sample.index["steps"][0]["covers"]
     merged = sample.merged()
     assert merged["sprints"][0]["sessions"][0] == make_spec_2()["sprints"][0]["sessions"][0]
     assert sample.spec == before
@@ -249,6 +266,7 @@ def test_a_new_session_of_an_old_plan_reads_its_own_file_only(sample):
     sample.spec, sample.files = old, {"S01-03": sample.files["S01-02"]}
     sample.files["S01-03"]["items"][0]["tasks"] = ["QZX-S01-03-01"]
     _write(sample.root, "docs/parse-notes.md", "src/orchard/ledger.py")
+    (sample.root / "docs" / "parse-notes.md").write_text("## Row Format\n", encoding="utf-8")
     merged, errors = sample.load()
     assert errors == []
     assert merged["sprints"][0]["sessions"][:2] == make_spec()["sprints"][0]["sessions"]
@@ -312,7 +330,7 @@ def test_an_unknown_key_of_a_fields_file_is_refused(sample, change):
 
 
 @pytest.mark.parametrize(("old", "new", "at"), [
-    ('"tasks": [', '"tasks": [], "tasks": [', "tasks"),
+    ('"tasks": [{', '"tasks": [], "tasks": [{', "tasks"),
     ('"for": "The row format"', '"for": "x", "for": "The row format"', "tasks[0].steps[0].reads[0].for"),
 ])
 def test_a_key_that_stands_twice_in_one_object_is_refused_with_its_path(sample, old, new, at):
@@ -383,15 +401,17 @@ def test_the_reasons_that_derive_keeps_are_no_key_of_the_author(sample):
 
 def test_the_fields_copy_has_sorted_keys_and_line_feeds_and_can_be_read_back(sample, tmp_path):
     merged = sample.merged()
-    text = pf.session_copy(merged, merged["sprints"][0]["sessions"][1])
+    text = pf.session_copy(merged, merged["sprints"][0]["sessions"][1], root=sample.root)
     data = json.loads(text)
     assert text.endswith("}\n") and "\r" not in text and list(data) == ["plan", "session", "sprint"]
     assert list(data["session"]) == sorted(data["session"])
+    for task in data["session"]["tasks"]:
+        assert all(out.pop("readers") == [] for out in task["outputs"])
     assert data["session"] == merged["sprints"][0]["sessions"][1]
     assert "sprints" not in data["plan"] and "sessions" not in data["sprint"]
     assert pf.read_copy(tmp_path) is None and pf.read_copy(tmp_path / "absent") is None
     (tmp_path / "QZX-S01-02-Fields.json").write_text(text, encoding="utf-8", newline="\n")
-    assert pf.read_copy(tmp_path) == data
+    assert pf.read_copy(tmp_path) == json.loads(text)
 
 
 def test_the_fields_copy_holds_a_fact_of_another_session_only_when_it_is_cited(sample):
@@ -399,12 +419,38 @@ def test_the_fields_copy_holds_a_fact_of_another_session_only_when_it_is_cited(s
     first = merged["sprints"][0]["sessions"][0]
 
     def facts():
-        return [fact["id"] for fact in json.loads(pf.session_copy(merged, first))["plan"]["facts"]]
+        return [fact["id"] for fact in json.loads(pf.session_copy(merged, first, root=sample.root))["plan"]["facts"]]
     assert facts() == ["row_size"]
     first["tasks"][0]["steps"][1]["text"] = "Keep {fact:S01-02.row_limit_old}."
     assert facts() == ["row_size"]
     first["tasks"][0]["steps"][1]["text"] = "Keep {fact:S01-02.row_limit}."
     assert facts() == ["row_size", "S01-02.row_limit"]
+
+
+def test_the_fields_copy_holds_the_readers_of_each_output_and_builds_one_index(sample, monkeypatch):
+    (sample.root / "tests" / "test_notes.py").write_text("PAGE = 'docs/index-notes.md'\n", encoding="utf-8")
+    spec, _errors = sample.derived()
+    before, built, real = copy.deepcopy(spec), [], impact_search._Index
+    monkeypatch.setattr(impact_search, "_Index", lambda *args: built.append(args) or real(*args))
+    session = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0], root=sample.root))["session"]
+    assert spec == before and len(built) == 1
+    assert session["tasks"][1]["outputs"][0]["readers"] == [{"path": "tests/test_notes.py", "how": "names", "reason": "PAGE = 'docs/index-notes.md'"}]
+    assert [out["readers"] for out in session["tasks"][0]["outputs"]] == [[], []]
+
+
+def test_the_readers_of_a_moved_file_are_those_of_its_old_path_too(sample):
+    (sample.root / "tests" / "test_notes.py").write_text("PAGE = 'docs/index-notes.md'\n", encoding="utf-8")
+    spec = sample.merged()
+    session = spec["sprints"][0]["sessions"][0]
+    session["tasks"][1]["outputs"][0].update(path="docs/new-notes.md", action="move", moved_from="docs/index-notes.md")
+    out = json.loads(pf.session_copy(spec, session, root=sample.root))["session"]["tasks"][1]["outputs"][0]
+    assert [row["path"] for row in out["readers"]] == ["tests/test_notes.py"]
+
+
+def test_the_copy_of_a_session_of_version_1_has_no_readers(tmp_path):
+    spec = make_spec()
+    session = spec["sprints"][0]["sessions"][0]
+    assert json.loads(pf.session_copy(spec, session, root=tmp_path))["session"] == session
 
 
 # ---- what the public functions do beside the rules
@@ -540,6 +586,7 @@ def test_a_plan_of_version_1_with_a_session_of_version_2_becomes_version_1(sampl
     sample.spec, sample.files = old, {"S01-03": sample.files["S01-02"]}
     sample.files["S01-03"]["items"][0].update(kind="decision", reason="One reader", reason_from="own judgment", tasks=["QZX-S01-03-01"])
     _write(sample.root, "docs/parse-notes.md", "src/orchard/ledger.py")
+    (sample.root / "docs" / "parse-notes.md").write_text("## Row Format\n", encoding="utf-8")
     spec, errors = sample.derived()
     assert errors == []
     core = pf.to_core(spec, sample.root)
@@ -583,11 +630,16 @@ def cited(sample):
     ("fact:tool", "sort docs/orchard-guide.md"), ("fact:marks", "PASS, FAIL"), ("fact:known", "parse_rows"),
     ("fact:moving", "{census:moving}"), ("fact:row_size", "{census:row_size}"),
     ("fact:made", "the value made of step 2"), ("fact:late", "the value late of this task"),
-    ("claim:K1", "3"), ("claim:K2", "{census:K2}"), ("claim:K3", "UNVERIFIED (no host here)"), ("claim:K4", "Keys are sorted."),
-    ("fact:own_ids", "{fact:own_ids}")])
+    ("claim:K1", "3"), ("claim:K2", "{census:K2}"), ("claim:K3", "UNVERIFIED (no host here)"), ("claim:K4", "Keys are sorted.")])
 def test_the_state_of_a_value_chooses_the_text_in_its_place(cited, name, text):
     spec, task = cited
     assert pf.substitute(f"Keep {{{name}}}.", spec, task) == (f"Keep {text}.", [])
+
+
+def test_the_pattern_of_the_private_ids_stands_in_its_place_behind_derive_only(sample, cited):
+    spec, task = cited
+    assert pf.substitute("{fact:own_ids}", spec, task) == (next(fact["value"] for fact in spec["facts"] if fact["id"] == "own_ids"), [])
+    assert pf.substitute("{fact:own_ids}", sample.merged()) == ("{fact:own_ids}", [])
 
 
 def test_a_value_that_another_task_makes_is_read_at_the_census(cited):

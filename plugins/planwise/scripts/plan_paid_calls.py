@@ -10,6 +10,7 @@ from `root`, and `reach` a `Reach` that several calls share. In Python this code
   import alone runs nothing, because each call behind it holds the name again. A module outside the repository runs no function of it
 * each function with this name in all loaded files, when nobody can tell what holds the name, as in `made.start()`, or when a text equals the name
 * a fixture with the name of a parameter
+* a constant that another constant of the file holds, when code names the other one. The import alone only builds the value
 * what runs without a name: a fixture with `autouse`, a hook `pytest_*`, a function behind a decorator that nobody knows, a `__getattr__`
 * each function of the files that code imports, and of its own file, when this code picks a name at run time, as in `getattr(module, name)`
 
@@ -21,6 +22,10 @@ A text that code only shows starts nothing. It stands, also as a part of an f-st
 * `sys.stdout.write`, `sys.stderr.write` and `sys.exit`
 * the class that a `raise` statement calls. Its name begins with a capital letter, because another function can run its text
 * `help=`, `description=`, `epilog=`, `usage=` and `metavar=` of any call
+
+A list or a tuple whose texts are exactly the patterns of `PAID_COMMANDS` starts nothing either, because no pattern is a command.
+
+The key in `rows.get("a")` and `rows.pop("a")` names nothing, when `rows` is a local name that only one dictionary in the code is assigned to.
 
 A value in the braces of an f-string is code. When the file binds `print` or `sys` to something else in any scope, or takes a star import from
 a module that is not of the standard library, their texts count. A text that a variable holds counts too.
@@ -77,7 +82,7 @@ Facts = namedtuple("Facts", "names modules stars texts line picks")
 
 @functools.lru_cache(maxsize=2048)
 def _parsed(text):
-    """The syntax tree of Python code, or None. Each text that the code only shows has the attribute `shown`."""
+    """The syntax tree of Python code, or None. Each text that the code only shows, and each pattern of `PAID_COMMANDS` in their list, has the attribute `shown`."""
     from plan_program_texts import _tree
     tree = _tree.__wrapped__(text, "python")
     if tree is not None:
@@ -113,6 +118,12 @@ def _mark_shown(tree):
             rebound.update(one.asname or one.name for one in node.names)
             if any(one.name == "*" for one in node.names) and (node.level or node.module.split(".")[0] not in sys.stdlib_module_names):
                 rebound.update(("print", "sys"))
+        elif isinstance(node, (ast.List, ast.Tuple)) and [getattr(own, "value", None) for own in node.elts] == [*PAID_COMMANDS]:
+            for own in node.elts:
+                own.shown = True
+        elif isinstance(node, ast.Assign):
+            for own in node.targets if isinstance(node.value, ast.Dict) else ():
+                own.mapping = True
         elif isinstance(node, ast.Name):
             rebound.update(() if isinstance(node.ctx, ast.Load) else (node.id,))
         else:  # a function, a class, a parameter, `except … as` or a pattern of `match`
@@ -196,7 +207,7 @@ def _facts(nodes, quiet=False, around=(), alone=False):
             at = PICKS.get(called)
             if (at is not None and node.args[at:] and not isinstance(node.args[at], ast.Constant)) or (called in ALL_NAMES and (isinstance(node.func, ast.Name) or called == "getmembers")):
                 picks = max(picks, 1)
-        words = node.elts if isinstance(node, (ast.List, ast.Tuple)) else [own for own in node.args if not _is_shown(own)] if isinstance(node, ast.Call) else ()
+        words = [own for own in (node.elts if isinstance(node, (ast.List, ast.Tuple)) else node.args if isinstance(node, ast.Call) else ()) if not _is_shown(own)]
         if len(words) > 1 and not quiet and (command := _command_of(words)):
             texts[command] = None
             if _is_paid(command):
@@ -215,7 +226,7 @@ def _command_of(nodes):
 
 def _bound(nodes):
     """{a name: what each statement of one scope binds it to}: `("module", its name, the attributes behind it)` for an import, "defined" for a
-    function or a class, and "assigned" for the rest."""
+    function or a class, "mapping" for a dictionary that the code writes out, and "assigned" for the rest."""
     found, ahead, freed = {}, list(nodes), set()
     while ahead:
         node = ahead.pop()
@@ -236,17 +247,25 @@ def _bound(nodes):
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             freed.update(node.names)
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            found.setdefault(node.id, []).append("assigned")
+            found.setdefault(node.id, []).append("mapping" if getattr(node, "mapping", False) else "assigned")
         elif name := getattr(node, "rest" if isinstance(node, ast.MatchMapping) else "name", None) if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping)) else None:
             found.setdefault(name, []).append("assigned")
         ahead += ast.iter_child_nodes(node)
     return {name: values for name, values in found.items() if name not in freed}
 
 
+def _level_of(nodes):
+    """`_bound` for the level of a module, where a function can assign another value to a dictionary."""
+    return {name: ["assigned" if value == "mapping" else value for value in values] for name, values in _bound(nodes).items()}
+
+
 def _attributes_of(node):
-    """The names that the body of a class gives to its objects."""
+    """The names that the body of a class gives to its objects. The node keeps them, because each use of an attribute asks for them."""
+    if hasattr(node, "attributes"):
+        return node.attributes
     given = {own.attr for own in ast.walk(node) if isinstance(own, ast.Attribute) and isinstance(own.ctx, ast.Store) and isinstance(own.value, ast.Name) and own.value.id in ("self", "cls")}
-    return given | set(_bound(node.body))
+    node.attributes = given | set(_bound(node.body))
+    return node.attributes
 
 
 class _ClassScope(dict):
@@ -256,14 +275,14 @@ class _ClassScope(dict):
 class _Names:
     """The names that some nodes of a file hold, as the keys of `found`. Most keys end in the attributes behind the name.
 
-    `("own", name, …)` is a name of the file, `("free", name, …)` one that a text of code does not bind, `("module", module, …)` one behind an import,
+    `("own", name, …)` is a name of the file, `("held", name, ())` one that a constant at the level of the file holds, `("free", name, …)` one that a text of code does not bind, `("module", module, …)` one behind an import,
     `("self", classes, …)` one of the own object, `("member", classes, …)` one in the body of a class, `("text", "a.b")` a text, `("fixture", name)`
     a parameter, and `("word", name)` a name of something unknown. A local name gives no key, because its value counts where it is assigned.
     """
 
     def __init__(self, nodes, around=(), alone=False, quiet=False):
         self.found, self.alone, self.quiet = {}, alone, quiet
-        scopes = (_bound(nodes),) if alone else ()
+        scopes = (_level_of(nodes),) if alone else ()
         for node in nodes:
             try:
                 self.visit(node, scopes, around)
@@ -308,6 +327,10 @@ class _Names:
             if isinstance(node, ast.Call) and _last_name(node) in NAMED_ATTRIBUTES and len(node.args) > 1 and isinstance(getattr(node.args[1], "value", None), str):
                 read = node.args[1]
                 self.chain(ast.Attribute(node.args[0], read.value, ast.Load()), scopes, around)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "pop") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.func.value, ast.Name):
+                name = node.func.value.id
+                if next((scope[name] for scope in reversed(scopes) if name in scope), None) == ["mapping"]:
+                    read = node.args[0]  # the key only finds an entry, and no call gives it back
             for own in ast.iter_child_nodes(node):
                 if own is not read:
                     self.visit(own, scopes, around)
@@ -318,6 +341,8 @@ class _Names:
         for own in (*given.defaults, *filter(None, (*given.kw_defaults, *(param.annotation for param in params)))):
             self.visit(own, scopes, around)
         inner = {name: list(values) for name, values in _bound(body).items()}
+        for name in {name for top in body for own in ast.walk(top) if isinstance(own, ast.Nonlocal) for name in own.names if name in inner}:
+            inner[name].append("assigned")
         for param in params:
             inner.setdefault(param.arg, []).append("assigned")
         if not isinstance(node, ast.Lambda):
@@ -353,7 +378,8 @@ class _Names:
                 else:
                     self.words(names)
         else:
-            self.add("free" if self.alone else "own", node.id, tuple(names))
+            held = self.quiet and not names and getattr(node, "held", False)
+            self.add("free" if self.alone else "held" if held else "own", node.id, tuple(names))
             if isinstance(around, tuple) and around:
                 self.add("member", around, (node.id, *names))
 
@@ -377,8 +403,10 @@ class _Links:
         for kind, name, *rest in names:
             if kind in ("word", "fixture"):
                 (self.words if kind == "word" else self.fixtures)[name] = None
-            elif kind == "own":
+            elif kind == "own" or (kind == "held" and reach.code(path).bound.get(name) != ["assigned"]):
                 self.walk(self.defined(path, name), rest[0])
+            elif kind == "held":  # a constant in another one, which counts when code names the other one
+                continue
             elif kind == "free":
                 self.walk([None] if name not in BUILTINS else [], (name, *rest[0]))
             elif kind == "module":
@@ -488,15 +516,15 @@ class _Part:
 
 
 class _Parts:
-    """The parts of a Python file: `levels` run with the import, `main` with a start, `always` with the import too, and one of `parts` when somebody names it."""
+    """The parts of a Python file: `levels` run with the import, `started` with a start, `always` with the import too, and one of `parts` when somebody names it."""
 
     def __init__(self, tree):
         self.tree, self.parts, self.always = tree, [], []
         self._level, self._main, self.classes = {}, [], {}  # {the classes around: (the nodes, the constants)}
         self._sort(tree.body, ())
-        self.levels, self.main = [_Part(nodes, quiet=quiet, around=around) for around, (nodes, quiet) in self._level.items()], _Part(self._main)
+        self.levels, self.started = [_Part(nodes, quiet=quiet, around=around) for around, (nodes, quiet) in self._level.items()], _Part(self._main)
         self.whole = _Part([node for node in tree.body if not _is_main_block(node)])
-        self.bound = _bound(tree.body)
+        self.bound = _level_of(tree.body)
         stored = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
         for name in sorted({name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names if name in stored}):
             self.bound.setdefault(name, []).append("assigned")
@@ -534,6 +562,9 @@ class _Parts:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 words = [own.id if isinstance(own, ast.Name) else own.attr for target in targets for own in ast.walk(target) if isinstance(own, (ast.Name, ast.Attribute))]
                 if words != ["__all__"]:
+                    if not around and all(isinstance(own, ast.Name) and not own.id.startswith(("__", "pytest")) for own in targets):  # nothing but its name leads to this value
+                        for own in ast.walk(node.value):
+                            own.held = True
                     quiet += [node.value, *targets]
                     self.parts += [_Part([node.value], (word, *around), around=around, name=word) for word in words]
                     if words == ["pytest_plugins"]:
@@ -624,7 +655,7 @@ class _Run:
             for path in filter(None, [self.reach.find("__init__.py", posixpath.dirname(name))]):
                 self._load(path)
         if main:
-            self._add(name, code.main)
+            self._add(name, code.started)
 
     def _start(self, name):
         self._load(name, whole=PYTHON_TESTS.fullmatch(posixpath.basename(name)) is not None, main=True)

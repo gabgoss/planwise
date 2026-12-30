@@ -86,6 +86,7 @@ def test_an_output_with_no_step_is_refused(sample):
     ("python tools/list.py --out docs/rows.md", True), ("python  tools/list.py   --out docs/rows.md", True), ("python tools/list.py", False),
     ("python tools/list.py --out docs/other.md", False)])
 def test_the_command_of_an_output_stands_in_the_runs_of_a_step(sample, made_by, ok):
+    _write(sample.root, "tools/list.py")
     _adds(sample, "docs/rows.md", made_by=made_by, holds=[{"name": "## Rows", "from": "step 2", "criterion": "C2"}])
     sample.task["steps"][1]["runs"] = [{"command": "cd . && python tools/list.py --out docs/rows.md"}]
     sample.task["criteria"][1]["checks"][0]["proves"] = ["docs/rows.md"]
@@ -169,6 +170,7 @@ def test_a_method_reads_the_files_in_its_reads(sample):
 
 def test_a_check_that_proves_one_part_says_nothing_about_another_one(sample):
     out, check = sample.report["outputs"][0], sample.report["criteria"][0]["checks"][0]
+    _write(sample.root, "tools/look.py")
     out["holds"] += [{"name": "## Rows by Year", "from": "step 1"}]
     check.update(command="python tools/look.py", proves=["Outputs/report.md ## Rows by Year"])
     _one(sample.errors(), "reads Outputs/report.md, which holds ## Rows.")
@@ -196,7 +198,7 @@ def test_each_path_in_the_items_of_a_criterion_is_read(sample):
 
 
 def test_a_generated_file_is_read_by_the_check_of_its_entry(sample):
-    _write(sample.root, "docs/table.md")
+    _write(sample.root, "docs/table.md", "tools/table.py")
     entry = {"from": ["docs/parse-notes.md"], "writes": ["docs/table.md"], "command": "python tools/table.py", "check": "python tools/table.py --check"}
     assert sample.errors(config={"repos": [{"path": ".", "generated": [entry]}]}) == []
     del entry["check"]
@@ -280,7 +282,7 @@ def test_a_copy_to_a_path_that_no_field_names_is_refused(sample):
     ("wc -l docs/orchard-guide.md | tee Outputs/report.md", None), ("wc -l docs/orchard-guide.md | tee /dev/stderr", None), ("sort < docs/orchard-guide.md", None)])
 def test_each_write_of_a_command_needs_an_entry(sample, command, lost):
     _runs(sample, command)
-    errors = _only(sample.errors(), "the command ")
+    errors = [error for error in _only(sample.errors(), "the command ") if "the command reads" not in error]
     if lost:
         _one(errors, f"the command {lost}, which stands in no `outputs`")
     else:
@@ -593,6 +595,7 @@ def test_one_outputs_name_in_two_sessions_means_two_files(sample):
 
 
 def test_a_second_derive_adds_no_error_of_these_rules(sample):
+    sample.hold_parts()
     spec, errors = sample.derived()
     assert errors == []
     before = sp._plan_tasks(spec)

@@ -3,6 +3,7 @@
 No test runs a command of a sample. The samples are files with text, and the script only reads them.
 """
 
+import ast
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import plan_paid_calls as ppc
+import plan_reach
 import test_plan_checks
 from test_plan_checks import write
 
@@ -210,3 +212,53 @@ def test_a_value_in_the_braces_of_a_shown_text_is_code(root):
 def test_a_print_in_a_text_of_code_shows_its_text_too(root):
     for line, paid in (("print(1); print('page.ask')", False), ("print = page.load; print('page.ask')", True)):
         assert (pays(root, CALL.format("", f"run([sys.executable, '-c', \"import page; {line}\"])")) is not None) == paid, line
+
+
+def test_the_attributes_of_a_class_are_read_once_and_hold_each_name():
+    node = ast.parse("class Press:\n    size = 3\n\n    def start(self):\n        self.rows = other.rows_of = 1\n").body[0]
+    found = ppc._attributes_of(node)
+    assert found == {"size", "start", "rows"} and ppc._attributes_of(node) is found
+
+
+# --- the patterns of a paid call are no command ---
+
+def test_the_list_of_the_patterns_itself_starts_nothing(root):
+    source = Path(plan_reach.__file__).read_text(encoding="utf-8")
+    forms = next(ast.get_source_segment(source, node) for node in ast.parse(source).body if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "PAID_COMMANDS")
+    use = "\n\n\ndef load(text):\n    return any(re.search(form, text) for form in PAID_COMMANDS)\n"
+    more = f"PAID_COMMANDS = {(*plan_reach.PAID_COMMANDS, 'claude -p hi')!r}"
+    fewer = f"PAID_COMMANDS = {plan_reach.PAID_COMMANDS[:-1]!r}"
+    for page, line, paid in ((forms + use, "page.load('')", False), (forms + use, "run(page.PAID_COMMANDS)", False), (f"PAID_COMMANDS = {list(plan_reach.PAID_COMMANDS)!r}" + use, "page.load('')", False),
+                             (more + use, "page.load('')", True), (fewer + use, "page.load('')", True), (forms + use + RUNS, "page.load('')", True), (forms + use, "run('claude ' + '--max-budget-usd 1')", True)):
+        assert (pays(root, CALL.format("", line), page) is not None) == paid, (page, line)
+
+
+# --- a constant that another constant holds ---
+
+@pytest.mark.parametrize(("page", "line", "paid"), [
+    ("NOTE = 'run ' + LINE", "page.load()", False), ("NOTE = f'run {LINE}'", "page.load()", False), ("NOTE = [LINE]\nMORE = {'a': NOTE}", "page.load()", False),
+    ("NOTE = 'run ' + LINE", "run(page.NOTE)", True), ("NOTE = [LINE]\nMORE = {'a': NOTE}", "run(page.MORE)", True), ("NOTE = 'run ' + LINE", "run(thing.NOTE)", True), ("NOTE = 'run ' + LINE", "run(vars(page)[name])", True),
+    ("NOTE = 'run ' + LINE\nrun(NOTE)", "page.load()", True), ("NOTE = run(LINE)", "page.load()", True), ("os.environ['NOTE'] = LINE", "page.load()", True), ("tool.note = LINE", "page.load()", True), ("NOTE = tool['note'] = LINE", "page.load()", True),
+    ("pytest_plugins = LINE", "page.load()", True), ("NOTE = {'go': ask}", "page.load()", True), ("NOTE = [HELD]\nHELD = {'go': ask}", "page.load()", True), ("NOTE = [Runner]\n\n\nclass Runner:\n    CMD = 'claude -p hi'", "page.load()", True),
+    ("ask = 1\nNOTE = [ask]", "page.load()", True), ("LINE += ' more'\nNOTE = [LINE]", "page.load()", True)])
+def test_a_constant_in_another_constant_counts_with_the_name_of_the_other(root, page, line, paid):
+    text = f"import os\n\nLINE = 'claude -p hi'\n{page}\n\n\ndef load():\n    return 1\n\n\ndef ask():\n{RUNS}"
+    assert (pays(root, CALL.format("", line), text) is not None) == paid
+
+
+# --- a text that only finds an entry of a dictionary ---
+
+@pytest.mark.parametrize(("body", "paid"), [
+    ("rows = {}\nrows.pop('ask', None)", False), ("rows = {'a': 1}\nprint(rows.get('ask'))", False), ("rows = {}\ndef inner():\n    rows.pop('ask', None)\ninner()", False),
+    ("rows = {}\nrows.pop('a', 'ask')", True), ("rows = {}\nrows.setdefault('ask')", True), ("rows = {}\nrows.pop(page.ask)", True), ("rows = {'a': page.ask}\nrows.pop('a')()", True), ("rows = {}\nrows.ask('ask')", True),
+    ("rows = make()\nrows.pop('ask', None)", True), ("rows = {}\nrows = make()\nrows.pop('ask', None)", True), ("made.pop('ask', None)", True), ("rows.pop('ask', None)", True),
+    ("rows = {}\ndef inner():\n    nonlocal rows\n    rows = make()\ninner()\nrows.pop('ask', None)", True), ("global rows\nrows = {}\nrows.pop('ask', None)", True),
+    ("for rows in made:\n    rows.pop('ask', None)\ndef inner():\n    rows = {}", True), ("rows = {}\ndef inner(rows):\n    rows.pop('ask', None)\ninner(made)", True)])
+def test_a_text_that_only_finds_an_entry_of_a_dictionary_is_no_name(root, body, paid):
+    lines = body.replace("\n", "\n    ")
+    assert (pays(root, f"import page\n\n\ndef test_a(made):\n    {lines}\n") is not None) == paid
+
+
+def test_a_dictionary_at_the_level_of_a_code_text_can_be_bound_anew(root):
+    code = "import page\nrows = {}\ndef fill():\n    global rows\n    rows = page\nfill()\nrows.pop('ask', None)\n"
+    assert pays(root, CALL.format("", f"run([sys.executable, '-c', {code!r}])")) == "lib/page.py:5"

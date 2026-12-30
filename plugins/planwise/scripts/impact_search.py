@@ -8,26 +8,34 @@ Functions:
   the eight keys of `plan_checks.finding`. `file` is the file with the hit as a path from `root`, `line` its first line with a hit, `command`
   the pattern that ran, `field` the path of the change, and `message` holds the lines and an entry to paste. Several hits of one change in one
   file give one finding. `check` is one of these, and each finding is an error:
-  * old-name: a file holds the old name or text of a change, and neither an output of the task nor a `dismiss` entry names it
+  * old-name: a file holds the old name or text of a change, or names or imports a file that the task deletes or moves, and neither an output of
+    the task nor a `dismiss` entry names it
   * edited-test: a test lists the folder of a created, moved or deleted file, or uses changed shared test code, and neither an output of the
-    task nor a `dismiss` entry names it. Or a test searches the edited file for a text that neither the file of today nor a change holds
+    task nor a `dismiss` entry names it. Or a test searches the edited file for a text that neither the file of today nor a change holds,
+    or that a change of the task takes out of it
   When git cannot list the files, the only finding says so. A session of version 1 has none.
-* `readers(path, *, root=None, action="edit", notes=None)`: a list of dicts with three texts, sorted by path. A test or script can stand in it
-  once for each `how`:
+* `readers(path, *, root=None, action="edit", notes=None, index=None)`: a list of dicts with three texts, sorted by path. `index` is an `_Index`
+  that several calls share, with its own root. A test or script can stand in the list once for each `how`:
   * `path`: the test or script
   * `how`: `names` it, `imports` it, holds a `glob` that matches it, lists its `folder` (tests only, and only with the `action` create, move or
     delete), or uses its `shared` test code
   * `reason`: the line that shows it
 
-`notes` receives each line that is no finding: an output of another task that holds the old name, and a test that can run a paid program. Such a
-test is left out of `readers`.
+`notes` receives each line that is no finding: an output of another task that holds the old name, a file whose code names too many folders to
+follow, and a test that can run a paid program. Such a test is left out of `readers`.
 
 What `search_changes` searches, for each change that has an old text and leaves none of it (so not `add`, `copy` and `design`):
 
 * `search`, line by line as a regular expression. For `rename` and `change signature` the default is the name in `old` as a whole word.
 * each pattern of an answer to the question `described-where` about the change, like a typed `search`.
-* each name in `old` that `new` no longer holds. A name that the edited file still holds elsewhere, or that another file defines, is not gone.
+* each name in `old` that `new` no longer holds. A plain word counts when it is the whole `old`, or when `old` holds its definition. A member of a
+  class is searched behind a dot. `plan_definitions.py` says what a definition is. When the change takes the definition away, only another one in the edited
+  file keeps the name, and a file that clearly uses the definition of another file is left out. When it takes only a use away, the name is not gone
+  while the edited file still holds it or another file defines it.
 * in tests also `old` itself, unless `new` holds it, and the name of the edited file with a line number.
+* the path of each file that the task deletes or moves.
+
+A `move` inside one file takes nothing away. A `split` or `merge` inside one file takes the old text away only when `new` holds the text in its new form.
 
 The searched files are the tracked and the new files of the repository of `root` and of the repository of each file in `home`, the files below
 the plans folder, and `new` and `holds` of the other tasks. The files of the plan itself are left out, because the build writes them from the spec.
@@ -51,33 +59,51 @@ import re
 import textwrap
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 from pathlib import Path
 
 import plan_fields as pf
 from lint_verification_gates import SEVERITY_ERROR
 from plan_checks import finding, short
 from plan_code_paths import _called, _Code, _covers, _glob_form
+from plan_definitions import (
+    DATA,
+    DOCUMENTS,
+    carriers,
+    meaning,
+    names_of,
+    old_or_new,
+    symbol_in,
+    taken,
+    taken_out,
+)
 from plan_paid_calls import _parsed, paid_call
 from plan_reach import PYTHON_TESTS, SCRIPT_TESTS, SETUP_RE, Reach
 
 LEAVES_OLD = ("add", "copy", "design")  # the kinds that take no text away
 RENAMES = ("rename", "change signature")
-PLACES = ("remove", "move", "split", "merge")  # their `old` can name a place, whose words are no names that go away
+RELOCATES = ("move", "split", "merge")
+PLACES = ("remove", *RELOCATES)  # their `old` can name a place, whose words are no names that go away
 TEST_FOLDER_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|specs?)/")
-DEFINITION_RE = re.compile(r"(?:^|(?<=\n))\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|class|function\*?|func|fn|const)\s+([A-Za-z_$][\w$]*)")
 FILE_ENDING = r"\.(?:py|sh|bash|ps1|[cm]?[jt]sx?|sql|md|txt|rst|csv|tsv|jsonl?|ya?ml|toml|ini|cfg|xml|html?|css)"
 FILE_RE = re.compile(rf"(?<![\w.-])(?:[\w.-]+[/\\])*[\w.-]*\w{FILE_ENDING}(?![\w-]|\.\w)")
 OPTION_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*\w")
 WORD_RE = re.compile(r"(?<![\w.-])[A-Za-z_]\w*(?![\w-])")
 JOINT = r"(?:[/\\]{1,2}|[\"']\s*[,/]\s*[rfbu]?[\"'])"  # what stands between two folders of a path in a text or in code
+# What stands between two lines of a text: its line ends, blank lines included. Code spells one as a sign or as a new text, and it can indent the
+# next line. No two parts of the pattern can take the same sign, so a long run of blank lines costs one walk.
+LINE_ENDS = r"(?:[^\S\n]|[\"']|[rfbu](?=[\"']))*(?:\\n|\n)(?:\\n|\s|[\"']|[rfbu](?=[\"']))*"
 WILD_RE = re.compile(r"[\w./{}\\ $-]*\*[\w.*?\[\]{}/\\-]*")
 LISTS_RE = re.compile(r"glob|iterdir|listdir|scandir|walk\(")
 READS_DIR_RE = {"script": re.compile(r"\b(?:readdir|opendir)(?:Sync)?\("), "shell": re.compile(r"(?:^|[;&|(])\s*ls\s", re.MULTILINE)}
+SHAPED = r"[a-zA-Z0-9]_+[a-zA-Z0-9]|[a-z][A-Z]"  # what no plain word holds
 NO_NAMES = {"true", "false", "none", "null", "yes", "off", "not"}
 
 # One search of a change: the change as `Change`, the text that a message shows, the compiled form, a text that each hit holds or None, whether
-# only a whole line can decide, whether it runs in tests only, and the name that may still stand elsewhere, or None.
-Job = namedtuple("Job", "change shown form quick careful tests name", defaults=(None, False, False, None))
+# only a whole line can decide, whether it runs in tests only, the name that may still stand elsewhere, or None, and whether the change takes its
+# definition away, which is "" or the full name. `gone` is (a file that goes, the verb, the pattern of `old_or_new` or None).
+Job = namedtuple("Job", "change shown form quick careful tests name taken gone", defaults=(None, False, False, None, "", None))
+# `homes` maps each path of a file with the change to the path that the file has behind the task.
 Change = namedtuple("Change", "at row up homes repos dismissed")
 Row = namedtuple("Row", "path how reason line names", defaults=(frozenset(),))
 
@@ -100,7 +126,7 @@ class _Index:
     def __init__(self, root, config=None):
         self.root, self.config = Path(os.path.abspath(root)), config or {}
         self.reach, self.listed, self.texts, self.codes, self.paid = Reach(self.root), {}, {}, {}, {}
-        self._bases = {}
+        self._bases, self._based_on = {}, None  # the names of the files, and the number of the listed folders that they come from
 
     def key(self, path):
         """The path of a file from the root."""
@@ -181,8 +207,8 @@ class _Index:
     def bases(self):
         """{the last part of a path: the paths} of all listed files."""
         count = sum(names is not None for names in self.listed.values())
-        if self._bases.get("count") != count:
-            self._bases = {"count": count}
+        if self._based_on != count:
+            self._bases, self._based_on = {}, count
             for name in dict.fromkeys(name for names in self.listed.values() for name in names or ()):
                 self._bases.setdefault(posixpath.basename(name), []).append(name)
         return self._bases
@@ -280,7 +306,7 @@ def _family(index, path):
     def begin(name):
         return posixpath.commonprefix([name, base]).removeprefix("test_")
 
-    return {name for name, paths in index.bases().items() if name != base and name != "count" and posixpath.splitext(name)[1] == ending and len(begin(name)) > 2
+    return {name for name, paths in index.bases().items() if name != base and posixpath.splitext(name)[1] == ending and len(begin(name)) > 2
             and any(posixpath.dirname(own) == folder for own in paths)}
 
 
@@ -371,7 +397,10 @@ def _readers(index, path, action, notes=None, hows=("names", "imports", "glob", 
             rows.append(_row(name, "imports", text, line))
         if "glob" not in hows and ("folder" not in hows or action == "edit"):
             continue
-        listed = index.module(name).lists(path, folder) if language == "python" and LISTS_RE.search(text) and index.module(name) else None
+        module = index.module(name) if language == "python" and LISTS_RE.search(text) else None
+        listed = module.lists(path, folder) if module else None
+        for spot in sorted(module.cut) if module and not listed else ():
+            _note(notes, f"{name} lists a folder, and {spot} names more places than this search follows, so nobody knows whether it lists {path}. Read it by hand")
         if not listed and language in READS_DIR_RE and is_test(name) and folder and (hit := READS_DIR_RE[language].search(text)) and re.search(rf"[\"'/\\]{re.escape(posixpath.basename(folder))}[\"'/\\]", text):
             listed = _line_at(text, hit.start())[0], False
         wild = listed[0] if listed and listed[1] else _wild_line(text, language, path)
@@ -395,19 +424,21 @@ def _note(notes, line):
         notes.append(line)
 
 
-def readers(path, *, root=None, action="edit", notes=None):
+def readers(path, *, root=None, action="edit", notes=None, index=None):
     """The tests and scripts that read a file: [{"path", "how", "reason"}]. `action` is that of the output."""
-    index = _Index(root or Path.cwd())
+    index = index or _Index(root or Path.cwd())
     return [{"path": row.path, "how": row.how, "reason": row.reason} for row in _readers(index, index.key(path), action, notes)]
 
 
 # ---- the searches of a change
 
-def _name_in(old):
+def _name_in(old, file):
     """The name that an old name or a signature defines, or the whole text when it is no name."""
     text = old.strip().strip("`").strip()
-    found = DEFINITION_RE.match(text) or re.match(r"([A-Za-z_$][\w$.]*)\s*\(", text)
-    return found[1] if found else text
+    if not re.search(r"\s", text):
+        return symbol_in(text) or text
+    found = next(iter(names_of(textwrap.dedent(text), file).tops), None) or next(iter(re.findall(r"^([A-Za-z_$][\w$.]*)\s*\(", text)), None)
+    return found or text
 
 
 def _whole(text):
@@ -423,31 +454,66 @@ def _names_of(text):
     found.update({name: rf"(?<![\w-]){re.escape(name)}(?![\w-])" for name in OPTION_RE.findall(text)})
     for hit in WORD_RE.finditer(rest):
         name = hit[0]
-        if name not in dir(builtins) and not re.fullmatch(r"_+\w*__", name) and (re.search(r"[a-zA-Z0-9]_+[a-zA-Z0-9]|[a-z][A-Z]", name) or rest[hit.end():hit.end() + 1] == "("):
+        if name not in dir(builtins) and not re.fullmatch(r"_+\w*__", name) and (re.search(SHAPED, name) or rest[hit.end():hit.end() + 1] == "("):
             found[name] = rf"\b{re.escape(name)}\b"
     return found
 
 
+def _leaves(change, path):
+    """A `move`, `split` or `merge` takes its text out of this file: `new` names another file, or the text has a second home."""
+    own = {path, change.homes.get(path, path)}
+    if named := [name.replace("\\", "/").removeprefix("./") for name in FILE_RE.findall(_said(change, "new"))]:
+        return not any(f"/{one}".endswith(f"/{name}") for one in own for name in named)
+    return any(home not in own and behind not in own and is_test(home) == is_test(path) for home, behind in change.homes.items())
+
+
+def _rewritten(change):
+    """`new` of a `split` or `merge` holds the text in its new form, and not only the place: most words of `old` stand in it."""
+    words, new = re.findall(r"\w+", _said(change, "old").lower()), set(re.findall(r"\w+", _said(change, "new").lower()))
+    return change.row.get("kind") in ("split", "merge") and 2 * sum(word in new for word in words) > len(words)
+
+
+def _keeps(change):
+    """The change leaves its text in the same file."""
+    return change.row.get("kind") in RELOCATES and bool(change.homes) and not _rewritten(change) and not any(_leaves(change, home) for home in change.homes)
+
+
 def _gone(change, old, new, index, changes):
-    """{a name: (its pattern, whether it can stand elsewhere)} for each name in `old` that `new` no longer holds."""
-    kind = change.row.get("kind")
-    if kind in PLACES or not new:
-        text = old.strip().strip("`")
-        names = _names_of(text if not re.search(r"\s", text) else " ".join(f"{name}(" for name in DEFINITION_RE.findall(old)))
-    else:
-        names = _names_of(old)
-    lost = {name: form for name, form in names.items() if not re.search(form, new.replace("\\", "/"))}
-    if kind in RENAMES or not lost:
-        return {name: (form, False) for name, form in lost.items()}
-    texts = [index.read(home) or "" for home in change.homes]
-    for name, form in list(lost.items()):
-        left = sum(len(re.findall(form, text)) for text in texts)
-        for other in changes:
-            if other.up["task"] is change.up["task"] and set(other.homes) & set(change.homes):
-                left -= len(re.findall(form, _said(other, "old"))) - len(re.findall(form, _said(other, "new")))
-        if left > 0 or (re.search(FILE_ENDING + "$", name) and (index.root / name).is_file() and name not in change.homes):
-            del lost[name]
-    return {name: (form, True) for name, form in lost.items()}
+    """{a name: (its pattern, whether it can stand elsewhere, the full name of its definition that goes or "")} for each name in `old` that `new` no
+    longer holds."""
+    kind, bare, symbol = change.row.get("kind"), old.strip().strip("`").strip(), symbol_in(old)
+    if kind == "move" and _keeps(change):
+        return {}
+    names = {} if symbol and "." in symbol else _names_of(old if new and kind not in PLACES else bare if not re.search(r"\s", bare) else "")
+    if re.fullmatch(r"(?!\d)[\w$]+", bare) and bare.lower() not in NO_NAMES:
+        names.setdefault(bare, _whole(bare))
+    if kind in RENAMES:
+        return {name: (form, False, "") for name, form in names.items() if not re.search(form, new.replace("\\", "/"))}
+    texts = {home: index.read(home) or "" for home in change.homes}
+    takes, full = {home: taken(text, home, old) for home, text in texts.items()}, {}
+    for own in sorted({own for held in takes.values() for own in held}):
+        owner, _dot, last = own.rpartition(".")
+        plain = not re.search(SHAPED, last)
+        if re.fullmatch(r"__\w+__", last) or last.lower() in NO_NAMES or (owner and not symbol and plain and any(owner in held for held in takes.values())):
+            continue  # the search for a class finds the users of its methods too
+        names.setdefault(last, rf"(?:\.|::|->){re.escape(last)}\b" if owner and (not symbol or "." in symbol) else _whole(last))
+        full.setdefault(last, own)
+    beside = [other for other in changes if other is not change and other.up["task"] is change.up["task"] and set(other.homes) & set(change.homes)]
+    found = {}
+    for name, form in names.items():
+        if re.search(_whole(name) if name in full else form, new.replace("\\", "/")):
+            continue
+        if own := full.get(name):
+            stays = any(own in held.tops or own in held.members for home, text in texts.items() if own not in takes[home] for held in [names_of(text, home)]
+                        if not any(own in taken(text, home, _said(other, "old")) for other in beside if other.row.get("kind") not in LEAVES_OLD))
+            stays = stays or any(carriers(names_of(textwrap.dedent(_said(other, "new").strip("\n")), home), name) for other in beside for home in list(other.homes)[:1])
+        else:
+            left = sum(len(re.findall(form, text)) for text in texts.values())
+            stays = left > sum(len(re.findall(form, _said(other, "old"))) - len(re.findall(form, _said(other, "new"))) for other in (change, *beside))
+            stays = stays or (re.search(FILE_ENDING + "$", name) and (index.root / name).is_file() and name not in change.homes)
+        if not stays:
+            found[name] = form, True, own or ""
+    return found
 
 
 def _said(change, key):
@@ -482,18 +548,17 @@ def _jobs(change, index, changes, refuse, described=()):
         except (re.error, OverflowError) as exc:
             refuse(typed, f"it is no valid regular expression ({exc}). Put a backslash before each sign that stands for itself, such as `{_whole(typed).replace(chr(92) + 'b', '')}`", place)
     if not search and kind in RENAMES and old:
-        name = _name_in(old)
+        name = _name_in(old, next(iter(change.homes), ""))
         jobs.append(Job(change, _whole(name), re.compile(_whole(name)), name if "\n" not in name else None))
     known = {job.shown for job in jobs}
-    for name, (form, elsewhere) in _gone(change, old, new, index, changes).items() if old else ():
+    for name, (form, elsewhere, own) in _gone(change, old, new, index, changes).items() if old else ():
         if form not in known:
             known.add(form)
-            jobs.append(Job(change, form, re.compile(form), name, name=name if elsewhere else None))
+            jobs.append(Job(change, form, re.compile(form), name, name=name if elsewhere else None, taken=own))
     text = old.strip()
-    if len(re.findall(r"[^\W\d_]", text)) > 2 and text.lower() not in NO_NAMES:
-        parts = [re.escape(line.strip()).replace(r"\ ", " ").replace('"', r'\\?"').replace("'", r"\\?'") for line in text.split("\n")]
-        # Code spells a line end as a sign or as a new text, and it can indent the next line.
-        form = (r"\b" if re.match(r"\w", text) else "") + r"(?:\\n|[\"']?\s*\n\s*[rfbu]?[\"']?)\s*".join(parts) + (r"\b" if re.search(r"\w$", text) else "")
+    if len(re.findall(r"[^\W\d_]", text)) > 2 and text.lower() not in NO_NAMES and not _keeps(change):
+        parts = [re.escape(line.strip()).replace(r"\ ", " ").replace('"', r'\\?"').replace("'", r"\\?'") for line in text.split("\n") if line.strip()]
+        form = (r"\b" if re.match(r"\w", text) else "") + LINE_ENDS.join(parts) + (r"\b" if re.search(r"\w$", text) else "")
         if form not in known and not re.search(form, new):
             jobs.append(Job(change, form, re.compile(form), None, tests=True))
     for home in change.homes:
@@ -506,6 +571,9 @@ def _jobs(change, index, changes, refuse, described=()):
 
 def _hits(job, text):
     """[(the number, the text)] of the lines with a hit."""
+    if job.gone and job.gone[2] and job.quick in text:  # a file that names the new place already is no user of the old one
+        rows = text.split("\n")
+        return [(k, rows[k - 1].strip()) for k, _line in _hits(job._replace(gone=None), re.sub(job.gone[2], lambda hit: hit[0] if hit[1] else re.sub(r"[^\n]", " ", hit[0]), text))]
     if (job.quick and job.quick not in text) or (not job.careful and not job.form.search(text)):
         return []
     if "\\n" in job.form.pattern:
@@ -551,10 +619,27 @@ class _Tasks:
         import scaffold_plan as sp
         for at, row in sp._located(up["task"], "changes", short(where)):
             named = {id(out) for out in sp._home_outputs(row, up["task"], up)}
-            homes = list(dict.fromkeys(key for key, out in outputs if id(out) in named))
+            homes = {key: self.key(out["path"], up) if key == self.key(str(out.get("moved_from") or out["path"]), up) else key for key, out in outputs if id(out) in named}
             dismissed = [self.key(one["path"], up) for one in sp._rows(row, "dismiss") if sp._is_text(one.get("path"))]
             repos = list(dict.fromkeys(filter(None, (self.index.repository(name) for name in ("", *homes)))))
             yield Change(at, row, up, homes, repos, dismissed)
+
+    def going(self, own, changes):
+        """(the output, the change, the path, the verb, the pattern of `old_or_new` or None) of each file that a task deletes or moves."""
+        import scaffold_plan as sp
+        where, up, _id, outputs = own
+        fields = {id(out): at for at, out in sp._located(up["task"], "outputs", short(where))}
+        for path, out in outputs:
+            action = out.get("action")
+            if action == "delete" or (action == "move" and sp._is_text(out.get("moved_from")) and path == self.key(out["moved_from"], up)):
+                homed = next((change for change in changes if path in change.homes), None)
+                dismissed = [key for change in changes for key in change.dismissed]
+                repos = list(dict.fromkeys(filter(None, (self.index.repository(name) for name in ("", path)))))
+                change = Change(homed.at if homed else fields.get(id(out), short(where)), homed.row if homed else out, up, {path: path}, repos, dismissed)
+                below = [name for names in self.index.listed.values() for name in names or () if name.startswith(f"{path}/")]
+                for gone in dict.fromkeys(below or [path]):
+                    place = f"{self.key(out['path'], up)}{gone[len(path):]}"
+                    yield change, gone, f"{action}s", old_or_new(gone, place, JOINT) if action == "move" else None
 
     def owner(self, name, task):
         """The id of another task that has this file as an output, or None."""
@@ -602,7 +687,7 @@ def search_changes(spec, session, *, root=None, notes=None):
         return list(found.values())
     _old_names(index, tasks, spec, own, changes, add, notes)
     for row in own:
-        _edited_tests(index, tasks, row, changes[id(row[1]["task"])], add)
+        _edited_tests(index, tasks, row, changes[id(row[1]["task"])], add, notes, lambda at, file: ("old-name", at, file, "") in found)
     return sorted(found.values(), key=lambda row: (row["file"], row["line"], row["field"]))
 
 
@@ -614,13 +699,16 @@ def _old_names(index, tasks, spec, own, changes, add, notes):
         for change in rows:
             if change.row.get("kind") not in LEAVES_OLD:
                 jobs += _jobs(change, index, rows, lambda typed, fault, place, at=change.at: add("old-name", at, "", [], f"{place} holds `{typed}`: {fault}", typed), described.get(id(change.row), ()))
+    for row in own:
+        for change, gone, told, place in tasks.going(row, changes[id(row[1]["task"])]):
+            jobs.append(Job(change, index.form(gone), re.compile(index.form(gone)), posixpath.basename(gone), gone=(gone, told, place)))
     if not jobs:
         return
     places = {}  # the repositories of a file
     for folder in dict.fromkeys(folder for job in jobs for folder in job.change.repos):
         for name in index.searched([folder], spec):
             places.setdefault(name, set()).add(folder)
-    hits, stays = {}, set()  # `stays` holds the searches for a name that another file defines
+    hits, stays, uses = {}, set(), {}  # `stays` holds the searches for a name that only another file defines
     for name, text in index.texts_of(list(places)):
         folders = places[name]
         for k, job in enumerate(jobs):
@@ -628,9 +716,23 @@ def _old_names(index, tasks, spec, own, changes, add, notes):
             if (job.tests and not is_test(name)) or folders.isdisjoint(job.change.repos) or _covers(outputs[task], name) or not (lines := _hits(job, text)):
                 continue
             hits.setdefault((k, name), []).extend((number, line, "") for number, line in lines)
-            if job.name and not is_test(name) and any(re.match(rf"\s*(?:(?:export|default|async|def|class|function\*?|func|fn|const|let|var|local)\s+)*{re.escape(job.name)}\s*(?:[(=:]|$)", line)
-                                                      for _number, line in lines) and posixpath.splitext(name)[1] not in (".md", ".txt"):
+            if not job.name or posixpath.splitext(name)[1].lower() in DATA | DOCUMENTS:
+                continue
+            if job.taken:
+                uses.setdefault(k, {})[name] = text, names_of(text, name)
+            elif k not in stays and not is_test(name) and carriers(names_of(text, name), job.name):
                 stays.add(k)
+    doubts = {}  # {(a search, a file): the message about a name with two definitions}
+    for k, held in uses.items():
+        job, homes = jobs[k], list(jobs[k].change.homes)
+        others = {name: brings for name, (_text, names) in held.items() if (brings := carriers(names, job.name))}
+        for name, (text, names) in held.items():
+            means, free = meaning(index, (name, text, names), job.name, job.taken.rpartition(".")[0].rpartition(".")[2], homes, others)
+            hits[(k, name)] = [] if means == "other" else [row for row in hits[(k, name)] if row[0] not in free]
+            doubts[(k, name)] = means == ""
+        for (at, name), lines in hits.items():
+            if at == k and lines and others and doubts.get((k, name), True):
+                doubts[(k, name)] = f"`{job.name}` has two definitions, in {homes[0]} and in {next(iter(others))}, and nobody can tell which one this file means"
     for name, text, other, task in tasks.planned():
         for k, job in enumerate(jobs):
             if task is not job.change.up["task"] and not (job.tests and not is_test(name)) and not _covers(outputs[id(job.change.up["task"])], name):
@@ -639,13 +741,17 @@ def _old_names(index, tasks, spec, own, changes, add, notes):
     for (k, name), lines in sorted(hits.items()):
         job = jobs[k]
         if lines and k not in stays and not _covers(job.change.dismissed, name):
-            merged.setdefault((id(job.change.row), name), (job, []))[1].extend(lines)
-    for (_change, name), (job, lines) in merged.items():
+            _job, all_lines, said = merged.setdefault((id(job.change.row), name), (job, [], []))
+            all_lines.extend(lines)
+            said += [f"names {job.gone[0]}, which the task {job.gone[1]}"] if job.gone else []
+            said += [text] if isinstance(text := doubts.get((k, name)), str) else []
+    for (_change, name), (job, lines, said) in merged.items():
         change, task = job.change, job.change.up["task"]
         disk = sorted({(number, line) for number, line, other in lines if not other})
         planned = list(dict.fromkeys((other, line) for _number, line, other in lines if other))
         told = [f"holds what the change takes away: {_shown(disk)}"] if disk else []
         told += [f"gets it from the task {other}: {line[:160]}" for other, line in planned[:5]]
+        told += dict.fromkeys(said)
         other = tasks.owner(name, task)
         if other and not is_test(name):
             _note(notes, f"{name} {' and '.join(told)}. It is an output of the task {other}, which has to update it for {change.at} of {ids[id(task)]}")
@@ -654,16 +760,24 @@ def _old_names(index, tasks, spec, own, changes, add, notes):
         add("old-name", change.at, name, [number for number, _line in disk], f"{name} {' and '.join(told)}.{late} {_entries(name)}", job.shown)
 
 
-def _edited_tests(index, tasks, own, changes, add):
-    """The findings `edited-test` for one task. A test that reaches a paid program breaks like each other one, so it counts here."""
-    where, up, _id, outputs = own
+def _edited_tests(index, tasks, own, changes, add, notes, is_told):
+    """The findings `edited-test` for one task, and `old-name` for the code that imports a file which goes. A test that reaches a paid program breaks like
+    each other one, so it counts here. `is_told(at, file)` says whether a change has a finding `old-name` for a file."""
+    where, up, own_id, outputs = own
     task, named = up["task"], [key for key, _out in outputs]
     dismissed = [*named, *(key for change in changes for key in change.dismissed)]
 
-    def refuse(at, path, row, told):
+    def refuse(at, path, row, told, check="edited-test"):
         if not _covers(dismissed, row.path):
-            add("edited-test", at, row.path, [row.line], f"{row.path} {told} (line {row.line}: {row.reason[:160]}). {_entries(row.path)}")
+            add(check, at, row.path, [row.line], f"{row.path} {told} (line {row.line}: {row.reason[:160]}). {_entries(row.path)}")
 
+    for change, gone, told, _place in tasks.going(own, changes):
+        for row in _readers(index, gone, "edit", hows=("imports",), paid=True):
+            other = tasks.owner(row.path, task)
+            if other and not is_test(row.path) and not _covers(dismissed, row.path):
+                _note(notes, f"{row.path} imports {gone}, which the task {own_id} {told}. It is an output of the task {other}, which has to update it")
+            else:
+                refuse(change.at, gone, row, f"imports {gone}, which the task {told}", "old-name")
     from scaffold_plan import _located
     fields = {id(out): at for at, out in _located(task, "outputs", short(where))}
     for path, out in outputs:
@@ -671,7 +785,7 @@ def _edited_tests(index, tasks, own, changes, add):
         at = homed[0].at if homed else fields.get(id(out), short(where))
         if action in ("create", "delete", "move"):
             told = {"create": "creates", "delete": "deletes", "move": "moves"}[action]
-            for row in _readers(index, path, action, hows=("folder",), paid=True):
+            for row in _readers(index, path, action, notes, hows=("folder",), paid=True):
                 refuse(at, path, row, f"lists the folder of {path}, which the task {told}")
         if action in ("edit", "delete", "move") and is_test(path) and (index.root / path).is_file():
             rows = [row for row in _readers(index, path, "edit", hows=("shared",), paid=True) if not _covers(dismissed, row.path)]
@@ -681,7 +795,7 @@ def _edited_tests(index, tasks, own, changes, add):
                     shown = ", ".join(sorted(row.names & labels)) if labels else ""
                     refuse(change.at, path, row, f"uses {f'`{shown}` of ' if shown else ''}{path}, which the change alters")
         if action == "edit":
-            _literals(index, tasks, path, at, task, changes, named, add)
+            _literals(index, tasks, path, at, task, changes, named, add, is_told)
 
 
 def _altered(index, path, change):
@@ -698,7 +812,8 @@ def _altered(index, path, change):
     last = first + _said(change, "old").strip().count("\n")
     tops = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     around = {node.name for node in tops if first and min([node.lineno, *(own.lineno for own in node.decorator_list)]) <= last and first <= (node.end_lineno or node.lineno)}
-    defined = set(DEFINITION_RE.findall(said))
+    held = [names_of(textwrap.dedent(_said(change, key).strip("\n")), path) for key in ("old", "new")]
+    defined = {name.rpartition(".")[2] for names in held for name in (*names.tops, *names.members)}
     names = around or {node.name for node in tops if node.name in defined or re.search(rf"(?<!\w){re.escape(node.name)}(?!\w)", said)
                        or (isinstance(node, ast.ClassDef) and any(getattr(own, "name", None) in defined for own in node.body))}
     fixtures = _fixtures(tree)
@@ -706,12 +821,33 @@ def _altered(index, path, change):
     return names or None
 
 
-def _literals(index, tasks, path, at, task, changes, named, add):
-    """Refuse a test that searches the edited file for a text which no file and no change holds."""
+def _behind(text, change, path):
+    """A text of a file as a change leaves it. One word, a path or `the whole file` in `old` says where the change works, so it takes no text out."""
+    old, new, kind = _said(change, "old").strip(), _said(change, "new").strip(), change.row.get("kind")
+    if kind in LEAVES_OLD or not re.search(r"\s", old) or re.fullmatch(r"the\s+(?:whole\s+)?file(?:\s+\S+)?", old):
+        return text
+    if kind in RELOCATES and not _rewritten(change):
+        return taken_out(text, path, old) if _leaves(change, path) else text
+    return taken_out(text, path, old, new, every=kind in RENAMES)
+
+
+def _literals(index, tasks, path, at, task, changes, named, add, is_told):
+    """Refuse a test that searches the edited file for a text which no file and no change holds, or which a change of the task takes out."""
     today = index.read(path)
     if today is None or any(key == path and out.get("made_by") for _where, _up, _id, outputs in tasks.ups for key, out in outputs):
         return  # a command writes the file, so nobody knows its text
-    held = [today, *(text.replace("\r\n", "\n") for name, text, _own, _task in tasks.planned() if name == path)]
+    order = [id(row[1]["task"]) for row in tasks.ups]
+    before = set(order[:order.index(id(task))])
+    planned = [(text.replace("\r\n", "\n"), id(own) in before) for name, text, _id, own in tasks.planned() if name == path]
+    # The text in front of this task, and behind each of its changes. What this task and the later ones write stands there in the end.
+    states, later = [(None, [today, *(text for text, early in planned if early)])], [text for text, early in planned if not early]
+    for change in changes:
+        behind = [_behind(text, change, path) for text in states[-1][1]]
+        if behind == states[-1][1] and change.row.get("kind") in RELOCATES and any(_leaves(change, home) for home in change.homes if home != path) and (
+                path in change.homes or any(f"/{path}".endswith(f"/{name}") for name in FILE_RE.findall(_said(change, "new").replace("\\", "/")))):
+            later.append(_said(change, "old"))  # the text arrives here
+        if path in change.homes:
+            states.append((change, behind))
     base = posixpath.basename(path)
     sources = [(name, at, index.module(name)) for name, (text, language) in index.code(path).items()
                if language == "python" and base in text and is_test(name) and not tasks.owner(name, None)]
@@ -721,7 +857,13 @@ def _literals(index, tasks, path, at, task, changes, named, add):
             sources += [(home, change.at, _Code(index, home, tree, index.module(home) if (index.root / home).is_file() else None))] if tree else []
     for name, field, code in sources:
         for literal, line in code.searches(path) if code else ():
-            if not any(literal in text for text in held):
+            if any(literal in text for text in (*later, *states[-1][1])):
+                continue
+            taker = next((change for (_last, old), (change, new) in pairwise(states) if any(literal in text for text in old) and not any(literal in text for text in new)), None)
+            if taker is None:
                 number = line if name not in named else 1
                 add("edited-test", field, name, [number], f"{name} searches {path} for `{literal[:160]}` (line {line}), and neither the file of today nor a change holds this text. "
                     f"Add the text to `new` of the change that writes it into {path}, or search a text that the file holds", literal)
+            elif not _covers(taker.dismissed, name) and not is_told(taker.at, name):
+                add("edited-test", taker.at, name, [line if name not in named else 1], f"{name} searches {path} for `{literal[:160]}` (line {line}), and the change takes this text out of the file. "
+                    f"{_entries(name)}", literal)

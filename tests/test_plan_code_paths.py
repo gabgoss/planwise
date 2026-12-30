@@ -5,6 +5,7 @@ No code of a sample runs. The samples are texts, and the script only parses them
 
 import ast
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -85,3 +86,60 @@ def test_code_that_a_plan_adds_knows_the_names_of_its_file():
     ("docs/[!a].md", "docs/a.md", False), ("docs/[!a].md", "docs/b.md", True), ("docs/a.md", "docs/aXmd", False)])
 def test_a_path_pattern_is_read_as_a_glob(pattern, path, hit):
     assert bool(cp.re.fullmatch(cp._glob_form(pattern), path)) == hit
+
+
+@pytest.mark.parametrize("text", [
+    # A function that calls itself gives each parameter the values of many calls, which name the parameter again.
+    "def walk(node, at):\n" + "".join(f"    walk(node, at)\n    walk(node, at / 'd{k}')\n" for k in range(6)) + "    return list(at.iterdir())\n\n\nwalk(ROOT, Path('docs'))\n",
+    "at = Path('docs')\n" + "".join(f"at = at / 'd{k}'\n" for k in range(8)) + "X = list(at.iterdir())\n",
+    "def up(at):\n" + "".join(f"    if ready:\n        return up(at) / 'd{k}'\n" for k in range(8)) + "    return at\n\n\nX = list(up(Path('docs')).iterdir())\n"],
+    ids=["parameter", "name", "result"])
+def test_code_that_refers_to_itself_many_times_is_read_once_for_each_depth(text, monkeypatch):
+    real, seen = cp._Code.value, []
+
+    def value(self, *args, **more):
+        seen.append(1)
+        assert len(seen) < 5_000, "the same value is read again and again"
+        return real(self, *args, **more)
+    monkeypatch.setattr(cp._Code, "value", value)
+    own = code(text)
+    assert own.lists("docs/a.md", "docs")[1] is False and own.lists("other/a.md", "other") is None
+
+
+def test_a_parameter_reads_the_calls_of_its_function_only(monkeypatch):
+    text = "def at(name):\n    return list(Path(name).iterdir())\n\n\nat('docs')\n" + "print('x')\n" * 200
+    own, real, seen = code(text), cp._called, []
+    monkeypatch.setattr(cp, "_called", lambda call: seen.append(1) or real(call))
+    assert own.lists("docs/a.md", "docs") == (2, False)
+    assert len(seen) < 300, "each parameter looks at every call of the file"
+
+
+class Pair(Index):
+    """Two files that import one name from each other."""
+
+    texts = types.MappingProxyType({"tests/one.py": "from two import DOCS\nX = list(DOCS.iterdir())\n", "tests/two.py": "from one import DOCS\n"})
+
+    def __init__(self):
+        self.held = {}
+
+    def _imported(self, module, _folder):
+        return [f"tests/{module}.py"] if f"tests/{module}.py" in self.texts else [None]
+
+    def module(self, name):
+        if name not in self.held:
+            self.held[name] = cp._Code(self, name, ast.parse(self.texts[name]))
+        return self.held[name]
+
+
+def test_a_name_that_two_files_import_from_each_other_is_unknown():
+    own = Pair().module("tests/one.py")
+    assert own.lists("docs/a.md", "docs") is None and own.value(ast.parse("DOCS").body[0].value, (own.tree,)) == cp.UNKNOWN
+
+
+@pytest.mark.parametrize(("count", "known"), [(8, True), (9, False)])
+def test_too_many_combinations_leave_a_mark_at_their_line(count, known):
+    names = ", ".join(f"'d{k}'" for k in range(count))
+    own = code(f"for a in ({names}):\n    for b in ({names}):\n        X = list((Path(a) / b).iterdir())\n")
+    last_one = f"d{count - 1}"
+    assert (own.lists(f"{last_one}/{last_one}/a.md", f"{last_one}/{last_one}") is not None) == known
+    assert own.cut == (set() if known else {f"{NAME}:3"})

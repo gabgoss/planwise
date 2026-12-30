@@ -457,3 +457,356 @@ def test_readers_outside_a_repository_walks_the_folder(tmp_path):
     write(folder, {"scripts/a.py": CODE, "tests/test_w.py": "P = 'scripts/a.py'\n"})
     assert pairs(im.readers("scripts/a.py", root=folder)) == [("tests/test_w.py", "names")]
     assert im.readers("scripts/none.py", root=folder) == []
+
+
+def test_one_index_answers_for_several_files(repo, monkeypatch):
+    write(repo, {"scripts/a.py": CODE, "scripts/b.py": CODE, "tests/test_a.py": "P = 'scripts/a.py'\n", "tests/test_b.py": "P = 'scripts/b.py'\n"})
+    index = im._Index(repo)
+    monkeypatch.setattr(im, "_Index", lambda *_args: pytest.fail("a call with an index builds no other one"))
+    assert [pairs(im.readers(path, index=index)) for path in ("scripts/a.py", "scripts/b.py")] == [[("tests/test_a.py", "names")], [("tests/test_b.py", "names")]]
+
+
+# --- what defines a name, and what only uses it ---
+
+def test_a_call_of_a_removed_function_is_no_definition_of_it(repo):
+    write(repo, {"scripts/a.py": CODE, "scripts/b.py": "from a import load_x\n\nload_x(1)\n", "docs/u.md": "Call load_x first.\n", "tests/test_b.py": CALLER})
+    removes = [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", new=None)]}]
+    assert files_of(search(repo, removes)) == ["docs/u.md", "scripts/b.py", "tests/test_b.py"]
+
+
+@pytest.mark.parametrize(("name", "text", "defines"), [
+    ("scripts/b.py", "load_x(1)\n", False), ("scripts/b.py", "load_x\n", False), ("scripts/b.py", "from a import (\n    load_x\n)\n", False), ("scripts/b.py", "run(\n    load_x=load_x,\n)\n", False),
+    ("scripts/b.py", "run(\n    load_x=3,\n)\n", False), ("scripts/b.py", "run(\n    load_x=3\n)\n", False), ("scripts/b.py", "load_x == 1\n", False), ("scripts/b.sh", "load_x 1\n", False), ("scripts/b.js", "export default load_x\n", False),
+    ("scripts/b.py", "def f():\n    load_x = 3\n", False), ("scripts/b.py", "def f(load_x: str):\n    pass\n", False), ("scripts/b.py", "def f():\n    load_x: int = 3\n", False), ("scripts/b.py", "ROWS = {\n    'load_x': 1}\n", False),
+    ("conf/b.yml", "load_x: 1\n", False), ("conf/b.yml", "jobs:\n  load_x: make\n", False), ("conf/b.json", '{"load_x": 1}\n', False), ("scripts/b.js", "const a = {\n  load_x: 1\n}\n", False), ("scripts/b.sh", "load_x=1\n", False),
+    ("scripts/b.py", "def load_x(path):\n    pass\n", True), ("scripts/b.py", "async def load_x():\n    pass\n", True), ("scripts/b.py", "load_x = 1\n", True), ("scripts/b.py", "load_x: int = 1\n", True),
+    ("scripts/b.py", "class Table:\n    def load_x(self):\n        pass\n", True), ("scripts/b.py", "print 1\ndef load_x(path):\n    pass\n", True),
+    ("scripts/b.sh", "load_x() {\n  ls\n}\n", True), ("scripts/b.js", "export const load_x = 1\n", True), ("scripts/b.js", "export async function load_x(a) {\n}\n", True)])
+def test_a_name_stays_only_where_another_file_defines_it(repo, name, text, defines):
+    write(repo, {"docs/page.md": "Run load_x now.\n", "docs/list.md": "load_x is fast\n", name: text})
+    found = search(repo, [{"outputs": [edit("docs/page.md")], "changes": [change("change text", "Run load_x now.", "Run it now.", search="no such line")]}])
+    assert files_of(found) == ([] if defines else sorted(["docs/list.md", name]))
+
+
+# --- a name that goes, beside another one with its spelling ---
+
+ROWS = "def rows(n):\n    return n\n"
+USES = "from c import rows\n\nrows(1)\n"
+
+
+@pytest.mark.parametrize(("name", "text", "reported"), [
+    ("scripts/e.py", "def f():\n    rows = 3\n    return rows\n", False), ("scripts/e.py", "def f(rows: str):\n    return rows\n", False), ("scripts/e.py", "for rows in (1, 2):\n    print(rows)\n", False),
+    ("scripts/e.py", "class T:\n    rows = 3\n", False), ("scripts/e.py", ROWS + "rows(2)\n", False), ("scripts/e.py", "class T:\n    def rows(self):\n        return self.rows()\n", False),
+    ("scripts/e.py", "def f():\n    rows = __import__('c').rows\n", True), ("scripts/e.py", "import c\n\nrows = c.rows(1)\n", True), ("scripts/e.py", "from c import *\n\nrows(2)\n", True),
+    ("scripts/e.py", "run(rows=3)\n", True), ("scripts/e.py", "KEYS = {'rows': 3}\n", True), ("scripts/e.py", "print 'rows'\nrows(1)\n", True), ("scripts/e.js", "const a = {\n  rows: 1\n}\n", True),
+    ("conf/e.yml", "run:\n  rows: 3\n", True), ("scripts/e.js", "export function rows() {\n}\nrows()\n", False), ("scripts/e.sh", "rows() {\n  ls\n}\nrows\n", False), ("docs/e.md", "The rows.\n", True)])
+def test_another_file_with_the_name_ends_no_search(repo, name, text, reported):
+    write(repo, {"scripts/c.py": ROWS, "scripts/d.py": USES, name: text})
+    found = {row["file"]: row for row in search(repo, [{"outputs": [edit("scripts/c.py")], "changes": [change("remove", "rows", None)]}])}
+    assert set(found) == {"scripts/d.py", *([name] if reported else [])}
+    assert "two definitions" not in found["scripts/d.py"]["message"]
+
+
+def test_a_plain_name_that_a_workflow_uses_as_a_key_is_still_searched(repo):
+    write(repo, {"scripts/c.py": "def run():\n    pass\n", "scripts/d.py": "from c import run\n", ".github/workflows/ci.yml": "jobs:\n  one:\n    run: make\n"})
+    assert "scripts/d.py" in files_of(search(repo, [{"outputs": [edit("scripts/c.py")], "changes": [change("remove", "run", None)]}]))
+
+
+def test_a_use_that_can_mean_two_definitions_is_reported_with_both(repo):
+    write(repo, {"scripts/c.py": ROWS, "scripts/other.py": ROWS, "scripts/d.py": USES, "scripts/f.py": "from other import rows\n\nrows(1)\n", "scripts/g.py": "import other\n\nother.rows(1)\n", "docs/u.md": "Call rows.\n",
+                 "scripts/h.py": "from tools import *\n\nrows(1)\n", "scripts/k.py": "from other import rows\nimport c\n\nc.rows(1)\n"})
+    found = {row["file"]: row["message"] for row in search(repo, [{"outputs": [edit("scripts/c.py")], "changes": [change("remove", "rows", None)]}])}
+    assert set(found) == {"scripts/d.py", "docs/u.md", "scripts/h.py", "scripts/k.py"}
+    told = {name for name, text in found.items() if "`rows` has two definitions" in text}
+    assert told == {"docs/u.md", "scripts/h.py"} and all("scripts/c.py" in found[name] and "scripts/other.py" in found[name] for name in told)
+
+
+@pytest.mark.parametrize(("home", "old", "name", "user"), [
+    ("LIMIT = 3\n\n\ndef f():\n    return LIMIT\n", "LIMIT", "LIMIT", "from a import LIMIT\n"), ("LIMIT_ROWS = 3\n\n\ndef f():\n    return LIMIT_ROWS\n", "LIMIT_ROWS = 3", "LIMIT_ROWS", "from a import LIMIT_ROWS\n"),
+    ("rows = 3\nB = rows\n", "rows = 3", "rows", "import a\n\na.rows\n"), ("A, LIMIT = 1, 3\nB = LIMIT\n", "A, LIMIT = 1, 3", "LIMIT", "from a import LIMIT\n"), ("LIMIT: int = 3\nB = LIMIT\n", "`LIMIT: int = 3`", "LIMIT", "from a import LIMIT\n"),
+    ("if True:\n    LIMIT = 3\nB = 'LIMIT'\n", "LIMIT = 3", "LIMIT", "from a import LIMIT\n"), ("def rows():\n    pass\n\n\nrows()\n", "def rows():\n    pass", "rows", "from a import rows\n"),
+    ("class Table:\n    pass\n\n\nTable()\n", "class Table:", "Table", "from a import Table\n"), ("def rows():\n    pass\n\n\nrows()\n", "a.rows", "rows", "from a import rows\n")])
+@pytest.mark.parametrize("kind", ["remove", "change text"])
+def test_the_users_of_each_removed_definition_are_found_while_its_file_still_uses_it(repo, home, old, name, user, kind):
+    write(repo, {"scripts/a.py": home, "scripts/b.py": user, "scripts/z.py": "def f():\n    pass\n"})
+    assert files_of(search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change(kind, old, "pass" if kind == "change text" else None)]}])) == ["scripts/b.py"]
+
+
+@pytest.mark.parametrize(("old", "new"), [("LIMIT = 3", "LIMIT = 4"), ("    LIMIT = 3", "    MAX = 3"), ("    return LIMIT", "    return 3"), ("def f():", "def f(a):")])
+def test_a_definition_that_stays_is_not_searched(repo, old, new):
+    write(repo, {"scripts/a.py": "LIMIT = 3\n\n\ndef f():\n    return LIMIT\n\n\ndef g():\n    LIMIT = 3\n", "scripts/b.py": "from a import LIMIT, f\n"})
+    if old.startswith("    LIMIT"):
+        write(repo, {"scripts/a.py": "def g():\n    LIMIT = 3\n\n\nLIMIT = 3\n"})
+    assert search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("change text", old, new)]}]) == []
+
+
+TABLE = "class Table:\n    def load(self):\n        return 1\n\n    def again(self):\n        return self.load()\n"
+
+
+@pytest.mark.parametrize("old", ["Table.load", "`Table.load`", "Table.load()", "Table::load", "    def load(self):\n        return 1", "a.Table.load"])
+def test_a_removed_method_is_searched_behind_a_dot(repo, old):
+    write(repo, {"scripts/a.py": TABLE, "scripts/b.py": "from a import Table\n\nTable().load()\nTable.load(1)\n", "scripts/c.py": "def f(table):\n    return table.load()\n", "scripts/d.py": "import json\n\nload = json.load('x')\n",
+                 "scripts/e.py": "class Index:\n    def load(self):\n        return self.load()\n", "scripts/f.py": "from e import Index\n\nIndex().load()\n", "docs/u.md": "Call Table.load, or load it.\n", "docs/v.md": "Then load it.\n"})
+    found = {row["file"]: row for row in search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", old, None)]}])}
+    assert set(found) == {"docs/u.md", "scripts/b.py", "scripts/c.py"}
+    assert "3: Table().load()" in found["scripts/b.py"]["message"] and "4: Table.load(1)" in found["scripts/b.py"]["message"] and "two definitions" in found["scripts/c.py"]["message"]
+
+
+SHELF = "class Shelf:\n    def load(self):\n        return {}\n"
+
+
+@pytest.mark.parametrize(("text", "lines"), [
+    (SHELF.format("self.table.load()"), [3]), ("class Shelf:\n    def load(self): return self.table.load()\n", [2]), (SHELF.format("[self.load(), self.table.load()]"), [3]), ("class Shelf:\n    load = 1\n\n    def f(self):\n        return self.table.load()\n", [5]),
+    (SHELF.format("1") + "\n\nclass Box:\n    def f(self):\n        return self.load()\n", [8]), (SHELF.format("1") + "\n    class Box:\n        def f(self):\n            return self.load()\n", [7]),
+    ("def load():\n    pass\n\n\ndef f(table):\n    return table.load()\n", [6]),
+    (SHELF.format("self.load()"), []), (SHELF.format("1") + "\n    @classmethod\n    def f(cls):\n        return cls.load(1)\n", []), (SHELF.format("1") + "\n    class Box:\n        def load(self):\n            return self.load()\n", [])])
+def test_an_own_definition_of_a_method_hides_only_its_own_uses(repo, text, lines):
+    write(repo, {"scripts/a.py": TABLE, "scripts/b.py": text})
+    found = search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", "Table.load", None)]}])
+    assert [row["line"] for row in found] == lines and files_of(found) == ["scripts/b.py"] * len(lines)
+    rows = text.split("\n")
+    assert all(f"{line}: {rows[line - 1].strip()}" in found[0]["message"] and found[0]["message"].count(f"{line}: ") == 1 for line in lines)
+
+
+def test_an_own_function_of_a_script_hides_no_method_of_another_object(repo):
+    write(repo, {"scripts/a.py": TABLE, "scripts/b.js": "function load() {\n}\ntable.load()\n"})
+    row, = search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", "Table.load", None)]}])
+    assert (row["file"], row["line"]) == ("scripts/b.js", 3)
+
+
+def test_a_script_that_takes_the_old_function_under_its_name_is_a_user(repo):
+    write(repo, {"scripts/a.js": "export function load() {\n}\n", "scripts/b.js": "const load = require('./a.js')\n"})
+    row, = search(repo, [{"outputs": [edit("scripts/a.js")], "changes": [change("remove", "load", None)]}])
+    assert (row["file"], row["line"]) == ("scripts/b.js", 1)
+
+
+@pytest.mark.parametrize(("text", "reported"), [
+    ("from pkg import load\n\n\n" + SHELF.format("1") + "\n\nload(1)\n", True), ("from pkg import load\n\n\n" + SHELF.format("load(1)"), True), ("try:\n    from pkg import load\nexcept ImportError:\n    def load(n):\n        return n\nload(1)\n", True),
+    ("from pkg import load\nprint 1\nclass Shelf:\n    def load(self):\n        pass\nload(1)\n", True), ("def load(n):\n    return n\n\n\nload(1)\n", False), ("print 1\ndef load(n):\n    return n\nload(1)\n", False), (SHELF.format("self.load()"), False)])
+def test_only_a_definition_of_the_module_hides_the_uses_of_a_function(repo, text, reported):
+    write(repo, {"pkg/a.py": "def load(n):\n    return n\n", "pkg/__init__.py": "from .a import load\n", "c.py": text})
+    found = {row["file"]: row["message"] for row in search(repo, [{"outputs": [edit("pkg/a.py")], "changes": [change("remove", "load", None)]}])}
+    assert set(found) == {"pkg/__init__.py", *(["c.py"] if reported else [])}
+    assert not reported or "load(1)" in found["c.py"]
+
+
+@pytest.mark.parametrize("home", ["class A:\n    LIMIT = 3\n", "class A:\n    LIMIT: int = 3\n", "class A:\n    LIMIT: int\n", "from enum import Enum\n\n\nclass A(Enum):\n    LIMIT = 3\n", "class A:\n    LOW, LIMIT = 1, 3\n"])
+@pytest.mark.parametrize("old", ["A.LIMIT", "the line"])
+def test_the_users_of_a_removed_member_of_a_class_are_found(repo, home, old):
+    write(repo, {"scripts/a.py": home, "scripts/b.py": "from a import A\n\nprint(A.LIMIT)\n", "scripts/c.py": "class B:\n    LIMIT = 4\n\n    def f(self):\n        return self.LIMIT\n", "scripts/d.py": "LIMIT = 5\nprint(LIMIT)\n"})
+    row, = search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", old if "." in old else home.split("\n")[-2], None)]}])
+    assert (row["file"], row["line"]) == ("scripts/b.py", 3)
+
+
+@pytest.mark.parametrize("home", ["class A:\n    def f(self):\n        LIMIT = 3\n        return LIMIT\n", "class A:\n    def f(self):\n        self.LIMIT = 3\n"])
+def test_a_name_that_a_method_sets_is_no_member_of_its_class(repo, home):
+    write(repo, {"scripts/a.py": home, "scripts/b.py": "from a import A\n\nprint(A.LIMIT)\n"})
+    assert search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", "A.LIMIT", None)]}]) == []
+
+
+def test_a_file_with_the_name_count_is_a_file_like_each_other_one(repo):
+    write(repo, {"scripts/a.py": CODE, "bin/count": "#!/bin/sh\nls\n", "tests/test_b.py": "P = 'bin/count'\n", "tests/test_c.py": CALLER})
+    assert pairs(read(repo, "scripts/a.py")) == [("tests/test_c.py", "imports")]
+    assert pairs(read(repo, "bin/count")) == [("tests/test_b.py", "names")]
+    assert search(repo, [{"outputs": [edit("bin/counter", "create")]}]) == []
+
+
+@pytest.mark.parametrize("old", ["parse", "`parse`", "parse()"])
+@pytest.mark.parametrize("kind", ["remove", "repair"])
+def test_a_plain_word_that_goes_is_searched_as_a_whole_word_in_all_files(repo, old, kind):
+    write(repo, {"scripts/c.py": "def parse(x):\n    return parse(x)\n" if kind == "remove" else "def parse(x):\n    return x\n", "scripts/d.py": "from c import parse\n",
+                 "docs/u.md": "Then parse the row.\n", "docs/v.md": "The parser parses.\n", "tests/test_c.py": "from c import parse\n"})
+    task = {"outputs": [edit("scripts/c.py")], "changes": [change(kind, old, "read" if kind == "repair" else None)]}
+    assert files_of(search(repo, [task])) == ["docs/u.md", "scripts/d.py", "tests/test_c.py"]
+
+
+def test_a_plain_word_in_a_sentence_and_a_value_are_no_names(repo):
+    write(repo, {"docs/page.md": "Weigh pears.\nstrict: true\n", "docs/list.md": "pears\ntrue\n"})
+    for old, new in (("Weigh pears.", "Weigh plums."), ("true", "false")):
+        assert search(repo, [{"outputs": [edit("docs/page.md")], "changes": [change("change text", old, new)]}]) == [], old
+
+
+SLOW = "import sys, test_impact_search as t\nfrom pathlib import Path\nold = 'import os\\n\\n\\n\\ndef load_x(p):\\n\\n\\n\\n    return p'\n" \
+       "found = t.search(Path(sys.argv[1]), [{'outputs': [t.edit('scripts/a.py')], 'changes': [t.change('change text', old, 'pass', search='no such line')]}])\nprint(len(found))\n"
+
+
+def test_a_long_run_of_blank_lines_does_not_slow_down_the_search_for_a_text(repo):
+    write(repo, {"scripts/a.py": "import os\n\n\n\ndef load_x(p):\n\n\n\n    return p\n", "tests/test_gap.py": "import os" + "\n" * 4000 + "x = 1\n" + ("import os" + "\n \"" * 300) * 5 + "\n"})
+    done = subprocess.run([sys.executable, "-B", "-c", SLOW, str(repo)], cwd=Path(__file__).parent, timeout=30, capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "0"
+
+
+@pytest.mark.parametrize(("pin", "hit"), [
+    ("PIN = 'one\\n\\ntwo'\n", True), ("PIN = 'one\\n'\\\n    '\\n'\\\n    'two'\n".replace("\\\n", "\n"), True), ('PIN = """one\n\n\n    two"""\n', True), ("PIN = 'one'\nX = 'two'\n", False),
+    ("PIN = 'one two'\n", False)])
+def test_blank_lines_of_the_old_text_match_each_spelling_of_a_line_end(repo, pin, hit):
+    write(repo, {"docs/page.md": "one\n\ntwo\n", "tests/test_page.py": pin})
+    found = search(repo, [{"outputs": [edit("docs/page.md")], "changes": [change("change text", "one\n\ntwo", "three", search="no such line")]}])
+    assert files_of(found) == (["tests/test_page.py"] if hit else [])
+
+
+# --- a text that the change takes out ---
+
+SENTENCE = "Weigh the pears before noon."
+
+
+@pytest.mark.parametrize(("page", "wanted", "new", "refused"), [
+    (f"{SENTENCE}\n", "'the pears before' in", "Weigh the plums at noon.", True), (f"{SENTENCE}\n", "'the pears before' in", "Weigh all the pears before noon.", False),
+    (f"{SENTENCE}\nBuy the pears before May.\n", "'the pears before' in", "Weigh the plums at noon.", False), (f"{SENTENCE} Rest.\n", "'noon. Rest' in", "Weigh the plums at noon.", False),
+    (f"{SENTENCE} Rest.\n", "'noon. Rest' in", "Weigh the plums.", True), (f"{SENTENCE}\n", "'the pears before' not in", "Weigh the plums at noon.", False)])
+def test_a_test_that_pins_a_part_of_the_text_which_goes_is_refused(repo, page, wanted, new, refused):
+    write(repo, {"docs/page.md": page, "tests/test_page.py": PINS.format(wanted)})
+    task = {"outputs": [edit("docs/page.md")], "changes": [change("change text", SENTENCE, new, search="no such line")]}
+    found = search(repo, [task])
+    assert files_of(found) == (["tests/test_page.py"] if refused else [])
+    if refused:
+        assert (found[0]["check"], found[0]["line"], found[0]["field"]) == ("edited-test", 8, "task[0].changes[0]")
+        assert "takes" in found[0]["message"] and '{"path": "tests/test_page.py", "action": "edit"}' in found[0]["message"]
+        task["changes"][0]["dismiss"] = [{"path": "tests/", "why": "it stays"}]
+        assert search(repo, [task]) == []
+
+
+def test_a_text_that_an_earlier_task_writes_can_go_and_a_later_one_can_bring_it_back(repo):
+    write(repo, {"docs/page.md": "# Page\n", "tests/test_page.py": PINS.format("'the pears before' in")})
+    adds = {"outputs": [edit("docs/page.md")], "changes": [change("add", None, SENTENCE)]}
+    takes = {"outputs": [edit("docs/page.md")], "changes": [change("change text", SENTENCE, "Weigh the plums.", search="no such line")]}
+    assert files_of(search(repo, [adds], [takes], at=1)) == ["tests/test_page.py"]
+    write(repo, {"docs/page.md": f"{SENTENCE}\n"})
+    assert search(repo, [takes], [adds]) == []
+
+
+def test_a_change_that_names_a_place_takes_no_text_out(repo):
+    write(repo, {"docs/page.md": "See docs/page.md for the rows of the page.\n", "tests/test_page.py": PINS.format("'page.md for the rows of' in")})
+    for old in ("docs/page.md", "rows"):
+        found = search(repo, [{"outputs": [edit("docs/page.md")], "changes": [change("remove", old, None, search="no such line")]}])
+        assert [row for row in found if row["check"] == "edited-test"] == [], old
+
+
+@pytest.mark.parametrize(("page", "old", "refused"), [
+    ("Weigh the pears\nbefore noon.\n", SENTENCE, True), ("> Weigh the pears\n> before  noon.\n", SENTENCE, True), ("Weigh the pears\r\nbefore noon.\r\n", SENTENCE, True), ("Weigh the pears before noon.\n", "Weigh the pears\nbefore noon.", True),
+    ("# Page\n\n## Old rows\n\nWeigh the pears before noon.\n\n### Deep\n\nx\n\n## New\n", "## Old rows", True), ("# Page\n\n## Old rows\n\nx\n\n### Deep\n\nWeigh the pears before noon.\n", "## Old rows", True),
+    ("# Page\n\n## Old rows\n\nx\n\n## New\n\nWeigh the pears before noon.\n", "## Old rows", False), ("# Page\n\n### Old rows\n\nWeigh the pears before noon.\n", "## Old rows", False),
+    ("```\n## Old rows\n```\n\nWeigh the pears before noon.\n", "## Old rows", False)])
+def test_a_text_is_taken_out_as_the_plan_finds_it(repo, page, old, refused):
+    write(repo, {"docs/page.md": page, "tests/test_page.py": PINS.format("'the pears' in")})
+    found = search(repo, [{"outputs": [edit("docs/page.md")], "changes": [change("remove", old, None)]}])
+    assert files_of(found) == (["tests/test_page.py"] if refused else [])
+
+
+@pytest.mark.parametrize(("kind", "new", "refused"), [
+    ("move", "below ## Rows", False), ("move", "docs/page.md, below ## Rows", False), ("move", "page.md", False), ("move", "docs/other.md", True), ("move", "docs/other.md below ## Rows", True), ("split", "two sentences", False),
+    ("split", "Weigh the plums now. Weigh the pears.", False), ("split", "Weigh pears before May. Rest until noon.", True), ("merge", "into the first sentence", False), ("merge", "docs/other.md", True), ("change text", "two sentences", True)])
+def test_a_text_that_only_moves_inside_its_file_breaks_no_test(repo, kind, new, refused):
+    write(repo, {"docs/page.md": f"{SENTENCE}\n", "docs/other.md": "## Rows\n", "tests/test_page.py": PINS.format("'the pears' in"), "tests/test_whole.py": PINS.format(f"'{SENTENCE}' in")})
+    outputs = [edit("docs/page.md"), *([edit("docs/other.md")] if "other" in new else [])]
+    found = search(repo, [{"outputs": outputs, "changes": [change(kind, SENTENCE, new, home=["docs/page.md"])]}])
+    whole = refused or new.startswith("Weigh the plums")
+    assert files_of(found) == [*(["tests/test_page.py"] if refused else []), *(["tests/test_whole.py"] if whole else [])]
+
+
+def test_a_move_between_two_homes_takes_the_text_from_one_and_brings_it_to_the_other(repo):
+    write(repo, {"docs/page.md": f"{SENTENCE}\n", "docs/other.md": "## Rows\n", "tests/test_page.py": PINS.format("'the pears' in"), "tests/test_other.py": PINS.replace("page.md", "other.md").format("'the pears' in")})
+    task = {"outputs": [edit("docs/page.md"), edit("docs/other.md")], "changes": [change("move", SENTENCE, "below ## Rows", home=["docs/page.md", "docs/other.md"])]}
+    assert files_of(search(repo, [task])) == ["tests/test_page.py"]
+
+
+@pytest.mark.parametrize(("new", "files"), [("below read_x", []), ("scripts/b.py", ["tests/test_b.py"])])
+def test_a_function_that_moves_inside_its_file_keeps_its_users(repo, new, files):
+    write(repo, {"scripts/a.py": CODE, "scripts/b.py": "x = 1\n", "tests/test_b.py": CALLER})
+    task = {"outputs": [edit("scripts/a.py"), edit("scripts/b.py")], "changes": [change("move", "load_x", new, home=["scripts/a.py"])]}
+    assert files_of(search(repo, [task])) == files
+
+
+# --- the users of a file that goes ---
+
+def test_the_users_of_a_deleted_file_are_refused(repo):
+    write(repo, {"scripts/a.py": CODE, "scripts/b.py": "from a import load_x\n", "scripts/c.py": "import b\n", "tests/test_b.py": CALLER, "tests/test_n.py": "P = 'scripts/a.py'\n"})
+    task = {"outputs": [edit("scripts/a.py", "delete")]}
+    found = search(repo, [task])
+    assert files_of(found) == ["scripts/b.py", "tests/test_b.py", "tests/test_n.py"]
+    assert {(row["check"], row["severity"]) for row in found} == {("old-name", "ERROR")} and "deletes" in found[0]["message"] and '"path": "scripts/b.py"' in found[0]["message"]
+    for old in ("the whole file", "scripts/a.py"):
+        gone = {**task, "changes": [change("remove", old, None)]}
+        assert files_of(search(repo, [gone])) == ["scripts/b.py", "tests/test_b.py", "tests/test_n.py"], old
+        gone["changes"][0]["dismiss"] = [{"path": "tests", "why": "they go later"}]
+        assert files_of(search(repo, [gone])) == ["scripts/b.py"], old
+    assert files_of(search(repo, [{"outputs": [*task["outputs"], edit("scripts/b.py"), edit("tests/test_b.py")]}])) == ["tests/test_n.py"]
+    assert search(repo, [{"outputs": [edit("scripts/a.py")]}]) == [], "an edited file keeps its users"
+
+
+def test_a_script_that_another_task_updates_gives_a_note_and_a_test_does_not(repo):
+    write(repo, {"scripts/a.py": CODE, "scripts/b.py": "from a import load_x\n", "tests/test_b.py": CALLER})
+    notes = []
+    found = search(repo, [{"outputs": [edit("scripts/a.py", "delete")]}, {"outputs": [edit("scripts/b.py"), edit("tests/test_b.py")]}], notes=notes)
+    assert files_of(found) == ["tests/test_b.py"] and len(notes) == 1 and "scripts/b.py" in notes[0] and "QZX-S01-01-02" in notes[0]
+
+
+def test_the_users_of_a_moved_file_are_those_of_its_old_place(repo):
+    write(repo, {"lib/b.py": CODE, "tests/test_old.py": "P = 'lib/b.py'\n", "tests/test_new.py": "P = 'core/b.py'\n"})
+    row, = search(repo, [{"outputs": [edit("core/b.py", "move", moved_from="lib/b.py")]}])
+    assert row["file"] == "tests/test_old.py" and "moves" in row["message"] and "lib/b.py" in row["message"]
+
+
+def test_the_users_of_each_file_below_a_deleted_folder_are_refused(repo):
+    write(repo, {"lib/b.py": CODE, "lib/c.py": "import b\n", "scripts/d.py": "P = 'lib/b.py'\n", "tests/test_w.py": "WORD = 'lib'\n"})
+    assert files_of(search(repo, [{"outputs": [edit("lib", "delete")]}])) == ["scripts/d.py"]
+
+
+# --- code that nobody can read to its end ---
+
+def test_two_scripts_that_import_one_name_from_each_other_end_no_search(repo):
+    for own, other in (("one", "two"), ("two", "one")):
+        write(repo, {f"scripts/{own}.py": f"from {other} import PLACE\n\nROWS = list(PLACE.iterdir())\n"})
+    assert read(repo, "docs/page.md") == []
+
+
+def test_a_folder_with_too_many_places_gives_a_note(repo):
+    names = ", ".join(f"'d{k}'" for k in range(9))
+    write(repo, {"docs/page.md": "x\n", "tests/test_many.py": f"from pathlib import Path\n\nfor a in ({names}):\n    for b in ({names}):\n        ROWS = list((Path(a) / b).glob('*.md'))\n"})
+    notes = []
+    assert read(repo, "docs/page.md", notes=notes) == []
+    assert len(notes) == 1 and "tests/test_many.py:5" in notes[0]
+
+
+# --- the documents that name a file which goes ---
+
+NAMING = {".github/workflows/ci.yml": "run: python scripts/a.py\n", "docs/index.md": "Run `python scripts/a.py`.\n", "docs/win.txt": "scripts\\a.py\n", "docs/far.md": "other/a.py and data.py\n", "tests/test_a.py": "P = 'scripts/a.py'\n",
+          "other/a.py": "x = 1\n"}
+
+
+@pytest.mark.parametrize("out", [edit("scripts/a.py", "delete"), edit("core/a.py", "move", moved_from="scripts/a.py")])
+def test_each_file_that_names_a_file_which_goes_is_refused(repo, out):
+    write(repo, {"scripts/a.py": CODE, **NAMING, "docs/new.md": "core/a.py\n"})
+    found = search(repo, [{"outputs": [out]}])
+    assert files_of(found) == [".github/workflows/ci.yml", "docs/index.md", "docs/win.txt", "tests/test_a.py"]
+    assert all(row["check"] == "old-name" and "scripts/a.py" in row["message"] and f'"path": "{row["file"]}"' in row["message"] for row in found)
+    notes = []
+    found = search(repo, [{"outputs": [out, edit("docs/index.md")], "changes": [change("remove", "the whole file", None, home=["scripts/a.py"], dismiss=[{"path": ".github", "why": "it goes later"}])]},
+                          {"outputs": [edit("docs/win.txt")]}], notes=notes)
+    assert files_of(found) == ["tests/test_a.py"] and len(notes) == 1 and "docs/win.txt" in notes[0]
+
+
+@pytest.mark.parametrize(("old", "new", "silent"), [
+    ("src/scripts/a.py", "scripts/a.py", "scripts/a.py"), ("scripts/a.py", "a.py", "a.py"), ("scripts/a.py", "a.py", "./a.py"), ("scripts/a.py", "tools/a.py", "tools/a.py"), ("a.py", "scripts/a.py", "scripts/a.py"),
+    ("a.py", "scripts/a.py", "./scripts/a.py"), ("scripts/data.py", "a.py", "a.py"), ("src/scripts/a.py", "a.py", "a.py")])
+def test_a_move_finds_the_users_of_the_old_path_beside_those_of_the_new_one(repo, old, new, silent):
+    write(repo, {old: CODE, ".github/workflows/ci.yml": f"run: python {old}\n", "README.md": f"Run `{old}`.\n", "docs/win.txt": old.replace("/", "\\") + "\n", "docs/new.md": f"Run {silent} now.\n", "docs/both.md": f"{new}\n{old}\n"})
+    found = search(repo, [{"outputs": [edit(new, "move", moved_from=old)]}])
+    assert files_of(found) == [".github/workflows/ci.yml", "README.md", "docs/both.md", "docs/win.txt"]
+    assert found[2]["line"] == 2
+
+
+def test_a_move_finds_a_user_that_names_only_the_last_folder_of_the_old_path(repo):
+    write(repo, {"src/scripts/a.py": CODE, "src/README.md": "Run scripts/a.py.\n", "docs/new.md": "Run a.py.\n"})
+    assert files_of(search(repo, [{"outputs": [edit("a.py", "move", moved_from="src/scripts/a.py")]}])) == ["src/README.md"]
+
+
+def test_a_file_that_names_and_changes_give_one_message(repo):
+    write(repo, {"scripts/a.py": CODE, "docs/index.md": "Run scripts/a.py, then scripts/a.py again.\n"})
+    row, = search(repo, [{"outputs": [edit("scripts/a.py", "delete")], "changes": [change("remove", "scripts/a.py", None)]}])
+    assert row["message"].count("then scripts/a.py again") == 1
+
+
+def test_a_file_that_no_parser_reads_ends_no_search(repo):
+    write(repo, {"scripts/a.py": "LIMIT = 3\nprint LIMIT\n", "scripts/b.py": "from a import LIMIT\n", "scripts/bad.py": "def (:\n  LIMIT\n", "scripts/null.py": "x = '\\0'\nLIMIT\n"})
+    assert files_of(search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", "LIMIT", None)]}])) == ["scripts/b.py", "scripts/bad.py", "scripts/null.py"]

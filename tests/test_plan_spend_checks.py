@@ -4,6 +4,7 @@ No test runs a command of a sample. The samples are files with text.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -263,3 +264,75 @@ def test_the_command_prints_the_paid_runs_and_the_rehearsals_of_a_task(root):
     assert code == 0 and len(out.splitlines()) == 6
     code, _out, err = command("--paid-patterns", "--plan", folder, "--task", "QZX-S01-01-09", cwd=root)
     assert code == 2 and "QZX-S01-01-09" in err and "QZX-S01-01-01" in err
+
+
+# --- code on the command line, packages and other writers ---
+
+@pytest.mark.parametrize(("text", "place"), [
+    ("python -c 'import rate; rate.main()'", "rate.py:5"), ("python - <<'E'\nimport rate\nrate.main()\nE", "rate.py:5"), ("python -m pkg.a", "pkg/__init__.py:1"),
+    ("python -c 'import row'", None), ("python pkg/a.py", None)])
+def test_a_paid_module_behind_code_or_a_package_is_reported(root, text, place):
+    write(root, {"rate.py": CALLS, "row.py": "", "pkg/__init__.py": "C = anthropic.Anthropic()\n", "pkg/a.py": "print(1)\n"})
+    found = spends(root, text)
+    if place:
+        one(found, "WARNING", place, "`effects`")
+    else:
+        assert found == []
+
+
+@pytest.mark.parametrize(("text", "reported"), [
+    ("sed -i 's/a/b/' ~/.claude/settings.json", True), ("sed -i.bak -e 's/a/b/' ~/x", True), ("sed --in-place 's/a/b/' $HOME/x", True), ("sed -n 's/a/b/p' ~/x", False), ("sed -i 's/a/b/' docs/x", False),
+    ("sed -i -f ~/rows.sed docs/x", False), ("perl -pi -e s/a/b/ ~/.x", True), ("perl -i.bak -pe s/a/b/ ~/.x", True), ("perl -ne print ~/.x", False), ("touch ~/x", True), ("touch -r ~/x docs/x", False),
+    ("mkdir -p ~/a/b", True), ("mkdir -m 700 docs/a", False), ("ln -s a ~/x", True), ("ln -s ~/a docs/x", False), ("ln -s ~/a", False), ("ln -sf -t ~/bin a b", True), ("install -m 644 a ~/x", True),
+    ("install ~/a docs/x", False), ("install -d ~/x", True), ("dd if=a of=~/x bs=1", True), ("dd if=~/a of=docs/x", False), ("sudo -u me touch ~/x", True), ("bash -c 'touch ~/x'", True),
+    ("find ~/.claude -name '*.json' -exec sed -i s/a/b/ {} \\;", True), ("find docs -name '*.md' -exec sed -i s/a/b/ {} \\;", False), ("sort -o ~/x docs/a", True), ("sort ~/x", False),
+    ("curl -o ~/x https://pages.example", True), ("curl -T ~/x https://pages.example", False), ("wget -P ~/x https://pages.example", True), ("unzip a.zip -d ~/x", True), ("tar -xf a.tar -C ~/x", True),
+    ("tar -cf docs/a.tar -C ~/x .", False), ("echo touch ~/x", False), ("git clone --depth 1 https://pages.example/a ~/x", True), ("git clone ~/a docs/x", False)])
+def test_each_program_that_writes_a_file_counts_for_the_home_folder(root, text, reported):
+    task = {"steps": [step(text)]}
+    assert bool(run(tree([task]), root, "hidden-write")) == reported
+    if reported:
+        assert run(tree([{**task, "effects": [{"step": 1, "kind": "settings", "target": "the user settings and ~/"}]}]), root, "hidden-write") == []
+
+
+@pytest.mark.parametrize(("line", "reported"), [
+    ("sed -i 's/a/b/' ~/.pagerc", True), ("perl -pi -e s/a/b/ ~/.pagerc", True), ("dd if=a of=~/x", True), ("install -m 644 a ~/x", True), ("sed -n 's/a/b/p' ~/.pagerc", False),
+    ("sed -i 's/a/b/' docs/page.md", False), ("dd if=~/a of=docs/x", False), ("install -m 644 ~/a docs/x", False), ("npm install ~/x", False)])
+def test_a_shell_script_that_edits_a_file_at_home_is_reported(root, line, reported):
+    write(root, {"tools/save.sh": f"#!/bin/sh\n{line}\n"})
+    assert bool(run(tree([{"steps": [step("bash tools/save.sh")]}]), root, "hidden-write")) == reported
+
+
+def test_no_line_of_a_check_script_reads_as_a_paid_call():
+    """`paid_call` takes a test that runs such a line for a paid one, and the search for tests then leaves it out."""
+    names = {"plan_checks", *(check["run"].__module__ for check in pc.CHECKS)}
+    folder = Path(pc.__file__).parent
+    waiting, scripts = sorted(names), set()
+    while waiting:
+        name = waiting.pop()
+        path = folder / f"{name}.py"
+        if name in scripts or not path.is_file():
+            continue
+        scripts.add(name)
+        waiting += re.findall(r"^\s*(?:import|from) (plan_\w+)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    assert {"plan_checks", "plan_spend_checks", "plan_reach", "plan_fields"} <= scripts
+    hits = [(name, line.strip()) for name in sorted(scripts) for line in (folder / f"{name}.py").read_text(encoding="utf-8").splitlines()
+            if any(re.search(pattern, line) for pattern in psc.PAID_COMMANDS)]
+    definitions = [("plan_reach", f'r"{PATTERNS[2]}",'), ("plan_reach", f'r"{PATTERNS[5]}",')]
+    assert [hit for hit in hits if hit not in definitions] == []
+
+
+def test_the_sample_of_hidden_spend_still_holds_the_call():
+    bad = next(check["bad"] for check in psc.CHECKS if check["id"] == "hidden-spend")
+    assert bad["files"] == {"tools/rate.py": "client = " + "Anthropic()\n"}
+
+
+@pytest.mark.parametrize(("text", "reported"), [
+    ("find ~/.claude -name '*.md' | xargs sed -i 's/a/b/'", True), ("find ~/.claude -name '*.md' -print0 | xargs -0 -n 1 sed -i 's/a/b/'", True), ("find ~/.claude | grep a | xargs perl -pi -e s/a/b/", True),
+    ("find ~/.claude | xargs -I{} sed -i s/a/b/ {}", True), ("find ~/.claude | xargs -I % touch %", True), ("find ~/.claude | xargs -I% touch docs/%", False), ("find ~/.claude | xargs -I % touch docs/a", False),
+    ("find ~/.claude | sudo xargs touch", True), ("find docs ~/.claude | xargs touch", True), ("cd ~ && find . -name a | xargs touch", True), ("cd ~ && find -name a | xargs touch", True), ("find ~/.claude | xargs rm", True),
+    ("find ~/a | xargs mv -t docs", True), ("find ~/a | xargs cp -t docs", False), ("find ~/a | xargs ln -s -t docs", False), ("find ~/.claude | xargs mkdir -p", True), ("find ~/.claude | xargs tee -a", True),
+    ("find ~/.claude | xargs sed -n 's/a/b/p'", False), ("find ~/.claude | xargs wc -l", False), ("find docs -name '*.md' | xargs sed -i 's/a/b/'", False), ("find ~/.claude | wc -l; ls docs | xargs sed -i 's/a/b/'", False),
+    ("find ~/.claude | wc -l; find docs | xargs sed -i 's/a/b/'", False), ("find ~/.claude | sed -i 's/a/b/' docs/a.md", False), ("ls docs | xargs touch", False)])
+def test_xargs_takes_the_roots_of_the_find_in_front_of_it(root, text, reported):
+    assert bool(run(tree([{"steps": [step(text)]}]), root, "hidden-write")) == reported

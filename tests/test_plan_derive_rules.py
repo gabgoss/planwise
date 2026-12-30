@@ -37,8 +37,8 @@ def test_each_later_step_has_a_place_in_the_order():
     assert len(names) == len(set(names))
     order = ["repeated text", "short names", "design cases", "dependency tasks", "generated files", "numbers", "references", "check kinds", "producers", "samples", "growth"]
     assert [name for name in names if name in order] == order
-    assert [name for name, rule in plan_derive_rules.DERIVE if rule] == ["repeated text", "deliverable scope", "short names", "design cases", "dependency tasks", "generated files", "numbers", "references", "kept members", "check kinds",
-                                                                                "shared things", "producers", "samples", "growth"]
+    assert [name for name, rule in plan_derive_rules.DERIVE if rule] == ["repeated text", "copied statements", "deliverable scope", "resolved items", "short names", "design cases", "dependency tasks", "split documents", "generated files", "numbers", "references", "kept members", "check kinds",
+                                                                                "shared things", "drift words", "git bases", "producers", "samples", "growth", "own ids"]
 
 
 def test_a_file_name_alone_becomes_the_path_of_the_one_file_with_this_name(sample):
@@ -54,10 +54,11 @@ def test_a_file_name_alone_becomes_the_path_of_the_one_file_with_this_name(sampl
 
 @pytest.mark.parametrize(("entry", "full"), [
     ("index.py::index_rows", "src/orchard/index.py::index_rows"), ("index.py#index_rows", "src/orchard/index.py#index_rows"), ("index.py: index_rows", "src/orchard/index.py: index_rows"),
-    ("QZX-S01-02-01: report.md::rows", "QZX-S01-02-01: Outputs/report.md::rows"), ("a b.md rows", "docs/a b.md rows"),
+    ("QZX-S01-02-01: report.md::Rows", "QZX-S01-02-01: Outputs/report.md::Rows"), ("a b.md Notes", "docs/a b.md Notes"),
     ("QZX-S01-01-02", "QZX-S01-01-02"), ("QZX-S01-01-02 wires it", "QZX-S01-01-02 wires it")])
 def test_each_form_of_a_caller_gets_its_full_path(sample, entry, full):
     _write(sample.root, "docs/a b.md")
+    (sample.root / "docs" / "a b.md").write_text("# Notes\n\nCall parse_rows.\n", encoding="utf-8")
     sample.task["changes"][0]["wired_at"] = [entry]
     assert sample.tasks()[0]["changes"][0]["wired_at"] == [full]
     assert sample.errors() == []
@@ -219,7 +220,7 @@ def test_an_entry_of_the_last_fields_copy_keeps_its_number(sample):
                                                                {"method": "Read it", "reads": ["none"], "expect": ['seen "it"'], "fails_on": "today"}]})
     sample.index["claims"] = [dict(sample.task["claims"][0]), dict(sample.task["claims"][0], statement="Two modules read it.")]
     spec, _errors = sample.derived()
-    last = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0]))
+    last = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0], root=sample.root))
     more.insert(0, dict(copy.deepcopy(more[1]), text="A new criterion."))
     more[2]["checks"].reverse()
     sample.index["claims"].insert(0, dict(sample.task["claims"][0], statement="A new claim."))
@@ -518,7 +519,7 @@ def test_only_the_tree_of_today_makes_a_check_work(sample, fails_on, kind):
 
 def _claimed(sample, **check):
     """The check of the second task behind `derive`, when it has these keys beside a claim with a command and a tool."""
-    sample.index["claims"] = [{"id": "K1", "kind": "quote", "statement": "Keys", "source": {"path": "docs/index-notes.md"}},
+    sample.index["claims"] = [{"id": "K1", "kind": "quote", "statement": "Keys are sorted.", "source": {"path": "docs/index-notes.md"}},
                               {"id": "K2", "kind": "absence", "statement": "No row is double.", "command": "sort -c docs/index-notes.md",
                                "counted": "12 rows of the notes", "tool": "sort 9.1"}]
     sample.index["criteria"][0]["checks"] = [{"fails_on": "a copy with a double row", "fails_with": "double", **check}]
@@ -860,7 +861,7 @@ def test_a_heading_with_the_word_dropped_is_a_member(sample, keeps):
     before = copy.deepcopy(spec)
     assert pf.derive(spec, sample.root, config=sample.config) == [] and spec == before
     # The same list stands in the last fields copy once the task has started.
-    last = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0]))
+    last = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0], root=sample.root))
     _recovery(sample, "COMPLETE", "COMPLETE")
     spec, errors = sample.derived(last=[last])
     before = copy.deepcopy(spec)
@@ -908,7 +909,7 @@ def test_a_file_without_a_state_at_the_base_commit_gives_no_entry(sample):
 def test_a_completed_task_keeps_the_list_of_the_last_fields_copy(sample):
     change, _errors = _cuts(sample, keeps=["## Limits"])
     spec, _errors = sample.derived()
-    last = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0]))
+    last = json.loads(pf.session_copy(spec, spec["sprints"][0]["sessions"][0], root=sample.root))
     del sample.index["changes"][0]["keeps"]
     (sample.root / "docs" / "index-notes.md").write_text("# Shelf Rules\n", encoding="utf-8")
     _commit(sample)
@@ -997,7 +998,7 @@ def _takes(sample, *commands, config=None, **task):
 
 
 def test_each_task_that_adds_to_the_index_takes_it(sample):
-    commands = [f"git add -N {path} && git diff --stat -- {path}" for path in ("docs/index-notes.md", "Outputs/report.md")]
+    commands = [f"git add -N {path} && git diff {{base}} -- {path}" for path in ("docs/index-notes.md", "Outputs/report.md")]
     for task, command in zip((sample.index, sample.report), commands, strict=True):
         task["criteria"][0]["checks"].append({"command": command, "expect": ["exit 0"], "fails_on": "a copy without the file", "fails_with": "exit 128"})
     assert [task["takes"] for task in sample.tasks()[1:]] == [[{"kind": "git index", "name": "the git index", "cause": command}] for command in commands]
@@ -1009,7 +1010,7 @@ def test_each_task_that_adds_to_the_index_takes_it(sample):
     ("cd vendor/press && git add docs/a.md", [("git index", "the git index of vendor/press")]),
     ("git commit -n -m rows", [("git index", "the git index")]), ("git commit --dry-run -m rows", []), ("git add -N docs/a.md", [("git index", "the git index")]),
     ("git rm -n docs/a.md", []), ("git rm -rn docs", []), ("git mv -n docs/a.md docs/b.md", []), ("git rm -r docs", [("git index", "the git index")]),
-    ("git add -n docs/a.md", []), ("git status --porcelain", []), ("echo git add", []), ("git log --grep add", []),
+    ("git add -n docs/a.md", []), ("git status --porcelain", []), ("echo git add", []), ("git log {base} --grep add", []),
     ("python -m pytest -q", [("whole tree run", "the whole tree")]), ("pytest", [("whole tree run", "the whole tree")]),
     ("python -m pytest -q -c pytest.ini -k rows", [("whole tree run", "the whole tree")]), ("python -m pytest .", [("whole tree run", "the whole tree")]),
     ("python -m pytest -q tests/test_parse.py", []), ("python -m pytest tests", []), ("cd tests && pytest -q", []), ("pytest --version", []),

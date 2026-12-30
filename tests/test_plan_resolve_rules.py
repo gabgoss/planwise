@@ -1,5 +1,6 @@
 """Tests for scripts/plan_resolve_rules.py: one input per refusal, and the near misses that no rule refuses."""
 
+import copy
 import sys
 import tempfile
 from pathlib import Path
@@ -28,9 +29,10 @@ GATE = {"id": "D9", "before": "QZX-S01-01-01", "hands": "The guide", "outcomes":
 def test_an_item_and_a_gate_with_one_id_are_refused_and_a_step_that_covers_it_adds_nothing(sample):
     sample.spec["items"][0]["id"] = "D9"
     sample.spec["sprints"][0]["sessions"][0]["gates"] = [GATE]
-    sample.task["steps"][0]["covers"] = ["D9"]
+    sample.task["steps"][0]["covers"], sample.task["steps"][1]["covers"] = ["D9"], ["D8"]
+    sample.spec["items"][1]["id"] = "D8"
     _one(sample.errors(), "'id' is D9", "the item at plan.items[0]", "the gate at sprint[0].session[0].gates[0]")
-    sample.spec["items"][0]["id"] = "D8"
+    sample.spec["items"][0]["id"], sample.spec["items"][1]["id"] = "D8", "R1"
     _one(sample.errors(), f"{AT}.steps[0]: 'covers' names D9, which is a gate, and it must name an item")
 
 
@@ -54,8 +56,8 @@ def test_the_claims_of_two_tasks_can_have_one_id_and_those_of_one_task_cannot(sa
 
 
 @pytest.mark.parametrize(("change", "said"), [
-    (lambda s: s.task["steps"][0].update(covers=["D7"]), "'covers' names D7, and no item has this id"),
-    (lambda s: s.task["steps"][0].update(covers=["row_size"]), "'covers' names row_size, which is a fact"),
+    (lambda s: s.task["steps"][0].update(covers=["D1", "D7"]), "'covers' names D7, and no item has this id"),
+    (lambda s: s.task["steps"][0].update(covers=["D1", "row_size"]), "'covers' names row_size, which is a fact"),
     (lambda s: s.task["criteria"][0].update(covers=["C2"]), "'covers' names C2, which is a criterion"),
     (lambda s: s.task["steps"][1].update(checks=["C1.2"]), "'checks' names C1.2, and no check or criterion"),
     (lambda s: s.task["changes"][0].update(step=3), "'step' names 3, and no step has this number"),
@@ -63,9 +65,9 @@ def test_the_claims_of_two_tasks_can_have_one_id_and_those_of_one_task_cannot(sa
     (lambda s: s.task["steps"][0].update(text="Keep {fact:row_sizes}."), "'text' names row_sizes, and no fact"),
     (lambda s: s.task["steps"][0].update(text="Keep {claim:K2}."), "'text' names K2, and no claim"),
     (lambda s: s.spec["items"][0].update(statement="Keep {claim:K1}."), "'statement' names K1, and no claim"),
-    (lambda s: s.spec["items"][0].update(tasks=["QZX-S01-01-03"]), "'tasks' names QZX-S01-01-03, and no task"),
-    (lambda s: s.spec["items"][0].update(tasks=["QZY-S01-01-01"]), "'tasks' names QZY-S01-01-01, and no task"),
-    (lambda s: s.spec["items"][0].update(tasks=["QZX-S01-01"]), "'tasks' names QZX-S01-01, which is a session"),
+    (lambda s: s.spec["items"][0].update(tasks=["QZX-S01-01-01", "QZX-S01-01-03"]), "'tasks' names QZX-S01-01-03, and no task"),
+    (lambda s: s.spec["items"][0].update(tasks=["QZX-S01-01-01", "QZY-S01-01-01"]), "'tasks' names QZY-S01-01-01, and no task"),
+    (lambda s: s.spec["items"][0].update(tasks=["QZX-S01-01-01", "QZX-S01-01"]), "'tasks' names QZX-S01-01, which is a session"),
     (lambda s: s.spec["facts"][0].update(made_by="QZX-S01-01-01 step 3"), "'made_by' names 3, and no step"),
 ])
 def test_a_cited_id_or_step_without_one_entry_of_the_right_kind_is_refused(sample, change, said):
@@ -77,7 +79,7 @@ def test_a_cited_id_or_step_without_one_entry_of_the_right_kind_is_refused(sampl
     lambda s: s.task["steps"][0].update(covers=["D1", "R1"]),
     lambda s: s.task["steps"][1].update(checks=["C1.1", "C2", "lint"]),
     lambda s: s.task["steps"][0].update(text="Keep {claim:K1}, {fact:own_ids} and {{fact:any}}."),
-    lambda s: s.spec["items"][0].update(tasks=["writes: docs/"]),
+    lambda s: (s.spec["items"][0].update(tasks=["writes: docs/"]), s.index["steps"][0].update(covers=["D1", "N1"])),
     lambda s: s.spec["facts"][0].update(made_by="QZX-S01-01-01 step 2"),
     lambda s: s.spec["sprints"][0]["sessions"][0]["tasks"][1]["depends_on"][0].update(task="S01-01"),
 ])
@@ -156,6 +158,7 @@ def test_an_outputs_path_belongs_to_its_own_session(sample):
 
 def test_a_file_that_an_earlier_task_deletes_is_refused_and_the_task_itself_can_read_it(sample):
     _write(sample.root, "docs/old.md")
+    (sample.root / "docs" / "old.md").write_text("The old notes\n", encoding="utf-8")
     outputs = sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"]
     outputs.append({"path": "docs/old.md", "action": "delete"})
     sample.task["changes"].append({"kind": "remove", "old": "The old notes", "search": "old notes", "home": ["docs/old.md"], "step": 1, "criterion": "C1"})
@@ -182,6 +185,7 @@ def test_each_field_that_names_a_file_is_tested(sample, change, where):
     change(sample, path)
     _one(sample.errors(), f"{where} names {path}, and {MISSING}")
     _write(sample.root, path)
+    (sample.root / path).write_text("## Keys\n\nx\n\nindex_rows calls parse_rows\n", encoding="utf-8")
     assert sample.errors() == []
 
 
@@ -209,7 +213,7 @@ def test_a_task_that_wires_a_name_must_write_the_file(sample):
 
 
 @pytest.mark.parametrize("entry", ["src/orchard/index.py::index_rows", "src/orchard/index.py#index_rows", "src/orchard/index.py: index_rows", "index.py: index_rows", "QZX-S01-01-02",
-                                   "QZX-S01-01-02 wires it", "QZX-S01-02-01 Outputs/report.md::rows", "`QZX-S01-01-02`", "`QZX-S01-01-02`: `index.py` index_rows",
+                                   "QZX-S01-01-02 wires it", "QZX-S01-02-01 Outputs/report.md::Rows", "`QZX-S01-01-02`", "`QZX-S01-01-02`: `index.py` index_rows",
                                    "QZX-S01-01-02 (src/orchard/index.py index_rows)", "(src/orchard/index.py) index_rows", "{fact:wirer}"])
 def test_each_form_of_a_caller_that_exists_is_accepted(sample, entry):
     sample.spec["facts"].append({"id": "wirer", "kind": "name", "value": "QZX-S01-01-02", "from": "assumption"})
@@ -315,6 +319,8 @@ def test_an_only_if_value_that_the_earlier_task_cannot_write_is_refused(sample, 
     sample.task["outputs"][1]["holds"].append({"name": "Row Verdict", "kind": "status", "from": "step 1", "criterion": "C2"})
     sample.task["verdicts"] = [{"name": "Row Verdict", "words": "marks", "evidence": ["Row"], "recompute": "Read the row"}]
     sample.index["steps"][0]["reads"].append(_read("docs/parse-notes.md", part="the Row Verdict line", only_if=["PASS", value]))
+    sample.index["criteria"][0]["outcomes"] = [{"value": "ordered", "then": "stop"}, {"value": "blocked", "then": "stop"}]
+    sample.report["steps"][0]["reads"][0]["only_if"] = ["PASS", "FAIL", "BLOCKED", "UNCERTAIN", "PARTIAL"]
     errors = sample.errors()
     if ok:
         assert errors == []
@@ -352,6 +358,7 @@ def judged(sample):
     sample.verdict = {"name": "Row Verdict", "words": "marks", "evidence": ["Row"], "recompute": "Count the bad rows again"}
     sample.task["verdicts"] = [sample.verdict]
     sample.task["criteria"][1]["outcomes"] = [{"value": word, "then": "stop"} for word in WORDS]
+    sample.report["steps"][0]["reads"][0]["only_if"] = list(WORDS)
     return sample
 
 
@@ -385,10 +392,13 @@ def test_what_happens_for_a_word_of_a_verdict_opens_with_who_acts(judged, then, 
         _one(errors, "plan.facts[1].outcomes[1]: 'then' must open with a task id, `this task` or `stop`")
 
 
-def test_a_word_list_that_no_verdict_uses_can_say_anything(judged):
+def test_a_word_list_that_no_verdict_uses_says_who_acts_too(judged):
     judged.marks["outcomes"][1]["then"] = "continue"
     del judged.task["verdicts"]
     judged.task["outputs"][1]["holds"].pop()
+    del judged.report["steps"][0]["reads"][0]["only_if"]
+    _one(judged.errors(), "plan.facts[1].outcomes[1]: 'then' must open with a task id, `this task` or `stop`", '"continue"')
+    judged.marks["outcomes"][1]["then"] = "this task: continue"
     assert judged.errors() == []
 
 
@@ -408,8 +418,13 @@ def test_an_outcome_that_names_another_task_needs_a_command_or_a_second_judge(ju
 
 
 def test_an_outcome_of_the_criterion_that_judges_the_verdict_counts_too(judged):
-    judged.task["criteria"][1]["outcomes"][1]["then"] = "QZX-S01-01-02: repair it"
-    _one(judged.errors(), "sends the work to QZX-S01-01-02")
+    judged.task["criteria"][1]["outcomes"][1]["then"] = "QZX-S01-02-01: repair it"
+    _one(judged.errors(), "sends the work to QZX-S01-02-01")
+
+
+def _judging(judged):
+    """The errors on what a second judge reads. A part that nobody promised is a fault of its own."""
+    return [error for error in judged.errors() if "judges the same evidence" in error]
 
 
 @pytest.mark.parametrize(("part", "ok"), [
@@ -419,13 +434,13 @@ def test_the_second_judge_does_not_read_the_first_verdict(judged, part, ok):
     judged.verdict["second"] = "QZX-S01-01-02"
     judged.index["steps"][0]["reads"].append({"path": "docs/parse-notes.md", "for": "The rows", **({"part": part} if part else {})})
     if ok:
-        assert judged.errors() == []
+        assert _judging(judged) == []
     else:
-        _one(judged.errors(), "task[1].steps[0].reads[1]", "the verdict Row Verdict of QZX-S01-01-01", "judges the same evidence")
+        _one(_judging(judged), "task[1].steps[0].reads[1]", "the verdict Row Verdict of QZX-S01-01-01", "judges the same evidence")
     judged.verdict["second"] = "QZX-S01-02-01"
-    _one(judged.errors(), "session[1].task[0].steps[0].reads[0]")  # the report reads the section of the verdict
+    _one(_judging(judged), "session[1].task[0].steps[0].reads[0]")  # the report reads the section of the verdict
     judged.report["steps"][0]["reads"][0]["part"] = "## Cells"
-    assert judged.errors() == []
+    assert _judging(judged) == []
 
 
 def test_the_part_of_a_verdict_can_have_another_name(judged):
@@ -433,9 +448,9 @@ def test_the_part_of_a_verdict_can_have_another_name(judged):
     judged.verdict["second"] = "QZX-S01-01-02"
     read = {"path": "docs/parse-notes.md", "part": "the Result line", "for": "The rows"}
     judged.index["steps"][0]["reads"].append(read)
-    _one(judged.errors(), "task[1].steps[0].reads[1]")
+    _one(_judging(judged), "task[1].steps[0].reads[1]")
     read["part"] = "the Results of ## Cells"
-    assert judged.errors() == []
+    assert _judging(judged) == []
 
 
 # ---- the lowest model of a repository
@@ -547,8 +562,8 @@ def test_a_name_of_another_kind_in_an_outcome_is_no_receiver(judged):
 
 @pytest.mark.parametrize("change", [
     lambda s: _defer(s, "BB-013"),
-    lambda s: s.spec.update(resolves="BB-013"),
-    lambda s: s.spec["facts"].append({"id": "marks", "kind": "words", "from": "assumption", "outcomes": [{"value": "bad", "then": "BB-013 takes it"}]}),
+    lambda s: s.spec.update(resolves="BB-013 because its rows come with the parser"),
+    lambda s: s.spec["facts"].append({"id": "marks", "kind": "words", "from": "assumption", "outcomes": [{"value": "bad", "then": "stop, and BB-013 takes it"}]}),
     lambda s: s.task["criteria"][0].update(outcomes=[{"value": "bad", "then": "stop, because BB-013 takes it"}]),
 ], ids=["owed_to", "resolves", "a_word", "a_criterion"])
 def test_an_item_without_a_file_is_refused_in_each_field(sample, backlog, change):
@@ -559,6 +574,12 @@ def test_an_item_without_a_file_is_refused_in_each_field(sample, backlog, change
     assert sample.errors() == []
 
 
+def _resolved(sample):
+    """The errors of `resolve` alone, because `derive` asks why the plan closes an item that no plan item names."""
+    sample.hold_parts()
+    return pf.resolve(sample.derived()[0], sample.config, sample.root)
+
+
 @pytest.mark.parametrize(("text", "said"), [
     ("none", None), ("none, the user asked for it", None), ("BB-012, BB-014", "BB-014"), ("BB-012 (2 files)", None), ("BB-012 to BB-014", "each item"), ("BB-012 to 14", "each item"),
     ("BB-012, 14", "each item"), ("BB-012 - 2 files", None),
@@ -567,7 +588,7 @@ def test_the_items_that_a_plan_resolves_are_read_from_its_text(sample, backlog, 
     backlog.add(12, "NOT_STARTED")
     backlog.add(14, "COMPLETE")
     sample.spec["resolves"] = text
-    errors = sample.errors()
+    errors = _resolved(sample)
     assert errors == [] if said is None else errors and "'resolves'" in errors[0] and said in errors[0]
 
 
@@ -577,12 +598,12 @@ def test_a_decomposed_parent_with_an_open_sub_item_that_the_plan_leaves_out_is_r
     backlog.add(12, "NOT_STARTED", blocks="BB-010")
     backlog.add(13, "NOT_STARTED", blocks="BB-010")  # no step of the parent names this one
     sample.spec["resolves"] = "BB-010"
-    _one(sample.errors(), "plan: 'resolves' names BB-010", "sub-item BB-012")
+    _one(_resolved(sample), "plan: 'resolves' names BB-010", "sub-item BB-012")
     sample.spec["resolves"] = "BB-010, BB-012"
-    assert sample.errors() == []
+    assert _resolved(sample) == []
     sample.spec["resolves"] = "BB-010"
     backlog.add(12, "COMPLETE", blocks="BB-010")
-    assert sample.errors() == []
+    assert _resolved(sample) == []
 
 
 def _recovery(sample, plan, session, *statuses, abbrev="QZX", sprint="Sprint-01-LedgerCore"):
@@ -673,3 +694,40 @@ def test_the_list_of_an_old_plan_with_a_new_session_is_not_tested(sample, backlo
     assert not [error for error in errors if "resolves" in error]
     spec["spec_version"] = 2
     assert [error for error in pf.resolve(spec, sample.config, sample.root) if "'resolves' names BB-012" in error]
+
+
+# ---- a spec with a missing or a wrong value
+
+def _places(value, at=()):
+    """The path of each key that opens an id, a kind, a command or a number."""
+    if isinstance(value, dict):
+        yield from ((*at, key) for key in value if key in ("abbrev", "number", "kind", "command"))
+    for key, below in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        yield from _places(below, (*at, key))
+
+
+def test_no_rule_ends_in_a_traceback_on_a_missing_or_a_wrong_value(sample):
+    """The author sees the errors of the rules together with those of the lint, so no rule may stop on a value that the lint refuses."""
+    sample.task["criteria"][1]["outcomes"] = [{"value": "met", "then": "stop"}, {"value": "blocked", "then": "QZX-S01-02-01: report it"}]
+    sample.spec["sprints"][0]["sessions"][0]["gates"] = [{"id": "A1", "before": "QZX-S01-01-01", "hands": "docs/parse-notes.md", "outcomes": [
+        {"value": "good", "allows": "yes", "then": "this task: start"}, {"value": "bad", "allows": "no", "then": "QZX-S01-02-01: report it"}]}]
+    sample.report["effects"] = [{"step": 1, "kind": "paid", "target": "the rows", "approval": "A1", "before": ["rehearsal: step 1"]}]
+    sample.report["steps"][0]["runs"] = [{"command": "cp Outputs/report.md docs/rows.md"}]
+    sample.hold_parts()
+    clean = sample.merged()
+    places = list(_places(clean))
+    assert {place[-1] for place in places} == {"abbrev", "number", "kind", "command"} and len(places) > 25
+    for *above, key in places:
+        for value in ("gone", []):
+            spec = copy.deepcopy(clean)
+            row = spec
+            for name in above:
+                row = row[name]
+            row[key] = value
+            if value == "gone":
+                del row[key]
+            try:
+                pf.derive(spec, sample.root, config=sample.config)
+                pf.resolve(spec, sample.config, sample.root)
+            except Exception as exc:
+                raise AssertionError(f"{'.'.join(map(str, above))}.{key} is {value}") from exc

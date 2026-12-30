@@ -8,6 +8,7 @@ disk, for code that a plan adds to it. `index` answers three calls: `index.reach
 * `value(node, chain)`: the paths that an expression can mean
 * `lists(path, folder)`: the first call that lists a path
 * `searches(path)`: the texts that an assertion wants in a file
+* `cut`: the places (`file:line`) of the paths with more than `MOST_PATHS` combinations. Such a path is unknown
 
 `_glob_form(pattern)` gives the regular expression of a path pattern. No code runs.
 """
@@ -30,6 +31,7 @@ def _covers(keys, name):
 
 
 UNKNOWN = frozenset([None])
+MOST_PATHS = 64
 SAME_PATH = {"resolve", "absolute", "as_posix", "expanduser", "abspath", "realpath", "normpath", "fspath", "str", "Path", "PurePath", "PurePosixPath", "joinpath", "join"}
 
 
@@ -42,7 +44,7 @@ class _Code:
     def __init__(self, index, name, tree, behind=None):
         self.index, self.name, self.behind = index, name, behind
         self.held, self.imports, self.functions, self.calls, self.asserts = {}, {}, {}, [], []
-        self.tree = tree
+        self.tree, self.called, self.known, self.cut = tree, {}, {}, set()  # {the name of a function: its calls}, and what `_once` keeps
         self._visit(tree, (tree,))
 
     def _bind(self, target, value, chain):
@@ -84,11 +86,24 @@ class _Code:
                 self.asserts.append((child.test, chain))
             if isinstance(child, ast.Call):
                 self.calls.append((child, chain))
+                self.called.setdefault(_called(child), []).append((child, chain))
             self._visit(child, inner)
 
     # -- values
 
+    def _once(self, read, name, chain, given, depth):
+        """The result of a method, kept for each depth. Code that refers to itself asks for one value along many ways.
+        A value that is still being read is unknown, such as a name that two files import from each other."""
+        key = (read, name, chain, depth, frozenset(given.items()))
+        if key not in self.known:
+            self.known[key] = UNKNOWN
+            self.known[key] = getattr(self, read)(name, chain, given, depth)
+        return self.known[key]
+
     def _name(self, name, chain, given, depth):
+        return self._once("_bound_to", name, chain, given, depth)
+
+    def _bound_to(self, name, chain, given, depth):
         for k, scope in reversed(list(enumerate(chain))):
             if isinstance(scope, ast.ClassDef) and k != len(chain) - 1:
                 continue
@@ -109,13 +124,12 @@ class _Code:
         if (function, name) in given:
             return given[(function, name)]
         if name in self.functions and any("fixture" in ast.unparse(own) for own in self.functions[name][0].decorator_list):
-            return self._returned(name, {}, depth)
+            return self._returned(name, (), {}, depth)
         at = names.index(name) - (names[0] in ("self", "cls"))
         found = []
-        for call, chain in self.calls:
-            if _called(call) == function.name:
-                node = next((own.value for own in call.keywords if own.arg == name), call.args[at] if 0 <= at < len(call.args) else None)
-                found.append((node, chain))
+        for call, chain in self.called.get(function.name, ()):
+            node = next((own.value for own in call.keywords if own.arg == name), call.args[at] if 0 <= at < len(call.args) else None)
+            found.append((node, chain))
         return self._union(found, given, depth) if found else UNKNOWN
 
     def _imported(self, module, name, depth):
@@ -123,10 +137,12 @@ class _Code:
             for file in self.index.reach._imported(path, posixpath.dirname(self.name)) if path.strip(".") else ():
                 code = self.index.module(file) if file and file != self.name else None
                 if code and own:
-                    return code._name(own, (code.tree,), {}, depth)
+                    found = code._name(own, (code.tree,), {}, depth)
+                    self.cut |= code.cut
+                    return found
         return UNKNOWN
 
-    def _returned(self, name, given, depth):
+    def _returned(self, name, _chain, given, depth):
         function, chain = self.functions[name]
         rows = [(node.value, (*chain, function)) for node in ast.walk(function) if isinstance(node, (ast.Return, ast.Yield)) and node.value is not None]
         return self._union(rows, given, depth) if rows else UNKNOWN
@@ -144,7 +160,7 @@ class _Code:
         if isinstance(node, ast.Name):
             return frozenset([("path", True, self.name)]) if node.id == "__file__" else self._name(node.id, chain, given, depth + 1)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            return _joined([of(node.left), of(node.right)])
+            return self._joined([of(node.left), of(node.right)], node.lineno)
         if isinstance(node, ast.IfExp):
             return of(node.body) | of(node.orelse)
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "parents" and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int):
@@ -179,17 +195,33 @@ class _Code:
         if name == "cwd":
             return frozenset([("path", False, ".")])
         if name in SAME_PATH and (method or node.args) and not (name == "join" and method):
-            return _joined([*([of(function.value)] if method else []), *map(of, node.args)])
+            return self._joined([*([of(function.value)] if method else []), *map(of, node.args)], node.lineno)
         if name in self.functions:
             own, _chain = self.functions[name]
             names = [one.arg for one in (*own.args.posonlyargs, *own.args.args, *own.args.kwonlyargs)]
             names = names[1:] if names[:1] in (["self"], ["cls"]) else names
             values = {(own, key): of(arg) for key, arg in zip(names, node.args, strict=False)}
             values.update({(own, one.arg): of(one.value) for one in node.keywords if one.arg in names})
-            return self._returned(name, values, depth + 1)
+            return self._once("_returned", name, (), values, depth + 1)
         if self.behind and name in self.behind.functions:
             return self.behind._result(node, (self.behind.tree,), {}, depth + 1, of)
         return UNKNOWN
+
+    def _joined(self, values, line):
+        rows = list(itertools.islice(itertools.product(*values), MOST_PATHS + 1))
+        if len(rows) > MOST_PATHS:
+            self.cut.add(f"{self.name}:{line}")
+            return UNKNOWN
+        found = set()
+        for row in rows:
+            if None in row or any(kind != "path" for kind, _anchored, _path in row):
+                found.add(None)
+                continue
+            anchored, path = row[0][1:]
+            for _kind, own, more in row[1:]:
+                anchored, path = (own, more) if own else (anchored, posixpath.join(path, more))
+            found.add(("path", anchored, posixpath.normpath(path)))
+        return frozenset(found) or UNKNOWN
 
     # -- what it lists and searches
 
@@ -253,19 +285,6 @@ def _conditions(test):
                 and right.value + isinstance(test.ops[0], ast.Gt) > 0 and isinstance(test.ops[0], (ast.Eq, ast.Gt, ast.GtE))):
             return [(left.args[0], left.func.value)]
     return []
-
-
-def _joined(values):
-    found = set()
-    for row in itertools.islice(itertools.product(*values), 64):
-        if None in row or any(kind != "path" for kind, _anchored, _path in row):
-            found.add(None)
-            continue
-        anchored, path = row[0][1:]
-        for _kind, own, more in row[1:]:
-            anchored, path = (own, more) if own else (anchored, posixpath.join(path, more))
-        found.add(("path", anchored, posixpath.normpath(path)))
-    return frozenset(found) or UNKNOWN
 
 
 def _above(values, count):
