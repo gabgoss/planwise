@@ -220,14 +220,17 @@ def test_a_created_name_that_fits_two_targets_frees_none(sample):
 
 
 @pytest.mark.parametrize(("runs", "owed"), [
-    (["sqlite3 shop.db 'CREATE TABLE bins (id int)'", "sqlite3 other.db 'CREATE TABLE bins (id int)'"], []),
+    (["sqlite3 shop.db 'CREATE TABLE bins (id int)'", "sqlite3 other.db 'CREATE TABLE bins (id int)'"], ["other.bins", "shop.bins"]),
     (["sqlite3 shop.db 'CREATE TABLE bins (id int)'"], ["other.bins", "shop.bins"]),
     (["psql -c 'CREATE TABLE shop.bins (id int)'", "psql -c 'CREATE TABLE bins (id int)'"], ["bins"]),
     (["psql -c 'CREATE TABLE bins (id int)'", "psql -c 'CREATE TABLE shop.bins (id int)'"], ["bins"])])
-def test_each_of_two_targets_needs_a_creation_of_its_own(sample, runs, owed):
+def test_a_created_name_that_fits_two_databases_says_not_which_one_is_new(sample, runs, owed):
     _writes(sample, "database: shop: bins", "database: other: bins")
     sample.task["steps"][0]["runs"] = [{"command": run, "expect": ["exit 0"]} for run in runs]
     assert sorted(_missing(sample)) == owed
+    # The claim may show that the table does not exist yet.
+    sample.task["claims"] += [_claim(name, value=f"Error: no such table: {name}") for name in owed]
+    assert _errors(sample) == []
 
 
 def test_a_target_in_another_schema_than_the_created_table_owes_its_claim(sample):

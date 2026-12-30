@@ -18,6 +18,8 @@ What counts as an SQL text, because a sentence such as "update the count from th
 * the whole text of a `new` with such a statement. In a `.sql` file the statement may open any line, and a part may open with a keyword in capitals
 * never the pattern of a search, a `new` of a document, a commit message, and a text with an article such as "the" where a table stands
 
+When the name of a created table fits the targets in two databases, each one owes its claim, and `value` may show that the table does not exist yet.
+
 No table is: a table that the task itself creates, a name that `WITH` gives, a temporary table, a variable, a function, an alias behind UPDATE, a table of the system such as `sqlite_master`,
 and a name that only the run knows, such as `{table}` or `$TABLE`. The command of a claim owes nothing, because it is the evidence.
 
@@ -32,7 +34,7 @@ import sys
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import re
-from collections import Counter, namedtuple
+from collections import namedtuple
 
 from plan_fields import _plain, _spread, lacks_fields
 
@@ -423,12 +425,11 @@ def _tables_of(task, up):
     read = [sql_tables(text) for text in texts]
     temporary = {parts for _tables, names in read for parts in names}
     # A bare name frees only a target with the same name. A name with a schema frees the target that ends with it. A name that fits several
-    # targets does not say which one it means, so it frees them only when the task creates it once for each.
-    made = Counter(parts for text in texts for statement, words in _statements(text) for parts in _created_in(statement, words))
+    # targets does not say which one it means, so it frees none. Each claim can then show that its table does not exist yet.
     freed = []
     for parts, _is_free in created:
         fits = [table for table in targets if parts == table.parts or (len(parts) > 1 and (*table.base, *table.parts)[-len(parts):] == parts)]
-        freed += fits if made[parts] >= len(fits) else []
+        freed += fits if len(fits) == 1 else []
     targets = [table for table in targets if table not in freed]
     named = sorted(dict.fromkeys(parts for tables, _names in read for parts in tables if parts not in temporary and not _is_created(parts, created)), key=len, reverse=True)
     bases, taken, more = [table.base for table in targets if table.base], set(), []
