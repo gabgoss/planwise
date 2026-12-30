@@ -13,40 +13,114 @@ single-line JSON object:
 
   --init            create the run, resolve the first session, print the
                     preflight warnings and the marker. Refuses while an open
-                    run exists for the same plan, and prints its resume command
+                    run exists for the same plan, and prints its resume command.
+                    Refuses with `parked-gates` while open sessions exist and
+                    each one is held by a gate of the plan's decision ledger
   --enter           reconcile a finished backlog loop, check the caps and the
                     blocking items, then resume the current session's open
                     attempt, or resolve the next session and open a new attempt
                     with a backlog snapshot. Issues the owner token
                     `auto-run:<run-id>` and prints `Filing: done` or
-                    `Filing: pending`. With `pending` it also prints each
+                    `Filing: pending`. Prints one `New answer:` block for each
+                    answer of the user that no turn applied yet, until
+                    `plan_decisions.py apply` marks it. With `pending` it also prints each
                     loop candidate that no session filed, as a candidate
-                    block, within the free item slots. On a finished run
-                    it exits 0 on the `done` marker and writes nothing.
+                    block, within the free item slots. It passes over a held
+                    session, and stops with `parked-gates` when each open
+                    session is held. It prints one line
+                    `Held path, not committed: <path>` for each uncommitted
+                    path that an open or a rejected gate holds. On a finished
+                    run it exits 0 on the `done` marker and writes nothing.
                     Exit 4 while a finished backlog phase left paths
-                    uncommitted
+                    uncommitted. A held path never counts there. Refuses with
+                    `work-in-other-checkout`, no marker line and no write, in a
+                    checkout that does not hold the work of the run, and names
+                    the folder that does. The refusal of a loop that has not
+                    ended writes nothing either, except a new baseline of the
+                    uncommitted paths
   --admit           check the item caps before the backlog author is dispatched
   --boundary        close a session: check the candidate counts and each filed
                     item's source line, apply `context.auto_run_questions` to
                     an item whose questions nobody answered, start the backlog
                     loop over the filed ids, resolve the next session, print
-                    the marker
+                    the marker. The outcome `PARKED` closes a session in which
+                    only held tasks remain, and it counts as neither COMPLETE
+                    nor INCOMPLETE. While a task of the session can run, it is
+                    refused with `parked-work-can-run`, no marker line and no
+                    write. Stops with `parked-gates` when each open session is
+                    held
   --loop-candidate  record a candidate found during the backlog phase
   --stop            record a stop reason, print the stop summary and the marker
+  --resume          put a stopped run back into a live phase and print the live
+                    marker: phase `backlog` while its backlog loop has not
+                    ended, else phase `run`. It clears the stop and changes no
+                    attempt, counter or item. Refuses, with no marker line and
+                    no write, a run that is not stopped, a checkout that does
+                    not hold the work (`work-in-other-checkout`), and a run that
+                    stopped on `parked-gates` while each open session is still
+                    held. With `--here`, for a person who has merged the branch
+                    of the work into this checkout, it skips the check of the
+                    checkout and moves the run here: the run file of a loop that
+                    the run holds is copied, and a state file that lies in
+                    another linked worktree moves to the same place in this
+                    checkout (`State file moved to <path>`), while one in an
+                    ordinary checkout stays there. `--here` is refused when
+                    this checkout lacks the Master Plan of the run, when no
+                    checkout holds that run file, or when two copies of a file
+                    differ, so that neither history is the start of the other
   --status          print one run, or list every run, in plain lines; never
-                    prints a marker line
+                    prints a marker line. With `--run` it also prints
+                    `Checkout: <path>`, the folder that holds the work
   --land            at phase `done`, push the working directory's branch onto
                     the default branch of `origin`, fast-forward only. A refused
                     push prints the branch and the merge command. Exit 0 on
                     every outcome, 1 before phase `done`
 
+The optional state key `checkout` names the checkout that holds the work: a
+linked worktree, also when the run was created in it, or, after `--resume
+--here`, any checkout. The first saving call in a worktree writes the key, and
+--init there writes it too, so a copy of the state file that a merge brings to
+another checkout still names the worktree. A saving call from a linked worktree
+replaces an ordinary checkout that holds the state file. A run whose work lies
+in an ordinary checkout, beside its state file, has no such key. While the
+work lies in another checkout than the state file, a final message prints
+`Checkout: <path>` too: each stop, the end of a finished plan, --enter on a
+finished run, and the refusal of --resume on held work.
+
+The optional state key `baseline_checkout` names the project folder in which
+`git_baseline` was taken. It is absent where that is the folder of the state
+file in an ordinary checkout. A baseline of a linked worktree always names it.
+
+A run state, a chain state and a loop run file each hold a `history` that only
+grows. Of two copies in two checkouts, the one whose history goes on from the
+other one is the further copy. Each subcommand with `--run` opens the furthest
+copy of the state file, also when the value names an older one. Where that copy
+lies in another linked worktree, --enter and a plain --resume refuse with
+`work-in-other-checkout`, unless the key `checkout` names this checkout. A copy
+that stays unreadable ends the call with exit code 2, because it may be the
+furthest one.
+
+A final message then names what waits for the user. The ledger lines name each
+parked gate and each unreviewed decision with the command that answers them, and
+one line `Answer not applied: D3 (<status>): ...` each answer that no turn
+applied. One line `Assumed answers of item <id>: <labels>` names the answers that
+--boundary assumed for a filed item. The refusal `parked-gates` of --init prints
+the ledger lines too. A ledger that cannot be read gives the one line
+`Decision ledger not read: <path>: <reason>` there and changes no stop.
+
+A finished plan with an open or a rejected gate ends as
+`plan-complete-open-items`, so it does not land. Its stop record then holds the
+gate ids under the optional key `open_gates`.
+
 The marker is the last text line before the JSON line of --init, --boundary,
---stop and --land, from MARKER_FORMAT. `seq` is the length of the state's history.
+--stop, --resume and --land, from MARKER_FORMAT. `seq` is the length of the
+state's history.
 
 Exit codes: 0 ok; 1 usage error, refusal (a refusal on a live run writes the
 stop into the state and prints the stop summary), a refused write, or an
-unreadable file other than the state file; 2 state file missing, unreadable or
-unparseable (the file is never touched on this path); 4 a finished backlog
+unreadable file other than the state file and the decision ledger; 2 state file
+missing, unreadable or unparseable, or a decision ledger that cannot be read (no
+file is touched on this path); 4 a finished backlog
 phase left uncommitted paths, which --enter lists.
 
 `Plan-Runs/` holds `.json` files only, so no plan reader that globs `*.md`
@@ -58,10 +132,13 @@ import contextlib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 # Import shared helpers from the sibling scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -78,17 +155,39 @@ from backlog_loop import (
 )
 from backlog_questions import QuestionError, answer_question, unanswered_questions
 from config_loader import (
+    get_auto_run_decisions,
     get_auto_run_land,
     get_auto_run_questions,
     get_launch_config,
     get_token_saver_extension_config,
     load_config,
 )
-from constants import PLAN_BUILD_DIRNAME
-from install_check import default_config_dir, state_file, state_files
+from constants import PLAN_BUILD_DIRNAME, PLAN_DECISIONS_DIRNAME
+from install_check import (
+    default_config_dir,
+    linked_worktrees,
+    main_checkout_root,
+    state_file,
+    state_files,
+)
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from markdown_parser import normalize_id
+from plan_decisions import (
+    GATE,
+    HOLDING,
+    UNREVIEWED,
+    HeldState,
+    Ledger,
+    LedgerError,
+    _read_retrying,
+    find_ledgers,
+    held_state,
+    is_holding,
+    pending_answers,
+    summary_lines,
+)
+from plan_dependencies import covers, load_graph, runnable_tasks
 from resolve_next_session import first_open_session, is_complete
 
 MARKER_FORMAT = "PLANWISE AUTO RUN: run={run} seq={seq} phase={phase} state={state}"
@@ -102,7 +201,8 @@ EXIT_STATE_FILE = 2
 EXIT_UNCOMMITTED = 4
 
 PHASES = ("run", "backlog", "done", "stopped")
-OUTCOMES = ("COMPLETE", "INCOMPLETE", "CHECKPOINT")
+OUTCOMES = ("COMPLETE", "INCOMPLETE", "PARKED", "CHECKPOINT")
+CLOSING_OUTCOMES = ("COMPLETE", "INCOMPLETE", "PARKED")  # a CHECKPOINT leaves the attempt open
 DEFAULT_MAX_SESSIONS = 10
 DEFAULT_MAX_ITEMS = 20
 MAX_ITEMS_PER_SESSION = 8
@@ -199,14 +299,17 @@ STOP_COUNT_MISMATCH = "candidate-count-mismatch"
 STOP_SOURCE_MISSING = "filed-item-names-no-session"
 STOP_LOOP_START_FAILED = "loop-start-failed"
 STOP_MASTER_PLAN_MISSING = "master-plan-missing"
+STOP_PARKED_GATES = "parked-gates"
 REFUSE_OPEN_RUN = "open-run-exists"
 REFUSE_UNCOMMITTED = "backlog-phase-uncommitted"
+REFUSE_PARKED_CAN_RUN = "parked-work-can-run"
+REFUSE_OTHER_CHECKOUT = "work-in-other-checkout"
 MANUAL_STOP_REASONS = (STOP_CRITICAL_QUESTION, STOP_PUSH_REFUSED, STOP_OTHER)
 # A --boundary run may be repeated after one of these, once the cause is fixed.
 BOUNDARY_RETRY_STOPS = (STOP_COUNT_MISMATCH, STOP_SOURCE_MISSING, STOP_UNANSWERED_QUESTION,
                         STOP_LOOP_START_FAILED)
 
-ACTIONS = ("init", "enter", "admit", "boundary", "loop_candidate", "stop", "status", "land")
+ACTIONS = ("init", "enter", "admit", "boundary", "loop_candidate", "stop", "resume", "status", "land")
 # The outcomes of --land. Each is the first word of its `land` history row.
 LAND_LANDED = "landed"
 LAND_REFUSED = "refused"
@@ -239,18 +342,26 @@ _CANDIDATE_LINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?label(?:\*\*)?[
 _LOOP_LABEL_RE = re.compile(rf"{LOOP_CANDIDATE_LABEL}([0-9]+)(?:-|\Z)")
 _FACT_FIELD_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?([A-Z_]+):[ \t]*([^\r\n]*)")
 _ID_TOKEN_RE = re.compile(r"[A-Za-z0-9-]+")
+# Every character at which a reader may split lines, not only the newline.
+_LINE_BREAK_RE = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 # A backlog id as evidence cites it: digits, or a letter prefix and digits (`{NNN}`, `{PREFIX}-{NNN}`).
 _BACKLOG_ID_TOKEN_RE = re.compile(r"^(?:[A-Za-z]+-)?\d+$")
+# How git writes these bytes in a quoted path. It writes any other byte outside printable ASCII in octal.
+_GIT_ESCAPES = {ord(char): f"\\{letter}" for char, letter in zip('\a\b\t\n\v\f\r"\\', 'abtnvfr"\\', strict=True)}
 
 
 class AutoRunStop(Exception):
-    """A stop on a live run: the literal, the detail, extra JSON keys."""
+    """A stop on a live run: the literal, the detail, extra JSON keys.
+
+    `notes` are lines to print after the stop summary. The JSON line does not carry them.
+    """
 
     def __init__(self, literal: str, detail: str, **extra):
         super().__init__(detail)
         self.literal = literal
         self.detail = detail
         self.extra = extra
+        self.notes: list[str] = []
 
 
 # ---------------------------------------------------------------------------
@@ -331,36 +442,39 @@ def base_payload(state: dict, path: Path) -> dict:
     return {"run": state["run_id"], "seq": state["seq"], "phase": state["phase"], "state": state_text(path)}
 
 
-def write_stop(state: dict, path: Path, subcommand: str, literal: str, detail: str) -> list[str]:
+def write_stop(state: dict, path: Path, subcommand: str, literal: str, detail: str, *, config: dict) -> list[str]:
     """Record a stop, save the state, and return the stop summary lines."""
     state["phase"] = "stopped"
     state["ended"] = now_iso()
     state["stop"] = {"reason": literal, "detail": detail, "subcommand": subcommand, "at": state["ended"]}
     add_history(state, f"stop:{subcommand}", f"{literal}: {detail}")
     save_state(path, state)
-    return stop_summary(state, path)
+    return stop_summary(state, path, config=config)
 
 
-def end_plan_complete(state: dict, subcommand: str) -> str:
+def end_plan_complete(state: dict, subcommand: str, *, open_gates: "list[str] | tuple" = ()) -> str:
     """End the run normally on a finished plan: phase done, a stop record.
 
-    The run's own record decides the literal. A filed item that is still open, or a last
-    verification verdict of FAIL, ends the run as plan-complete-open-items. Any other end
-    stays plan-complete. Both ends store the open item ids and the last verdict.
+    A filed item that is still open, a last verification verdict of FAIL, or an open or a
+    rejected gate ends the run as plan-complete-open-items. Any other end stays plan-complete.
+    Both ends store the open item ids and the last verdict. `open_gates` holds the gate ids, and
+    the stop record has that key only when there is one.
     The caller adds its history row, saves, and exits 0. Returns the line to print.
     """
     open_items = sorted(item for item, rec in state["items"].items() if not rec.get("closed"))
     last_verdict = state.get("last_verdict")
-    literal = STOP_PLAN_COMPLETE_OPEN if open_items or last_verdict == "FAIL" else STOP_PLAN_COMPLETE
+    literal = STOP_PLAN_COMPLETE_OPEN if open_items or open_gates or last_verdict == "FAIL" else STOP_PLAN_COMPLETE
     state["phase"] = "done"
     state["ended"] = now_iso()
     state["stop"] = {"reason": literal, "detail": f"{state['plan']} is complete",
                      "subcommand": subcommand, "at": state["ended"],
                      "open_items": open_items, "last_verdict": last_verdict}
+    if open_gates:
+        state["stop"]["open_gates"] = list(open_gates)
     return f"Plan complete: {state['plan']}"
 
 
-def stop_summary(state: dict, path: Path, resume: bool = True) -> list[str]:
+def stop_summary(state: dict, path: Path, resume: bool = True, *, config: dict) -> list[str]:
     stop = state.get("stop") or {}
     lines = [f"STOPPED: {stop.get('reason')}: {stop.get('detail')}"]
     open_items = stop.get("open_items")
@@ -380,7 +494,7 @@ def stop_summary(state: dict, path: Path, resume: bool = True) -> list[str]:
     lines.append(f"State file: {state_text(path)}")
     if resume:
         lines.append(f"Resume: {resume_command(state)}")
-    return lines
+    return lines + checkout_lines(config, state, path)
 
 
 def one_line(value) -> str:
@@ -448,15 +562,436 @@ def loop_candidate_lines(state: dict, session: str) -> list[str]:
     return lines
 
 
-def refuse(state: dict, path: Path, subcommand: str, stop: AutoRunStop) -> int:
-    """Print the stop summary, the marker and the JSON line; exit 1."""
-    lines = write_stop(state, path, subcommand, stop.literal, stop.detail)
+def refuse(state: dict, path: Path, subcommand: str, stop: AutoRunStop, *, config: dict) -> int:
+    """Print the stop summary, what waits for the user, the notes of the stop, the marker and the JSON line; exit 1."""
+    lines = write_stop(state, path, subcommand, stop.literal, stop.detail, config=config)
+    waiting, values = waiting_report(config, state)
     emit(
-        [*lines, marker(state, path)],
+        [*lines, *waiting, *stop.notes, marker(state, path)],
         {**base_payload(state, path), "error": stop.detail, "stop": stop.literal, "resume": resume_command(state),
-         **stop.extra},
+         **values, **stop.extra},
     )
     return EXIT_USAGE
+
+
+def print_refusal(notes: list[str], refusal: str, message: str, *, after: "list[str] | tuple" = (), **extra) -> int:
+    """Print a refusal that writes nothing: the notes, one line, the `after` lines, no marker, the JSON line; exit 1."""
+    text = f"{refusal}: {message}"
+    emit([*notes, text, *after], {"error": text, "refusal": refusal, **extra})
+    return EXIT_USAGE
+
+
+# ---------------------------------------------------------------------------
+# What waits for the user
+#
+# `ledger_report` and `answer_blocks` only read the decision ledger. They take no run state and print
+# nothing, so another script can import and call them.
+# ---------------------------------------------------------------------------
+
+
+class LedgerReport(NamedTuple):
+    """The ledger part of a final message: its text lines and its JSON values."""
+
+    lines: list[str]
+    values: dict
+
+
+def waiting_gates(ledgers: list[Ledger]) -> list[dict]:
+    """The records of the open and the rejected gates."""
+    return [record for ledger in ledgers for record in ledger.data["records"]
+            if record["kind"] == GATE and record["status"] in HOLDING]
+
+
+def in_id_order(ids) -> list[str]:
+    """Each record id once, in the order of the numbers."""
+    return sorted(set(ids), key=lambda record_id: int(record_id[1:]))
+
+
+def answer_state(record: dict) -> str:
+    """The status of an answered record, with the letter of the choice when the answer names one."""
+    letter = record["answer"].get("letter") if record["answer"] else None
+    return f"{record['status']}, choice {letter}" if letter else record["status"]
+
+
+def answer_text_lines(record: dict) -> list[str]:
+    """The lines of the answer as typed. An empty answer is one empty line."""
+    return _LINE_BREAK_RE.split(record["answer"]["text"] if record["answer"] else "")
+
+
+def ledger_report(config: dict, plan) -> LedgerReport:
+    """What the decision ledger of `plan` leaves for the user, as lines and JSON values.
+
+    `plan` is a plan name or the path of a Master Plan. A ledger that cannot be read raises nothing.
+    It gives one line, and `ledger_error` holds it, so an empty list never reads as "no gate".
+    """
+    try:
+        ledgers = find_ledgers(config, plan)
+    except (LoopExit, OSError) as exc:
+        where, reason = (state_text(exc.path), exc.reason) if isinstance(exc, LedgerError) else (plan, exc)
+        line = one_line(f"Decision ledger not read: {where}: {reason}")
+        return LedgerReport([line], {"parked": [], "assumed_decisions": [], "ledger_error": line})
+    lines: list[str] = []
+    for ledger in ledgers:
+        lines += summary_lines(ledger)
+        lines += [f"Answer not applied: {record['id']} ({answer_state(record)}): {answer_text_lines(record)[0]}".rstrip()
+                  for record in pending_answers(ledger)]
+    unreviewed = [record for ledger in ledgers for record in ledger.data["records"] if record["status"] in UNREVIEWED]
+    return LedgerReport(lines, {"parked": waiting_gates(ledgers), "assumed_decisions": unreviewed})
+
+
+def answer_blocks(config: dict, plan) -> tuple[list[str], list[dict]]:
+    """One block of lines and one JSON record for each answer of `plan` that no turn applied yet.
+
+    `plan` is a plan name or the path of a Master Plan. A ledger that cannot be read raises, with exit
+    code 2. The prefix stands before every line of an answer, so none of them can read as a marker.
+    """
+    lines: list[str] = []
+    records: list[dict] = []
+    for ledger in find_ledgers(config, plan):
+        for record in pending_answers(ledger):
+            lines.append(f"New answer: {record['id']} ({record['kind']}, {answer_state(record)})")
+            lines += [f"  | {line}" for line in answer_text_lines(record)]
+            lines.append(f"  effect: {one_line(record['effect']) or 'none'}")
+            lines.append(f"  used by: {one_line(', '.join(record['used_by'])) or 'none'}")
+            records.append({key: record[key] for key in ("id", "kind", "status", "answer", "effect", "used_by")})
+    return lines, records
+
+
+def assumed_item_lines(state: dict) -> tuple[list[str], dict[str, list[str]]]:
+    """One line for each filed item whose questions --boundary answered, and the labels of each one by item id."""
+    assumed = {item_id: list(state["items"][item_id]["assumed"]) for item_id in sorted(state["items"])
+               if state["items"][item_id].get("assumed")}
+    return [f"Assumed answers of item {item_id}: {', '.join(labels)}" for item_id, labels in assumed.items()], assumed
+
+
+def waiting_report(config: dict, state: dict) -> tuple[list[str], dict]:
+    """The ledger lines and the assumed answers of a final message, with their JSON values."""
+    report = ledger_report(config, project_path(config, state["plan"]))
+    lines, assumed = assumed_item_lines(state)
+    return [*report.lines, *lines], {**report.values, "assumed_items": assumed}
+
+
+# ---------------------------------------------------------------------------
+# The checkout that holds the work
+#
+# `claude --bg` creates a run in the main checkout and works in a linked worktree. The state file
+# stays behind, and the plan rows change in the worktree. An --enter in the main checkout would read
+# the old rows and open a closed session again. `record_checkout`, `check_checkout` and
+# `work_checkout` read `run_id`, `plan` and `checkout` of a state and no other key, so they serve a
+# run state and a chain state.
+# ---------------------------------------------------------------------------
+
+
+def same_folder(left: Path, right: Path) -> bool:
+    """True when two paths name one folder, through case, slashes, links and junctions."""
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
+
+
+def home_folder(config: dict, path: Path) -> Path:
+    """The project folder of the checkout that holds the state file `path`.
+
+    The file stands two levels below the plans folder of its checkout. Where that place does not end
+    as the plans folder of this project does, such as a plans folder that all checkouts share, it is
+    the project folder of this call.
+    """
+    own = Path(config["_project_root"]).resolve()
+    plans = Path(config["_plans_dir"]).resolve()
+    holder = path.resolve().parent.parent
+    if not plans.is_relative_to(own):
+        return own
+    below = plans.relative_to(own)
+    folders = (holder, *holder.parents)
+    if len(below.parts) >= len(folders):
+        return own
+    home = folders[len(below.parts)]
+    return home if same_folder(home / below, holder) else own
+
+
+def recorded_folder(config: dict, state: dict) -> Path | None:
+    """The folder under the state key `checkout` while it still holds the plan, else None.
+
+    The folder of a removed worktree may be gone, or an empty rest of it may stand. A chain has no
+    plan before its design boundary, and a plan outside the project says nothing about the folder.
+    The configuration file shows the project there.
+    """
+    value = state.get("checkout")
+    if not value or not isinstance(value, str):
+        return None
+    return Path(value) if holds_plan(config, state, Path(value)) else None
+
+
+def holds_plan(config: dict, state: dict, folder: Path) -> bool:
+    """The test of `recorded_folder`, for any project folder."""
+    plan = state.get("plan")
+    if not plan or Path(plan).is_absolute():
+        own = Path(config["_project_root"]).resolve()
+        plan = Path(config["_planwise_root"]).resolve().relative_to(own) / "config.yaml"
+    return folder.is_dir() and (folder / plan).is_file()
+
+
+def compare_histories(first: list, second: list) -> str:
+    """Which of two histories went further: `same`, `first`, `second`, or `differ` when neither is the start of the other."""
+    shared = min(len(first), len(second))
+    if first[:shared] != second[:shared]:
+        return "differ"
+    if len(first) == len(second):
+        return "same"
+    return "first" if len(first) > shared else "second"
+
+
+def refuse_copies(kind: str, first: Path, second: Path) -> LoopExit:
+    """The refusal of two copies of one file that differ."""
+    return LoopExit(EXIT_USAGE, f"the {kind} {state_text(first)} and {state_text(second)} differ: "
+                                "keep the one that is right, and remove the other one")
+
+
+def history_of(path: Path, state: dict) -> list | None:
+    """The history of the state file `path`, or None when it is missing or no state file of the kind of `state`.
+
+    A file that stays unreadable is an error with exit code 2: nobody can tell how far it went.
+    """
+    try:
+        data = json.loads(_read_retrying(lambda place: place.read_text(encoding="utf-8"), path))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError as exc:
+        raise LoopExit(EXIT_STATE_FILE, f"the copy {state_text(path)} of the state file cannot be read, and it may "
+                                        f"have gone further: {one_line(exc)}")
+    if not isinstance(data, dict) or data.get("schema_version") != state.get("schema_version"):
+        return None
+    # A chain state has other keys, so a key counts only where `state` has it in the shape of a run state.
+    if any(isinstance(state.get(key), kind) and not isinstance(data.get(key), kind)
+           for key, kind in REQUIRED_KEYS.items()):
+        return None
+    return data["history"]
+
+
+def further_copy(config: dict, state: dict, path: Path, *, here: bool = False) -> Path | None:
+    """The copy of the state file `path` in another checkout whose history is ahead of `state`, or None.
+
+    Of several copies that are ahead, the furthest one counts, and two of them that differ are a refusal.
+    With `here` a copy that differs from `state` is a refusal too.
+    """
+    home, place = home_folder(config, path), path.resolve()
+    if not place.is_relative_to(home):  # a plans folder that all checkouts share
+        return None
+    main = main_checkout_root(home) or home
+    root = git_root(main)
+    furthest, rows = None, state["history"]
+    for folder in (main, *(worktree / main.relative_to(root) for worktree in linked_worktrees(root))):
+        copy = folder / place.relative_to(home)
+        theirs = history_of(copy, state)
+        if theirs is None:
+            continue
+        order = compare_histories(state["history"], theirs)
+        if order == "differ" and here:
+            raise refuse_copies("state files", path, copy)
+        if order != "second":
+            continue
+        order = compare_histories(rows, theirs)
+        if order == "differ":
+            raise refuse_copies("state files", furthest, copy)
+        if order == "second":
+            furthest, rows = copy, theirs
+    return furthest
+
+
+def open_state(config: dict, run: str | None, load: Callable[[Path], dict], *,
+               here: bool = False) -> tuple[Path, dict]:
+    """The path and the state behind a `--run` value, a bare id or a path: the copy that went furthest.
+
+    A state file that was committed and merged leaves an older copy behind, and the lookup finds the copy
+    of this checkout first. A call that went on with an older copy would make the two differ. `load`
+    reads and validates a file. A file that it refuses is an error, also when a good copy lies elsewhere.
+
+    A copy may already differ from the file that the lookup found, so that neither history is the start
+    of the other. With `here`, for `--resume --here`, that is a refusal. Every other call goes on with
+    the file that the lookup found.
+    """
+    path = resolve_state_path(config, run)
+    state = load(path)
+    further = further_copy(config, state, path, here=here)
+    return (path, state) if further is None else (further, load(further))
+
+
+def record_checkout(config: dict, state: dict, path: Path) -> None:
+    """Set or remove the state key `checkout`, in memory only.
+
+    A recorded folder that still holds the plan stays, whichever checkout the call comes from. The one
+    exception is the folder of a state file in an ordinary checkout, which only `--resume --here` records:
+    a call from another folder replaces it, because `claude --bg` enters there and then works in a new
+    worktree. In a linked worktree the bare run id finds the file from no other checkout, so the record stays.
+
+    With no record, a linked worktree is always named, also when it holds the state file: a merge can bring
+    a copy of the file to another checkout. The key is absent where the work lies beside the state file in
+    an ordinary checkout. A call from another folder on a state file in a linked worktree, such as a
+    `--stop` from the main checkout by path, says nothing about the work, so it records nothing.
+
+    A known limit: for a run of the main checkout, the key appears with the first saving call in the
+    worktree. A session that dies
+    before that call leaves no key, and it closed no session either.
+    """
+    own, home = Path(config["_project_root"]), home_folder(config, path)
+    folder = recorded_folder(config, state)
+    if folder is not None:
+        if same_folder(folder, home) and not same_folder(own, home) and main_checkout_root(home) is None:
+            state["checkout"] = state_text(own)
+        return
+    if same_folder(own, home) == (main_checkout_root(home) is not None):
+        state["checkout"] = state_text(own)
+    else:
+        state.pop("checkout", None)
+
+
+def check_checkout(config: dict, state: dict, path: Path, *, repeat: str) -> None:
+    """Refuse a call from a checkout that does not hold the work. `repeat` is the command to repeat there.
+
+    Without a recorded folder, only a state file in a linked worktree says where the work lies. An
+    older state file in the main checkout names no worktree, so it refuses nothing.
+    """
+    folder = recorded_folder(config, state)
+    if folder is None:
+        home = home_folder(config, path)
+        folder = home if main_checkout_root(home) is not None else None
+    if folder is None or same_folder(folder, Path(config["_project_root"])):
+        return
+    where = state_text(folder)
+    raise LoopExit(EXIT_USAGE, f"{REFUSE_OTHER_CHECKOUT}: the work of {state['run_id']} lies in {where}. "
+                               f"Repeat this command in that folder: {repeat}. "
+                               "A person who has merged its branch here can add --here to --resume.",
+                   refusal=REFUSE_OTHER_CHECKOUT, checkout=where, run=state["run_id"], state=state_text(path))
+
+
+def work_checkout(config: dict, state: dict, path: Path) -> str:
+    """The folder that holds the work, absolute, with forward slashes: the recorded one, else the home folder."""
+    return state_text(recorded_folder(config, state) or home_folder(config, path))
+
+
+def checkout_lines(config: dict, state: dict, path: Path) -> list[str]:
+    """The line of a final message that names the recorded folder, when it is not the one of the state file."""
+    folder = recorded_folder(config, state)
+    if folder is None or same_folder(folder, home_folder(config, path)):
+        return []
+    return [f"Checkout: {state_text(folder)}"]
+
+
+def state_target_here(config: dict, state: dict, path: Path) -> Path | None:
+    """The place in this checkout for a state file of a linked worktree, or None when it stays where it is.
+
+    It stays when it lies in this checkout, or in a plans folder that all checkouts share. It also stays
+    in an ordinary checkout: the bare run id finds it there from every linked worktree, and the removal
+    of a worktree must never delete the only copy.
+
+    A file that stands at the place already is an older copy when `state` goes on from its history.
+    Any other file there is a refusal.
+    """
+    home, place = home_folder(config, path), path.resolve()
+    target = Path(config["_plans_dir"]) / place.parent.name / place.name
+    if same_folder(Path(config["_project_root"]), home):
+        return None
+    if os.path.lexists(target):
+        rows = history_of(target, state)
+        if rows is None or compare_histories(state["history"], rows) not in ("same", "first"):
+            raise refuse_copies("state files", path, target)
+    return None if main_checkout_root(home) is None else target
+
+
+def move_state_here(config: dict, state: dict, path: Path) -> Path:
+    """Move the state file `path` of another linked worktree to this checkout.
+
+    Return the place to save to and to print. Call it after the last change of `state`: a moved file holds
+    `state` already. When the file stays where it is, the function returns `path` and writes nothing. When the
+    old file cannot be deleted, the target gets its old bytes back, or goes away again. The function takes
+    the name of the folder from `path`, so it serves a run state and a chain state.
+    """
+    target = state_target_here(config, state, path)
+    if target is None:
+        return path
+    old = target.read_bytes().decode("utf-8") if target.exists() else None
+    new_folder = not target.parent.exists()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    save_state(target, state)
+    try:
+        remove_retrying(path)
+    except OSError as exc:
+        reason = f"the state file {state_text(path)} could not be deleted after its copy, so it stays the one: {exc}"
+        try:
+            if old is None:
+                remove_retrying(target)
+            else:
+                write_text_atomic(target, old)
+        except OSError as second:
+            reason += f". Remove the copy {state_text(target)} by hand: {second}"
+        if new_folder:
+            with contextlib.suppress(OSError):  # an empty folder does no harm
+                target.parent.rmdir()
+        raise LoopExit(EXIT_USAGE, one_line(reason))
+    return target
+
+
+def worked_elsewhere(config: dict, state: dict, path: Path) -> bool:
+    """True when the work lay in another folder than this one, also when that folder is gone."""
+    value = state.get("checkout")
+    last = Path(value) if value and isinstance(value, str) else home_folder(config, path)
+    return not same_folder(last, Path(config["_project_root"]))
+
+
+def take_baseline(config: dict, state: dict, path: Path) -> None:
+    """Take `git_baseline` in this checkout. Name its folder, except an ordinary checkout that holds the state file.
+
+    When git cannot run, the baseline and its folder stay as they are.
+    """
+    baseline = dirty_baseline(config)
+    if baseline is None:
+        return
+    state["git_baseline"] = baseline
+    own = Path(config["_project_root"])
+    if same_folder(own, home_folder(config, path)) and main_checkout_root(own) is None:
+        state.pop("baseline_checkout", None)
+    else:
+        state["baseline_checkout"] = state_text(own)
+
+
+def renew_baseline(config: dict, state: dict, path: Path, *, moved: bool = False) -> bool:
+    """Take the baseline again when it says nothing about the work that goes on here. True when it did.
+
+    That is so when `--here` moved the work from another folder to this one, and when the folder of the
+    baseline is another one that no longer holds the plan. `path` is the place of the state file after the call.
+    """
+    value = state.get("baseline_checkout")
+    folder = Path(value) if value and isinstance(value, str) else home_folder(config, path)
+    gone = not same_folder(folder, Path(config["_project_root"])) and not holds_plan(config, state, folder)
+    if not (moved or gone):
+        return False
+    state["git_baseline"] = {}  # without git, no path of the other folder may count here
+    take_baseline(config, state, path)
+    return True
+
+
+def loop_run_for_here(config: dict, work: Path, loop_id: str) -> tuple[Path, Path | None]:
+    """The run file of the loop, and the path to copy it to, or None when this checkout finds it as it is.
+
+    A loop run file is never committed, so a merge does not bring it. When this checkout and `work`, the
+    recorded one, both hold it, the copy that went further wins, and the one of `work` when both are the
+    same. Two copies that differ are a refusal.
+    """
+    folder, name = Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME, f"{loop_id}.json"
+    own, place = Path(config["_project_root"]).resolve(), folder.resolve()
+    if place.is_relative_to(own) and not same_folder(work, own):
+        theirs, ours = work / place.relative_to(own) / name, folder / name
+        if theirs.is_file():
+            order = compare_histories(load_run(ours)["history"], load_run(theirs)["history"]) if ours.is_file() else None
+            if order == "differ":
+                raise refuse_copies("loop run files", ours, theirs)
+            return (ours, None) if order == "first" else (theirs, ours)
+    found = state_file(folder, name)
+    if found.is_file():
+        return found, None
+    raise LoopExit(EXIT_USAGE, f"--here needs the run file of loop {loop_id}: copy {name} from the checkout that ran "
+                               f"the loop to {state_text(folder / name)}")
 
 
 # ---------------------------------------------------------------------------
@@ -663,38 +1198,136 @@ def cites_item(token: str, item_id: str) -> bool:
     return token == item_id or (_BACKLOG_ID_TOKEN_RE.match(token) is not None and same_id(token, item_id))
 
 
-def uncommitted_paths(config: dict) -> list[str]:
-    """Every path `git status` reports in the project; raises on a git failure."""
+def uncommitted_paths(config: dict) -> dict[str, str]:
+    """Every path `git status` reports, from the root of the repository, each with its name before a rename.
+
+    A path that was not renamed stands with its own name. Raises on a git failure.
+    """
     root = Path(config["_project_root"])
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            ["git", "-C", str(root), "-c", "status.renames=true", "status", "--porcelain", "-z",
+             "--untracked-files=all"],
+            capture_output=True, check=False,  # bytes: a text read would change a line break in a file name
         )
     except OSError as exc:
         raise LoopExit(EXIT_USAGE, f"git status could not start: {exc}")
     if done.returncode != 0:
-        raise LoopExit(EXIT_USAGE, f"git status failed in {root.as_posix()}: {done.stderr.strip()}")
-    paths = []
-    for line in done.stdout.splitlines():
-        if line.strip():
-            entry = line[3:]
-            paths.append(entry.split(" -> ", 1)[-1].strip('"'))
+        raise LoopExit(EXIT_USAGE, f"git status failed in {root.as_posix()}: "
+                                   f"{done.stderr.decode('utf-8', 'replace').strip()}")
+    paths = {}
+    fields = iter(done.stdout.decode("utf-8", "replace").split("\0"))
+    for field in fields:
+        if field:
+            # `XY path`. After a rename or a copy, the next field is the old name.
+            paths[field[3:]] = next(fields) if {"R", "C"} & set(field[:2]) else field[3:]
     return paths
 
 
 def path_digest(config: dict, rel: str) -> str:
-    """The sha256 of a project file's bytes, or `absent` for a deleted path."""
+    """The sha256 of the bytes of a path that `git status` printed, or `absent` for a deleted path."""
     try:
-        return hashlib.sha256((Path(config["_project_root"]) / rel).read_bytes()).hexdigest()
+        return hashlib.sha256((repository_root(config) / rel).read_bytes()).hexdigest()
     except OSError:
         return "absent"
 
 
+def repository_root(config: dict) -> Path:
+    """The folder that `git status` prints its paths from: the nearest one upward that holds `.git`.
+
+    Outside git it is the project folder. Reads files only, and runs no git process.
+    """
+    return git_root(Path(config["_project_root"]).resolve())
+
+
+def git_root(project: Path) -> Path:
+    """`repository_root` for any project folder."""
+    return next((folder for folder in (project, *project.parents) if (folder / ".git").exists()), project)
+
+
 def run_file_prefixes(config: dict) -> tuple[str, ...]:
-    """The project-relative folders of the run state files and the loop run files."""
-    return (rel_text(config, runs_dir_of(config)) + "/",
-            rel_text(config, Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME) + "/")
+    """The folders of the run state files, the loop run files and the decision ledgers, as `git status` prints them."""
+    root = repository_root(config)
+    folders = [folder.resolve() for folder in (runs_dir_of(config), Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME,
+                                               Path(config["_plans_dir"]) / PLAN_DECISIONS_DIRNAME)]
+    return tuple((folder.relative_to(root) if folder.is_relative_to(root) else folder).as_posix() + "/"
+                 for folder in folders)
+
+
+def held_paths_of(config: dict, state: dict) -> list[str]:
+    """The held paths of the open and the rejected gates of this plan, relative to the project folder.
+
+    A ledger that cannot be read raises, with exit code 2.
+    """
+    found: list[str] = []
+    for ledger in find_ledgers(config, project_path(config, state["plan"])):
+        for record in ledger.data["records"]:
+            if is_holding(record):
+                found += [text.strip().replace("\\", "/") for text in record["held_paths"]]
+    return found
+
+
+def held_entry(config: dict, text: str) -> str | None:
+    """A held path as the ledger holds it, brought into the project folder, or None when it covers nothing there.
+
+    An absolute path inside the project or its repository becomes relative to the project folder, on
+    Windows without regard to case. A leading slash that leads to no place in the repository stands for
+    the project folder. The slash at the end stays, because it marks a folder.
+    """
+    if not text.strip():
+        return None
+    end = "/" if text.endswith("/") else ""
+    spellings = (Path(config["_project_root"]).resolve(), Path(config["_project_root"]))  # a link can lead there
+    project = spellings[0].as_posix().rstrip("/")
+    absolute = text.startswith("/") or Path(text).is_absolute()
+    full = posixpath.normpath(text if absolute else posixpath.join(project, text))
+
+    def lies_below(root: str) -> bool:
+        return os.path.normcase(f"{full}/").startswith(os.path.normcase(f"{root}/"))
+
+    for root in (folder.as_posix().rstrip("/") for folder in spellings):
+        if lies_below(root):
+            return (full[len(root) + 1:] or ".") + end
+    for folder in spellings if absolute else ():
+        if lies_below(git_root(folder).as_posix().rstrip("/")):
+            return os.path.relpath(full, folder).replace(os.sep, "/") + end
+    if text.startswith("/"):
+        return (full.lstrip("/") or ".") + end
+    # The slash makes a Windows path absolute for posixpath too.
+    return None if absolute else posixpath.relpath(f"/{full}", f"/{project}") + end
+
+
+def is_held_path(config: dict, names: tuple[str, str], held: list[str]) -> bool:
+    """Whether a held path covers one of `names`, a pair of `uncommitted_paths`: a renamed file stays held.
+
+    A held path is relative to the project folder, and `git status` prints from the root of the
+    repository. Both are compared in the project folder, so its own path never reads as a pattern.
+    """
+    project = "/" + Path(config["_project_root"]).resolve().as_posix()
+    paths = [posixpath.relpath("/" + (repository_root(config) / name).as_posix(), project) for name in set(names)]
+    entries = (held_entry(config, text) for text in held)
+    return any(entry is not None and covers(entry, path) for entry in entries for path in paths)
+
+
+def held_path_lines(config: dict, held: list[str]) -> list[str]:
+    """One line for each uncommitted path that a gate holds, whatever the baseline says about it.
+
+    Without a held path it starts no git process. A git failure gives one `note:` line, because
+    these lines only inform.
+    """
+    if not held:
+        return []
+    try:
+        dirty = uncommitted_paths(config)
+    except LoopExit as exc:
+        return [f"note: the held paths were not checked: {one_line(exc.message)}"]
+    return [f"Held path, not committed: {path_line(names[0])}" for names in dirty.items()
+            if is_held_path(config, names, held)]
+
+
+def path_line(rel: str) -> str:
+    """A path on one printed line. A file name can hold a line break on Linux."""
+    return _LINE_BREAK_RE.sub(" ", rel)
 
 
 def dirty_baseline(config: dict) -> dict[str, str] | None:
@@ -707,15 +1340,34 @@ def dirty_baseline(config: dict) -> dict[str, str] | None:
     return {rel: path_digest(config, rel) for rel in dirty if not rel.startswith(prefixes)}
 
 
-def new_dirty_paths(config: dict, state: dict) -> list[str]:
+def new_dirty_paths(config: dict, state: dict, *, held: list[str]) -> list[str]:
     """Dirty paths that are new since the baseline, or whose bytes changed since it.
 
-    The run state files and the loop run files never count. Raises on a git failure.
+    The run state files, the loop run files, the decision ledgers and the held paths never count.
+    Raises on a git failure.
     """
     baseline = state.get("git_baseline") or {}
     prefixes = run_file_prefixes(config)
-    return [rel for rel in uncommitted_paths(config)
-            if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
+    return [rel for rel, old in uncommitted_paths(config).items()
+            if not rel.startswith(prefixes) and not is_held_path(config, (rel, old), held)
+            and not in_baseline(config, baseline, rel)]
+
+
+def in_baseline(config: dict, baseline: dict, rel: str) -> bool:
+    """Whether the path stands in the baseline with the bytes that it has now.
+
+    An older script looked for each file in a wrong place in two cases, and stored `absent` for it: in a
+    project in a subfolder of its repository, and under a name that git had escaped, such as
+    `caf\\303\\251.txt`. There `absent` counts as no change. The cost is small: in such a project, a file
+    that was deleted at the baseline and comes back is not listed.
+    """
+    stored = baseline.get(rel)
+    blind = repository_root(config) != Path(config["_project_root"]).resolve()
+    if stored is None:
+        escaped = "".join(_GIT_ESCAPES.get(byte) or (chr(byte) if 32 <= byte < 127 else f"\\{byte:03o}")
+                          for byte in rel.encode("utf-8")).strip('"')  # that script cut the quotes off both ends
+        stored, blind = baseline.get(escaped), blind or escaped != rel
+    return stored == path_digest(config, rel) or (blind and stored == "absent")
 
 
 def require_master(config: dict, state: dict) -> Path:
@@ -724,6 +1376,47 @@ def require_master(config: dict, state: dict) -> Path:
     if not master.is_file():
         raise AutoRunStop(STOP_MASTER_PLAN_MISSING, f"Master Plan not found: {state['plan']}")
     return master
+
+
+def read_held(config: dict, master: Path) -> tuple[HeldState, list[str]]:
+    """What the gates of the plan hold, and one line to print for each warning of that reading.
+
+    A ledger that cannot be read raises, with exit code 2: it may hold a gate, so no caller goes on.
+    """
+    held = held_state(master.parent, config)
+    return held, list(held.warnings)
+
+
+def holding_gates(held: HeldState) -> list[str]:
+    """The id of each gate that holds work, once, in the order of their numbers."""
+    return in_id_order(gate for gates in held.nodes.values() for gate in gates)
+
+
+def open_gate_ids(config: dict, master: Path) -> list[str]:
+    """The id of each open or rejected gate of the plan, also one whose work is all complete.
+
+    A ledger that cannot be read raises, with exit code 2.
+    """
+    return in_id_order(record["id"] for record in waiting_gates(find_ledgers(config, master)))
+
+
+def parked_problem(master: Path, session: str, held: HeldState) -> tuple[str, list[str], list[str]] | None:
+    """Why the session cannot close PARKED, with its runnable and its waiting tasks, or None when it can.
+
+    It can when no task can run or waits for one that can, and a gate holds an open task or the end
+    of the session. `held.nodes` never holds a complete node.
+    """
+    try:
+        tasks = runnable_tasks(load_graph(master.parent), session, set(held.nodes))
+    except KeyError:
+        return f"the plan files hold no session {session}", [], []
+    if tasks.runnable or tasks.waiting:
+        return (f"{session} still has work that no gate holds: runnable {', '.join(tasks.runnable) or 'none'}; "
+                f"waiting {', '.join(tasks.waiting) or 'none'}"), tasks.runnable, tasks.waiting
+    if tasks.held or f"{session}-END" in held.nodes:
+        return None
+    return (f"every task of {session} is complete and no gate holds its end. Close the session with "
+            "--outcome=COMPLETE"), [], []
 
 
 def first_line(lines: list[str]) -> str:
@@ -786,8 +1479,14 @@ def cmd_init(args, config: dict) -> int:
                    f"(phase {state['phase']}); resume it with {resume_command(state)}")
         raise LoopExit(EXIT_USAGE, message, refusal=REFUSE_OPEN_RUN, run=state["run_id"],
                        state=state_text(path), resume=resume_command(state))
-    resolved = first_open_session(master, Path(config["_project_root"]))
+    held, held_notes = read_held(config, master)
+    resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
     head = first_line(resolved)
+    if head.startswith("NEXT_HELD:"):
+        report = ledger_report(config, master)
+        # The refusal is the last text line here. No run state exists, so no assumed answer does either.
+        return print_refusal([*held_notes, *resolved[1:], *report.lines], STOP_PARKED_GATES, head,
+                             gates=holding_gates(held), **report.values, assumed_items={})
     if head == "NEXT: none":
         raise LoopExit(EXIT_USAGE, f"{STOP_PLAN_COMPLETE}: {plan} has no open session", refusal=STOP_PLAN_COMPLETE)
     if head.startswith("NEXT_UNSCAFFOLDED:"):
@@ -832,11 +1531,13 @@ def cmd_init(args, config: dict) -> int:
         "items": {},
         "loop_candidates": [],
         "stop": None,
-        "git_baseline": dirty_baseline(config) or {},
+        "git_baseline": {},
         "history": [],
     }
     add_history(state, "init", head)
     try:
+        take_baseline(config, state, path)
+        record_checkout(config, state, path)
         save_state(path, state)
     except BaseException:
         # allocate_run_path claimed an empty file. Remove it, so --status never lists it as unreadable.
@@ -845,15 +1546,17 @@ def cmd_init(args, config: dict) -> int:
         raise
     land_setting = get_auto_run_land(config)
     questions_setting = get_auto_run_questions(config)
-    lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes,
+    decisions_setting = get_auto_run_decisions(config)
+    lines = [f"Auto run {run_id} for {plan}", *resolved, *held_notes, *warnings, *notes,
              f"Land at done: context.auto_run_land is {land_setting}",
              f"Unattended questions: {questions_setting}",
+             f"Decisions: {decisions_setting}",
              "Plan size: " + ("not recorded" if size is None else
                               f"{size['sessions']} sessions, {size['tasks']} tasks, route {size['route']}"),
              marker(state, path)]
     emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
                  "notes": notes, "prompts_denied": bool(args.prompts_denied), "auto_run_land": land_setting,
-                 "questions": questions_setting, "plan_size": size})
+                 "questions": questions_setting, "decisions": decisions_setting, "plan_size": size})
     return EXIT_OK
 
 
@@ -884,22 +1587,40 @@ def reconcile_loop(config: dict, state: dict) -> list[str]:
 
 
 def cmd_enter(args, config: dict) -> int:
-    path = resolve_state_path(config, args.run)
-    state = load_state(path)
+    path, state = open_state(config, args.run, load_state)
     if state["phase"] == "done":
         # A finished run is the normal end, not a stop: exit 0 on the done marker, write nothing.
-        emit([f"Run {state['run_id']} has ended: {state['plan']} is complete", marker(state, path)],
-             {**base_payload(state, path), "stop": (state.get("stop") or {}).get("reason")})
+        waiting, values = waiting_report(config, state)
+        emit([f"Run {state['run_id']} has ended: {state['plan']} is complete", *checkout_lines(config, state, path),
+              *waiting, marker(state, path)],
+             {**base_payload(state, path), "stop": (state.get("stop") or {}).get("reason"), **values})
         return EXIT_OK
+    check_checkout(config, state, path, repeat=f"auto_run.py --enter --run {state['run_id']}")
+    held_paths = held_paths_of(config, state)
+    renewed = renew_baseline(config, state, path)
+    record_checkout(config, state, path)
+    decisions = get_auto_run_decisions(config)
     notes: list[str] = []
     # A run stopped during its backlog phase still holds the loop: reconcile it first.
     if state["phase"] == "backlog" or state["current"].get("loop_run"):
-        dirty = new_dirty_paths(config, state)
+        dirty = new_dirty_paths(config, state, held=held_paths)
         if dirty:
-            lines = [f"{REFUSE_UNCOMMITTED}: commit the backlog phase's changes, then run --enter again", *dirty]
+            lines = [f"{REFUSE_UNCOMMITTED}: commit the backlog phase's changes, then run --enter again",
+                     *map(path_line, dirty),
+                     *held_path_lines(config, held_paths)]
             emit(lines, {**base_payload(state, path), "error": REFUSE_UNCOMMITTED, "paths": dirty})
             return EXIT_UNCOMMITTED
-        notes = reconcile_loop(config, state)
+        try:
+            notes = reconcile_loop(config, state)
+        except LoopExit as exc:
+            if renewed and "loop_state" in exc.extra:  # the loop has not ended, and it goes on from here
+                # Without this save, the next --enter would take a later baseline and miss what the loop leaves.
+                saved = load_state(path)
+                saved.pop("baseline_checkout", None)
+                saved.update((key, state[key]) for key in ("git_baseline", "baseline_checkout") if key in state)
+                save_state(path, saved)
+            raise
+    notes += held_path_lines(config, held_paths)
     if state["phase"] == "stopped":
         notes.append(f"resuming after stop {(state.get('stop') or {}).get('reason')}")
         state["stop"] = None
@@ -909,6 +1630,7 @@ def cmd_enter(args, config: dict) -> int:
     # may already have marked the plan row COMPLETE, and the attempt's items are not yet filed.
     open_session = state["current"].get("session")
     resuming = bool(open_session) and attempt_is_open(state, open_session)
+    plan_notes: list[str] = []  # what the held state and the resolver say; a stop prints them too
 
     try:
         blocking = [item for item, rec in state["items"].items() if rec.get("blocks_session") and not rec.get("closed")]
@@ -919,20 +1641,29 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_ITEM_CAP, f"{state['counters']['items_filed']} items filed, cap "
                                              f"{state['caps']['max_items']}")
         if resuming:
-            return resume_attempt(state, path, open_session, notes)
+            return resume_attempt(state, path, open_session, notes, decisions=decisions, config=config)
         master = require_master(config, state)
-        resolved = first_open_session(master, Path(config["_project_root"]))
+        held, plan_notes = read_held(config, master)
+        open_gates = open_gate_ids(config, master)
+        resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
         head = first_line(resolved)
-        notes += resolved[1:]
+        plan_notes += resolved[1:]
+        notes += plan_notes
+        # Before every other reading: a plan with held work is never a finished one.
+        if head.startswith("NEXT_HELD:"):
+            raise AutoRunStop(STOP_PARKED_GATES, head, gates=holding_gates(held))
         if head == "NEXT: none" or is_complete(master_status(master)):
             # A finished plan is the run's normal end, as in --boundary: phase done, exit 0.
-            lines = [*notes, end_plan_complete(state, "enter")]
+            lines = [*notes, f"Decisions: {decisions}", end_plan_complete(state, "enter", open_gates=open_gates)]
             add_history(state, "enter", f"plan complete: {state['plan']}")
             land, land_lines = land_at_done(config, state)
             save_state(path, state)
-            emit([*lines, *stop_summary(state, path, resume=False), *land_lines, marker(state, path)],
+            waiting, values = waiting_report(config, state)
+            emit([*lines, *stop_summary(state, path, resume=False, config=config), *waiting, *land_lines,
+                  marker(state, path)],
                  {**base_payload(state, path), "stop": state["stop"]["reason"],
-                  "open_items": state["stop"]["open_items"], "land": land, "next": head})
+                  "open_items": state["stop"]["open_items"], "land": land, "next": head,
+                  "decisions": decisions, **values})
             return EXIT_OK
         if awaits_user(master_status(master)):
             raise AutoRunStop(STOP_PLAN_AWAITING_USER, f"Master Plan status: {master_status(master)}")
@@ -945,7 +1676,8 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_SESSION_CAP, f"{len(state['sessions'])} sessions entered, cap "
                                                 f"{state['caps']['max_sessions']}")
     except AutoRunStop as stop:
-        return refuse(state, path, "enter", stop)
+        stop.notes = plan_notes
+        return refuse(state, path, "enter", stop, config=config)
 
     record = state["sessions"].setdefault(session, {
         "attempts": 0, "incomplete": 0, "outcome": None, "candidates": 0, "admitted": 0,
@@ -964,10 +1696,10 @@ def cmd_enter(args, config: dict) -> int:
         "next": None,
     }
     add_history(state, "enter", f"{session} attempt {record['attempts']}")
-    return finish_enter(state, path, session, notes, resume)
+    return finish_enter(state, path, session, notes, resume, decisions=decisions, config=config)
 
 
-def resume_attempt(state: dict, path: Path, session: str, notes: list[str]) -> int:
+def resume_attempt(state: dict, path: Path, session: str, notes: list[str], *, decisions: str, config: dict) -> int:
     """Resume the open attempt of `session` after a stop or a CHECKPOINT.
 
     The attempt keeps its number, its backlog snapshot and its pending admissions: the history
@@ -982,23 +1714,29 @@ def resume_attempt(state: dict, path: Path, session: str, notes: list[str]) -> i
     state["current"]["loop_run"] = None
     state["current"]["next"] = None
     add_history(state, "enter", f"{session} resume attempt {record['attempts']}")
-    return finish_enter(state, path, session, notes, True)
+    return finish_enter(state, path, session, notes, True, decisions=decisions, config=config)
 
 
-def finish_enter(state: dict, path: Path, session: str, notes: list[str], resume: bool) -> int:
-    """Save the entered attempt and print its lines, the Filing status and the JSON line."""
+def finish_enter(state: dict, path: Path, session: str, notes: list[str], resume: bool, *, decisions: str,
+                 config: dict) -> int:
+    """Save the entered attempt and print the new answers, its lines, the decisions setting, the Filing status and the
+    JSON line. The answers are read before the save, so a ledger that cannot be read leaves the state file as it is.
+    """
+    new_answers, answers = answer_blocks(config, project_path(config, state["plan"]))
     save_state(path, state)
     record = state["sessions"][session]
     current = state["current"]
     filing = "done" if filing_ran(state, session) else "pending"
-    lines = [*notes, f"Orchestration: {current['orchestration']}", f"Owner token: {current['owner_token']}",
-             f"Resume: {'yes' if resume else 'no'}", f"Attempt: {record['attempts']}", f"Filing: {filing}"]
+    lines = [*notes, *new_answers, f"Orchestration: {current['orchestration']}", f"Owner token: {current['owner_token']}",
+             f"Resume: {'yes' if resume else 'no'}", f"Attempt: {record['attempts']}",
+             f"Decisions: {decisions}", f"Filing: {filing}"]
     # After filing the blocks are in the candidates file, and --boundary has yet to mark the rows.
     if filing == "pending":
         lines += loop_candidate_lines(state, session)
     emit(lines, {**base_payload(state, path), "session": session, "orchestration": current["orchestration"],
                  "owner_token": current["owner_token"], "resume": resume, "attempt": record["attempts"],
-                 "backlog_snapshot": len(current.get("backlog_snapshot") or []), "filing": filing})
+                 "backlog_snapshot": len(current.get("backlog_snapshot") or []), "filing": filing,
+                 "decisions": decisions, "answers": answers})
     return EXIT_OK
 
 
@@ -1009,9 +1747,10 @@ def _opens(row: dict, session: str) -> bool:
 
 
 def _closes(row: dict, session: str) -> bool:
-    """A --boundary row that closes the session's attempt: COMPLETE or INCOMPLETE only."""
+    """A --boundary row that closes the session's attempt: COMPLETE, INCOMPLETE or PARKED, never CHECKPOINT."""
     detail = str(row.get("detail", ""))
-    return row.get("event") == "boundary" and detail.startswith((f"{session} COMPLETE ", f"{session} INCOMPLETE "))
+    return row.get("event") == "boundary" and detail.startswith(
+        tuple(f"{session} {outcome} " for outcome in CLOSING_OUTCOMES))
 
 
 def attempt_opening_row(state: dict, session: str) -> int | None:
@@ -1050,8 +1789,9 @@ def close_counted(state: dict, session: str) -> bool:
     """True when an earlier --boundary of the open attempt already counted its close.
 
     A --boundary that stops on a failed loop start has already added the close to
-    `sessions_closed` or `incomplete` and recorded the items. Its stop row stays in the
-    history after a resuming --enter clears the stop record, so the retry counts the close once.
+    `sessions_closed` or `incomplete`, or to neither for PARKED, and recorded the items. Its stop
+    row stays in the history after a resuming --enter clears the stop record, so the retry counts
+    the close once.
     """
     opening = attempt_opening_row(state, session)
     if opening is None:
@@ -1061,22 +1801,28 @@ def close_counted(state: dict, session: str) -> bool:
                for row in state["history"][opening + 1:])
 
 
-_COUNTED_AS_RE = re.compile(r" \(counted (COMPLETE|INCOMPLETE)\)\Z")
+_COUNTED_AS_RE = re.compile(rf" \(counted ({'|'.join(CLOSING_OUTCOMES)})\)\Z")
 
 
 def counted_as(state: dict, session: str) -> str | None:
-    """The outcome the open attempt's last failed loop start counted, or None.
+    """The outcome that the open attempt's last counted close holds, or None.
 
-    The stop row's detail ends "(counted COMPLETE)" or "(counted INCOMPLETE)". A row written
+    The stop row's detail ends "(counted COMPLETE)", "(counted INCOMPLETE)" or "(counted PARKED)".
+    PARKED adds to no counter, so a retry with another outcome takes nothing back. A row written
     before the outcome was recorded has no such ending, and reads None: the retry then counts
-    the close once and moves nothing.
+    the close once and moves nothing. A retry that stops as the second INCOMPLETE has already
+    moved the count, so its stop row reads INCOMPLETE.
     """
     opening = attempt_opening_row(state, session)
     if opening is None:
         return None
     for row in reversed(state["history"][opening + 1:]):
         detail = str(row.get("detail", ""))
-        if row.get("event") == "stop:boundary" and detail.startswith(f"{STOP_LOOP_START_FAILED}: "):
+        if row.get("event") != "stop:boundary":
+            continue
+        if detail.startswith(f"{STOP_INCOMPLETE_TWICE}: "):
+            return "INCOMPLETE"
+        if detail.startswith(f"{STOP_LOOP_START_FAILED}: "):
             found = _COUNTED_AS_RE.search(detail)
             return found.group(1) if found else None
     return None
@@ -1105,8 +1851,8 @@ def admitted_this_attempt(state: dict, session: str) -> int:
 
 
 def cmd_admit(args, config: dict) -> int:
-    path = resolve_state_path(config, args.run)
-    state = load_state(path)
+    path, state = open_state(config, args.run, load_state)
+    record_checkout(config, state, path)
     if args.count is None or args.count < 0:
         raise LoopExit(EXIT_USAGE, "--admit needs --count N (N at least 0)")
     session = state["current"].get("session")
@@ -1126,7 +1872,7 @@ def cmd_admit(args, config: dict) -> int:
         if state["caps"]["max_items"] > 0 and total > state["caps"]["max_items"]:
             raise AutoRunStop(STOP_ITEM_CAP, f"{total} items for the run, cap {state['caps']['max_items']}")
     except AutoRunStop as stop:
-        return refuse(state, path, "admit", stop)
+        return refuse(state, path, "admit", stop, config=config)
     record["admitted"] += args.count
     add_history(state, "admit", f"{session} count {args.count}")
     save_state(path, state)
@@ -1205,14 +1951,30 @@ def start_loop(config: dict, args, state: dict, filed: list[str]) -> tuple[str |
 
 
 def cmd_boundary(args, config: dict) -> int:
-    path = resolve_state_path(config, args.run)
-    state = load_state(path)
+    path, state = open_state(config, args.run, load_state)
+    record_checkout(config, state, path)
     if args.outcome is None:
-        raise LoopExit(EXIT_USAGE, "--boundary needs --outcome=COMPLETE, --outcome=INCOMPLETE or --outcome=CHECKPOINT")
+        raise LoopExit(EXIT_USAGE, "--boundary needs --outcome=COMPLETE, --outcome=INCOMPLETE, --outcome=PARKED "
+                                   "or --outcome=CHECKPOINT")
     session = state["current"].get("session")
     retry = state["phase"] == "stopped" and (state.get("stop") or {}).get("reason") in BOUNDARY_RETRY_STOPS
-    if not session or (state["phase"] != "run" and not retry):
+    # A closed attempt was counted already. A stop that a retry repairs leaves its attempt open.
+    if not session or (state["phase"] != "run" and not retry) or not attempt_is_open(state, session):
         raise LoopExit(EXIT_USAGE, "--boundary needs an entered session in phase run: run --enter first")
+    plan_notes: list[str] = []  # what the held state and the resolver say; a stop prints them too
+    if args.outcome != "CHECKPOINT":
+        # Before the first change of the state and the first side effect. An error after the answers were
+        # written or the loop was started would leave no record of them.
+        try:
+            master = require_master(config, state)
+        except AutoRunStop as stop:
+            return refuse(state, path, "boundary", stop, config=config)
+        held, plan_notes = read_held(config, master)
+        open_gates = open_gate_ids(config, master)
+        problem = parked_problem(master, session, held) if args.outcome == "PARKED" else None
+        if problem is not None:
+            message, runnable, waiting = problem
+            return print_refusal(plan_notes, REFUSE_PARKED_CAN_RUN, message, runnable=runnable, waiting=waiting)
     # Only a failed loop start comes after the session and its items were counted. Read it from
     # the attempt's history, not from the stop record, which a resuming --enter clears.
     counted = close_counted(state, session)
@@ -1233,6 +1995,8 @@ def cmd_boundary(args, config: dict) -> int:
              {**base_payload(state, path), "session": session, "outcome": "CHECKPOINT", "filed": []})
         return EXIT_OK
 
+    lines += plan_notes
+    settled = False  # True once the close stands, and only the next session is left to resolve
     try:
         items = backlog_items(config)
         snapshot = set(state["current"].get("backlog_snapshot") or [])
@@ -1288,7 +2052,7 @@ def cmd_boundary(args, config: dict) -> int:
                               f"filed item(s) {', '.join(unanswered)} hold unanswered questions; "
                               f"answer them, then resume", items=unanswered)
         # A retry that names the outcome the earlier boundary counted adds 0. A retry that
-        # names the other outcome takes the earlier count back and counts its own.
+        # names another outcome takes the earlier count back and counts its own. PARKED counts nothing.
         moved = earlier is not None and earlier != args.outcome
         if moved and earlier == "COMPLETE":
             state["counters"]["sessions_closed"] = max(0, state["counters"]["sessions_closed"] - 1)
@@ -1297,7 +2061,7 @@ def cmd_boundary(args, config: dict) -> int:
         adds = 0 if counted and not moved else 1
         # The second INCOMPLETE stops before the session's items are recorded, so no
         # item the loop never ran can block every resume.
-        if args.outcome != "COMPLETE":
+        if args.outcome == "INCOMPLETE":
             record["incomplete"] += adds
             if record["incomplete"] >= 2:
                 raise AutoRunStop(STOP_INCOMPLETE_TWICE, f"{session} closed INCOMPLETE twice")
@@ -1337,6 +2101,7 @@ def cmd_boundary(args, config: dict) -> int:
                     not_assumed[item_id] = "; ".join(left_open)
                     lines.append(f"Not assumed: {item_id}: {not_assumed[item_id]}")
 
+        closing_row = f"{session} {args.outcome} filed {len(filed)} retired {len(retired)}"
         loop_id = None
         if filed:
             try:
@@ -1355,18 +2120,21 @@ def cmd_boundary(args, config: dict) -> int:
                 state["items"][item_id]["loop_run"] = loop_id
             state["phase"] = "backlog"
             # The backlog phase is judged against the tree as it stood when the loop started.
-            baseline = dirty_baseline(config)
-            if baseline is not None:
-                state["git_baseline"] = baseline
+            take_baseline(config, state, path)
             lines.append(f"Loop run {loop_id} started over {len(filed)} item(s)")
             next_line = None
         else:
-            master = require_master(config, state)
+            settled = True
+            require_master(config, state)  # a file that vanished since the look above is no finished plan
             status = master_status(master)
-            resolved = first_open_session(master, Path(config["_project_root"]))
+            resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
             next_line = first_line(resolved)
+            plan_notes += resolved[1:]
+            # Before every other reading: a plan with held work is never a finished one.
+            if next_line.startswith("NEXT_HELD:"):
+                raise AutoRunStop(STOP_PARKED_GATES, next_line, gates=holding_gates(held))
             if is_complete(status) or next_line == "NEXT: none":
-                lines.append(end_plan_complete(state, "boundary"))
+                lines.append(end_plan_complete(state, "boundary", open_gates=open_gates))
             elif awaits_user(status):
                 raise AutoRunStop(STOP_PLAN_AWAITING_USER, f"Master Plan status: {status}")
             elif next_line.startswith("NEXT_UNSCAFFOLDED:"):
@@ -1375,25 +2143,29 @@ def cmd_boundary(args, config: dict) -> int:
                 lines += resolved
         state["current"]["next"] = next_line
     except AutoRunStop as stop:
-        return refuse(state, path, "boundary", stop)
+        # The close was counted, so its row goes first and the next --enter does not open the session again.
+        if settled:
+            add_history(state, "boundary", closing_row)
+        stop.notes = plan_notes
+        return refuse(state, path, "boundary", stop, config=config)
 
-    add_history(state, "boundary", f"{session} {args.outcome} filed {len(filed)} retired {len(retired)}")
+    add_history(state, "boundary", closing_row)
     land, land_lines = land_at_done(config, state) if state["phase"] == "done" else (None, [])
     save_state(path, state)
     payload = {**base_payload(state, path), "session": session, "outcome": args.outcome, "filed": filed,
                "retired": retired, "candidates": candidates, "loop_run": loop_id, "next": next_line,
                "assumed": assumed, "not_assumed": not_assumed}
     if state["phase"] == "done":
-        lines += [*stop_summary(state, path, resume=False), *land_lines]
-        payload["open_items"] = state["stop"]["open_items"]
-        payload["land"] = land
+        waiting, values = waiting_report(config, state)
+        lines += [*stop_summary(state, path, resume=False, config=config), *waiting, *land_lines]
+        payload.update(values, open_items=state["stop"]["open_items"], land=land)
     emit([*lines, marker(state, path)], payload)
     return EXIT_OK
 
 
 def cmd_loop_candidate(args, config: dict) -> int:
-    path = resolve_state_path(config, args.run)
-    state = load_state(path)
+    path, state = open_state(config, args.run, load_state)
+    record_checkout(config, state, path)
     if state["phase"] != "backlog":
         raise LoopExit(EXIT_USAGE, "--loop-candidate applies in phase backlog only")
     if not args.label or args.kind not in ("bug", "error"):
@@ -1417,19 +2189,83 @@ def cmd_loop_candidate(args, config: dict) -> int:
 
 
 def cmd_stop(args, config: dict) -> int:
-    path = resolve_state_path(config, args.run)
-    state = load_state(path)
+    path, state = open_state(config, args.run, load_state)
+    record_checkout(config, state, path)
     if args.reason is None:
         raise LoopExit(EXIT_USAGE, f"--stop needs --reason {'|'.join(MANUAL_STOP_REASONS)}")
     if state["phase"] in ("done", "stopped"):
         raise LoopExit(EXIT_USAGE, f"run {state['run_id']} has already ended (phase {state['phase']})")
-    lines = write_stop(state, path, "stop", args.reason, args.detail or args.reason)
-    emit([*lines, marker(state, path)],
-         {**base_payload(state, path), "stop": args.reason, "resume": resume_command(state)})
+    lines = write_stop(state, path, "stop", args.reason, args.detail or args.reason, config=config)
+    waiting, values = waiting_report(config, state)
+    emit([*lines, *waiting, marker(state, path)],
+         {**base_payload(state, path), "stop": args.reason, "resume": resume_command(state), **values})
     return EXIT_OK
 
 
-def status_lines(state: dict, path: Path) -> list[str]:
+def cmd_resume(args, config: dict) -> int:
+    """Put a stopped run back into a live phase. The next --enter does the work, or a --boundary while the
+    attempt of the current session is still open.
+
+    Every check runs before the first change, so a refusal leaves the state and the run file of the
+    loop as they are. With `--here` the writes come in the order loop run file, state file here,
+    deletion of the old state file.
+    """
+    path, state = open_state(config, args.run, load_state, here=args.here)
+    run = state["run_id"]
+    if state["phase"] != "stopped":
+        raise LoopExit(EXIT_USAGE, f"run {run} is in phase {state['phase']}, not stopped: only a stopped run resumes",
+                       phase=state["phase"], state=state_text(path))
+    master = project_path(config, state["plan"])
+    if not args.here:
+        check_checkout(config, state, path, repeat=f"auto_run.py --resume --run {run}")
+    elif not master.is_file():
+        raise LoopExit(EXIT_USAGE, "--here needs the Master Plan of the run in this checkout: "
+                                   f"{state_text(master)} does not exist")
+    phase, loop_path, copy_to = "run", None, None
+    loop_id = state["current"].get("loop_run")
+    if loop_id:
+        if args.here:
+            loop_path, copy_to = loop_run_for_here(config, Path(work_checkout(config, state, path)), loop_id)
+        else:
+            loop_path = state_file(Path(config["_backlog_dir"]) / LOOP_RUNS_DIRNAME, f"{loop_id}.json")
+        phase = "backlog" if load_run(loop_path).get("ended") is None else "run"
+    reason = (state.get("stop") or {}).get("reason")
+    # A plan file that is gone is no reason to refuse: the next --enter stops on it.
+    if reason == STOP_PARKED_GATES and master.is_file():
+        held, notes = read_held(config, master)
+        resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
+        head = first_line(resolved)
+        if head.startswith("NEXT_HELD:"):
+            waiting, values = waiting_report(config, state)
+            return print_refusal([*notes, *resolved[1:]], STOP_PARKED_GATES, head,
+                                 after=[*checkout_lines(config, state, path), *waiting], run=run, state=state_text(path),
+                                 gates=holding_gates(held), **values)
+    if args.here:
+        target = state_target_here(config, state, path) or path
+        renew_baseline(config, state, target, moved=worked_elsewhere(config, state, path))
+        state["checkout"] = state_text(Path(config["_project_root"]))
+    else:
+        renew_baseline(config, state, path)
+        record_checkout(config, state, path)
+    state["phase"], state["stop"], state["ended"] = phase, None, None
+    add_history(state, "resume", f"after stop {reason}")
+    lines = [f"Run {run} resumes in phase {phase} after stop {reason}"]
+    if copy_to is not None:
+        # The state still names the other checkout until the save, so a repeat after a failure copies again.
+        copy_to.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(copy_to, loop_path.read_bytes().decode("utf-8"))
+        lines.append(f"Loop run file copied to {state_text(copy_to)}")
+    place = move_state_here(config, state, path) if args.here else path
+    if place == path:
+        save_state(path, state)
+    else:
+        path = place
+        lines.append(f"State file moved to {state_text(path)}")
+    emit([*lines, marker(state, path)], {**base_payload(state, path), "resumed_from": reason})
+    return EXIT_OK
+
+
+def status_lines(state: dict, path: Path, *, checkout: str) -> list[str]:
     counters = state["counters"]
     lines = [
         f"Auto run {state['run_id']}: phase {state['phase']}, seq {state['seq']}, plan {state['plan']}",
@@ -1441,6 +2277,7 @@ def status_lines(state: dict, path: Path) -> list[str]:
         ),
         f"current session: {state['current'].get('session')}",
         f"state file: {state_text(path)}",
+        f"Checkout: {checkout}",
     ]
     if state.get("stop"):
         lines.append(f"stop: {state['stop'].get('reason')}: {state['stop'].get('detail')}")
@@ -1449,9 +2286,10 @@ def status_lines(state: dict, path: Path) -> list[str]:
 
 def cmd_status(args, config: dict) -> int:
     if args.run:
-        path = resolve_state_path(config, args.run)
-        state = load_state(path)
-        emit(status_lines(state, path), {**base_payload(state, path), "record": state})
+        path, state = open_state(config, args.run, load_state)
+        checkout = work_checkout(config, state, path)
+        emit(status_lines(state, path, checkout=checkout),
+             {**base_payload(state, path), "checkout": checkout, "record": state})
         return EXIT_OK
     overviews, lines = [], []
     for path in state_files(runs_dir_of(config)):
@@ -1596,8 +2434,8 @@ def land_at_done(config: dict, state: dict) -> tuple[str, list[str]]:
 
 def cmd_land(args, config: dict) -> int:
     """Land a finished run's branch on the remote's default branch, in the working directory's repo."""
-    path = resolve_state_path(config, args.run)
-    state = load_state(path)
+    path, state = open_state(config, args.run, load_state)
+    record_checkout(config, state, path)
     if state["phase"] != "done":
         raise LoopExit(EXIT_USAGE, f"--land needs a run in phase done; run {state['run_id']} is in phase "
                                    f"{state['phase']}")
@@ -1634,11 +2472,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--loop-candidate", action="store_true", dest="loop_candidate",
                         help="Record a candidate found during the backlog phase.")
     parser.add_argument("--stop", action="store_true", help="Record a stop reason and end the run.")
+    parser.add_argument("--resume", action="store_true",
+                        help="Put a stopped run back into a live phase and print its marker.")
     parser.add_argument("--status", action="store_true", help="Print one run, or list every run.")
     parser.add_argument("--land", action="store_true",
                         help="At phase done: push the current branch onto origin's default branch, "
                              "fast-forward only.")
     parser.add_argument("--run", default=None, help="Run id (file stem) or path to the state file.")
+    parser.add_argument("--here", action="store_true",
+                        help="With --resume: the branch of the work is merged into this checkout, so the run moves "
+                             "here, with its state file and its loop run file.")
     parser.add_argument("--plan", default=None, help="With --init: the Master Plan file.")
     parser.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS, dest="max_sessions",
                         help=f"With --init: the session cap (default {DEFAULT_MAX_SESSIONS}).")
@@ -1647,7 +2490,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prompts-denied", action="store_true", dest="prompts_denied",
                         help="With --init: the session offers no plan-mode tools, so its launch denies prompts.")
     parser.add_argument("--count", type=int, default=None, help="With --admit: the number of items to file.")
-    parser.add_argument("--outcome", choices=list(OUTCOMES), default=None, help="With --boundary: the outcome.")
+    parser.add_argument("--outcome", choices=list(OUTCOMES), default=None,
+                        help="With --boundary: the outcome. PARKED closes a session in which only held tasks remain.")
     parser.add_argument("--verdict", choices=["PASS", "FAIL"], default=None,
                         help="With --boundary: the session's verification verdict.")
     parser.add_argument("--candidates-file", type=Path, default=None, dest="candidates_file",
@@ -1682,16 +2526,19 @@ def main(argv: list[str] | None = None) -> int:
         if len(actions) != 1:
             raise LoopExit(
                 EXIT_USAGE,
-                "give exactly one of --init, --enter, --admit, --boundary, --loop-candidate, --stop, --status, "
-                "--land",
+                "give exactly one of --init, --enter, --admit, --boundary, --loop-candidate, --stop, --resume, "
+                "--status, --land",
             )
+        if args.here and actions != ["resume"]:
+            raise LoopExit(EXIT_USAGE, "--here goes with --resume only")
         try:
             config = load_config(Path(__file__), config_path=args.config)
         except FileNotFoundError as exc:
             raise LoopExit(EXIT_USAGE, str(exc))
         handler = {
             "init": cmd_init, "enter": cmd_enter, "admit": cmd_admit, "boundary": cmd_boundary,
-            "loop_candidate": cmd_loop_candidate, "stop": cmd_stop, "status": cmd_status, "land": cmd_land,
+            "loop_candidate": cmd_loop_candidate, "stop": cmd_stop, "resume": cmd_resume, "status": cmd_status,
+            "land": cmd_land,
         }[actions[0]]
         return handler(args, config)
     except LoopExit as exc:

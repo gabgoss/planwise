@@ -272,9 +272,9 @@ class ResolveNextSessionTests(unittest.TestCase):
         self.assertEqual(lines[1], "Unfinished earlier: Sprint-01 Session-01")
         self.assertTrue(lines[2].startswith("Coverage:"))
 
-    def _first_open(self) -> list[str]:
+    def _first_open(self, **kwargs) -> list[str]:
         master = self.tree.plan_dir / "DEM-Master-Plan.md"
-        return first_open_session(master, self.tree.root)
+        return first_open_session(master, self.tree.root, **kwargs)
 
     def test_first_open_returns_first_session_not_complete(self):
         self.tree.master([
@@ -316,6 +316,122 @@ class ResolveNextSessionTests(unittest.TestCase):
         lines = self._first_open()
         self.assertEqual(lines[0], f"NEXT: /planwise:planwise run @{self.tree.rel(open_orch)}")
         self.assertTrue(lines[1].startswith("Coverage: no Session Completion Tracking table"))
+
+    # A held session is open, and the caller asks to pass over it.
+    ODD_STATUS = "DONE, all tasks COMPLETE"
+
+    def test_held_session_is_passed_over_with_a_table(self):
+        self.tree.master([
+            ("Sprint-01", "Session-01-Work1", "✅ COMPLETE"),
+            ("Sprint-01", "Session-02-Work2", "🔄 IN PROGRESS"),
+            ("Sprint-02", "Session-01-Work1", "⏳ NOT STARTED"),
+        ])
+        self.tree.orch(1, 1, "COMPLETE")
+        self.tree.orch(1, 2)
+        free = self.tree.orch(2, 1)
+        self.assertEqual(
+            self._first_open(held={(1, 2)}),
+            [f"NEXT: /planwise:planwise run @{self.tree.rel(free)}"],
+        )
+
+    def test_held_session_is_passed_over_without_a_table(self):
+        self.tree.master(None)
+        self.tree.orch(1, 1, "IN_PROGRESS")
+        free = self.tree.orch(1, 2)
+        lines = self._first_open(held={(1, 1)})
+        self.assertEqual(lines[0], f"NEXT: /planwise:planwise run @{self.tree.rel(free)}")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[1].startswith("Coverage: no Session Completion Tracking table"))
+
+    def test_held_plan_with_a_table_names_every_open_row(self):
+        odd_note = f"Counts as open: Sprint-01 Session-02-Work2 ({self.ODD_STATUS})"
+        for status, notes in (("🔄 IN PROGRESS", []), (self.ODD_STATUS, [odd_note])):
+            with self.subTest(status=status):
+                # A session can hold two tracking rows. Each open row is named.
+                self.tree.master([
+                    ("Sprint-01", "Session-01-Work1", "✅ COMPLETE"),
+                    ("Sprint-01", "Session-02-Work2", status),
+                    ("Sprint-02", "Session-01-Work1", "⏳ NOT STARTED"),
+                    ("Sprint-01", "Session-02-Rework", "⏳ NOT STARTED"),
+                ])
+                self.tree.orch(1, 2)
+                self.tree.orch(2, 1)
+                self.assertEqual(self._first_open(held={(1, 2), (2, 1)}), [
+                    (
+                        "NEXT_HELD: Sprint-01 Session-02-Work2; Sprint-02 Session-01-Work1; "
+                        "Sprint-01 Session-02-Rework"
+                    ),
+                    *notes,
+                ])
+
+    def test_held_plan_without_a_table_names_every_open_session(self):
+        odd_note = f"Counts as open: Sprint-01 Session-02 ({self.ODD_STATUS})"
+        for status, notes in (("IN_PROGRESS", []), (self.ODD_STATUS, [odd_note])):
+            with self.subTest(status=status):
+                self.tree.master(None)
+                self.tree.orch(1, 1, "COMPLETE")
+                self.tree.orch(1, 2, status)
+                self.tree.orch(2, 1)
+                lines = self._first_open(held={(1, 2), (2, 1)})
+                self.assertEqual(
+                    lines[:-1], ["NEXT_HELD: Sprint-01 Session-02; Sprint-02 Session-01", *notes]
+                )
+                self.assertTrue(lines[-1].startswith("Coverage: no Session Completion Tracking table"))
+
+    def test_held_empty_set_changes_nothing(self):
+        done = "✅ COMPLETE"
+        todo = "⏳ NOT STARTED"
+        first = self.tree.orch(1, 1)
+        for name, rows, status, outcome in (
+            ("open table", [("Sprint-01", "Session-01", todo)], todo, "NEXT: /"),
+            ("finished table", [("Sprint-01", "Session-01", done)], done, "NEXT: none"),
+            ("unscaffolded table", [("Sprint-03", "Session-01", todo)], todo, "NEXT_UNSCAFFOLDED:"),
+            ("open files", None, "NOT_STARTED", "NEXT: /"),
+            ("finished files", None, "COMPLETE", "NEXT: none"),
+        ):
+            with self.subTest(name=name):
+                self.tree.master(rows)
+                first.write_text(f"**Status:** {status}\n", encoding="utf-8")
+                plain = self._first_open()
+                self.assertTrue(plain[0].startswith(outcome), plain)
+                self.assertEqual(self._first_open(held=frozenset()), plain)
+
+    def test_held_complete_session_in_the_set_changes_nothing(self):
+        self.tree.orch(1, 1, "COMPLETE")
+        self.tree.orch(1, 2)
+        for rows in (
+            [("Sprint-01", "Session-01", "✅ COMPLETE"), ("Sprint-01", "Session-02", "⏳ NOT STARTED")],
+            None,
+        ):
+            with self.subTest(table=rows is not None):
+                self.tree.master(rows)
+                # (9, 9) names no session of the plan.
+                self.assertEqual(self._first_open(held={(1, 1), (9, 9)}), self._first_open())
+
+    def test_held_finished_plan_still_gives_none(self):
+        self.tree.orch(1, 1, "COMPLETE")
+        for rows in ([("Sprint-01", "Session-01", "✅ COMPLETE")], None):
+            with self.subTest(table=rows is not None):
+                self.tree.master(rows)
+                self.assertEqual(self._first_open(held={(1, 1)})[0], "NEXT: none")
+
+    def test_held_session_with_no_folder_is_passed_over_and_named(self):
+        self.tree.master([
+            ("Sprint-01", "Session-01-Later", "⏳ NOT STARTED"),
+            ("Sprint-02", "Session-01-Later", "⏳ NOT STARTED"),
+        ])
+        self.assertEqual(
+            self._first_open(held={(1, 1)}), ["NEXT_UNSCAFFOLDED: Sprint-02 Session-01-Later"]
+        )
+        self.assertEqual(
+            self._first_open(held={(1, 1), (2, 1)}),
+            ["NEXT_HELD: Sprint-01 Session-01-Later; Sprint-02 Session-01-Later"],
+        )
+
+    def test_held_is_keyword_only(self):
+        self.tree.master(None)
+        with self.assertRaises(TypeError):
+            first_open_session(self.tree.plan_dir / "DEM-Master-Plan.md", self.tree.root, frozenset())
 
     def test_cli_prints_outcome_and_exits_zero(self):
         (self.tree.root / "planwise" / "config.yaml").write_text(

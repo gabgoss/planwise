@@ -21,6 +21,10 @@ Output: the first line is exactly one of these.
     NEXT: /planwise:planwise run @{project-relative orchestration path}
     NEXT_UNSCAFFOLDED: {Sprint cell} {Session cell}
     NEXT: none
+The function first_open_session() has one more first line, which this script
+never prints. It returns it when open sessions exist and its caller holds each
+one of them:
+    NEXT_HELD: {label}; {label}
 When a session ordered before the closing one is not COMPLETE, an
 `Unfinished earlier: {label}; {label}` line follows and names each one. It
 never changes the first line.
@@ -114,6 +118,11 @@ def display_path(path: Path, project_root: Path) -> str:
         return resolved.as_posix()
 
 
+def _file_label(key: tuple[int, int]) -> str:
+    """Return the label of a session that only its orchestration file names."""
+    return f"Sprint-{key[0]:02d} Session-{key[1]:02d}"
+
+
 def _open_rows(rows: list[tuple]) -> list[tuple[tuple[int, int], str]]:
     """Return (key, label) for each tracking-table row that is not COMPLETE."""
     return [
@@ -177,7 +186,7 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
             "status read from each orchestration's Status: line."
         )
         open_sessions = [
-            (key, f"Sprint-{key[0]:02d} Session-{key[1]:02d}")
+            (key, _file_label(key))
             for key in sorted(on_disk)
             if key != current and not is_complete(_orchestration_status(on_disk[key]))
         ]
@@ -196,13 +205,21 @@ def resolve(orchestration: Path, project_root: Path) -> list[str]:
     return [f"NEXT: {RUN_PREFIX}{display_path(path, project_root)}", *notes]
 
 
-def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
+def first_open_session(master_plan: Path, project_root: Path, *, held: frozenset = frozenset()) -> list[str]:
     """Return the NEXT line for the first session of a plan that is not COMPLETE.
 
     Takes the Master Plan path directly, so a caller that holds no closing
     session can ask where a plan starts. The first line uses the same forms
     as resolve(): `NEXT: /planwise:planwise run @{path}`,
     `NEXT_UNSCAFFOLDED: {Sprint cell} {Session cell}` or `NEXT: none`.
+
+    `held` is a set of (sprint, session) number pairs, the keys that
+    session_key() returns. An open session in the set is passed over. When open
+    sessions exist and each one is held, the first line is
+    `NEXT_HELD: {label}; {label}`. It names each open row once, in plan order,
+    so the plan is not finished. A `Counts as open:` line still names a held
+    session.
+
     A `Counts as open:` line follows when an open session's status only
     mentions the word COMPLETE.
     A `Coverage:` line follows when the tracking table is absent. Session
@@ -230,11 +247,14 @@ def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
         ]
         statuses = {key: _orchestration_status(on_disk[key]) for key in sorted(on_disk)}
         notes = _odd_status_notes(
-            [(f"Sprint-{key[0]:02d} Session-{key[1]:02d}", status) for key, status in statuses.items()]
+            [(_file_label(key), status) for key, status in statuses.items()]
         ) + notes
-        for key, status in statuses.items():
-            if not is_complete(status):
+        open_keys = [key for key, status in statuses.items() if not is_complete(status)]
+        for key in open_keys:
+            if key not in held:
                 return [f"NEXT: {RUN_PREFIX}{display_path(on_disk[key], project_root)}", *notes]
+        if open_keys:
+            return [f"NEXT_HELD: {'; '.join(_file_label(key) for key in open_keys)}", *notes]
         return ["NEXT: none", *notes]
 
     keyed = []
@@ -248,7 +268,10 @@ def first_open_session(master_plan: Path, project_root: Path) -> list[str]:
     if not open_rows:
         return ["NEXT: none"]
     notes = _odd_status_notes([(f"{sprint} {session}", status) for _, sprint, session, status in keyed])
-    key, label = open_rows[0]
+    free_rows = [row for row in open_rows if row[0] not in held]
+    if not free_rows:
+        return [f"NEXT_HELD: {'; '.join(label for _, label in open_rows)}", *notes]
+    key, label = free_rows[0]
     path = on_disk.get(key)
     if path is None:
         return [f"NEXT_UNSCAFFOLDED: {label}", *notes]

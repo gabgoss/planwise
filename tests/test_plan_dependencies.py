@@ -1522,3 +1522,26 @@ def test_query_an_unknown_id_raises(plan):
         pd.held_closure(graph, ["PNT-S09-01-01"])
     with pytest.raises(KeyError, match="PNT-S09-01"):
         pd.runnable_tasks(graph, "PNT-S09-01", set())
+
+
+@pytest.mark.parametrize("entry, path", [
+    ("docs/a.md", "docs/a.md"),
+    ("docs/a", "docs/a/b.md"), ("docs/a/", "docs/a/b.md"), ("docs/a", "docs/a"), ("docs/a/", "docs/a"),
+    ("docs/v1.2", "docs/v1.2/b.md"), (".", "docs/a.md"), ("./docs/a.md", "docs/a.md"),
+    ("src/*.py", "src/a.py"), ("src/**", "src/x/a.py"), ("src/**/a.py", "src/a.py"), ("src/*/", "src/x/a.py"),
+    ("docs/{a,b}.md", "docs/b.md"), ("docs/{a,b}", "docs/b/c.md"), ("docs/<name>.md", "docs/a.md"),
+    ("Docs/A.md", "docs/a.MD"), ("Outputs/", "outputs/a.md"), ("docs/a.md:12", "docs/a.md"),
+    ("docs/{a,b}.md", "docs/{a,b}.md"), ("docs/a[1].md", "docs/a[1].md"),
+    ("../shared", "../shared/a.md"), ("..", "docs/a.md"),
+])
+def test_covers_the_path_and_what_lies_below_it(entry, path):
+    assert pd.covers(entry, path)
+
+
+@pytest.mark.parametrize("entry, path", [
+    ("src/*.py", "src/x/a.py"), ("src/*", "src/x/a.py"), ("docs/a", "docs/ab.md"), ("docs/a.md", "other/docs/a.md"),
+    ("docs/a/b.md", "docs/a"), ("docs/a.md", "docs/axmd"), ("*.md", "docs/a.md"), ("", "docs/a.md"),
+    ("../docs/a.md", "docs/a.md"), ("docs/a.md", "../docs/a.md"), (".", "../a.md"), ("~/docs/a.md", "docs/a.md"),
+])
+def test_covers_no_path_outside_the_entry(entry, path):
+    assert not pd.covers(entry, path)

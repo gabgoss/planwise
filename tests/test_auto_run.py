@@ -16,12 +16,14 @@ Run with:  python -m pytest tests/test_auto_run.py -q
 """
 
 import contextlib
+import copy
 import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +36,9 @@ import backlog_loop
 import backlog_questions
 import config_loader
 import plan_build
+import plan_chain
+import plan_decisions
+import scaffold_plan
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from simulated_error import simulated_errors
@@ -2513,6 +2518,2897 @@ class LandTests(_AutoRunBase):
                     outcome, _lines = auto_run.land_at_done({**config, "context": context}, state)
                 self.assertEqual(outcome, expected)
                 self.assertEqual(calls, ["push"] if expected == "landed" else [])
+
+
+PANTRY_ARG = "planwise/Plans/Pantry/PNT-Master-Plan.md"
+P1 = "PNT-S01-01"
+P2 = "PNT-S01-02"
+RECOMMEND = "  auto_run_decisions: recommend\n"
+LAND_KEY_ON = "  auto_run_land: on\n"
+CHOICES = [{"letter": "A", "text": "Keep it"}, {"letter": "B", "text": "Change it"}]
+
+
+class _PantryBase(_AutoRunBase):
+    """A plan `Pantry` from the real renderer, with gates from the real ledger writer.
+
+    Session one holds the tasks `PNT-S01-01-01` and `PNT-S01-01-02`, and the second one needs the
+    first. Session two holds `PNT-S01-02-01` and stands alone, unless `second_needs` says otherwise.
+    """
+
+    def pantry(self, p: _Project | None = None, second_needs: str = "None") -> _Project:
+        p = p or self.p
+        p.write_config(LAND_KEY_OFF + RECOMMEND)
+        files, _notes = scaffold_plan.render_all(self.pantry_spec(second_needs), scaffold_plan.DEFAULT_TEMPLATES)
+        scaffold_plan.write_tree(files, p.plans_dir / "Pantry")
+        return p
+
+    def pantry_spec(self, second_needs: str = "None") -> dict:
+        def task(number: int, name: str, needs: list[int]) -> dict:
+            return {"number": number, "name": name, "title": name, "agent": "Sonnet", "estimate_k": 20,
+                    "depends_on": needs, "outputs": [f"src/{name.lower()}.py"],
+                    "required_context": [{"priority": 1, "path": "src/readme.py", "kib": 1.0, "tokens_k": 0.4,
+                                          "purpose": "the module"}]}
+
+        def session(number: int, name: str, needs: str, tasks: list[dict]) -> dict:
+            return {"number": number, "name": name, "objective": name, "mode": "DIRECT", "prerequisite": needs,
+                    "tasks": tasks}
+
+        return {"plan_name": "Pantry", "abbrev": "PNT", "created": "2030-01-15", "ordering": "none",
+                "resolves": "none", "dependencies": [], "decisions": [],
+                "sprints": [{"number": 1, "name": "Core", "purpose": "Core", "sessions": [
+                    session(1, "Shelf", "None", [task(1, "Count", []), task(2, "Sort", [1])]),
+                    session(2, "Label", second_needs, [task(1, "Print", [])])]}]}
+
+    def replace_line(self, path: Path, start: str, old: str, new: str) -> None:
+        """Replace `old` in the one line of the file that begins with `start`."""
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        hits = [index for index, line in enumerate(lines) if line.startswith(start) and old in line]
+        self.assertEqual(len(hits), 1, f"{start!r} with {old!r} in {path.name}")
+        lines[hits[0]] = lines[hits[0]].replace(old, new, 1)
+        path.write_text("".join(lines), encoding="utf-8")
+
+    def pantry_file(self, p: _Project, name: str) -> Path:
+        return next((p.plans_dir / "Pantry").rglob(name))
+
+    def finish_task(self, p: _Project, session: str, number: int) -> None:
+        self.replace_line(self.pantry_file(p, f"{session}-Recovery.md"), f"| {number} |", "PENDING", "COMPLETE")
+
+    def mark_session(self, p: _Project, session: str, state: str = DONE, old: str = NOT_STARTED) -> None:
+        self.replace_line(self.pantry_file(p, "PNT-Master-Plan.md"), f"| Sprint-01 | Session-{session[-2:]}-", old, state)
+
+    def finish_session(self, p: _Project, session: str) -> None:
+        for number in (1, 2) if session == P1 else (1,):
+            self.finish_task(p, session, number)
+        self.mark_session(p, session)
+
+    def plan_status(self, p: _Project, new: str, old: str = "READY_TO_EXECUTE") -> None:
+        self.replace_line(self.pantry_file(p, "PNT-Master-Plan.md"), "**Status:**", old, new)
+
+    def decide(self, p: _Project, *argv: str) -> dict:
+        code, lines, payload = _run_main(plan_decisions, ["--config", str(p.config_path), *argv])
+        self.assertEqual(code, 0, (lines, payload))
+        return payload
+
+    def ledger(self, p: _Project) -> Path:
+        return p.plans_dir / "Plan-Decisions" / "Pantry.json"
+
+    def park(self, p: _Project, *blocks: str, where: str | None = None, held_paths: tuple[str, ...] = ()) -> str:
+        """Park a gate with the real script and return its id."""
+        record: dict = {"question": "Buy the paid tier?", "gate_class": "money", "blocks": list(blocks)}
+        if where:
+            record["source"] = {"where": where}
+        if held_paths:
+            record["held_paths"] = list(held_paths)
+        path = p.inputs / "gate.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        self.decide(p, "park", "--plan", "Pantry", "--record-file", str(path))
+        return json.loads(self.ledger(p).read_text(encoding="utf-8"))["records"][-1]["id"]
+
+    def add_record(self, p: _Project, command: str, **keys) -> str:
+        """Write a record with `park` or `assume` of the real script and return its id."""
+        path = p.inputs / "record.json"
+        path.write_text(json.dumps(keys), encoding="utf-8")
+        self.decide(p, command, "--plan", "Pantry", "--record-file", str(path))
+        return self.records(p)[-1]["id"]
+
+    def assume(self, p: _Project, **keys) -> str:
+        """Record an assumed decision that recommends the choice B."""
+        return self.add_record(p, "assume", **{"question": "Keep the old label?", "choices": CHOICES,
+                                               "recommended": "B", "effect": "the label changes", **keys})
+
+    def records(self, p: _Project) -> list[dict]:
+        return json.loads(self.ledger(p).read_text(encoding="utf-8"))["records"]
+
+    def break_ledger(self, p: _Project) -> None:
+        self.ledger(p).parent.mkdir(exist_ok=True)
+        self.ledger(p).write_text("{", encoding="utf-8")
+
+    def apply(self, p: _Project, record_id: str) -> None:
+        self.decide(p, "apply", "--plan", "Pantry", "--id", record_id, "--where", "PNT-S01-02-01")
+
+    def ledger_tail(self, p: _Project) -> list[str]:
+        """The two lines that end the ledger lines of a message while something waits for the user."""
+        return ["Answer: /planwise run --answer Pantry", f"Ledger: {self.ledger(p).resolve().as_posix()}"]
+
+    def config(self, p: _Project) -> dict:
+        return config_loader.load_config(config_path=p.config_path)
+
+    def answer(self, p: _Project, gate: str, *extra: str, text: str = "Settled by the user.\n") -> None:
+        path = p.inputs / "answer.txt"
+        path.write_text(text, encoding="utf-8", newline="")
+        self.decide(p, "answer", "--plan", "Pantry", "--id", gate, "--text-file", str(path), *extra)
+
+    def init_pantry(self, p: _Project, *extra: str) -> str:
+        code, _lines, payload = p.auto("--init", "--plan", PANTRY_ARG, *extra)
+        self.assertEqual(code, 0, payload)
+        return payload["run"]
+
+    def enter(self, p: _Project, run: str) -> tuple[list[str], dict]:
+        code, lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        return lines, payload
+
+    def start_pantry(self, p: _Project, *extra: str) -> str:
+        run = self.init_pantry(p, *extra)
+        self.assertEqual(self.enter(p, run)[1]["session"], P1)
+        return run
+
+    def close(self, p: _Project, run: str, outcome: str, *extra: str) -> tuple[int, list[str], dict]:
+        return p.auto("--boundary", "--run", run, "--outcome", outcome, *extra)
+
+    def closed(self, p: _Project, run: str, outcome: str, *extra: str) -> tuple[list[str], dict]:
+        code, lines, payload = self.close(p, run, outcome, *extra)
+        self.assertEqual(code, 0, payload)
+        return lines, payload
+
+    def events(self, p: _Project, run: str) -> list[str]:
+        return [row["event"] for row in p.state(run)["history"]]
+
+    def all_held(self, call: str, *extra: str) -> tuple[_Project, str, str]:
+        """A new project in which the next `call` finds each open session held: (project, run id, gate id)."""
+        p = self.pantry(self.new_project())
+        run = self.start_pantry(p, *extra) if call == "boundary" else self.init_pantry(p, *extra)
+        self.finish_session(p, P1)
+        return p, run, self.park(p, P2)
+
+    def call(self, p: _Project, run: str, call: str) -> tuple[int, list[str], dict]:
+        return self.close(p, run, "COMPLETE") if call == "boundary" else p.auto("--enter", "--run", run)
+
+    def commit(self, folder: Path, *keep_dirty: str) -> None:
+        """Commit everything below `folder`, the root of the repository, except the `keep_dirty` pathspecs."""
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+        if not (folder / ".git").exists():
+            git("-c", "init.defaultBranch=main", "init", "-q")
+        git("add", "-A", "--", ".", *(f":(exclude){path}" for path in keep_dirty))
+        git(*GIT_IDENTITY, "commit", "-q", "--allow-empty", "-m", "fixture")
+
+    def subfolder_project(self) -> tuple[_Project, Path]:
+        """A project in the folder `app` of a repository: (project, root of the repository)."""
+        self._count += 1
+        repository = self.tmp / f"repository{self._count}"
+        repository.mkdir()
+        p = _Project(repository / "app")
+        p.inputs = self.tmp / f"repository{self._count}-inputs"  # beside the repository, not in it
+        p.inputs.mkdir()
+        return p, repository
+
+
+class HeldSetTests(_PantryBase):
+    """`--init`, `--enter` and `--boundary` pass over a session that a gate holds."""
+
+    def test_held_session_is_passed_over_at_enter(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        self.park(p, P1)
+        lines, payload = self.enter(p, run)
+        self.assertEqual(payload["session"], P2)
+        self.assertIn("Resume: no", lines)
+        self.assertEqual(list(p.state(run)["sessions"]), [P2])
+
+    def test_held_first_session_makes_init_start_at_the_second(self):
+        p = self.pantry()
+        self.park(p, P1)
+        run = self.init_pantry(p)
+        self.assertIn(f"{P2}-Orchestration.md", p.state(run)["current"]["next"])
+
+    def test_held_plan_is_refused_at_init_and_leaves_no_run_file(self):
+        p = self.pantry()
+        gates = [self.park(p, P1), self.park(p, P2)]
+        code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+        self.assertEqual(code, 1, payload)
+        self.assertEqual((payload["refusal"], payload["gates"]), ("parked-gates", gates))
+        self.assertTrue(lines[-1].startswith("parked-gates: NEXT_HELD: "), lines)
+        self.assertFalse(any(line.startswith(auto_run.MARKER_PREFIX) for line in lines), lines)
+        self.assertEqual(p.run_files(), [])
+
+    def test_held_plan_stops_enter_and_boundary_with_its_gates(self):
+        for call in ("enter", "boundary"):
+            with self.subTest(call=call):
+                p, run, gate = self.all_held(call)
+                gates = [gate, *(self.park(p, P2) for _ in range(9))]
+                self.assertEqual(gates[-1], "D10")
+                result = self.call(p, run, call)
+                state = self.assert_stopped(p, run, result, "parked-gates", call)
+                self.assertEqual(result[2]["gates"], gates, "each gate once, in the order of the numbers")
+                self.assertTrue(state["stop"]["detail"].startswith("NEXT_HELD: "), state["stop"])
+                # Still resumable: the same stop comes again until an answer arrives.
+                self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+                for held_gate in gates:
+                    self.answer(p, held_gate)
+                self.assertEqual(self.enter(p, run)[1]["session"], P2)
+
+    def test_held_plan_is_never_finished_whatever_its_status_reads(self):
+        for status in ("COMPLETE", "AWAITING_USER_REVIEW"):
+            for call in ("init", "enter", "boundary"):
+                with self.subTest(status=status, call=call), \
+                        mock.patch.object(auto_run, "land_outcome", side_effect=AssertionError("a land ran")):
+                    p, run, _gate = self.all_held(call)
+                    p.write_config("  auto_run_land: on\n" + RECOMMEND)
+                    self.plan_status(p, status)
+                    if call == "init":
+                        p.state_path(run).unlink()
+                        code, _lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+                        self.assertEqual((code, payload["refusal"]), (1, "parked-gates"))
+                        self.assertEqual(p.run_files(), [])
+                        continue
+                    self.assert_stopped(p, run, self.call(p, run, call), "parked-gates", call)
+                    self.assertNotIn("land", self.events(p, run))
+
+    def test_held_session_reopens_after_its_answer_also_at_the_session_cap(self):
+        p = self.pantry()
+        run = self.start_pantry(p, "--max-sessions", "2")
+        gate = self.park(p, P1)
+        self.closed(p, run, "PARKED")
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+        self.finish_session(p, P2)
+        self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), "parked-gates", "boundary")
+        p.file_item("007", session="the user, by hand")
+        self.answer(p, gate)
+        lines, payload = self.enter(p, run)
+        self.assertEqual((payload["session"], payload["attempt"]), (P1, 2))
+        self.assertIn("Resume: yes", lines)
+        state = p.state(run)
+        self.assertEqual(state["history"][-1]["detail"], f"{P1} attempt 2", "a resume of the old attempt")
+        self.assertIn("007", state["current"]["backlog_snapshot"], "the snapshot of the old attempt")
+        self.assertEqual(sorted(state["sessions"]), [P1, P2])
+
+    def test_held_session_stays_held_after_a_rejection(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        self.answer(p, self.park(p, P1), "--reject")
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+
+    def test_held_state_that_cannot_be_read_exits_2_and_changes_nothing(self):
+        for call in ("init", "enter", "boundary"):
+            with self.subTest(call=call):
+                p = self.pantry(self.new_project())
+                p.write_config(LAND_KEY_OFF + RECOMMEND + "  auto_run_questions: assume\n")
+                run = None if call == "init" else self.start_pantry(p) if call == "boundary" else self.init_pantry(p)
+                # A boundary would write the answer of this item and start a loop over it.
+                item = p.file_item("003", P1, questions=("B. the change is smaller",))
+                self.ledger(p).parent.mkdir(exist_ok=True)
+                self.ledger(p).write_text("{", encoding="utf-8")
+                before = (item.read_bytes(), p.state_path(run).read_bytes() if run else None)
+                if call == "init":
+                    result = p.auto("--init", "--plan", PANTRY_ARG)
+                elif call == "enter":
+                    result = p.auto("--enter", "--run", run)
+                else:
+                    result = self.close(p, run, "COMPLETE", "--candidates-file", str(p.candidates("one")))
+                self.assertEqual(result[0], 2, result)
+                self.assertIn("Pantry.json", json.dumps(result[2]))
+                self.assertEqual((item.read_bytes(), p.state_path(run).read_bytes() if run else None), before)
+                self.assertEqual(p.run_files(), [f"{run}.json"] if run else [])
+                self.assertFalse(p.loop_runs_dir.is_dir() and any(p.loop_runs_dir.iterdir()))
+
+    def test_held_gate_still_holds_with_the_key_at_stop(self):
+        p, run, gate = self.all_held("enter")
+        p.write_config(LAND_KEY_OFF + "  auto_run_decisions: stop\n")
+        result = p.auto("--enter", "--run", run)
+        self.assert_stopped(p, run, result, "parked-gates", "enter")
+        self.assertEqual(result[2]["gates"], [gate])
+
+    def test_held_state_warnings_are_printed(self):
+        real = auto_run.held_state
+
+        def warned(root, config):
+            held = real(root, config)
+            return held._replace(warnings=[*held.warnings, "warning: a fixture line"])
+
+        with mock.patch.object(auto_run, "held_state", warned):
+            p = self.pantry()
+            code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+            self.assertEqual(code, 0, payload)
+            self.assertIn("warning: a fixture line", lines)
+            self.assertIn("warning: a fixture line", self.enter(p, payload["run"])[0])
+            self.finish_session(p, P1)
+            self.assertIn("warning: a fixture line", self.closed(p, payload["run"], "COMPLETE")[0])
+            self.park(p, P2)
+            code, lines, payload = p.auto("--enter", "--run", payload["run"])
+            self.assertEqual((code, payload["stop"]), (1, "parked-gates"))
+            self.assertIn("warning: a fixture line", lines)
+        # A real warning: a gate names a task that the plan no longer holds, so it holds the whole plan.
+        p = self.pantry(self.new_project())
+        self.park(p, "PNT-S01-02-01")
+        self.pantry_file(p, "PNT-S01-02-01-Sonnet-Print.md").unlink()
+        self.replace_line(self.pantry_file(p, f"{P2}-Recovery.md"), "| 1 |", "| 1 |", "| 9 |")
+        code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+        self.assertEqual((code, payload["refusal"]), (1, "parked-gates"))
+        self.assertIn("warning: D1 blocks work that is not in the plan, so it holds the whole plan: PNT-S01-02-01", lines)
+
+
+class ParkedOutcomeTests(_PantryBase):
+    """`--boundary --outcome=PARKED` closes a session in which only held tasks remain."""
+
+    def assert_refused(self, p: _Project, run: str, runnable: list[str], waiting: list[str]) -> str:
+        before = p.state_path(run).read_bytes()
+        code, lines, payload = self.close(p, run, "PARKED")
+        self.assertEqual(code, 1, payload)
+        self.assertEqual((payload["refusal"], payload["runnable"], payload["waiting"]),
+                         ("parked-work-can-run", runnable, waiting))
+        self.assertTrue(payload["error"].startswith("parked-work-can-run: "), payload)
+        for task in (*runnable, *waiting):
+            self.assertIn(task, lines[-1])
+        self.assertFalse(any(line.startswith(auto_run.MARKER_PREFIX) for line in lines), lines)
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+        return lines[-1]
+
+    def loop_failure(self, first: str) -> tuple[_Project, str, tuple[str, str]]:
+        """A run at P1, held whole, whose first boundary counted `first` and then failed to start its loop."""
+        p = self.pantry(self.new_project())
+        run = self.start_pantry(p)
+        self.park(p, P1)
+        p.file_item("003", P1)
+        p.index_path.unlink()
+        files = ("--candidates-file", str(p.candidates("one")))
+        self.assert_stopped(p, run, self.close(p, run, first, *files), "loop-start-failed", "boundary")
+        p.write_index()
+        return p, run, files
+
+    def counters(self, p: _Project, run: str) -> tuple[int, int]:
+        state = p.state(run)
+        return state["counters"]["sessions_closed"], state["sessions"][P1]["incomplete"]
+
+    def test_parked_is_refused_while_a_task_can_run(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.park(p, "PNT-S01-01-02")
+        self.assert_refused(p, run, ["PNT-S01-01-01"], [])
+
+    def test_parked_is_refused_while_a_task_waits(self):
+        # Session two needs session one, whose row went back to open after the entry.
+        p = self.pantry(second_needs=P1)
+        self.finish_session(p, P1)
+        run = self.init_pantry(p)
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+        self.mark_session(p, P1, NOT_STARTED, DONE)
+        self.assert_refused(p, run, [], ["PNT-S01-02-01"])
+
+    def test_parked_is_refused_when_every_task_is_complete(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.finish_task(p, P1, 1)
+        self.finish_task(p, P1, 2)
+        self.assertIn("COMPLETE", self.assert_refused(p, run, [], []))
+
+    def test_parked_closes_a_session_with_only_held_tasks(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.finish_task(p, P1, 1)
+        self.park(p, "PNT-S01-01-02")
+        lines, payload = self.closed(p, run, "PARKED")
+        self.assert_marker(lines, payload, "run")
+        self.assertIn(f"{P2}-Orchestration.md", payload["next"])
+        state = p.state(run)
+        self.assertEqual(state["sessions"][P1]["outcome"], "PARKED")
+        self.assertEqual(state["history"][-1]["detail"], f"{P1} PARKED filed 0 retired 0")
+        self.assertFalse(auto_run.attempt_is_open(state, P1))
+
+    def test_parked_closes_a_complete_session_whose_end_is_held(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.finish_task(p, P1, 1)
+        self.finish_task(p, P1, 2)
+        self.park(p, "session end", where=P1)
+        _lines, payload = self.closed(p, run, "PARKED")
+        self.assertIn(f"{P2}-Orchestration.md", payload["next"])
+
+    def test_parked_counts_nothing_over_two_closes_of_one_session(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        for attempt in (1, 2):
+            gate = self.park(p, P1)
+            self.closed(p, run, "PARKED")
+            self.assertEqual(self.counters(p, run), (0, 0))
+            self.assertEqual(p.state(run)["sessions"][P1]["attempts"], attempt)
+            self.answer(p, gate)
+            self.assertEqual(self.enter(p, run)[1]["attempt"], attempt + 1)
+        # The next real close counts as the first one of its kind.
+        self.closed(p, run, "INCOMPLETE")
+        self.assertEqual(self.counters(p, run), (0, 1))
+
+    def test_parked_files_candidates_and_starts_the_loop(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.park(p, P1)
+        p.file_item("003", P1)
+        self.assert_stopped(p, run, self.close(p, run, "PARKED", "--candidates-file", str(p.candidates("one", "two"))),
+                            "candidate-count-mismatch", "boundary")
+        lines, payload = self.closed(p, run, "PARKED", "--candidates-file", str(p.candidates("one")))
+        self.assert_marker(lines, payload, "backlog")
+        self.assertEqual(payload["filed"], ["003"])
+        state = p.state(run)
+        self.assertEqual(state["current"]["loop_run"], payload["loop_run"])
+        self.assertEqual(state["counters"], {"sessions_closed": 0, "items_filed": 1, "items_closed": 0})
+
+    def test_parked_session_is_not_opened_again_before_the_answer(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.park(p, P1)
+        self.closed(p, run, "PARKED")
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+        self.finish_session(p, P2)
+        self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), "parked-gates", "boundary")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+        self.assertEqual(p.state(run)["sessions"][P1]["attempts"], 1)
+
+    def test_parked_in_a_retry_after_a_failed_loop_start_counts_right(self):
+        pairs = {("PARKED", "PARKED"): (0, 0), ("PARKED", "COMPLETE"): (1, 0), ("PARKED", "INCOMPLETE"): (0, 1),
+                 ("COMPLETE", "PARKED"): (0, 0), ("INCOMPLETE", "PARKED"): (0, 0)}
+        first_count = {"PARKED": (0, 0), "COMPLETE": (1, 0), "INCOMPLETE": (0, 1)}
+        for (first, second), expected in pairs.items():
+            for resume in (False, True):
+                with self.subTest(first=first, second=second, resume=resume):
+                    p, run, files = self.loop_failure(first)
+                    self.assertEqual(self.counters(p, run), first_count[first])
+                    if resume:
+                        self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+                    self.closed(p, run, second, *files)
+                    self.assertEqual(self.counters(p, run), expected)
+                    self.assertEqual(p.state(run)["counters"]["items_filed"], 1)
+
+    def test_parked_after_a_second_incomplete_takes_back_the_last_count_only(self):
+        # COMPLETE is counted and the loop fails. The retry as INCOMPLETE takes it back and stops as the
+        # second one. PARKED then takes back that INCOMPLETE, and never the COMPLETE a second time.
+        for last, expected in (("PARKED", (1, 1)), ("COMPLETE", (2, 1))):
+            with self.subTest(last=last):
+                p = self.pantry(self.new_project())
+                run = self.init_pantry(p)
+                gate = self.park(p, P1)
+                self.assertEqual(self.enter(p, run)[1]["session"], P2)
+                self.finish_session(p, P2)
+                self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), "parked-gates", "boundary")
+                self.answer(p, gate)
+                self.enter(p, run)
+                self.closed(p, run, "INCOMPLETE")
+                self.enter(p, run)
+                self.park(p, P1)
+                p.file_item("003", P1)
+                p.index_path.unlink()
+                files = ("--candidates-file", str(p.candidates("one")))
+                self.assert_stopped(p, run, self.close(p, run, "COMPLETE", *files), "loop-start-failed", "boundary")
+                self.assertEqual(self.counters(p, run), (2, 1))
+                p.write_index()
+                self.assert_stopped(p, run, self.close(p, run, "INCOMPLETE", *files), "session-incomplete-twice",
+                                    "boundary")
+                self.assertEqual(self.counters(p, run), (1, 2))
+                self.enter(p, run)
+                self.closed(p, run, last, *files)
+                self.assertEqual(self.counters(p, run), expected)
+
+    def test_parked_refusal_keeps_the_record_of_a_failed_loop_start(self):
+        p, run, _files = self.loop_failure("COMPLETE")
+        self.answer(p, "D1")
+        self.assert_refused(p, run, ["PNT-S01-01-01"], ["PNT-S01-01-02"])
+        state = p.state(run)
+        self.assertEqual((state["phase"], state["stop"]["reason"]), ("stopped", "loop-start-failed"))
+
+
+class CountedCloseTests(_PantryBase):
+    """A close that was counted before a stop is counted once, and its session stays closed."""
+
+    def test_counted_close_before_a_stop_is_not_opened_again(self):
+        for literal in ("parked-gates", "plan-awaiting-user-action", "next-session-unscaffolded"):
+            with self.subTest(stop=literal):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                self.finish_session(p, P1)
+                orchestration = self.pantry_file(p, f"{P2}-Orchestration.md")
+                aside = p.inputs / "aside.md"
+                if literal == "parked-gates":
+                    gate = self.park(p, P2)
+                elif literal == "plan-awaiting-user-action":
+                    self.plan_status(p, "AWAITING_USER_REVIEW")
+                else:
+                    orchestration.replace(aside)
+                state = self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), literal, "boundary")
+                self.assertEqual([row["event"] for row in state["history"][-2:]], ["boundary", "stop:boundary"])
+                self.assertEqual(state["counters"]["sessions_closed"], 1)
+                if literal == "parked-gates":
+                    self.answer(p, gate)
+                elif literal == "plan-awaiting-user-action":
+                    self.plan_status(p, "READY_TO_EXECUTE", "AWAITING_USER_REVIEW")
+                else:
+                    aside.replace(orchestration)
+                self.assertEqual(self.enter(p, run)[1]["session"], P2)
+                state = p.state(run)
+                self.assertEqual(state["counters"]["sessions_closed"], 1)
+                self.assertEqual(state["sessions"][P1]["attempts"], 1)
+
+    def test_counted_close_waits_for_a_missing_master_plan(self):
+        expected = {"COMPLETE": (1, 0), "INCOMPLETE": (0, 1), "PARKED": (0, 0)}
+        for outcome, (sessions_closed, incomplete) in expected.items():
+            with self.subTest(outcome=outcome):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                if outcome == "PARKED":
+                    self.park(p, P1)
+                elif outcome == "COMPLETE":
+                    self.finish_session(p, P1)
+                master = self.pantry_file(p, "PNT-Master-Plan.md")
+                aside = p.inputs / "aside.md"
+                master.replace(aside)
+                state = self.assert_stopped(p, run, self.close(p, run, outcome), "master-plan-missing", "boundary")
+                self.assertEqual((state["counters"]["sessions_closed"], state["sessions"][P1]["incomplete"]), (0, 0))
+                self.assertNotIn("boundary", self.events(p, run))
+                aside.replace(master)
+                _lines, payload = self.enter(p, run)
+                self.assertEqual((payload["session"], payload["attempt"]), (P1, 1))
+                self.closed(p, run, outcome)
+                state = p.state(run)
+                self.assertEqual((state["counters"]["sessions_closed"], state["sessions"][P1]["incomplete"]),
+                                 (sessions_closed, incomplete))
+                self.assertEqual(self.events(p, run).count("boundary"), 1)
+
+    def test_counted_close_stands_when_the_master_plan_vanishes_after_the_first_look(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.finish_session(p, P1)
+        master = self.pantry_file(p, "PNT-Master-Plan.md")
+        aside = p.inputs / "aside.md"
+        looks = []
+
+        def require(config: dict, state: dict, look=auto_run.require_master) -> Path:
+            looks.append(1)
+            if len(looks) == 2:
+                master.replace(aside)
+            return look(config, state)
+
+        with mock.patch.object(auto_run, "require_master", require):
+            result = self.close(p, run, "COMPLETE")
+        state = self.assert_stopped(p, run, result, "master-plan-missing", "boundary")
+        self.assertEqual([row["event"] for row in state["history"][-2:]], ["boundary", "stop:boundary"])
+        aside.replace(master)
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+        self.assertEqual(p.state(run)["counters"]["sessions_closed"], 1)
+
+    def test_counted_second_incomplete_keeps_the_attempt_open(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.closed(p, run, "INCOMPLETE")
+        self.assertEqual(self.enter(p, run)[1]["attempt"], 2)
+        state = self.assert_stopped(p, run, self.close(p, run, "INCOMPLETE"), "session-incomplete-twice", "boundary")
+        self.assertEqual(self.events(p, run).count("boundary"), 1, "the failed session reads as closed")
+        self.assertTrue(auto_run.attempt_is_open(state, P1))
+        _lines, payload = self.enter(p, run)
+        self.assertEqual((payload["session"], payload["attempt"]), (P1, 2))
+        self.finish_session(p, P1)
+        self.closed(p, run, "COMPLETE")
+        self.assertEqual(p.state(run)["counters"]["sessions_closed"], 1)
+
+    def test_counted_checkpoint_needs_no_master_plan(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.pantry_file(p, "PNT-Master-Plan.md").unlink()
+        lines, payload = self.closed(p, run, "CHECKPOINT")
+        self.assert_marker(lines, payload, "run")
+        state = p.state(run)
+        self.assertEqual(state["history"][-1]["event"], "boundary")
+        self.assertEqual(state["history"][-1]["detail"], f"{P1} CHECKPOINT")
+        self.assertIsNone(state["stop"])
+
+
+class HeldPathTests(_PantryBase):
+    """A held path never counts as uncommitted, `--enter` names it, and the setting is printed."""
+
+    HELD = "src/count.py"
+
+    def write(self, p: _Project, rel: str, text: str) -> None:
+        path = p.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def held_lines(self, lines: list[str]) -> list[str]:
+        return [line for line in lines if line.startswith("Held path, not committed: ")]
+
+    def gate_on(self, p: _Project, *paths: str) -> str:
+        return self.park(p, "session end", where=P2, held_paths=paths or (self.HELD,))
+
+    def loop_run(self, p: _Project, run: str) -> str:
+        """Close P1 with one filed item, so that the backlog loop starts. Returns the loop run id."""
+        p.file_item("003", P1)
+        self.finish_session(p, P1)
+        return self.closed(p, run, "COMPLETE", "--candidates-file", str(p.candidates("one")))[1]["loop_run"]
+
+    def after_the_loop(self, p: _Project) -> str:
+        """A run in the backlog phase whose loop has ended, with a clean tree."""
+        self.write(p, self.HELD, "one\n")
+        run = self.start_pantry(p)
+        p.finish_loop(self.loop_run(p, run), {"003": "COMPLETE"})
+        self.commit(p.root)
+        return run
+
+    def assert_uncommitted(self, p: _Project, run: str, *paths: str) -> list[str]:
+        before = p.state_path(run).read_bytes()
+        code, lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual(code, 4, payload)
+        self.assertEqual(payload["paths"], list(paths))
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+        return lines
+
+    def test_path_of_a_ledger_write_in_the_backlog_phase_is_no_uncommitted_path(self):
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        self.park(p, "PNT-S01-01-02")
+        self.assertIn("planwise/Plans/Plan-Decisions/Pantry.json", auto_run.uncommitted_paths(
+            {"_project_root": str(p.root)}), "the fixture has no uncommitted ledger")
+        self.enter(p, run)
+
+    def test_path_that_a_gate_holds_is_named_and_not_uncommitted(self):
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        self.gate_on(p)
+        self.write(p, self.HELD, "two\n")
+        self.write(p, "src/other.py", "a file that no gate holds\n")
+        lines = self.assert_uncommitted(p, run, "src/other.py")
+        self.assertEqual(self.held_lines(lines), [f"Held path, not committed: {self.HELD}"])
+        (p.root / "src/other.py").unlink()
+        self.assertEqual(self.held_lines(self.enter(p, run)[0]), [f"Held path, not committed: {self.HELD}"])
+
+    def test_path_of_an_answered_gate_is_uncommitted(self):
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        gate = self.gate_on(p)
+        self.write(p, self.HELD, "two\n")
+        self.answer(p, gate)
+        self.assertEqual(self.held_lines(self.assert_uncommitted(p, run, self.HELD)), [])
+
+    def test_path_that_a_gate_holds_is_named_whatever_the_baseline_reads(self):
+        for reject in (False, True):
+            with self.subTest(phase="run", rejected=reject):
+                p = self.pantry(self.new_project())
+                self.write(p, self.HELD, "one\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                gate = self.gate_on(p)
+                if reject:
+                    self.answer(p, gate, "--reject")
+                self.write(p, self.HELD, "two\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), [f"Held path, not committed: {self.HELD}"])
+        with self.subTest(phase="backlog", changed="before the baseline"):
+            p = self.pantry(self.new_project())
+            self.write(p, self.HELD, "one\n")
+            run = self.start_pantry(p)
+            self.commit(p.root)
+            self.gate_on(p)
+            self.write(p, self.HELD, "two\n")
+            loop_id = self.loop_run(p, run)
+            self.assertIn(self.HELD, p.state(run)["git_baseline"])
+            p.finish_loop(loop_id, {"003": "COMPLETE"})
+            self.commit(p.root, self.HELD)
+            self.assertEqual(self.held_lines(self.enter(p, run)[0]), [f"Held path, not committed: {self.HELD}"])
+        for held in (self.HELD, "src/", "src\\"):
+            with self.subTest(phase="run", project="in a subfolder", held=held):
+                p, repository = self.subfolder_project()
+                self.pantry(p)
+                self.write(p, self.HELD, "one\n")
+                run = self.init_pantry(p)
+                self.commit(repository)
+                self.gate_on(p, held)
+                self.write(p, self.HELD, "two\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]),
+                                 [f"Held path, not committed: app/{self.HELD}"])
+
+    def test_path_that_a_gate_holds_in_another_spelling_is_not_uncommitted(self):
+        # The dependency reader holds the work behind each of these entries, so the commit check does too.
+        for held in ("src", "src/*.py", "./SRC/{count,label}.py"):
+            with self.subTest(held=held):
+                p = self.pantry(self.new_project())
+                run = self.after_the_loop(p)
+                self.gate_on(p, held)
+                self.write(p, self.HELD, "two\n")
+                self.write(p, "other/src/count.py", "a file of the same name that no gate holds\n")
+                lines = self.assert_uncommitted(p, run, "other/src/count.py")
+                self.assertEqual(self.held_lines(lines), [f"Held path, not committed: {self.HELD}"])
+                (p.root / "other/src/count.py").unlink()
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), [f"Held path, not committed: {self.HELD}"])
+
+    def test_path_that_a_gate_holds_in_an_absolute_spelling_is_not_uncommitted(self):
+        outside = self.tmp / "outside"
+        cases = (("absolute", lambda p: (p.root / self.HELD).as_posix(), True),
+                 ("absolute folder", lambda p: str(p.root / "src") + os.sep, True),
+                 ("leading slash", lambda p: f"/{self.HELD}", True),
+                 ("through the parent", lambda p: f"./../{p.root.name}/{self.HELD}", True),
+                 ("outside", lambda p: (outside / self.HELD).as_posix(), False),
+                 ("beside, with a longer name", lambda p: f"{p.root.as_posix()}2/{self.HELD}", False))
+        for name, spelled, covered in cases:
+            with self.subTest(entry=name):
+                p = self.pantry(self.new_project())
+                run = self.after_the_loop(p)
+                self.gate_on(p, spelled(p))
+                self.write(p, self.HELD, "two\n")
+                if covered:
+                    self.assertEqual(self.held_lines(self.enter(p, run)[0]), [f"Held path, not committed: {self.HELD}"])
+                else:
+                    self.assertEqual(self.held_lines(self.assert_uncommitted(p, run, self.HELD)), [])
+
+    def test_path_that_a_gate_holds_beside_the_project_folder_is_not_uncommitted(self):
+        for spelled in (str, Path.as_posix, *((lambda path: path.as_posix().upper(),) if os.name == "nt" else ())):
+            p, repository = self.subfolder_project()
+            other = repository / "other/x.md"
+            with self.subTest(entry=spelled(other)):
+                self.pantry(p)
+                self.write(p, "../other/x.md", "one\n")
+                run = self.start_pantry(p)
+                p.finish_loop(self.loop_run(p, run), {"003": "COMPLETE"})
+                self.commit(repository)
+                self.gate_on(p, spelled(other))
+                self.write(p, "../other/x.md", "two\n")
+                self.write(p, "other/x.md", "a file of the same name that no gate holds\n")
+                lines = self.assert_uncommitted(p, run, "app/other/x.md")
+                self.assertEqual(self.held_lines(lines), ["Held path, not committed: other/x.md"])
+
+    def git(self, p: _Project, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(p.root), *args], check=True, capture_output=True,
+                              encoding="utf-8").stdout.strip()
+
+    def test_path_of_a_renamed_file_is_held_when_one_of_its_names_is(self):
+        for held, covered in ((self.HELD, True), ("src/new name.py", True), ("src/other.py", False)):
+            with self.subTest(held=held):
+                p = self.pantry(self.new_project())
+                run = self.after_the_loop(p)
+                self.gate_on(p, held)
+                self.git(p, "mv", self.HELD, "src/new name.py")
+                if covered:
+                    self.assertEqual(self.held_lines(self.enter(p, run)[0]),
+                                     ["Held path, not committed: src/new name.py"])
+                else:
+                    self.assertEqual(self.held_lines(self.assert_uncommitted(p, run, "src/new name.py")), [])
+
+    def test_path_of_a_renamed_file_is_held_whatever_the_git_config_says(self):
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        self.git(p, "config", "status.renames", "false")
+        self.gate_on(p)
+        self.git(p, "mv", self.HELD, "src/new.py")
+        self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: src/new.py"])
+
+    def test_path_of_a_renamed_file_can_hold_an_arrow(self):
+        # Windows allows no such file name, so the new name stands in the index only.
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        blob = self.git(p, "rev-parse", f"HEAD:{self.HELD}")
+        self.git(p, "rm", "-q", self.HELD)
+        self.git(p, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo",
+                 f"100644,{blob},src/a -> b.py")
+        self.assert_uncommitted(p, run, "src/a -> b.py")
+        self.gate_on(p)
+        self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: src/a -> b.py"])
+
+    def test_path_that_git_escapes_reads_as_an_older_script_stored_it(self):
+        config = {"_project_root": str(self.p.root)}
+        for name, stored in (("caf\u00e9.txt", r"caf\303\251.txt"), ("a\tb", r"a\tb"), ("a\x01\\b", r"a\001\\b"),
+                             ('"a" b"', r'\"a\" b' + "\\")):
+            with self.subTest(name=name):
+                self.assertTrue(auto_run.in_baseline(config, {stored: "absent"}, name))
+                self.assertFalse(auto_run.in_baseline(config, {}, name))
+
+    def test_path_with_a_line_break_stays_on_one_line(self):
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        blob = self.git(p, "rev-parse", f"HEAD:{self.HELD}")
+        self.git(p, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo",
+                 f"100644,{blob},src/a\nb.py")
+        self.assertIn("src/a b.py", self.assert_uncommitted(p, run, "src/a\nb.py"))
+        self.gate_on(p, "src/")
+        self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: src/a b.py"])
+
+    @unittest.skipUnless(os.name == "nt", "only Windows reads a path without regard to case")
+    def test_path_that_a_gate_holds_in_another_case_is_not_uncommitted(self):
+        p = self.pantry()
+        run = self.after_the_loop(p)
+        self.gate_on(p, (p.root / self.HELD).as_posix().upper())
+        self.write(p, self.HELD, "two\n")
+        self.enter(p, run)
+
+    def test_path_of_the_project_itself_never_reads_as_a_pattern(self):
+        repository = self.tmp / "signs"
+        repository.mkdir()
+        p = _Project(repository / "a[b]")
+        p.inputs = self.tmp / "signs-inputs"
+        p.inputs.mkdir()
+        self.pantry(p)
+        run = self.init_pantry(p)
+        self.commit(repository)
+        self.gate_on(p, "src/*.py", "../a[b]/docs/note.md")
+        for rel in (self.HELD, "docs/note.md", "docs/other.md"):
+            self.write(p, rel, "two\n")
+        self.assertEqual(self.held_lines(self.enter(p, run)[0]),
+                         ["Held path, not committed: a[b]/docs/note.md", f"Held path, not committed: a[b]/{self.HELD}"])
+
+    def test_path_check_outside_git_prints_one_note(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        self.gate_on(p)
+        lines, payload = self.enter(p, run)
+        self.assertEqual(len([line for line in lines if line.startswith("note: the held paths were not checked: ")]), 1,
+                         lines)
+        self.assertEqual(payload["phase"], "run")
+        # With no held path there is nothing to look for, so no git process starts.
+        p = self.pantry(self.new_project())
+        run = self.init_pantry(p)
+        self.park(p, P2)
+        with mock.patch.object(auto_run.subprocess, "run", side_effect=AssertionError("a process started")):
+            lines, _payload = self.enter(p, run)
+        self.assertFalse(any("held paths were not checked" in line for line in lines), lines)
+
+    def test_path_below_a_subfolder_project_counts_when_it_changes_after_the_baseline(self):
+        # `git status` prints a path from the root of the repository, not from the project folder.
+        p, repository = self.subfolder_project()
+        self.pantry(p)
+        run = self.start_pantry(p)
+        self.commit(repository)
+        self.write(p, "src/notes.txt", "dirty before the loop\n")
+        p.finish_loop(self.loop_run(p, run), {"003": "COMPLETE"})
+        self.commit(repository, "app/src/notes.txt")
+        self.write(p, "src/notes.txt", "changed in the backlog phase\n")
+        self.assert_uncommitted(p, run, "app/src/notes.txt")
+        # The bytes of the baseline are back, so the same dirty path is no change of the backlog phase.
+        self.write(p, "src/notes.txt", "dirty before the loop\n")
+        self.enter(p, run)
+
+    def test_decisions_setting_is_printed_at_init_and_enter(self):
+        cases = ((RECOMMEND, "recommend"), ("  auto_run_decisions: stop\n", "stop"),
+                 ("  auto_run_decisions: recomend\n", "stop"), ("", "stop"))
+        for context, word in cases:
+            with self.subTest(context=context):
+                p = self.pantry(self.new_project())
+                p.write_config(LAND_KEY_OFF + context)
+                code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+                self.assertEqual((code, payload["decisions"]), (0, word), payload)
+                before = next(i for i, line in enumerate(lines) if line.startswith("Unattended questions: "))
+                self.assertEqual(lines[before + 1], f"Decisions: {word}")
+                lines, payload = self.enter(p, payload["run"])
+                self.assertIn(f"Decisions: {word}", lines)
+                self.assertEqual(payload["decisions"], word)
+
+
+class _CheckoutBase(_PantryBase):
+    """The run state names the checkout that holds the work, and `--enter` refuses in every other one.
+
+    `claude --bg` creates a run in the main checkout and works in a linked worktree. Each worktree
+    here is a real one, and a view of the project at its folder makes the calls of the session.
+    """
+
+    MOVED = ("root", "planwise_dir", "backlog_dir", "loop_runs_dir", "plans_dir", "runs_dir", "plan_dir",
+             "config_path", "index_path")
+
+    def view(self, p: _Project, folder: Path) -> _Project:
+        """The project `p` at another folder. The constructor would write a new project there."""
+        view = copy.copy(p)
+        view.rows = [list(row) for row in p.rows]
+        view.hub_rows = list(p.hub_rows)
+        for name in self.MOVED:
+            setattr(view, name, folder / getattr(p, name).relative_to(p.root))
+        return view
+
+    def git(self, folder: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+    def worktree(self, p: _Project, name: str = "wt") -> _Project:
+        """Add a linked worktree of the committed project `p` and return its view."""
+        folder = self.tmp / f"{p.root.name}-{name}"
+        self.git(p.root, "worktree", "add", "-q", "-b", name, str(folder))
+        return self.view(p, folder)
+
+    def checkouts(self) -> tuple[_Project, _Project]:
+        """A new committed project with two open sessions: (main checkout, linked worktree)."""
+        p = self.new_project()
+        p.two_session_plan()
+        p.git_commit_all()
+        return p, self.worktree(p)
+
+    def entered(self) -> tuple[_Project, _Project, str]:
+        """As a `--bg` run starts: `--init` and the first `--enter` in the main checkout."""
+        p, wt = self.checkouts()
+        return p, wt, self.start(p)
+
+    def recorded(self) -> tuple[_Project, _Project, str]:
+        """A run that a CHECKPOINT in the worktree tied to it."""
+        p, wt, run = self.entered()
+        self.done_ok(wt.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT"))
+        self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+        return p, wt, run
+
+    def text(self, folder: Path) -> str:
+        return folder.resolve().as_posix()
+
+    def done_ok(self, result: tuple[int, list[str], dict]) -> tuple[list[str], dict]:
+        code, lines, payload = result
+        self.assertEqual(code, 0, (lines, payload))
+        return lines, payload
+
+    def close_first(self, wt: _Project, run: str) -> None:
+        wt.set_row(0, DONE)
+        self.done_ok(wt.auto("--boundary", "--run", run, "--outcome", "COMPLETE"))
+
+    def assert_refused(self, p: _Project, run: str, folder: Path, path: Path | None = None) -> tuple[list[str], dict]:
+        """`--enter` in `p` is refused, names `folder` and writes nothing. `path` is a state file outside `p`."""
+        state_path = path or p.state_path(run)
+        before = state_path.read_bytes()
+        code, lines, payload = p.auto("--enter", "--run", run if path is None else str(path))
+        self.assertEqual((code, payload.get("refusal")), (1, "work-in-other-checkout"), (lines, payload))
+        self.assertEqual(payload["checkout"], self.text(folder))
+        self.assertFalse(any(line.startswith(auto_run.MARKER_PREFIX) for line in lines), lines)
+        self.assertEqual(state_path.read_bytes(), before)
+        return lines, payload
+
+    def edit_state(self, path: Path, **keys) -> None:
+        """Set keys of a state file; None removes a key."""
+        state = json.loads(path.read_text(encoding="utf-8"))
+        for key, value in keys.items():
+            if value is None:
+                state.pop(key, None)
+            else:
+                state[key] = value
+        path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def chain(self, p: _Project) -> tuple[dict, Path]:
+        """The state that `plan_chain.py --init` writes in `p`, and its path."""
+        _lines, payload = self.done_ok(_run_main(plan_chain, [
+            "--config", str(p.config_path), "--init", "--input", "prompt", "--mode", "unattended"]))
+        path = Path(payload["state"])
+        state = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsNone(state["plan"])
+        return state, path
+
+    def refusal(self, p: _Project, state: dict, path: Path, repeat: str = "chain.py --go") -> auto_run.LoopExit:
+        with self.assertRaises(auto_run.LoopExit) as caught:
+            auto_run.check_checkout(self.config(p), state, path, repeat=repeat)
+        self.assertEqual((caught.exception.code, caught.exception.extra["refusal"]), (1, "work-in-other-checkout"))
+        return caught.exception
+
+
+class CheckoutTests(_CheckoutBase):
+    """The key `checkout`, the refusal of `--enter` and the line of `--status`."""
+
+    def test_checkout_without_the_work_never_opens_a_closed_session_again(self):
+        p, wt, run = self.entered()
+        self.close_first(wt, run)
+        self.assert_refused(p, run, wt.root)
+        self.assertEqual({key: row["attempts"] for key, row in p.state(run)["sessions"].items()}, {S1: 1})
+
+    def test_checkout_with_the_work_opens_the_next_session(self):
+        p, wt, run = self.entered()
+        self.close_first(wt, run)
+        self.assert_refused(p, run, wt.root)
+        self.assertEqual(self.enter(wt, run)[1]["session"], S2)
+        self.assertEqual(p.state(run)["sessions"][S1]["attempts"], 1)
+
+    def test_checkout_refusal_stands_in_the_phases_stopped_and_backlog(self):
+        p, wt, run = self.recorded()
+        self.enter(wt, run)
+        self.done_ok(wt.auto("--stop", "--run", run, "--reason", "other"))
+        self.assertEqual(p.state(run)["phase"], "stopped")
+        self.assert_refused(p, run, wt.root)
+        self.enter(wt, run)
+        wt.file_item("003", S1)
+        wt.set_row(0, DONE)
+        _lines, payload = self.done_ok(wt.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                               "--candidates-file", str(wt.candidates("one"))))
+        self.assertEqual(payload["phase"], "backlog")
+        # A new path of the main checkout would give exit 4, if anything looked for it.
+        (p.root / "notes.txt").write_text("new in the main checkout\n", encoding="utf-8")
+        self.assert_refused(p, run, wt.root)
+        wt.finish_loop(payload["loop_run"], {"003": "COMPLETE"})
+        self.assert_refused(p, run, wt.root)
+        self.assertIsNone(p.state(run)["items"]["003"]["loop_outcome"])
+
+    def test_checkout_is_recorded_by_a_checkpoint(self):
+        p, wt, run = self.recorded()
+        self.assert_refused(p, run, wt.root)
+
+    def test_checkout_is_recorded_by_each_saving_call(self):
+        def backlog(p: _Project, run: str) -> None:
+            p.file_item("003", S1)
+            self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                "--candidates-file", str(p.candidates("one"))))
+
+        def finished(p: _Project, run: str) -> None:
+            p.set_row(0, DONE)
+            p.set_row(1, DONE)
+            self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE"))
+
+        cases = {
+            "admit": (None, 0, ("--admit", "--count", "1")),
+            "loop-candidate": (backlog, 0, ("--loop-candidate", "--label", "a", "--class", "bug")),
+            "stop": (None, 0, ("--stop", "--reason", "other")),
+            "boundary that stops": (None, 1, ("--boundary", "--outcome", "COMPLETE", "--candidates-file")),
+            "land": (finished, 0, ("--land",)),
+        }
+        for name, (prepare, expected, argv) in cases.items():
+            with self.subTest(call=name):
+                p, wt, run = self.entered()
+                if prepare:
+                    prepare(p, run)
+                self.assertNotIn("checkout", p.state(run))
+                if expected:
+                    argv = (*argv, str(p.candidates("one")))
+                with mock.patch.object(auto_run, "land_outcome", return_value=("skipped", "a fixture", [])):
+                    code, _lines, payload = wt.auto(*argv, "--run", run)
+                self.assertEqual(code, expected, payload)
+                self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+
+    def test_checkout_is_recorded_by_an_enter_in_the_worktree_only(self):
+        p, wt, run = self.entered()
+        self.assertNotIn("checkout", p.state(run))
+        self.assertEqual(self.enter(wt, run)[1]["session"], S1)
+        self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+
+    def test_checkout_on_record_survives_a_call_from_another_one(self):
+        p, wt, run = self.recorded()
+        second = self.worktree(p, "second")
+        for other in (p, second):
+            with self.subTest(folder=other.root.name):
+                self.done_ok(other.auto("--stop", "--run", run, "--reason", "other"))
+                self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+                self.assert_refused(p, run, wt.root)
+                path = p.state_path(run)
+                before = path.read_bytes()
+                code, _lines, payload = second.auto("--enter", "--run", run)
+                self.assertEqual((code, payload["checkout"]), (1, self.text(wt.root)))
+                self.assertEqual(path.read_bytes(), before)
+                self.enter(wt, run)
+
+    def test_checkout_that_is_gone_refuses_nothing(self):
+        for rest in (False, True):
+            with self.subTest(empty_folder=rest):
+                p, wt, run = self.recorded()
+                self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+                if rest:
+                    wt.root.mkdir()
+                self.assertEqual(wt.root.exists(), rest)
+                self.assertEqual(self.enter(p, run)[1]["session"], S1)
+                self.assertNotIn("checkout", p.state(run))
+
+    def test_checkout_missing_from_an_old_state_file_refuses_nothing(self):
+        p, wt, run = self.entered()
+        self.close_first(wt, run)
+        self.edit_state(p.state_path(run), checkout=None)
+        self.assertEqual(self.enter(p, run)[1]["session"], S1)
+        self.assertNotIn("checkout", p.state(run))
+
+    def test_checkout_of_a_run_created_in_a_worktree_is_that_worktree(self):
+        p, wt = self.checkouts()
+        run = self.init(wt)
+        self.assertEqual((wt.state(run)["checkout"], wt.state(run)["baseline_checkout"]), (self.text(wt.root),) * 2)
+        self.enter(wt, run)
+        self.close_first(wt, run)
+        self.assertEqual(self.enter(wt, run)[1]["session"], S2)
+        self.assertEqual(wt.state(run)["checkout"], self.text(wt.root))
+        path = wt.state_path(run)
+        self.assert_refused(p, run, wt.root, path)
+        self.done_ok(p.auto("--stop", "--run", str(path), "--reason", "other"))
+        self.assertEqual(wt.state(run)["checkout"], self.text(wt.root))
+        self.assert_refused(p, run, wt.root, path)
+        lines, _payload = self.done_ok(wt.auto("--status", "--run", run))
+        self.assertIn(f"Checkout: {self.text(wt.root)}", lines)
+        self.enter(wt, run)
+        lines, _payload = self.done_ok(wt.auto("--stop", "--run", run, "--reason", "other"))
+        self.assertFalse([line for line in lines if line.startswith("Checkout:")], lines)
+
+    def test_checkout_of_an_older_state_file_in_a_worktree_is_its_place(self):
+        # An older script wrote no key, so the place of the file names the worktree.
+        p, wt = self.checkouts()
+        run = self.start(wt)
+        path = wt.state_path(run)
+        self.edit_state(path, checkout=None, baseline_checkout=None)
+        self.assert_refused(p, run, wt.root, path)
+        self.done_ok(p.auto("--stop", "--run", str(path), "--reason", "other"))
+        self.assertNotIn("checkout", wt.state(run))
+        self.enter(wt, run)
+        self.assertEqual(wt.state(run)["checkout"], self.text(wt.root))
+
+    def test_checkout_of_a_normal_run_is_never_recorded(self):
+        p, _wt = self.checkouts()
+        run = self.init(p)
+        calls = [("--enter",), ("--admit", "--count", "0"), ("--boundary", "--outcome", "CHECKPOINT"), ("--enter",),
+                 ("--stop", "--reason", "other"), ("--enter",), ("--boundary", "--outcome", "COMPLETE"), ("--enter",),
+                 ("--boundary", "--outcome", "COMPLETE")]
+        closes = 0
+        self.assertNotIn("checkout", p.state(run))
+        for argv in calls:
+            if argv[-1] == "COMPLETE":
+                p.set_row(closes, DONE)
+                closes += 1
+            self.done_ok(p.auto(*argv, "--run", run))
+            self.assertNotIn("checkout", p.state(run), argv)
+        self.assertEqual(p.state(run)["phase"], "done")
+
+    def test_checkout_of_a_finished_run_refuses_nothing(self):
+        p, wt, run = self.recorded()
+        self.enter(wt, run)
+        wt.set_row(1, DONE)
+        self.close_first(wt, run)
+        self.assertEqual((p.state(run)["phase"], p.state(run)["checkout"]), ("done", self.text(wt.root)))
+        before = p.state_path(run).read_bytes()
+        lines, payload = self.enter(p, run)
+        self.assert_marker(lines, payload, "done")
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_checkout_of_a_project_in_a_subfolder_names_the_project_folder(self):
+        p, repository = self.subfolder_project()
+        p.two_session_plan()
+        self.commit(repository)
+        folder = self.tmp / "subfolder-wt"
+        self.git(repository, "worktree", "add", "-q", "-b", "wt", str(folder))
+        wt = self.view(p, folder / "app")
+        run = self.start(p)
+        self.close_first(wt, run)
+        self.assertEqual(p.state(run)["checkout"], self.text(folder / "app"))
+        self.assert_refused(p, run, folder / "app")
+        self.assertEqual(self.enter(wt, run)[1]["session"], S2)
+
+    def test_checkout_in_another_spelling_is_the_same_folder(self):
+        p, wt, run = self.recorded()
+        link = self.tmp / "link"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(wt.root)], check=True, capture_output=True)
+            # The junction goes before the temp folder does, so no cleanup walks through it.
+            self.addCleanup(os.rmdir, link)
+        else:
+            link.symlink_to(wt.root, target_is_directory=True)
+            self.addCleanup(link.unlink)
+        spellings = [link.as_posix()]
+        if os.name == "nt":
+            real = self.text(wt.root)
+            spellings += [real.swapcase(), real.replace("/", "\\")]
+        for stored in spellings:
+            with self.subTest(stored=stored):
+                self.edit_state(p.state_path(run), checkout=stored)
+                self.enter(wt, run)
+                self.assertEqual(p.state(run)["checkout"], stored)
+                self.assertEqual(p.auto("--enter", "--run", run)[0], 1)
+        self.enter(self.view(p, link), run)
+
+    def test_checkout_line_of_the_status(self):
+        p, wt, run = self.entered()
+
+        def shown() -> tuple[str, dict]:
+            lines, payload = self.done_ok(p.auto("--status", "--run", run))
+            place = next(index for index, line in enumerate(lines) if line.startswith("state file: "))
+            self.assertEqual(lines[place + 1], f"Checkout: {payload['checkout']}")
+            return payload["checkout"], payload["record"]
+
+        path, record = shown()
+        self.assertEqual(path, self.text(p.root))
+        self.assertNotIn("checkout", record)
+        self.enter(wt, run)
+        path, record = shown()
+        self.assertEqual((path, record["checkout"]), (self.text(wt.root), self.text(wt.root)))
+        gone = self.text(wt.root)
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        path, record = shown()
+        self.assertEqual((path, record["checkout"]), (self.text(p.root), gone))
+        self.assertEqual(self.done_ok(p.auto("--status"))[0], [f"{run}: phase run, plan {PLAN_ARG}"])
+
+    def test_checkout_of_a_chain_created_in_a_worktree(self):
+        p, wt = self.checkouts()
+        state, path = self.chain(wt)
+        auto_run.record_checkout(self.config(p), state, path)
+        self.assertNotIn("checkout", state)
+        self.assertEqual(self.refusal(p, state, path).extra["checkout"], self.text(wt.root))
+        for caller in (wt, p):
+            auto_run.record_checkout(self.config(caller), state, path)
+            self.assertEqual(state["checkout"], self.text(wt.root))
+        auto_run.check_checkout(self.config(wt), state, path, repeat="chain.py --go")
+        self.assertEqual(self.refusal(p, state, path).extra["checkout"], self.text(wt.root))
+
+    def test_checkout_of_a_chain_with_no_plan_yet(self):
+        p, wt = self.checkouts()
+        state, path = self.chain(p)
+        auto_run.check_checkout(self.config(p), state, path, repeat="chain.py --go")
+        auto_run.record_checkout(self.config(wt), state, path)
+        self.assertEqual(state["checkout"], self.text(wt.root))
+        auto_run.check_checkout(self.config(wt), state, path, repeat="chain.py --go")
+        self.assertEqual(self.refusal(p, state, path).extra["checkout"], self.text(wt.root))
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        wt.root.mkdir()
+        auto_run.check_checkout(self.config(p), state, path, repeat="chain.py --go")
+        auto_run.record_checkout(self.config(p), state, path)
+        self.assertNotIn("checkout", state)
+
+    def test_checkout_that_holds_the_work_of_a_chain(self):
+        p, wt = self.checkouts()
+        state, path = self.chain(p)
+        main, worktree = self.config(p), self.config(wt)
+
+        def assert_work(folder: Path) -> None:
+            before = copy.deepcopy(state)
+            for config in (main, worktree):
+                self.assertEqual(auto_run.work_checkout(config, state, path), self.text(folder))
+            self.assertEqual(state, before)
+
+        assert_work(p.root)
+        auto_run.record_checkout(worktree, state, path)
+        assert_work(wt.root)
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        assert_work(p.root)
+
+    def test_checkout_refusal_names_the_command_of_its_caller_only(self):
+        p, wt, run = self.recorded()
+        lines, payload = self.assert_refused(p, run, wt.root)
+        where = self.text(wt.root)
+        line = (f"work-in-other-checkout: the work of {run} lies in {where}. Repeat this command in that folder: "
+                f"auto_run.py --enter --run {run}. A person who has merged its branch here can add --here to --resume.")
+        self.assertEqual(lines, [line])
+        self.assertEqual(payload, {"error": lines[0], "refusal": "work-in-other-checkout", "checkout": where,
+                                   "run": run, "state": self.text(p.state_path(run))})
+        state, path = self.chain(p)
+        auto_run.record_checkout(self.config(wt), state, path)
+        refusal = self.refusal(p, state, path, "chain.py --go")
+        self.assertTrue(refusal.message.endswith(
+            "Repeat this command in that folder: chain.py --go. "
+            "A person who has merged its branch here can add --here to --resume."), refusal.message)
+        self.assertNotIn("auto_run.py", refusal.message)
+        self.assertNotIn("\n", refusal.message)
+        self.assertEqual(set(refusal.extra), {"refusal", "checkout", "run", "state"})
+
+
+class MessageTests(_CheckoutBase):
+    """Every final message of a run names what waits for the user, before the `Land:` lines and the marker."""
+
+    STOPS = ("stop", "enter", "admit", "boundary")
+    ENDS = ("enter", "boundary")
+    LANDED = "Land: a fixture land"
+    # What a line of a message can start with when something waits for the user.
+    WAITING = ("Parked gate", "Rejected gate", "Assumed", "Answer", "Ledger:", "Decision ledger")
+
+    def ready(self, p: _Project, call: str) -> str:
+        """A run in which `stop_at` can stop at `call`."""
+        start = self.init_pantry if call == "enter" else self.start_pantry
+        return start(p, "--max-items", "1")
+
+    def stop_at(self, p: _Project, run: str, call: str) -> tuple[list[str], dict]:
+        """Stop the run at one subcommand. For `enter` no attempt may be open, for the others one must be."""
+        if call == "enter":
+            self.plan_status(p, "AWAITING_USER_REVIEW")
+        argv = {"stop": ("--stop", "--reason", "other"), "enter": ("--enter",), "admit": ("--admit", "--count", "2"),
+                "boundary": ("--boundary", "--outcome", "COMPLETE", "--candidates-file", str(p.candidates("one")))}
+        code, lines, payload = p.auto(*argv[call], "--run", run)
+        self.assertEqual(code, 0 if call == "stop" else 1, payload)
+        self.assertEqual((payload["phase"], p.state(run)["stop"]["subcommand"]), ("stopped", call))
+        self.assert_marker(lines, payload, "stopped")
+        return lines, payload
+
+    def end_at(self, p: _Project, call: str, run: str | None = None) -> tuple[str, list[str], dict]:
+        """Finish the plan and end the run at one subcommand: (run id, lines, payload)."""
+        run = run or (self.start_pantry(p) if call == "boundary" else self.init_pantry(p))
+        self.finish_session(p, P1)
+        self.finish_session(p, P2)
+        code, lines, payload = self.call(p, run, call)
+        self.assertEqual((code, payload["phase"]), (0, "done"), payload)
+        self.assert_marker(lines, payload, "done")
+        return run, lines, payload
+
+    def land(self, **keys):
+        """Stand in for the land of a branch. `side_effect` replaces the result."""
+        return mock.patch.object(auto_run, "land_outcome", **(keys or {
+            "return_value": ("landed", "a fixture", [self.LANDED])}))
+
+    def after(self, lines: list[str], start: str) -> list[str]:
+        """The lines after the one line that begins with `start`."""
+        places = [index for index, line in enumerate(lines) if line.startswith(start)]
+        self.assertEqual(len(places), 1, (start, lines))
+        return lines[places[0] + 1:]
+
+    def waits(self, p: _Project) -> list[str]:
+        """Record a gate and an assumed decision, and return the lines that a message prints for them."""
+        self.assertEqual((self.park(p, P2), self.assume(p)), ("D1", "D2"))
+        return ["Parked gate D1 (money): Buy the paid tier? | holds: PNT-S01-02-01, PNT-S01-02-END",
+                "Assumed D2: (B) Change it | effect: the label changes", *self.ledger_tail(p)]
+
+    def assert_values(self, p: _Project, payload: dict, items: dict | None = None) -> None:
+        """The JSON line holds the records of `waits` as the ledger holds them."""
+        self.assertEqual((payload["parked"], payload["assumed_decisions"]), tuple([row] for row in self.records(p)))
+        self.assertEqual(payload["assumed_items"], items or {})
+        self.assertNotIn("ledger_error", payload)
+
+    def with_assumed_item(self, p: _Project) -> tuple[str, str]:
+        """A run whose first --boundary filed item 003, answered its question and started a loop: (run, loop)."""
+        p.write_config(LAND_KEY_ON + RECOMMEND + "  auto_run_questions: assume\n")
+        run = self.start_pantry(p)
+        p.file_item("003", P1, questions=("B. the change is smaller",))
+        self.finish_session(p, P1)
+        _lines, payload = self.closed(p, run, "COMPLETE", "--candidates-file", str(p.candidates("one")))
+        self.assertEqual((payload["phase"], p.state(run)["items"]["003"]["assumed"]), ("backlog", ["Q1"]))
+        return run, payload["loop_run"]
+
+    def end_after_loop(self, p: _Project, run: str, loop_id: str) -> tuple[list[str], dict]:
+        p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.finish_session(p, P2)
+        p.git_commit_all()
+        with self.land():
+            lines, payload = self.enter(p, run)
+        self.assertEqual((payload["phase"], payload["stop"]), ("done", "plan-complete"))
+        return lines, payload
+
+    def test_message_of_each_stop_names_what_waits(self):
+        for call in self.STOPS:
+            with self.subTest(call=call):
+                p = self.pantry(self.new_project())
+                run = self.ready(p, call)
+                expected = self.waits(p)
+                lines, payload = self.stop_at(p, run, call)
+                self.assertEqual(self.after(lines, "Resume: "), [*expected, lines[-1]])
+                self.assert_values(p, payload)
+
+    def test_message_of_a_finished_plan_names_what_waits_before_the_land(self):
+        for call in self.ENDS:
+            with self.subTest(call=call):
+                p = self.pantry(self.new_project())
+                p.write_config(LAND_KEY_ON + RECOMMEND)
+                expected = self.waits(p)
+                _run, lines, payload = self.end_at(p, call)
+                rest = self.after(lines, "State file: ")
+                self.assertEqual(rest[:len(expected)], expected)
+                self.assertEqual([line.split(":")[0] for line in rest[len(expected):-1]],
+                                 ["Land", "Land by hand once the cause is fixed"])
+                self.assert_values(p, payload)
+
+    def test_message_of_a_finished_run_names_what_waits_and_writes_nothing(self):
+        p = self.pantry()
+        expected = self.waits(p)
+        run = self.end_at(p, "enter")[0]
+        before = p.state_path(run).read_bytes()
+        lines, payload = self.enter(p, run)
+        self.assertEqual(lines[1:], [*expected, lines[-1]])
+        self.assert_marker(lines, payload, "done")
+        self.assert_values(p, payload)
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_message_of_a_refused_init_names_what_waits(self):
+        p = self.pantry()
+        self.assertEqual([self.park(p, P1), self.park(p, P2), self.assume(p)], ["D1", "D2", "D3"])
+        code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+        self.assertEqual((code, payload["refusal"]), (1, "parked-gates"))
+        self.assertEqual(lines[-1], payload["error"])
+        self.assertTrue(payload["error"].startswith("parked-gates: NEXT_HELD: "), payload)
+        self.assertEqual(len(payload["error"].splitlines()), 1)
+        self.assertEqual(lines[-6:-1], [
+            "Parked gate D1 (money): Buy the paid tier? | holds: PNT-S01-01-01, PNT-S01-01-02, PNT-S01-01-END",
+            "Parked gate D2 (money): Buy the paid tier? | holds: PNT-S01-02-01, PNT-S01-02-END",
+            "Assumed D3: (B) Change it | effect: the label changes", *self.ledger_tail(p)])
+        records = self.records(p)
+        self.assertEqual((payload["parked"], payload["assumed_decisions"], payload["assumed_items"]),
+                         (records[:2], records[2:], {}))
+
+    def test_message_with_nothing_waiting_adds_no_line(self):
+        def assert_nothing(lines: list[str], payload: dict) -> None:
+            self.assertFalse([line for line in lines if line.startswith(self.WAITING)], lines)
+            self.assertEqual((payload["parked"], payload["assumed_decisions"], payload["assumed_items"]), ([], [], {}))
+            self.assertNotIn("ledger_error", payload)
+
+        for call in self.STOPS:
+            with self.subTest(stop=call):
+                p = self.pantry(self.new_project())
+                lines, payload = self.stop_at(p, self.ready(p, call), call)
+                assert_nothing(lines, payload)
+                self.assertEqual(self.after(lines, "Resume: "), [lines[-1]])
+        for call in self.ENDS:
+            with self.subTest(end=call):
+                p = self.pantry(self.new_project())
+                run, lines, payload = self.end_at(p, call)
+                assert_nothing(lines, payload)
+                self.assertTrue(self.after(lines, "State file: ")[0].startswith("Land: "), lines)
+                lines, payload = self.enter(p, run)
+                assert_nothing(lines, payload)
+                self.assertEqual(len(lines), 2)
+        with self.subTest(item="without the key"):
+            p = self.pantry(self.new_project())
+            run = self.start_pantry(p)
+            p.file_item("003", P1)
+            self.finish_session(p, P1)
+            self.closed(p, run, "COMPLETE", "--candidates-file", str(p.candidates("one")))
+            self.assertNotIn("assumed", p.state(run)["items"]["003"])
+            assert_nothing(*self.stop_at(p, run, "stop"))
+        self.assertFalse(self.ledger(p).parent.exists())
+
+    def test_message_names_each_answer_until_it_is_applied(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.assertEqual([self.park(p, P2), self.park(p, P2), self.assume(p)], ["D1", "D2", "D3"])
+        self.answer(p, "D1", text="Buy it.\nFor one month.\n")
+        self.answer(p, "D2", "--reject", text="Never.\n")
+        self.answer(p, "D3", "--letter", "A", text="Keep the label.\n")
+        rejected = ["Rejected gate D2 (money): Buy the paid tier? | the plan needs a change", *self.ledger_tail(p)]
+        lines, payload = self.stop_at(p, run, "stop")
+        self.assertEqual(self.after(lines, "Resume: ")[:-1], [
+            *rejected, "Answer not applied: D1 (answered): Buy it.", "Answer not applied: D2 (rejected): Never.",
+            "Answer not applied: D3 (overturned, choice A): Keep the label."])
+        self.assertEqual([row["id"] for row in payload["parked"]], ["D2"])
+        for record_id in ("D1", "D2", "D3"):
+            self.apply(p, record_id)
+        self.enter(p, run)
+        lines, payload = self.stop_at(p, run, "stop")
+        self.assertEqual(self.after(lines, "Resume: ")[:-1], rejected)
+        self.assertEqual([row["id"] for row in payload["parked"]], ["D2"])
+
+    def test_message_of_a_gate_from_before_the_plan_names_its_blocks(self):
+        p = self.p
+        p.write_config(LAND_KEY_OFF + RECOMMEND)
+        blocks = ["plan", "PNT-S01-02-01"]
+        self.assertEqual([self.park(p, block) for block in blocks], ["D1", "D2"])
+        self.pantry(p)
+        code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+        self.assertEqual((code, payload["refusal"]), (1, "parked-gates"))
+        self.assertEqual([line for line in lines if line.startswith("Parked gate")],
+                         [f"Parked gate D{number} (money): Buy the paid tier? | holds: {block}"
+                          for number, block in enumerate(blocks, start=1)])
+        self.assertFalse(any("holds: nothing" in line for line in lines), lines)
+        self.assertEqual([row["blocks"] for row in payload["parked"]], [["plan"], ["PNT-S01-02-01"]])
+
+    def test_message_of_a_stop_stands_with_an_unreadable_ledger(self):
+        for call in ("stop", "admit"):
+            with self.subTest(call=call):
+                p = self.pantry(self.new_project())
+                run = self.ready(p, call)
+                self.break_ledger(p)
+                lines, payload = self.stop_at(p, run, call)
+                line = payload["ledger_error"]
+                self.assertEqual(self.after(lines, "Resume: "), [line, lines[-1]])
+                self.assertTrue(line.startswith(
+                    f"Decision ledger not read: {self.ledger(p).resolve().as_posix()}: "), line)
+                self.assertEqual((payload["parked"], payload["assumed_decisions"]), ([], []))
+
+    def test_message_of_a_finished_plan_with_a_waiting_gate_ends_with_open_items(self):
+        for call in self.ENDS:
+            for gates in (["open"], ["rejected"], ["rejected", "open"]):
+                with self.subTest(call=call, gates=gates), self.land(side_effect=AssertionError("a land ran")):
+                    p = self.pantry(self.new_project())
+                    p.write_config(LAND_KEY_ON + RECOMMEND)
+                    ids = []
+                    for state in gates:
+                        ids.append(self.park(p, P2))
+                        if state == "rejected":
+                            self.answer(p, ids[-1], "--reject")
+                            self.apply(p, ids[-1])
+                    run, _lines, payload = self.end_at(p, call)
+                    self.assertEqual((payload["stop"] if call == "enter" else p.state(run)["stop"]["reason"],
+                                      payload["land"]), ("plan-complete-open-items", "skipped"))
+                    self.assertEqual(p.state(run)["stop"]["open_gates"], ids)
+
+    def test_message_of_a_finished_plan_with_other_records_reaches_the_land(self):
+        for call in self.ENDS:
+            for kind in ("assumed decision", "answer that is not applied"):
+                with self.subTest(call=call, kind=kind), self.land() as land:
+                    p = self.pantry(self.new_project())
+                    p.write_config(LAND_KEY_ON + RECOMMEND)
+                    if kind == "assumed decision":
+                        self.assume(p)
+                    else:
+                        self.answer(p, self.park(p, P2))
+                    run, lines, payload = self.end_at(p, call)
+                    self.assertEqual((p.state(run)["stop"]["reason"], payload["land"]), ("plan-complete", "landed"))
+                    self.assertNotIn("open_gates", p.state(run)["stop"])
+                    self.assertEqual((land.call_count, lines[-2]), (1, self.LANDED))
+
+    def test_message_report_of_a_plan_needs_no_run(self):
+        p = self.pantry()
+        expected = self.waits(p)
+        config = self.config(p)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            by_name = auto_run.ledger_report(config, "Pantry")
+            by_path = auto_run.ledger_report(config, self.pantry_file(p, "PNT-Master-Plan.md"))
+            self.assertEqual(by_name, by_path)
+            self.assertEqual(by_name._fields, ("lines", "values"))
+            self.assertEqual(by_name.lines, expected)
+            gate, decision = self.records(p)
+            self.assertEqual(by_name.values, {"parked": [gate], "assumed_decisions": [decision]})
+            self.break_ledger(p)
+            broken = auto_run.ledger_report(config, "Pantry")
+            self.assertEqual(broken, auto_run.ledger_report(config, self.pantry_file(p, "PNT-Master-Plan.md")))
+        self.assertEqual(len(broken.lines), 1)
+        self.assertEqual(broken.values, {"parked": [], "assumed_decisions": [], "ledger_error": broken.lines[0]})
+        self.assertEqual(out.getvalue(), "")
+        self.assertFalse(p.runs_dir.exists())
+
+    def test_message_names_the_assumed_answer_of_a_filed_item(self):
+        line = "Assumed answers of item 003: Q1"
+        p = self.pantry()
+        run, _loop_id = self.with_assumed_item(p)
+        expected = self.waits(p)
+        lines, payload = self.stop_at(p, run, "stop")
+        self.assertEqual(self.after(lines, "Resume: "), [*expected, line, lines[-1]])
+        self.assert_values(p, payload, {"003": ["Q1"]})
+        p = self.pantry(self.new_project())
+        run, loop_id = self.with_assumed_item(p)
+        self.assume(p)
+        lines, payload = self.end_after_loop(p, run, loop_id)
+        self.assertEqual(self.after(lines, "State file: "), [
+            "Assumed D1: (B) Change it | effect: the label changes", *self.ledger_tail(p), line, self.LANDED, lines[-1]])
+        self.assertEqual(payload["assumed_items"], {"003": ["Q1"]})
+        self.assertTrue(p.state(run)["items"]["003"]["closed"])
+
+    def test_message_names_the_assumed_answer_with_an_unreadable_ledger(self):
+        def assert_named(lines: list[str], payload: dict) -> None:
+            self.assertEqual(lines[-3:-1], [payload["ledger_error"], "Assumed answers of item 003: Q1"])
+            self.assertEqual(payload["assumed_items"], {"003": ["Q1"]})
+
+        p = self.pantry()
+        run, _loop_id = self.with_assumed_item(p)
+        self.break_ledger(p)
+        assert_named(*self.stop_at(p, run, "stop"))
+        p = self.pantry(self.new_project())
+        run, loop_id = self.with_assumed_item(p)
+        self.end_after_loop(p, run, loop_id)
+        self.break_ledger(p)
+        lines, payload = self.enter(p, run)
+        self.assertEqual(payload["phase"], "done")
+        assert_named(lines, payload)
+
+    def closed_in_worktree(self) -> tuple[_Project, _Project, str]:
+        """The worktree of a run closed its first session: (main checkout, worktree, run id)."""
+        p = self.pantry(self.new_project())
+        p.git_commit_all()
+        wt = self.worktree(p)
+        run = self.start_pantry(p, "--max-items", "1")
+        self.finish_session(wt, P1)
+        self.closed(wt, run, "COMPLETE")
+        self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+        return p, wt, run
+
+    def test_message_names_the_worktree_that_holds_the_work(self):
+        for call in self.STOPS:
+            with self.subTest(stop=call):
+                p, wt, run = self.closed_in_worktree()
+                if call != "enter":
+                    self.assertEqual(self.enter(wt, run)[1]["session"], P2)
+                # `wt` holds the plan rows, and `p` holds the state file.
+                with mock.patch.object(wt, "state", p.state, create=True):
+                    lines, _payload = self.stop_at(wt, run, call)
+                self.assertEqual(self.after(lines, "Resume: ")[0], f"Checkout: {self.text(wt.root)}")
+        for call in self.ENDS:
+            with self.subTest(end=call):
+                p, wt, run = self.closed_in_worktree()
+                if call == "boundary":
+                    self.enter(wt, run)
+                self.finish_session(wt, P2)
+                lines, payload = self.done_ok(self.call(wt, run, call))
+                self.assertEqual(payload["phase"], "done")
+                self.assertEqual(self.after(lines, "State file: ")[0], f"Checkout: {self.text(wt.root)}")
+                for place in (p, wt):
+                    lines, _payload = self.enter(place, run)
+                    self.assertTrue(lines[0].startswith(f"Run {run} has ended: "), lines)
+                    self.assertEqual(lines[1:], [f"Checkout: {self.text(wt.root)}", lines[-1]])
+
+    def test_message_of_a_normal_run_names_no_checkout(self):
+        def assert_none(lines: list[str]) -> None:
+            self.assertFalse([line for line in lines if line.startswith("Checkout:")], lines)
+
+        for call in self.STOPS:
+            with self.subTest(stop=call):
+                p = self.pantry(self.new_project())
+                p.git_commit_all()
+                assert_none(self.stop_at(p, self.ready(p, call), call)[0])
+        for call in self.ENDS:
+            with self.subTest(end=call):
+                p = self.pantry(self.new_project())
+                p.git_commit_all()
+                run, lines, _payload = self.end_at(p, call)
+                assert_none(lines)
+                assert_none(self.enter(p, run)[0])
+        with self.subTest(worktree="removed"):
+            p, wt, run = self.closed_in_worktree()
+            self.finish_session(wt, P2)
+            self.assertEqual(self.enter(wt, run)[1]["phase"], "done")
+            self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+            self.assertIn("checkout", p.state(run))
+            assert_none(self.enter(p, run)[0])
+
+
+class AnswerTests(_PantryBase):
+    """`--enter` prints each answer of the user until `apply` marks its record."""
+
+    ANSWER = "Buy it.\n\n  - for one month\nThen ask again."
+
+    def blocks(self, lines: list[str]) -> list[str]:
+        """The heads of the answer blocks."""
+        return [line for line in lines if line.startswith("New answer: ")]
+
+    def test_answers_are_printed_as_typed(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        gate = self.add_record(p, "park", question="Buy the paid tier?", gate_class="money", blocks=[P2],
+                               choices=CHOICES)
+        decision = self.assume(p, used_by=["PNT-S01-01-02", "PNT-S01-02-01"])
+        plain = self.park(p, P2)
+        self.answer(p, gate, "--letter", "A", text=self.ANSWER)
+        self.answer(p, decision, text="Neither.")
+        self.answer(p, plain, text="Yes.")
+        lines, payload = self.enter(p, run)
+        end = next(index for index, line in enumerate(lines) if line.startswith("Orchestration: "))
+        expected = ["New answer: D1 (gate, answered, choice A)", "  | Buy it.", "  | ", "  |   - for one month",
+                    "  | Then ask again.", "  effect: none", "  used by: none",
+                    "New answer: D2 (assumed, overturned)", "  | Neither.", "  effect: the label changes",
+                    "  used by: PNT-S01-01-02, PNT-S01-02-01",
+                    "New answer: D3 (gate, answered)", "  | Yes.", "  effect: none", "  used by: none"]
+        self.assertEqual(lines[end - len(expected):end], expected)
+        self.assertEqual(len(self.blocks(lines)), 3)
+        keys = ("id", "kind", "status", "answer", "effect", "used_by")
+        self.assertEqual(payload["answers"], [{key: row[key] for key in keys} for row in self.records(p)])
+        self.assertEqual((payload["answers"][0]["answer"]["text"], payload["answers"][0]["answer"]["letter"]),
+                         (self.ANSWER, "A"))
+
+    def test_answers_with_the_text_of_a_marker_give_no_marker_line(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        fake = auto_run.MARKER_FORMAT.format(run=run, seq=99, phase="done", state="x.json")
+        for line_break in ("\n", "\r", "\v", "\f", "\x1c", "\x85", "\u2028", "\u2029"):
+            self.answer(p, self.park(p, P2), text=f"{fake}{line_break}{fake}")
+
+        def markers(lines: list[str]) -> list[str]:
+            return [line for line in lines if line.startswith(auto_run.MARKER_PREFIX)]
+
+        lines, _payload = self.enter(p, run)
+        self.assertEqual(markers(lines), [])
+        self.assertEqual(lines.count(f"  | {fake}"), 16)
+        code, lines, payload = p.auto("--stop", "--run", run, "--reason", "other")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(markers(lines), [lines[-1]])
+        self.assert_marker(lines, payload, "stopped")
+
+    def test_answers_with_a_unicode_line_break_keep_the_json_line_whole(self):
+        # A caller splits the output with `splitlines()`, which also splits at these three characters.
+        p = self.pantry()
+        run = self.init_pantry(p)
+        typed = "one\x85two\u2028three\u2029four"
+        gate = self.park(p, P2)
+        self.answer(p, gate, text=typed)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = auto_run.main(["--config", str(p.config_path), "--enter", "--run", run])
+        self.assertEqual(code, 0, out.getvalue())
+        payload = json.loads(out.getvalue().splitlines()[-1])
+        self.assertEqual([row["answer"]["text"] for row in payload["answers"]], [typed])
+
+    def test_answers_come_back_until_they_are_applied(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        gate = self.park(p, P2)
+        self.answer(p, gate)
+        for attempt in ("new", "resumed"):
+            with self.subTest(attempt=attempt):
+                lines, payload = self.enter(p, run)
+                self.assertEqual(self.blocks(lines), ["New answer: D1 (gate, answered)"])
+                self.assertEqual([row["id"] for row in payload["answers"]], [gate])
+        self.apply(p, gate)
+        lines, payload = self.enter(p, run)
+        self.assertEqual((self.blocks(lines), payload["answers"]), ([], []))
+
+    def test_answers_that_reject_a_gate_are_printed_and_the_gate_still_holds(self):
+        p = self.pantry()
+        run = self.init_pantry(p)
+        gate = self.park(p, P2)
+        self.answer(p, gate, "--reject", text="Too expensive.")
+        lines, payload = self.enter(p, run)
+        self.assertEqual(payload["session"], P1)
+        place = lines.index("New answer: D1 (gate, rejected)")
+        self.assertEqual(lines[place + 1], "  | Too expensive.")
+        self.assertEqual([(row["id"], row["status"]) for row in payload["answers"]], [(gate, "rejected")])
+        self.apply(p, gate)
+        lines, payload = self.enter(p, run)
+        self.assertEqual((self.blocks(lines), payload["answers"]), ([], []))
+        self.finish_session(p, P1)
+        result = self.close(p, run, "COMPLETE")
+        self.assert_stopped(p, run, result, "parked-gates", "boundary")
+        self.assertEqual(result[2]["gates"], [gate])
+
+    def test_answers_that_cannot_be_read_stop_the_resume_of_an_attempt(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.break_ledger(p)
+        before = p.state_path(run).read_bytes()
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual(code, 2, payload)
+        self.assertIn("Pantry.json", payload["error"])
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_answers_of_a_plan_need_no_run(self):
+        p = self.pantry()
+        self.answer(p, self.park(p, P2))
+        config = self.config(p)
+        plans = ("Pantry", self.pantry_file(p, "PNT-Master-Plan.md"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            by_name, by_path = (auto_run.answer_blocks(config, plan) for plan in plans)
+            self.assertEqual(by_name, by_path)
+            lines, records = by_name
+            self.assertEqual(lines, ["New answer: D1 (gate, answered)", "  | Settled by the user.", "  effect: none",
+                                     "  used by: none"])
+            self.assertEqual([row["id"] for row in records], ["D1"])
+            self.break_ledger(p)
+            for plan in plans:
+                with self.assertRaises(auto_run.LoopExit) as caught:
+                    auto_run.answer_blocks(config, plan)
+                self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertFalse(p.runs_dir.exists())
+
+
+class ResumeRunTests(_CheckoutBase):
+    """`--resume` puts a stopped run back into a live phase, and `--here` moves the run to this checkout."""
+
+    LOOP_FILES = "planwise/Backlog/Backlog-Runs"
+    RUN_FILES = "planwise/Plans/Plan-Runs"
+
+    def stop(self, p: _Project, run: str, reason: str = "other") -> None:
+        self.done_ok(p.auto("--stop", "--run", run, "--reason", reason))
+
+    def resumed(self, p: _Project, run: str, phase: str, *extra: str) -> tuple[list[str], dict]:
+        """`--resume` succeeds and ends on the live marker of `phase`."""
+        lines, payload = self.done_ok(p.auto("--resume", "--run", run, *extra))
+        self.assert_marker(lines, payload, phase)
+        self.assertEqual(payload["phase"], phase)
+        return lines, payload
+
+    def refused(self, p: _Project, run: str, *extra: str, state_path: Path | None = None) -> tuple[list[str], dict]:
+        """`--resume` is refused with exit 1, no marker and an unchanged state file."""
+        path = state_path or p.state_path(run)
+        before = path.read_bytes()
+        code, lines, payload = p.auto("--resume", "--run", run, *extra)
+        self.assertEqual(code, 1, (lines, payload))
+        self.assertFalse([line for line in lines if line.startswith(auto_run.MARKER_PREFIX)], lines)
+        self.assertNotIn("\n", payload["error"])
+        self.assertIn(payload["error"], lines)
+        self.assertEqual(path.read_bytes(), before)
+        return lines, payload
+
+    def merge(self, p: _Project, wt: _Project) -> None:
+        """Commit the work of the worktree and merge its branch, as a person does. No run file is committed."""
+        wt.git_commit_all(self.LOOP_FILES, self.RUN_FILES)
+        self.git(p.root, "merge", "-q", "--ff-only", "wt")
+        p.rows, p.hub_rows = [list(row) for row in wt.rows], list(wt.hub_rows)
+
+    def loop_in_worktree(self) -> tuple[_Project, _Project, str, str]:
+        """A run stopped in its backlog phase, whose loop started in the worktree and closed item 003 there."""
+        p, wt, run = self.entered()
+        wt.file_item("003", S1)
+        wt.file_item("004", S1)
+        wt.set_row(0, DONE)
+        _lines, payload = self.done_ok(wt.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                               "--candidates-file", str(wt.candidates("one", "two"))))
+        loop_id = payload["loop_run"]
+        self.stop(wt, run)
+        self.merge(p, wt)
+        self.assertFalse(p.loop_runs_dir.exists())
+        return p, wt, run, loop_id
+
+    def test_resume_run_ends_on_a_live_marker(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.stop(self.p, run, "critical-question")
+        before = self.p.state(run)
+        lines, payload = self.resumed(self.p, run, "run")
+        self.assertEqual(lines[:-1], [f"Run {run} resumes in phase run after stop critical-question"])
+        self.assertEqual(payload["resumed_from"], "critical-question")
+        after = self.p.state(run)
+        self.assertEqual((after["phase"], after["stop"], after["ended"]), ("run", None, None))
+        self.assertEqual(after["history"][:-1], before["history"])
+        row = after["history"][-1]
+        self.assertEqual((row["event"], row["detail"]), ("resume", "after stop critical-question"))
+        changed = {key for key in after if after[key] != before.get(key)}
+        self.assertEqual((changed, set(after)), ({"phase", "stop", "ended", "history", "seq"}, set(before)))
+
+    def test_resume_run_takes_its_phase_from_the_loop(self):
+        p = self.p
+        p.two_session_plan()
+        run = self.start(p)
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        _lines, payload = self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                              "--candidates-file", str(p.candidates("one"))))
+        self.stop(p, run)
+        self.resumed(p, run, "backlog")
+        self.assertEqual(p.state(run)["current"]["loop_run"], payload["loop_run"])
+        p.finish_loop(payload["loop_run"], {"003": "COMPLETE"})
+        self.stop(p, run)
+        self.resumed(p, run, "run")
+        p.git_commit_all()
+        lines, payload = self.enter(p, run)
+        self.assertIn("item 003: loop outcome COMPLETE", lines)
+        self.assertEqual(payload["session"], S2)
+
+    def test_resume_run_without_its_loop_file_is_an_error(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        (wt.loop_runs_dir / f"{loop_id}.json").unlink()
+        before = p.state_path(run).read_bytes()
+        by_enter, by_resume = (wt.auto(call, "--run", run) for call in ("--enter", "--resume"))
+        self.assertEqual(by_resume, by_enter)
+        self.assertNotEqual(by_resume[0], 0)
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_resume_run_that_is_not_stopped_is_refused(self):
+        p = self.p
+        p.two_session_plan()
+        run = self.start(p)
+        self.assertIn("is in phase run, not stopped", self.refused(p, run)[1]["error"])
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        _lines, payload = self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                              "--candidates-file", str(p.candidates("one"))))
+        self.assertIn("is in phase backlog, not stopped", self.refused(p, run)[1]["error"])
+        p.finish_loop(payload["loop_run"], {"003": "COMPLETE"})
+        p.set_row(1, DONE)
+        p.git_commit_all()
+        self.assertEqual(self.enter(p, run)[1]["phase"], "done")
+        self.assertIn("is in phase done, not stopped", self.refused(p, run)[1]["error"])
+
+    def test_resume_run_on_parked_gates_waits_for_the_answer(self):
+        p, run, gate = self.all_held("enter")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+        lines, payload = self.refused(p, run)
+        self.assertEqual((payload["refusal"], payload["gates"], payload["run"]), ("parked-gates", [gate], run))
+        self.assertEqual((payload["parked"], payload["assumed_decisions"], payload["assumed_items"]),
+                         (self.records(p), [], {}))
+        self.assertEqual(lines[lines.index(payload["error"]) + 1:],
+                         ["Parked gate D1 (money): Buy the paid tier? | holds: PNT-S01-02-01, PNT-S01-02-END",
+                          *self.ledger_tail(p)])
+        self.answer(p, gate)
+        self.resumed(p, run, "run")
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+
+    def test_resume_run_on_a_rejected_gate_stays_refused(self):
+        p, run, gate = self.all_held("enter")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+        self.answer(p, gate, "--reject")
+        self.assertEqual(self.refused(p, run)[1]["refusal"], "parked-gates")
+
+    def test_resume_run_on_parked_gates_needs_a_readable_ledger(self):
+        p, run, _gate = self.all_held("enter")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+        self.break_ledger(p)
+        before = p.state_path(run).read_bytes()
+        code, _lines, payload = p.auto("--resume", "--run", run)
+        self.assertEqual(code, 2, payload)
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_resume_run_on_parked_gates_leaves_a_missing_plan_to_enter(self):
+        p, run, _gate = self.all_held("enter")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+        self.pantry_file(p, "PNT-Master-Plan.md").unlink()
+        self.resumed(p, run, "run")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "master-plan-missing", "enter")
+
+    def test_resume_run_of_another_stop_goes_on_while_all_is_held(self):
+        p, run, _gate = self.all_held("enter")
+        self.stop(p, run)
+        self.resumed(p, run, "run")
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+
+    def test_resume_run_refusal_names_the_checkout_and_the_assumed_answers(self):
+        p = self.pantry()
+        p.write_config(LAND_KEY_OFF + RECOMMEND + "  auto_run_questions: assume\n")
+        p.git_commit_all()
+        wt = self.worktree(p)
+        run = self.start_pantry(p)
+        wt.file_item("003", P1, questions=("B. the change is smaller",))
+        self.finish_session(wt, P1)
+        _lines, payload = self.closed(wt, run, "COMPLETE", "--candidates-file", str(p.candidates("one")))
+        wt.finish_loop(payload["loop_run"], {"003": "COMPLETE"})
+        self.park(p, P2)
+        wt.git_commit_all(self.LOOP_FILES)
+        code, _lines, payload = wt.auto("--enter", "--run", run)
+        self.assertEqual((code, payload["stop"]), (1, "parked-gates"), payload)
+        lines, payload = self.refused(wt, run, state_path=p.state_path(run))
+        rest = lines[lines.index(payload["error"]) + 1:]
+        self.assertEqual((rest[0], rest[-1]), (f"Checkout: {self.text(wt.root)}", "Assumed answers of item 003: Q1"))
+        self.assertTrue(rest[1].startswith("Parked gate D1 "), rest)
+        self.assertEqual(payload["assumed_items"], {"003": ["Q1"]})
+
+    def test_resume_run_then_enter_equals_enter_alone(self):
+        def checkpoint(p: _Project, run: str) -> None:
+            self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT"))
+
+        def close(p: _Project, run: str) -> None:
+            p.set_row(0, DONE)
+            self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE"))
+
+        def admit(p: _Project, run: str) -> None:
+            self.done_ok(p.auto("--admit", "--run", run, "--count", "1"))
+
+        for name, prepare, session in (("open attempt", admit, S1), ("checkpoint", checkpoint, S1), ("closed", close, S2)):
+            with self.subTest(before=name):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                prepare(p, run)
+                self.stop(p, run)
+                stopped = p.state_path(run).read_bytes()
+                p.file_item("003", S1)  # a fresh snapshot would hold it
+                _lines, alone = self.enter(p, run)
+                expected = p.state(run)
+                p.state_path(run).write_bytes(stopped)
+                self.resumed(p, run, "run")
+                _lines, after = self.enter(p, run)
+                state = p.state(run)
+                self.assertEqual(after["session"], session)
+                for key in ("session", "attempt", "resume", "filing", "backlog_snapshot"):
+                    self.assertEqual(after[key], alone[key], key)
+                for key in ("sessions", "counters", "current", "items", "phase", "stop"):
+                    self.assertEqual(state[key], expected[key], key)
+
+    def test_resume_run_and_a_repeated_boundary_count_the_close_once(self):
+        for outcome, counts in (("COMPLETE", (1, 0)), ("INCOMPLETE", (0, 1))):
+            with self.subTest(outcome=outcome):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                p.file_item("003", S1)
+                p.set_row(0, DONE)
+                p.index_path.unlink()
+                args = ("--boundary", "--run", run, "--outcome", outcome, "--candidates-file", str(p.candidates("one")))
+                self.assert_stopped(p, run, p.auto(*args), "loop-start-failed", "boundary")
+                p.write_index()
+                self.resumed(p, run, "run")
+                self.assertEqual(self.done_ok(p.auto(*args))[1]["phase"], "backlog")
+                state = p.state(run)
+                self.assertEqual((state["counters"]["sessions_closed"], state["sessions"][S1]["incomplete"]), counts)
+                self.assertEqual(state["counters"]["items_filed"], 1)
+
+    def test_resume_run_and_a_repeated_boundary_after_a_wrong_count(self):
+        p = self.p
+        p.two_session_plan()
+        run = self.start(p)
+        p.set_row(0, DONE)
+        args = ("--boundary", "--run", run, "--outcome", "COMPLETE")
+        self.assert_stopped(p, run, p.auto(*args, "--candidates-file", str(p.candidates("one"))),
+                            "candidate-count-mismatch", "boundary")
+        self.resumed(p, run, "run")
+        self.done_ok(p.auto(*args))
+        self.assertEqual(p.state(run)["counters"]["sessions_closed"], 1)
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_and_a_boundary_of_a_closed_session_is_refused(self):
+        def refused(p: _Project, run: str) -> None:
+            before = p.state_path(run).read_bytes()
+            for outcome in ("COMPLETE", "INCOMPLETE", "PARKED", "CHECKPOINT"):
+                code, lines, payload = self.close(p, run, outcome)
+                self.assertEqual(code, 1, payload)
+                self.assertEqual(lines, ["--boundary needs an entered session in phase run: run --enter first"])
+                self.assertEqual(p.state_path(run).read_bytes(), before)
+            self.assertEqual(p.state(run)["counters"]["sessions_closed"], 1)
+
+        with self.subTest(after="a stop on parked gates and a resume"):
+            p, run, gate = self.all_held("boundary")
+            self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), "parked-gates", "boundary")
+            self.answer(p, gate)
+            self.resumed(p, run, "run")
+            refused(p, run)
+            self.assertEqual(self.enter(p, run)[1]["session"], P2)
+        with self.subTest(after="a boundary that exited 0"):
+            p = self.new_project()
+            p.two_session_plan()
+            run = self.start(p)
+            self.close_first(p, run)
+            refused(p, run)
+
+    def test_resume_run_in_a_checkout_without_the_work_is_refused(self):
+        with self.subTest(case="stopped by hand"):
+            p, wt, run = self.entered()
+            self.close_first(wt, run)
+            self.stop(wt, run)
+            _lines, payload = self.refused(p, run)
+            self.assertEqual((payload["refusal"], payload["checkout"]), ("work-in-other-checkout", self.text(wt.root)))
+            self.assertIn(f"Repeat this command in that folder: auto_run.py --resume --run {run}. ", payload["error"])
+            self.assertNotIn("parked", payload)
+            self.resumed(wt, run, "run")
+            self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+            self.assertEqual(self.enter(wt, run)[1]["session"], S2)
+        with self.subTest(case="each open session held"):
+            p = self.pantry(self.new_project())
+            p.git_commit_all()
+            wt = self.worktree(p)
+            run = self.start_pantry(p)
+            self.finish_session(wt, P1)
+            gates = [self.park(p, P1), self.park(p, P2)]
+            code, _lines, payload = self.close(wt, run, "COMPLETE")
+            self.assertEqual((code, payload["stop"]), (1, "parked-gates"), payload)
+            _lines, payload = self.refused(p, run)
+            self.assertEqual((payload["refusal"], payload["checkout"]), ("work-in-other-checkout", self.text(wt.root)))
+            for gate in gates:
+                self.answer(p, gate)
+            self.resumed(wt, run, "run")
+            self.assertEqual(self.enter(wt, run)[1]["session"], P2)
+
+    def test_resume_run_here_makes_the_main_checkout_the_one_of_the_run(self):
+        p, wt, run = self.entered()
+        self.close_first(wt, run)
+        self.stop(wt, run)
+        self.merge(p, wt)
+        self.refused(p, run)
+        self.resumed(p, run, "run", "--here")
+        self.assertEqual(p.state(run)["checkout"], self.text(p.root))
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def moved_to_main(self) -> tuple[_Project, _Project, str]:
+        """A run that `--resume --here` took from the worktree to the main checkout, after the merge."""
+        p, wt, run = self.entered()
+        self.close_first(wt, run)
+        self.stop(wt, run)
+        self.merge(p, wt)
+        self.resumed(p, run, "run", "--here")
+        return p, wt, run
+
+    def test_resume_run_here_leaves_the_old_worktree_refused(self):
+        p, wt, run = self.moved_to_main()
+        self.assert_refused(wt, run, p.root, p.state_path(run))
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+        self.assertEqual(p.state(run)["checkout"], self.text(p.root))
+        self.assert_refused(wt, run, p.root, p.state_path(run))
+
+    def test_resume_run_here_gives_way_to_a_new_worktree(self):
+        p, _wt, run = self.moved_to_main()
+        self.enter(p, run)
+        new = self.worktree(p, "new")
+        self.done_ok(new.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT"))
+        self.assertEqual(p.state(run)["checkout"], self.text(new.root))
+        self.assert_refused(p, run, new.root)
+        self.assertEqual(self.enter(new, run)[1]["session"], S2)
+
+    def test_resume_run_here_prints_no_checkout_line_in_a_message(self):
+        p, _wt, run = self.moved_to_main()
+        self.enter(p, run)
+        lines, _payload = self.done_ok(p.auto("--stop", "--run", run, "--reason", "other"))
+        self.assertFalse([line for line in lines if line.startswith("Checkout:")], lines)
+        self.assertIn(f"Checkout: {self.text(p.root)}", self.done_ok(p.auto("--status", "--run", run))[0])
+
+    # A backlog phase in another checkout ---------------------------------
+
+    def test_resume_run_here_takes_the_baseline_of_this_checkout(self):
+        p, _wt, run, loop_id = self.loop_in_worktree()
+        note = p.root / "notes.txt"
+        note.write_text("from before the move\n", encoding="utf-8")
+        self.resumed(p, run, "backlog", "--here")
+        self.assertEqual(list(p.state(run)["git_baseline"]), ["notes.txt"])
+        p.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+        p.git_commit_all("notes.txt")
+        note.write_text("changed after the move\n", encoding="utf-8")
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload.get("paths")), (4, ["notes.txt"]), payload)
+        note.write_text("from before the move\n", encoding="utf-8")
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_after_a_removed_worktree_takes_the_baseline_of_this_checkout(self):
+        for call in ("enter", "resume", "resume --here"):
+            with self.subTest(call=call):
+                p, wt, run, loop_id = self.loop_in_worktree()
+                wt.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+                name = f"{loop_id}.json"
+                p.loop_runs_dir.mkdir()
+                (p.loop_runs_dir / name).write_bytes((wt.loop_runs_dir / name).read_bytes())
+                self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+                note = p.root / "notes.txt"
+                note.write_text("from before\n", encoding="utf-8")
+                if call != "enter":
+                    self.resumed(p, run, "run", *call.split()[1:])
+                    note.write_text("changed after the resume\n", encoding="utf-8")
+                    code, _lines, payload = p.auto("--enter", "--run", run)
+                    self.assertEqual((code, payload.get("paths")), (4, ["notes.txt"]), payload)
+                    note.write_text("from before\n", encoding="utf-8")
+                self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_here_keeps_the_baseline_of_work_that_lies_here(self):
+        p = self.new_project()
+        p.two_session_plan()
+        p.git_commit_all()
+        run = self.start(p)
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        p.git_commit_all()
+        _lines, payload = self.done_ok(p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                              "--candidates-file", str(p.candidates("one"))))
+        (p.root / "fix.txt").write_text("a change of the backlog phase\n", encoding="utf-8")
+        p.finish_loop(payload["loop_run"], {"003": "COMPLETE"})
+        baseline = p.state(run)["git_baseline"]
+        for _ in range(2):  # the second time the state names this checkout
+            self.stop(p, run)
+            self.resumed(p, run, "run", "--here")
+            self.assertEqual(p.state(run)["git_baseline"], baseline)
+            code, _lines, payload = p.auto("--enter", "--run", run)
+            self.assertEqual(code, 4, payload)
+            self.assertIn("fix.txt", payload["paths"])
+        # Without its Master Plan this checkout is still the one that held the work.
+        (p.plan_dir / "DEM-Master-Plan.md").unlink()
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual(code, 4, payload)
+        self.assertIn("fix.txt", payload["paths"])
+
+    def loop_file_to(self, wt: _Project, p: _Project, loop_id: str) -> None:
+        """Copy the run file of the loop by hand, as a person does before the worktree is removed."""
+        p.loop_runs_dir.mkdir(parents=True, exist_ok=True)
+        (p.loop_runs_dir / f"{loop_id}.json").write_bytes((wt.loop_runs_dir / f"{loop_id}.json").read_bytes())
+
+    def remove(self, p: _Project, wt: _Project) -> None:
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+
+    def test_resume_run_baseline_of_an_enter_before_the_loop_ended_is_kept(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        self.loop_file_to(wt, p, loop_id)
+        self.remove(p, wt)
+        (p.root / "notes.txt").write_text("a file of the user\n", encoding="utf-8")
+        before = p.state(run)
+        self.assertEqual(before["baseline_checkout"], self.text(wt.root))
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual(code, 1, payload)
+        self.assertIn("has not ended", payload["error"])
+        after = p.state(run)
+        self.assertEqual(list(after["git_baseline"]), ["notes.txt"])
+        self.assertNotIn("baseline_checkout", after)
+        for key in ("git_baseline", "baseline_checkout"):
+            before.pop(key, None)
+            after.pop(key, None)
+        self.assertEqual(after, before)
+        p.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+        p.git_commit_all("notes.txt")
+        (p.root / "fix.txt").write_text("a change of the backlog phase\n", encoding="utf-8")
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload.get("paths")), (4, ["fix.txt"]), payload)
+        # Now the baseline is one of this checkout, so the same refusal writes nothing.
+        bytes_before = p.state_path(run).read_bytes()
+        self.assertEqual(p.auto("--enter", "--run", run)[0], 4)
+        self.assertEqual(p.state_path(run).read_bytes(), bytes_before)
+
+    def test_resume_run_baseline_after_a_stop_and_a_removed_worktree(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        self.resumed(wt, run, "backlog")
+        wt.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+        self.loop_file_to(wt, p, loop_id)
+        self.remove(p, wt)
+        self.stop(p, run)
+        self.assertNotIn("checkout", p.state(run))
+        (p.root / "notes.txt").write_text("a file of the user\n", encoding="utf-8")
+        self.resumed(p, run, "run")
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_baseline_in_a_new_worktree_after_a_removed_one(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        wt.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+        self.loop_file_to(wt, p, loop_id)
+        self.remove(p, wt)
+        new = self.worktree(p, "new")
+        (new.root / "notes.txt").write_text("a file of the user\n", encoding="utf-8")
+        self.resumed(new, run, "run")
+        self.assertEqual(p.state(run)["baseline_checkout"], self.text(new.root))
+        self.assertEqual(self.enter(new, run)[1]["session"], S2)
+
+    def test_resume_run_baseline_key_that_is_no_text_counts_as_missing(self):
+        p, _wt = self.checkouts()
+        run = self.start(p)
+        self.assertNotIn("baseline_checkout", p.state(run))
+        self.stop(p, run)
+        baseline = p.state(run)["git_baseline"]
+        self.edit_state(p.state_path(run), baseline_checkout=7)
+        (p.root / "notes.txt").write_text("new\n", encoding="utf-8")
+        self.resumed(p, run, "run")
+        self.assertEqual(p.state(run)["git_baseline"], baseline)
+
+    # A copy that went further --------------------------------------------
+
+    def test_resume_run_here_keeps_the_loop_run_file_that_went_further(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        self.resumed(p, run, "backlog", "--here")
+        p.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+        ours = p.loop_runs_dir / f"{loop_id}.json"
+        finished = ours.read_bytes()
+        self.stop(wt, run)
+        lines, _payload = self.resumed(p, run, "run", "--here")
+        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(ours.read_bytes(), finished)
+        p.git_commit_all()
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_here_refuses_a_loop_run_file_that_differs(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        self.loop_file_to(wt, p, loop_id)
+        theirs, ours = (place.loop_runs_dir / f"{loop_id}.json" for place in (wt, p))
+        self.done_ok(wt.loop("--next", "--run", loop_id))
+        self.done_ok(p.loop("--next", "--run", loop_id))
+        rows = json.loads(ours.read_text(encoding="utf-8"))["history"]
+        rows[-1]["at"] = "2030-01-15T00:00:00"  # both calls can fall into one second
+        self.edit_state(ours, history=rows)
+        before = ours.read_bytes(), theirs.read_bytes()
+        _lines, payload = self.refused(p, run, "--here")
+        for file in (ours, theirs):
+            self.assertIn(self.text(file), payload["error"])
+        self.assertIn("differ", payload["error"])
+        self.assertEqual((ours.read_bytes(), theirs.read_bytes()), before)
+
+    def older_copy_here(self) -> tuple[_Project, _Project, str]:
+        """A run of the worktree with six rows, stopped there, whose copy with three rows was merged to main."""
+        p, wt = self.checkouts()
+        run = self.start(wt)
+        self.done_ok(wt.auto("--boundary", "--run", run, "--outcome", "CHECKPOINT"))
+        self.commit_state(p, wt)
+        self.enter(wt, run)
+        self.close_first(wt, run)
+        self.stop(wt, run)
+        self.merge(p, wt)
+        self.assertEqual([len(place.state(run)["history"]) for place in (p, wt)], [3, 6])
+        return p, wt, run
+
+    def test_resume_run_older_copy_of_the_state_file_is_never_entered(self):
+        p, wt, run = self.older_copy_here()
+        theirs = wt.state_path(run).read_bytes()
+        self.assert_refused(p, run, wt.root)
+        self.assertEqual(wt.state_path(run).read_bytes(), theirs)
+        self.edit_state(p.state_path(run), phase="stopped", stop={"reason": "other"})
+        _lines, payload = self.refused(p, run)
+        self.assertEqual((payload["refusal"], payload["checkout"]), ("work-in-other-checkout", self.text(wt.root)))
+
+    def test_resume_run_here_goes_on_from_the_copy_that_went_further(self):
+        p, wt, run = self.older_copy_here()
+        lines, _payload = self.resumed(p, run, "run", "--here")
+        self.assertIn(f"State file moved to {self.text(p.state_path(run))}", lines)
+        self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+        self.assertEqual(len(p.state(run)["history"]), 7)
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_copy_that_went_further_is_found_in_a_subfolder_project(self):
+        p, repository = self.subfolder_project()
+        p.two_session_plan()
+        self.commit(repository)
+        folder = self.tmp / "sub-wt"
+        self.git(repository, "worktree", "add", "-q", "-b", "wt", str(folder))
+        wt = self.view(p, folder / "app")
+        run = self.start(wt)
+        self.commit(folder)
+        self.git(repository, "merge", "-q", "--ff-only", "wt")
+        self.close_first(wt, run)
+        self.assert_refused(p, run, wt.root)
+
+    def test_resume_run_older_or_broken_copy_in_a_worktree_refuses_nothing(self):
+        p = self.new_project()
+        p.two_session_plan()
+        run = self.init(p)
+        p.git_commit_all()
+        wt = self.worktree(p)
+        self.assertEqual(wt.run_files(), [f"{run}.json"])
+        self.enter(p, run)
+        self.enter(p, run)
+        for text in ("{", "[]", '{"history": 1}'):
+            wt.state_path(run).write_text(text, encoding="utf-8")
+            self.enter(p, run)
+
+    def test_resume_run_merged_copy_of_a_run_created_in_a_worktree_names_it(self):
+        for last in ("init", "enter"):
+            with self.subTest(last=last):
+                p, wt = self.checkouts()
+                run = self.init(wt)
+                if last == "enter":
+                    self.enter(wt, run)
+                self.commit_state(p, wt)
+                self.assertEqual(p.state(run), wt.state(run))
+                second = self.worktree(p, "second")
+                for other in (p, second):
+                    self.assert_refused(other, run, wt.root)
+                self.enter(wt, run)
+
+    def test_resume_run_merged_copy_goes_on_after_the_worktree_is_removed(self):
+        p, wt, run = self.stopped_elsewhere(loop=True)
+        loop_id = wt.state(run)["current"]["loop_run"]
+        wt.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.commit_state(p, wt)
+        self.assertEqual(p.state(run)["baseline_checkout"], self.text(wt.root))
+        self.loop_file_to(wt, p, loop_id)
+        self.remove(p, wt)
+        (p.root / "notes.txt").write_text("a file of the user\n", encoding="utf-8")
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+        self.assertNotIn("checkout", p.state(run))
+        self.assertNotIn("baseline_checkout", p.state(run))
+
+    def test_resume_run_here_on_a_merged_copy_takes_the_baseline_of_this_checkout(self):
+        p, wt, run = self.stopped_elsewhere(loop=True)
+        wt.finish_loop(wt.state(run)["current"]["loop_run"], {"003": "COMPLETE"})
+        self.stop(wt, run)
+        self.commit_state(p, wt)
+        (p.root / "notes.txt").write_text("a file of the user\n", encoding="utf-8")
+        self.resumed(p, run, "run", "--here")
+        state = p.state(run)
+        self.assertEqual((state["checkout"], "baseline_checkout" in state), (self.text(p.root), False))
+        self.assertIn("notes.txt", state["git_baseline"])
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+        self.assert_refused(wt, run, p.root)
+
+    def test_resume_run_further_copy_that_cannot_be_read(self):
+        p, wt, run = self.older_copy_here()
+        path, real = wt.state_path(run), Path.read_text
+        before = p.state_path(run).read_bytes(), path.read_bytes()
+
+        def held(sim, times: int):
+            def read_text(place, *args, **kwargs):
+                if place.resolve() == path.resolve() and sim.raised < times:
+                    raise sim.error(PermissionError("being replaced"))
+                return real(place, *args, **kwargs)
+
+            return mock.patch.object(Path, "read_text", read_text)
+
+        with simulated_errors() as sim, held(sim, 1):
+            self.assert_refused(p, run, wt.root)
+        with mock.patch.object(plan_decisions, "READ_WAIT", 0.1), simulated_errors() as sim, held(sim, 10**6):
+            for call in (("--enter",), ("--stop", "--reason", "other"), ("--resume", "--here")):
+                code, lines, payload = p.auto(*call, "--run", run)
+                self.assertEqual(code, 2, payload)
+                self.assertIn(self.text(path), payload["error"])
+                self.assertIn("being replaced", payload["error"])
+                self.assertEqual(lines, [payload["error"]])
+        self.assertEqual((p.state_path(run).read_bytes(), path.read_bytes()), before)
+
+    def older_copy_in_worktree(self) -> tuple[_Project, _Project, str]:
+        """A run of the main checkout, entered there, whose copy with one row lies in a new worktree."""
+        p = self.new_project()
+        p.two_session_plan()
+        run = self.init(p)
+        p.git_commit_all()
+        wt = self.worktree(p)
+        self.enter(p, run)
+        return p, wt, run
+
+    def test_resume_run_bare_id_opens_the_further_file_of_the_recorded_worktree(self):
+        p, wt, run = self.older_copy_in_worktree()
+        self.edit_state(p.state_path(run), checkout=self.text(wt.root))
+        older = wt.state_path(run).read_bytes()
+        _lines, payload = self.enter(wt, run)
+        self.assertEqual((payload["state"], payload["session"]), (self.text(p.state_path(run)), S1))
+        self.assert_refused(p, run, wt.root)
+        self.close_first(wt, run)
+        self.assertEqual(self.enter(wt, run)[1]["session"], S2)
+        self.assertEqual(wt.state_path(run).read_bytes(), older)
+
+    def test_resume_run_each_saving_call_writes_into_the_further_file(self):
+        calls = {"admit": ("run", "--count", "1"), "boundary": ("run", "--outcome", "CHECKPOINT"),
+                 "loop-candidate": ("backlog", "--label", "one", "--class", "bug"),
+                 "stop": ("run", "--reason", "other"), "land": ("done",)}
+        for call, (phase, *extra) in calls.items():
+            with self.subTest(call=call):
+                p, wt, run = self.older_copy_in_worktree()
+                self.edit_state(p.state_path(run), phase=phase)
+                older, rows = wt.state_path(run).read_bytes(), len(p.state(run)["history"])
+                # --land reads the working directory of this process, so nothing here may reach a real push.
+                with mock.patch.object(auto_run, "land_outcome", return_value=(auto_run.LAND_SKIPPED, "a test", [])):
+                    _lines, payload = self.done_ok(wt.auto(f"--{call}", "--run", run, *extra))
+                self.assertEqual(payload["state"], self.text(p.state_path(run)))
+                self.assertEqual(len(p.state(run)["history"]), rows + 1)
+                self.assertEqual(wt.state_path(run).read_bytes(), older)
+
+    def test_resume_run_stop_beside_an_older_copy_writes_into_the_further_file(self):
+        p, wt, run = self.older_copy_here()
+        self.resumed(wt, run, "run")
+        older = p.state_path(run).read_bytes()
+        self.stop(p, run)
+        self.assertEqual(p.state_path(run).read_bytes(), older)
+        self.assertEqual(wt.state(run)["phase"], "stopped")
+        self.resumed(p, run, "run", "--here")
+        self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_status_shows_the_further_state(self):
+        p, wt, run = self.older_copy_here()
+        for value in (run, str(p.state_path(run))):
+            _lines, payload = self.done_ok(p.auto("--status", "--run", value))
+            self.assertEqual((payload["seq"], payload["phase"]), (6, "stopped"))
+            self.assertEqual((payload["state"], payload["checkout"]),
+                             (self.text(wt.state_path(run)), self.text(wt.root)))
+
+    def stop_apart(self, p: _Project, other: _Project, run: str) -> None:
+        """Stop the copy of `p` while the one of `other` is out of sight, so that the two copies differ."""
+        path = other.state_path(run)
+        away = path.with_suffix(".away")
+        path.rename(away)
+        self.stop(p, run, "critical-question")
+        away.rename(path)
+
+    def test_resume_run_other_calls_go_on_with_the_copy_found_first_when_two_differ(self):
+        p, wt, run = self.stopped_elsewhere()
+        self.commit_state(p, wt)
+        self.stop(wt, run)
+        self.stop_apart(p, wt, run)
+        self.edit_state(p.state_path(run), checkout=None)  # as an older script left it
+        theirs = wt.state_path(run).read_bytes()
+        self.assertEqual(self.done_ok(p.auto("--status", "--run", run))[1]["state"], self.text(p.state_path(run)))
+        self.resumed(p, run, "run")
+        self.assertEqual(wt.state_path(run).read_bytes(), theirs)
+
+    def test_resume_run_here_in_a_worktree_with_an_older_copy_opens_the_further_file(self):
+        # The state file of the main checkout stays there, and so does the older copy.
+        p, wt, run = self.older_copy_in_worktree()
+        self.stop(p, run)
+        older = wt.state_path(run).read_bytes()
+        lines, _payload = self.resumed(wt, run, "run", "--here")
+        self.assertFalse([line for line in lines if line.startswith("State file moved")], lines)
+        self.assertEqual(self.enter(wt, run)[1]["state"], self.text(p.state_path(run)))
+        self.assertEqual(wt.state_path(run).read_bytes(), older)
+        self.assert_refused(p, run, wt.root)
+
+    def test_resume_run_copies_that_differ_are_named(self):
+        with self.subTest(case="this checkout and the worktree"):
+            p, wt, run = self.stopped_elsewhere()
+            self.commit_state(p, wt)
+            self.stop(wt, run)
+            self.stop_apart(p, wt, run)
+            theirs = wt.state_path(run).read_bytes()
+            _lines, payload = self.refused(p, run, "--here")
+            for place in (p, wt):
+                self.assertIn(self.text(place.state_path(run)), payload["error"])
+            self.assertIn("differ", payload["error"])
+            self.assertEqual(wt.state_path(run).read_bytes(), theirs)
+        with self.subTest(case="two copies that both went further"):
+            p, wt, run = self.stopped_elsewhere()
+            self.commit_state(p, wt)
+            new = self.worktree(p, "new")
+            self.stop(wt, run)
+            self.stop_apart(new, wt, run)
+            before = p.state_path(run).read_bytes()
+            code, _lines, payload = p.auto("--enter", "--run", run)
+            self.assertEqual(code, 1, payload)
+            for place in (new, wt):
+                self.assertIn(self.text(place.state_path(run)), payload["error"])
+            self.assertIn("differ", payload["error"])
+            self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_resume_run_here_in_the_worktree_of_the_state_file_keeps_its_record(self):
+        p, wt, run = self.stopped_elsewhere()
+        self.stop(wt, run)
+        self.resumed(wt, run, "run", "--here")
+        self.done_ok(p.auto("--stop", "--run", str(wt.state_path(run)), "--reason", "other"))
+        self.assertEqual(wt.state(run)["checkout"], self.text(wt.root))
+        self.assertEqual(self.enter(wt, run)[1]["session"], S2)
+
+    # A state file in another checkout ------------------------------------
+
+    def stopped_elsewhere(self, *, loop: bool = False) -> tuple[_Project, _Project, str]:
+        """A run created in the worktree and stopped there after its first session: (main, worktree, run id)."""
+        p, wt = self.checkouts()
+        run = self.start(wt)
+        if loop:
+            wt.file_item("003", S1)
+            wt.set_row(0, DONE)
+            self.done_ok(wt.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                 "--candidates-file", str(wt.candidates("one"))))
+        else:
+            self.close_first(wt, run)
+        return p, wt, run
+
+    def commit_state(self, p: _Project, wt: _Project) -> None:
+        """Commit the work with the state file of the run, and merge it."""
+        wt.git_commit_all(self.LOOP_FILES)
+        self.git(p.root, "merge", "-q", "--ff-only", "wt")
+
+    def test_resume_run_here_moves_the_state_file_with_the_loop_run_file(self):
+        p, wt, run = self.stopped_elsewhere(loop=True)
+        self.stop(wt, run)
+        self.merge(p, wt)
+        loop_id = wt.state(run)["current"]["loop_run"]
+        lines, payload = self.resumed(p, str(wt.state_path(run)), "backlog", "--here")
+        self.assertEqual(lines[1:-1], [f"Loop run file copied to {self.text(p.loop_runs_dir / f'{loop_id}.json')}",
+                                       f"State file moved to {self.text(p.state_path(run))}"])
+        self.assertEqual(payload["state"], self.text(p.state_path(run)))
+        self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        p.finish_loop(loop_id, {"003": "COMPLETE"})
+        p.git_commit_all()
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_here_replaces_an_older_copy_of_the_state_file(self):
+        for older in (True, False):
+            with self.subTest(older=older):
+                p, wt, run = self.stopped_elsewhere()
+                if older:
+                    self.commit_state(p, wt)
+                    self.stop(wt, run)
+                else:
+                    self.stop(wt, run)
+                    self.commit_state(p, wt)
+                rows = len(wt.state(run)["history"])
+                self.assertEqual(len(p.state(run)["history"]), rows - older)
+                self.resumed(p, str(wt.state_path(run)), "run", "--here")
+                self.assertEqual(len(p.state(run)["history"]), rows + 1)
+                self.assertFalse(wt.state_path(run).exists())
+                self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_here_refuses_a_state_file_that_differs(self):
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                p, wt, run = self.stopped_elsewhere(loop=True)
+                self.commit_state(p, wt)
+                self.stop(wt, run)
+                if broken:
+                    p.state_path(run).write_text("{", encoding="utf-8")
+                else:
+                    self.stop_apart(p, wt, run)
+                before, path = p.state_path(run).read_bytes(), wt.state_path(run)
+                _lines, payload = self.refused(p, str(path), "--here", state_path=path)
+                for file in (path, p.state_path(run)):
+                    self.assertIn(self.text(file), payload["error"])
+                self.assertIn("differ", payload["error"])
+                self.assertEqual(p.state_path(run).read_bytes(), before)
+                self.assertFalse(p.loop_runs_dir.exists())
+
+    def test_resume_run_here_puts_all_back_when_the_old_state_file_stays(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                p, wt, run = self.stopped_elsewhere()
+                if committed:
+                    self.commit_state(p, wt)
+                else:
+                    self.merge(p, wt)
+                self.stop(wt, run)
+                path, target = wt.state_path(run), p.state_path(run)
+                before = target.read_bytes() if committed else None
+                real = auto_run.remove_retrying
+                with simulated_errors() as sim:
+                    def old_file_is_held(place, path=path, real=real):
+                        if Path(place) == path:
+                            raise sim.error(PermissionError("held by a reader"))
+                        real(place)
+
+                    with mock.patch.object(auto_run, "remove_retrying", old_file_is_held):
+                        _lines, payload = self.refused(p, str(path), "--here", state_path=path)
+                self.assertIn("held by a reader", payload["error"])
+                self.assertEqual(target.read_bytes() if target.exists() else None, before)
+                self.assertEqual(p.runs_dir.exists(), committed)
+                self.resumed(p, str(path), "run", "--here")
+                self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_resume_run_here_leaves_a_state_file_in_the_main_checkout(self):
+        # Each linked worktree finds it there, and the removal of a worktree must not delete it.
+        p, wt, run = self.entered()
+        self.stop(p, run)
+        lines, payload = self.resumed(wt, run, "run", "--here")
+        self.assertFalse([line for line in lines if line.startswith("State file moved")], lines)
+        self.assertEqual(payload["state"], self.text(p.state_path(run)))
+        self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+        self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+        self.assertEqual(self.enter(wt, run)[1]["session"], S1)
+        self.assert_refused(p, run, wt.root)
+
+    def test_resume_run_here_moves_a_state_file_between_two_worktrees(self):
+        p, wt, run = self.stopped_elsewhere()
+        self.stop(wt, run)
+        self.merge(p, wt)
+        new = self.worktree(p, "new")
+        self.resumed(new, str(wt.state_path(run)), "run", "--here")
+        self.assertEqual((p.run_files(), wt.run_files(), new.run_files()), ([], [], [f"{run}.json"]))
+        self.assertEqual(new.state(run)["checkout"], self.text(new.root))
+        self.assertEqual(self.enter(new, run)[1]["session"], S2)
+
+    def test_resume_run_move_serves_the_state_file_of_a_chain(self):
+        p, wt = self.checkouts()
+        state, path = self.chain(wt)
+        config = self.config(p)
+        shared = {**config, "_plans_dir": path.parent.parent}
+        self.assertEqual(auto_run.move_state_here(shared, state, path), path)
+        self.assertEqual(auto_run.move_state_here(self.config(wt), state, path), path)
+        self.assertTrue(path.exists())
+        target = auto_run.move_state_here(config, state, path)
+        self.assertEqual(target.resolve(), (p.plans_dir / path.parent.name / path.name).resolve())
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), state)
+        self.assertFalse(path.exists())
+
+    def test_resume_run_here_records_this_checkout_for_a_state_file_elsewhere(self):
+        p, wt = self.checkouts()
+        run = self.start(wt)
+        self.close_first(wt, run)
+        self.stop(wt, run)
+        self.merge(p, wt)
+        path = wt.state_path(run)
+        self.refused(p, str(path), state_path=path)
+        lines, payload = self.resumed(p, str(path), "run", "--here")
+        self.assertIn(f"State file moved to {self.text(p.state_path(run))}", lines)
+        self.assertEqual(payload["state"], self.text(p.state_path(run)))
+        self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+        self.assertEqual(p.state(run)["checkout"], self.text(p.root))
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+        before = p.state_path(run).read_bytes()
+        code, _lines, payload = wt.auto("--enter", "--run", run)
+        self.assertEqual((code, payload.get("refusal")), (1, "work-in-other-checkout"), payload)
+        self.assertEqual(payload["checkout"], self.text(p.root))
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_resume_run_after_the_worktree_is_removed_needs_no_flag(self):
+        p, wt, run = self.recorded()
+        self.stop(wt, run)
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        self.assertIn("checkout", p.state(run))
+        self.resumed(p, run, "run")
+        self.assertNotIn("checkout", p.state(run))
+        self.assertEqual(self.enter(p, run)[1]["session"], S1)
+
+    def test_resume_run_here_goes_with_resume_only(self):
+        p, _wt, run = self.recorded()
+        before, files = p.state_path(run).read_bytes(), p.run_files()
+        for action in (None, *auto_run.ACTIONS):
+            if action == "resume":
+                continue
+            with self.subTest(action=action):
+                call = (f"--{action.replace('_', '-')}",) if action else ()
+                code, lines, payload = p.auto(*call, "--run", run, "--plan", PLAN_ARG, "--here")
+                self.assertEqual(code, 1, payload)
+                self.assertIn("--here goes with --resume only" if action else "give exactly one of", payload["error"])
+                self.assertEqual(lines, [payload["error"]])
+                self.assertEqual((p.state_path(run).read_bytes(), p.run_files()), (before, files))
+        self.assertIn("not stopped", self.refused(p, run, "--here")[1]["error"])
+        self.assertIn("checkout", p.state(run))
+
+    def test_resume_run_here_needs_the_master_plan(self):
+        p = self.new_project()
+        p.git_commit_all()
+        wt = self.worktree(p)
+        wt.plan_dir.mkdir(parents=True)  # git carries no empty folder
+        wt.two_session_plan()
+        run = self.start(wt)
+        self.close_first(wt, run)
+        self.stop(wt, run)
+        path = wt.state_path(run)
+        master = p.plan_dir / "DEM-Master-Plan.md"
+        _lines, payload = self.refused(p, str(path), "--here", state_path=path)
+        self.assertEqual(payload["error"], "--here needs the Master Plan of the run in this checkout: "
+                                           f"{master.resolve().as_posix()} does not exist")
+        self.merge(p, wt)
+        self.assertTrue(master.is_file())
+        self.resumed(p, str(path), "run", "--here")
+
+    def test_resume_run_here_brings_the_loop_run_file(self):
+        for ending in (b"\n", b"\r\n"):
+            for older in (False, True):
+                with self.subTest(ending=ending, older_copy=older):
+                    p, wt, run, loop_id = self.loop_in_worktree()
+                    theirs, ours = (place.loop_runs_dir / f"{loop_id}.json" for place in (wt, p))
+                    if older:
+                        ours.parent.mkdir()
+                        ours.write_bytes(theirs.read_bytes())
+                    _lines, payload = self.done_ok(wt.loop("--next", "--run", loop_id))
+                    self.assertEqual(payload["next"], "003")
+                    self.done_ok(wt.loop("--mark", "--run", loop_id, "--id", "003", "--outcome", "COMPLETE"))
+                    data = theirs.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", ending)
+                    self.assertIn(ending, data)
+                    theirs.write_bytes(data)
+                    lines, _payload = self.resumed(p, run, "backlog", "--here")
+                    self.assertEqual(lines[1], f"Loop run file copied to {self.text(ours)}")
+                    self.assertEqual((ours.read_bytes(), theirs.read_bytes()), (data, data))
+                    self.assertEqual(os.listdir(p.loop_runs_dir), [ours.name])
+                    self.assertEqual(p.state(run)["checkout"], self.text(p.root))
+                    p.finish_loop(loop_id, {"004": "COMPLETE"})
+                    p.git_commit_all()
+                    lines, payload = self.enter(p, run)
+                    self.assertIn("item 003: loop outcome COMPLETE", lines)
+                    self.assertIn("item 004: loop outcome COMPLETE", lines)
+                    self.assertEqual(payload["session"], S2)
+
+    def test_resume_run_here_brings_the_file_of_a_finished_loop(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        wt.finish_loop(loop_id, {"003": "COMPLETE", "004": "COMPLETE"})
+        self.resumed(p, run, "run", "--here")
+        p.git_commit_all()
+        lines, payload = self.enter(p, run)
+        self.assertIn("item 003: loop outcome COMPLETE", lines)
+        self.assertEqual(payload["session"], S2)
+
+    def test_resume_run_here_without_the_loop_run_file_names_it(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        theirs, target = (place.loop_runs_dir / f"{loop_id}.json" for place in (wt, p))
+        data = theirs.read_bytes()
+        theirs.unlink()
+        _lines, payload = self.refused(p, run, "--here")
+        self.assertEqual(payload["error"], f"--here needs the run file of loop {loop_id}: copy {loop_id}.json from the "
+                                           f"checkout that ran the loop to {self.text(target)}")
+        self.assertFalse(target.parent.exists())
+        target.parent.mkdir()
+        target.write_bytes(data)
+        lines, _payload = self.resumed(p, run, "backlog", "--here")
+        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(target.read_bytes(), data)
+
+    def test_resume_run_here_can_be_repeated_after_a_refused_save(self):
+        p, wt, run, loop_id = self.loop_in_worktree()
+        before = p.state_path(run).read_bytes()
+        real = auto_run.write_text_atomic
+        with simulated_errors() as sim:
+            def state_file_is_held(path, text):
+                if Path(path) == p.state_path(run):
+                    raise sim.error(PermissionError("held"))
+                real(path, text)
+
+            with mock.patch.object(auto_run, "write_text_atomic", state_file_is_held):
+                code, _lines, payload = p.auto("--resume", "--run", run, "--here")
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+        self.done_ok(wt.loop("--next", "--run", loop_id))  # the worktree still owns the loop
+        self.resumed(p, run, "backlog", "--here")
+        name = f"{loop_id}.json"
+        self.assertEqual((p.loop_runs_dir / name).read_bytes(), (wt.loop_runs_dir / name).read_bytes())
+
+
+# A commit of `main` from before a gate could hold a session. The scripts of that commit know no
+# decision ledger, no outcome PARKED and no checkout on record.
+OLD_SCRIPTS_COMMIT = "36af60de2e1f1b3065675042d429eab82364e30e"
+
+
+class OldStateTests(_PantryBase):
+    """The scripts of this tree go on with a state file and a plan tree that older scripts wrote.
+
+    The old scripts come from the history of this repository and run as child processes, because
+    their module names are in use here. A shallow clone lacks the commit. The scripts of this tree
+    then stand in for them, with no ledger, so the tests still run.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        folder = Path(tempfile.mkdtemp(prefix="auto_run_old_"))
+        cls.addClassCleanup(remove_tree, folder)
+        repository = Path(__file__).resolve().parent.parent
+        plugin = "plugins/planwise"
+        try:
+            found = subprocess.run(["git", "-C", str(repository), "archive", "--format=tar", OLD_SCRIPTS_COMMIT,
+                                    f"{plugin}/scripts", f"{plugin}/templates"], capture_output=True, check=False)
+            data = found.stdout if found.returncode == 0 else b""
+        except OSError:  # no git on this machine
+            data = b""
+        if data:
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                for member in archive.getmembers():
+                    if member.isfile():
+                        path = folder / member.name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(archive.extractfile(member).read())
+        cls.old_scripts = (folder if data else repository) / plugin / "scripts"
+        print(f"old scripts: {'history' if data else 'current'}")
+
+    def tearDown(self):
+        self.assertEqual([path.as_posix() for path in self.tmp.rglob("Plan-Decisions")], [])
+        super().tearDown()
+
+    def old(self, p: _Project, script: str, *argv: str) -> tuple[list[str], str]:
+        """Run an old script in the project: (output lines, last line)."""
+        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+        done = subprocess.run([sys.executable, "-B", str(self.old_scripts / script), *argv], cwd=p.root, env=env,
+                              capture_output=True, text=True, encoding="utf-8", check=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        lines = done.stdout.strip().splitlines()
+        return lines, lines[-1]
+
+    def old_auto(self, p: _Project, *argv: str) -> dict:
+        return json.loads(self.old(p, "auto_run.py", "--config", str(p.config_path), *argv)[1])
+
+    def old_loop(self, p: _Project, *argv: str) -> dict:
+        return json.loads(self.old(p, "backlog_loop.py", "--config", str(p.config_path), *argv)[1])
+
+    def old_run(self, *calls: tuple[str, ...]) -> tuple[_Project, str]:
+        """A two-session project whose run the old scripts created and drove through `calls`."""
+        self.p.two_session_plan()
+        run = self.old_auto(self.p, "--init", "--plan", PLAN_ARG)["run"]
+        for call in calls:
+            self.old_auto(self.p, *call, "--run", run)
+        return self.p, run
+
+    def test_old_state_after_init_enters_the_first_session(self):
+        p, run = self.old_run()
+        _lines, payload = self.enter(p, run)
+        self.assertEqual((payload["session"], payload["attempt"], payload["resume"], payload["answers"]),
+                         (S1, 1, False, []))
+
+    def test_old_state_with_an_open_attempt_closes_it(self):
+        p, run = self.old_run(("--enter",))
+        self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+        p.set_row(0, DONE)
+        lines, _payload = self.closed(p, run, "COMPLETE")
+        self.assertIn(p.next_line(1, 2), lines)
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+        self.assertEqual(p.state(run)["counters"]["sessions_closed"], 1)
+
+    def test_old_state_of_a_stopped_run_goes_on(self):
+        p, run = self.old_run(("--enter",), ("--stop", "--reason", "critical-question"))
+        stopped = p.state_path(run).read_bytes()
+        lines, entered = self.enter(p, run)
+        self.assertIn("resuming after stop critical-question", lines)
+        self.assertEqual((entered["session"], entered["attempt"]), (S1, 1))
+        p.state_path(run).write_bytes(stopped)
+        code, lines, payload = p.auto("--resume", "--run", run)
+        self.assertEqual((code, payload.get("resumed_from")), (0, "critical-question"), payload)
+        self.assert_marker(lines, payload, "run")
+        _lines, again = self.enter(p, run)
+        self.assertEqual((again["session"], again["attempt"]), (S1, 1))
+
+    def test_old_state_in_the_backlog_phase_goes_on_after_the_loop(self):
+        p, run = self.old_run(("--enter",))
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        p.git_commit_all()
+        payload = self.old_auto(p, "--boundary", "--run", run, "--outcome", "COMPLETE",
+                                "--candidates-file", str(p.candidates("one")))
+        self.assertEqual(payload["phase"], "backlog")
+        loop = ("--run", payload["loop_run"])
+        self.assertEqual(self.old_loop(p, "--next", *loop)["next"], "003")
+        self.old_loop(p, "--mark", *loop, "--id", "003", "--outcome", "COMPLETE")
+        self.old_loop(p, "--end", *loop)
+        p.git_commit_all()
+        lines, payload = self.enter(p, run)
+        self.assertIn("item 003: loop outcome COMPLETE", lines)
+        self.assertEqual(payload["session"], S2)
+        self.assertEqual(p.state(run)["counters"], {"sessions_closed": 1, "items_filed": 1, "items_closed": 1})
+
+    def old_backlog_phase(self, p: _Project, repository: Path, *dirty: str) -> str:
+        """The old scripts close the first session and end its loop, while the `dirty` files are uncommitted."""
+        p.two_session_plan()
+        self.commit(repository)
+        run = self.old_auto(p, "--init", "--plan", PLAN_ARG)["run"]
+        self.old_auto(p, "--enter", "--run", run)
+        for name in dirty:
+            (p.root / name).write_text("from before the loop\n", encoding="utf-8")
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        keep = [(p.root / name).relative_to(repository).as_posix() for name in dirty]
+        self.commit(repository, *keep)
+        loop_id = self.old_auto(p, "--boundary", "--run", run, "--outcome", "COMPLETE",
+                                "--candidates-file", str(p.candidates("one")))["loop_run"]
+        self.assertGreaterEqual(len(p.state(run)["git_baseline"]), len(dirty))
+        self.old_loop(p, "--next", "--run", loop_id)
+        self.old_loop(p, "--mark", "--run", loop_id, "--id", "003", "--outcome", "COMPLETE")
+        self.old_loop(p, "--end", "--run", loop_id)
+        self.commit(repository, *keep)
+        return run
+
+    def assert_only_new_paths_count(self, p: _Project, run: str) -> None:
+        """A file from before the loop is no change, and a new file still is one."""
+        new = p.root / "new.txt"
+        new.write_text("new\n", encoding="utf-8")
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual((code, [Path(path).name for path in payload.get("paths", [])]), (4, ["new.txt"]), payload)
+        new.unlink()
+        self.assertEqual(self.enter(p, run)[1]["session"], S2)
+
+    def test_old_state_baseline_of_a_subfolder_project_goes_on(self):
+        p, repository = self.subfolder_project()
+        self.assert_only_new_paths_count(p, self.old_backlog_phase(p, repository, "notes.txt"))
+
+    def test_old_state_baseline_with_a_non_ascii_name_goes_on(self):
+        self.assert_only_new_paths_count(self.p, self.old_backlog_phase(self.p, self.p.root, "caf\u00e9.txt"))
+        with self.subTest(project="in a subfolder"):
+            p, repository = self.subfolder_project()
+            self.assert_only_new_paths_count(p, self.old_backlog_phase(p, repository, "caf\u00e9.txt"))
+
+    def test_old_state_and_plan_tree_give_the_same_sessions(self):
+        p = self.p
+        p.write_config(LAND_KEY_OFF + RECOMMEND)
+        spec = p.inputs / "spec.json"
+        spec.write_text(json.dumps(self.pantry_spec()), encoding="utf-8")
+        self.old(p, "scaffold_plan.py", "render", "--spec", str(spec), "--out", "planwise/Plans/Pantry",
+                 "--config", str(p.config_path))
+        run = self.old_auto(p, "--init", "--plan", PANTRY_ARG)["run"]
+        created = p.state_path(run).read_bytes()
+        by_old = self.old_auto(p, "--enter", "--run", run)
+        p.state_path(run).write_bytes(created)
+        _lines, by_new = self.enter(p, run)
+        self.assertEqual((by_new["session"], by_new["orchestration"]), (by_old["session"], by_old["orchestration"]))
+        self.assertEqual(by_new["session"], P1)
+        self.finish_session(p, P1)
+        _lines, payload = self.closed(p, run, "COMPLETE")
+        self.assertIn(P2, payload["next"])
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
 
 
 if __name__ == "__main__":

@@ -630,9 +630,10 @@ def _check57_depends_on_layers_disagree(context) -> list:
     ERROR, because each layer states the same dependency and the layers cannot all be right.
     A layer that is missing, whose file is not unique in its folder, that has no table with
     ``#``, ``Task`` and ``Depends On`` columns, or that has no row for the task is skipped,
-    and a task with no other layer to compare is silent. It cannot see the Orchestration
-    ``**Prerequisite:**`` header, which is free text with no parseable set, or a task listed
-    in a table outside the two sections named above.
+    and a task with no other layer to compare is silent. It does not read the Orchestration
+    ``**Prerequisite:**`` header, because that header names sessions and
+    ``plan_dependencies.py`` reads them. It cannot see a task listed in a table outside the
+    two sections named above.
     """
     findings = []
     root = Path(context.plan_root)

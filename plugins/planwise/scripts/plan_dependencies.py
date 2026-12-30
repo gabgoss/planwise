@@ -1043,6 +1043,38 @@ def _meet(first: str, second: str) -> bool:
     return False
 
 
+def covers(entry: str, path: str) -> bool:
+    """Whether the held path ``entry`` covers the concrete file ``path``. Both are relative to one root.
+
+    An entry covers itself and everything below it. A wildcard, a choice in braces and the case of a
+    letter mean what they mean in ``_meet``. The difference is the anchor: ``_meet`` lets a path leave
+    out its first folders, so there ``docs/a.md`` meets ``other/docs/a.md``. Here both names start at
+    the root, so that entry does not cover that file.
+    """
+    if not entry.strip():
+        return False
+    climbs, rests = [], []
+    for text in (entry, path):
+        text = posixpath.normpath(text)
+        climb = re.match(r"(?:\.\./)*", f"{text}/").end()
+        climbs.append(climb)
+        rests.append("" if text == "." else text[climb:].casefold())
+    if not rests[0]:  # the root itself, or a folder above it
+        return climbs[1] <= climbs[0]
+    if climbs[0] != climbs[1]:
+        return False
+    if f"{rests[1]}/".startswith(f"{rests[0]}/"):
+        return True
+    if rests[0].startswith("~/"):  # the home folder of the user, which `_spellings` would cut off
+        return False
+    for form in _spellings(rests[0] + ("/" if entry.endswith("/") else "")):
+        name = form.rstrip("/").casefold()
+        folder = form.endswith("/") or not _WILD_RE.search(name.rsplit("/", 1)[-1])
+        if re.fullmatch(_pattern(name) + ("(?:/.*)?" if folder else ""), rests[1]):
+            return True
+    return False
+
+
 def _pattern(path: str) -> str:
     """``path`` as a regular expression. One star stays in its folder. A placeholder may hold a slash."""
     out, at = "", 0
