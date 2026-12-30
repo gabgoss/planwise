@@ -454,6 +454,8 @@ def test_depends_external_register_producer_is_no_need(plan, producer):
     ("PNT-S02-01-01 and S03-01-02", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S03-01-01", "PNT-S03-01-02"]),
     ("PNT-S02-01-01, -02-02", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01", "PNT-S02-02-02"]),
     ("each task of Sprint-02", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01", "PNT-S02-02-02"]),
+    ("Sprint-01 to Sprint-03", TASKS[1:]),
+    ("Sprints 01, 02, and 03", TASKS[1:]),
 ])
 def test_unread_register_consumers_in_a_range_or_a_list(plan, consumer, held):
     plan.key_rows(("PNT-S01-01-01", consumer))

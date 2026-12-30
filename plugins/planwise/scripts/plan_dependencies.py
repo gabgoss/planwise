@@ -156,7 +156,7 @@ _NAME = (
     rf"|(?i:Sprint(?:\s+|-))(?P<before>{_NUMBER}){_TITLE}\s+(?i:Session)-(?P<beside>{_NUMBER}){_TITLE}"
     rf"|(?i:Session)-(?P<single>{_NUMBER}){_TITLE}\s+(?i:of\s+Sprint(?:\s+|-))(?P<of>{_NUMBER}){_TITLE}"
     rf"|(?i:Session)-(?P<bare>{_NUMBER}){_TITLE}"
-    # `enumerated_sprints` reads the second form whole. The first one is `Sprints 01, 02, and 04`.
+    # `enumerated_sprints` reads both forms whole. The first one is `Sprints 01, 02, and 04`.
     rf"|(?P<sprints>(?i:Sprints\s+{_NUMBER}(?:\s*,\s*{_NUMBER})+\s*,\s*and\s+{_NUMBER}"
     rf"|Sprints?(?:\s+|-){_SPRINTS}(?:\s*(?:,|&|\band\b)\s*{_SPRINTS})*)){_TITLE})(?!\w)"
 )
@@ -716,8 +716,7 @@ class _Loader:
         """What each name in the text stands for. In prose the names count for later sessions only."""
         named = _Named({}, {}, [], [])
         home = session.numbers[0]
-        names = [(m, enumerated_sprints(re.sub(r",\s*and\b", ",", m["sprints"] or "", flags=re.IGNORECASE)))
-                 for m in _NAME_RE.finditer(text)]
+        names = [(m, enumerated_sprints(m["sprints"] or "")) for m in _NAME_RE.finditer(text)]
         elsewhere = {number for m, listed in names
                      for number in (*listed, int(m["before"] or m["of"] or home))} - {home}
         for m, listed in names:
