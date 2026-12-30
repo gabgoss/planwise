@@ -38,7 +38,7 @@ def test_each_later_step_has_a_place_in_the_order():
     order = ["repeated text", "short names", "design cases", "dependency tasks", "generated files", "numbers", "references", "check kinds", "producers", "samples", "growth"]
     assert [name for name in names if name in order] == order
     assert [name for name, rule in plan_derive_rules.DERIVE if rule] == ["repeated text", "copied statements", "deliverable scope", "resolved items", "short names", "design cases", "dependency tasks", "split documents", "generated files", "numbers", "references", "kept members", "check kinds",
-                                                                                "shared things", "drift words", "git bases", "producers", "samples", "growth", "own ids"]
+                                                                                "shared things", "drift words", "git bases", "producers", "samples", "growth", "session modes", "own ids"]
 
 
 def test_a_file_name_alone_becomes_the_path_of_the_one_file_with_this_name(sample):
@@ -279,6 +279,15 @@ def test_only_a_command_that_removes_the_folder_itself_frees_it(sample, commands
     sample.index["steps"] = [{"text": f"Do part {k}.", "runs": [{"command": command}], "if_fails": "Stop"} for k, command in enumerate(commands)]
     takes = sample.tasks()[1]["takes"]
     assert takes[0].get("freed_in") == step and takes[1]["freed_in"] == 1
+
+
+@pytest.mark.parametrize(("command", "shell", "step"), [
+    ("Remove-Item -Recurse out1, out2", "powershell", 2), ("Remove-Item out1,out2", "powershell", 2), ("Remove-Item 'out1,out2'", "powershell", None), ("rm -r out1, out2,", "bash", None)])
+def test_a_list_of_powershell_frees_each_of_its_folders(sample, command, shell, step):
+    sample.index["takes"] = [{"kind": "scratch", "name": "out1"}, {"kind": "scratch", "name": "out2"}]
+    sample.index["steps"] = [{"text": "Do part 1.", "runs": [{"command": "ls"}], "if_fails": "Stop"},
+                             {"text": "Do part 2.", "runs": [{"command": command, "shell": shell}], "if_fails": "Stop"}]
+    assert [take.get("freed_in") for take in sample.tasks()[1]["takes"]] == [step, step]
 
 
 def test_a_typed_value_beside_another_computed_one_needs_its_reason(sample):
@@ -968,8 +977,6 @@ def test_what_stands_beside_a_moved_section_stays(sample):
                                *(f"{title} -> stays" for title in TITLES[3:]), "\u00a79.2"]
 
 
-# ---- the shared things in the commands of a task
-
 @pytest.mark.parametrize(("files", "change", "said"), [
     ({"src/orchard/index.py": "def load_rows():\n    pass\n"}, {"kind": "move", "old": "load_rows", "new": "src/orchard/io2.py"}, "missing required key 'keeps'"),
     ({}, {"kind": "copy", "old": "docs/none.md ## Order", "new": "src/orchard/io2.py"}, "docs/none.md"),
@@ -988,93 +995,6 @@ def test_a_named_part_of_a_file_without_text_is_an_error_and_no_crash(sample, fi
 @pytest.mark.parametrize("kind", ["move", "remove"])
 def test_no_line_holds_a_named_part(kind):
     assert plan_derive_rules._span([], "## Order", kind) == (set(), set(), [])
-
-
-def _takes(sample, *commands, config=None, **task):
-    sample.index.update(task)
-    sample.index["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md"
-    sample.index["steps"][0].update(runs=[command if isinstance(command, dict) else {"command": command} for command in commands], if_fails="Report it")
-    return [(take["kind"], take["name"], take["cause"]) for take in sample.tasks(config=config)[1].get("takes", [])]
-
-
-def test_each_task_that_adds_to_the_index_takes_it(sample):
-    commands = [f"git add -N {path} && git diff {{base}} -- {path}" for path in ("docs/index-notes.md", "Outputs/report.md")]
-    for task, command in zip((sample.index, sample.report), commands, strict=True):
-        task["criteria"][0]["checks"].append({"command": command, "expect": ["exit 0"], "fails_on": "a copy without the file", "fails_with": "exit 128"})
-    assert [task["takes"] for task in sample.tasks()[1:]] == [[{"kind": "git index", "name": "the git index", "cause": command}] for command in commands]
-    assert _lints(sample) == []
-
-
-@pytest.mark.parametrize(("command", "kinds"), [
-    ("git -C vendor/press add docs/a.md", [("git index", "the git index of vendor/press")]),
-    ("cd vendor/press && git add docs/a.md", [("git index", "the git index of vendor/press")]),
-    ("git commit -n -m rows", [("git index", "the git index")]), ("git commit --dry-run -m rows", []), ("git add -N docs/a.md", [("git index", "the git index")]),
-    ("git rm -n docs/a.md", []), ("git rm -rn docs", []), ("git mv -n docs/a.md docs/b.md", []), ("git rm -r docs", [("git index", "the git index")]),
-    ("git add -n docs/a.md", []), ("git status --porcelain", []), ("echo git add", []), ("git log {base} --grep add", []),
-    ("python -m pytest -q", [("whole tree run", "the whole tree")]), ("pytest", [("whole tree run", "the whole tree")]),
-    ("python -m pytest -q -c pytest.ini -k rows", [("whole tree run", "the whole tree")]), ("python -m pytest .", [("whole tree run", "the whole tree")]),
-    ("python -m pytest -q tests/test_parse.py", []), ("python -m pytest tests", []), ("cd tests && pytest -q", []), ("pytest --version", []),
-    ("uv run pytest -n 6", [("whole tree run", "the whole tree")]), ("ruff check", [("whole tree run", "the whole tree")]), ("ruff check src/orchard/index.py", []),
-    ("ruff --help", []), ("cd vendor/press && pytest", [("whole tree run", "the whole tree of vendor/press")]), ("go test ./...", [("whole tree run", "the whole tree")]),
-    ("npm run build", []), ("npm run lint", [("whole tree run", "the whole tree")]), ("grep -c pytest docs/index-notes.md", [])])
-def test_a_command_takes_the_shared_things_that_it_shows(vendored, command, kinds):
-    assert _takes(vendored, command) == [(*kind, command) for kind in kinds]
-
-
-def test_the_index_of_a_repository_on_another_drive_has_its_full_path(sample, monkeypatch):
-    press = _press(sample, monkeypatch, apart=True)
-    command = f"git -C {press.as_posix()} add a.md"
-    assert _takes(sample, command) == [("git index", f"the git index of {press.as_posix()}", command)]
-
-
-@pytest.mark.parametrize("statuses", [("COMPLETE", "IN_PROGRESS"), ("COMPLETE", "PENDING"), ("COMPLETE", "COMPLETE")])
-def test_a_scratch_folder_that_a_run_made_is_still_taken(sample, statuses):
-    _write(sample.root, "src/temp/rows.py")
-    _commit(sample)
-    _write(sample.root, "scratch/rows/a.md")
-    _recovery(sample, *statuses)
-    assert [take[:2] for take in _takes(sample, "cp docs/index-notes.md scratch/rows/a.md", "cat src/temp/rows.py")] == [("scratch", "scratch/rows")]
-
-
-def test_the_sweep_of_the_config_is_a_run_over_the_whole_tree(sample):
-    config = {"repos": [{"path": ".", "sweep": "python tools/sweep.py --all", "gates": [{"kind": "test", "command": "python tools/suite.py"}]}]}
-    for command, found in (("python tools/sweep.py --all", 1), ("python tools/sweep.py", 0), ("python tools/suite.py", 1), ("python tools/suite.py docs/a.md", 0)):
-        assert len(_takes(sample, command, config=config)) == found, command
-
-
-@pytest.mark.parametrize(("command", "name"), [
-    ("cp docs/index-notes.md /tmp/rows/a.md", ("temp name", "/tmp/rows")), ("sort docs/index-notes.md > $TMPDIR/rows.txt", ("temp name", "$TMPDIR/rows.txt")),
-    ("mkdir -p scratch/rows/deep", ("scratch", "scratch/rows")), ("python gen.py --out=work/tmp/rows", ("temp name", "work/tmp/rows")),
-    ("ls /tmp", None), ("cat docs/temperature.md", None), ("grep -c '/tmp/rows' docs/index-notes.md", None), ("cat src/temp/rows.py", None),
-    ("curl https://orchard.example/tmp/rows", None)])
-def test_a_temp_or_scratch_name_is_taken(sample, command, name):
-    _write(sample.root, "src/temp/rows.py")
-    assert _takes(sample, command) == ([(*name, command)] if name else [])
-
-
-@pytest.mark.parametrize(("command", "shell", "step"), [
-    ("Remove-Item -Recurse out1, out2", "powershell", 2), ("Remove-Item out1,out2", "powershell", 2), ("Remove-Item 'out1,out2'", "powershell", None), ("rm -r out1, out2,", "bash", None)])
-def test_a_list_of_powershell_frees_each_of_its_folders(sample, command, shell, step):
-    sample.index["takes"] = [{"kind": "scratch", "name": "out1"}, {"kind": "scratch", "name": "out2"}]
-    sample.index["steps"] = [{"text": "Do part 1.", "runs": [{"command": "ls"}], "if_fails": "Stop"},
-                             {"text": "Do part 2.", "runs": [{"command": command, "shell": shell}], "if_fails": "Stop"}]
-    assert [take.get("freed_in") for take in sample.tasks()[1]["takes"]] == [step, step]
-
-
-def test_a_temp_name_gets_the_step_that_removes_it(sample):
-    _takes(sample, "cp docs/index-notes.md scratch/rows/a.md", "cp docs/index-notes.md /tmp/rows", "rm -rf scratch/rows /tmp/rows")
-    assert [take["freed_in"] for take in sample.tasks()[1]["takes"]] == [1, 1]
-    assert _lints(sample) == []
-
-
-def test_a_typed_entry_gets_the_cause_and_no_twin(sample):
-    takes = [{"kind": "scratch", "name": "scratch/rows", "freed_in": 1}, {"kind": "git index", "name": "the index of the plan"}, {"kind": "number", "name": "rule ids"}]
-    commands = ["git add docs/index-notes.md", "git add -u", "cp docs/index-notes.md scratch/rows/deep/a.md", "rm -rf scratch/rows"]
-    _takes(sample, *commands[:1])
-    sample.index["steps"][0]["runs"] = [{"command": command} for command in commands]
-    sample.index["takes"] = takes
-    found = sample.tasks()[1]["takes"]
-    assert [take.get("cause") for take in found] == [commands[2], commands[0], None]
 
 
 # ---- the second call

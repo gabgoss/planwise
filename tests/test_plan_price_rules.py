@@ -322,3 +322,48 @@ def test_each_figure_is_a_number_with_its_basis():
     assert set(prices.WORK_COSTS) == {"repair", "retry", "read", "step", "run", "item"}
     for tokens, basis in prices.WORK_COSTS.values():
         assert isinstance(tokens, int) and tokens > 0 and (basis == "assumed" or basis[:4].isdigit())
+
+
+@pytest.mark.parametrize("value", ["docs/rows.md", ["docs/rows.md"]], ids=["text", "list"])
+def test_a_check_of_a_document_that_a_fact_names_tests_no_code(value):
+    task = {"outputs": [{"path": "src/rows.py", "action": "edit"}, {"path": "docs/rows.md", "action": "edit"}]}
+    up = {"plan": {"facts": [{"id": "listed", "value": value}]}, "task": task}
+    assert not prices._on_code({"command": "grep -c x {fact:listed}"}, task, up)
+    assert prices._on_code({"command": "grep -c x src/rows.py {fact:listed}"}, task, up)
+
+
+def test_each_file_of_a_list_fact_costs_what_the_typed_file_costs(sample, monkeypatch):
+    _own(sample, monkeypatch)
+    paths = ["docs/big.md", "docs/small.md"]
+    _fill(sample, paths[0], 52_000)
+    _fill(sample, paths[1], 2_600)
+    sample.spec["facts"].append({"id": "files", "kind": "set", "value": paths, "from": "assumption"})
+    sample.report["steps"][0]["reads"] = [_read(path) for path in paths]
+    typed = _price(sample)[0]["addends"]["reads"]
+    sample.report["steps"][0]["reads"] = [_read("{fact:files}")]
+    assert _price(sample)[0]["addends"]["reads"] == typed == pytest.approx(54_600 / SONNET, abs=2)
+    sample.report["steps"][0]["reads"].append(_read(paths[0]))
+    assert _price(sample)[0]["addends"]["reads"] == typed, "a file counts once"
+    sample.report["steps"][0]["reads"] = [_read("{fact:files}", use="search")]
+    assert _price(sample)[0]["addends"]["reads"] == 0
+
+
+def test_a_rule_for_a_file_of_a_list_fact_counts(sample):
+    _fill(sample, ".claude/rules/notes.md", 10)
+    (sample.root / ".claude/rules/notes.md").write_text("---\npaths:\n  - docs/big.md\n---\n" + "A rule.\n" * 300, encoding="utf-8")
+    _fill(sample, "docs/big.md", 100)
+    sample.spec["facts"].append({"id": "files", "kind": "set", "value": ["docs/big.md", "docs/orchard-guide.md"], "from": "assumption"})
+    sample.report["steps"][0]["reads"] = [_read("{fact:files}")]
+    assert _price(sample)[0]["addends"]["rules"] > 0
+    sample.spec["facts"][-1]["value"] = ["docs/orchard-guide.md"]
+    assert _price(sample)[0]["addends"]["rules"] == 0
+
+
+def test_two_quoted_parts_of_a_file_cost_their_paragraphs_and_not_the_file_twice(sample, monkeypatch):
+    _own(sample, monkeypatch)
+    rows = [f"Row {k} " + "y" * 2_600 for k in range(20)]
+    (sample.root / "docs" / "big.md").write_bytes("\n\n".join(rows).encode())
+    sample.report["steps"][0]["reads"] = [_read("docs/big.md", part='"Row 3"'), _read("docs/big.md", part='"Row 7"')]
+    assert _price(sample)[0]["addends"]["reads"] == pytest.approx(2 * 2_607 / SONNET, abs=2)
+    sample.report["steps"][0]["reads"] = [_read("docs/big.md")]
+    assert _price(sample)[0]["addends"]["reads"] > 20 * 2_600 / SONNET

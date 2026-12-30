@@ -20,6 +20,7 @@ import impact_search
 import plan_derive_rules
 import plan_fields as pf
 import plan_resolve_rules
+import plan_take_rules
 import scaffold_plan as sp
 from check_identifier_leaks import git_env
 from test_scaffold_plan import TEMPLATES, make_spec, make_spec_2
@@ -43,7 +44,7 @@ REPORT = {
     "steps": [{"number": 1, "text": "Write the report with {fact:row_limit} rows at most.", "covers": ["N1"],
                "reads": [{"path": "docs/parse-notes.md", "part": "## Row Format", "for": "The format"}]}],
     "criteria": [{"text": "The report names the row format.",
-                  "checks": [{"command": "grep -c '^## Rows' Outputs/report.md", "expect": ["= 1"],
+                  "checks": [{"command": "grep -c '^## Rows' Outputs/report.md", "expect": ["= 1"], "passes_on": "## Rows",
                               "expect_from": "docs/orchard-guide.md ## Ledger", "fails_on": "today"}]}],
     "answers": [{"ask": "who-reads", "about": "outputs[0]", "answer": "The owner of the ledger"}],
 }
@@ -202,10 +203,8 @@ def _read(path, **more):
 # ---- the correct plan, and what `load` returns
 
 def test_the_correct_plan_gives_no_error_in_any_reader(sample):
-    merged = sample.merged()
     assert sample.errors() == []
-    for spec in (merged, sample.derived()[0]):
-        assert sp.lint_spec(spec, sp.DEFAULT_TEMPLATES, sample.root, config=sample.config) == []
+    assert _lints(sample) == []
 
 
 def test_load_puts_each_field_back_into_its_task_and_leaves_the_shared_spec_alone(sample):
@@ -516,7 +515,7 @@ def test_no_value_of_a_wrong_form_ends_in_a_traceback(sample, monkeypatch, wrong
     sample.spec["items"].append({"id": "X9", "kind": "requirement", "statement": "The rows go on.", "tasks": ["QZX-S01-01-01"], "owed_to": "S01"})
     sample.task["changes"][0]["wired_at"] = ["QZX-S01-01-02", "index.py::index_rows"]
     spec, git = sample.merged(), functools.lru_cache(maxsize=None)(lambda folder, args, text, run=pf._git: run(folder, *args, text=text))
-    for module in (pf, plan_derive_rules, plan_resolve_rules):  # the disk stays as it is, so git answers each question once
+    for module in (pf, plan_derive_rules, plan_resolve_rules, plan_take_rules):  # the disk stays as it is, so git answers each question once
         monkeypatch.setattr(module, "_git", lambda folder, *args, text="": git(str(folder), args, text))
     places = {tuple("" if isinstance(key, int) else key for key in at): at for at in _fields_of(spec)}
     assert len(places) > 90
@@ -689,117 +688,7 @@ def test_a_new_value_reaches_each_text_that_cites_it(sample):
         assert [pf.substitute(task["steps"][0]["text"], spec, task)[0] for task in sp._plan_tasks(spec)[:2]] == [f"Read {value}."] * 2
 
 
-# ---- the size of a file behind a task, and its limit
-
-NOTES = "docs/index-notes.md"
-
-
-def _sized(sample, size=10_000, line=50, **out):
-    """The sample whose second task edits a file of `size` bytes, behind `derive`: (spec, its output, errors)."""
-    (sample.root / NOTES).write_bytes((b"x" * (line - 1) + b"\n") * (size // line))
-    own = sample.index["outputs"][0]
-    own.update(out)
-    for key in [key for key, value in own.items() if value is None]:
-        del own[key]
-    spec, errors = sample.derived()
-    return spec, sp._plan_tasks(spec)[1]["outputs"][0], errors
-
-
-def _limit(sample, spec, out):
-    return pf.ceiling(spec, out, sample.root, sample.config)
-
-
-def test_the_size_after_a_task_holds_the_growth_of_each_writer_up_to_it(sample):
-    later = sample.spec["sprints"][0]["sessions"][1]["tasks"][0]["outputs"]
-    later.append({"path": NOTES, "action": "edit"})
-    sample.report["outputs"].append({"path": NOTES, "adds_bytes": 700})
-    spec, _out, _errors = _sized(sample)
-    first, second, third = sp._plan_tasks(spec)
-    assert [pf.size_after(spec, NOTES, task, sample.root, sample.config) for task in (first, second, third)] == [10_000, 10_400, 11_100]
-    assert pf.size_after(spec, NOTES, "QZX-S01-02-01", sample.root, sample.config) == 11_100
-    assert pf.size_after(spec, NOTES, {}, sample.root) is None
-    assert pf.size_after(spec, "docs/none.md", third, sample.root) == 0
-
-
-def test_a_completed_writer_adds_nothing(sample):
-    folder = sample.config["_plans_dir"] / "OrchardLedger" / "Sprint-01-LedgerCore" / "Session-01-ReadPath"
-    folder.mkdir(parents=True)
-    (folder / "QZX-S01-01-Recovery.md").write_text("## Step Completion Status\n\n| Step | Task | Agent | Status | Completed |\n|---|---|---|---|---|\n"
-                                                   "| 1 | ParseRows | Sonnet | PENDING | - |\n| 2 | IndexRows | Opus | COMPLETE | - |\n", encoding="utf-8")
-    spec, _out, _errors = _sized(sample)
-    assert pf.size_after(spec, NOTES, sp._plan_tasks(spec)[1], sample.root, sample.config) == 10_000
-
-
-@pytest.mark.parametrize(("out", "limit"), [
-    ({"cap": "12000 bytes"}, (12_000, "bytes")), ({"cap": "300 lines"}, (300, "lines")), ({}, (22_000, "tokens")), ({"adds_bytes": 40_000}, (22_000, "tokens"))])
-def test_a_cap_wins_and_a_small_file_has_the_limit_of_one_read(sample, out, limit):
-    spec, own, errors = _sized(sample, **out)
-    assert errors == [] and _limit(sample, spec, own) == limit
-
-
-def test_a_file_that_was_too_long_before_the_work_gets_its_growth_and_a_quarter(sample):
-    spec, own, _errors = _sized(sample, size=200_000)
-    assert _limit(sample, spec, own) == (200_500, "bytes")
-    spec, own, _errors = _sized(sample, size=200_000, adds_bytes=-400)
-    assert _limit(sample, spec, own) == (199_700, "bytes")
-    own["split"] = ["docs/index-rows.md"]
-    assert _limit(sample, spec, own) == (22_000, "tokens")
-
-
-def test_an_output_without_a_read_has_no_limit(sample):
-    spec, own, _errors = _sized(sample)
-    assert _limit(sample, spec, {**own}) is None  # no output of the plan
-    own["path"] = "docs/rows.png"
-    assert _limit(sample, spec, own) is None
-
-
-@pytest.mark.parametrize(("wide", "after"), [(500, 400), (41, 400), (30, 500)])
-def test_a_file_that_loses_more_than_it_holds_is_empty(sample, wide, after):
-    (sample.root / "docs" / "wide.md").write_bytes((b"y" * (wide - 1) + b"\n") * 3)
-    sample.spec["sprints"][0]["sessions"][1]["tasks"][0]["outputs"].append({"path": NOTES, "action": "edit"})
-    sample.report["outputs"].append({"path": NOTES, "adds_bytes": 400, "size_from": "{fact:row_size}", "cap": "500 bytes"})
-    spec, _out, errors = _sized(sample, size=400, line=4, adds_bytes="-10 lines like docs/wide.md", size_from=None)
-    assert errors == [] and pf.size_after(spec, NOTES, "QZX-S01-02-01", sample.root, sample.config) == after
-
-
-@pytest.mark.parametrize(("close", "whole"), [("```\n", True), ("", False)])
-def test_a_comment_in_a_code_block_does_not_end_the_section_that_a_step_reads(sample, close, whole):
-    front = "## Setup\n\n```bash\n"
-    section = f"{front}# install\n{close}" + "One line of text.\n" * 100
-    (sample.root / "docs" / "big.md").write_bytes(f"# Big\n\n{section}## Next\n\nMore\n".encode())
-    sample.index["steps"][0]["reads"] = [_read("docs/big.md", part="## Setup")]
-    _spec, out, _errors = _sized(sample, adds_bytes="1 x reads", size_from=None)
-    assert out["adds_bytes"] == len(section if whole else front)
-
-
-def test_the_files_with_one_ending_are_measured_once_in_a_walk(sample, monkeypatch):
-    listed, measured = [], []
-    files, size = pf._files, pf._disk_size
-    monkeypatch.setattr(pf, "_files", lambda *given: listed.append(given) or files(*given))
-    monkeypatch.setattr(pf, "_disk_size", lambda path: measured.append(path) or size(path))
-    guide, other = sample.root / "docs" / "orchard-guide.md", sample.root / "tests" / "test_parse.py"
-    guide.write_bytes(b"y" * 19 + b"\n")
-    del sample.report["outputs"][0]["adds_bytes"]
-    sample.report["outputs"][0]["adds_bytes"] = "20 lines"
-    (sample.root / NOTES).write_bytes(b"y" * 19 + b"\n")
-    first, _index, report = sample.tasks()
-    assert [out["size_from"].partition(", such")[0] for out in (first["outputs"][1], report["outputs"][0])] == [
-        "30 lines x 20 bytes, the mean line of the 2 files with the ending .md", "20 lines x 20 bytes, the mean line of the 2 files with the ending .md"]
-    assert (len(listed), measured.count(guide), measured.count(other)) == (1, 1, 1)
-    # The next call reads the files again.
-    guide.write_bytes(b"y" * 39 + b"\n")
-    assert sample.tasks()[0]["outputs"][1]["size_from"].startswith("30 lines x 30 bytes")
-
-
-def test_the_mean_line_of_the_other_files_leaves_out_the_file_itself(sample):
-    (sample.root / "docs" / "orchard-guide.md").write_bytes(b"y" * 19 + b"\n")
-    (sample.root / NOTES).write_bytes(b"y" * 39 + b"\n")
-    sample.spec["sprints"][0]["sessions"][1]["tasks"][0]["outputs"].append({"path": NOTES, "action": "create"})
-    sample.report["outputs"].append({"path": NOTES, "adds_bytes": "2 lines"})
-    first, _index, report = sample.derived()[0]["sprints"][0]["sessions"][0]["tasks"] + sample.derived()[0]["sprints"][0]["sessions"][1]["tasks"]
-    assert first["outputs"][1]["size_from"].startswith("30 lines x 30 bytes, the mean line of the 2 files")
-    assert report["outputs"][1]["size_from"].startswith("2 lines x 20 bytes, the mean line of the 1 files")
-
+# ---- the files of the project
 
 @pytest.mark.parametrize("apart", [False, True])
 @pytest.mark.parametrize("home", [False, True])
@@ -809,3 +698,55 @@ def test_the_files_of_a_repository_outside_the_project_are_found(sample, monkeyp
     sample.task["steps"][0]["reads"].append(_read("press-notes.md"))
     path = sample.tasks(config=config)[0]["steps"][0]["reads"][1]["path"]
     assert path == (f"{press.as_posix()}/docs/press-notes.md" if apart else "../press/docs/press-notes.md")
+
+
+def _numbers(core):
+    return [(task["number"], task["depends_on"]) for task in core["sprints"][0]["sessions"][0]["tasks"]]
+
+
+@pytest.mark.parametrize("typed", [[], [{"task": "QZX-S01-01-01", "why": "The rows"}]], ids=["derived", "typed too"])
+def test_the_renderer_gets_each_producer_of_the_session_once(sample, typed):
+    from scaffold_render import layers
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][1]["depends_on"] = typed
+    sample.index["steps"][0]["reads"] = [_read("docs/parse-notes.md")]
+    core = pf.to_core(sample.derived()[0], sample.root)
+    assert _numbers(core) == [(1, []), (2, [1])] and layers(core["sprints"][0]["sessions"][0]["tasks"]) == {1: [1], 2: [2]}
+    assert core["sprints"][0]["sessions"][1]["tasks"][0]["depends_on"] == [], "a producer of another session stands in the prerequisite line"
+
+
+def test_two_tasks_that_share_nothing_stay_beside_each_other(sample):
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][1]["depends_on"] = []
+    assert _numbers(pf.to_core(sample.derived()[0], sample.root)) == [(1, []), (2, [])]
+
+
+def test_a_task_that_closes_an_item_stands_behind_the_later_task_that_proves_it(sample):
+    from scaffold_render import layers
+    path = "planwise/Backlog/BB-012-SortRows.md"
+    _write(sample.root, path)
+    sample.spec["items"].append({"id": "Q1", "kind": "requirement", "statement": "Sorted.", "tasks": ["QZX-S01-01-02"], "source": {"path": path, "part": "x"}})
+    planned = sample.spec["sprints"][0]["sessions"][0]["tasks"]
+    planned[0]["outputs"].append({"path": "planwise/Backlog/Archive/BB-012-SortRows.md", "action": "move", "moved_from": path})
+    planned[1]["depends_on"] = []
+    core = pf.to_core(sample.derived()[0], sample.root)
+    assert _numbers(core) == [(2, []), (1, [2])] and layers(core["sprints"][0]["sessions"][0]["tasks"]) == {1: [2], 2: [1]}
+    assert not [error for error in sp.lint_spec(core, sp.DEFAULT_TEMPLATES, sample.root) if "depends_on" in error]
+
+
+@pytest.mark.parametrize(("value", "text"), [([], "ruff check {fact:files}"), (["a.py", "b.py"], "ruff check a.py b.py")])
+def test_the_citation_of_an_empty_list_stays_in_a_command(value, text):
+    assert pf._spread("ruff check {fact:files}", {"plan": {"facts": [{"id": "files", "value": value}]}}) == text
+
+
+def test_each_file_of_a_list_fact_in_a_read_gets_its_row_and_its_size(sample):
+    paths = ["docs/index-notes.md", "docs/orchard-guide.md"]
+    for path in paths:
+        (sample.root / path).write_bytes(b"x" * 39_999 + b"\n")
+    sample.spec["facts"].append({"id": "files", "kind": "set", "value": paths, "from": "assumption"})
+    sample.report["steps"][0]["reads"] = [_read(path) for path in paths]
+    spec = sample.derived()[0]
+    typed = pf.to_core(spec, sample.root)["sprints"][0]["sessions"][1]["tasks"][0]
+    sample.report["steps"][0]["reads"] = [_read("{fact:files}")]
+    spec = sample.derived()[0]
+    listed = pf.to_core(spec, sample.root)["sprints"][0]["sessions"][1]["tasks"][0]
+    assert [row["path"] for row in listed["required_context"]] == paths and listed["estimate_k"] == typed["estimate_k"] > 0
+    assert [row["tokens_k"] for row in listed["required_context"]] == [row["tokens_k"] for row in typed["required_context"]]

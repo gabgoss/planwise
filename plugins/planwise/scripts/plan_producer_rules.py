@@ -3,21 +3,20 @@
 
 `DERIVE` of `plan_derive_rules.py` calls these rules in this order:
 
-1. producers: `literal_from` of a check names who writes each searched text. The searched texts are the pattern of each search command and each
-   `has` or `not` text of `expect`. The search asks a change or an output part of the task first, then a file of today, then an earlier task
+1. producers: `literal_from` of a check names who writes each searched text, which `plan_search_words.py` reads from the check. The search asks a change or an output part of the task first, then a file of today, then an earlier task
    that writes the file, and for the output of a program its source, by `plan_program_texts.py`. A text without a producer is an error, and so
    is a typed place that does not hold the text. Each quoted text in `result` of a case with a new test needs a producer too.
    `_Places.given` builds the lines that a change or a part puts into a file, and `_holds` tests the pattern on them. The search and the test
    of a typed place ask the same functions. A present text of today counts only when the changes of the task leave it, by `_Places.behind`,
-   and an absent text that a change of the task writes is an error, when the search alone gives the result and reads the whole file, by `_proof`.
+   and an absent text that a change of the task writes is an error, when the search alone gives the result and reads the whole file, by `_proof` of `plan_search_words.py`.
+   A citation whose value only the run knows stands for its own signs in a search and in a change, and `_of_program` reads it as a number that a program prints.
    Of the `-e` patterns of one search for a present text, one is enough. An `old` that stands more than once in its file gives a note.
 2. samples: `passes_on` is the line of today with `new` in place of `old`. A sample that does not hold the searched text is an error.
 3. growth: `adds_bytes` becomes a number of bytes with its source in `size_from`, and a `cap` below the size after the task is an error.
 
 A check that wants a text to be absent needs no producer when `fails_on` or `fails_with` shows the text.
 
-What it cannot see: the pattern of a search behind `xargs` or `find -exec`, a pattern of `grep -v`, a pattern without a letter or a digit,
-a text of an earlier task that a later one removes again, in which part of a split file a text without a heading arrives, and a definition or a
+What it cannot see: what `plan_search_words.py` cannot read, a text of an earlier task that a later one removes again, in which part of a split file a text without a heading arrives, and a definition or a
 part that spells a text which must be absent.
 """
 
@@ -28,12 +27,11 @@ import sys
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import fnmatch
-import os
 import posixpath
 import re
 from collections import namedtuple
 
-from plan_fields import _files, _growth, _plain, _sizes
+from plan_fields import _files, _plain, _spread
 from plan_program_texts import (
     HOLE,
     _anchored,
@@ -44,195 +42,15 @@ from plan_program_texts import (
     _tool_producer,
     sources,
 )
+from plan_search_words import CITED_RE, Search, _groups, _searches, _source_of, _texts
+from plan_sizes import _growth, _sizes
 
-# Programs whose output is text of their input.
-PASS_ON = {"grep", "egrep", "fgrep", "zgrep", "rg", "awk", "gawk", "sed", "cat", "head", "tail", "sort", "uniq", "tr", "cut", "wc", "tee", "nl"}
 # The words around a name where code defines it.
 DEFINES = {"def", "class", "function", "func", "fn", "const", "let", "var", "async", "export", "default", "pub", "static", "public", "private"}
-CLASSES = {"space": r"\s", "digit": "0-9", "alpha": "A-Za-z", "alnum": "A-Za-z0-9", "upper": "A-Z", "lower": "a-z", "blank": r" \t", "punct": r"!-/:-@\[-`{-~", "xdigit": "0-9A-Fa-f"}
-# One searched text: what a message shows; the compiled pattern, or None when nobody can take it apart; its literal words, a tuple of pieces for
-# each alternative; the files that the search reads, or None for the output of programs; those programs; and `present`, `absent` or `open`.
-# `mates` is a number that the alternatives of one command share, or None: one of them is enough. `proof` is that of `_proof`.
-Search = namedtuple("Search", "shown form pieces files tools wanted mates proof", defaults=(None, None))
-# The options that leave each line of a file in the search, by the name of `SEARCHES`.
-WHOLE_RE = {kind: re.compile(rf"-(?:[ceEFGPnhHowxilasbNSIqy{more}]|m[1-9]\d*|[ABCj]\d+)|--(?:colou?r(?:=.*)?|line-buffered|(?:no-)?heading|trim|stats)", re.DOTALL)
-            for kind, more in (("grep", "rR"), ("rg", ".uL"))}
 
 
 def _tasks_of(tasks):
     return [(where, up, up["task"]) for kind, where, up in tasks if kind == "task"]
-
-
-# ---- the searched texts
-
-def _patterns(words, kind):
-    """(the patterns, the letters of the options, True when a file holds more patterns) of a search."""
-    import scaffold_plan as sp
-    letters, valued, others, plain = sp.SEARCHES[kind]
-    given, operands, flags, rest = [], [], set(), iter(words)
-    for word in rest:
-        name, equals, value = word[2:].partition("=")
-        if word == "--":
-            operands += rest
-        elif not re.match(r"-.", word):
-            operands.append(word)
-        elif word.startswith("--"):
-            letter = valued.get(name) or plain.get(name)
-            value = (value if equals else next(rest, "")) if name in valued or name in others else ""
-            flags |= {letter} if letter else set()
-            given += [value] if letter == "e" else []
-        else:
-            for k, letter in enumerate(word[1:], 2):
-                flags.add(letter)
-                if letter in letters:
-                    value = word[k:] or next(rest, "")
-                    given += [value] if letter == "e" else []
-                    break
-    return (given if {"e", "f"} & flags else operands[:1]), flags, "f" in flags
-
-
-def _python_re(text, flags, kind):
-    """A pattern of `grep` or `rg` as Python reads it."""
-    if "F" in flags:
-        return re.escape(text)
-    rust = kind == "rg" or "P" in flags
-    basic, out, k = not rust and "E" not in flags, [], 0
-    while k < len(text):
-        c, behind = text[k], text[k + 1:k + 2]
-        # In a basic pattern `^` is an anchor only at such a start, and a sign of repetition stands for itself there or behind the anchor.
-        start = basic and (not out or out[-1] in ("(", "|"))
-        leading = start or (basic and out[-1] == "^")
-        if c == "[" and (m := re.compile(r"\[(\^?)(\]?(?:\[:\w+:\]|[^\]])*)\]").match(text, k)):
-            inner = m[2] if rust else m[2].replace("\\", "\\\\")
-            inner = re.sub(r"\[:(\w+):\]", lambda name: CLASSES.get(name[1], ""), inner)
-            out.append(f"[{m[1]}{inner}]")
-            k = m.end()
-            continue
-        if c == "\\" and behind:
-            out.append(behind if basic and behind in "(){}|+?" and not (leading and behind in "{+?") else r"\b" if behind in "<>" else c + behind)
-            k += 2
-            continue
-        out.append("\\" + c if (basic and (c in "(){}|+?" or (c == "^" and not start))) or (c == "*" and (leading or not k)) else c)
-        k += 1
-    return "".join(out)
-
-
-def _pieces(form):
-    """The literal words of a Python pattern: for each alternative its pieces between the signs that stand for other text."""
-    text = ""
-    for m in re.finditer(r"\\[wWsSdDbB]|\\(.)|\[\^?\]?[^\]]*\]|(\|)|\{[\d,]*\}|([.*+?()^$])|([^\\])", form, re.DOTALL):
-        text += m[1] or ("\1" if m[2] else m[4] or "\0")
-    return tuple(found for part in text.split("\1") if (found := tuple(piece for piece in part.split("\0") if re.search(r"\w", piece))))
-
-
-def _compiled(form, flags=()):
-    try:
-        return re.compile(form, re.IGNORECASE if "i" in flags else 0)
-    except (re.error, OverflowError):
-        return None
-
-
-def _open_text(text):
-    """A text holds a variable of the shell or a value that nobody knows yet."""
-    return re.search(r"(?<!\\)\$(?:[A-Za-z_({]|\d)|(?<!\{)\{(?:fact|claim|census):", text) is not None
-
-
-def _named_files(part, words, folder, up):
-    """The keys of the files among the words of a command."""
-    import scaffold_plan as sp
-    folder = sp._in_folder(folder, part.folder)
-    words = [*words, *(target for sign, target in part.redirects if sign.endswith("<"))]
-    return [sp._file_key(sp._in_folder(folder, str(word)), up) for word in words if word]
-
-
-def _source_of(parts, folder, up):
-    """(the files, the programs) that supply what the last one of these commands of a pipe prints."""
-    import scaffold_plan as sp
-    files, tools = [], []
-    for part in parts:
-        words = sp._launched(list(part.bare))
-        program = os.path.basename(words[0]).lower() if words else ""
-        if program in sp._SEARCHES or words[:2] == ["git", "grep"]:
-            names = sp._search_words(words[1 + (program == "git"):], "rg" if program == "rg" else "grep")[1]
-        elif program in PASS_ON:
-            names = [word for word in words[1:] if not word.startswith("-") and (program not in ("awk", "gawk", "sed", "tr") or sp._is_path_word(word))]
-            names = names[1:] if program in ("awk", "gawk", "sed") and names and re.search(r"[{}\s;]|^s/|/[a-z]*$", names[0]) else names
-            names = [name for name in names if not re.fullmatch(r"[\d,+-]+", name)]
-        else:
-            names = []
-            if program and program not in ("cd", "pushd", "popd", "set", "export", "true", ":", "xargs"):
-                tools.append(part)
-        files += _named_files(part, names, folder, up)
-    return files, tools
-
-
-def _proof(part, parts, options, kind, expect):
-    """How a search reads what it names when it alone gives the result, so that a line of a file decides it: `files` for the named files only, `folders`
-    for all below a folder too, and `known` for the files there that git does not ignore. None: another command, a filter, an option or a redirect
-    stands between the line and the result."""
-    import scaffold_plan as sp
-    others = [other for other in parts if other is not part]
-    if part is not parts[-1] or part.nested or part.before in sp.PIPES or list(part.front) not in ([], ["!"]) or any(other.words[:1] not in (["cd"], ["pushd"]) for other in others):
-        return None
-    if kind == "git" or not all(WHOLE_RE[kind].fullmatch(option) for option in options):
-        return None
-    shows, counts = not sp._to_file(part) and "-q" not in options, "-c" in options
-    if part.front:
-        sure = "exit 0" in expect
-    else:
-        sure = "exit 1" in expect or (shows and (any(re.fullmatch(r"<?= 0", entry) for entry in expect) if counts else "empty" in expect))
-    return None if not sure else "known" if kind == "rg" else "folders" if {"-r", "-R"} & set(options) else "files"
-
-
-def _searches(check, up, folder):
-    """Each text that a check searches, those of the command first and then those of `expect`."""
-    import scaffold_plan as sp
-    command, powershell = _plain(check["command"], up), sp._is_powershell(check, up["task"])
-    parts, found = sp._scan(command, powershell).parts, []
-    expect = [_plain(entry, up).strip() for entry in sp._spec_strings(check.get("expect"))]
-    wanted = ("absent" if any(re.fullmatch(r"<?= 0|empty|exit 1", entry) for entry in expect) else "open" if any(entry.startswith("same as") for entry in expect) else "present")
-    swapped = {"absent": "present", "present": "absent", "open": "open"}
-    for k, part in enumerate(parts):
-        words = sp._launched(list(part.bare))
-        kind = "git" if words[:2] == ["git", "grep"] else "rg" if words[:1] == ["rg"] else "grep"
-        if not words or not (kind == "git" or words[0] in sp._SEARCHES):
-            continue
-        rest = words[2 if kind == "git" else 1:]
-        patterns, flags, more = _patterns(rest, kind)
-        flags |= {"egrep": {"E"}, "fgrep": {"F"}}.get(words[0], set())
-        if "v" in flags:
-            continue
-        options, names = sp._search_words(rest, kind)
-        files, tools, proof = _named_files(part, names, folder, up), None, _proof(part, parts, options, kind, expect)
-        if not files:
-            front = [other for other in parts[:k] if (other.list, other.place) == (part.list, part.place)]
-            files, tools = _source_of(front, folder, up) if front else (_named_files(part, ["."], folder, up), None)
-        own = swapped[wanted] if ("L" in flags and kind != "rg") != (part.words[:1] == ["!"]) else wanted
-        texts = [*patterns, *(["the patterns of a file"] if more else [])]
-        for text in texts:
-            form = _python_re(str(text), flags, kind)
-            pieces = _pieces(form)
-            if not pieces and not _open_text(text):
-                continue  # such as `^## `, which any writer of the file can give
-            form = rf"(?<!\w)(?:{form})(?!\w)" if "w" in flags else rf"^(?:{form})$" if "x" in flags else form
-            opened = more or _open_text(str(text)) or getattr(text, "live", False)
-            found.append(Search(str(text), None if opened else _compiled(form, flags), pieces, files, tools, own, k if len(texts) > 1 and own == "present" else None, proof))
-    last = [part for part in parts if not part.nested and parts and (part.list, part.place) == (parts[-1].list, parts[-1].place)] or parts
-    shown = parts[-1] if parts else None  # `cat` alone shows each line of its files
-    whole = shown and shown.bare[:1] == ["cat"] and not any(word.startswith("-") for word in shown.bare[1:]) and not sp._to_file(shown) and _proof(shown, parts, (), "grep", ["exit 1"])
-    for entry in expect:
-        if form := re.fullmatch(r'(has|not) "(.+)"', entry, re.DOTALL):
-            files, tools = _source_of(parts if any(p.after in ("&&", ";") or p.before in ("&&", ";") for p in last) else last, folder, up)
-            found.append(Search(form[2], None if _open_text(form[2]) else re.compile(re.escape(form[2])), ((form[2],),), files, tools, "present" if form[1] == "has" else "absent", None, whole or None))
-    return found
-
-
-def _groups(searches):
-    """The places of the searches, those of the alternatives of one command together."""
-    found = {}
-    for k, search in enumerate(searches):
-        found.setdefault(("one", k) if search.mates is None else search.mates, []).append(k)
-    return list(found.values())
 
 
 # ---- the places that can hold a text
@@ -289,7 +107,7 @@ def _holds(place, search):
     """
     if place.cells:
         return _in_table(place, search)
-    if any(search.form.search(line) for line in place.lines):
+    if place.lines and any(map(search.form.search, _texts(search, "\n".join(place.lines)))):
         return True
     if place.change and place.change.get("new") and DEFINED_RE.fullmatch(place.shown.strip()):
         ends = ("", ":", " ->", " {", "{") if place.shown.strip().endswith(")") else (":", "(", " {", " = ", "=")
@@ -594,7 +412,7 @@ def _file_producer(search, places, up, task):
         return own
     held = places.behind if search.wanted == "present" else places.today
     for key in places.names(search.files) if places.root else ():
-        if any(search.form.search(line) for line in places.text(key).split("\n")) and any(search.form.search(line) for line in held(key, up, task).split("\n")):
+        if all(any(map(search.form.search, _texts(search, text))) for text in (places.text(key), held(key, up, task))):
             return f"today: {key}", None
     for _where, other_up, other in reversed(places.until(task)):
         for place in places.given(other_up, other, search.files, True):
@@ -643,12 +461,17 @@ def _of_task(entry, up, task):
     return entry if entry.startswith(name) else f"{name} {entry}"
 
 
+def _of_program(search):
+    """A search in the output of a program, which prints a value where the pattern has a citation, so the words of the citation say nothing about its source."""
+    return search._replace(pieces=tuple(tuple(CITED_RE.sub("0", piece) for piece in pieces) for pieces in search.pieces))
+
+
 def _producer(search, places, up, task, check):
     if search.form is None:
         return None
     found = _file_producer(search, places, up, task) if search.files else None
     if not found and search.tools:
-        found = _tool_producer(search, places, up, task, check)
+        found = _tool_producer(_of_program(search), places, up, task, check)
     if not found and search.files and not search.tools:
         found = _log_producer(search, places, up, task)
     return found
@@ -659,12 +482,12 @@ def _log_producer(search, places, up, task):
     import scaffold_plan as sp
     for run in (run for step in sp._rows(task, "steps") for run in sp._rows(step, "runs") if sp._is_text(run.get("command"))):
         folder = next((_plain(row["folder"], up) for row in (run, task) if sp._is_text(row.get("folder"))), "")
-        parts = sp._scan(_plain(run["command"], up), sp._is_powershell(run, task)).parts
+        parts = sp._scan(_spread(run["command"], up), sp._is_powershell(run, task)).parts
         for part in parts:
             targets = [target for sign, target in part.redirects if ">" in sign] + (list(part.bare[1:]) if part.bare[:1] == ["tee"] else [])
             if any(_reached(sp._file_key(sp._in_folder(folder, str(target)), up), search.files) for target in targets):
                 front = [other for other in parts if (other.list, other.place) == (part.list, part.place)]
-                if found := _tool_producer(search._replace(tools=_source_of(front, folder, up)[1]), places, up, task, run):
+                if found := _tool_producer(_of_program(search)._replace(tools=_source_of(front, folder, up)[1]), places, up, task, run):
                     return found
     return None
 
@@ -697,14 +520,14 @@ def _place_fault(entry, search, places, up, task, check, doubts):
             return "which names no file of today"
 
         def shows(text):
-            return any(search.form.search(line) for line in text.split("\n"))
+            return any(map(search.form.search, _texts(search, text)))
         if search.form is None or shows((places.behind if search.wanted == "present" else places.today)(key, up, task)):
             return None
         return "which the task itself takes away" if shows(places.today(key, up, task)) else "which an earlier task takes away" if shows(places.text(key)) else "which does not hold it"
     if kind == "tool":
         if not places.root or not name or not up["pending"]:
             return None if name else "which names no program"
-        return _tool_fault(name, search, places, up, task, check, doubts)
+        return _tool_fault(name, _of_program(search), places, up, task, check, doubts)
     form = re.fullmatch(r"(?:(\S+-S\d+-\d+-\d+)\s+)?(.*)", text, re.DOTALL)
     rows = [(None, up, task), *reversed(places.until(task))]
     rows = [row for row in rows if not form[1] or sp._numbered_id(row[1], row[2]) == form[1]]
@@ -730,7 +553,7 @@ def _place_fault(entry, search, places, up, task, check, doubts):
         if search.form is None or any(writes(place, own_up) for place in given):
             return None
         if given or files is None:
-            commands = [_plain(run["command"], own_up) for run in sp._rows(steps[n - 1], "runs") if sp._is_text(run.get("command"))]
+            commands = [_spread(run["command"], own_up) for run in sp._rows(steps[n - 1], "runs") if sp._is_text(run.get("command"))]
             said = _plain(str(steps[n - 1].get("text")), own_up)
             if any(search.form.search(line) for command in commands for line in command.splitlines()) or any(all(piece.strip() in said for piece in pieces) for pieces in search.pieces):
                 return None
@@ -863,7 +686,7 @@ def samples(_spec, config, root, tasks, _last, errors, _notes):
             if _is_text(check.get("passes_on")):
                 sample = _plain(check["passes_on"], up)
                 errors.extend(f"{at}: 'passes_on' is {_quoted(check['passes_on'])}, which does not hold the searched text {_quoted(searches[group[0]].shown)}. Give a sample "
-                              "that the check accepts" for group in groups if not any(searches[k].form.search(line) for k in group for line in sample.splitlines()))
+                              "that the check accepts" for group in groups if not any(searches[k].form.search(text) for k in group for text in _texts(searches[k], sample)))
                 continue
             made = {}
             for k, search in enumerate(searches) if root and up["pending"] else ():
@@ -880,10 +703,10 @@ def samples(_spec, config, root, tasks, _last, errors, _notes):
                             first, end = text.rfind("\n", 0, start) + 1, text.find("\n", stop)
                             end = end if end >= 0 else len(text)
                             lines.append(_put(text[first:end], [(a - first, b - first) for a, b in spots if first <= a and b <= end and (every or a == start)], new))
-                        line = next((line for line in lines if any(search.form.search(one) for one in line.splitlines())), None)
+                        line = next((line for line in lines if any(map(search.form.search, _texts(search, line)))), None)
                         if line is not None:
                             made.setdefault(next(n for n, group in enumerate(groups) if k in group), line)
-                        elif not any(search.form.search(one) for one in _changed(text, change, up).split("\n")):
+                        elif not any(map(search.form.search, _texts(search, _changed(text, change, up)))):
                             errors.append(f"{at}: the check searches {_quoted(search.shown)}, and the change writes the line {_quoted(lines[0])}, which does not hold it. "
                                           "Search the line as the file will spell it")
                         break

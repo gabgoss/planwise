@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find what a planned change breaks in files that its task does not name: the users of an old name, and the tests that read an edited file.
+"""Find what a planned change breaks in files that its task does not name: the users of an old name, the tests that read an edited file, and the files that pin one.
 
 Functions:
 
@@ -7,12 +7,14 @@ Functions:
   `spec` is a merged spec and `session` one of its sessions. `root` is the project folder, or the working folder without one. A finding has
   the eight keys of `plan_checks.finding`. `file` is the file with the hit as a path from `root`, `line` its first line with a hit, `command`
   the pattern that ran, `field` the path of the change, and `message` holds the lines and an entry to paste. Several hits of one change in one
-  file give one finding. `check` is one of these, and each finding is an error:
+  file give one finding. `check` is one of these, and each finding is an error, but `ledger-pin` is a warning:
   * old-name: a file holds the old name or text of a change, or names or imports a file that the task deletes or moves, and neither an output of
     the task nor a `dismiss` entry names it
   * edited-test: a test lists the folder of a created, moved or deleted file, or uses changed shared test code, and neither an output of the
     task nor a `dismiss` entry names it. Or a test searches the edited file for a text that neither the file of today nor a change holds,
     or that a change of the task takes out of it
+  * ledger-pin: a file holds an edited file beside a line number, a size or a hash, and no output, no check and no `dismiss` entry of the task
+    names it. `plan_ledgers.py` says what a pin is.
   When git cannot list the files, the only finding says so. A session of version 1 has none.
 * `readers(path, *, root=None, action="edit", notes=None, index=None)`: a list of dicts with three texts, sorted by path. `index` is an `_Index`
   that several calls share, with its own root. A test or script can stand in the list once for each `how`:
@@ -20,16 +22,19 @@ Functions:
   * `how`: `names` it, `imports` it, holds a `glob` that matches it, lists its `folder` (tests only, and only with the `action` create, move or
     delete), or uses its `shared` test code
   * `reason`: the line that shows it
+* `ledgers(*paths, root=None, index=None, spec=None)`: each pin of these files in the repository, whatever a task says about it: a list of dicts with
+  the pinned `path`, and the `file`, the `line`, the old `value` and the `text` of the pin. The files of the plan `spec` are left out.
 
 `notes` receives each line that is no finding: an output of another task that holds the old name, a file whose code names too many folders to
 follow, and a test that can run a paid program. Such a test is left out of `readers`.
 
 What `search_changes` searches, for each change that has an old text and leaves none of it (so not `add`, `copy` and `design`):
 
-* `search`, line by line as a regular expression. For `rename` and `change signature` the default is the name in `old` as a whole word.
+* `search`, line by line as a regular expression. For `rename` and `change signature` the default is the definition that `old` names, as for a
+  removed one, and without such a definition the name in `old` as a whole word.
 * each pattern of an answer to the question `described-where` about the change, like a typed `search`.
 * each name in `old` that `new` no longer holds. A plain word counts when it is the whole `old`, or when `old` holds its definition. A member of a
-  class is searched behind a dot. `plan_definitions.py` says what a definition is. When the change takes the definition away, only another one in the edited
+  class is searched behind a dot, and a renamed one also as a keyword, as an override and in `getattr` in code of the same language. `plan_definitions.py` says what a definition is. When the change takes the definition away, only another one in the edited
   file keeps the name, and a file that clearly uses the definition of another file is left out. When it takes only a use away, the name is not gone
   while the edited file still holds it or another file defines it.
 * in tests also `old` itself, unless `new` holds it, and the name of the edited file with a line number.
@@ -69,15 +74,25 @@ from plan_code_paths import _called, _Code, _covers, _glob_form
 from plan_definitions import (
     DATA,
     DOCUMENTS,
+    _behind_dot,
+    _whole,
+    beside_in,
     carriers,
+    family,
+    free_in,
     meaning,
+    name_in,
     names_of,
     old_or_new,
+    renamed,
     symbol_in,
     taken,
     taken_out,
+    without_dot,
 )
+from plan_ledgers import edited_files, pins, warnings_of
 from plan_paid_calls import _parsed, paid_call
+from plan_program_texts import _language
 from plan_reach import PYTHON_TESTS, SCRIPT_TESTS, SETUP_RE, Reach
 
 LEAVES_OLD = ("add", "copy", "design")  # the kinds that take no text away
@@ -102,7 +117,8 @@ NO_NAMES = {"true", "false", "none", "null", "yes", "off", "not"}
 # One search of a change: the change as `Change`, the text that a message shows, the compiled form, a text that each hit holds or None, whether
 # only a whole line can decide, whether it runs in tests only, the name that may still stand elsewhere, or None, and whether the change takes its
 # definition away, which is "" or the full name. `gone` is (a file that goes, the verb, the pattern of `old_or_new` or None).
-Job = namedtuple("Job", "change shown form quick careful tests name taken gone", defaults=(None, False, False, None, "", None))
+# `code` is the only language that it reads, or "".
+Job = namedtuple("Job", "change shown form quick careful tests name taken gone code", defaults=(None, False, False, None, "", None, ""))
 # `homes` maps each path of a file with the change to the path that the file has behind the task.
 Change = namedtuple("Change", "at row up homes repos dismissed")
 Row = namedtuple("Row", "path how reason line names", defaults=(frozenset(),))
@@ -430,22 +446,13 @@ def readers(path, *, root=None, action="edit", notes=None, index=None):
     return [{"path": row.path, "how": row.how, "reason": row.reason} for row in _readers(index, index.key(path), action, notes)]
 
 
+def ledgers(*paths, root=None, index=None, spec=None):
+    """The pins of these files: [{"path", "file", "line", "value", "text"}], sorted by file and line."""
+    index = index or _Index(root or Path.cwd())
+    return pins(index, [index.key(path) for path in paths], spec or {})
+
+
 # ---- the searches of a change
-
-def _name_in(old, file):
-    """The name that an old name or a signature defines, or the whole text when it is no name."""
-    text = old.strip().strip("`").strip()
-    if not re.search(r"\s", text):
-        return symbol_in(text) or text
-    found = next(iter(names_of(textwrap.dedent(text), file).tops), None) or next(iter(re.findall(r"^([A-Za-z_$][\w$.]*)\s*\(", text)), None)
-    return found or text
-
-
-def _whole(text):
-    """The pattern of a text that no letter, digit or underscore continues."""
-    form = re.escape(text).replace(r"\ ", " ").replace(r"\-", "-").replace(r"\`", "`")
-    return ("" if not re.match(r"\w", text) else r"\b") + form + (r"\b" if re.search(r"\w$", text) else "")
-
 
 def _names_of(text):
     """{a name in a text: its pattern}: the names of files, the options, and the words that no plain sentence holds."""
@@ -487,16 +494,26 @@ def _gone(change, old, new, index, changes):
     names = {} if symbol and "." in symbol else _names_of(old if new and kind not in PLACES else bare if not re.search(r"\s", bare) else "")
     if re.fullmatch(r"(?!\d)[\w$]+", bare) and bare.lower() not in NO_NAMES:
         names.setdefault(bare, _whole(bare))
-    if kind in RENAMES:
-        return {name: (form, False, "") for name, form in names.items() if not re.search(form, new.replace("\\", "/"))}
     texts = {home: index.read(home) or "" for home in change.homes}
+    if kind in RENAMES:
+        found = {name: (form, False, "") for name, form in names.items() if not re.search(form, new.replace("\\", "/"))}
+        for own in sorted({own for home, text in texts.items() for own in renamed(text, home, old, name_in(old, home))}, reverse=True):
+            owner, _dot, last = own.rpartition(".")
+            if kind != "rename" or not re.search(_whole(last), new):
+                found[last] = _behind_dot(last) if owner else _whole(last), True, own
+        return found
     takes, full = {home: taken(text, home, old) for home, text in texts.items()}, {}
     for own in sorted({own for held in takes.values() for own in held}):
         owner, _dot, last = own.rpartition(".")
         plain = not re.search(SHAPED, last)
-        if re.fullmatch(r"__\w+__", last) or last.lower() in NO_NAMES or (owner and not symbol and plain and any(owner in held for held in takes.values())):
+        if re.fullmatch(r"__\w+__", last) or last.lower() in NO_NAMES or (
+                owner and not symbol and plain and any(owner in held for held in takes.values()) and not re.search(_whole(owner.rpartition(".")[2]), new)):
+            if not symbol:
+                names.pop(last, None)
             continue  # the search for a class finds the users of its methods too
-        names.setdefault(last, rf"(?:\.|::|->){re.escape(last)}\b" if owner and (not symbol or "." in symbol) else _whole(last))
+        if owner and plain and not symbol:
+            names[last] = _behind_dot(last)  # `def load(` in the text is no plain use of the word
+        names.setdefault(last, _behind_dot(last) if owner and (not symbol or "." in symbol) else _whole(last))
         full.setdefault(last, own)
     beside = [other for other in changes if other is not change and other.up["task"] is change.up["task"] and set(other.homes) & set(change.homes)]
     found = {}
@@ -534,9 +551,10 @@ def _described(spec, own):
 
 def _jobs(change, index, changes, refuse, described=()):
     """The searches of one change. `described` holds the patterns of an answer. `refuse` takes a typed pattern that cannot run, its fault and where it stands."""
-    from plan_producer_rules import _python_re
+    from plan_search_words import _python_re
     old, new, kind = _said(change, "old"), _said(change, "new"), change.row.get("kind")
-    jobs, search = [], _said(change, "search")
+    jobs, search, gone = [], _said(change, "search"), _gone(change, old, new, index, changes) if old else {}
+    defined, own = next(((name, own) for name, (_form, _elsewhere, own) in gone.items() if own and kind in RENAMES), (None, ""))
     for typed, place in dict([*((pattern, "the answer to `described-where`") for pattern in described), *([(search, "`search`")] if search else [])]).items():
         try:
             form = re.compile(_python_re(typed, {"P"}, "rg"), re.MULTILINE)
@@ -544,17 +562,20 @@ def _jobs(change, index, changes, refuse, described=()):
             if form.search(""):
                 refuse(typed, "it also matches an empty text, so it finds each line. Type a pattern that holds the old name", place)
             else:
-                jobs.append(Job(change, typed, form, None, re.search(r"\(\?|\\[AZz]", typed) is not None))
+                jobs.append(Job(change, typed, form, None, re.search(r"\(\?|\\[AZz]", typed) is not None, name=defined, taken=own))
         except (re.error, OverflowError) as exc:
             refuse(typed, f"it is no valid regular expression ({exc}). Put a backslash before each sign that stands for itself, such as `{_whole(typed).replace(chr(92) + 'b', '')}`", place)
-    if not search and kind in RENAMES and old:
-        name = _name_in(old, next(iter(change.homes), ""))
+    if not search and kind in RENAMES and old and not own:
+        name = name_in(old, next(iter(change.homes), ""))
         jobs.append(Job(change, _whole(name), re.compile(_whole(name)), name if "\n" not in name else None))
     known = {job.shown for job in jobs}
-    for name, (form, elsewhere, own) in _gone(change, old, new, index, changes).items() if old else ():
+    for name, (form, elsewhere, own) in gone.items():
         if form not in known:
             known.add(form)
             jobs.append(Job(change, form, re.compile(form), name, name=name if elsewhere else None, taken=own))
+            home = next(iter(change.homes), "")
+            if kind in RENAMES and "." in own and (code := _language(home, index.read(home) or "")):
+                jobs.append(Job(change, without_dot(name), re.compile(without_dot(name)), name, name=name, taken=own, code=code))
     text = old.strip()
     if len(re.findall(r"[^\W\d_]", text)) > 2 and text.lower() not in NO_NAMES and not _keeps(change):
         parts = [re.escape(line.strip()).replace(r"\ ", " ").replace('"', r'\\?"').replace("'", r"\\?'") for line in text.split("\n") if line.strip()]
@@ -688,7 +709,8 @@ def search_changes(spec, session, *, root=None, notes=None):
     _old_names(index, tasks, spec, own, changes, add, notes)
     for row in own:
         _edited_tests(index, tasks, row, changes[id(row[1]["task"])], add, notes, lambda at, file: ("old-name", at, file, "") in found)
-    return sorted(found.values(), key=lambda row: (row["file"], row["line"], row["field"]))
+    pinned = warnings_of(ledgers(*edited_files(index, own), index=index, spec=spec), index, own, changes, name or "")
+    return sorted([*found.values(), *pinned], key=lambda row: (row["file"], row["line"], row["field"]))
 
 
 def _old_names(index, tasks, spec, own, changes, add, notes):
@@ -713,7 +735,7 @@ def _old_names(index, tasks, spec, own, changes, add, notes):
         folders = places[name]
         for k, job in enumerate(jobs):
             task = id(job.change.up["task"])
-            if (job.tests and not is_test(name)) or folders.isdisjoint(job.change.repos) or _covers(outputs[task], name) or not (lines := _hits(job, text)):
+            if (job.tests and not is_test(name)) or (job.code and job.code != _language(name, text)) or folders.isdisjoint(job.change.repos) or _covers(outputs[task], name) or not (lines := _hits(job, text)):
                 continue
             hits.setdefault((k, name), []).extend((number, line, "") for number, line in lines)
             if not job.name or posixpath.splitext(name)[1].lower() in DATA | DOCUMENTS:
@@ -724,19 +746,23 @@ def _old_names(index, tasks, spec, own, changes, add, notes):
                 stays.add(k)
     doubts = {}  # {(a search, a file): the message about a name with two definitions}
     for k, held in uses.items():
-        job, homes = jobs[k], list(jobs[k].change.homes)
-        others = {name: brings for name, (_text, names) in held.items() if (brings := carriers(names, job.name))}
+        job, homes, owner = jobs[k], list(jobs[k].change.homes), jobs[k].taken.rpartition(".")[0].rpartition(".")[2]
+        files = {name: names for at, rows in uses.items() if (jobs[at].change, jobs[at].name) == (job.change, job.name) for name, (_text, names) in rows.items()}
+        kin = family(index, homes, owner) if owner and job.change.row.get("kind") in RENAMES else {}
+        beside = {own for home in homes for own in beside_in(index.read(home) or "", home, _said(job.change, "old"), job.name)}
+        others = {name: brings for name, names in files.items() if (brings := carriers(names, job.name) - kin.get(name, set()))}
         for name, (text, names) in held.items():
-            means, free = meaning(index, (name, text, names), job.name, job.taken.rpartition(".")[0].rpartition(".")[2], homes, others)
-            hits[(k, name)] = [] if means == "other" else [row for row in hits[(k, name)] if row[0] not in free]
+            means, free = meaning(index, (name, text, names), job.name, owner, homes, others, beside, kin)
+            hits[(k, name)] = [row for row in hits[(k, name)] if row[0] not in free and not (means == "other" and job.name in row[1])]
             doubts[(k, name)] = means == ""
         for (at, name), lines in hits.items():
             if at == k and lines and others and doubts.get((k, name), True):
                 doubts[(k, name)] = f"`{job.name}` has two definitions, in {homes[0]} and in {next(iter(others))}, and nobody can tell which one this file means"
     for name, text, other, task in tasks.planned():
         for k, job in enumerate(jobs):
-            if task is not job.change.up["task"] and not (job.tests and not is_test(name)) and not _covers(outputs[id(job.change.up["task"])], name):
-                hits.setdefault((k, name), []).extend((1, line, other) for _number, line in _hits(job, text))
+            if task is not job.change.up["task"] and not (job.tests and not is_test(name)) and not _covers(outputs[id(job.change.up["task"])], name) and job.code in ("", _language(name, text)):
+                free = free_in(index, name, text, job.name, job.taken, list(job.change.homes)) if job.code and job.name in text else ()
+                hits.setdefault((k, name), []).extend((1, line, other) for number, line in _hits(job, text) if number not in free)
     merged = {}
     for (k, name), lines in sorted(hits.items()):
         job = jobs[k]

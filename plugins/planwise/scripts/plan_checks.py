@@ -263,7 +263,7 @@ def _spelled(command, up):
     """One spelling of a command, whatever blanks and quotes it has. A `$` reads in another way between single quotes, so such a text stays.
     The text of a here-document belongs to it, with each blank."""
     from scaffold_plan import _is_powershell, _scan
-    text = pf._plain(command.text, up)
+    text = pf._spread(command.text, up)
     if "$" in text or "`" in text:
         return text.strip() if "<<" in text else " ".join(text.split())
     return tuple((part.before, *map(str, part.typed), *(target for sign, target in part.redirects if "<<" in sign)) for part in _scan(text, _is_powershell(command.row, up["task"])).parts)

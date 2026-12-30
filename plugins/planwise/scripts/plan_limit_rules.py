@@ -33,7 +33,8 @@ import re
 from collections import namedtuple
 from pathlib import Path
 
-from plan_fields import _plain, _sizes
+from plan_fields import _plain
+from plan_sizes import _sizes
 
 PLUGIN = Path(__file__).resolve().parent.parent
 MARGIN = 95  # percent of a limit above which a size counts as a crossing

@@ -745,3 +745,11 @@ def test_a_function_that_a_change_extends_owes_the_claim():
 
 def test_the_rules_run_in_their_order():
     assert [name for name, _rule in rules.CHANGE_RULES] == ["places", "cases", "callers", "keeps", "repairs", "helpers"]
+
+
+def test_a_claim_that_runs_a_file_of_a_list_shows_what_the_file_does():
+    def shown(value, path="src/orchard/merge.py"):
+        task = {"claims": [{"kind": "behavior", "command": "python {fact:listed}"}]}
+        return rules._shown(None, path, task, {"plan": {"facts": [{"id": "listed", "value": value}]}, "task": task, "site": sp.Site(None, None, [])})
+    assert shown("src/orchard/merge.py") and shown(["src/orchard/merge.py", "docs/rows.md"])
+    assert not shown(["src/orchard/parse.py", "docs/rows.md"])

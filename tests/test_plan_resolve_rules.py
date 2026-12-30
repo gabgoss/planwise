@@ -81,7 +81,7 @@ def test_a_cited_id_or_step_without_one_entry_of_the_right_kind_is_refused(sampl
     lambda s: s.task["steps"][0].update(text="Keep {claim:K1}, {fact:own_ids} and {{fact:any}}."),
     lambda s: (s.spec["items"][0].update(tasks=["writes: docs/"]), s.index["steps"][0].update(covers=["D1", "N1"])),
     lambda s: s.spec["facts"][0].update(made_by="QZX-S01-01-01 step 2"),
-    lambda s: s.spec["sprints"][0]["sessions"][0]["tasks"][1]["depends_on"][0].update(task="S01-01"),
+    lambda s: s.spec["sprints"][0]["sessions"][1]["tasks"][0].update(depends_on=[{"task": "S01-01", "why": "The notes"}]),
 ])
 def test_a_cited_id_of_the_right_kind_is_accepted(sample, change):
     change(sample)
@@ -363,7 +363,7 @@ def judged(sample):
 
 
 def _lint(sample):
-    return sp.lint_spec(sample.merged(), sp.DEFAULT_TEMPLATES, sample.root, config=sample.config)
+    return sp.lint_spec(sample.derived()[0], sp.DEFAULT_TEMPLATES, sample.root, config=sample.config)
 
 
 def test_a_verdict_list_with_only_pass_and_fail_is_refused(judged):

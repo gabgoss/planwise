@@ -60,3 +60,15 @@ def test_each_language_has_its_own_signs_of_a_comment(name, source, left):
     (r"^\d+ rows$", "\0 rows", True), (r"^\D+ rows$", "3 rows\0", False), ("(?:a|b)*c$", "abab\0", True), ("^$", "\0", True), ("^$", "a\0", False), (r"(a)\1", "aa\0", True)])
 def test_a_hole_of_a_printed_line_can_hold_each_value(pattern, line, ok):
     assert texts._fits(texts.re.compile(pattern), line) is ok
+
+
+def test_a_program_that_stands_in_a_list_prints_the_text(sample):
+    _write(sample.root, TOOL)
+    (sample.root / TOOL).write_text("print('rows read')\n", encoding="utf-8")
+    sample.spec["facts"].append({"id": "listed", "kind": "set", "value": [TOOL, "--all"], "from": "assumption"})
+    for more in ({}, {"literal_from": ["tool: rows"]}):
+        typed, listed = (_checked(sample, f"python {words} | grep -c 'rows read'", "= 1", passes_on="rows read", **more) for words in (f"{TOOL} --all", "{fact:listed}"))
+        assert typed[0]["literal_from"] == listed[0]["literal_from"] == more.get("literal_from", [f"tool: {TOOL}"])
+        assert typed[1] == listed[1] == []
+    (sample.root / TOOL).write_text("print('no cell')\n", encoding="utf-8")
+    _one(_checked(sample, "python {fact:listed} | grep -c 'rows read'", "= 1", passes_on="rows read", literal_from=["tool: rows"])[1], "whose source does not hold it")

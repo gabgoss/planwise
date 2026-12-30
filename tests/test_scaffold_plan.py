@@ -83,6 +83,7 @@ def make_spec_2():
                          "proves": ["src/orchard/parse.py"]}]},
             {"id": "C2", "text": "The notes explain the row format.",
              "checks": [{"id": "C2.1", "command": "grep -c '^## Row Format' docs/parse-notes.md", "expect": ["= 1"],
+                         "literal_from": ["## Row Format"], "passes_on": "## Row Format",
                          "expect_from": "docs/orchard-guide.md ## Ledger", "fails_on": "today"}]}],
         "claims": [{"kind": "absence", "statement": "No module reads the ledger file today.",
                     "command": "grep -rlc ledger src", "counted": "12 modules below src"}],
@@ -368,6 +369,11 @@ def test_repos_that_is_no_list_is_refused():
 TASK_1 = ("sprints", 0, "sessions", 0, "tasks", 0)
 TASK_2 = (*TASK_1[:-1], 1)
 GONE = object()
+
+
+def _sampled(line=GONE):
+    """The two fields of a check that searches a text: its writer, and a line of correct output."""
+    return {"literal_from": ["step 1"], **({} if line is GONE else {"passes_on": line})}
 
 
 def _spec_2_with(path, value=GONE):
@@ -2917,9 +2923,9 @@ def test_a_code_file_in_home_of_a_change_owes_no_part():
 CHECK_AT = ".criteria[1].checks[0]"
 
 
-def _check_errors(command, expect=("= 1",)):
+def _check_errors(command, expect=("= 1",), **keys):
     def change(task):
-        task["criteria"][1]["checks"][0].update(command=command, expect=list(expect), proves=["docs/parse-notes.md"])
+        task["criteria"][1]["checks"][0].update(command=command, expect=list(expect), proves=["docs/parse-notes.md"], **keys)
     return _task_errors(0, change)
 
 
@@ -2933,7 +2939,7 @@ def _check_errors(command, expect=("= 1",)):
     ("# count the rows", "must open with a program or a script"),
 ])
 def test_a_command_that_cannot_run_as_typed_is_refused(command, start):
-    _only(_check_errors(command), _task_error(0, f"{CHECK_AT}: 'command' {start}"))
+    _only(_check_errors(command, passes_on="<pattern>"), _task_error(0, f"{CHECK_AT}: 'command' {start}"))
 
 
 @pytest.mark.parametrize("command", [
@@ -2947,7 +2953,7 @@ def test_a_command_that_cannot_run_as_typed_is_refused(command, start):
     "jq '{a: .b}' f.json", "ls src | xargs -I{} echo {}", "git rev-parse HEAD^{commit}",
 ])
 def test_a_command_that_can_run_as_typed_passes(command):
-    assert _check_errors(command) == []
+    assert _check_errors(command, passes_on="aa $TOOL") == []
 
 
 @pytest.mark.parametrize("command,name", [
@@ -3295,14 +3301,16 @@ def test_a_write_to_a_scratch_folder_is_no_effect():
 @pytest.mark.parametrize(("name", "commands", "ok"), [
     ("work/rows", ["rm -rf work/rows"], True), ("work/rows/", ["rm -rf ./work/rows"], True), ("work/rows", ["rm -rf work"], True),
     ("work/rows", ["bash -c 'rm -rf work/rows'"], True), ("work/rows", ["python -c \"import shutil; shutil.rmtree('work/rows')\""], True),
-    ("{fact:folder}", ["rm -rf work/rows"], True), ("work/rows", ["rm -rf {fact:folder}"], True), ("$TMPDIR/rows", ["rm -rf $TMPDIR/rows"], True),
+    ("{fact:folder}", ["rm -rf work/rows"], True), ("work/rows", ["rm -rf {fact:folder}"], True), ("work/rows", ["rm -rf {fact:folders}"], True),
+    ("work/lines", ["rm -rf {fact:folders}"], False), ("$TMPDIR/rows", ["rm -rf $TMPDIR/rows"], True),
     ("work/rows", ["rm -rf work/rows-old"], False), ("work/rows", ["rm -rf old/work/rows"], False), ("work/rows", ["rm -f work/rows/a.md"], False),
     ("work/rows", ["ls work/rows"], False), ("work/rows", ["echo rm work/rows"], False), ("work/rows", ["rm -rf work/rows", "rm -rf work/rows"], False),
     ("work/rows", ["rm -rf work/rows", "rm -rf work/rows-old"], True),
 ])
 def test_only_a_command_that_removes_the_scratch_folder_itself_frees_it(name, commands, ok):
     spec = make_spec_2()
-    spec["facts"].append({"id": "folder", "kind": "name", "value": "work/rows", "from": "assumption"})
+    spec["facts"] += [{"id": "folder", "kind": "name", "value": "work/rows", "from": "assumption"},
+                      {"id": "folders", "kind": "set", "value": ["work/keys", "work/rows"], "from": "assumption"}]
 
     def change(task):
         task["takes"] = [{"kind": "scratch", "name": name}]
@@ -3499,8 +3507,9 @@ def test_a_check_owes_a_command_or_a_method():
 
 # A second check, which says that the notes are there.
 PRESENT = {"command": "python tools/key.py docs/index-notes.md", "expect": ["exit 0"], "fails_on": "today"}
-GREPS = {"command": "grep -c TODO docs/index-notes.md", "expect": ["empty"], "fails_on": "today"}
-WORDY = {"command": "grep -c '^## Key Order' docs/index-notes.md", "expect": ["= 1"], "expect_from": "docs/orchard-guide.md ## Ledger", "fails_on": "today"}
+GREPS = {"command": "grep -c TODO docs/index-notes.md", "expect": ["empty"], "fails_on": "today", **_sampled()}
+WORDY = {"command": "grep -c '^## Key Order' docs/index-notes.md", "expect": ["= 1"], "expect_from": "docs/orchard-guide.md ## Ledger", "fails_on": "today",
+         **_sampled("## Key Order")}
 
 
 def _derived_checks(*checks, **criterion):
@@ -3564,6 +3573,60 @@ def test_a_criterion_of_two_empty_searches_is_refused_and_a_third_check_repairs_
     assert _derived_checks(GREPS, second, WORDY) == []
 
 
+# ---- the searched text, the earlier state and the order. The cases of these rules stand in `test_plan_lint_rules.py`
+
+def test_a_searched_text_that_nothing_prints_is_refused(orchard):
+    check = {"command": "grep -c 'exit code 3' docs/index-notes.md", "expect": [">= 1"], "expect_from": "docs/orchard-guide.md ## Ledger", "fails_on": "today"}
+
+    def change(task):
+        task["steps"][0]["text"] = "Write that the tool exits 3 on a bad row."
+        task["criteria"][0]["checks"] = [dict(check)]
+    assert any("no change, part, file of today or program of the command writes this text" in error for error in pf.derive(_changed(1, change), orchard.root))
+    _only(_task_errors(1, change), f"{INDEX_CHECK}: missing required key 'literal_from': the check searches \"exit code 3\", and nothing says who writes this text")
+    check.update(literal_from=["step 1"], passes_on="The tool exits 3.")
+    _only(_task_errors(1, change), f"{INDEX_CHECK}: 'passes_on' is \"The tool exits 3.\", which does not hold the searched text \"exit code 3\"")
+    check["passes_on"] = "It ends with exit code 3."
+    assert _task_errors(1, change) == []
+
+
+def test_a_git_status_without_its_options_and_paths_is_refused():
+    check = {"command": "git status", "expect": ["exit 0"], "fails_on": "today", "proves": ["docs/index-notes.md"]}
+    errors = _criterion_with(1, 0, [check])
+    _only(errors, f"{INDEX_CHECK}: 'command' runs `git status` without `--porcelain` and `--untracked-files=all` and typed paths")
+    assert errors[0].endswith("Write `git status --porcelain --untracked-files=all -- docs/index-notes.md`")
+    assert _criterion_with(1, 0, [dict(check, command=errors[0].rpartition("Write `")[2][:-1])]) == []
+
+
+def test_a_comparison_with_the_last_commit_is_refused_by_derive_alone():
+    spec = _changed(1, lambda task: task["criteria"][0]["checks"].append(
+        {"command": "git diff --stat", "expect": ["empty"], "fails_on": "a changed file", "fails_with": "1 file changed", "proves": ["docs/index-notes.md"]}))
+    _only(_completed(spec), f"{INDEX_AT}.checks[1]: 'command' runs `git diff` without a fixed base")
+
+
+def test_a_hash_that_a_later_step_makes_wrong_is_refused_with_the_step():
+    def change(task):
+        task["steps"] += [{"text": "Store the hash.", "if_fails": "Report it", "runs": [{"command": "sha256sum docs/index-notes.md > work/sum", "expect": ["exit 0"]}]},
+                          {"number": 3, "text": "Write the rest."}]
+        task["changes"][0]["step"] = 3
+    start = _task_error(1, ".steps[1].runs[0]: step 2 stores the hash of docs/index-notes.md, and step 3 writes this file again")
+    _only(_task_errors(1, change), start)
+    copied = _changed(1, change)
+    sp._plan_tasks(copied)[1]["steps"][1]["number"] = 2
+    sp._plan_tasks(copied)[1]["criteria"][0]["checks"][0]["base"] = "copy in step 2"
+    assert sp.lint_spec(copied, TEMPLATES) == []
+
+
+def test_an_order_without_a_cause_is_refused_and_one_that_the_fields_give_is_dropped():
+    spec, notes = _spec_2_with((*TASK_2, "depends_on", 0, "why")), []
+    _only(sp.lint_spec(spec, TEMPLATES, notes=notes), _task_error(1, ".depends_on[0]: missing required key 'why'"))
+    task = sp._plan_tasks(spec)[1]
+    assert notes == [] and len(task["depends_on"]) == 1
+    task["steps"][0]["reads"].append({"path": "docs/parse-notes.md", "part": "## Row Format", "for": "The format"})
+    task["outputs"][0]["holds"][0]["from"] = "step 1: docs/index-notes.md"
+    assert sp.lint_spec(spec, TEMPLATES, notes=notes) == [] and "depends_on" not in task
+    _only(notes, _task_error(1, ".depends_on[0]: dropped the entry QZX-S01-01-01, because the fields give this order: QZX-S01-01-02 uses docs/parse-notes.md"))
+
+
 def test_a_command_that_names_no_output_owes_proves():
     _only(_check_with(0, 0, proves=GONE), _task_error(0, ".criteria[0].checks[0]: missing required key 'proves'"))
     for command in ("python tools/key.py src/orchard/parse.py", "python -m pytest src", "python tools/key.py src/orchard/*.py", "ruff check ."):
@@ -3576,7 +3639,7 @@ def test_a_command_that_names_no_output_owes_proves():
 def test_each_closed_form_of_expect_passes(entry):
     command = "python tools/key.py docs/parse-notes.md" if "row_size" not in entry else "wc -c docs/index-notes.md"
     assert _check_with(0, 1, command=command, expect=[entry, 'has "cells"'], expect_from=GONE, proves=["docs/parse-notes.md"],
-                       fails_on="a copy without the heading", fails_with="0") == []
+                       fails_on="a copy without the heading", fails_with="0", passes_on="## Row Format of cells") == []
 
 
 @pytest.mark.parametrize("entry", ["It passes", "3", "0 hits", "== 3", "has a heading", "same as before", "exit zero", 'seen "a heading"'])
@@ -3603,7 +3666,7 @@ def test_a_check_against_a_claim_takes_the_command_of_the_claim():
 
 
 def test_a_check_that_nobody_saw_fail_is_refused():
-    check = {"command": "grep -c TODO docs/parse-notes.md", "expect": ["= 0", 'has "0"'], "expect_from": GONE}
+    check = {"command": "grep -c TODO docs/parse-notes.md", "expect": ["= 0", 'has "0"'], "expect_from": GONE, "passes_on": "0"}
     _only(_check_with(0, 1, **check), f"{NOTES_CHECK}: 'fails_on' is today, and docs/parse-notes.md does not exist before the work")
     _only(_check_with(0, 1, **dict(check, command="grep TODO docs/parse-notes.md", expect=["empty", 'has "0"'])), f"{NOTES_CHECK}: 'fails_on' is today")
     assert _check_with(0, 1, **check, fails_on="TODO: explain the cells", fails_with="1") == []
@@ -3612,7 +3675,7 @@ def test_a_check_that_nobody_saw_fail_is_refused():
 
 
 def test_an_empty_result_on_a_file_of_today_may_fail_today(orchard):
-    checks = [{"command": "grep -c 'Keys are sorted' docs/index-notes.md", "expect": ["= 0"], "fails_on": "today"}, PRESENT]
+    checks = [{"command": "grep -c 'Keys are sorted' docs/index-notes.md", "expect": ["= 0"], "fails_on": "today", **_sampled()}, PRESENT]
     assert _criterion_with(1, 0, checks) == []
     checks[0].update(command="python tools/key.py", proves=["docs/index-notes.md"], reads=["docs/keys.md"])
     spec = _changed(1, _set("criteria", 0, "checks", value=checks))
@@ -3622,7 +3685,7 @@ def test_an_empty_result_on_a_file_of_today_may_fail_today(orchard):
 
 
 def test_a_file_that_an_earlier_task_creates_exists_when_the_task_starts():
-    checks = [{"command": "grep -c TODO docs/parse-notes.md", "expect": ["= 0"], "fails_on": "today", "proves": ["docs/index-notes.md"]}, PRESENT]
+    checks = [{"command": "grep -c TODO docs/parse-notes.md", "expect": ["= 0"], "fails_on": "today", "proves": ["docs/index-notes.md"], **_sampled()}, PRESENT]
     assert _criterion_with(1, 0, checks) == []
 
 
@@ -3630,7 +3693,7 @@ def test_a_number_without_a_source_is_refused():
     tests = {"command": "python -m pytest tests/test_parse.py", "expect": ["= 47"]}
     _only(_check_with(0, 0, **tests), _task_error(0, ".criteria[0].checks[0]: missing required key 'expect_from'"))
     for number in ("<= 47", ">= 2", "= 0.5", "= -3"):
-        _only(_check_with(0, 1, expect=[number, 'has "rows"'], expect_from=GONE), f"{NOTES_CHECK}: missing required key 'expect_from'")
+        _only(_check_with(0, 1, expect=[number, 'has "rows"'], expect_from=GONE, passes_on="## Row Format of rows"), f"{NOTES_CHECK}: missing required key 'expect_from'")
     for source in ("47", "I counted them", "The tests of today", "40 + 7", "items", "wc -l docs/orchard-guide.md"):
         _only(_check_with(0, 0, **tests, expect_from=source), _task_error(0, ".criteria[0].checks[0]: 'expect_from' must be"))
 
@@ -3654,7 +3717,7 @@ def test_two_commands_that_count_different_sets_are_refused():
     ("rg -c '^## ' docs/index-notes.md", False), ("cat docs/index-notes.md | wc -l", False), ("grep -c '^## ' docs", False),
 ])
 def test_the_program_the_flags_and_the_paths_decide_what_a_command_counts(command, ok):
-    checks = [{"command": command, "expect": ["= {fact:headings}"], "fails_on": "a copy without a heading", "fails_with": "0"}]
+    checks = [{"command": command, "expect": ["= {fact:headings}"], "fails_on": "a copy without a heading", "fails_with": "0", **_sampled("## x")}]
     errors = _criterion_with(1, 0, checks, _with_fact())
     assert errors == [] if ok else (len(errors) == 1 and "takes its number from {fact:headings}" in errors[0]), errors
 
@@ -3755,7 +3818,7 @@ def test_a_command_that_compares_two_typed_values_is_refused(command):
     "if python -m key; then echo ok; fi", "[ -s Makefile ]", "test 12 -eq $(git rev-list --count HEAD)",
 ])
 def test_a_command_that_reads_the_repository_is_evidence(command):
-    assert _check_with(0, 0, spec=_unrun(), command=command) == []
+    assert _check_with(0, 0, spec=_unrun(), command=command, **_sampled("a row")) == []
 
 
 def test_a_source_that_the_task_writes_is_no_evidence():
@@ -3847,7 +3910,7 @@ def test_a_list_owes_a_comparison_of_its_members():
 
 
 def test_an_item_that_no_check_names_is_refused():
-    check = {"command": "grep -e load docs/index-notes.md", "expect": ['has "save"'], "fails_on": "a copy", "fails_with": "load"}
+    check = {"command": "grep -e load docs/index-notes.md", "expect": ['has "save"'], "fails_on": "a copy", "fails_with": "load", **_sampled("load and save")}
     _only(_criterion_with(1, 0, [check], items=["load", "save", "drop"]), f"{INDEX_AT}: 'items' holds drop, which no check compares")
     assert _criterion_with(1, 0, [check], items=["load", "save"]) == []
     assert _criterion_with(1, 0, [check, LISTS], items=["load", "save", "drop"]) == []
@@ -3976,7 +4039,7 @@ def _executed(*checks, output=None, **criterion):
 
 
 def test_a_query_that_only_a_text_search_checks_is_refused():
-    search = {"command": "grep -c SELECT db/load.sql", "expect": [">= 1"], "expect_from": "docs/orchard-guide.md ## Ledger"}
+    search = {"command": "grep -c SELECT db/load.sql", "expect": [">= 1"], "expect_from": "docs/orchard-guide.md ## Ledger", **_sampled("SELECT a")}
     _only(_executed(search), f"{LOAD_AT}no check runs db/load.sql")
     assert _executed(search, static_because="No database stands on this machine") == []
     _only(_executed(search, static_because="none"), _task_error(1, ".criteria[1]: 'static_because' must say why nothing can run"))
@@ -3997,7 +4060,7 @@ def test_a_query_that_only_a_text_search_checks_is_refused():
     ("jupyter nbconvert --execute db/load.sql", True), ("node --check db/load.sql", False), ("node db/load.sql rows.csv", True),
 ])
 def test_a_check_runs_an_output_when_its_program_does_more_than_read_text(command, runs):
-    errors = _executed({"command": command, "proves": ["db/load.sql"]})
+    errors = _executed({"command": command, "proves": ["db/load.sql"], **_sampled("select x")})
     if runs:
         assert errors == []
     else:
@@ -4018,7 +4081,7 @@ def test_a_check_runs_an_output_when_its_program_does_more_than_read_text(comman
     ("pytest tests/test_load.py --collect-only -q", False), ("uv run --python 3.12 pytest --co tests/test_load.py", False),
 ])
 def test_an_option_and_its_value_say_nothing_about_the_program(command, runs):
-    errors = _executed({"command": command, "proves": ["db/load.sql"]})
+    errors = _executed({"command": command, "proves": ["db/load.sql"], **_sampled("select x")})
     if runs:
         assert errors == []
     else:
@@ -4137,7 +4200,7 @@ def test_a_live_run_with_a_time_limit_that_nobody_asked_for_is_refused():
 
 @pytest.mark.parametrize("kind", ["paid", "live", "run once", None])
 def test_each_measured_check_is_found_by_its_step_or_its_record_rule(kind):
-    errors = _measured(kind, spec=_with_items(), expect=["<= 40", 'has "rows"'], expect_from="{fact:limit}")
+    errors = _measured(kind, spec=_with_items(), expect=["<= 40", 'has "rows"'], expect_from="{fact:limit}", **_sampled("40 rows"))
     _only(errors, f"{ONCE_CHECK}: 'expect' lets a figure")
 
 
@@ -4145,7 +4208,7 @@ def test_each_measured_check_is_found_by_its_step_or_its_record_rule(kind):
     (["exit 0"], True), (["= 0", 'has "rows"'], True), (["= {fact:rows_in}"], True), (['has "rows"'], True), (["<= {fact:limit}", 'has "rows"'], False),
 ])
 def test_only_a_typed_figure_of_a_measured_run_is_refused(expect, ok):
-    errors = _measured(spec=_with_items(), expect=expect, fails_on="a broken row", fails_with="1 failed")
+    errors = _measured(spec=_with_items(), expect=expect, fails_on="a broken row", fails_with="1 failed", **_sampled("40 rows"))
     if ok:
         assert errors == []
     else:
@@ -4167,7 +4230,8 @@ def test_an_exact_count_in_a_text_is_no_figure_of_the_run(command, expect, sourc
 def test_a_fact_that_holds_0_types_no_figure():
     spec = _with_items()
     spec["facts"] += [{"id": "zero", "kind": "value", "value": 0, "from": "assumption"}]
-    assert _measured(spec=spec, expect=["= {fact:zero}", 'has "rows"'], expect_from="{fact:zero}", fails_on="a broken row", fails_with="1 failed") == []
+    assert _measured(spec=spec, expect=["= {fact:zero}", 'has "rows"'], expect_from="{fact:zero}", fails_on="a broken row", fails_with="1 failed",
+                     **_sampled("0 rows")) == []
 
 
 def test_a_check_of_a_plain_step_may_hold_a_figure_from_a_fact():

@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import impact_search as im
 from check_identifier_leaks import git_env
+from lint_verification_gates import SEVERITY_WARNING
 from temp_tree import remove_tree, stop_config_walk
 
 KEYS = {"check", "severity", "file", "line", "command", "message", "field", "session"}
@@ -61,12 +62,14 @@ def plan(*sprints, version=2):
         {"number": k, "name": f"Task{k}", "outputs": [], **task} for k, task in enumerate(tasks, 1)]}]} for n, tasks in enumerate(sprints, 1)]}
 
 
-def search(repo, *sprints, at=0, notes=None, version=2):
+def search(repo, *sprints, at=0, notes=None, version=2, pins=False):
+    """The refusals of a session, or with `pins` its findings `ledger-pin`."""
     spec = plan(*sprints, version=version)
     found = im.search_changes(spec, spec["sprints"][at]["sessions"][0], root=repo, notes=notes)
     assert isinstance(found, list) and all(set(row) == KEYS for row in found)
     assert found == sorted(found, key=lambda row: (row["file"], row["line"]))
-    return found
+    assert all((row["severity"] == "WARNING") == (row["check"] == "ledger-pin") for row in found)
+    return [row for row in found if (row["check"] == "ledger-pin") == pins]
 
 
 def renames(repo, *outputs, notes=None, **more):
@@ -267,6 +270,82 @@ def test_several_hits_of_one_change_in_one_file_give_one_finding_and_two_changes
     write(repo, {"scripts/a.py": CODE + "def save_x():\n    pass\n", "docs/guide.md": "load_x\nsave_x\nload_x\n"})
     found = search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change(), change(old="save_x", new="put_x")]}])
     assert [(row["file"], row["line"], row["field"]) for row in found] == [("docs/guide.md", 1, "task[0].changes[0]"), ("docs/guide.md", 2, "task[0].changes[1]")]
+
+
+# --- the pins of an edited file ---
+
+FLOOR = 'PINS = {\n    "plan.md": 39000,\n    "run.md": 41210,\n}\n'
+HASH = "47979a1cef42168e2f600c759eb3f650bc33f515baa7a9674a632db16b2533e1"
+GROWS = {"outputs": [edit("handlers/run.md")], "changes": [change("add", None, "One more step.")]}
+
+
+def pinned(repo, *tasks):
+    return search(repo, list(tasks), pins=True)
+
+
+def test_a_size_of_the_edited_file_in_a_test_is_a_warning(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "handlers/plan.md": "Plan it.\n", "tests/test_floor.py": FLOOR})
+    row, = pinned(repo, GROWS)
+    assert (row["check"], row["severity"], row["file"], row["line"]) == ("ledger-pin", SEVERITY_WARNING, "tests/test_floor.py", 3)
+    assert row["field"] == "task[0].changes[0]" and row["session"] == "S01-01" and "run" in row["command"]
+    assert '3: old value `41210` in "run.md": 41210,' in row["message"] and "handlers/run.md" in row["message"] and "39000" not in row["message"]
+    assert '{"path": "tests/test_floor.py", "why": "' in row["message"] and '{"path": "tests/test_floor.py", "action": "edit"}' in row["message"]
+
+
+def test_a_line_number_and_a_hash_of_the_edited_file_are_warnings_too(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "docs/list.md": "one\r\nSee handlers/run.md:12.\r\nand run.md, line 14\r\n", "SHA256SUMS": f"{HASH.upper()}  handlers/run.md\n"})
+    sums, page = pinned(repo, GROWS)
+    assert (sums["file"], sums["line"], page["file"], page["line"]) == ("SHA256SUMS", 1, "docs/list.md", 2)
+    assert HASH.upper() in sums["message"] and "2: old value `12` in See handlers/run.md:12." in page["message"] and "3: old value `14` in and run.md, line 14" in page["message"] and "\r" not in page["message"]
+
+
+def test_an_output_a_file_of_a_check_and_a_dismissed_file_are_no_pin(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "tests/test_floor.py": FLOOR})
+    assert pinned(repo, {**GROWS, "outputs": [*GROWS["outputs"], edit("tests/test_floor.py")], "changes": [{**GROWS["changes"][0], "home": ["handlers/run.md"]}]}) == []
+
+    def checked(**check):
+        return pinned(repo, {**GROWS, "criteria": [{"text": "It holds.", "checks": [check]}]})
+
+    for check in ({"command": "python -m pytest -q tests/test_floor.py"}, {"command": "python -m pytest -q tests"}, {"command": "python -m pytest -q tests/test_floor.py::test_a"},
+                  {"command": "python -B tools/measure.py", "reads": ["tests/test_floor.py"]}, {"method": "Read the pins.", "reads": ["tests/"]}):
+        assert checked(**check) == [], check
+    for check in ({"command": "python -m pytest -q tests/test_other.py"}, {"command": "ls tests"}, {"method": "Read it.", "reads": ["none"]}, {"command": "git status --short"}, {"command": 5, "reads": "tests"}):
+        assert files_of(checked(**check)) == ["tests/test_floor.py"], check
+    for typed in ("tests/test_floor.py", "tests/", "tests\\test_floor.py"):
+        assert pinned(repo, {**GROWS, "changes": [{**GROWS["changes"][0], "dismiss": [{"path": typed, "why": "It has room"}]}]}) == [], typed
+
+
+def test_only_the_check_and_the_output_of_the_own_task_count(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "tests/test_floor.py": FLOOR})
+    other = {"outputs": [edit("tests/test_floor.py")], "criteria": [{"text": "It holds.", "checks": [{"command": "python -m pytest -q tests/test_floor.py"}]}]}
+    assert files_of(pinned(repo, GROWS, other)) == ["tests/test_floor.py"]
+
+
+def test_a_date_a_version_and_a_longer_name_are_no_pin(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "docs/log.md": "| run.md | 2026-12-28 | 1.0.5 |\nrun.md 2026-12-28\nrun.md v3\nauto-run.md: 41210\ndocs/run.md:12\n"})
+    assert pinned(repo, GROWS) == []
+
+
+def test_a_pin_alone_gives_only_warnings_and_no_note(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "tests/test_floor.py": FLOOR})
+    spec, notes = plan([GROWS]), []
+    found = im.search_changes(spec, spec["sprints"][0]["sessions"][0], root=repo, notes=notes)
+    assert [row["severity"] for row in found] == [SEVERITY_WARNING] and notes == []
+
+
+def test_one_file_gives_one_finding_for_each_edited_file_and_names_its_first_change(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "handlers/plan.md": "Plan it.\n", "tests/test_floor.py": FLOOR + "# run.md:12\n", "new.md": "x\n"})
+    home = {"home": ["handlers/run.md"]}
+    task = {"outputs": [edit("handlers/plan.md"), edit("handlers/run.md"), edit("late.md", "create"), edit("handlers")], "changes": [change("add", None, "x", home=["late.md"]), change("add", None, "y", **home), change("add", None, "z", **home)]}
+    plan_row, run_row = pinned(repo, task)
+    assert (plan_row["field"], plan_row["line"]) == ("task[0].outputs[0]", 2) and (run_row["field"], run_row["line"]) == ("task[0].changes[1]", 3)
+    assert "3: " in run_row["message"] and "5: old value `12` in # run.md:12" in run_row["message"]
+
+
+def test_a_file_that_goes_or_comes_is_searched_for_no_pin(repo):
+    write(repo, {"handlers/run.md": "Run it.\n", "tests/test_floor.py": FLOOR})
+    for out in (edit("handlers/run.md", "delete"), edit("handlers/go.md", "move", moved_from="handlers/run.md"), edit("handlers/run.md", "create")):
+        assert pinned(repo, {"outputs": [out]}) == [], out
 
 
 # --- the readers of a file ---
@@ -810,3 +889,79 @@ def test_a_file_that_names_and_changes_give_one_message(repo):
 def test_a_file_that_no_parser_reads_ends_no_search(repo):
     write(repo, {"scripts/a.py": "LIMIT = 3\nprint LIMIT\n", "scripts/b.py": "from a import LIMIT\n", "scripts/bad.py": "def (:\n  LIMIT\n", "scripts/null.py": "x = '\\0'\nLIMIT\n"})
     assert files_of(search(repo, [{"outputs": [edit("scripts/a.py")], "changes": [change("remove", "LIMIT", None)]}])) == ["scripts/b.py", "scripts/bad.py", "scripts/null.py"]
+
+
+# --- a method that goes with a rewritten class ---
+
+@pytest.mark.parametrize(("new", "files"), [
+    ("class Shelf:\n    def fetch(self, path):\n        return path", ["src/user.py"]), ("class Shelf:\n    size = 1", ["src/user.py"]),
+    ("class Shelf:\n    def load(self, path):\n        return [path]", []), ("class Rack:\n    def load(self, path):\n        return path", ["src/user.py"])], ids=["renamed", "removed", "kept", "other class"])
+def test_a_rewritten_class_that_drops_a_method_finds_the_users_of_the_method(repo, new, files):
+    old = "class Shelf:\n    def load(self, path):\n        return path"
+    write(repo, {"src/shelf.py": f"{old}\n", "src/user.py": "from shelf import Shelf\n\nShelf().load(2)\n", "src/other.py": "import json\n\nROWS = json.load(open('a'))\n", "docs/guide.md": "We load the truck.\n"})
+    assert files_of(search(repo, [{"outputs": [edit("src/shelf.py")], "changes": [change("change text", old, new)]}])) == files
+
+
+# --- a use of a renamed member without a dot ---
+
+LIMITS = "from dataclasses import dataclass\n\n\n@dataclass\nclass Limits:\n    row_limit: int = 3\n"
+METHOD = "class M:\n    def row_limit(self):\n        return 1\n"
+
+
+@pytest.mark.parametrize(("home", "user", "hit"), [
+    (LIMITS, "from m import Limits\n\nLimits(row_limit=5)\n", True), (LIMITS, "from m import Limits\n\nLimits(\n    row_limit=5,\n)\n", True), (LIMITS, "def f(row_limit):\n    from m import Limits\n    return Limits(row_limit=row_limit)\n", True),
+    (LIMITS, "from m import Limits\n\n\nclass Small(Limits):\n    row_limit: int = 2\n", True), (LIMITS, "def f(x):\n    return getattr(x, 'row_limit')\n", True),
+    (METHOD, "from m import M\n\n\nclass K(M):\n    def row_limit(self):\n        return 2\n", True), (METHOD, "import m\n\n\nclass J(m.M):\n    pass\n\n\nclass K(J):\n    def row_limit(self):\n        return 2\n", True),
+    (METHOD, "class K:\n    def row_limit(self):\n        return 2\n", False), (METHOD, "class K:\n    row_limit = 2\n", False), (LIMITS, "row_limit = 5\nprint(row_limit)\n", False), (LIMITS, "def f(row_limit=5):\n    return row_limit\n", False),
+    (LIMITS, "# the row_limit of a page\n", False)])
+@pytest.mark.parametrize("old", ["row_limit", "qualified"])
+def test_a_renamed_member_is_found_without_a_dot_too(repo, home, user, hit, old):
+    write(repo, {"src/m.py": home, "src/a.py": user, "docs/guide.md": "The 'row_limit' of a page.\n", "docs/rows.json": '{"row_limit": 3}\n', "tools/rows.sh": "row_limit=3\n"})
+    typed = old if old == "row_limit" else f"{'M' if home is METHOD else 'Limits'}.row_limit"
+    assert files_of(search(repo, [{"outputs": [edit("src/m.py")], "changes": [change("rename", typed, "max_rows")]}])) == (["src/a.py"] if hit else [])
+
+
+BOX = "from dataclasses import dataclass\n\n\n@dataclass\nclass Box:\n    row_limit: int = 1\n\n    @classmethod\n    def make(cls):\n        return cls(row_limit=2)\n\n    def f(self, row_limit):\n        return self.f(row_limit=3)\n\n\nBox(row_limit=2)\n"
+
+
+@pytest.mark.parametrize(("user", "hit"), [
+    (BOX, False), (f"from m import Limits\n{BOX}", False), ("import requests\n\nrequests.get('u', row_limit=3)\n", False), ("from httpx import Client\n\nClient(row_limit=3)\n", False), ("from n import fetch\n\nfetch('u', row_limit=3)\n", False),
+    ("from m import Limits\nfrom n import fetch\nfrom httpx import Client\n\nfetch('u', row_limit=3)\nClient(row_limit=3).get(row_limit=2)\nprint(Limits)\n", False), ("from httpx import Limits\n\nLimits(row_limit=3)\n", False),
+    ("ROW = {'row_limit': 3}\n", False), ("ROW = {'row_limit': 3}  # the row_limit of a page\n", False), ("from m import Limits\n\nROW = {'row_limit': 3}\n", False), ("def f(make):\n    return make(row_limit=3)  # row_limit=3\n", False),
+    ("from k import Small\n\nSmall(row_limit=3)\n", True), ("import m as x\n\nx.Limits(row_limit=3)\n", True), ("from m import Limits as L\n\nL(row_limit=3)\n", True), ("from m import *\n\nmake()(row_limit=3)\n", True),
+    ("from m import Limits\n\n\ndef f(kind: type[Limits]):\n    return kind(row_limit=3)\n", True), ("from dataclasses import replace\n\nfrom m import Limits\n\nreplace(Limits(), row_limit=3)\n", True),
+    ("from m import Limits\n\n\nclass Own(Limits):\n    @classmethod\n    def make(cls):\n        return cls(row_limit=3)\n", True), ("from unittest.mock import patch\n\npatch.object(\n    x,\n    'row_limit', 3)\n", True),
+    ("from m import Limits\n\n\nclass A:\n    limits = Limits()\n\n    def f(self):\n        return self.limits._replace(row_limit=3)\n", True), ("from m import Limits\n\nLIMITS = Limits()\nLIMITS.client.get(row_limit=3)\ndict(row_limit=3)\n", False),
+    ("from operator import attrgetter\n\nattrgetter('row_limit')(x)\n", True)])
+def test_a_keyword_counts_only_in_a_call_that_can_be_of_the_class(repo, user, hit):
+    write(repo, {"src/m.py": LIMITS, "src/n.py": "def fetch(url, row_limit=1):\n    return url\n", "src/k.py": "from m import Limits\n\n\nclass Small(Limits):\n    pass\n", "src/a.py": user})
+    assert files_of(search(repo, [{"outputs": [edit("src/m.py")], "changes": [change("rename", "Limits.row_limit", "Limits.max_rows")]}])) == (["src/a.py"] if hit else [])
+
+
+def test_a_removed_member_is_searched_in_a_text_as_before(repo):
+    write(repo, {"src/m.py": LIMITS, "src/a.py": "def f(row):\n    return row['row_limit']\n", "src/b.py": "def f(row):\n    return row._replace(row_limit=3)\n"})
+    assert files_of(search(repo, [{"outputs": [edit("src/m.py")], "changes": [change("remove", "row_limit", None)]}])) == ["src/a.py", "src/b.py"]
+
+
+@pytest.mark.parametrize(("user", "hit"), [("window.addEventListener('load', f)\n", False), ("load = 3\n", False), ("class Rack extends Shelf {\n  load = () => 3\n}\n", True), ("new Shelf().load()\n", True)])
+def test_a_word_of_a_script_is_no_use_of_a_renamed_method(repo, user, hit):
+    write(repo, {"src/shelf.js": "export class Shelf {\n  load() {\n    return 1\n  }\n}\n", "src/a.js": user})
+    assert files_of(search(repo, [{"outputs": [edit("src/shelf.js")], "changes": [change("rename", "Shelf.load", "Shelf.fetch")]}])) == (["src/a.js"] if hit else [])
+
+
+@pytest.mark.parametrize("more", [{"new": "def max_rows(self):"}, {"kind": "change signature", "new": "def row_limit(self, a):"}])
+def test_the_users_of_an_override_are_users_of_the_renamed_method(repo, more):
+    write(repo, {"src/m.py": METHOD, "src/k.py": "from m import M\n\n\nclass K(M):\n    def row_limit(self):\n        return 2\n", "tests/test_k.py": "from k import K\n\nassert K().row_limit() == 2\n",
+                 "src/own.py": "class Own:\n    def row_limit(self):\n        return 3\n", "tests/test_own.py": "from own import Own\n\nassert Own().row_limit() == 3\n"})
+    task = {"outputs": [edit("src/m.py")], "changes": [change(old="def row_limit(self):", **more)]}
+    assert files_of(search(repo, [task])) == ["src/k.py", "tests/test_k.py"]
+
+
+@pytest.mark.parametrize(("text", "told"), [
+    ("class Later:\n    def row_limit(self):\n        return 4", False), ("row_limit = 4", False), ("from m import M\n\nROWS = getattr(M(), 'row_limit')", True), ("class K(M):\n    def row_limit(self):\n        return 4", True),
+    ("import requests\n\nrequests.get(row_limit=4)", False), ("from k import K\n\nK(row_limit=4)", True)])
+def test_a_text_of_another_task_is_read_like_a_file(repo, text, told):
+    write(repo, {"src/m.py": METHOD, "src/k.py": "from m import M\n\n\nclass K(M):\n    pass\n"})
+    task, notes = {"outputs": [edit("src/m.py")], "changes": [change(old="M.row_limit", new="M.max_rows")]}, []
+    later = {"outputs": [edit("src/n.py", "create")], "changes": [change("add", None, text, home=["src/n.py"])]}
+    assert search(repo, [task, later], notes=notes) == [] and any("src/n.py" in note for note in notes) == told

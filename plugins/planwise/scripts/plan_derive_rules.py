@@ -18,11 +18,12 @@
 9. kept members: `keeps` of a move or a cut gets each heading, rule label and section number that stands outside `old`. The author drops one
    with `<member> dropped because <reason>`, and the reason goes into the key `because` of the change.
 10. check kinds: `work` for a check that fails today, else `invariant`, and what a check takes from its claim.
-11. shared things: a `takes` entry for the git index, a run over the whole tree and each temp or scratch name in a command.
+11. shared things: this rule stands in `plan_take_rules.py`.
 12. producers, samples and growth: these rules stand in `plan_producer_rules.py`.
 
 The rule `resolved items` behind the second one stands in `plan_cover_rules.py`, `drift words` and `git bases` behind the shared things in
-`plan_moving_rules.py`, `copied statements` and `split documents` in `plan_source_rules.py`, and `own ids`, the last one, in `plan_private_ids.py`.
+`plan_moving_rules.py`, `copied statements` and `split documents` in `plan_source_rules.py`, `session modes` in
+`plan_mode_rules.py`, and `own ids`, the last one, in `plan_private_ids.py`.
 
 A typed value beside another computed one needs `<value> because <reason>`, by `_settle`.
 
@@ -48,7 +49,6 @@ from plan_fields import (
     PLACE_RE,
     STEP_RE,
     _files,
-    _from_root,
     _git,
     _objects,
     _plain,
@@ -56,10 +56,12 @@ from plan_fields import (
     caller_of,
     repository_of,
 )
+from plan_mode_rules import session_modes
 from plan_moving_rules import drift_words, git_bases
 from plan_private_ids import own_ids
 from plan_producer_rules import growth, producers, samples
 from plan_source_rules import copied_statements, split_documents
+from plan_take_rules import _shared_things
 
 BECAUSE_RE = re.compile(r"\s*(\S.*?)\s+because\s+([^\s{<].*)", re.DOTALL)
 # The folder of an installed plugin of any version, with all that stands in front of it. Between quotes a folder name can hold a blank.
@@ -827,126 +829,6 @@ def _from_claim(check, where, up, errors):
         _settle(check, "check", "exempt", f"{{claim:{name}}}", where, errors)
 
 
-# Programs that test, lint or sweep a tree, each with the words behind it that make it do so. An empty tuple: the program alone does.
-WHOLE_TREE = {
-    **dict.fromkeys(("pytest", "py.test", "tox", "nox", "jest", "vitest", "rspec", "ctest", "flake8", "pylint", "mypy", "pyright", "eslint", "tsc", "black", "isort",
-                     "unittest", "phpunit", "yamllint", "markdownlint"), ((),)),
-    "ruff": (("check",), ("format",)), "golangci-lint": (("run",),), "go": (("test",), ("vet",)), "cargo": (("test",), ("clippy",)), "dotnet": (("test",),),
-    "make": (("test",), ("lint",), ("check",)), "mvn": (("test",),), "gradle": (("test",),), "bundle": (("exec", "rspec"),),
-    **dict.fromkeys(("npm", "pnpm", "yarn", "bun"), (("test",), ("run", "test"), ("run", "lint"), ("lint",)))}
-# Their options with a value behind them that says nothing about the files.
-TREE_VALUES = {"-c", "-k", "-m", "-n", "-p", "-o", "-W", "-j", "--config", "--config-file", "--rootdir", "--junitxml", "--basetemp", "--ignore", "--deselect", "--select",
-               "--extend-select", "--exclude", "--numprocesses", "--maxfail", "--tb", "--durations", "--cov", "--cov-report", "--output-format", "--project", "--env", "-e",
-               "--color", "--cache-dir", "--line-length", "--target-version", "--max-warnings", "--reporter"}
-TEMP_RE = re.compile(r"(?:(?:\$\{?(?:env:)?(?:TMPDIR|TEMP|TMP)\b\}?|%(?:TEMP|TMP)%|/(?:var/)?tmp)|(?P<own>(?:[^/]*/)*?\.?(?:tmp|temp|scratch)))(?:/+(?P<below>[^/]+))?(?:/.*)?",
-                     re.IGNORECASE)
-
-
-def _shared_things(_spec, config, root, tasks, _last, _errors, _notes):
-    """A `takes` entry for each shared thing that a command of the task shows, with the command as its cause."""
-    import scaffold_plan as sp
-    fresh = all(up["pending"] for _where, up, _task in _version_2_tasks(tasks))
-    for where, up, task in _version_2_tasks(tasks):
-        if not isinstance(task.get("takes", []), list):
-            continue
-        found = {}
-        for _at, _kind, obj, around in _objects(task, "task", where, {**up, "task": task}):
-            for key in ("command", "made_by", "control"):
-                if sp._is_text(obj.get(key)):
-                    base = next((_plain(row["folder"], around) for row in (obj, task) if sp._is_text(row.get("folder"))), "")
-                    for thing in _takes_of(_plain(obj[key], around), sp._is_powershell(obj, task), base, config, root, {**up, "fresh": fresh}):
-                        found.setdefault(thing, []).append(obj[key])
-        takes = list(task.get("takes") or [])
-        for (kind, name), causes in found.items():
-            named = kind in ("scratch", "temp name")
-            hits = [take for take in takes if isinstance(take, dict) and sp._is_text(take.get("name")) and (
-                take.get("kind") in ("scratch", "temp name") and sp._below(sp._file_key(name, up), sp._file_key(_plain(take["name"], up), up)) is not None
-                if named else take.get("kind") == kind and (take["name"] == name or take.get("cause") in causes or not sp._has(take, "cause")))]
-            for take in hits[:1]:
-                if not sp._has(take, "cause"):
-                    take["cause"] = causes[0]
-            if not hits:
-                take = {"kind": kind, "name": name, "cause": causes[0]}
-                freed = [k for k, step in enumerate(sp._rows(task, "steps"), 1) if any(sp._removes(run, name, {**up, "task": task}) for run in sp._rows(step, "runs"))]
-                takes.append({**take, "freed_in": freed[0]} if named and len(freed) == 1 else take)
-        if takes:
-            task["takes"] = takes
-
-
-def _takes_of(command, powershell, base, config, root, up):
-    """(kind, name) of each shared thing that a command takes."""
-    import scaffold_plan as sp
-    found, sweeps = [], [text for repo in sp._rows(config or {}, "repos") if sp._is_text(repo.get("path")) for text in
-                         (repo.get("sweep"), *(gate.get("command") for gate in sp._rows(repo, "gates") if gate.get("kind") in ("lint", "test"))) if sp._is_text(text)]
-    for part in sp._scan(command, powershell).parts:
-        words = sp._launched(list(part.bare))
-        folder = sp._in_folder(base, part.folder)
-        place = _tree_of(folder, root)
-        # `-n` of `git commit` skips the hooks, and the commit still happens.
-        dry = "--dry-run" in words or (words[1:2] != ["commit"] and any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", word) for word in words[2:]))
-        if words[:1] == ["git"] and words[1:2] and words[1] in ("add", "stage", "rm", "mv", "commit") and not dry:
-            found.append(("git index", f"the git index{place[0]}"))
-        if place[1] and _whole_tree(words, sweeps):
-            found.append(("whole tree run", f"the whole tree{place[0]}"))
-        kind = "rg" if words[:1] == ["rg"] else "grep"
-        if words[:1] and words[0] in sp._SEARCHES:  # the pattern of a search is no path
-            words = sp._search_words(words[1:], kind)[1]
-        for word in [*words, *(str(target) for sign, target in part.redirects if "<<" not in sign)]:
-            for text in re.split(r"[\s\"'`;|&<>(),=]+", word.replace("\\", "/")):
-                form = TEMP_RE.fullmatch(text.rstrip("/")) if "://" not in text else None
-                if not form or (not form["below"] and not (form["own"] and form["own"].lower().endswith("scratch"))):
-                    continue
-                own = form["own"] is not None
-                name = text[:form.end("below")] if form["below"] else form["own"]
-                name = posixpath.normpath(sp._in_folder(folder, name)) if own else name
-                if own and _is_kept(name, root, up):
-                    continue
-                found.append(("scratch" if own and "scratch" in form["own"].lower() else "temp name", name))
-    return list(dict.fromkeys(found))
-
-
-def _is_kept(name, root, up):
-    """A file of the repository or an output of a task stands at or below a path, so its name is no temp name.
-
-    Behind the start of a task its scratch files stand on the disk too, so only a file that git tracks counts then.
-    """
-    import scaffold_plan as sp
-    key = sp._file_key(name, up)
-    there = root and (root / key).exists() and (up["fresh"] or _git(repository_of(root / key) or root, "ls-files", "-z", "--", str(root / key)))
-    return bool(there) or any(sp._below(act.key, key) is not None or sp._below(key, act.key) is not None for act in up["site"].acts)
-
-
-def _tree_of(folder, root):
-    """(" of <repository>" for another repository than that of the plan, True when the folder is the top of a repository)."""
-    if not root:
-        return ("" if folder in ("", ".") else f" of {folder}"), folder in ("", ".")
-    full = Path(os.path.abspath(os.path.join(root, os.path.expanduser(folder))))
-    above = repository_of(full)
-    own = above in (None, repository_of(root)) or above == root
-    return "" if own else f" of {_from_root(above, root)}", full in (root, above)
-
-
-def _whole_tree(words, sweeps):
-    """A test, lint or sweep command names no file and no folder."""
-    if re.fullmatch(r"py(?:thon)?[\d.]*(?:\.exe)?", os.path.basename(words[0]) if words else "") and "-m" in words:
-        words = words[words.index("-m") + 1:]
-    fronts = [front for text in sweeps for front in _commands_of(text) if front == words[:len(front)]]
-    if not fronts and words:
-        program = re.sub(r"\.exe$", "", os.path.basename(words[0]))
-        fronts = [[program, *verb] for verb in WHOLE_TREE.get(program, ()) if words[1:1 + len(verb)] == list(verb)]
-    if not fronts or {"--help", "--version"} & set(words):
-        return False
-    rest, skip = words[max(map(len, fronts)):], False
-    for word in rest:
-        if skip:
-            skip = False
-        elif word.startswith("-") and len(word) > 1:
-            skip = word in TREE_VALUES
-        elif not re.fullmatch(r"(?:\./?)?(?:\.\.\.|\*\*?|\*\*/\*)?|discover", word) and words[0] not in ("cargo", "make", "mvn", "gradle", "npm", "pnpm", "yarn", "bun"):
-            return False
-    return True
-
-
 # The steps of `derive`, in their order, because a later one reads what an earlier one wrote. Each rule takes the spec, the
 # config, the project root, the walk over the tasks, the last fields copies, and the lists of errors and notes. A name with
 # None is the place of a step that has no rule yet.
@@ -972,6 +854,6 @@ DERIVE = (
     ("producers", producers),
     ("samples", samples),
     ("growth", growth),
-    ("session modes", None),
+    ("session modes", session_modes),
     ("own ids", own_ids),
 )

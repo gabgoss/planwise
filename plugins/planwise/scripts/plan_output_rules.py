@@ -35,7 +35,7 @@ import os
 import posixpath
 import re
 
-from plan_fields import _plain
+from plan_fields import _plain, _spread
 
 # Programs that show or count text and run nothing.
 TEXT_READERS = {"grep", "egrep", "fgrep", "zgrep", "rg", "awk", "gawk", "sed", "cat", "head", "tail", "wc", "cut", "sort", "uniq", "tr", "nl", "less", "more", "diff", "cmp",
@@ -85,7 +85,7 @@ def _folder(row, up):
 
 def _parts(command, up, row):
     import scaffold_plan as sp
-    return sp._scan(_plain(command, up), sp._is_powershell(row, up["task"])).parts
+    return sp._scan(_spread(command, up), sp._is_powershell(row, up["task"])).parts
 
 
 def _words_of(part):
@@ -96,7 +96,9 @@ def _words_of(part):
 def _from_program(typed, bare):
     import scaffold_plan as sp
     words = sp._launched(list(bare))
-    return typed[len(typed) - len(bare):] if words == bare and len(bare) <= len(typed) else words
+    # Behind `find ... -exec` the words of the inner command follow, so the last match counts and not the end.
+    at = next((k for k in range(len(typed) - len(bare), -1, -1) if list(typed[k + 1:k + len(bare)]) == list(bare[1:])), None) if bare else None
+    return typed[at:at + len(bare)] if words == bare and at is not None else words
 
 
 # ---- the step that writes each output
@@ -121,13 +123,13 @@ def _runs(step, command, up):
 def _supplies(named, step, up):
     """The text behind `step <n>:` names a read, a command or a check of the step."""
     import scaffold_plan as sp
-    named = _plain(named, up).strip().strip("`")
+    named = _spread(named, up).strip().strip("`")
     words = named.split()
     for read in sp._rows(step, "reads"):
         if sp._is_text(read.get("path")) and (named.startswith(_plain(read["path"], up)) or sp._names_file(named, _plain(read["path"], up), up)):
             return True
     for run in sp._rows(step, "runs"):
-        own = _plain(run["command"], up).split() if sp._is_text(run.get("command")) else []
+        own = _spread(run["command"], up).split() if sp._is_text(run.get("command")) else []
         short, long = sorted((words, own), key=len)
         if short and any(long[k:k + len(short)] == short for k in range(len(long))):
             return True
@@ -348,7 +350,7 @@ def _only_searches(check, up):
     command = check["command"] if sp._is_text(check.get("command")) else sp._claimed_command(check, up)
     if not command:
         return True
-    if sp._executes(_plain(command, up), sp._is_powershell(check, up["task"])):
+    if sp._executes(_spread(command, up), sp._is_powershell(check, up["task"])):
         return False
     return any(_name_of(words) in TEXT_READERS or words[:2] in (["git", "grep"], ["git", "diff"], ["git", "show"])
                for part in _parts(command, up, check) if (words := sp._launched(list(part.bare))))

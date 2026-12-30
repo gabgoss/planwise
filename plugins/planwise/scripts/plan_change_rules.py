@@ -42,7 +42,7 @@ from pathlib import Path
 
 from markdown_parser import fenced_lines, split_row_cells
 from plan_case_rules import _cases, _test_files
-from plan_fields import caller_of, is_caller_path
+from plan_fields import _spread, caller_of, is_caller_path
 from scaffold_plan import (
     EXECUTED,
     _below,
@@ -701,7 +701,7 @@ def _shown(name, path, task, up):
     for claim in _rows(task, "claims"):
         if claim.get("kind") != "behavior" or not _is_text(claim.get("command")):
             continue
-        command = _plain_text(claim["command"], up)
+        command = _spread(claim["command"], up)
         module = rf"(?:-m|\bimport|\bfrom)\s+(?:[\w.]+\.)?{re.escape(Path(path).stem)}(?!\w)" if path else None
         named = _names_part(command, name.rpartition(".")[2]) if name else _names_file(command, path, up) or re.search(module, command)
         if named and _executes(command, _is_powershell(claim, task)):

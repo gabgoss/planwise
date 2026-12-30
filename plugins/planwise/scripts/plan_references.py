@@ -28,15 +28,14 @@ import re
 
 from plan_fields import (
     BRACES_RE,
-    _disk_size,
     _each,
     _plain,
     _session_id,
-    _sizes,
     _walk,
     price,
     version_of,
 )
+from plan_sizes import _disk_size, _sizes
 
 LISTS = ("criteria", "checks", "steps", "outputs", "tasks", "sessions", "items of <kind>", "members of <fact>", "rows of <first column>")
 FORMS = ("count:<list>", "list:<list>", "owner:<item, path or fact>", "readers:<path>", "size:<task, session, sprint or path>", "lines:<path>")

@@ -10,7 +10,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import plan_fields as pf
-import plan_producer_rules as rules
 import scaffold_plan as sp
 import test_plan_fields as base
 from test_plan_fields import _lints, _one, _recovery, _write
@@ -100,18 +99,6 @@ def test_a_text_that_an_earlier_task_removes_has_no_producer_today(sample):
     assert search()[1] == [] and search(literal_from=[f"today: {NOTES}"])[1] == []
 
 
-@pytest.mark.parametrize("command", [f'grep -c "$NAME" {NOTES}', f"grep -c -f words.txt {NOTES}", f"grep -cE 'Key(' {NOTES}"])
-def test_a_pattern_that_nobody_can_take_apart_owes_a_typed_writer(sample, command):
-    _one(_checked(sample, command, ">= 1")[1], "the build cannot take this pattern apart")
-    assert _checked(sample, command, ">= 1", literal_from=["step 1"])[1] == []
-
-
-@pytest.mark.parametrize("command", [f"grep -c '^## ' {NOTES}", f"grep -vc '^Keys' {NOTES}", f"wc -l {NOTES}", f"grep -c '' {NOTES}"])
-def test_a_command_that_waits_for_no_words_needs_no_producer(sample, command):
-    check, errors = _checked(sample, command, ">= 1")
-    assert errors == [] and "literal_from" not in check
-
-
 @pytest.mark.parametrize(("typed", "said"), [
     ("step 1", None), (f"{NOTES} ## Key Order", None), ("## Key Order", None), ("tool: sort", None), ("step 1: the key order", None),
     ("step 9", "names no step"), ("the runner", "names no step, no part"), (f"today: {NOTES}", "does not hold it"), ("today: docs/none.md", "names no file of today"),
@@ -137,14 +124,6 @@ def test_a_typed_writer_of_a_started_task_is_not_measured_against_its_own_work(s
     # What the plan itself says is tested in each state.
     for typed, said in (("step 9", "names no step"), ("tool:", "names no program"), ("the runner", "names no step, no part")):
         _one(_checked(sample, f"grep -c 'Keys are sorted' {NOTES}", "= 0", literal_from=[typed])[1], said)
-
-
-@pytest.mark.parametrize(("pattern", "line", "ok"), [
-    ("^* Keys", "* Keys", True), ("^* Keys", "Keys", False), (r"\(* Keys\)", "* Keys", True), (r"zz\|* Keys", "* Keys", True), (r"\(^* Keys\)", "- Keys", False),
-    ("a* Keys", "aa Keys", True), ("a* Keys", "a* Keys", False), ("^** Keys", "** Keys", True), (r"^\+ Keys", "+ Keys", True), (r"a\+ Keys", "aa Keys", True),
-    (r"^\{2\} Keys", "{2} Keys", True), ("a^* Keys", "a^^ Keys", True), ("a^* Keys", "a^* Keys", False), ("* Keys", "* Keys", True)])
-def test_a_sign_without_a_thing_to_repeat_stands_for_itself(pattern, line, ok):
-    assert (rules._compiled(f"^(?:{rules._python_re(pattern, set(), 'grep')})$").search(line) is not None) is ok
 
 
 def test_a_search_for_a_bullet_finds_the_change_that_writes_it(sample):
@@ -177,18 +156,6 @@ def test_a_log_that_a_step_writes_holds_the_output_of_its_program(sample):
     sample.index["steps"][0].update(runs=[{"command": f"python {TOOL} > build/run.log"}], if_fails="Report it")
     assert _checked(sample, "grep -c 'rows read' build/run.log", "= 1")[0]["literal_from"] == [f"tool: {TOOL}"]
     _one(_checked(sample, "grep -c 'rows lost' build/run.log", "= 1")[1], "the check searches")
-
-
-@pytest.mark.parametrize(("command", "expect", "ok"), [
-    ("cd docs && grep -c '^## Keys' index-notes.md", "= 1", True), (f"grep -c '^## Keys' < {NOTES}", "= 1", True), ("grep -c '^## Keys' docs/*.md", ">= 1", True),
-    (f"! grep -q '## Keys' {NOTES}", "exit 0", True), (f"! grep -q 'lost' {NOTES}", "exit 0", False), (f"grep -cx '## Key' {NOTES}", "= 1", False),
-    (f"grep -cF 'a.b rows' {NOTES}", "= 1", True), (f"grep -cF 'a.. rows' {NOTES}", "= 1", False), (rf"grep -c 'a.b\|zzz' {NOTES}", "= 1", True),
-    (f"grep -cE 'zzz|yyy' {NOTES}", "= 1", False), (f"grep -ci '^## KEYS' {NOTES}", "= 1", True), (f"sed -n '/Keys/p' {NOTES}", 'has "## Keys"', True),
-    ("python -c \"print('ok rows')\"", 'has "ok rows"', True), ("python -c \"print('ok')\"", 'has "ok rows"', False), ("tools/none.sh", 'has "3 rows"', False)])
-def test_each_way_to_name_a_file_or_a_program_finds_the_text(sample, command, expect, ok):
-    (sample.root / NOTES).write_text("# Notes\n\n## Keys\n\n- a.b rows\n", encoding="utf-8")
-    check, errors = _checked(sample, command, expect)
-    assert (errors == []) is ok and ("literal_from" in check) is ok
 
 
 # ---- the lines that a place puts into a file
@@ -509,22 +476,6 @@ def test_a_check_for_a_line_that_nobody_writes_there_is_refused(sample, name):
     assert len(errors) == 1 and ("the check searches" in errors[0] or "'literal_from' says" in errors[0]), errors
 
 
-@pytest.mark.parametrize(("command", "expect", "refused"), [
-    *((command, expect, True) for command, expect in (
-        (f"grep -c TODO {NOTES}", "= 0"), (f"! grep -q TODO {NOTES}", "exit 0"), (f"grep -q TODO {NOTES}", "exit 1"), (f"grep TODO {NOTES}", "empty"), ("grep -rc TODO docs", "= 0"),
-        (f"cat {NOTES}", 'not "TODO"'), ("cd docs && grep -c TODO index-notes.md", "= 0"), (f"grep -c TODO < {NOTES}", "= 0"), ("rg TODO docs", "empty"),
-        (f"grep -n --color=never TODO {NOTES} 2>/dev/null", "empty"), ("grep -c TODO docs/*.md", "= 0"), (f"grep -c -m 1 '^TODO rows ok$' {NOTES}", "= 0"))),
-    *((command, expect, False) for command, expect in (
-        (f"grep TODO {NOTES} | grep -v ok", "empty"), (f"head -1 {NOTES} | grep -c TODO", "= 0"), (f"tail -n 1 {NOTES} | grep -c TODO", "= 0"), (f"sed -n '1,1p' {NOTES}", 'not "TODO"'),
-        (f"head -1 {NOTES}", 'not "TODO"'), (f"cat {NOTES} | head -1", 'not "TODO"'), ("grep -rn TODO --include='*.py' docs", "empty"), ("grep -rc TODO --exclude=index-notes.md docs", "= 0"),
-        ("rg TODO -g '*.py' docs", "empty"), (f"grep -q TODO {NOTES}", ["exit 0", "empty"]), (f"grep TODO {NOTES} > build/x.txt", "empty"), ("grep -c TODO docs", "= 0"),
-        (f"grep -c TODO {NOTES} | tail -1", "= 0"), (f"if true; then grep -c TODO {NOTES}; fi", "= 0"), (f"grep TODO {NOTES}", 'not "TODO"')))])
-def test_only_a_search_that_alone_reads_the_whole_file_proves_that_a_text_is_absent(sample, command, expect, refused):
-    plan = {"files": {NOTES: "# Notes\n\nKeys\n"}, "changes": [{"kind": "add", "old": None, "new": "TODO rows ok", "after": "# Notes"}]}
-    errors = _planned(sample, plan, command, expect, None)[1]
-    assert [("wants it absent, and step 1 writes it" in error) for error in errors] == [True] * refused, errors
-
-
 @pytest.mark.parametrize(("change", "refused"), [
     ({"old": "limit: 3", "new": "limit: 9"}, True), ({"old": "limit: 4", "new": "limit: 9"}, False), ({"kind": "design", "old": None, "new": "limit: 9"}, False),
     ({"kind": "change setting", "old": None, "new": "limit: 9 or 10"}, False)])
@@ -769,7 +720,7 @@ def test_a_second_derive_changes_no_producer_sample_or_number(sample):
     _status(sample)
     sample.index["outputs"][0].update(adds_bytes="20 lines", cap="900 lines")
     sample.report["criteria"][0]["checks"][0].update(command=f"grep -e 'Row Format' -e '^## Keys' docs/parse-notes.md {NOTES}", expect=["exit 0", 'not "lost"'],
-                                                     fails_on="a copy with `lost`", fails_with="lost")
+                                                     fails_on="a copy with `lost`", fails_with="lost", passes_on="## Keys")
     del sample.report["criteria"][0]["checks"][0]["expect_from"]
     _checked(sample, rf"grep -c '^\*\*Status:\*\* COMPLETE' {NOTES}", ">= 1")
     spec, errors = sample.derived()
@@ -777,3 +728,76 @@ def test_a_second_derive_changes_no_producer_sample_or_number(sample):
     assert errors == [] and sp._plan_tasks(spec)[1]["criteria"][0]["checks"][0]["passes_on"]
     assert pf.derive(spec, sample.root, config=sample.config) == []
     assert spec == before
+
+
+# ---- a list fact in a command
+
+def _listed_fact(sample, *members):
+    sample.spec["facts"].append({"id": "listed", "kind": "set", "value": list(members), "from": "assumption"})
+
+
+def test_a_search_in_the_files_of_a_list_has_the_producer_of_the_typed_files(sample):
+    _status(sample)
+    _listed_fact(sample, "docs/orchard-guide.md", NOTES)
+    typed, listed = (_checked(sample, f"grep -h 'Status:.* COMPLETE' {files}", "exit 0") for files in (f"docs/orchard-guide.md {NOTES}", "{fact:listed}"))
+    assert listed[0]["literal_from"] == typed[0]["literal_from"] and listed[1] == typed[1] == []
+    sample.spec["facts"][-1]["value"] = ["docs/orchard-guide.md"]
+    assert "literal_from" not in _checked(sample, "grep -h 'Status:.* COMPLETE' {fact:listed}", "exit 0")[0]
+
+
+def test_a_log_and_its_program_that_stand_in_a_list_give_the_program(sample):
+    _write(sample.root, "tools/rows.py")
+    (sample.root / TOOL).write_text("print('rows read')\n", encoding="utf-8")
+    _listed_fact(sample, TOOL, "--all")
+    sample.spec["facts"].append({"id": "log", "kind": "set", "value": ["build/run.log"], "from": "assumption"})
+    for words, log in ((f"{TOOL} --all", "build/run.log"), ("{fact:listed}", "build/run.log"), (TOOL, "{fact:log}")):
+        sample.index["steps"][0].update(runs=[{"command": f"python {words} > {log}"}], if_fails="Report it")
+        check, errors = _checked(sample, "grep -c 'rows read' build/run.log", "= 1", passes_on="rows read")
+        assert (check.get("literal_from"), errors) == ([f"tool: {TOOL}"], [])
+
+
+def test_a_step_whose_command_holds_the_text_through_a_list_is_its_place(sample):
+    _listed_fact(sample, "pear", "plum")
+    for words in ("pear plum", "{fact:listed}"):
+        sample.index["steps"][0].update(runs=[{"command": f"python tools/none.py {words}"}], if_fails="Report it")
+        assert _checked(sample, "grep -c 'pear plum' build/run.log", "= 1", literal_from=["step 1"], passes_on="pear plum")[1] == []
+    sample.spec["facts"][-1]["value"] = ["pear"]
+    _one(_checked(sample, "grep -c 'pear plum' build/run.log", "= 1", literal_from=["step 1"], passes_on="pear plum")[1], "'literal_from' says that step 1 writes")
+
+
+# ---- a citation whose value only the run knows
+
+def _late(sample, new="**Status:** {fact:late} rows"):
+    _status(sample, old="**Status:** 20 rows", new=new)
+    sample.spec["facts"].append({"id": "late", "kind": "handoff", "made_by": "QZX-S01-01-01", "command": "cat count.txt", "counted": "number: the rows"})
+
+
+def test_a_change_with_a_citation_is_the_writer_of_the_same_citation(sample):
+    _late(sample)
+    check, errors = _checked(sample, f"grep -cF '{{fact:late}} rows since' {NOTES}", "= 1")
+    assert errors == [] and check["literal_from"] == ["step 1"] and check["passes_on"] == "**Status:** {fact:late} rows since May"
+    assert _checked(sample, f"grep -cF '{{fact:late}} rows since' {NOTES}", "= 1", literal_from=["step 1"])[1] == []
+
+
+@pytest.mark.parametrize("new", ["**Status:** {fact:row_size} rows", "**Status:** 21 rows"])
+def test_a_citation_that_nobody_writes_keeps_its_error(sample, new):
+    _late(sample, new)
+    check, errors = _checked(sample, f"grep -cF '{{fact:late}} rows since' {NOTES}", "= 1")
+    _one(errors, 'the check searches "{fact:late} rows since"', "no change, part, file of today")
+    assert "literal_from" not in check and "passes_on" not in check
+
+
+def test_a_change_that_writes_a_citation_which_must_be_absent_is_refused(sample):
+    _late(sample)
+    _one(_checked(sample, f"grep -cF '{{fact:late}} rows' {NOTES}", "= 0")[1], 'the check searches "{fact:late} rows" and wants it absent')
+
+
+@pytest.mark.parametrize(("code", "expect", "ok"), [
+    ("n = len(input())\nprint(f'{n} rows read')\n", 'has "{fact:late} rows read"', True), ("n = len(input())\nprint(n)\n", 'has "{fact:late}"', True),
+    ("late = len(input())\nprint(f'late {late}')\n", 'has "{fact:late} rows read"', False)])
+def test_a_typed_program_prints_a_value_in_place_of_the_citation(sample, code, expect, ok):
+    _late(sample)
+    _write(sample.root, TOOL)
+    (sample.root / TOOL).write_text(code, encoding="utf-8")
+    errors = _checked(sample, f"python {TOOL}", ["exit 0", expect], literal_from=[f"tool: {TOOL}"], passes_on=expect[5:-1])[1]
+    assert (errors == []) is ok

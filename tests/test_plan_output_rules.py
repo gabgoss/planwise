@@ -600,3 +600,26 @@ def test_a_second_derive_adds_no_error_of_these_rules(sample):
     assert errors == []
     before = sp._plan_tasks(spec)
     assert sample.errors() == [] and sp._plan_tasks(sample.derived()[0]) == before
+
+
+@pytest.mark.parametrize("value", ["Outputs/report.md", ["docs/orchard-guide.md", "Outputs/report.md"]], ids=["text", "list"])
+def test_a_check_reads_an_output_that_a_fact_names(sample, value):
+    sample.spec["facts"].append({"id": "listed", "kind": "set" if isinstance(value, list) else "name", "value": value, "from": "assumption"})
+    sample.report["criteria"][0]["checks"][0]["command"] = "grep -hc '^## Rows' {fact:listed}"
+    assert [error for error in sample.errors() if "no check of C1 reads" in error] == []
+    sample.spec["facts"][-1]["value"] = "docs/orchard-guide.md" if isinstance(value, str) else ["docs/orchard-guide.md"]
+    assert [error for error in sample.errors() if "no check of C1 reads" in error]
+
+
+def test_a_step_supplies_the_command_whose_files_stand_in_a_list():
+    import plan_output_rules as rules
+    up = {"plan": {"facts": [{"id": "listed", "value": ["a.md", "b.md"]}]}, "task": {}, "config": None}
+    step = {"runs": [{"command": "sort {fact:listed}"}]}
+    assert [rules._supplies(named, step, up) for named in ("sort a.md b.md", "sort {fact:listed}", "sort a.md c.md")] == [True, True, False]
+
+
+def test_a_check_only_searches_when_the_program_of_a_list_does():
+    import plan_output_rules as rules
+    up = {"plan": {"facts": [{"id": "runs", "value": ["python", "tools/rows.py"]}, {"id": "shows", "value": ["cat", "rows.md"]}]}, "task": {}, "config": None}
+    assert [rules._only_searches({"command": f"{words} | grep -c rows"}, up) for words in ("python tools/rows.py", "{fact:runs}", "cat rows.md", "{fact:shows}")] == [
+        False, False, True, True]

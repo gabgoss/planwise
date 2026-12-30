@@ -183,3 +183,10 @@ def test_a_variable_keeps_the_temp_path_through_each_form(sample, command):
     ("a=$b; b=$a; wc -l $a", "$a, and nobody"), ("cd $(ls -d docs); wc -l none.md", "none.md from")])
 def test_a_path_beside_the_temp_folder_is_still_read(sample, command, said):
     _one(_check(sample, command), f"the command reads {said}")
+
+
+def test_each_file_of_a_list_must_exist(sample):
+    sample.spec["facts"].append({"id": "listed", "kind": "set", "value": ["docs/orchard-guide.md", "docs/guide.md"], "from": "assumption"})
+    _one(_check(sample, "wc -c {fact:listed}"), "the command reads docs/guide.md from the folder ")
+    sample.spec["facts"][-1]["value"] = ["docs/orchard-guide.md", "docs/index-notes.md"]
+    assert _check(sample, "wc -c {fact:listed}") == []

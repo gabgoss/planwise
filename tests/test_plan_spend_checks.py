@@ -336,3 +336,31 @@ def test_the_sample_of_hidden_spend_still_holds_the_call():
     ("find ~/.claude | wc -l; find docs | xargs sed -i 's/a/b/'", False), ("find ~/.claude | sed -i 's/a/b/' docs/a.md", False), ("ls docs | xargs touch", False)])
 def test_xargs_takes_the_roots_of_the_find_in_front_of_it(root, text, reported):
     assert bool(run(tree([{"steps": [step(text)]}]), root, "hidden-write")) == reported
+
+
+# --- a list fact in a command ---
+
+def _with_list(root, check, text, *members, **more):
+    return run(tree([{"steps": [step(text)]}], facts=[{"id": "listed", "kind": "set", "value": list(members), "from": "assumption"}], **more), root, check)
+
+
+def test_a_paid_program_of_a_list_is_found_and_the_message_shows_the_typed_command(root):
+    write(root, {"tools/ask.py": CALLS, "tools/rows.py": "print(1)\n"})
+    assert one(_with_list(root, "hidden-spend", "python {fact:listed}", "tools/ask.py", "--all"), "WARNING", "starts tools/ask.py:5")["command"] == "python {fact:listed}"
+    assert _with_list(root, "hidden-spend", "python {fact:listed}", "tools/rows.py", "--all") == []
+    one(_with_list(root, "hidden-spend", "claude {fact:listed}", "-p", "hi"), "WARNING", "holds `claude {fact:listed}`")
+
+
+def test_a_write_to_a_home_file_of_a_list_is_found(root):
+    one(_with_list(root, "hidden-write", "cp {fact:listed}", "docs/a.md", "~/a.md"), "WARNING", "writes to ~/a.md")
+    assert _with_list(root, "hidden-write", "cp {fact:listed}", "docs/a.md", "docs/b.md") == []
+    one(_with_list(root, "hidden-write", "git config --global {fact:listed}", "user.name", "Ann"), "WARNING", "by `git config --global {fact:listed}`")
+
+
+def test_the_settings_judge_the_files_of_a_list_and_the_message_shows_the_typed_command(root):
+    write(root, {".claude/settings.json": json.dumps({"permissions": {"allow": ["Bash(rm docs/*)"], "deny": ["Bash(rm docs/a.md docs/old.md)"]}})})
+    one(_with_list(root, "denied-command", "rm {fact:listed}", "docs/a.md", "docs/old.md", mode="DELEGATED"), "WARNING", "the entry `Bash(rm docs/a.md docs/old.md)`")
+    assert _with_list(root, "denied-command", "rm {fact:listed}", "docs/a.md", "docs/b.md", mode="DELEGATED") == []
+    write(root, {".claude/settings.json": json.dumps({"permissions": {"allow": ["Bash(rm *)"], "deny": ["Bash(rm 'my rows.md' docs/old.md)"]}})})
+    one(_with_list(root, "denied-command", "rm 'my rows.md' {fact:listed}", "docs/old.md", mode="DELEGATED"), "WARNING", "refuses the command")
+    one(_with_list(root, "denied-command", "mv {fact:listed}", "docs/a.md", "docs/b.md", mode="DELEGATED"), "WARNING", "matches `mv {fact:listed}`")

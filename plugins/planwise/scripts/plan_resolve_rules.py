@@ -21,11 +21,14 @@
   decomposed item in `resolves` brings its open sub-items into the list. When all tasks that decide an outcome have started, its
   `then` may name a complete task.
 
-Six other modules hold the rest of the list. `plan_part_rules.py` looks each heading, quote and symbol up,
+Ten other modules hold the rest of the list. `plan_part_rules.py` looks each heading, quote and symbol up,
 and compares a read with what an earlier task promises. `plan_source_rules.py` compares a typed statement with its source. `plan_cover_rules.py` compares the
 outcomes, the items and the callers of a new name with the tasks that act on them. `plan_output_rules.py` looks at the outputs and the commands of each task, with the rules
 `writers`, `evidence`, `code_proofs`, `effects` and `readers`, and `plan_named_files.py` at the files that a command reads. `plan_limit_rules.py` counts the turns of each task
-and compares the size of its files and of its work with their limits.
+and compares the size of its files and of its work with their limits. `plan_mode_rules.py` compares the mode of each session with the computed one.
+`plan_order_rules.py` looks at the order: the answers of the gates, the commits of a session, `depends_on` and its cycles, the use of a value before
+a task makes it, and work that rests on something open. `plan_conflict_rules.py` compares the fields of one task, the makers of one deliverable, and
+the scope of a check. `plan_review_rules.py` puts the code review in front of each paid or destructive step.
 
 What it cannot see: a path that holds a name which only the run knows; the order of tasks that run at the same time, because an
 earlier task is one that stands earlier in the spec; a rule file whose name a step writes without a folder; a second judge whose
@@ -46,6 +49,12 @@ from collections import namedtuple
 from pathlib import Path
 
 from constants import CLOSED_STATUSES
+from plan_conflict_rules import (
+    blind_reads,
+    shared_deliverables,
+    tree_checks,
+    untouched_outputs,
+)
 from plan_cover_rules import callers, item_cover, outcomes, served
 from plan_fields import (
     CITATION_RE,
@@ -66,7 +75,16 @@ from plan_fields import (
     version_of,
 )
 from plan_limit_rules import limits, turns
+from plan_mode_rules import blind_tasks, modes
 from plan_named_files import named_files
+from plan_order_rules import (
+    assumptions,
+    dependencies,
+    gate_answers,
+    made_values,
+    own_commits,
+    read_by,
+)
 from plan_output_rules import (
     code_proofs,
     effects,
@@ -75,6 +93,7 @@ from plan_output_rules import (
     writers,
 )
 from plan_part_rules import parts, promises
+from plan_review_rules import destructive_order, reviews
 from plan_source_rules import quoted_statements
 
 # The words that stand in place of an id, and the form that names a folder in place of the tasks.
@@ -712,4 +731,5 @@ def _resolved(spec, look, errors):
 # The rules of `resolve`, in their order. Each one takes the spec, the config, the project root, the walk over the tasks,
 # and the lists of errors and notes.
 RULES = (_ids, _repositories, _paths, parts, promises, quoted_statements, _verdicts, _agents, _receivers, callers, outcomes, item_cover, served, writers, evidence, code_proofs, effects, named_files, readers, turns,
-         limits)
+         limits, modes, blind_tasks, gate_answers, own_commits, dependencies, made_values, read_by, assumptions, untouched_outputs, blind_reads, shared_deliverables, tree_checks,
+         reviews, destructive_order)

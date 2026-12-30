@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import plan_fields as pf
 import plan_part_rules as rules
 import test_plan_fields as base
-from plan_part_rules import find_part
+from plan_part_rules import find_part, part_span
 from test_plan_fields import AT, _one, _read, _recovery, _write, make_spec
 
 # pytest finds a fixture by its name in the module of the test.
@@ -556,3 +556,60 @@ def test_a_function_of_rust_is_found_behind_each_modifier(tmp_path, front):
 def test_the_smallest_indent_wins_over_the_kind_of_a_definition(tmp_path, name, text, lines):
     (tmp_path / name).write_text(text, encoding="utf-8")
     assert [first for first, _last in find_part(tmp_path / name, "load")] == lines
+
+
+# ---- the lines that a part takes in
+
+BLOCKS = """ORDER = [
+    "pear",
+
+    "plum",
+]
+
+
+class Table:
+    '''One table.'''
+
+    def load(
+        self,
+        path,
+    ):
+        return [path]
+
+    def save(self):
+        # the last row
+        # stays open
+
+        return load_rows(")", [1, (2)])
+
+
+def load_rows(name, rows):
+    return rows
+"""
+DATA = """{
+  "kept": ["pear ]", "[ plum"],
+  "lost": [
+    "fig ]",
+    ["quince"]
+  ],
+  "found": {
+    "rows": 3
+  }
+}
+"""
+
+
+@pytest.mark.parametrize(("name", "text", "part", "span"), [
+    ("a.py", BLOCKS, "ORDER", (1, 5)), ("a.py", BLOCKS, "class Table", (8, 21)), ("a.py", BLOCKS, "Table.load", (11, 15)), ("a.py", BLOCKS, "the method `save`", (17, 21)),
+    ("a.py", BLOCKS, "load_rows(name, rows)", (24, 25)), ("a.py", BLOCKS, '"the last row"', (17, 19)),
+    ("a.py", BLOCKS, "return load_rows(", (21, 21)), ("a.py", BLOCKS, "def load(", (11, 14)), ("a.py", BLOCKS, "def none", None),
+    ("a.json", DATA, '"lost": [', (3, 6)), ("a.json", DATA, '"kept": [', (2, 2)), ("a.json", DATA, '"found": {', (7, 9)), ("a.json", DATA, '"lost"', (1, 10)), ("a.json", DATA, "lost", (3, 6)),
+    ("a.md", PAGE, "## Rows", (3, 17)), ("a.md", PAGE, '"A crate holds"', (5, 6)), ("a.md", PAGE, "the Owner column", (14, 16)), ("a.md", PAGE, '"The oldest row comes"', (20, 21)),
+    ("a.md", "Rows (and\n\nmore) stay\n\nEnd\n", "Rows (", (1, 3)), ("a.md", "Rows (and\nmore\n\nEnd\n", "Rows (", (1, 2)), ("a.csv", "Id,Owner\n1,Ada\n", "Owner", None),
+    ("a.md", "# Page\n\n## 3. Limits\n\nTen rows.\n\n## End\n", "Limits", (3, 6)), ("a.md", "## Rows (one)\n\nTen rows.\n\n## End\n", "section Rows", (1, 4)), ("a.md", "## Keys\n\nTen keys.\n", '"Keys"', (1, 3)),
+    ("a.cpp", "class Store {\npublic:\n  int rows;\n};\nint other;\n", "Store", (1, 4)), ("a.yml", "jobs:\n  one:\n    steps:\n    - run: a\n    - run: b\n      with: c\n    name: d\n", "steps", (3, 6)),
+    ("a.yml", "steps:\n  - run: a\nname: d\n", "steps", (1, 2)), ("a.yml", "steps:\n  - build:\n      run: a\n  - deploy:\n      run: b\n  - report:\n      run: c\n", "deploy", (4, 5))])
+def test_a_part_takes_in_its_section_its_block_or_its_paragraph(tmp_path, name, text, part, span):
+    for newline in ("\n", "\r\n"):
+        (tmp_path / name).write_bytes(text.replace("\n", newline).encode("utf-8"))
+        assert part_span(tmp_path / name, part) == span

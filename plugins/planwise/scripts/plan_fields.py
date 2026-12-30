@@ -19,7 +19,7 @@ Functions:
   `changed` to `<ABBREV>-value-changes.jsonl` in the bodies folder, once.
 * `changed(old_copy, spec)`: a list with `field`, `old`, `new`, `date` and `tasks`, the ids of the tasks that use it, for each field of a merged
   spec that differs from a fields copy or that the copy lacks. A field that only the copy holds is no change, because `derive` wrote it.
-* `resolve(spec, config, root, notes=None)`: every error that the rules of `plan_resolve_rules.py` find in a merged spec.
+* `resolve(spec, config, root, notes=None, shared=None)`: every error that the rules of `plan_resolve_rules.py` find in a merged spec.
   `notes` is a list that receives each line that refuses nothing: the title behind each cited number, and what nobody could look up.
 * `derive(spec, root, last_copy=None, notes=None, config=None)`: writes the values that nobody types into a merged spec, by the
   rules of `plan_derive_rules.py`, and returns the errors. `last_copy` is a list of what `read_copy` gave for the sessions. Without `config`
@@ -30,16 +30,23 @@ Functions:
 * `substitute(text, spec, task=None, command=False, root=None)`: `(text, errors)`, with the value in place of each `{fact:<id>}` and
   `{claim:<id>}`, and of each reference of `plan_references.py`, such as `{count:criteria}`. A value that can move, or that nobody knows yet, becomes `{census:<id>}`, in a text with `(after task <id>)` when an earlier
   task moves it. Doubled braces become single ones.
-* `to_core(spec, root=None)`: a copy in the shape of version 1, which the renderer knows.
+* `to_core(spec, root=None, shared=None)`: a copy in the shape of version 1, which the renderer knows. `prerequisite` of each session names the sessions whose state it
+  needs, by `plan_order_rules.py`. `depends_on` of each task holds the producers that `edges` finds in its session, beside the typed ones, and a
+  task stands behind them in the list. Without `root` nobody searches for the readers of an edited file.
 * `repository_of(path)`: the nearest folder at or above a path that holds `.git`, or None. The path need not exist.
 * `price(spec, session, task, root=None)`: `{"addends": {<name>: <tokens>}, "total": <sum>, "assumed": <count>}` of a task behind `derive`, or None for a
   task that is not in the session or is of version 1. `plan_price_rules.py` holds the addends, and `assumed` counts its figures without a recorded run.
+* `edges(spec, root=None, shared=None)`: `{task id: [{"task": <id of a producer>, "cause": <text>}]}` for each task of version 2 behind `derive`, from what the tasks
+  share. `plan_edges.py` lists the causes. A typed `depends_on` is not among them.
 * `session_copy(spec, session, root=None)`: the text of the fields copy of one session of the merged spec. Each output has `readers`, the
   tests and scripts below `root` that `readers` of `impact_search.py` finds. `sizes` lists each place of `{size:}`, when there is one.
 * `read_copy(session_dir)`: the parsed fields copy of a session folder, or None.
 
-The rules of `derive` stand in `plan_derive_rules.py`, `plan_cover_rules.py`, `plan_moving_rules.py`, `plan_source_rules.py`, `plan_producer_rules.py` and `plan_program_texts.py`, and those of `resolve` in `plan_resolve_rules.py`, `plan_part_rules.py`, `plan_source_rules.py`, `plan_cover_rules.py`, `plan_output_rules.py`, `plan_named_files.py` and `plan_limit_rules.py`. `DERIVE` and `RULES` give their order.
-`plan_record_rules.py` compares the values for `changed` and writes the record of `load`.
+A build makes one empty dict and gives it as `shared` to `lint_spec` of `scaffold_plan.py`, `resolve`, `edges` and `to_core`. The first search for the readers of an edited file
+writes its index and its results into the dict, and the later calls read them there. Take a new dict when a file of the project has changed.
+
+The rules of `derive` stand in `plan_derive_rules.py`, `plan_cover_rules.py`, `plan_moving_rules.py`, `plan_source_rules.py`, `plan_take_rules.py`, `plan_producer_rules.py`, `plan_program_texts.py` and `plan_mode_rules.py`, and those of `resolve` in `plan_resolve_rules.py`, `plan_part_rules.py`, `plan_source_rules.py`, `plan_cover_rules.py`, `plan_output_rules.py`, `plan_named_files.py`, `plan_limit_rules.py`, `plan_mode_rules.py`, `plan_order_rules.py`, `plan_conflict_rules.py` and `plan_review_rules.py`. `DERIVE` and `RULES` give their order.
+`plan_sizes.py` measures the files and what a task adds to them. `plan_search_words.py` reads a search command: its pattern, its files and what it expects. `plan_record_rules.py` compares the values for `changed` and writes the record of `load`.
 These modules import this one, so its functions import them when they run. A helper that several of them need stands here.
 
 What it cannot see: a key that stands twice in the shared spec, which its caller reads, unless the caller uses `read_json`.
@@ -416,27 +423,30 @@ def repository_of(path):
     return _repository(Path(os.path.abspath(os.path.expanduser(path))))
 
 
-def resolve(spec, config, root, notes=None):
+def resolve(spec, config, root, notes=None, *, shared=None):
     """Every error that the rules of `RULES` find in a merged spec. A spec without a session of version 2 has none."""
     if not isinstance(spec, dict) or not _has_version_2(spec):
         return []
     from plan_resolve_rules import RULES
+    from plan_sizes import keep_sizes
     errors, root = [], Path(os.path.abspath(root)) if root else None
-    tasks = list(_walk(spec, config, root))
+    tasks = list(_walk(spec, config, root, shared))
+    keep_sizes(tasks)
     for rule in RULES:
         rule(spec, config, root, tasks, errors, [] if notes is None else notes)
     return errors
 
 
-def _walk(spec, config, root):
+def _walk(spec, config, root, shared=None):
     """(kind, where, up) for each sprint and each task of version 2, in the order of the spec.
 
     `up` maps the names that `scaffold_plan` gives its rules. `up["before"]` knows the files before the task and `up["site"]`
-    those after it, and for a sprint both know the files at its start. `up["measured"]` keeps what `_mean_line` read, for this walk only.
+    those after it, and for a sprint both know the files at its start. `up["measured"]` keeps what the rules measured, for this walk only,
+    and below `search` the dict `shared` of the caller.
     """
     import scaffold_plan as sp
     site = sp.Site(root, sp._plan_folder(spec, config), [])
-    sprints, measured = sp._on_disk(site.folder, sp.SPRINT_FOLDER_RE), {}
+    sprints, measured = sp._on_disk(site.folder, sp.SPRINT_FOLDER_RE), {} if shared is None else {"search": shared}
 
     def now():
         return site._replace(acts=list(site.acts))
@@ -463,6 +473,12 @@ def _walk(spec, config, root):
                 yield "task", f"{sprint_at}.{session_at}.{task_at}", {**around, "site": now()}
 
 
+def lacks_fields(up):
+    """The author of a task has typed no fields yet. A rule gives no verdict that rests on what such a task reads, cites or holds."""
+    from scaffold_plan import _rows
+    return not _rows(up["task"], "steps")
+
+
 def _hashable(number):
     from scaffold_plan import is_int
     return number if is_int(number) else None
@@ -472,6 +488,17 @@ def _plain(text, up):
     """A text with each fact that holds one text or number in place of its citation."""
     from scaffold_plan import _plain_text
     return _plain_text(text, up)
+
+
+def _spread(text, up):
+    """A command as `_plain` gives it, with the members of a list fact as words. `substitute` keeps a list that can move for the run, and here the list of today counts.
+    The citation of an empty list stays, as in `substitute`, so nobody takes the command for one without a path."""
+    import scaffold_plan as sp
+
+    def words(match):
+        value = (sp._cited(f"fact:{match[1]}", up, {}) or {}).get("value")
+        return " ".join(map(str, value)) if isinstance(value, list) and value else match[0]
+    return re.sub(r"(?<!\{)\{fact:([^{}]+)\}(?!\})", words, _plain(text, up))
 
 
 def _git(folder, *args, text=""):
@@ -527,6 +554,22 @@ def derive(spec, root, last_copy=None, notes=None, config=None):
     return errors
 
 
+# ---- the order of the tasks
+
+def edges(spec, *, root=None, shared=None):
+    """{task id: [{"task": the id of a producer, "cause": why}]} for each task of version 2 of a spec behind `derive`.
+
+    `shared` is a dict that the caller gives to each call which must not search the repository again.
+    """
+    from plan_edges import causes_of, producers_of
+    from scaffold_plan import _found_config
+    if not isinstance(spec, dict) or not _has_version_2(spec):
+        return {}
+    root = Path(os.path.abspath(root or "."))
+    config = _found_config(root)
+    return producers_of(causes_of(spec, list(_walk(spec, config, root, shared)), root, config))
+
+
 # ---- sizes
 
 def price(spec, session, task, *, root=None):
@@ -540,13 +583,9 @@ def price(spec, session, task, *, root=None):
     return estimate(spec, list(_walk(spec, config, root)), task, root, config)
 
 
-ASSUMED_LINE = 60  # the bytes of a line when no file of the same kind stands on the disk
-LINES_RE = re.compile(r"(-?\d{1,9}) lines?(?: like (\S.*))?")
-NOTED_RE = re.compile(r"(-?\d+) lines x (\d+(?:\.\d+)?) bytes")
-
-
 def size_after(spec, path, task, root=None, config=None):
     """The bytes of a file behind the work of a task. A task whose Recovery row reads COMPLETE adds nothing, because the disk shows its work."""
+    from plan_sizes import _sizes
     root = Path(os.path.abspath(root or "."))
     size = _sizes(list(_walk(spec, config, root)), path, task, root, config)
     return None if size is None else round(size[0])
@@ -555,6 +594,7 @@ def size_after(spec, path, task, root=None, config=None):
 def ceiling(spec, output, root=None, config=None):
     """(number, unit) of the first limit that applies: the `cap`, the warning limit of one read, or the size before the task with its growth and a quarter more."""
     import scaffold_plan as sp
+    from plan_sizes import _sizes
     from read_limits import READ_TOKEN_WARN, bytes_per_token, content_class_for_path
     root = Path(os.path.abspath(root or "."))
     tasks = list(_walk(spec, config, root))
@@ -573,163 +613,6 @@ def ceiling(spec, output, root=None, config=None):
     before = _sizes(tasks, output["moved_from"] if moved else output["path"], up["task"], root, config, before=True)[0]
     before = 0 if output.get("action") == "create" else before
     return round(after + abs(after - before) / 4), "bytes"
-
-
-def _sizes(tasks, path, task, root, config, before=False):
-    """(bytes, lines) of a file behind the work of a task, or `before` it. None: the walk holds no such task. `task` is the object or the id."""
-    import scaffold_plan as sp
-    rows = [(up, up["task"]) for kind, _at, up in tasks if kind == "task"]
-    own = next((up for up, row in rows if row is task or (isinstance(task, str) and sp._numbered_id(up, row) == task)), None)
-    if own is None:
-        return None
-    key = sp._file_key(_plain(path, own), own)
-    size = _disk_size(root / key)
-    for up, row in rows:
-        if before and row is own["task"]:
-            break
-        name = sp._numbered_id(up, row)
-        if not any(act.done for act in up["site"].acts if act.task == name):
-            size = _behind(size, key, up, row, tasks, root, config)
-        if row is own["task"]:
-            break
-    return size
-
-
-def _disk_size(path):
-    data = path.read_bytes() if path.is_file() else b""
-    return len(data), len(data.splitlines())
-
-
-def _behind(size, key, up, task, tasks, root, config):
-    """The size of a file behind one task."""
-    import scaffold_plan as sp
-    outputs = [out for out in sp._rows(task, "outputs") if sp._is_text(out.get("path"))]
-    if any(out.get("action") == "move" and sp._is_text(out.get("moved_from")) and sp._file_key(_plain(out["moved_from"], up), up) == key for out in outputs):
-        size = (0, 0)
-    for out in outputs:
-        if sp._file_key(_plain(out["path"], up), up) != key:
-            continue
-        if out.get("action") == "delete":
-            size = (0, 0)
-            continue
-        size = _size_before(out, up, task, tasks, root, config, size)
-        grown = _growth(out, up, task, tasks, root, config, size)
-        size = tuple(max(one + more, 0) for one, more in zip(size, grown[:2], strict=True)) if grown else size
-        size = size if size[0] >= 1 else (0, 0)  # a file without bytes has no lines
-    return size
-
-
-def _size_before(out, up, task, tasks, root, config, size=None):
-    """(bytes, lines) from which an output grows: nothing for a new file, and the size of the old path for a moved one."""
-    from scaffold_plan import _is_text
-    if out.get("action") == "create":
-        return 0, 0
-    if out.get("action") == "move" and _is_text(out.get("moved_from")):
-        return _sizes(tasks, out["moved_from"], task, root, config, before=True)
-    return _sizes(tasks, out["path"], task, root, config, before=True) if size is None else size
-
-
-def _growth(out, up, task, tasks, root, config, size=None):
-    """(bytes, lines, where the number comes from) that a task adds to an output, or None when nobody can measure it."""
-    import scaffold_plan as sp
-    adds, size = out.get("adds_bytes"), _size_before(out, up, task, tasks, root, config, size)
-    lines, (factor, source) = LINES_RE.fullmatch(adds.strip()) if sp._is_text(adds) else None, sp._share_of(out)
-    if sp.is_int(adds):
-        noted = NOTED_RE.search(str(out.get("size_from")))
-        return adds, int(noted[1]) if noted else adds / _mean_line(out, None, up, task, tasks, root, config, size)[0], out.get("size_from")
-    if lines:
-        mean, told = _mean_line(out, lines[2], up, task, tasks, root, config, size)
-        return int(lines[1]) * mean, int(lines[1]), f"{lines[1]} lines x {round(mean, 1):g} bytes, {told}"
-    if factor is None:
-        return None
-    key = sp._file_key(_plain(out["path"], up), up)
-    if source == "reads":
-        found = [_read_size(read, up, task, tasks, root, config) for step in sp._rows(task, "steps") for read in sp._rows(step, "reads")
-                 if sp._is_text(read.get("path")) and read.get("use") in (None, "copy")]
-        names = ", ".join(dict.fromkeys(_told(row[2], up, root, config) for row in found))
-        whole = tuple(sum(row[k] for row in dict.fromkeys(found)) for k in (0, 1))
-        told = f"{factor:g} x {round(whole[0])} bytes, the size of {names}"
-    elif sp._file_key(_plain(source, up), up) == key and out.get("action") != "create":
-        whole, factor = size, factor - 1 if factor >= 0 else factor
-        told = f"{factor:g} x {round(size[0])} bytes, the size of {_told(source, up, root, config)}"
-    else:
-        whole = _sizes(tasks, _plain(source, up), task, root, config, before=True)
-        told = f"{factor:g} x {round(whole[0])} bytes, the size of {_told(source, up, root, config)}"
-    return (factor * whole[0], factor * whole[1], told) if whole[0] else None
-
-
-def _read_size(read, up, task, tasks, root, config):
-    """(bytes, lines, path, part) of what a step reads: the section below a heading, or else the whole file."""
-    import scaffold_plan as sp
-    from plan_change_rules import _headings
-    path, part = _plain(read["path"], up), str(read.get("part") or "")
-    full, size = root / sp._file_key(path, up), _sizes(tasks, path, task, root, config, before=True)
-    wanted = _headings([part.strip()], ())
-    if wanted and full.is_file():
-        rows = full.read_bytes().splitlines(keepends=True)
-        lines = [row.decode("utf-8", errors="replace").lstrip("\ufeff").rstrip("\r\n") for row in rows]
-        titles = _headings(lines, sp.fenced_lines(lines))
-        start = next((title for title in titles if title[1:] == wanted[0][1:]), None)
-        if start:
-            end = next((k for k, level, _words in titles if k > start[0] and level <= start[1]), len(rows))
-            return sum(map(len, rows[start[0]:end])), end - start[0], path, part
-    return *size, path, "" if size[0] else part
-
-
-# A path that the lint of `size_from` cannot read as one word, and one that it takes for a file.
-UNREAD_RE = re.compile(r"[\s\"'`;|&<>(),={}*?]|[:.]$")
-FILE_WORD_RE = re.compile(r"\w/|/\w|\.[A-Za-z]\w*$")
-
-
-def _all_files(up, root, config):
-    """The names of all files of the project, read once for each walk."""
-    if "" not in up["measured"]:
-        up["measured"][""] = sorted(_files(config, root))
-    return up["measured"][""]
-
-
-def _example(names, up):
-    """The first file whose name the lint reads and that no earlier task removes, or None."""
-    from scaffold_plan import _lost
-    return next((name for name in names if not UNREAD_RE.search(name) and FILE_WORD_RE.search(name) and not _lost(name, up["before"], up)), None)
-
-
-def _told(path, up, root, config):
-    """A path in words from which the lint of `size_from` reads a place: `./` in front of a plain name, and the folder behind a name with a blank."""
-    text = path.replace("\\", "/")
-    if not UNREAD_RE.search(text):
-        return path if FILE_WORD_RE.search(text) else f"./{text}"
-    folder = text.rpartition("/")[0]
-    while UNREAD_RE.search(folder):
-        folder = folder.rpartition("/")[0]
-    if folder:
-        return f"{path} below {folder}/"
-    other = _example(_all_files(up, root, config), up)
-    return f"{path} in the project of {other if FILE_WORD_RE.search(other) else f'./{other}'}" if other else path
-
-
-def _mean_line(out, like, up, task, tasks, root, config, size):
-    """(the mean bytes of a line, the words for its source): of a named file, of the file itself, or of the files with the same ending."""
-    import scaffold_plan as sp
-    path, source = _plain(out["path"], up), _plain(str(out.get("size_from") or ""), up)
-    noted = NOTED_RE.search(source)
-    if noted:
-        return float(noted[2]), source.partition(", ")[2]
-    if not like and size[1]:
-        return size[0] / size[1], f"the mean line of {_told(out['moved_from'] if out.get('action') == 'move' else path, up, root, config)}"
-    for name in [_plain(like, up)] if like else [word.rstrip(".:") for word in sp._words_of(source) if sp._is_path_word(word)]:
-        measured = _sizes(tasks, name, task, root, config, before=True)
-        if measured[1]:
-            return measured[0] / measured[1], f"the mean line of {_told(name, up, root, config)}"
-    ending, kept = os.path.splitext(path)[1], up["measured"]
-    if ending and ending not in kept:
-        kept[ending] = [(name, found) for name in _all_files(up, root, config) if name.endswith(ending) and (found := _disk_size(root / name))[1]]
-    sizes = [row for row in kept[ending] if row[0] != sp._file_key(path, up)] if ending else []
-    if sizes:
-        example = _example([name for name, _found in sizes], up)
-        return sum(found[0] for _name, found in sizes) / sum(found[1] for _name, found in sizes), (
-            f"the mean line of the {len(sizes)} files with the ending {ending}, {f'such as {example}' if example else f'for {_told(path, up, root, config)}'}")
-    return ASSUMED_LINE, f"an assumed line, because no file like {_told(path, up, root, config)} stands on the disk"
 
 
 # ---- a caller in `wired_at`
@@ -868,27 +751,36 @@ def substitute(text, spec, task=None, command=False, *, root=None):
 
 # ---- the shape of version 1
 
-def to_core(spec, root=None):
+def to_core(spec, root=None, *, shared=None):
     """A copy of a merged spec in the shape that the renderer knows: each session of version 2 has the keys of version 1.
 
     The texts keep their citations, and `substitute` writes the values. Without `root`, or for a file that does not exist yet, a
     row has the size 0. A key such as `mode` or `estimate_k` that the build writes later wins over the default here.
+    `shared` is the dict of `edges`.
     """
     import scaffold_plan as sp
     from plan_build import core_spec
+    from plan_edges import causes_of
+    from plan_order_rules import prerequisites
+    from scaffold_plan import _found_config
     core = core_spec(spec)
     if not isinstance(core, dict) or not _has_version_2(core):
         return core
+    config = _found_config(root) if root else None
+    folder = Path(os.path.abspath(root)) if root else None
+    tasks = list(_walk(spec, config, folder, shared))
+    before, causes = prerequisites(spec, tasks, folder, config), causes_of(spec, tasks, folder, config)
     first, abbrev = True, f"{spec.get('abbrev')}{'-META' if spec.get('meta') else ''}"
     for _at, sprint in _each(core, "sprints"):
         for _spot, session in _each(sprint, "sessions"):
             if version_of(core, session) == 2:
                 own = f"{abbrev}-{_session_id(sprint, session)}"
-                up, others = {"plan": core, "sprint": sprint, "session": session}, []
+                up = {"plan": core, "sprint": sprint, "session": session}
                 for _where, task in _each(session, "tasks"):
-                    others += _old_task(task, own, abbrev, {**up, "task": task}, root)
+                    _old_task(task, own, abbrev, {**up, "task": task}, root, causes.get(sp._numbered_id(up, task), ()))
+                _by_producers(session)
                 session.setdefault("mode", "DIRECT")
-                session.setdefault("prerequisite", "None (first session)" if first else ", ".join(dict.fromkeys(others)) or "None")
+                session.setdefault("prerequisite", "None (first session)" if first else before.get(_session_id(sprint, session)) or "None")
                 _keep(session, "session")
                 session.pop("spec_version", None)
             first = False
@@ -912,10 +804,26 @@ def _keep(obj, kind):
         del obj[key]
 
 
-def _old_task(task, own, abbrev, up, root):
-    """Give a task the keys of version 1, and return the ids of the other sessions that it depends on."""
+def _by_producers(session):
+    """Put each task of a session behind its producers. Tasks without such an order, and those of a cycle, keep their places."""
+    rows, placed = session.get("tasks"), []
+    rest = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    while rest:
+        waiting = {row.get("number") for row in rest if _hashable(row.get("number"))}
+        row = next((row for row in rest if not waiting & {name for name in row["depends_on"] if name != row.get("number")}), rest[0])
+        placed.append(row)
+        rest = [other for other in rest if other is not row]
+    if placed and len(placed) == len(rows):
+        session["tasks"] = placed
+
+
+def _old_task(task, own, abbrev, up, root, causes=()):
+    """Give a task the keys of version 1. An entry of `depends_on` that names a sprint becomes one entry for each of its sessions, and each
+    producer of the own session in `causes` becomes one entry too. A read of a list fact becomes one row for each of its files."""
     import scaffold_plan as sp
-    others, edges, rows = [], [], {}
+    from plan_edges import paths_of
+    from plan_order_rules import sessions_of_sprint
+    edges, rows = [], {}
     for edge in sp._rows(task, "depends_on"):
         name = str(edge.get("task")).strip()
         name = name if name.startswith(abbrev) else f"{abbrev}-{name}"
@@ -923,20 +831,23 @@ def _old_task(task, own, abbrev, up, root):
         if form and form[4] and name.startswith(f"{own}-"):
             edges.append(int(form[4]))
             continue
+        if form and form[1] == abbrev and not form[3] and (sessions := sessions_of_sprint(up["plan"], int(form[2]))):
+            edges += [f"cross-sprint: {abbrev}-S{sprint:02d}-{number:02d}" for sprint, number in sessions]
+            continue
         near = form and form[3] and name.startswith(own.rpartition("-")[0] + "-")
         edges.append(f"{'cross-session' if near else 'cross-sprint'}: {name}")
-        others.append(f"{form[1]}-S{form[2]}" + (f"-{form[3]}" if form[3] else "") if form else name)
+    edges += [int(cause.task.rpartition("-")[2]) for cause in causes if cause.task.rpartition("-")[0] == own]
+    edges = list(dict.fromkeys(edges))
     for step in sp._rows(task, "steps"):
         for read in sp._rows(step, "reads"):
-            if sp._is_text(read.get("path")):
-                rows.setdefault((_plain(read["path"], up), read.get("part")), []).append(read)
+            for path in paths_of(read["path"], up) if sp._is_text(read.get("path")) else ():
+                rows.setdefault((path, read.get("part")), []).append(read)
     task["required_context"] = [_context_row(path, part, reads, root) for (path, part), reads in rows.items()]
     task["depends_on"] = edges
     task["outputs"] = [_plain(out["path"], up) for out in sp._rows(task, "outputs") if sp._is_text(out.get("path"))]
     if not sp.is_number(task.get("estimate_k")):
         task["estimate_k"] = round(sum(row["tokens_k"] for row in task["required_context"]))
     _keep(task, "task")
-    return others
 
 
 def _context_row(path, part, reads, root):

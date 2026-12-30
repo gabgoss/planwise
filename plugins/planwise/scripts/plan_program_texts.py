@@ -34,7 +34,7 @@ import textwrap
 import warnings
 from pathlib import Path
 
-from plan_fields import _plain
+from plan_fields import _plain, _spread
 
 # ---- what a program prints
 
@@ -538,7 +538,7 @@ def _inline(search):
 def _tool_producer(search, places, up, task, check):
     """`tool: <program>` when a program of the command prints the text, or None."""
     import scaffold_plan as sp
-    command = _plain(check["command"], up)
+    command = _spread(check["command"], up)
     own = _programs(command, check, up, places)
     if hit := next((key for key in own if _prints(search, places, up, task, key)), None):
         return f"tool: {hit}", None
@@ -579,7 +579,7 @@ def _tool_fault(name, search, places, up, task, check, doubts):
     if _outside(name, up):
         return None
     runs = [check] if search.tools or not search.files else [run for step in sp._rows(task, "steps") for run in sp._rows(step, "runs") if sp._is_text(run.get("command"))]
-    started = [program for run in runs for program in _programs(_plain(run["command"], up), run, up, places)]
+    started = [program for run in runs for program in _programs(_spread(run["command"], up), run, up, places)]
     there = (places.root / key).is_file() or any(act.key == key and act.kind != "remove" for act in up["site"].acts)
     interprets = PYTHON_RE.fullmatch(name) is not None
     codes = [(INLINE, code, folders) for _program, code, folders in _inline(search)] if interprets else []

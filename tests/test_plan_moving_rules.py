@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import plan_fields as pf
+import plan_moving_rules as rules
 import scaffold_plan as sp
 import test_plan_fields as base
 from test_plan_fields import _commit, _lints, _one, _recovery
@@ -298,3 +299,40 @@ def test_the_message_names_a_form_that_the_lint_takes(sample):
         assert [error for error in base._lints(sample) if "next commit" in error or "open slot" in error] == []
     sample.spec["items"][1]["check"]["command"] = "git diff"
     _one([error for error in sample.derived()[1] if "next commit" in error], "plan.items[1].check: 'command'", "{fact:<id>}")
+
+
+@pytest.mark.parametrize("value", ["docs/index-notes.md", ["docs/index-notes.md"], ["docs/orchard-guide.md", "docs/index-notes.md"]], ids=["text", "list of one", "list"])
+def test_a_typed_count_over_the_files_of_a_fact_moves_as_over_a_typed_path(sample, value):
+    sample.spec["facts"].append({"id": "listed", "kind": "set" if isinstance(value, list) else "name", "value": value, "from": "assumption"})
+    _check(sample, "cat {fact:listed} | wc -l", "= 7")
+    _one(_moved(sample), "'expect' holds the typed 7", SECOND)
+    sample.spec["facts"][-1]["value"] = "docs/orchard-guide.md" if isinstance(value, str) else ["docs/orchard-guide.md"]
+    assert _moved(sample) == []
+
+
+def test_a_fact_whose_command_reads_the_files_of_a_list_moves_with_them(sample):
+    sample.spec["facts"].append({"id": "listed", "kind": "set", "value": ["docs/index-notes.md"], "from": "assumption"})
+    sample.spec["facts"].append({"id": "lines", "kind": "measured", "value": 3, "command": "cat {fact:listed} | wc -l", "counted": "lines of the notes"})
+    sample.report["steps"][0]["text"] = "Write {fact:lines} rows and {fact:row_limit} at most."
+
+    def drift():
+        return next(fact.get("on_drift") for fact in sample.derived()[0]["facts"] if fact["id"] == "lines")
+    assert drift() == "substitute"
+    sample.spec["facts"][-2]["value"] = ["docs/orchard-guide.md"]
+    assert drift() is None
+
+
+def test_a_commit_that_the_command_names_by_a_list_may_stand_in_the_result(sample):
+    sample.spec["facts"].append({"id": "listed", "kind": "set", "value": [FULL], "from": "assumption"})
+    for command, count in ((f"git rev-parse {FULL}", 0), ("git rev-parse {fact:listed}", 0), ("git rev-parse main", 1)):
+        _check(sample, command, f'has "{FULL}"')
+        assert len([error for error in sample.derived()[1] if "'expect' holds the commit" in error]) == count
+
+
+def test_the_folder_of_a_cd_is_a_look_only_for_a_caller_that_asks(sample):
+    up = list(pf._walk(sample.derived()[0], sample.config, sample.root))[1][2]
+
+    def keys(command, **more):
+        return [look.key for look in rules._looks(command, {"command": command}, up, **more) if look.key == "web"]
+    assert keys("cd web && npm run build") == [] and keys("cd web && npm run build", folders=True) == ["web"]
+    assert keys("cd web && cat app.js", folders=True) == keys("cd web && echo ok", folders=True) == keys("cd web", folders=True) == keys("cd web && git tag", folders=True) == []

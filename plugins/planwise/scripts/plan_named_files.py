@@ -266,7 +266,7 @@ def named_files(spec, config, root, tasks, errors, _notes):
     """Each file that a typed command reads has a name, and exists from its folder when the command runs."""
     import scaffold_plan as sp
     from lint_gate_checks_commands import _checkable_path
-    from plan_fields import _all_files
+    from plan_sizes import _all_files
     if not root:
         return
     rows = []

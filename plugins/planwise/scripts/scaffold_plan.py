@@ -186,8 +186,8 @@ Lint rules of version 2: a key that is missing while one of its conditions holds
 the condition); a key of version 1 (the error names what replaces it); a value that has not the
 form of its key; a word outside a closed list (the error prints the list); and a wrong entry of
 the config's `repos` list. A condition that only the author or a later check can decide is stored
-in the table and refuses nothing. The lint writes one value into the spec: each gate without the
-outcome `no answer` receives it. The config is the one --config names, or the one below the
+in the table and refuses nothing. The lint changes two things in the spec: each gate without the
+outcome `no answer` receives it, and an entry of `depends_on` that the fields explain goes. The config is the one --config names, or the one below the
 project root. With neither one, no rule on `repos`, on the plan folder or on the abbreviation runs.
   Write targets. A path of `outputs`, `untouched` or a `scratch` take that is a glob, prose or more
 than one path; `endings` on a file; `line_ends` with an action other than edit or move; a `freed_in`
@@ -257,6 +257,11 @@ of shell words and literals only, such as `test 12 -eq 12`. A check with `same a
 that claim. A check that expects `empty` or 0 may fail on `today` only when its files exist before the task.
 A criterion whose checks all expect `empty`, `not`, 0 or an upper limit owes a check that something is present. A task with an
 output owes a check of the kind `work` in a criterion that is no `report`. The second rule reads the kind that `derive` of `plan_fields.py` writes.
+  Searched texts. `searched_texts` of `plan_lint_rules.py` tests a check that searches a text: one without `literal_from`, which names the writer of the
+text, and one without `passes_on`, a line of correct output on which the pattern hits. `derive` of `plan_fields.py` fills both where it can.
+  Earlier states. `earlier_state` tests `base`, which is a commit, a fact or `copy in step <n>`, and a `git status` without `--porcelain`,
+`--untracked-files=all` or typed paths. `stored_values` tests a hash, a size or a count that a step stores before a later step writes the file.
+  Order. An entry of `depends_on` without `why`. When `edges` finds the order from the fields, `explained_order` drops the entry, and a NOTE line gives the cause.
   Dependencies. An entry of `dependencies` that lacks `plan`, `artifact`, `needs`, `command` or `expect`, whose `expect` has another form than
 that of a check, or whose `tasks` names no task of the plan. A `needs` with "and" or a comma gives a NOTE line that asks for one entry for each state.
   An old plan. In a plan of version 1 with a session of version 2, `facts` and `items` hold the rows of the new sessions, whose ids open
@@ -936,10 +941,11 @@ def _removes(run, name, up):
     """A command removes a folder itself, or one above it."""
     if not _is_text(run.get("command")):
         return False
+    from plan_fields import _spread
     task, powershell = up["task"], _is_powershell(run, up["task"])
     base = next((_plain_text(obj["folder"], up) for obj in (run, task) if _is_text(obj.get("folder"))), "")
     wanted = _file_key(_plain_text(name, up), up)
-    for part in _scan(_plain_text(run["command"], up), powershell).parts:
+    for part in _scan(_spread(run["command"], up), powershell).parts:
         program = (part.bare or [""])[0].lower()
         # A script in another language names the folder between quotes, as in `shutil.rmtree('work')`.
         words = [name for word in _listed(part.bare[1:]) for name in _members(word)] if program in DELETERS else [
@@ -1397,15 +1403,17 @@ def _found_config(root):
     return load_render_config(config_loader.find_config_upward(Path(root), stop_at=Path(root)))
 
 
-def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=None, notes=None, design_parts=False):
+def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=None, notes=None, design_parts=False, *, shared=None):
     """Return a list of error strings; an empty list means the spec obeys the schema of its version.
 
     `config` is the loaded project config. Without it a version 2 spec reads the config below `project_root`.
     With neither one, the rules that need the config do not run. Without `project_root` no version 2 rule
     looks for a file on disk. `notes` is a list that receives each line that is no error. With `design_parts` a
     design part that no item and no change names is an error. Set it when the spec holds the changes of all tasks.
+    `shared` is the dict that a build also gives to `resolve`, `edges` and `to_core` of `plan_fields.py`, so one index serves them all.
 
-    The lint writes one value into the spec: the outcome `no answer` of each version 2 gate that has none.
+    The lint changes two things in the spec. Each version 2 gate without the outcome `no answer` receives it, and each entry of
+    `depends_on` that `edges` of `plan_fields.py` finds itself goes, with a line in `notes`.
     """
     errors, site = [], None
     version = _version(spec, 1, "plan", errors)
@@ -1420,7 +1428,7 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
             config = _found_config(project_root)
         _lint_repos(config, errors)
         site = Site(Path(project_root) if project_root else None, _plan_folder(spec, config), [])
-    up = {"config": config, "notes": notes, "design_parts": design_parts, "texts": {}}
+    up = {"config": config, "notes": notes, "design_parts": design_parts, "texts": {}, "search": shared}
     root = Path(project_root) if project_root else Path.cwd()
     opt = optional_headings(templates_dir)
     # The merged spec of an old plan holds the facts and items of its new sessions.
@@ -1498,7 +1506,9 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
 
 
 def _lint_tasks(tasks, ew, opt, root, errors, version, up):
+    from plan_lint_rules import drop_order, explained_order
     seen, task_numbers = set(), set()
+    explained = explained_order(tasks, ew, up) if version == 2 else []
     task_files, statuses = _on_disk(up["folder"], NUMBERED_TASK_RE), _recovery_statuses(up["folder"])
     for ti, t in enumerate(tasks):
         tw = f"{ew}.task[{ti}]"
@@ -1570,6 +1580,8 @@ def _lint_tasks(tasks, ew, opt, root, errors, version, up):
                 _lint_rc_row(row, f"{tw}.required_context[{ri}]", root, errors)
             if len(errors) == found:
                 _lint_cross_sprint_refs(t, tw, errors)
+    if explained:
+        drop_order(explained, up["notes"])
 
 
 def _lint_changes(task, where, errors, up):
@@ -4420,10 +4432,13 @@ def _lint_executed(task, where, errors, up):
 
 def _lint_criteria(task, where, errors, up):
     """The criteria of a version 2 task: the evidence of each check, the full lists and the accepted endings."""
+    from plan_lint_rules import earlier_state, searched_texts, stored_values
     up = {**up, "task": task}
     for at, criterion in _located(task, "criteria", where):
         for spot, check in _located(criterion, "checks", at):
             _lint_check(check, spot, errors, up, criterion)
+            searched_texts(check, spot, errors, up)
+            earlier_state(check, spot, errors, {**up, "criterion": criterion})
         _lint_members(criterion, at, errors, up)
         _lint_endings(criterion, at, errors, up)
         if _is_text(criterion.get("static_because")) and len(criterion["static_because"].split()) < 2:
@@ -4439,6 +4454,7 @@ def _lint_criteria(task, where, errors, up):
         errors.append(f"{where}: each check of the task passes on the tree that the task receives, so its gates pass with no work done. Add a check "
                       "with `fails_on: today`, in a criterion that is no `report`")
     _lint_executed(task, where, errors, up)
+    stored_values(task, where, errors, up)
     for at, change in _located(task, "changes", where):
         own = _own_evidence(change["keeps_from"], task, up) if _is_text(change.get("keeps_from")) else None
         if own:

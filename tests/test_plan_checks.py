@@ -465,3 +465,19 @@ def test_a_large_file_without_an_entry_is_reported_on_a_built_plan_too(root):
 
 def test_the_list_holds_nine_checks():
     assert {"lost-part", "growth-cap"} < {row["id"] for row in pc.CHECKS} and len(pc.CHECKS) == 9
+
+
+def test_a_command_over_a_list_and_the_same_command_with_its_files_run_one_command(root):
+    files = {"id": "files", "kind": "set", "value": ["docs/ledger.md", "docs/notes.md"], "from": "assumption"}
+    typed = fact("typed", "cat docs/ledger.md docs/notes.md | wc -l")
+    told = one(run(tree([{}], facts=[files, typed, fact("listed", "cat {fact:files} | wc -l")]), root, "doubles"), "ERROR", "the fact typed, the fact listed run one command")
+    assert told["command"] == "cat {fact:files} | wc -l"
+    assert run(tree([{}], facts=[{**files, "value": ["docs/ledger.md"]}, typed, fact("listed", "cat {fact:files} | wc -l")]), root, "doubles") == []
+
+
+def test_two_gates_over_the_files_of_a_list_share_their_exemption(root):
+    files = {"id": "files", "kind": "set", "value": ["docs/ledger.md", "docs/notes.md"], "from": "assumption"}
+    for path in ("docs/notes.md", "{fact:files}"):
+        found = run(tree([{"criteria": [gate(f"python tools/check.py {path}", "The ledger holds no table.")]}, {"criteria": [gate("python tools/check.py docs/notes.md")]}],
+                         facts=[files]), root)
+        assert [row for row in found if "The ledger holds no table." in row["message"]]

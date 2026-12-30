@@ -33,14 +33,17 @@ import re
 from collections import namedtuple
 from pathlib import Path
 
-from plan_fields import CITATION_RE, _each, _objects, _plain, version_of
+from plan_fields import CITATION_RE, _each, _objects, _plain, _spread, version_of
 
 # One write of a task: `new` for a file that comes or goes, `edit` for one that stays. A series has the kind `number` and its name as the key.
 Write = namedtuple("Write", "task key kind")
-# What a command reads: a path, whether only the names count, whether the folders below count, whether a search reads it, and the pattern of the names.
-Look = namedtuple("Look", "key names deep search form", defaults=(None,))
+# What a command reads: a path, whether only the names count, whether the folders below count, whether a search reads it, the pattern of the names,
+# and the place of the command in its text.
+Look = namedtuple("Look", "key names deep search form part", defaults=(None, None))
 DRIFT_RE = re.compile(r"(substitute|halt|pinned)\b(?:\s+because\s+(\S.*))?.*", re.DOTALL)
 LISTERS = {"ls", "dir", "find", "tree", "get-childitem", "gci"}
+# Programs beside the settings of a shell whose paths say nothing about what another program of the line opens.
+IDLE = {"pwd", "mkdir", "md", "rm", "rmdir", "touch", "chmod", "sleep", "date"}
 SERIES_RE = re.compile(r"\b(?:next|free|highest|last|max|ids?|numbers?)\b", re.IGNORECASE)
 NO_NAME = {"the", "of", "a", "an", "id", "number", "serie", "next", "free", "in", "for"}
 NUMBER_RE = re.compile(r"\s*(=|>=|<=)\s*(-?\d+(?:\.\d+)?)\s*")
@@ -98,13 +101,32 @@ def _writes(around):
 
 # ---- what a command reads
 
-def _looks(command, row, up):
-    """Each `Look` of a command. `up["task"]` gives its folder and its shell."""
+BUILD_VERBS = {"build", "test", "compile", "bundle"}
+NO_BUILDERS = {"git", "gh", "echo", "printf", "cd", "which", "mkdir", "rmdir", "touch", "rm", "mv", "cp", "ls", "cat", "head", "tail", "wc", "diff", "tar", "zip", "find", "grep", "rg", "chmod", "stat"}
+
+
+def _builds(words):
+    """A program builds, tests or runs the project of its folder, and does not only tell about itself."""
+    from plan_take_rules import WHOLE_TREE, _name, _program_words
+    words = _program_words(list(map(str, words)))
+    verbs = WHOLE_TREE.get(_name(words)) or ((("build",), ("compose",)) if _name(words) == "docker" else ())
+    if {"--version", "--help"} & set(words) or (verbs != ((),) and re.fullmatch(r"-[vVh]|version|help", " ".join(words[1:]))):
+        return False
+    if verbs:
+        return _name(words) != "docker" or tuple(words[1:2]) in verbs
+    # The front end tools say what they do in the first word behind the program, as in `vite build` and `npx playwright test`.
+    words = words[1:] if _name(words) in ("npx", "bunx", "pnpx") else words
+    return _name(words) in BUILD_VERBS or (len(words) > 1 and _name(words) not in NO_BUILDERS and words[1].lstrip("-") in BUILD_VERBS)
+
+
+def _looks(command, row, up, *, folders=False):
+    """Each `Look` of a command. `up["task"]` gives its folder and its shell. With `folders` the folder of a `cd` counts too when a program builds or tests in it
+    and no command of the line names a path, because nobody knows which of its files this program opens."""
     import scaffold_plan as sp
-    from plan_derive_rules import _whole_tree
     from plan_output_rules import _folder, _name_of, _operands, _parts, _words_of
-    found, base = [], _folder(row, up)
-    for part in _parts(command, up, row):
+    from plan_take_rules import SETTINGS, _whole_tree
+    found, base, entered, inside, is_named = [], _folder(row, up), False, [], False
+    for k, part in enumerate(_parts(command, up, row)):
         words = sp._listed(_words_of(part))
         program, folder, names, deep, search, form = _name_of(words), sp._in_folder(base, part.folder), False, True, False, None
         if words[:2] == ["git", "grep"] or program in sp._SEARCHES:
@@ -127,15 +149,20 @@ def _looks(command, row, up):
         elif words and program not in ("echo", "printf", "cd") and _whole_tree(list(map(str, words)), []):
             paths = ["."]
         else:
-            paths = [word.partition("=")[2] if word.startswith("-") else word for word in words] if program not in ("echo", "printf") else []
+            paths = [word.partition("=")[2] if word.startswith("-") else word for word in words] if program not in ("echo", "printf", "cd", "pushd", "popd") else []
         paths = [name for word in paths if word for name in sp._members(word)] if words else []
+        entered = entered or program in ("cd", "pushd")
+        if words and program not in SETTINGS | IDLE | {"tee"}:
+            inside += [folder] if entered and part.folder and _builds(words) else []
+            is_named = is_named or any(sign == "<" for sign, _target in part.redirects) or any(
+                sp._is_path_word(word) for word in (paths if names or search else words[1:]) if not word.startswith("-"))
         for path in [*paths, *(target for sign, target in part.redirects if sign == "<")]:
             text = str(path).split("::")[0]
             if text and not re.search(r"[\s'\"]", text):
                 key = sp._file_key(sp._in_folder(folder, text), up)
                 # A star of git goes through the folders.
-                found.append(Look(re.sub(r"\*+", "**", key) if program == "git" else key, names, deep, search, form))
-    return found
+                found.append(Look(re.sub(r"\*+", "**", key) if program == "git" else key, names, deep, search, form, k))
+    return found + [Look(key, False, True, False) for key in dict.fromkeys(sp._file_key(folder, up) for folder in inside) if folders and not is_named]
 
 
 def _touches(look, write, root):
@@ -263,7 +290,7 @@ def _typed_values(row, where, up, writes, moving, root, errors):
     behind = [name for ref in cited for name in moving.get((id(task) if ref.startswith("claim:") else None, ref), ())]
     movers = {name: number for name, number in _movers({**row, "counted": None}, command, up, writes, root).items() if name != sp._numbered_id(up, task)}
     searches = any(look.search for look in _looks(command, row, up))
-    typed = _plain(command, up)
+    typed = _spread(command, up)
     for text in texts:
         number, quoted = NUMBER_RE.fullmatch(text), re.fullmatch(r'\s*(?:has|not)\s+"(.*)"\s*', text, re.DOTALL)
         words = CITATION_RE.sub("", quoted[1]) if quoted else ""

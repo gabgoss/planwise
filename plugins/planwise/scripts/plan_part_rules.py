@@ -3,6 +3,8 @@
 
 * `find_part(source, part, literal=False)`: the places of a part as a list of `(first line, last line)`, counted from 1. `source` is the
   path of a file, or a list of the texts that an earlier task promises, and then the numbers count these texts. No hit gives an empty list.
+* `part_span(path, part)`: the lines that a reader of a part takes in as `(first line, last line)`, or None. A heading has its section, a symbol the block that
+  it defines, and other words the paragraph around them, or the lines up to the bracket that closes the one that they open.
 * `PartFinder(spec, root, tasks).look(path, part, up)`: a `Look` at the file that a task finds: the file of today, read at its old path when
   an earlier task moves it, and the parts that the task and the earlier ones promise in `holds`, `new` and `keeps`.
 * `lost_parts(spec, config, root, tasks)`: `(place in the spec, message)` for each part at fault. `tasks` is the walk of `plan_fields.py`.
@@ -24,7 +26,7 @@ What the rule tests: `part` of a read, a source and an item, `old` of a change, 
 `convention` and in `cases[].test`. A part below `{plugin_root}` stands in the installed plugin, and also in the copy that the task edits.
 
 What it cannot see: an outcome that skips a file in other words; a test in a file that its own task or a later one writes, because the case itself says that this test is new; a file that
-a task of version 1 writes; a method that a class inherits; and a list entry that goes on behind an empty line.
+a task of version 1 writes; a method that a class inherits; the rest of a block behind a text whose lines start further left; and a list entry that goes on behind an empty line.
 """
 
 from __future__ import annotations
@@ -97,6 +99,62 @@ def find_part(source, part, literal=False):
     return [(k, k) for k, text in enumerate(source, 1) if _promises(text, part, literal)]
 
 
+def part_span(path, part):
+    """(first line, last line) of what a reader of a part takes in, for the first place of the part. None: nobody finds it, or it is the column of a sheet."""
+    from markdown_parser import fenced_lines
+    from plan_change_rules import HEADING_FILES, _headings
+    path = Path(path)
+    lines, marked = text_lines(path) or [], path.suffix.lower() in HEADING_FILES
+    words, quoted, hits = _found(lines, part, marked, path.stem)
+    if not hits or path.suffix.lower() in (".csv", ".tsv"):
+        return None
+    first, last = hits[0]
+    titles = _headings(lines, fenced_lines(lines)) if marked else []
+    if title := next((title for title in titles if title[0] + 1 == first), None):
+        return _section(title, titles, lines)
+    form = SYMBOL_RE.fullmatch(words) if not quoted else None
+    if form and _defined_at(lines[first - 1:first], re.split(r"::|\.", form[1])[-1]):
+        last = max(_block(lines, first - 1), first - 1 + (_closed_at(lines[first - 1:], lines[first - 1].strip()) or 0))
+        if path.suffix.lower() in (".yml", ".yaml") and not lines[first - 1].lstrip().startswith("- "):  # the entries of a list can stand as deep as its key
+            depth = _depth(lines[first - 1])
+            last = next((k for k in range(first, len(lines)) if lines[k].strip() and _depth(lines[k]) <= depth
+                         and not (_depth(lines[k]) == depth and lines[k].lstrip().startswith("- "))), len(lines))
+        while not lines[last - 1].strip():
+            last -= 1
+        return first, last
+    if end := _closed_at(lines[first - 1:], words):
+        return first, first - 1 + end
+    while first > 1 and lines[first - 2].strip():
+        first -= 1
+    while last < len(lines) and lines[last].strip():
+        last += 1
+    return first, last
+
+
+def _closed_at(lines, words):
+    """The number of the line with the bracket that closes the first one which these words leave open, or None. A bracket in a quoted text does not count."""
+    def brackets(text):
+        return [m for m in re.finditer(r"\"(?:\\.|[^\"\\\n])*\"|(?<!\w)'(?:\\.|[^'\\\n])*'|[\[\](){}]", text) if len(m[0]) == 1]
+
+    waiting = []
+    for m in brackets(words):
+        if m[0] in "[({":
+            waiting.append(m[0])
+        elif waiting:
+            waiting.pop()
+    text = "\n".join(lines)
+    start = re.search(words_form(words), text) if waiting else None
+    if not start:
+        return None
+    opens, depth = waiting[0], waiting.count(waiting[0])
+    closes = {"[": "]", "(": ")", "{": "}"}[opens]
+    for m in brackets(text[start.end():]):
+        depth += (m[0] == opens) - (m[0] == closes)
+        if not depth:
+            return text.count("\n", 0, start.end() + m.start()) + 1
+    return None
+
+
 def _promises(text, part, literal):
     """A promised text holds the part, or a part in free words, such as `the Owner column`, names the promised one."""
     from plan_change_rules import _headings
@@ -122,8 +180,13 @@ def _spellings(part, literal):
             yield (QUOTED_RE.fullmatch(bare) or [None, bare])[1], bool(QUOTED_RE.fullmatch(bare))
 
 
+def _found(lines, part, marked, stem, literal=False):
+    """(the words, whether quotes stood around them, their places) for the first way to read a part that has a hit."""
+    return next(((words, quoted, hits) for words, quoted in _spellings(part, literal) if (hits := _search(lines, words, quoted, marked, stem))), ("", False, []))
+
+
 def _places(lines, part, marked, stem, literal=False):
-    return next((hits for words, quoted in _spellings(part, literal) if (hits := _search(lines, words, quoted, marked, stem))), [])
+    return _found(lines, part, marked, stem, literal)[2]
 
 
 def _search(lines, words, quoted, marked, stem):

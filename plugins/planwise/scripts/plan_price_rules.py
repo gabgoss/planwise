@@ -4,8 +4,9 @@
 `ADDENDS` lists them in their order. Each one takes the task behind its walk and returns tokens:
 
 * reads: what the runner takes into its context, each row once. A row is a file or one part of it in `steps[].reads`, a file that a check
-  with a `method` opens, and the task file. A row that every step only searches, runs or copies costs nothing. A file has the size that the
-  tasks before this one give it. A folder costs the number of its files times their mean size. Its number stands in the fact that `names_from`
+  with a `method` opens, and the task file. A list fact in a path gives one row for each member. A row that every step only searches, runs or copies costs nothing. A part costs its own lines
+  in the file of today, by `part_span` of `plan_part_rules.py`, and the whole file when nobody finds it. A file has the size that the tasks before this one give it.
+  A folder costs the number of its files times their mean size. Its number stands in the fact that `names_from`
   of the output names, or that the path cites. Without a number there the files on the disk count. An output that edits the files of such a
   folder costs the same without a row, because its runner opens each file.
 * rules: each rule file below `.claude/rules/` whose `paths` match a file that the runner opens, an output or the task file, once. A read that
@@ -30,7 +31,9 @@ import json
 import posixpath
 import re
 
-from plan_fields import CITATION_RE, _all_files, _growth, _plain, _read_size
+from plan_edges import paths_of
+from plan_fields import CITATION_RE, _plain, _spread
+from plan_sizes import _all_files, _growth, _read_size
 
 
 def _tokens(size, path, agent):
@@ -83,8 +86,8 @@ def _reads(_spec, up, task, tasks, root, config, agent):
         if sp._is_text(out.get("path")) and sp._is_text(out.get("names_from")):
             folders[sp._file_key(_plain(out["path"], up), up)] = out
     for read in _given_reads(task):
-        key = sp._file_key(_plain(read["path"], up), up)
-        rows.setdefault((key, " ".join(str(read.get("part") or "").split())), []).append(read)
+        for path in paths_of(read["path"], up):
+            rows.setdefault((sp._file_key(path, up), " ".join(str(read.get("part") or "").split())), []).append(read)
     seen = {key for key, _part in rows}
     for key, out in folders.items():
         if key not in seen and out.get("action") == "edit":
@@ -135,7 +138,7 @@ def _rules(spec, up, task, _tasks, root, config, _agent):
     if not scopes:
         return 0
     outputs = [out for out in sp._rows(task, "outputs") if sp._is_text(out.get("path")) and out.get("action") != "delete" and not sp._has(out, "made_by")]
-    paths = [(read["path"], ()) for read in _given_reads(task) if not sp._has(read, "use")]
+    paths = [(path, ()) for read in _given_reads(task) if not sp._has(read, "use") for path in paths_of(read["path"], up)]
     paths += [(path, tuple(sp._spec_strings(out.get("endings")))) for out in outputs for path in (out["path"], *sp._split_paths(out))]
     names = {posixpath.join(posixpath.dirname(posixpath.dirname(sp._file_key("Outputs/x", up))), f"{sp._numbered_id(up, task)}-{task.get('agent')}-{task.get('name')}.md")}
     for path, endings in paths:
@@ -160,7 +163,7 @@ def _on_code(check, task, up):
     """A command tests code: it names a code file of the task in `command` or `proves`, or it names no output and the task writes code."""
     import scaffold_plan as sp
     outputs = [out for out in sp._rows(task, "outputs") if sp._is_text(out.get("path")) and out.get("action") != "delete" and not sp._has(out, "made_by")]
-    said = _plain("\n".join([str(check.get("command")), *sp._spec_strings(check.get("proves"))]), up).replace("\\", "/")
+    said = _spread("\n".join([str(check.get("command")), *sp._spec_strings(check.get("proves"))]), up).replace("\\", "/")
     named = [out for out in outputs if posixpath.normpath(_plain(out["path"], up).replace("\\", "/")) in said]
     return sp._is_text(check.get("command")) and any("code" in sp.file_kinds(out) for out in named or outputs)
 

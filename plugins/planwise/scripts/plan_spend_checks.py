@@ -64,6 +64,15 @@ def _parts(command, up):
     return parts(command.text, up, command.row)
 
 
+def _as_typed(text, command):
+    """A part of a command for a message: the citation of each list in place of its members."""
+    for cited in dict.fromkeys(form[0] for form in pf.CITATION_RE.finditer(command.text)):
+        members = pf._spread(cited, command.up)
+        if members and pf._plain(cited, command.up) == cited:
+            text = re.sub(rf"(?<!\S){re.escape(members)}(?!\S)", lambda _form, cited=cited: cited, text)
+    return text
+
+
 def _spent(command):
     """The first text of a command that matches a pattern where it counts, or None."""
     from scaffold_plan import _script_of
@@ -115,7 +124,7 @@ def _hidden_spend(plan):
         files = _spent_in(reach, _reached(reach, command)) if not direct else []
         if not direct and not files:
             continue
-        told = f"holds `{direct}`" if direct else f"starts {_listed(files)}, which calls a paid program or service"
+        told = f"holds `{_as_typed(direct, command)}`" if direct else f"starts {_listed(files)}, which calls a paid program or service"
         if runs:
             yield _at(plan, command, f"the rehearsal {told}, and it has the text of the paid run itself, so it is not free. Give it another text, such as one with "
                       "`--dry-run`", severity=SEVERITY_ERROR)
@@ -128,7 +137,7 @@ def _hidden_spend(plan):
 def _reached(reach, command):
     from plan_output_rules import _folder
     from scaffold_plan import _is_powershell
-    return reach.all(pf._plain(command.text, command.up), _folder(command.row, command.up), _is_powershell(command.row, command.up["task"]))
+    return reach.all(pf._spread(command.text, command.up), _folder(command.row, command.up), _is_powershell(command.row, command.up["task"]))
 
 
 def _listed(names):
@@ -351,7 +360,7 @@ def _hidden_write(plan):
         if not told and not effect:
             changed = next((f"{name} {' '.join(rest)}" for part in _parts(command, up) for program, rest in _started(part) for name, pattern in HOME_PROGRAMS
                             if _base(program) == name and pattern.match(" ".join(rest))), None)
-            told = f"changes the settings of the user by `{changed}`" if changed else None
+            told = f"changes the settings of the user by `{_as_typed(changed, command)}`" if changed else None
         if not told and not effect:
             covered = [row["name"].replace("\\", "/").rstrip("/") for row in _rows(task, "takes") if row.get("kind") == "scratch" and _is_text(row.get("name"))]
             flag = _flag_of(command.text)
@@ -445,7 +454,7 @@ def _denied_command(plan):
     for command in plan.commands:
         task, tool = command.up["task"], "PowerShell" if _is_powershell(command.row, command.up["task"]) else "Bash"
         parts = [part for part in _parts(command, command.up) if part.bare]
-        whole = [pf._plain(command.text, command.up).strip()] if len(parts) == 1 else []
+        whole = [pf._spread(command.text, command.up).strip()] if len(parts) == 1 else []
         spelled = [(part, {*whole, " ".join(part.words), " ".join(part.typed)}) for part in parts]
         refused = next(((rule, shown) for part, texts in spelled for rule, shown in deny if _matches(rule, tool, {*texts, " ".join(_words_of(part))})), None)
         if refused:
@@ -459,7 +468,7 @@ def _denied_command(plan):
             part.words[:1] == part.bare[:1] and (part.bare[0] in UNASKED or (part.bare[0] in ALLOWED_EXECUTABLES and _argv_refusal(list(map(str, part.bare))) is None)))
             and not any(_matches(rule, tool, texts) for rule in allow)), None)
         if asked:
-            yield _at(plan, command, f"no entry of permissions.allow matches `{' '.join(asked.words)}`, and nobody answers the question of the host for a runner. Add an entry such as "
+            yield _at(plan, command, f"no entry of permissions.allow matches `{_as_typed(' '.join(asked.words), command)}`, and nobody answers the question of the host for a runner. Add an entry such as "
                       f"`{tool}({' '.join(asked.words[:len(asked.words) - len(asked.bare) + min(2, len(asked.bare))])} *)` to .claude/settings.json")
 
 
