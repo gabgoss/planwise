@@ -176,7 +176,7 @@ A refusal that starts `agent guard:` is another case. The prompt did not name th
 The review stands before the filing step, so that the session files its own candidates and the gaps of the review in one pass, before `--admit`. Four rules replace or extend the procedure:
 
 1. **Never run it twice.** When `--enter` printed `Filing: done`, the review ran before the stop. Skip the step, and keep its Summary line.
-2. **Count the free slots**, and pass them to `check` as `--free-slots <n>`. The number is the smaller of these two figures, and never below 0. Leave out each label that starts `release-review-`:
+2. **Count the free slots**, and pass them to `check` as `--free-slots <n>`. The number is the smaller of these two figures, and never below 0. Leave out each label that starts `release-review-`, and each label of this attempt's file that starts `loop-candidate-`. A gap goes before a loop candidate, and heading "Filing" of `handlers/run-Part-2-AutoRun.md` takes loop blocks out until the count fits:
    - 8 minus the count of `label:` lines in all candidates files of this session. An item that an earlier attempt filed still counts against the session.
    - `max_items` minus `items_filed`, minus the `label:` lines of this attempt's candidates file, minus 1. Take both values from `record` in the JSON line of `auto_run.py --status --run <run-id>`. Leave this figure out when `max_items` is 0. One slot stays free, because `--enter` stops a run that has reached its item cap, also when the plan is complete.
 

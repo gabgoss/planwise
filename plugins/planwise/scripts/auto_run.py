@@ -19,9 +19,12 @@ single-line JSON object:
                     attempt, or resolve the next session and open a new attempt
                     with a backlog snapshot. Issues the owner token
                     `auto-run:<run-id>` and prints `Filing: done` or
-                    `Filing: pending`. On a finished run it exits 0 on the
-                    `done` marker and writes nothing. Exit 4 while a finished
-                    backlog phase left paths uncommitted
+                    `Filing: pending`. With `pending` it also prints each
+                    loop candidate that no session filed, as a candidate
+                    block, within the free item slots. On a finished run
+                    it exits 0 on the `done` marker and writes nothing.
+                    Exit 4 while a finished backlog phase left paths
+                    uncommitted
   --admit           check the item caps before the backlog author is dispatched
   --boundary        close a session: check the candidate counts and each filed
                     item's source line, apply `context.auto_run_questions` to
@@ -186,6 +189,8 @@ STOP_ITEM_FAILED_TWICE = "item-failed-twice"
 # How `release_review.py check` starts the label of each gap. An open item can cover such a gap
 # already, and that is no fix that failed.
 RELEASE_REVIEW_LABEL = "release-review-"
+LOOP_CANDIDATE_LABEL = "loop-candidate-"
+LOOP_SLUG_LENGTH = 30
 STOP_BLOCKING_ITEM_OPEN = "blocking-item-open"
 STOP_CRITICAL_QUESTION = "critical-question"
 STOP_PUSH_REFUSED = "push-refused"
@@ -231,6 +236,7 @@ _ORCH_NAME_RE = re.compile(r"^(?P<abbrev>.+)-S(?P<sprint>\d+)-(?P<session>\d+)-O
 _FRONTMATTER_ID_RE = re.compile(r"^id:[ \t]*[\"']?([^\"'\s]+)", re.MULTILINE)
 _STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
 _CANDIDATE_LINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?label(?:\*\*)?[ \t]*:(?:\*\*)?", re.IGNORECASE | re.MULTILINE)
+_LOOP_LABEL_RE = re.compile(rf"{LOOP_CANDIDATE_LABEL}([0-9]+)(?:-|\Z)")
 _FACT_FIELD_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?([A-Z_]+):[ \t]*([^\r\n]*)")
 _ID_TOKEN_RE = re.compile(r"[A-Za-z0-9-]+")
 # A backlog id as evidence cites it: digits, or a letter prefix and digits (`{NNN}`, `{PREFIX}-{NNN}`).
@@ -365,9 +371,80 @@ def stop_summary(state: dict, path: Path, resume: bool = True) -> list[str]:
         lines.append(f"Open items: {shown}")
     if stop.get("last_verdict"):
         lines.append(f"Last verdict: {stop['last_verdict']}")
+    unfiled = unfiled_loop_candidates(state)
+    lines += [f"Loop candidate not filed: {label} ({row.get('class')}): {loop_candidate_claim(row)}"
+              for label, row in unfiled]
+    # Only --boundary marks a filed row, so a stop between --admit and --boundary cannot tell which are filed.
+    if unfiled and filing_ran(state, state["current"].get("session")):
+        lines.append("Filing ran in the open attempt: its candidates file shows which of these loop candidates it holds")
     lines.append(f"State file: {state_text(path)}")
     if resume:
         lines.append(f"Resume: {resume_command(state)}")
+    return lines
+
+
+def one_line(value) -> str:
+    """The text on one line, so a printed candidate field can never open a second line."""
+    return " ".join(str(value or "").split())
+
+
+def loop_candidate_label(number: int, row: dict) -> str:
+    """The label a loop candidate is printed and filed under. Rows are only appended, so its number never changes.
+
+    The filing path uses a label as a file name and as part of an agent name, so the text is a short slug.
+    """
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", str(row.get("label") or "")).strip("-")[:LOOP_SLUG_LENGTH]
+    return f"{LOOP_CANDIDATE_LABEL}{number}-{slug}".rstrip("-")
+
+
+def loop_candidate_claim(row: dict) -> str:
+    """The claim on one line. The loop may record none, and its label then says what it found."""
+    return one_line(row.get("claim")) or one_line(row.get("label"))
+
+
+def loop_candidate_of(state: dict, label: str) -> dict | None:
+    """The loop candidate whose printed label this is, read by its number, or None for any other label."""
+    match = _LOOP_LABEL_RE.match(one_line(label))
+    number = int(match.group(1)) if match else 0
+    return state["loop_candidates"][number - 1] if 1 <= number <= len(state["loop_candidates"]) else None
+
+
+def unfiled_loop_candidates(state: dict) -> list[tuple[str, dict]]:
+    """Each loop candidate no --boundary has taken, with its printed label.
+
+    A row written before `taken_by` existed counts as untaken.
+    """
+    return [(loop_candidate_label(number, row), row)
+            for number, row in enumerate(state["loop_candidates"], start=1) if not row.get("taken_by")]
+
+
+def free_item_slots(state: dict, session: str) -> int:
+    """How many items this attempt can hold and still file loop candidates.
+
+    Half of the session's limit stays free for its own findings, because a second attempt counts
+    against the same limit. Below the run's item cap, one full session stays free for the next one.
+    """
+    filed = sum(1 for item in state["items"].values() if item.get("session") == session)
+    slots = MAX_ITEMS_PER_SESSION // 2 - filed
+    if state["caps"]["max_items"] > 0:
+        slots = min(slots, state["caps"]["max_items"] - state["counters"]["items_filed"] - MAX_ITEMS_PER_SESSION)
+    return max(0, slots)
+
+
+def loop_candidate_lines(state: dict, session: str) -> list[str]:
+    """One line with the counts, then a candidate block for each row that fits the free slots."""
+    rows = unfiled_loop_candidates(state)
+    if not rows:
+        return []
+    slots = free_item_slots(state, session)
+    lines = [f"Loop candidates: {len(rows)} not filed, {min(len(rows), slots)} printed, free item slots {slots}"]
+    # --boundary refuses a filed item that does not name the session, so the source line names it.
+    found_by = f"{state['current']['orchestration']} {session}, backlog loop"
+    for label, row in rows[:slots]:
+        lines += [f"- label: {label}", f"  class: {one_line(row.get('class'))}",
+                  f"  claim: {loop_candidate_claim(row)}",
+                  f"  source: {found_by} {row.get('loop_run')}, {one_line(row.get('source'))}",
+                  "  blocks-session: no"]
     return lines
 
 
@@ -444,11 +521,17 @@ def backlog_items(config: dict) -> dict[str, Path]:
     return found
 
 
+def candidate_labels(path: Path | None) -> list[str]:
+    """The label of each candidate block, in file order: each block opens with a `label:` line."""
+    if path is None or not path.is_file():
+        return []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return [one_line(text[match.end():].split("\n", 1)[0]) for match in _CANDIDATE_LINE_RE.finditer(text)]
+
+
 def count_candidates(path: Path | None) -> int:
     """Count candidate blocks: each block opens with a `label:` line."""
-    if path is None or not path.is_file():
-        return 0
-    return len(_CANDIDATE_LINE_RE.findall(path.read_text(encoding="utf-8", errors="replace")))
+    return len(candidate_labels(path))
 
 
 def read_factsheet(path: Path | None) -> list[dict[str, str]]:
@@ -910,6 +993,9 @@ def finish_enter(state: dict, path: Path, session: str, notes: list[str], resume
     filing = "done" if filing_ran(state, session) else "pending"
     lines = [*notes, f"Orchestration: {current['orchestration']}", f"Owner token: {current['owner_token']}",
              f"Resume: {'yes' if resume else 'no'}", f"Attempt: {record['attempts']}", f"Filing: {filing}"]
+    # After filing the blocks are in the candidates file, and --boundary has yet to mark the rows.
+    if filing == "pending":
+        lines += loop_candidate_lines(state, session)
     emit(lines, {**base_payload(state, path), "session": session, "orchestration": current["orchestration"],
                  "owner_token": current["owner_token"], "resume": resume, "attempt": record["attempts"],
                  "backlog_snapshot": len(current.get("backlog_snapshot") or []), "filing": filing})
@@ -1159,6 +1245,12 @@ def cmd_boundary(args, config: dict) -> int:
             raise AutoRunStop(STOP_COUNT_MISMATCH,
                               f"{candidates} candidates, {len(filed)} filed + {len(retired)} retired",
                               candidates=candidates, filed=filed, retired=retired)
+        # The counts agree, so every candidate of the file is settled, whatever stops this boundary below.
+        # A row the session left out of the file stays untaken, and the next --enter prints it.
+        for label in candidate_labels(args.candidates_file):
+            row = loop_candidate_of(state, label)
+            if row is not None and not row.get("taken_by"):
+                row["taken_by"] = session
         unnamed = [item for item in filed
                    if session not in items[item].read_text(encoding="utf-8", errors="replace")]
         if unnamed:
@@ -1168,7 +1260,8 @@ def cmd_boundary(args, config: dict) -> int:
         for block in facts:
             if block.get("DISPOSITION", "").split()[:1] != ["DUPLICATE"]:
                 continue
-            if block["LABEL"].startswith(RELEASE_REVIEW_LABEL):
+            # The loop saw the fault beside the open item: no fix of that item failed.
+            if block["LABEL"].startswith(RELEASE_REVIEW_LABEL) or loop_candidate_of(state, block["LABEL"]):
                 continue
             for token in _ID_TOKEN_RE.findall(block.get("EVIDENCE", "")):
                 for item_id, item in state["items"].items():
@@ -1305,6 +1398,14 @@ def cmd_loop_candidate(args, config: dict) -> int:
         raise LoopExit(EXIT_USAGE, "--loop-candidate applies in phase backlog only")
     if not args.label or args.kind not in ("bug", "error"):
         raise LoopExit(EXIT_USAGE, "--loop-candidate needs --label TEXT and --class bug|error")
+    # A loop can meet one finding in each of its items. A finding that returns after it was filed is a new row,
+    # because the fix may have failed: the preflight of the next session judges it.
+    found = [one_line(value) for value in (args.label, args.kind, args.claim, args.source)]
+    for label, row in unfiled_loop_candidates(state):
+        if [one_line(row.get(key)) for key in ("label", "class", "claim", "source")] == found:
+            emit([f"Already recorded: {label}"],
+                 {**base_payload(state, path), "loop_candidates": len(state["loop_candidates"])})
+            return EXIT_OK
     entry = {"at": now_iso(), "label": args.label, "class": args.kind, "claim": args.claim,
              "source": args.source, "loop_run": state["current"].get("loop_run")}
     state["loop_candidates"].append(entry)

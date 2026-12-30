@@ -65,7 +65,7 @@ The start turn reads no session file, writes no Recovery file and dispatches not
 The hooks module starts each working turn with `run --auto-resume <run-id>`. Step 0.1 of `handlers/run.md` sends it here.
 
 1. Run `auto_run.py --enter --run <run-id>`. In a worktree, give every `--run` the state path of the last marker line, so the run keeps one state file.
-2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number and a Filing line, `Filing: done` or `Filing: pending`. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these four changes:
+2. **Exit 0 with phase `run`.** The output names the Orchestration file, the owner token `auto-run:<run-id>`, a resume value, the attempt number, a Filing line, `Filing: done` or `Filing: pending`, and any loop candidates, which heading "Filing" takes. Run Phase 0 of `handlers/run.md` from Step 0.2, with that Orchestration file as the session argument, and then Phase 1, with these four changes:
    - **Worktree, before the first edit.** `claude --bg` refuses an edit in the shared checkout. Before the Step 1.1g write, run `python -B {plugin_root}/scripts/worktree_seed.py`. When it prints `not a linked git worktree`, call `EnterWorktree` and run it there again, with `--project-root` for a project in a subfolder. It copies an uncommitted planwise folder. On any other exit 1, or an exit 1 of the second run, print its line and stop with `--stop --reason other` and the main `--config`. Run every later command in the worktree, because the land pushes its branch.
    - **Step 1.1g.** An `**Orchestrator:**` line that holds this run's owner token takes over: write the token as your `**Orchestrator:**` line, with a Change Log row. A line that holds any other token is foreign. Stop the run with `--stop --reason other`.
    - **Step 1.2a.** A structural finding stops the run with `--stop --reason other`. Never choose Option A or Option B alone.
@@ -138,7 +138,7 @@ Capture runs only in an auto run. The candidate block, its seven fields and its 
 2. A task-runner returns one `CANDIDATE:` bullet in its status block. The bullet names the runner's own per-task candidates file. At Step 3.3, append that file's blocks to this attempt's candidates file.
 3. Set `blocks-session: yes` only when the finding stops a task of this session from completing.
 4. Never open another line of the candidates file with `label:`. The script counts those lines as candidates.
-5. In the backlog phase, the loop records each finding with `auto_run.py --loop-candidate` and these flags: `--run <run-id>`, `--label <label>`, `--class <bug or error>`, `--claim <claim>` and `--source <source item or file>`. The orchestrator writes no candidates file in that phase.
+5. In the backlog phase, the loop records each finding with `auto_run.py --loop-candidate` and these flags: `--run <run-id>`, `--label <label>`, `--class <bug or error>`, `--claim <claim>` and `--source <source item or file>`. The claim of a refused tool call starts `Refused tool call:` and names the tool and target. The orchestrator writes no candidates file in that phase.
 
 ---
 
@@ -146,14 +146,18 @@ Capture runs only in an auto run. The candidate block, its seven fields and its 
 
 One closeout step files every candidate of the session once. It runs after Step 4.2 and before Step 4.3. It skips on outcome CHECKPOINT, and it skips when this attempt's candidates file holds no block. It also skips when `--enter` printed `Filing: done`: this attempt's filing ran before a stop, so it runs once only.
 
-1. Count the candidate blocks. Run `auto_run.py --admit --run <run-id> --count <n>`. Exit 1 with a marker line is a cap stop: end the turn on that marker line. Exit 1 with no marker line is an error: print its error line and the state path, and end the turn.
+1. Count the candidate blocks. When `--enter` printed loop candidates and the count is above the `free item slots` number, take printed loop blocks out of the file until it fits. Run `auto_run.py --admit --run <run-id> --count <n>`. Exit 1 with a marker line is a cap stop: end the turn on that marker line. Exit 1 with no marker line is an error: print its error line and the state path, and end the turn.
 2. Run the filing path of `references/backlog-creation-process.md` heading "Filing path", with the candidates as its candidate blocks. Name a scratch hand-over directory outside the backlog folder.
 3. Take the unattended branch of `references/backlog-creation-process.md` heading "The QUESTIONS round-trip". Ask nothing. Each planner question reaches the item as an unanswered block, and the item stays `refined: false`.
 4. Each filed item names the session id that found it. `--boundary` refuses an item that does not.
 5. Keep `{handover_dir}/preflight.md` until "Boundary" has run. It is the fact sheet that `--boundary --factsheet` reads.
 6. Record the filed ids for Step 4.5. Add this attempt's candidates file and each filed item file to the include list of the Step 4.5 commit.
 
-The backlog phase of the run files nothing. The loop records its own findings with `--loop-candidate`.
+The backlog phase of the run files nothing. The loop records its own findings with `--loop-candidate`, and the next session files them. `--enter` prints each one that no session filed as a block under its `Loop candidates:` line. Add each printed block to this attempt's candidates file after Step 1.3, before the first dispatch:
+
+- Copy the `label:` line verbatim, because `--boundary` marks a loop candidate as filed by it. Add the `paths:` and `acceptance:` lines. Skip a block whose label the file already holds.
+- A claim that starts `Refused tool call:` gets an open question and its filed id goes to `--refused`, as for a denial of this session.
+- The next `--enter` prints a block that item 1 took out again. A run that ends first names each one in its stop summary.
 
 ---
 

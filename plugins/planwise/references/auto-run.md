@@ -82,7 +82,7 @@ The script does not read the `blocks-session:` line from the candidates file. Th
 
 **Release review.** The session that closes the last open session of the plan also files the gaps of the release review. `release_review.py check` prints them as candidate blocks, with the labels `release-review-requirement-{n}` and `release-review-remaining-{k}`. Their `source:` line holds the Orchestration file and the session id, because no task found them. [release-review.md](release-review.md), heading "In an Auto Run", counts the free slots, so that the review never reaches an item cap. A gap with a `release-review-` label that an open item of the run already covers stops nothing: it counts as retired, because no fix of that item failed. A gap is never a lesson, and it never changes the outcome of the session.
 
-**Backlog phase.** The backlog loop of an auto run files nothing. It records each candidate it finds with `auto_run.py --loop-candidate`.
+**Backlog phase.** The backlog loop of an auto run files nothing. It records each candidate it finds with `auto_run.py --loop-candidate`. The next `--enter` with `Filing: pending` prints each untaken row as a candidate block without its `paths:` and `acceptance:` lines, within the free item slots. The printed label is `loop-candidate-{n}-{slug}`, where `{n}` is the number of the row and `{slug}` is its label as letters, digits and hyphens, cut to 30 characters. The free item slots are 4 less the items this session filed, so half of its limit stays free for its own findings. They also keep 8 items free below `max_items` for the next session. The session adds the blocks to its candidates file and files them with its own. `--boundary` writes `taken_by` on each row whose number that file holds, so a row the session left out is printed again. A loop candidate that an open item of the run already covers counts as retired and stops nothing. A finding that repeats an untaken row in its label, class, claim and source is recorded once. The stop summary names each row that no session took.
 
 ---
 
@@ -93,10 +93,10 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | Subcommand | Job | Exit codes |
 |---|---|---|
 | `--init` | Create the run, resolve the first session, print the preflight warnings and the marker | 0; 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
-| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, print `Filing: done` or `Filing: pending` | 0, also on a finished run with phase `done`; 1 with a marker on a stop; 1 with no marker on an error such as an unfinished loop; 2; 4 on uncommitted paths after a backlog phase |
+| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, print `Filing: done` or `Filing: pending`, and with `pending` the loop candidates that no session filed | 0, also on a finished run with phase `done`; 1 with a marker on a stop; 1 with no marker on an error such as an unfinished loop; 2; 4 on uncommitted paths after a backlog phase |
 | `--admit` | Check the item caps before the author dispatch | 0; 1 on a stop |
 | `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop |
-| `--loop-candidate` | Record a candidate found during the backlog phase | 0; 1 outside phase `backlog` |
+| `--loop-candidate` | Record a candidate found during the backlog phase, an equal untaken one only once | 0; 1 outside phase `backlog` |
 | `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
 | `--status` | Print one run, or list every run, in plain lines | 0; 2 |
 | `--land` | The manual route. At phase `done`, push the working directory's branch onto the default branch of `origin`, fast-forward only, and print the marker. It ignores `context.auto_run_land` | 0 on every outcome; 1 before phase `done`, with nothing written; 2 |
@@ -130,7 +130,7 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt
 | `current` | `session`, `orchestration`, `owner_token`, `backlog_snapshot` (an id list), `loop_run`, `next` |
 | `sessions` by id | `attempts`, `incomplete`, `outcome`, `candidates`, `admitted`, `filed`, `retired`, `loop_run`, and `verdict` once a `--boundary --verdict` gave one |
 | `items` by id | `session`, `blocks_session`, `loop_outcome`, `loop_run`, `closed`, `repeats`, and `assumed` (the labels of the answers the script assumed) when it assumed any |
-| `loop_candidates` | rows of `at`, `label`, `class`, `claim`, `source`, `loop_run` |
+| `loop_candidates` | rows of `at`, `label`, `class`, `claim`, `source`, `loop_run`, and `taken_by` (the session id) once a `--boundary` found the label in the candidates file |
 | `stop` | null, or `reason`, `detail`, `subcommand`, `at`. A plan-complete end adds `open_items` and `last_verdict` |
 | `last_verdict` | `PASS` or `FAIL`, the last verdict a `--boundary` recorded. Absent before the first one |
 | `plan_size` | null, or the plan size record of the build manifest, such as `sessions`, `tasks` and `route` |
@@ -172,14 +172,14 @@ Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planw
 | Item cap reached | `item-cap-reached` | `--enter` and `--admit`, exit 1 |
 | More than 8 items in one session | `session-item-cap-reached` | `--admit`, exit 1 |
 | Same session INCOMPLETE twice | `session-incomplete-twice` | `--boundary`, exit 1 |
-| Same item failing twice: a DUPLICATE of an open item this run filed, except a gap with a `release-review-` label | `item-failed-twice` | `--boundary`, exit 1 |
+| Same item failing twice: a DUPLICATE of an open item this run filed, except a gap with a `release-review-` label or a `loop-candidate-` label | `item-failed-twice` | `--boundary`, exit 1 |
 | Blocking item left open by the loop | `blocking-item-open` | `--enter`, exit 1 |
 | Filed item holds an unanswered question, with `context.auto_run_questions` set to `stop` | `unanswered-question` | `--boundary`, exit 1 |
 | Critical question | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |
 | Push refused | `push-refused` | `--stop` from Step 4.5, exit 0 |
 | Turn ends without a marker | none | the hooks module's resume line |
 
-**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, or a last verdict of FAIL, records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item and the verdict.
+**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, or a last verdict of FAIL, records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item, the verdict and each loop candidate that no session filed.
 
 The script also refuses five cases that are not stops of the run:
 

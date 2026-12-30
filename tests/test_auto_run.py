@@ -1374,6 +1374,228 @@ class BacklogPhaseTests(_AutoRunBase):
                          ("stray error", "error", "a check failed", "003", loop_id))
         self.assertEqual(state["history"][-1]["event"], "loop-candidate")
 
+    def record_loop_candidates(self, *labels: str) -> tuple[str, str]:
+        """Record each label in the backlog phase, end the loop and commit. Returns (run, loop run id)."""
+        run, loop_id = self.file_and_start_loop()
+        for label in labels:
+            code, _lines, payload = self.p.auto("--loop-candidate", "--run", run, "--label", label, "--class", "bug",
+                                                "--claim", f"{label} is\nwrong", "--source", "003 scripts/helper.py")
+            self.assertEqual(code, 0, payload)
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        return run, loop_id
+
+    def printed_labels(self, lines: list[str]) -> list[str]:
+        return [line.removeprefix("- label: ") for line in lines if line.startswith("- label: ")]
+
+    def test_enter_prints_each_untaken_loop_candidate_until_a_boundary_takes_it(self):
+        run, loop_id = self.record_loop_candidates("one stray", "two stray")
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        start = lines.index("Loop candidates: 2 not filed, 2 printed, free item slots 4")
+        self.assertEqual(lines[start + 1:start + 6], [
+            "- label: loop-candidate-1-one-stray", "  class: bug", "  claim: one stray is wrong",
+            f"  source: {payload['orchestration']} {S2}, backlog loop {loop_id}, 003 scripts/helper.py",
+            "  blocks-session: no"])
+        self.assertIn(S2, lines[start + 4])
+        # The printed text is a candidates file as it stands: the counter reads one block for each row.
+        printed = self.p.inputs / "printed.md"
+        printed.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertEqual(auto_run.candidate_labels(printed), ["loop-candidate-1-one-stray", "loop-candidate-2-two-stray"])
+        # A stop before filing prints both again. A session that takes one leaves the other for later.
+        self.p.auto("--stop", "--run", run, "--reason", "other")
+        self.assertEqual(self.printed_labels(self.p.auto("--enter", "--run", run)[1]), ["loop-candidate-1-one-stray", "loop-candidate-2-two-stray"])
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        self.p.file_item("004", S2, needs_plan=True)
+        self.p.auto("--stop", "--run", run, "--reason", "other")
+        self.assertEqual(self.printed_labels(self.p.auto("--enter", "--run", run)[1]), [], "printed after filing")
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                                            "--candidates-file", str(self.p.candidates("loop-candidate-1-one-stray")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual([row.get("taken_by") for row in self.p.state(run)["loop_candidates"]], [S2, None])
+        self.assertEqual(self.printed_labels(self.p.auto("--enter", "--run", run)[1]), ["loop-candidate-2-two-stray"])
+
+    def test_a_printed_label_is_a_safe_file_and_agent_name(self):
+        # The filing path names a design file `{label}-design.md` and an agent `planner-{label}`, at most 64 characters.
+        texts = ("scripts/helper.py: drops a row", "x" * 90, "\u0444\u0430\u0439\u043b", "a. " + "b" * 27 + " c")
+        run, _loop_id = self.record_loop_candidates(*texts)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        labels = self.printed_labels(lines)
+        self.assertEqual(labels, ["loop-candidate-1-scripts-helper-py-drops-a-row", "loop-candidate-2-" + "x" * 30,
+                                  "loop-candidate-3", "loop-candidate-4-a-" + "b" * 27])
+        for label in labels:
+            with self.subTest(label=label):
+                self.assertRegex(f"planner-{label}", r"\A[A-Za-z0-9][A-Za-z0-9-]{0,63}\Z")
+        for number in range(4, 8):
+            self.p.file_item(f"{number:03}", S2, needs_plan=True)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                                            "--candidates-file", str(self.p.candidates(*labels)))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual([row.get("taken_by") for row in self.p.state(run)["loop_candidates"]], [S2] * 4)
+
+    def test_a_loop_candidate_with_no_claim_shows_its_label_text(self):
+        run, loop_id = self.file_and_start_loop()
+        self.assertEqual(self.p.auto("--loop-candidate", "--run", run, "--label", "helper.py drops a row",
+                                     "--class", "bug")[0], 0)
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        self.assertIn("  claim: helper.py drops a row", self.p.auto("--enter", "--run", run)[1])
+
+    def test_enter_prints_no_more_loop_candidates_than_the_free_item_slots(self):
+        run, _loop_id = self.record_loop_candidates("one", "two", "three")
+        state = self.p.state(run)
+        for filed, cap, slots in ((1, 20, 4), (9, 20, 3), (11, 20, 1), (12, 20, 0), (19, 20, 0), (17, 0, 4)):
+            with self.subTest(filed=filed, cap=cap):
+                state["counters"]["items_filed"], state["caps"]["max_items"] = filed, cap
+                self.p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+                code, lines, payload = self.p.auto("--enter", "--run", run)
+                self.assertEqual(code, 0, payload)
+                shown = min(3, slots)
+                self.assertIn(f"Loop candidates: 3 not filed, {shown} printed, free item slots {slots}", lines)
+                self.assertEqual(self.printed_labels(lines), [f"loop-candidate-{n}-{name}" for n, name in enumerate(("one", "two", "three"), 1)][:shown])
+
+    def test_loop_candidates_leave_a_second_attempt_room_for_its_own_findings(self):
+        run, _loop_id = self.record_loop_candidates(*(f"stray {n}" for n in range(7)))
+        labels = self.printed_labels(self.p.auto("--enter", "--run", run)[1])
+        self.assertEqual(len(labels), 4)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "4")[0], 0)
+        for number in range(4, 8):
+            self.p.file_item(f"{number:03}", S2, needs_plan=True)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE",
+                                            "--candidates-file", str(self.p.candidates(*labels)))
+        self.assertEqual(code, 0, payload)
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload["session"], payload["attempt"]), (0, S2, 2), payload)
+        self.assertIn("Loop candidates: 3 not filed, 0 printed, free item slots 0", lines)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "4")[0], 0)
+
+    def test_a_refused_tool_call_of_the_loop_reaches_the_refused_flag(self):
+        # A run never assumes an answer to a refused tool call, so its filed id has to reach --refused.
+        handlers = Path(auto_run.__file__).resolve().parent.parent / "handlers"
+        part = (handlers / "run-Part-2-AutoRun.md").read_text(encoding="utf-8")
+        loop = (handlers / "backlog-Part-2-LoopMode.md").read_text(encoding="utf-8")
+        start = "`Refused tool call:`"
+        capture = next(line for line in part.splitlines() if line.startswith("5. In the backlog phase"))
+        filing = part.split("\n## Filing\n")[1].split("\n---\n")[0]
+        row = next(line for line in loop.splitlines() if line.startswith("| Phase 7 follow-up candidates |"))
+        for name, text in (("capture", capture), ("filing", filing), ("loop row", row)):
+            with self.subTest(name):
+                self.assertIn(start, text)
+        self.assertRegex(filing, rf"{start}[^.]*`--refused`")
+
+    def test_a_loop_candidate_that_an_open_item_covers_is_retired_and_stops_nothing(self):
+        run, _loop_id = self.record_loop_candidates("stray")
+        self.open_item(run)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.p.set_row(1, DONE)
+        sheet = self.p.factsheet(("loop-candidate-1-stray", "DUPLICATE", "002 covers it"))
+        code, lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", "--factsheet", str(sheet),
+                                           "--candidates-file", str(self.p.candidates("loop-candidate-1-stray")))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["retired"], ["loop-candidate-1-stray"])
+        self.assertFalse(any(line.startswith("Loop candidate not filed:") for line in lines), lines)
+
+    def test_a_finding_the_loop_reports_again_is_one_candidate_until_it_is_filed(self):
+        run, loop_id = self.file_and_start_loop()
+        finding = ("--loop-candidate", "--run", run, "--label", "stray", "--class", "bug", "--source", "notes.md")
+        for claim, count in (("it is wrong", 1), ("it is\nwrong", 1), ("it is slow", 2)):
+            with self.subTest(claim=claim):
+                code, _lines, payload = self.p.auto(*finding, "--claim", claim)
+                self.assertEqual((code, payload["loop_candidates"]), (0, count), payload)
+        state = self.p.state(run)
+        state["loop_candidates"][0]["taken_by"] = S1
+        self.p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+        # A filed finding that comes back may mean a failed fix, so the next session judges it.
+        self.assertEqual(self.p.auto(*finding, "--claim", "it is wrong")[2]["loop_candidates"], 3)
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        self.assertEqual(self.printed_labels(self.p.auto("--enter", "--run", run)[1]),
+                         ["loop-candidate-2-stray", "loop-candidate-3-stray"])
+
+    def open_item(self, run: str) -> None:
+        """Give the run an open item 002."""
+        state = self.p.state(run)
+        state["items"]["002"] = {"session": S1, "blocks_session": False, "loop_outcome": "SKIPPED", "loop_run": None,
+                                 "closed": False, "repeats": 0}
+        self.p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+
+    def test_a_finding_of_the_session_is_never_taken_for_a_loop_candidate(self):
+        # The session's own finding has the loop's label, and a number the loop never gave.
+        for label in ("stray", "loop-candidate-7-stray", "loop-candidate-0-stray", "loop-candidate-11-stray"):
+            with self.subTest(label=label):
+                self.p = self.new_project()
+                run, _loop_id = self.record_loop_candidates("stray")
+                self.open_item(run)
+                self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+                sheet = self.p.factsheet((label, "DUPLICATE", "002 covers it"))
+                result = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE", "--factsheet", str(sheet),
+                                     "--candidates-file", str(self.p.candidates(label)))
+                self.assert_stopped(self.p, run, result, "item-failed-twice", "boundary")
+                self.assertIn("Loop candidate not filed: loop-candidate-1-stray (bug): stray is wrong", result[1])
+
+    def test_a_retried_boundary_still_retires_the_loop_candidate_it_took(self):
+        run, _loop_id = self.record_loop_candidates("stray", "left out")
+        self.open_item(run)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.p.file_item("004", S2)
+        self.p.set_row(1, DONE)
+        self.p.index_path.unlink()
+        sheet = self.p.factsheet(("loop-candidate-1-stray", "DUPLICATE", "002 covers it"))
+        args = ("--boundary", "--run", run, "--outcome", "COMPLETE", "--factsheet", str(sheet),
+                "--candidates-file", str(self.p.candidates("loop-candidate-1-stray", "own")))
+        result = self.p.auto(*args)
+        self.assert_stopped(self.p, run, result, "loop-start-failed", "boundary")
+        self.assertEqual([line for line in result[1] if line.startswith("Loop candidate not filed:")],
+                         ["Loop candidate not filed: loop-candidate-2-left-out (bug): left out is wrong"])
+        self.p.write_index()
+        code, _lines, payload = self.p.auto(*args)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["retired"], ["loop-candidate-1-stray"])
+
+    def test_a_stop_of_the_boundary_does_not_call_a_filed_loop_candidate_unfiled(self):
+        run, _loop_id = self.record_loop_candidates("stray")
+        self.open_item(run)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.p.file_item("004", S2, needs_plan=True)
+        sheet = self.p.factsheet(("own", "DUPLICATE", "002 covers it"))
+        result = self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE", "--factsheet", str(sheet),
+                             "--candidates-file", str(self.p.candidates("loop-candidate-1-stray", "own")))
+        self.assert_stopped(self.p, run, result, "item-failed-twice", "boundary")
+        self.assertFalse([line for line in result[1] if line.startswith("Loop candidate not filed:")], result[1])
+
+    def test_a_stop_between_filing_and_boundary_says_that_filing_ran(self):
+        note = "Filing ran in the open attempt: its candidates file shows which of these loop candidates it holds"
+        run, _loop_id = self.record_loop_candidates("stray")
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        before = self.p.auto("--stop", "--run", run, "--reason", "other")[1]
+        self.assertIn("Loop candidate not filed: loop-candidate-1-stray (bug): stray is wrong", before)
+        self.assertNotIn(note, before)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.assertEqual(self.p.auto("--admit", "--run", run, "--count", "1")[0], 0)
+        after = self.p.auto("--stop", "--run", run, "--reason", "push-refused")[1]
+        self.assertIn(note, after)
+
+    def test_a_run_that_ends_names_each_unfiled_loop_candidate(self):
+        run, _loop_id = self.record_loop_candidates("stray")
+        self.p.set_row(1, DONE)
+        self.p.git_commit_all()
+        code, lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+        self.assert_marker(lines, payload, "done")
+        self.assertIn("Loop candidate not filed: loop-candidate-1-stray (bug): stray is wrong", lines)
+        self.assertEqual(self.printed_labels(lines), [])
+
+    def test_the_part_files_the_printed_loop_candidates(self):
+        part = Path(auto_run.__file__).resolve().parent.parent / "handlers" / "run-Part-2-AutoRun.md"
+        filing = part.read_text(encoding="utf-8").split("\n## Filing\n")[1].split("\n---\n")[0]
+        for text in ("`Loop candidates:`", "Copy the `label:` line verbatim", "after Step 1.3", "stop summary"):
+            with self.subTest(text=text):
+                self.assertIn(text, filing)
+        # The count fits the slots before the script reads it: a count above a cap stops the run.
+        first = next(line for line in filing.splitlines() if line.startswith("1. "))
+        self.assertLess(first.index("above the `free item slots` number"), first.index("--admit"))
+
     def test_enter_after_loop_reconciles_closed_item(self):
         run, loop_id = self.file_and_start_loop()
         self.p.finish_loop(loop_id, {"003": "COMPLETE"})

@@ -794,6 +794,12 @@ class FreeSlotsTest(auto_fixture._AutoRunBase):
         project.git_commit_all()
         return slots, project, run
 
+    def test_printed_loop_candidates_take_no_slot_of_a_gap(self):
+        rule = reference("## In an Auto Run").split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+        self.assertIn(f"starts `{auto_run.LOOP_CANDIDATE_LABEL}`", rule)
+        filing = part(shipped("handlers/run-Part-2-AutoRun.md"), "## Filing")
+        self.assertIn("take printed loop blocks out of the file until it fits", filing)
+
     def test_the_rule_keeps_the_run_below_its_cap(self):
         rule = reference("## In an Auto Run")
         reserve = int(re.search(r"this attempt's candidates file, minus (\d+)\.", rule).group(1))

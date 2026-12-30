@@ -251,7 +251,7 @@ Q1, Q2, Q3 and the HALT question are the only questions in loop mode. Every othe
 | Phase 5 a `build_commands.verify` command fails, or a command under `Deferred:` fails or does not finish | Fix it once. Route A returns the command's output to the same fix-agent. Route B fixes it in the main session. A second failure is a documented skip whose evidence names the command. After `PARTIAL` or a return with neither status, the main session fixes it |
 | Phase 5 `/code-review` findings | Fix, verify and review again while `review_again: yes`, by `references/backlog-review-tier.md` heading "4. Loop mode", then close |
 | Phase 7 session scripts | Capture by the "Session-script capture" row of `references/auto-mode-policy.md`. Ask nothing and file nothing. Print each script candidate, and never pass one to `auto_run.py --loop-candidate` |
-| Phase 7 follow-up candidates | File none. Print each candidate in the iteration summary. In an auto run, also record each candidate with `auto_run.py --loop-candidate`, and still file none |
+| Phase 7 follow-up candidates | File none. Print each candidate in the iteration summary. In an auto run, also record each candidate with `auto_run.py --loop-candidate`, and still file none. Start the claim of a refused tool call with `Refused tool call:` |
 | Phase 8 lessons | Auto-capture (see § Phase 8 in loop mode) |
 | A feedback draft or post | Ask nothing. With `feedback.enabled: true`, post behind `prepare-post` through the engine's unattended post path. Otherwise keep the draft. A block or a failure keeps the draft and the iteration continues |
 
