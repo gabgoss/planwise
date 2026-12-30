@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import token_saver_writeback as writeback  # for the one settle-pass limit, read at each use
+from file_checks import is_file
 from markdown_parser import CLOSING_TASK, PLAN_TIME_FLAG
 from read_limits import bytes_per_token
 from token_saver_scan import (
@@ -239,7 +240,7 @@ def _known_key(text: str, task_path: Path, own: dict[str, Path], plan_root: Path
     if text.startswith("Outputs/"):
         # An Outputs/ path reads from the session folder, so no other root is tried.
         found = task_path.parent / text
-        resolved = found if found.is_file() else None
+        resolved = found if is_file(found) else None
         text = f"{_folder_text(task_path.parent)}/{text}"
     else:
         resolved = resolve_context_path(text, task_path, plan_root, project_root)

@@ -171,6 +171,7 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 
+from file_checks import exists, is_dir, is_file
 from markdown_parser import fenced_lines, split_row_cells
 from parse_plans import normalize_status
 
@@ -869,11 +870,9 @@ def classify_output(row: str, task_dir: Path, index: dict[str, list[str]]) -> tu
     The verdict is ``resolved``, ``drift``, ``missing``, ``ambiguous`` or ``unresolved``.
     The detail is the live path (drift) or the comma-joined candidates (ambiguous).
     """
-    if (task_dir / row).is_file():
+    if is_file(task_dir / row):
         return "resolved", ""
-    if row.split("/", 1)[0] not in ("Outputs", "..") and any(
-        (base / row).is_file() for base in _project_folders(task_dir)
-    ):
+    if row.split("/", 1)[0] not in ("Outputs", "..") and any(is_file(base / row) for base in _project_folders(task_dir)):
         return "resolved", ""
     name = row.rsplit("/", 1)[-1]
     same = index.get(name, [])
@@ -1608,10 +1607,9 @@ class _Tree(NamedTuple):
         path = os.path.expanduser(substitute_roots(path, self.root))
         if Path(path).is_absolute():
             return Path(path)
-        bases = [self.task_dir, self.root, *_project_folders(self.task_dir)]
-        hit = next((base / path for base in bases if (base / path).exists()), None)
-        if hit is not None:
-            return hit
+        for base in (self.task_dir, self.root, *_project_folders(self.task_dir)):
+            if exists(base / path):
+                return base / path
         return (self.task_dir if path.startswith(("Outputs/", "../")) else self.root) / path
 
     def show(self, path: Path) -> str:
@@ -1670,7 +1668,7 @@ def _expand_outputs(tree: _Tree, targets: list[str]) -> tuple[list[Path], bool, 
             continue
         path = tree.locate(target)
         paths.append(path)
-        if path.suffix and path.parent.is_dir():
+        if path.suffix and is_dir(path.parent):
             paths += sorted(path.parent.glob(f"{glob.escape(path.stem)}-Part-*{path.suffix}"))
     beside = tree.task_dir / "Outputs"
     return paths, shared and not any(path.is_relative_to(beside) for path in paths), unmatched
@@ -1692,9 +1690,9 @@ def _output_lines(paths: list[Path]) -> list[str]:
                    for template in _TEMPLATES.glob("*.md")
                    for line in template.read_text(encoding="utf-8-sig").splitlines()}
     found = []
-    files = [f for path in paths for f in ([path] if path.is_file() else sorted(path.rglob("*")))]
+    files = [f for path in paths for f in (sorted(path.rglob("*")) if is_dir(path) else [path])]
     for path in files:
-        if not path.is_file():
+        if not is_file(path):
             continue
         for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             flat = _needle(raw)
@@ -1715,7 +1713,7 @@ def _withheld_reason(path: Path, tree: _Tree, session: str, named: bool,
     shown = tree.show(path)
     for label, targets in outputs.items():
         for target in targets:
-            if _same_path(path, target) or folder_covers(tree.show(target) + "/", shown) and target.is_dir():
+            if _same_path(path, target) or folder_covers(tree.show(target) + "/", shown) and is_dir(target):
                 return f"Output of task {label}"
     return None
 
@@ -2061,7 +2059,7 @@ class _PromptCheck:
         if any(part != part.rstrip(" .") for part in parts):  # Windows opens the file without these characters
             return False
         path = self.tree.locate(name)
-        inside = path.exists() and path.resolve().is_relative_to(self.tree.root.resolve())
+        inside = exists(path) and path.resolve().is_relative_to(self.tree.root.resolve())
         if not inside and (_READ_MARK_RE.search(name) or not looks_like_path(name)):
             return False
         if m["heading"]:
@@ -2083,7 +2081,7 @@ class _PromptCheck:
         if self._closed(path) or self._closed(real):
             return True
         # The loop above covers the withheld paths, so only a Recovery file is left to find.
-        return path.is_dir() and any(
+        return is_dir(path) and any(
             self._closed(Path(folder, file)) for folder, _folders, files in os.walk(path) for file in files
             if file.casefold().endswith("-recovery.md"))
 
@@ -2325,10 +2323,10 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
                 else:
                     withheld.append(tree.show(path))
                     continue
-            if not path.is_file():
+            if not is_file(path):
                 made = "Outputs" in name.split("/") or any(
                     paths_meet(name, target) or folder_covers(target, name) for target in planned)
-                if prompt is None and made and not path.exists():
+                if prompt is None and made and not exists(path):
                     report.append(f"pending: {shown_row}")
                 else:
                     refuse(f"unresolved: {shown_row}", *keys)

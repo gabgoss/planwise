@@ -69,6 +69,7 @@ a scan exists to catch. Bytes predict the gate; lines do not.
 """
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -89,6 +90,7 @@ from config_loader import (
     load_config,
 )
 from context_calibration import derive_thresholds
+from file_checks import is_file
 from markdown_parser import split_row_cells
 from read_limits import (
     READ_FILE_BYTE_CAP,
@@ -379,7 +381,7 @@ def resolve_context_path(
         return None
     candidate = Path(raw)
     if candidate.is_absolute():
-        return candidate if candidate.is_file() else None
+        return candidate if is_file(candidate) else None
 
     roots = [project_root, task_path.parent, plan_root]
     parent = plan_root
@@ -388,7 +390,7 @@ def resolve_context_path(
         roots.append(parent)
     for root in roots:
         resolved = root / candidate
-        if resolved.is_file():
+        if is_file(resolved):
             return resolved
 
     # Last resort: a sibling-session citation gives a bare filename that no
@@ -396,7 +398,12 @@ def resolve_context_path(
     # of that name — an ambiguous basename would silently measure the wrong
     # file, which is worse than reporting the row unresolved.
     if len(candidate.parts) == 1 and candidate.suffix:
-        matches = list(plan_root.rglob(candidate.name))
+        try:
+            matches = list(plan_root.rglob(candidate.name))
+        except OSError as exc:  # Python 3.11 and earlier raise here on a name that is too long.
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            return None
         if len(matches) == 1:
             return matches[0]
     return None

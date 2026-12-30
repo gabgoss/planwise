@@ -135,6 +135,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import config_loader
 import scaffold_plan as sp
+from file_checks import is_file
 from token_saver_derived import (
     _KIB_CELL_RE,
     _MASTER_LABEL,
@@ -595,7 +596,7 @@ class Checker:
         out = []
         for identity, (present, earlier) in files.items():
             options = [present, earlier]
-            if len(present) == 1 and identity not in own and not (root / identity).is_file():
+            if len(present) == 1 and identity not in own and not is_file(root / identity):
                 ((key, entry),) = present.items()
                 options += [{path: entry} for path in (
                     identity, *(_identity((at / key).as_posix(), own, root) for at in folders))]

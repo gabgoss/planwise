@@ -143,6 +143,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 import scaffold_render
 from config_loader import find_config_upward, load_config
+from file_checks import exists
 from markdown_parser import extract_headings, split_row_cells_code_aware
 
 EXIT_CLEAN = 0
@@ -662,7 +663,7 @@ def _resolve(token: str, task_dir: Path, plan_root: Path) -> Path:
     if path.is_absolute():
         return Path(os.path.normpath(path))
     local = Path(os.path.normpath(task_dir / path))
-    if local.exists():
+    if exists(local):
         return local
     return Path(os.path.normpath(plan_root / path))
 
@@ -678,7 +679,7 @@ def _is_cross_repo(path: Path, plan_root: Path) -> bool:
     except ValueError:
         return True
     existing = path
-    while not existing.exists() and existing != plan_root:
+    while not exists(existing) and existing != plan_root:
         existing = existing.parent
     root = _repo_root(existing)
     return root is not None and root != plan_root
