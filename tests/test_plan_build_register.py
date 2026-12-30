@@ -223,7 +223,7 @@ def test_refuses_a_plan_name_that_is_not_one_folder_name(tmp_path, capsys, plan)
     assert "--plan-name" in line and "Fix:" in line
 
 
-@pytest.mark.parametrize("plan", ["Plan-Build", "Plan-Chains", "Plan-Runs", "plan-build"])
+@pytest.mark.parametrize("plan", ["Plan-Build", "Plan-Chains", "Plan-Runs", "Plan-Decisions", "plan-build"])
 def test_refuses_a_plan_name_that_is_a_reserved_plans_folder(tmp_path, capsys, plan):
     tree = Tree(tmp_path, capsys)
     line = _refusal(tree, plan=plan)

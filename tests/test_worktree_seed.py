@@ -181,7 +181,7 @@ class TestWorktreeSeed(unittest.TestCase):
         self.write(self.main, drafts + "2024-01-02-bug-x.md", b"mine\n")
         self.write(self.main, drafts + ".feedback-drafts.lock", b"")
         self.write(self.main, "planwise/tools/__pycache__/t.pyc", b"\x00")
-        for folder in ("Plans/Plan-Runs", "Plans/Plan-Chains", "Backlog/Backlog-Runs"):
+        for folder in ("Plans/Plan-Runs", "Plans/Plan-Chains", "Plans/Plan-Decisions", "Backlog/Backlog-Runs"):
             self.write(self.main, f"planwise/{folder}/20260101-000000.json", b"{}")
         self.write(self.main, "planwise/Backlog/Backlog-Runs/refine/12.md", b"facts\n")
         # A user's own file with a similar name, outside the drafts folder, is copied.

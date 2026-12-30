@@ -49,6 +49,11 @@ MAIN_PARSE_SCRIPTS = [
     ("lesson_scripts", ["--config", "config.yaml", "--check"]),
 ]
 
+# Scripts that exit 1 on a usage error and print the message in their last JSON line.
+USAGE_EXIT_1_SCRIPTS = [
+    ("plan_decisions", ["list"]),
+]
+
 
 class _ScratchBase(unittest.TestCase):
     def setUp(self):
@@ -99,6 +104,16 @@ class TestMainParseRejectsUnknownFlag(_ScratchBase):
         result = self.run_script("reconcile_backlog", "--body-status=1")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("unrecognized arguments: --body-status=1", result.stderr)
+
+
+class TestUsageExit1ScriptsRejectUnknownFlag(_ScratchBase):
+    def test_each_usage_exit_1_script_refuses_an_unknown_flag_and_writes_nothing(self):
+        for name, leading in USAGE_EXIT_1_SCRIPTS:
+            with self.subTest(script=name, leading=leading):
+                result = self.run_script(name, *leading, BOGUS)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(UNRECOGNIZED, result.stdout + result.stderr)
+                self.assertEqual(list(self.tmp.iterdir()), [])
 
 
 class TestDeclaredFlagsStillAccepted(_ScratchBase):

@@ -690,6 +690,89 @@ class TestList(_QuestionsFixture):
         self.assertEqual(payload["unshaped_items"], [])
 
 
+class TestAnswerText(_QuestionsFixture):
+    def assert_refused_before_the_item_is_read(self, text: str, message: str) -> None:
+        missing = self.tmp / "no-such-item.md"
+        with self.assertRaises(backlog_questions.QuestionError) as direct:
+            backlog_questions.validate_answer_text(text)
+        self.assertEqual(str(direct.exception), message)
+        with self.assertRaises(backlog_questions.QuestionError) as through:
+            backlog_questions.answer_question(missing, 1, text)
+        self.assertEqual(str(through.exception), message)
+
+    def test_answer_text_that_is_empty_is_refused(self):
+        for text in ("", "\n  \n\r\n"):
+            with self.subTest(text=text):
+                self.assert_refused_before_the_item_is_read(text, "the answer text is empty")
+
+    def test_answer_text_with_a_heading_line_is_refused(self):
+        for level in range(1, 7):
+            with self.subTest(level=level):
+                self.assert_refused_before_the_item_is_read(
+                    f"Text.\n{'#' * level} Heading",
+                    "the answer text has a heading line; reword or indent that line",
+                )
+        indented = "Text.\n  ## Heading"
+        self.assertEqual(backlog_questions.validate_answer_text(indented), indented)
+
+    def test_answer_text_with_an_unclosed_fence_is_refused(self):
+        self.assert_refused_before_the_item_is_read(
+            "Text.\n```text\nopen", "the answer text opens a fenced block that it never closes"
+        )
+        closed = "Text.\n```text\ncode\n```"
+        self.assertEqual(backlog_questions.validate_answer_text(closed), closed)
+
+    def test_answer_text_with_a_thematic_break_is_refused_outside_a_fence(self):
+        for line in ("---", "***", "___"):
+            with self.subTest(line=line):
+                self.assert_refused_before_the_item_is_read(
+                    f"Text.\n{line}\nMore.",
+                    "the answer text has a thematic-break line (`---`, `***` or `___`); it would end "
+                    "the ## Open Questions section. Reword or remove that line.",
+                )
+        fenced = "Text.\n```text\n---\n```"
+        self.assertEqual(backlog_questions.validate_answer_text(fenced), fenced)
+        with self.assertRaises(backlog_questions.QuestionError) as other:
+            backlog_questions.validate_answer_text("Text.\n---", section="the decision table")
+        self.assertEqual(
+            str(other.exception),
+            "the answer text has a thematic-break line (`---`, `***` or `___`); it would end "
+            "the decision table. Reword or remove that line.",
+        )
+
+    def test_answer_text_comes_back_with_lf_line_ends_and_otherwise_unchanged(self):
+        self.assertEqual(backlog_questions.validate_answer_text("\r\nOne.\r\nTwo.\r\n"), "One.\nTwo.")
+        text = "Use \"left\" | 'right'.\nSecond line."
+        self.assertEqual(backlog_questions.validate_answer_text(text), text)
+
+
+class TestParseBlocks(unittest.TestCase):
+    SECTION = "## Open Questions\n\n" + TestList.QUESTIONS + "\n"
+
+    def test_parse_blocks_gives_one_dict_per_unanswered_block(self):
+        found = backlog_questions.parse_question_blocks(self.SECTION)
+
+        self.assertEqual([block["q"] for block in found], [2, 3])
+        keys = {
+            "q", "question", "options", "choices", "recommendation", "recommended", "reason",
+            "evidence", "context",
+        }
+        for block in found:
+            self.assertEqual(set(block), keys)
+
+    def test_parse_blocks_matches_the_reading_of_the_whole_item(self):
+        text = item_body("100", questions=TestList.QUESTIONS)
+        section = text[text.index("## Open Questions"):text.index("## Related")]
+
+        found = backlog_questions.parse_question_blocks(section)
+
+        self.assertEqual(len(found), 2)
+        self.assertEqual(backlog_questions.unanswered_questions(text), found)
+
+    def test_parse_blocks_of_a_section_with_no_block_is_empty(self):
+        self.assertEqual(backlog_questions.parse_question_blocks("## Open Questions\n\nNone.\n"), [])
+
+
 class TestRouteNeutrality(_QuestionsFixture):
     FIELDS = ("route", "step_count", "sub_items", "h2_count", "is_short")
 

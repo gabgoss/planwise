@@ -34,6 +34,9 @@ VALID_STATUSES = OPEN_STATUSES | CLOSED_STATUSES
 # literal because that module has no sibling imports, and a test holds the two equal.
 PLAN_BUILD_DIRNAME = "Plan-Build"
 
+# The decision ledgers of the unattended runs, one JSON file per plan, beside the plan folders.
+PLAN_DECISIONS_DIRNAME = "Plan-Decisions"
+
 # The no-op test command that older config templates shipped as `build_commands.default`. The
 # upgrade rewrites it to "", and the scaffold render reads it as not configured. It is the only
 # copy of the value in the shipped tree.

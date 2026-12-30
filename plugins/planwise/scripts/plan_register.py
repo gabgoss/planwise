@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import plan_build as pb
 import scaffold_plan as sp
+from constants import PLAN_DECISIONS_DIRNAME
 
 # The fixed first line of a plan-mode file. `{chain}` is the chain id. With --plan-mode-file,
 # the first non-blank line of the design source must equal this line, or the run refuses.
@@ -40,7 +41,8 @@ BODIES_ROOT = "Plan-Build"  # the bodies folder of plan X is {plans_dir}/Plan-Bu
 #   Plan-Build   BODIES_ROOT above, the bodies folders
 #   Plan-Chains  CHAINS_DIRNAME in plan_chain.py, the chain state files
 #   Plan-Runs    RUNS_DIRNAME in auto_run.py, the run state files
-RESERVED_FOLDERS = (BODIES_ROOT, "Plan-Chains", "Plan-Runs")
+# The decision ledger folder is imported, not restated, because constants.py loads nothing.
+RESERVED_FOLDERS = (BODIES_ROOT, "Plan-Chains", "Plan-Runs", PLAN_DECISIONS_DIRNAME)
 
 
 def stub_name(abbrev):
