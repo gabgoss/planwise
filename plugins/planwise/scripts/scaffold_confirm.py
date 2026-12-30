@@ -15,7 +15,8 @@ and holding:
 
 A sprint's "primary" and "reference" lists are its source_map rows by scope. A
 source two sprints list counts once in S_src and once in each sprint's figure.
-Token figures are measure_files.py estimates.
+Token figures are measure_files.py estimates. The start cost of an agent's window
+comes from the config, and "assumed" stands behind it when nobody measured one.
 
 Output: the block, one line per fact. AGENT_FIT and SCAFFOLD_UNITS lines print
 on a fan-out pass only, which --force-fan-out also plans at or below the
@@ -43,12 +44,10 @@ import json
 import os
 from pathlib import Path
 
-from config_loader import CONFIG_READ_ERRORS, load_config
+from config_loader import CONFIG_READ_ERRORS, get_window_overhead, load_config
 from measure_files import measure_file
 
 UNIT_CAP = 8
-# Added to twice a sprint's sources: the agent's own footprint.
-AGENT_OVERHEAD = 54_000
 
 
 def practical_limit(window: int) -> int:
@@ -74,11 +73,11 @@ def units(sessions: list[tuple[str, int]], sprint_files: list[str]) -> list[tupl
     return [(", ".join(numbers), "none", files) for numbers, files in groups] + [("close", names, len(sprint_files))]
 
 
-def fit_verdict(sources: int, reference: int, limit: int) -> str:
-    """``over`` when the reference rows alone reach the bound, so no split can help."""
-    if 2 * sources + AGENT_OVERHEAD < limit:
+def fit_verdict(sources: int, reference: int, limit: int, overhead: int) -> str:
+    """``over`` when the reference rows alone reach the bound, so no split can help. ``overhead`` is the agent's own footprint."""
+    if 2 * sources + overhead < limit:
         return "fits"
-    return "over" if 2 * reference + AGENT_OVERHEAD >= limit else "split"
+    return "over" if 2 * reference + overhead >= limit else "split"
 
 
 def _read_plan(data: dict) -> tuple[str, str, list[dict]]:
@@ -96,8 +95,10 @@ def _read_plan(data: dict) -> tuple[str, str, list[dict]]:
     return str(data["plan"]), str(data["next"]), sprints
 
 
-def block(plan: str, next_file: str, sprints: list[dict], limit: int, forced: bool = False) -> list[str]:
-    """The confirmation block. Raises ``OSError`` for a source that cannot be measured."""
+def block(plan: str, next_file: str, sprints: list[dict], limit: int, overhead: tuple[int, bool],
+          forced: bool = False) -> list[str]:
+    """The confirmation block. ``overhead`` is the start cost of an agent's window in tokens, and whether it was
+    measured. Raises ``OSError`` for a source that cannot be measured."""
     sizes: dict[str, int] = {}
 
     def total(paths: list[str]) -> int:
@@ -123,11 +124,12 @@ def block(plan: str, next_file: str, sprints: list[dict], limit: int, forced: bo
         + ("fan-out" if over else "fan-out (forced)" if forced else "inline"),
     ]
     if fan_out:
+        own, measured = overhead
         for s in sprints:
             sources = total(s["primary"] + s["reference"])
-            verdict = fit_verdict(sources, total(s["reference"]), limit)
-            lines.append(f"AGENT_FIT: {s['id']} S_src={sources} estimate={2 * sources + AGENT_OVERHEAD} "
-                         f"limit={limit} -> {verdict}")
+            verdict = fit_verdict(sources, total(s["reference"]), limit, own)
+            lines.append(f"AGENT_FIT: {s['id']} S_src={sources} estimate={2 * sources + own} "
+                         f"(overhead {own}{'' if measured else ' assumed'}) limit={limit} -> {verdict}")
         for s in sprints:
             sprint_files = ["Sprint Plan"] + (["Sprint Signoff"] if len(s["sessions"]) > 1 else [])
             for k, (ids, names, count) in enumerate(units(s["sessions"], sprint_files), start=1):
@@ -157,7 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         # A pipe decodes as the console code page on Windows, so read the bytes.
         raw = (sys.stdin.buffer.read().decode("utf-8-sig") if args.input == "-"
                else Path(args.input).read_text(encoding="utf-8-sig"))
-        lines = block(*_read_plan(json.loads(raw)), practical_limit(window), args.force_fan_out)
+        lines = block(*_read_plan(json.loads(raw)), practical_limit(window), get_window_overhead(config),
+                      args.force_fan_out)
     except (*CONFIG_READ_ERRORS, OverflowError) as exc:
         print(f"scaffold_confirm: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

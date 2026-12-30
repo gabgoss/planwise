@@ -358,7 +358,7 @@ Before completing `/planwise plan`, verify:
 [ ] The build or the write-back wrote the derived cells (Session Surface block, Write-Set sizes, master Write-Sets and total), none by hand, and Step 9b's `estimate_reconcile.py check` reports no `surface-*`, `writeset-*` or `master-*` MISMATCH, with each `UNREAD` line at those levels named in the Step 9 confirmation block
 [ ] Every file a task's Execution Steps or Notes for Agent read has a measured Required Context row. A Grep, an Edit and a prerequisite Recovery.md read count. A pinned block and a DELEGATED later task's base take no row (references/task-content-fidelity.md §9.A.17, Check 123)
 [ ] Every plan-level id a task names (a D{n}, H{n} or similar that a Master Plan or a design file, `*-Design.md`, `*-Design-Document.md`, `*-Design-Spec.md`, `*-Design-Reference.md` or a `-Part-N-` file of one, defines) is defined in the task file, or its defining file's section is a Required Context row (references/task-content-fidelity.md §9.A.19, Check 136)
-[ ] If DELEGATED: each task estimate + 54K overhead < `context_window` (200K on Pro, 1M on Max)
+[ ] If DELEGATED: each task estimate + start cost < `context_window` (200K on Pro, 1M on Max)
 [ ] Execution Strategy declared in Orchestration (DIRECT or DELEGATED)
 [ ] If any DELEGATED trigger fires, counting no task whose `**Runs In:**` line says main session -> Strategy is DELEGATED (references/session-plan-requirements.md § Execution Strategy (Set by Planner))
 [ ] If DELEGATED: Orchestration Required Context = plan files only

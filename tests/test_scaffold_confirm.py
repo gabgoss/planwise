@@ -74,8 +74,8 @@ def test_a_fan_out_pass_prints_one_fit_line_per_sprint_and_every_unit(tmp_path):
     over = _run(tmp_path, _plan(tmp_path, own=60_000))
     assert over.stdout.splitlines()[5:] == [
         "FAN_OUT: S_src=220000 inline_estimate=440000 limit=400000 -> fan-out",
-        "AGENT_FIT: S01 S_src=160000 estimate=374000 limit=400000 -> fits",
-        "AGENT_FIT: S02 S_src=160000 estimate=374000 limit=400000 -> fits",
+        "AGENT_FIT: S01 S_src=160000 estimate=374000 (overhead 54000 assumed) limit=400000 -> fits",
+        "AGENT_FIT: S02 S_src=160000 estimate=374000 (overhead 54000 assumed) limit=400000 -> fits",
         "SCAFFOLD_UNITS: S01 U1 | 01 | none | 5 files",
         "SCAFFOLD_UNITS: S01 U2 | 02 | none | 5 files",
         "SCAFFOLD_UNITS: S01 U3 | close | Sprint Plan, Sprint Signoff | 2 files",
@@ -103,7 +103,19 @@ def test_units_group_whole_sessions_under_the_cap(sessions, sprint_files, expect
     (172_999, 0, "fits"), (173_000, 100_000, "split"), (200_000, 173_000, "over"),
 ], ids=["under", "at_the_bound", "reference_alone_reaches_it"])
 def test_the_fit_verdict(sources, reference, verdict):
-    assert scaffold_confirm.fit_verdict(sources, reference, 400_000) == verdict
+    assert scaffold_confirm.fit_verdict(sources, reference, 400_000, 54_000) == verdict
+
+
+@pytest.mark.parametrize(("median", "printed"), [
+    (70_000, "estimate=390000 (overhead 70000) limit=400000 -> fits"),
+    (80_000, "estimate=400000 (overhead 80000) limit=400000 -> split"),
+    (0, "estimate=374000 (overhead 54000 assumed) limit=400000 -> fits"),
+], ids=["measured", "measured_at_the_bound", "a_range_of_0"])
+def test_the_estimate_takes_the_measured_start_cost(tmp_path, median, printed):
+    config = ("project:\n  name: fixture\ncontext:\n  context_window: 1000000\n  token_saver_session_start_range:\n"
+              f"    min: {median}\n    median: {median}\n    max: {median}\n")
+    lines = _run(tmp_path, _plan(tmp_path, own=60_000), config_text=config).stdout.splitlines()
+    assert lines[6] == f"AGENT_FIT: S01 S_src=160000 {printed}"
 
 
 def test_a_200k_window_takes_the_smaller_limit(tmp_path):
