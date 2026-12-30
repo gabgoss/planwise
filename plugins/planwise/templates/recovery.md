@@ -1,6 +1,6 @@
 # Recovery Template
 
-Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
+Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`. A file written by hand from this template leaves out the `from` comments.
 
 ---
 
@@ -13,22 +13,28 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 **Session Status:** NOT_STARTED
 **Orchestrator:** - (last write -)
 *The token is the timestamp of the orchestrator's own Phase 1 READ, minted once per conversation. The run handler rewrites the token and the time at every Recovery write. A takeover writes a Change Log row with Status `OWNER` and both tokens in Notes.*
+<!-- from: links -->
+**Orchestration:** [{Abbrev}-S{XX}-{YY}-Orchestration.md]({Abbrev}-S{XX}-{YY}-Orchestration.md)
+<!-- /from: links -->
+**Review:** not reviewed
 
 ---
 
-## Step Completion Status
+## Step Completion Status <!-- REQUIRED when: spec version is 2 -->
 
+<!-- from: steps -->
 | Step | Task | Agent | Status | Completed | Dispatch ID | Tokens (self-reported, per-window) |
 |------|------|-------|--------|-----------|-------------|-------------------------------------|
 | 1 | {Task 1} | {Agent} | PENDING | - | - | - |
 | 2 | {Task 2} | {Agent} | PENDING | - | - | - |
 | 3 | {Task 3} | {Agent} | PENDING | - | - | - |
+<!-- /from: steps -->
 
 `Dispatch ID` and `Tokens (self-reported, per-window)` cite the Consumption Record field definitions in `templates/summary-template.md` § Consumption Record (`dispatch_ids` and the per-window token fields) — semantics are not restated here. The `per-window` label is deliberate: this cell is one dispatched agent's own window, never summed across rows into a session total.
 
 ---
 
-## Session Boundary Note
+## Session Boundary Note <!-- REQUIRED when: spec version is 2 -->
 
 **Next Dispatch:** none
 **Resume State:** incomplete
@@ -46,13 +52,24 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## Key Findings
+## Key Findings <!-- REQUIRED when: spec version is 2 -->
 
 *Populated as steps complete*
 
+*A comparison of a task that names no base commit uses the base commit of this session. The slot `BASE` holds that commit, with one line per repository in which the session has an output.*
+
+<!-- from: base -->
+<!-- /from: base -->
+
+<!-- from: census -->
+<!-- /from: census -->
+
+<!-- from: consumes -->
+<!-- /from: consumes -->
+
 ---
 
-## Issues Identified
+## Issues Identified <!-- REQUIRED when: spec version is 2 -->
 
 | Issue | Severity | Impact | Resolution |
 |-------|----------|--------|------------|
@@ -60,7 +77,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## Cross-Task Coordination Flags
+## Cross-Task Coordination Flags <!-- REQUIRED when: spec version is 2 -->
 
 *Populated when a task surfaces an observation that constrains, sequences, or unlocks work in a DIFFERENT session, sprint, or plan. The orchestrator MUST record the row at surface time (not at closeout) and propagate each row into the downstream consumer's task or orchestration file at Phase 4 closeout. The orchestrator is the only writer of this table and the only allocator of `Flag #`. A task-runner returns a `FLAG:` bullet with no id. See `references/read-confirm-act-protocol.md` §1.3.*
 
@@ -80,7 +97,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## Scope-Expansion Decisions
+## Scope-Expansion Decisions <!-- REQUIRED when: spec version is 2 -->
 
 *Populated only when Phase-1 READ surfaces a structural finding and the user approves an expansion beyond the literal task scope, or when an orchestrator placement grant gives a runner one extra file mid-run. See `references/read-confirm-act-protocol.md` §1.2.*
 
@@ -101,7 +118,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## Premise Corrections
+## Premise Corrections <!-- REQUIRED when: spec version is 2 -->
 
 *Populated when a measurement a plan file cites no longer holds when re-measured: a line count, a byte or token size, a file count, a symbol's line, a test count. Record the row at re-measure time, before acting on the moved value. A `pinned` census row takes no row here, because its scaffold value stays in force. See `references/verify-before-cite.md` §9.B.24 and §9.B.25.*
 
@@ -122,25 +139,25 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## Files Modified
+## Files Modified <!-- REQUIRED when: spec version is 2 -->
 
 *Populated as steps complete*
 
 ---
 
-## Session Commit Pin
+## Session Commit Pin <!-- REQUIRED when: spec version is 2 -->
 
-| Field | Value |
-|-------|-------|
-| Session commit | - |
-| Push state | not pushed |
-| Recorded At | - |
+<!-- from: commit_pin -->
+| Repository | Session commit | Push state | Recorded At |
+|------------|----------------|------------|-------------|
+| the repository of this plan | - | not pushed | - |
+<!-- /from: commit_pin -->
 
-*The run handler writes this row immediately after the session commit and again after the push. `-` means no commit has been recorded. On resume, a `-` here is not evidence that no commit exists: compare it with the git tree (`handlers/run.md` Step 1.1).*
+*One row per repository in which the session has an output. The run handler writes a row immediately after the commit in its repository and again after the push. `-` means no commit has been recorded. On resume, a `-` here is not evidence that no commit exists: compare it with the git tree (`handlers/run.md` Step 1.1).*
 
 ---
 
-## Change Log
+## Change Log <!-- REQUIRED when: spec version is 2 -->
 
 | Date | Step | Status | Notes |
 |------|------|--------|-------|
@@ -150,7 +167,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## Task List Map
+## Task List Map <!-- REQUIRED when: spec version is 2 -->
 
 *Track B only. Harness task ids minted by `TaskCreate` for this session's steps. Rewritten in full when the run handler re-hydrates the list after a `/clear`. Under Track A this section stays as shipped.*
 
@@ -160,15 +177,17 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`.
 
 ---
 
-## User-Action Gate <!-- OPTIONAL — a session that stops for the user's answer -->
+## User-Action Gate <!-- REQUIRED when: gates has any --> <!-- OPTIONAL — a session that stops for the user's answer -->
 
 <!-- Include only when the session's Orchestration file carries a `User-Action Gate` section.
      Omit the section otherwise. The Gate cell holds the gate id from the Orchestration table.
      Record the user's answer verbatim in the Answer cell. -->
 
-| Gate | Status | Date Asked | Answer |
-|------|--------|------------|--------|
-| {run:gate_row_id} | OPEN | {run:gate_opened_date} | {run:gate_answer_summary} |
+<!-- from: gates -->
+| Gate | Status | Date Asked | Answer | Approved Caps |
+|------|--------|------------|--------|---------------|
+| {run:gate_row_id} | OPEN | {run:gate_opened_date} | {run:gate_answer_summary} | - |
+<!-- /from: gates -->
 
 One row per question the gate asks. Write each row to this file as soon as the user answers that question, before asking the next one. When one prompt asks several questions, write every row before acting on any answer.
 
@@ -186,7 +205,7 @@ The gate row's Answer reads `pending` until the user answers, or "see the questi
 
 Write any section that no heading above covers here, as an `###` H3. Never add it as a new `##` H2 elsewhere in this file, and draft one `idea` feedback draft for each new H3 heading (see `references/feedback-drafting.md`).
 
-### {Section Heading}
+### {Section Heading} <!-- OPTIONAL -->
 
 {content}
 ```

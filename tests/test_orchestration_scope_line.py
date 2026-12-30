@@ -5,7 +5,7 @@
 `## Spawn-Prompt Skeleton`, filled per task, and falls back to the skeleton in
 `templates/orchestration.md` when the Orchestration has none. It no longer
 carries a prompt of its own. The skeleton's HARD CONSTRAINTS block opens
-`Execute ONLY {task-id}. ...`. When the skeleton lacked the sentence, every
+`Execute ONLY {prompt:task_id}. ...`. When the skeleton lacked the sentence, every
 DELEGATED plan scaffolded from it named the task scope in two positions
 instead of three, and `/planwise review` graded each Orchestration a BLOCKER.
 
@@ -33,9 +33,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 
 # The scope sentence, from its first word to the end of the Output list.
 _SENTENCE = (
-    "Execute ONLY {task-id}. Do not start any other task in the session even if "
-    "the Recovery file lists it as PENDING. Files you may write: {explicit list "
-    "from the task file's Output}."
+    "Execute ONLY {prompt:task_id}. Do not start any other task in the session even if "
+    "the Recovery file lists it as PENDING. Files you may write: {prompt:write_list}."
 )
 # The skeleton is the first fenced block after its heading.
 _SKELETON_RE = re.compile(
@@ -95,7 +94,7 @@ class TestSkeletonCarriesTheScopeLine(unittest.TestCase):
         """Discrimination control: the inline prompt must not return to run.md."""
         handler = _handler_text()
         self.assertNotIn("dispatched to execute ONE task", handler)
-        self.assertNotIn("Execute ONLY {task-id}", handler)
+        self.assertNotIn("Execute ONLY {", handler)
 
     def test_the_sentence_is_not_matched_outside_its_block(self):
         """Discrimination control: the block parser must not see the opener."""

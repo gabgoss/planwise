@@ -55,12 +55,13 @@ _SIGNOFF_NAME_RE = re.compile(r"signoff\.md$", re.IGNORECASE)
 # arrow that states what the anchor accepts:
 # "records `repoint`, `route`, or `CLOSED-NO-ACTION`". A list after any other
 # word ("under `## A` or `## B`") names places, not outcomes.
+_OUTCOME_LIST = r"(?:either\s+|one of\s+)?(`[^`\n]+`(?:\s*,\s*`[^`\n]+`)*\s*,?\s*\bor\s+`[^`\n]+`)"
 _OUTCOME_LIST_RE = re.compile(
-    r"(?:\b(?:records?|accepts?|reports?|reads?|prints?|returns?|shows?|equals?|is|are)\b|→|->)"
-    r"\s+(?:either\s+|one of\s+)?"
-    r"(`[^`\n]+`(?:\s*,\s*`[^`\n]+`)*\s*,?\s*\bor\s+`[^`\n]+`)",
+    r"(?:\b(?:records?|accepts?|reports?|reads?|prints?|returns?|shows?|equals?|is|are)\b|→|->)\s+" + _OUTCOME_LIST,
     re.IGNORECASE,
 )
+# An ``Expect`` cell holds the outcomes themselves, so its list may open the cell.
+_EXPECT_LIST_RE = re.compile(r"^\s*(?:exit(?:\s+codes?)?\s+)?" + _OUTCOME_LIST, re.IGNORECASE)
 _BRANCH_PARENTHETICAL_RE = re.compile(r"\((\d+)\s+branch(?:es)?\b", re.IGNORECASE)
 _BRANCH_CELL_RE = re.compile(r"^\s*(\d+)\s*/\s*\d+")
 
@@ -243,6 +244,21 @@ def _anchor_text(table: dict, cells: list, row: str) -> str:
     return row
 
 
+def _row_cell(table: dict, cells: list, name: str) -> str:
+    """The cell of the column whose whole header is ``name``, without regard to case and code marks, or an empty text."""
+    names = [cell.strip("`* ").lower() for cell in table["header"]]
+    index = names.index(name) if name in names else None
+    return cells[index] if index is not None and index < len(cells) else ""
+
+
+def _row_folder(table: dict, cells: list):
+    """The folder in the ``Folder`` cell of an anchor row, or None when the row names none."""
+    cell = _row_cell(table, cells, "folder")
+    code = _INLINE_CODE_RE.search(cell)
+    folder = (code.group(1) if code else cell).strip()
+    return None if folder.lower() in ("", "-", "–", "—", "n/a", "none") else folder
+
+
 def _signoff_tables(context):
     """Yield ``(rel, table)`` for every anchor table in a Signoff file."""
     root = Path(context.plan_root)
@@ -254,8 +270,9 @@ def _signoff_tables(context):
             yield path, rel, table
 
 
-def _listed_outcomes(text: str) -> int:
-    return max((len(_INLINE_CODE_RE.findall(m.group(1))) for m in _OUTCOME_LIST_RE.finditer(text)), default=0)
+def _listed_outcomes(text: str, *patterns) -> int:
+    return max((len(_INLINE_CODE_RE.findall(m.group(1)))
+                for pattern in (_OUTCOME_LIST_RE, *patterns) for m in pattern.finditer(text)), default=0)
 
 
 def _stated_branches(table: dict, cells: list, row: str):
@@ -273,8 +290,8 @@ def _stated_branches(table: dict, cells: list, row: str):
 def _check26_anchor_branch_count(context) -> list:
     """Check 26 -- a Signoff anchor row lists two or more outcomes and carries
     no branch count equal to them (gate-anchor-outcome-set.md §10.7). The
-    outcomes are inline-code values joined into one "or" list in the anchor
-    cell. The count is a parenthetical ``(N branches`` or the accepted figure
+    outcomes are inline-code values joined into one "or" list in the ``Expect``
+    cell, or in the anchor cell when no ``Expect`` cell lists them. The count is a parenthetical ``(N branches`` or the accepted figure
     of a ``Branches`` cell written ``accepted/task``. Without the count, parity
     with the owning task's terminal branches is not checkable without
     re-reading both files. Deriving the task's branches from its prose stays
@@ -283,7 +300,8 @@ def _check26_anchor_branch_count(context) -> list:
     findings = []
     for _, rel, table in _signoff_tables(context):
         for number, cells, row in table["rows"]:
-            listed = _listed_outcomes(_anchor_text(table, cells, row))
+            listed = (_listed_outcomes(_row_cell(table, cells, "expect"), _EXPECT_LIST_RE)
+                      or _listed_outcomes(_anchor_text(table, cells, row)))
             if listed < 2:
                 continue
             stated = _stated_branches(table, cells, row)
@@ -376,34 +394,42 @@ def _resolves(cwd: Path, token: str) -> bool:
 
 def _check27_anchor_path_outside_declared_cwd(context) -> list:
     """Check 27 -- a path in a Signoff anchor row does not resolve from the
-    cwd its table declares (gate-command-semantics.md §10.8 trap 4). The cwd
-    is read from a "Run all anchors from `<dir>`" or "cwd: `<dir>`" sentence
-    above the table, or from its header row. A path whose first segment is
+    folder that its row or its table declares (gate-command-semantics.md §10.8
+    trap 4). The ``Folder`` cell of the row counts first, where `.` is the repo
+    root. A row without one takes the cwd of a "Run all anchors from `<dir>`" or
+    "cwd: `<dir>`" sentence above the table, or of its header row. A path whose first segment is
     absent under that cwd cannot resolve whatever the task produces, so the
     anchor fails correct work. A path that may be created later is accepted
     when its first segment exists. A path after ``git -C <dir>`` resolves from
-    ``<dir>`` under the cwd. WARNING; UNCERTAIN when the declared cwd itself
-    does not resolve from the plan root or any parent.
+    ``<dir>`` under the cwd. WARNING; UNCERTAIN, once for each folder of a
+    table, when the declared folder itself does not resolve from the plan root
+    or any parent. A ``Folder`` cell beside no path is not reported.
     """
     root = Path(context.plan_root)
     findings = []
     for path, rel, table in _signoff_tables(context):
-        if not table["cwd"]:
-            continue
-        declared, declared_line = table["cwd"]
-        cwd = _resolve_dir(declared, root)
-        if cwd is None:
-            findings.append(_finding(
-                check=27, severity=SEVERITY_UNCERTAIN, file=rel, line=declared_line,
-                command=declared,
-                message=(
-                    f"The anchor table declares the cwd {declared!r}, which does not resolve "
-                    "from the plan root or any parent, so its paths were not checked"
-                ),
-            ))
-            continue
+        repo = _repo_root(path)
+        unknown = set()
         for number, cells, row in table["rows"]:
-            for token, c_dir in _anchor_paths(_anchor_text(table, cells, row)):
+            folder = _row_folder(table, cells)
+            if folder is None and not table["cwd"]:
+                continue
+            declared, declared_line = (folder, number) if folder else table["cwd"]
+            cwd = _declared_folder(folder.rstrip("/"), root, repo) if folder else _resolve_dir(declared, root)
+            paths = list(_anchor_paths(_anchor_text(table, cells, row)))
+            if cwd is None:
+                if declared not in unknown and (paths or not folder):
+                    unknown.add(declared)
+                    findings.append(_finding(
+                        check=27, severity=SEVERITY_UNCERTAIN, file=rel, line=declared_line,
+                        command=declared,
+                        message=(
+                            f"The anchor {'row' if folder else 'table'} declares the cwd {declared!r}, which does "
+                            "not resolve from the plan root or any parent, so its paths were not checked"
+                        ),
+                    ))
+                continue
+            for token, c_dir in paths:
                 if _resolves(cwd / c_dir if c_dir else cwd, token):
                     continue
                 lead = Path(c_dir) if c_dir else Path()
@@ -419,7 +445,7 @@ def _check27_anchor_path_outside_declared_cwd(context) -> list:
                     message=(
                         f"The path {token!r} does not resolve from {origin}, so this anchor "
                         f"fails on every run.{hint} Write the path from the declared cwd, or "
-                        "state the exception in the header"
+                        f"{'correct the `Folder` cell' if folder else 'state the exception in the header'}"
                     ),
                 ))
     return findings

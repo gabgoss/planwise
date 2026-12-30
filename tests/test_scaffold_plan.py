@@ -5616,7 +5616,7 @@ def test_a_session_outputs_path_drops_whole_qualifiers_only(path, expected):
     assert sp.is_outputs_path(path) is expected
 
 
-@pytest.mark.parametrize("width", [2, 5], ids=["two", "shipped"])
+@pytest.mark.parametrize("width", [2, 8], ids=["two", "shipped"])
 def test_every_write_set_row_has_the_header_cell_count(tmp_path, width):
     templates = tmp_path / "t"
     shutil.copytree(TEMPLATES, templates)
@@ -5625,7 +5625,7 @@ def test_every_write_set_row_has_the_header_cell_count(tmp_path, width):
     head = next(i for i, ln in enumerate(lines) if ln.startswith("| Path | Task |"))
     for i in range(head, head + 4):
         cells = [c.strip() for c in sp.split_row_cells(lines[i])]
-        assert len(cells) == 5
+        assert len(cells) == 8
         lines[i] = "| " + " | ".join(cells[:width]) + " |"
     path.write_text("\n".join(lines), encoding="utf-8")
     spec = make_spec()
@@ -5634,7 +5634,7 @@ def test_every_write_set_row_has_the_header_cell_count(tmp_path, width):
         sp.sprint_plan_path(spec, spec["sprints"][0])]
     section = text.split("\n## Write-Set", 1)[1].split("\n---\n", 1)[0]
     header, _sep, *rows = [sp.split_row_cells(ln) for ln in section.split("\n") if ln.startswith("|")]
-    assert [c.strip() for c in header] == ["Path", "Task", "Role", "KiB", "~Tokens"][:width]
+    assert [c.strip() for c in header] == ["Path", "Task", "Role", "Action", "Section", "Growth", "KiB", "~Tokens"][:width]
     assert len(rows) == 5  # three of the first task, one each of the next two
     assert all(len(r) == width and all(c.strip() for c in r) for r in rows), rows
     assert rows[0][0].strip() == "`src/a|b.py`"
@@ -5903,7 +5903,7 @@ def test_check_headings_grades_a_scaffolding_master_against_its_own_template(tmp
     target.write_text(_scaffolding_master_text(), encoding="utf-8", newline="\n")
     results = sp.check_headings([target], TEMPLATES)
     assert (results[0]["kind"], results[0]["stray"]) == ("scaffolding-master", [])
-    assert results[0]["h2"] == 15
+    assert results[0]["h2"] == 16
     assert sp.main(["check-headings", str(target)]) == 0
     out = capsys.readouterr().out
     assert "kind=scaffolding-master" in out and "stray=0" in out and "stray_h2=0 files=1" in out
@@ -6246,7 +6246,7 @@ def test_meta_plan_sections_render_only_when_opted_in():
     master = files["QZX-Master-Plan.md"]
     assert master.count("\n## Discovery Inputs") == 1
     for heading in META_H3S:
-        assert master.count(f"\n### {heading}\n") == 1, heading
+        assert master.count(f"\n### {heading} <!-- REQUIRED when: spec version is 2 -->\n") == 1, heading
     assert sp.check_text(master, *sp.template_heading_sets(TEMPLATES)["master"])[1] == []
 
     # The Parts table names each Part's kind, and the gates table is preceded by the two gates of a Discovery plan.
@@ -6256,7 +6256,7 @@ def test_meta_plan_sections_render_only_when_opted_in():
     data_row = master.split(parts_header)[1].split("\n")[2]
     assert data_row.count("<!-- FILL: {N} -->") == 3
     assert data_row.count("<!-- FILL: {topic} -->") == 1
-    gates = master.split("\n### User-Action Gates\n")[1].split("\n## ")[0]
+    gates = master.split("\n### User-Action Gates <!-- REQUIRED when: spec version is 2 -->\n")[1].split("\n## ")[0]
     assert "approaches gate" in gates
     assert "ratification gate" in gates
     assert parts_header not in plain["QZX-Master-Plan.md"]
@@ -6354,7 +6354,7 @@ def test_comments_stripped_on_plain_lines_only():
 def test_task_file_keeps_the_callout_exemplar_comment(rendered):
     task = rendered[TASK_REL]
     assert "> <!-- netted to ~34K by the targeted-read discipline" in task
-    assert "Delete rows 3 and 4 above" not in task  # a plain-line comment is still stripped
+    assert "Below the table, each of these rows" not in task  # a plain-line comment is still stripped
 
 
 def _two_sprint_spec():

@@ -113,6 +113,60 @@ def test_add_sessions_prints_the_plan_rows(grown):
     assert "SESSIONS: sprint=2 plan=2" in out.splitlines()
 
 
+def set_columns(path, heading, columns):
+    """Give the first table below `heading` these columns, and return the header it had. A new column holds `x`."""
+    lines = path.read_text(encoding="utf-8").split("\n")
+    start = next(i for i, line in enumerate(lines) if line.startswith(heading))
+    start = next(i for i in range(start, len(lines)) if lines[i].startswith("|"))
+    end = next(i for i in range(start, len(lines)) if not lines[i].startswith("|"))
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in lines[start:end]]
+    old = rows[0]
+    for i, row in enumerate(rows):
+        cells = dict(zip(old, row, strict=True))
+        new = columns if i == 0 else [cells.get(name, "---" if i == 1 else "x") for name in columns]
+        lines[start + i] = f"| {' | '.join(new)} |"
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    return old
+
+
+def added_rows(out, rel, start):
+    lead = f"ADD-ROW: {rel}: "
+    return [[cell.strip() for cell in line.removeprefix(lead).strip("|").split("|")]
+            for line in out.splitlines() if line.startswith(f"{lead}{start}")]
+
+
+def test_a_printed_row_takes_the_columns_of_the_table_on_disk(grown):
+    sprint, master = grown.build.out / SPRINT, grown.build.out / MASTER
+    older = ["Path", "Task", "Role", "KiB", "~Tokens"]
+    header = set_columns(sprint, "## Write-Set", older)
+    assert set(older) < set(header)
+    sessions = set_columns(sprint, "## Sessions", ["Name", "Session", "Owner"])
+    assert {"Name", "Session"} < set(sessions)
+    tracking = set_columns(master, "## Session Completion Tracking", ["Sprint", "Session", "Status"])
+    assert {"Sprint", "Session", "Status"} < set(tracking)
+    _code, out = grown.run("S01-02")
+    rows = added_rows(out, SPRINT, "| `")
+    assert rows and {len(row) for row in rows} == {5}, out
+    assert all(re.fullmatch(r"[\d.]+", row[3]) and re.fullmatch(r"~[\d.]+K", row[4]) for row in rows), rows
+    # This table lacks the `ID` column, the one that names the session, and its row still prints.
+    assert added_rows(out, SPRINT, "| WritePath") == [["WritePath", "2", "n/a"]]
+    assert [row[:2] for row in added_rows(out, MASTER, "| Sprint-01")] == [["Sprint-01", "Session-02-WritePath"]]
+    assert {len(row) for row in added_rows(out, MASTER, "| Sprint-01")} == {3}
+
+
+def test_a_printed_row_stays_whole_beside_the_same_header(grown):
+    _code, out = grown.run("S01-02")
+    rows = added_rows(out, SPRINT, "| `")
+    assert rows and {len(row) for row in rows} == {8}, out
+
+
+def test_a_moved_row_keeps_a_pipe_in_its_cell_and_reads_no_table_in_a_fence():
+    text = "## A <!-- REQUIRED -->\n\n| N | Old | T |\n|---|---|---|\n| 1 | o | `a \\| b` |\n"
+    held = "```\n## A\n| N |\n```\n## A\n\n| Other |\n|---|\n\n| T | n |\r\n|---|---|\r\n"
+    assert plan_add_sessions.rows_as_held(text, held)[4] == "| `a \\| b` | 1 |"
+    assert plan_add_sessions.rows_as_held(text, "## B\n\n| T | N |\n") == text.splitlines()
+
+
 def test_a_later_build_still_sees_the_hand_edits(grown):
     hashes = grown.manifest()
     grown.run("S01-02")
@@ -159,7 +213,7 @@ def test_a_meta_plan_adds_under_its_meta_folder(tmp_path, capsys):
 def test_the_new_sessions_detail_block_is_printed_whole(grown):
     _code, out = grown.run("S01-02")
     block = [line.removeprefix(f"BLOCK: {SPRINT}: ") for line in out.splitlines() if line.startswith("BLOCK: ")]
-    assert block[0] == "### Session 02: WritePath (QZX-S01-02)", block
+    assert block[0].startswith("### Session 02: WritePath (QZX-S01-02) <!-- "), block
     assert "**Objective:** Write the ledger" in block
     assert any(line.startswith("| 2 | VerifyRows") for line in block), block
     assert "**Key Requirements:**" in block

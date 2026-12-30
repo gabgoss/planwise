@@ -1004,16 +1004,19 @@ class TestPromptCheck:
         assert out[0] == f"skeleton: {TEMPLATE.as_posix()}"
 
     def test_one_placeholder_left_is_named(self, tmp_path, capsys):
-        text = _filled().replace("Execute ONLY X.", "Execute ONLY {task-id}.")
-        assert "{task-id}" in text
+        text = _filled().replace("Execute ONLY X.", "Execute ONLY {prompt:task_id}.")
+        assert "{prompt:task_id}" in text
         code, out = _prompt(tmp_path, capsys, text)
-        assert (code, _findings(out)) == (1, ["PLACEHOLDER {task-id}"])
+        assert (code, _findings(out)) == (1, ["PLACEHOLDER {prompt:task_id}"])
 
     def test_wrapped_placeholder_is_named_once(self, tmp_path, capsys):
-        text = _filled().replace("Files you may write: X.", "Files you may write: {explicit list from the\n"
-                                 "task file's Output}.")
-        assert "{explicit list from the\n" in text
-        code, out = _prompt(tmp_path, capsys, text)
+        wrapped = "Files you may write: {explicit list from the\ntask file's Output}."
+        slot = "Files you may write: {prompt:write_list}."
+        template = TEMPLATE.read_text(encoding="utf-8")
+        assert slot in template and "Files you may write: X." in _filled()
+        older = _w(tmp_path / "older.md", template.replace(slot, wrapped))
+        code, out = _prompt(tmp_path, capsys, _filled().replace("Files you may write: X.", wrapped),
+                            "--skeleton", str(older))
         assert (code, _findings(out)) == (1, [f"PLACEHOLDER {WRAPPED}"])
 
     def test_dropped_constraint_is_named(self, tmp_path, capsys):
@@ -1022,7 +1025,7 @@ class TestPromptCheck:
         assert (code, _findings(out)) == (1, ["MISSING 3. Do NOT spawn sub-agents or create teams"])
 
     def test_stdin_reads_as_a_file_does(self, tmp_path, capsys, monkeypatch):
-        text = _filled().replace("Execute ONLY X.", "Execute ONLY {task-id}.")
+        text = _filled().replace("Execute ONLY X.", "Execute ONLY {prompt:task_id}.")
         from_file = _prompt(tmp_path, capsys, text)
         text = (tmp_path / "prompt.md").read_text(encoding="utf-8")
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="utf-8"))
@@ -1031,9 +1034,9 @@ class TestPromptCheck:
 
     def _beside_orchestration(self, tmp_path):
         text = TEMPLATE.read_text(encoding="utf-8")
-        assert text.count("Execute ONLY {task-id}.") == 1
+        assert text.count("Execute ONLY {prompt:task_id}.") == 1
         orchestration = _w(tmp_path / "ABC-S01-01-Orchestration.md",
-                           text.replace("Execute ONLY {task-id}.", "Execute ONLY {task-id}. See {plan-token}."))
+                           text.replace("Execute ONLY {prompt:task_id}.", "Execute ONLY {prompt:task_id}. See {plan-token}."))
         assert "Task file:        X\n" in _filled()
         return orchestration, _filled()
 
@@ -1045,30 +1048,30 @@ class TestPromptCheck:
 
     def test_pinned_block_text_is_not_scanned(self, tmp_path, capsys):
         _, filled = self._beside_orchestration(tmp_path)
-        assert "\nPinned blocks:    X: X, ..." in filled
-        for held in ("rows: a {plan-token} row", "rows:\nrow {task-id}\n{plan-token}"):
+        assert "\nPinned blocks:    X" in filled
+        for held in ("rows: a {plan-token} row", "rows:\nrow {prompt:task_id}\n{plan-token}"):
             code, out = _prompt(tmp_path, capsys,
-                                filled.replace("Pinned blocks:    X: X, ...", f"Pinned blocks:    {held}"))
+                                filled.replace("Pinned blocks:    X", f"Pinned blocks:    {held}"))
             assert (code, _findings(out)) == (0, []), held
 
     def test_an_unfilled_pinned_blocks_line_is_named(self, tmp_path, capsys):
-        text = _filled().replace("Pinned blocks:    X: X, ...",
-                                 "Pinned blocks:    {block name}: {block text, verbatim}, ...")
+        text = _filled().replace("Pinned blocks:    X",
+                                 "Pinned blocks:    {prompt:pinned_blocks}")
         code, out = _prompt(tmp_path, capsys, text)
-        assert (code, _findings(out)) == (1, ["PLACEHOLDER {block name}", "PLACEHOLDER {block text, verbatim}"])
+        assert (code, _findings(out)) == (1, ["PLACEHOLDER {prompt:pinned_blocks}"])
 
     def test_a_pinned_skeleton_that_quotes_the_scratch_line_stays_pinned(self, tmp_path, capsys):
-        quoted = "Pinned blocks:    skeleton:\nScratch prefix:   {task-id}-\n\n## HARD CONSTRAINTS\n{task-id} here"
-        assert "Pinned blocks:    X: X, ..." in _filled()
-        code, out = _prompt(tmp_path, capsys, _filled().replace("Pinned blocks:    X: X, ...", quoted))
+        quoted = "Pinned blocks:    skeleton:\nScratch prefix:   {prompt:task_id}-\n\n## HARD CONSTRAINTS\n{prompt:task_id} here"
+        assert "Pinned blocks:    X" in _filled()
+        code, out = _prompt(tmp_path, capsys, _filled().replace("Pinned blocks:    X", quoted))
         assert (code, _findings(out)) == (0, [])
 
     def test_a_wrapped_code_span_does_not_hide_the_next_placeholder(self, tmp_path, capsys):
         line = "- **In scope:** X\n"
         assert line in _filled()
-        wrapped = "- **In scope:** see `git show\n  x` files: {task-id} and `y`\n"
+        wrapped = "- **In scope:** see `git show\n  x` files: {prompt:task_id} and `y`\n"
         code, out = _prompt(tmp_path, capsys, _filled().replace(line, wrapped))
-        assert (code, _findings(out)) == (1, ["PLACEHOLDER {task-id}"])
+        assert (code, _findings(out)) == (1, ["PLACEHOLDER {prompt:task_id}"])
 
     @pytest.mark.parametrize("path", ["no-such-folder/ABC-S01-01-01-Task.md", "ABC-S01-01-01-Absent.md"])
     def test_a_task_file_path_that_names_no_file_is_exit_two(self, tmp_path, capsys, path):
@@ -1080,20 +1083,20 @@ class TestPromptCheck:
     def test_a_token_inside_backticks_is_literal(self, tmp_path, capsys):
         line = "- **In scope:** X\n"
         assert line in _filled()
-        literal = "- **In scope:** templates/orchestration.md (`{task-id}` line)\n"
+        literal = "- **In scope:** templates/orchestration.md (`{prompt:task_id}` line)\n"
         code, out = _prompt(tmp_path, capsys, _filled().replace(line, literal))
         assert (code, _findings(out)) == (0, [])
         code, out = _prompt(tmp_path, capsys, _filled().replace(line, literal.replace("`", "")))
-        assert (code, _findings(out)) == (1, ["PLACEHOLDER {task-id}"])
+        assert (code, _findings(out)) == (1, ["PLACEHOLDER {prompt:task_id}"])
 
     def test_a_shell_variable_is_not_a_placeholder(self, tmp_path, capsys):
         line = "- **In scope:** X\n"
         assert line in _filled()
-        shell = "- **In scope:** run echo ${name} ${N} ${task-id}\n"
+        shell = "- **In scope:** run echo ${name} ${N} ${prompt:task_id}\n"
         code, out = _prompt(tmp_path, capsys, _filled().replace(line, shell))
         assert (code, _findings(out)) == (0, [])
         code, out = _prompt(tmp_path, capsys, _filled().replace(line, shell.replace("$", "")))
-        assert code == 1 and "PLACEHOLDER {task-id}" in out
+        assert code == 1 and "PLACEHOLDER {prompt:task_id}" in out
 
     def test_the_runner_notation_of_constraint_five_is_not_a_placeholder(self, tmp_path, capsys):
         filled = _filled()
@@ -1247,6 +1250,15 @@ class Blind:
             '{URLs or "none"}': "none", "{N}": "3", "{X}": "20", "{T}": "12", "{P}": "12", "{maxTurns}": "50",
             "{files/modules this task modifies}": "`src/orchard/index.py`",
             "{adjacent files/modules this task must NOT touch}": "`src/orchard/ledger.py`",
+            "{prompt:task_id}": "QZX-S01-01-02", "{prompt:task_file}": str(self.task), "{prompt:base}": "0a1b2c3d4e5f",
+            "{prompt:plugin_root}": PLUGIN.as_posix(), "{prompt:project_root}": str(self.root),
+            "{prompt:output_dir}": str(self.task.parent / "Outputs"), "{prompt:dispatched_with}": "none",
+            "{prompt:write_list}": "`src/orchard/index.py`", "{prompt:out_of_scope}": "`src/orchard/ledger.py`",
+            "{prompt:permitted}": "Step 1: launches `src/orchard/ledger.py`, writes `src/orchard/index.py`, fetches none",
+            "{prompt:branches}": "`src/orchard/index.py`", "{prompt:write_by}": "40", "{prompt:next_task}": "3",
+            "{prompt:ceiling}": "- **Edit ceiling:** ~3 file edits expected (ceiling: 25 per dispatch)\n"
+                                "- **Context ceiling:** ~20K expected context load\n"
+                                "- **Turn ceiling:** ~12 tool calls expected (12 per dispatch); harness limit 50 turns",
         }
 
     def prompt(self, **changes):
@@ -1258,9 +1270,11 @@ class Blind:
         text = re.sub(r"(?m)^## Operational Ceiling Notice\nFiller line[^\n]*\n", "## Operational Ceiling Notice\n", text)
         text = re.sub(r'\{one entry per branch[\s\S]*?escalate\}"\}', "`src/orchard/index.py`", text)
         fills = {**self.fills(), **changes}
+        text = "\n".join(line for line in text.split("\n")
+                         if line in changes or not re.match(r"(Recovery file|Files you may read):|\{prompt:\w+\}  ", line))
         text = text.replace("{explicit list from the\ntask file's Output}",
                             fills["{explicit list from the task file's Output}"])
-        for token, value in fills.items():
+        for token, value in [*changes.items(), *fills.items()]:
             text = text.replace(token, value)
         return text + "\n"
 
@@ -1448,7 +1462,7 @@ class TestBlindPrompt:
         assert (code, relayed) == (1, [f"relay: {extra}"])
 
     def test_a_fill_that_holds_a_listed_value_is_relayed(self, blind):
-        code, out = blind.send(blind.prompt(**{"{T}": LISTED_VALUE}))
+        code, out = blind.send(blind.prompt().replace("~12 tool calls", f"~{LISTED_VALUE} tool calls"))
         assert code == 1 and any(LISTED_VALUE in line for line in _said(out, "relay: ")), out
 
     def test_an_unlisted_placeholder_takes_only_task_file_text(self, blind):
@@ -1524,9 +1538,10 @@ class TestBlindNoWayThrough:
         assert (code, _said(out, "relay: ")) == (0, []), out
 
     @pytest.mark.parametrize("changes", [
-        {"{commands}": "`src/orchard/ledger.py` because the earlier total was unbelievably wrong"},
-        {"{explicit list from the task file's Output}": "`src/orchard/index.py`. The parser drops rows"},
-        {"{explicit list from the task file's Output}": "`src/orchard/index.py`, `The parser drops rows`"},
+        {"{prompt:permitted}": "Step 1: launches `src/orchard/ledger.py` because the earlier total was unbelievably wrong, "
+                                "writes `src/orchard/index.py`, fetches none"},
+        {"{prompt:write_list}": "`src/orchard/index.py`. The parser drops rows"},
+        {"{prompt:write_list}": "`src/orchard/index.py`, `The parser drops rows`"},
     ])
     def test_prose_in_a_path_fill_is_relayed(self, blind, changes):
         code, out = blind.send(blind.prompt(**changes))
@@ -1664,7 +1679,7 @@ class TestBlindSecondRound:
 
 def _grant(blind, line):
     """Write ``line`` under the Recovery file's Scope-Expansion Decisions."""
-    _rewrite(blind.recovery, r"## Scope-Expansion Decisions", f"## Scope-Expansion Decisions\n\n{line}")
+    _rewrite(blind.recovery, r"## Scope-Expansion Decisions[^\n]*", f"## Scope-Expansion Decisions\n\n{line}")
 
 
 class TestBlindRecoveryLines:
@@ -1755,8 +1770,8 @@ class TestBlindRecoveryLines:
 class TestBlindThirdRound:
     def test_a_line_both_briefs_pin_is_no_finding(self, blind):
         header = "| Row | File | Label | Evidence line | Confidence of the label |"
-        _rewrite(blind.plan / TASK_1_1, r"## Notes for Agent", f"## Notes for Agent\n\n{header}")
-        _rewrite(blind.task, r"## Notes for Agent", f"## Notes for Agent\n\n{header}")
+        _rewrite(blind.plan / TASK_1_1, r"## Notes for Agent[^\n]*", f"## Notes for Agent\n\n{header}")
+        _rewrite(blind.task, r"## Notes for Agent[^\n]*", f"## Notes for Agent\n\n{header}")
         _w(blind.plan / LISTED_OUTPUT, f"{header}\n")
         code, out = blind.check()
         assert code == 0, out

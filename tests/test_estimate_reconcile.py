@@ -663,7 +663,7 @@ def test_a_derived_total_line_without_figures_is_unread(priced, case, levels):
 def test_the_master_total_waits_for_every_sprint(priced):
     _change_line(priced, *LINE_CASES["master-total"], _scaled_total(2))
     assert _levels(er.reconcile(priced.plan, priced.root)) == ["master-total"]
-    priced.set(ds.PLAN_2, priced.text(ds.PLAN_2).replace("| Path | Task | Role | KiB |", "| Path | Task | Role | Size |"))
+    priced.set(ds.PLAN_2, priced.text(ds.PLAN_2).replace("| Growth | KiB |", "| Growth | Size |"))
     report = er.reconcile(priced.plan, priced.root)
     assert report.mismatches == []
     assert [ln.split()[1] for ln in report.unread] == ["master-sizes"]

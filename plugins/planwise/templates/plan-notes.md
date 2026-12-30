@@ -7,29 +7,31 @@ Use this template when creating `{Abbrev}-PlanNotes.md`, the state file the `pla
 ```markdown
 # {Abbrev} Plan Notes
 
-## Measured Facts
+## Measured Facts <!-- REQUIRED when: spec version is 2 -->
 
 - {fact, located by heading or symbol, with the instrument and the date measured}
 
-## Decisions
+## Decisions <!-- REQUIRED when: spec version is 2 -->
 
-1. {authoring choice the metadata spec did not fix} — {reason}
+| Number | Decision | Reason | Item |
+|--------|----------|--------|------|
+| 1 | {authoring choice the metadata spec did not fix} | {reason} | {id of the item it serves, or `-`} |
 
-## Open Questions
+## Open Questions <!-- REQUIRED when: spec version is 2 -->
 
 none
 
-## Authoring Progress
+## Authoring Progress <!-- REQUIRED when: spec version is 2 -->
 
 | Session | Bodies file | Status |
 |---------|------------|--------|
 | {Abbrev}-S{XX}-{YY} | - | pending |
 
-## Authoring Runs
+## Authoring Runs <!-- REQUIRED when: spec version is 2 -->
 
 none
 
-## Plan Boundary Note
+## Plan Boundary Note <!-- REQUIRED when: spec version is 2 -->
 
 **Next Session:** {Abbrev}-S{XX}-{YY}
 **Resume State:** incomplete
@@ -47,7 +49,7 @@ none
 
 Write any section that no heading above covers here, as an `###` H3. Never add it as a new `##` H2 elsewhere in this file, and draft one `idea` feedback draft for each new H3 heading (see `references/feedback-drafting.md`).
 
-### {Section Heading}
+### {Section Heading} <!-- OPTIONAL -->
 
 {content}
 ```

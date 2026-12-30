@@ -79,6 +79,10 @@ KEEP: dict[tuple[str, str], str] = {
         "the folder of a fixture path the test builds (Session-01/Outputs/...), not text of the plan handler",
     ("tests/test_lint_verification_gates.py", "Session-01/"):
         "the folder of a sample path in a linted line (Session-01/Outputs/...), not text of the plan handler",
+    ("tests/test_closeout_session.py", r"^\| \d+ \|"):
+        "The start of the test's own pattern for a numbered row of a plan file, not text of the render engine.",
+    ("tests/test_plan_build_chain.py", r"^\| \d+ \|"):
+        "The start of the test's own pattern for the self row of a task file, not text of the render engine.",
 }
 
 

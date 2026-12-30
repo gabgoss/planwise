@@ -13,7 +13,7 @@ Rendering rules: the body is the text between a template's first ```markdown
 line and its last fence line, so reference text after the closing fence (the
 recovery template's status-value tables) is never rendered. HTML comments on
 plain lines are stripped, except a trailing single-line REQUIRED, OPTIONAL or
-CONDITIONAL marker. Callouts, fenced code and the spawn-prompt skeleton fence
+CONDITIONAL marker and the pairs of version 2. Callouts, fenced code and the spawn-prompt skeleton fence
 pass through unchanged, comments included (the skeleton keeps only its Abbrev,
 XX and YY substitutions). A comment that opens on a plain line is stripped up
 to its close, even across a line that looks like a callout or a fence.
@@ -24,6 +24,19 @@ string opens a level, a bare fence line closes one (or opens one on an empty
 stack), and a run shorter than the innermost open run is content. Every H2
 section starts on an empty stack, so an odd fence count cannot spread past its
 own section.
+
+The typed fields: `render_all(..., fields=<merged spec>)` gives each environment `typed_plan`,
+`typed_sprint`, `typed_session` and `typed_task`, the typed objects beside the plain `spec`,
+`sprint`, `session` and `task`, matched by number. They are None without the argument. `version`
+is 1 or 2, by `version_of` for the session, and for the Master Plan and a Sprint Plan by the plan.
+A handler reads the typed objects only when `version` is 2, and it returns None when a field is
+missing, so the author marker stays. The task lists of `spec` hold typed outputs then, so a
+handler reads outputs with `output_entries` of `render_rows.py`.
+
+A document of version 2 keeps the comments `<!-- from: <name> -->` and `<!-- /from: <name> -->`
+of its template. A handler for a whole pair matches the first one, takes the lines with
+`read_pair` of `render_rows.py` and prints both comments again. A pair inside a callout or a
+fence reaches no handler. `render_rows.py` holds what the handlers of every script share.
 """
 
 import copy
@@ -48,11 +61,64 @@ from lint_gate_checks_layers import (
     row_path_words,
 )
 from lint_plan_strategy import plan_file_cell
-from markdown_parser import PLAN_TIME_FLAG, fence_step, retried_cells, split_row_cells
 from markdown_parser import data_rows as _data_rows
+from markdown_parser import fence_step, retried_cells, split_row_cells
 from markdown_parser import fenced_lines as _fenced
 from markdown_parser import section_span as _section_span
 from read_limits import estimate_tokens
+from render_rows import (
+    FIELD_RE,
+    FILL,
+    PAIR_RE,
+    RUNTIME_NAME_RE,
+    D,
+    H,
+    M,
+    Rec,
+    brace_spans,
+    brace_sub,
+    consume,
+    context_row,
+    field_sub,
+    header_cells,
+    is_outputs_path,
+    lookup,
+    norm,
+    output_entries,
+    output_growth,
+    output_phrase,
+    output_text,
+    plan_text,
+    role_cell,
+    role_column,
+    role_for,
+    role_key,
+    session_dir,
+    session_id,
+    sized_row,
+    sprint_dir,
+    sub_line,
+    table_header,
+    table_row,
+    table_run,
+    task_filename,
+    task_id,
+    template_row,
+    typed_objects,
+    with_outputs,
+    write_paths,
+)
+from render_tables import (
+    m_costs,
+    m_input_lines,
+    m_items,
+    m_shared_names,
+    o_close_status,
+    o_gates,
+    o_overhead,
+    t_effects,
+    t_turns,
+)
 from scaffold_depends import MASTER_FILE_RE, depends_writeback
 from token_saver_derived import (
     _QUALIFIER_RE,
@@ -63,7 +129,6 @@ from token_saver_derived import (
     path_figures,
     plain_path,
     role_spellings,
-    root_path,
     surface_entries,
     surface_row,
     surface_total,
@@ -75,9 +140,11 @@ from token_saver_scan import (
     _clean_file_cell,
     content_class_for,
     is_command_corpus,
-    substitute_roots,
 )
-from token_saver_writeback import _TOKEN_HEADERS, _fmt_k, _fmt_kib
+from token_saver_writeback import _fmt_k, _fmt_kib
+
+# Names that this module offers its callers and does not use itself.
+__all__ = ["FIELD_RE", "FILL", "RUNTIME_NAME_RE", "brace_spans", "lookup"]
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATES = PLUGIN_ROOT / "templates"
@@ -89,11 +156,7 @@ TEMPLATE_FILES = {
     "task": "task-file.md",
 }
 KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
-FILL = "<!-- FILL: {%s} -->"
 SEPARATOR = "---"
-# The run fills these names at dispatch, so a render keeps them literal. A `writeback:` name is
-# written by the build write-back after the render (the Measured footer), so it stays literal too.
-RUNTIME_NAME_RE = re.compile(r"plugin_root|census:\S+|run:\S+|writeback:\S+")
 DERIVED_FILL_NAMES = {
     # Per template kind, the old marker names a derived, run-time or write-back name replaced, plus the
     # config-derived names a config can fill. An older bodies file may still fill one. A name that still
@@ -132,32 +195,6 @@ DEFAULTS = {
 
 # ---------------------------------------------------------------- text helpers
 
-def brace_spans(text):
-    """Outermost balanced brace groups as (start, end, inner); nested groups included."""
-    spans, stack = [], []
-    for i, ch in enumerate(text):
-        if ch == "{":
-            stack.append(i)
-        elif ch == "}" and stack:
-            a = stack.pop()
-            if not stack:
-                spans.append((a, i + 1, text[a + 1:i]))
-    return spans
-
-
-def brace_sub(text, fn):
-    out, pos = [], 0
-    for a, b, inner in brace_spans(text):
-        out.append(text[pos:a])
-        out.append(fn(inner, text[a:b]))
-        pos = b
-    out.append(text[pos:])
-    return "".join(out)
-
-
-def norm(name):
-    return " ".join(name.split())
-
 
 def norm_heading(line):
     """A heading line without its trailing marker comment and trailing whitespace."""
@@ -176,7 +213,8 @@ def extract_body(path):
     return "\n".join(lines[start + 1:end])
 
 
-def strip_comments(text):
+def strip_comments(text, pairs=False):
+    """`text` without its comments, except a trailing mark, and with `pairs` each `from` comment on a line of its own."""
     s = text
     for m in reversed(list(re.finditer(r"<!--.*?-->", s, re.DOTALL))):
         c, a, b = m.group(0), m.start(), m.end()
@@ -187,6 +225,8 @@ def strip_comments(text):
         if "\n" not in c and KEEP_COMMENT.match(c) and before.strip():
             continue
         if not before.strip() and not after.strip():
+            if pairs and PAIR_RE.fullmatch(c):
+                continue
             s = s[:ls] + s[le + 1:]
         else:
             s = s[:a].rstrip(" \t") + s[b:]
@@ -203,7 +243,7 @@ def comment_open_after(line, inside):
         inside, pos = not inside, k + (3 if inside else 4)
 
 
-def strip_plain_comments(text):
+def strip_plain_comments(text, pairs=False):
     """Strip comments on plain lines only; callouts, fences and the skeleton fence pass through.
 
     Line classes follow `process()`, so a line this function protects is a line
@@ -215,7 +255,7 @@ def strip_plain_comments(text):
     def flush():
         if run:
             # The added newline lets a comment-only last line drop with its own line ending.
-            s = strip_comments("\n".join(run) + "\n")
+            s = strip_comments("\n".join(run) + "\n", pairs)
             if s:
                 out.extend(s[:-1].split("\n") if s.endswith("\n") else s.split("\n"))
             run.clear()
@@ -270,66 +310,8 @@ def optional_headings(templates_dir):
 
 # ---------------------------------------------------------------- recorder
 
-class Rec:
-    """Per template, per distinct placeholder name, the set of dispositions seen."""
-
-    def __init__(self):
-        self.data = {}
-
-    def add(self, tmpl, name, kind):
-        self.data.setdefault(tmpl, {}).setdefault(norm(name), set()).add(kind)
-
-    def names(self, tmpl, text, kind):
-        for _a, _b, inner in brace_spans(text):
-            self.add(tmpl, inner, kind)
-
-    def classes(self, tmpl):
-        out = {}
-        for name, kinds in self.data.get(tmpl, {}).items():
-            for k in ("metadata", "derived", "fill", "inert"):
-                if k in kinds:
-                    out[name] = k
-                    break
-        return out
-
-
-def M(value):
-    return ("metadata", value)
-
-
-def D(value):
-    return ("derived", value)
-
 
 # ---------------------------------------------------------------- substitution
-
-def lookup(vals, name):
-    if name in vals:
-        return vals[name]
-    for k, v in vals.items():
-        if k.endswith("*") and name.startswith(k[:-1]):
-            return v
-    return None
-
-
-def sub_line(line, env, extra=None):
-    vals = dict(env.vals)
-    if extra:
-        vals.update(extra)
-
-    def repl(inner, whole):
-        name = norm(inner)
-        if RUNTIME_NAME_RE.fullmatch(name):
-            env.rec.add(env.tmpl, name, "inert")
-            return whole
-        hit = lookup(vals, name)
-        if hit:
-            env.rec.add(env.tmpl, name, hit[0])
-            return str(hit[1])
-        env.rec.add(env.tmpl, name, "fill")
-        return FILL % name
-
-    return brace_sub(line, repl)
 
 
 def skel_line(line, env):
@@ -352,11 +334,6 @@ def session_total(session):
 
 def sprint_total(sprint):
     return sum(session_total(s) for s in sprint["sessions"])
-
-
-def output_phrase(outs):
-    q = [f"`{o}`" for o in outs]
-    return q[0] if len(q) == 1 else ", ".join(q[:-1]) + ", and " + q[-1]
 
 
 def is_int(value):
@@ -385,24 +362,6 @@ def layers(tasks):
 def dep_text(task, sep=", "):
     parts = [f"{d:02d}" if isinstance(d, int) else str(d) for d in task["depends_on"]]
     return sep.join(parts) or "-"
-
-
-def is_outputs_path(path):
-    """Whether a spec path is the session's own `Outputs` folder or a path below it, trailing qualifiers aside."""
-    text = plain_path(_clean_file_cell(path))
-    while m := _QUALIFIER_RE.search(text):
-        text = text[:m.start()].rstrip("/")
-    return f"{text}/".startswith("Outputs/")
-
-
-def write_paths(sprint):
-    paths = []
-    for s in sprint["sessions"]:
-        for t in s["tasks"]:
-            for o in t["outputs"]:
-                if not is_outputs_path(o) and o not in paths:
-                    paths.append(o)
-    return paths
 
 
 # ---------------------------------------------------------------- engine
@@ -452,30 +411,6 @@ def process(lines, env, handlers):
     return out
 
 
-def consume(env, lines, i, n, kind):
-    env.rec.names(env.tmpl, "\n".join(lines[i:i + n]), kind)
-
-
-def table_run(lines, i):
-    """Number of consecutive table rows starting at line i (the template's example rows)."""
-    j = i
-    while j < len(lines) and lines[j].startswith("|"):
-        j += 1
-    return j - i
-
-
-def H(pattern, fn):
-    return (re.compile(pattern), fn)
-
-
-FIELD_RE = re.compile(r"^(\*\*[^*]+:\*\*).*$", re.DOTALL)
-
-
-def field_sub(line, value):
-    """Replace everything after a `**Label:**` with `value`, across a joined multi-line span too."""
-    return FIELD_RE.sub(lambda m: f"{m.group(1)} {value}", line)
-
-
 def h_field(key, drop_if_absent=False):
     """Replace the value after a `**Label:**` field with a spec value."""
     def fn(lines, i, env):
@@ -503,21 +438,15 @@ def m_sprint_rows(lines, i, env):
     consume(env, lines, i, n, "metadata")
     rows = []
     for s in env.spec["sprints"]:
-        row = re.sub(r"^\| \d+ \|", f"| {s['number']:02d} |", lines[i], count=1)
-        rows.append(sub_line(row, env, {"SprintName": M(s["name"]), "What this sprint delivers": M(s["purpose"]),
-                                        "count": D(len(s["sessions"]))}))
+        vals = {"SprintName": M(s["name"]), "What this sprint delivers": M(s["purpose"]), "count": D(len(s["sessions"]))}
+        rows.append(template_row("Sprints", lines, i, lambda k, cell, s=s, vals=vals: (
+            sub_line(cell, env, vals) if k else f"{s['number']:02d}")))
     return (rows, n)
 
 
 def m_ordering(lines, i, env):
     consume(env, lines, i, 1, "metadata")
     return ([re.sub(r"`.*`", lambda _m: f"`{env.spec['ordering']}`", lines[i])], 1)
-
-
-def sized_row(header, cells):
-    """One Write-Set row in `header` order. Every token header gets the `~tokens` cell, an unknown one `n/a`."""
-    names = ("~tokens" if name in _TOKEN_HEADERS else name for name in header)
-    return f"| {' | '.join(cells.get(name, 'n/a') for name in names)} |"
 
 
 def m_writesets(lines, i, env):
@@ -528,7 +457,7 @@ def m_writesets(lines, i, env):
     rows = []
     for s, paths in zip(env.spec["sprints"], env.write_sets):
         count, kib, tokens = write_set_sums(paths)
-        text = ", ".join(f"`{p}`" for p in write_paths(s)).replace("|", "\\|")
+        text = ", ".join(write_paths(s, text=True))
         cells = {"sprint": f"Sprint-{s['number']:02d}", "write-set": text or "none",
                  "count": count, "kib": kib, "~tokens": tokens}
         rows.append(sized_row(header, cells))
@@ -544,27 +473,31 @@ def m_intersection(lines, i, env):
     """One row per parallel pair: the files both sprints write, as the pair's first sprint spells them."""
     n = table_run(lines, i)
     consume(env, lines, i, n, "derived")
-    pairs = env.spec.get("parallel_pairs") or []
+    pairs, header = env.spec.get("parallel_pairs") or [], header_cells(lines, i)
     if not pairs:
-        return (["| none declared | n/a - no parallel pair declared | serial order, no parallelism claimed |"], n)
+        cells = ("none declared", "n/a - no parallel pair declared", "serial order, no parallelism claimed")
+        return ([table_row("Declared pairs", header, cells)], n)
     spellings = {s["number"]: names for s, names in zip(env.spec["sprints"], env.spellings)}
     rows = []
     for a, b in pairs:
         shared = sorted(path for key, path in spellings[a].items() if key in spellings[b])
         inter = ", ".join(f"`{p}`" for p in shared) or "∅"
         verdict = "✅ disjoint — parallel stands" if not shared else "❌ NOT disjoint — serialized"
-        rows.append(f"| Sprint-{a:02d} ∥ Sprint-{b:02d} | {inter} | {verdict} |")
+        rows.append(table_row("Declared pairs", header, (f"Sprint-{a:02d} ∥ Sprint-{b:02d}", inter, verdict)))
     return (rows, n)
 
 
 def m_rows(key, fields):
+    """One row per object of the spec list `key`. The column `Covered By`, which no list of version 1 holds, reads `-`."""
     def fn(lines, i, env):
         items = env.spec.get(key) or []
         if not items:
             return None
         n = table_run(lines, i)
         consume(env, lines, i, n, "metadata")
-        return (["| " + " | ".join(str(r[f]) for f in fields) + " |" for r in items], n)
+        header = header_cells(lines, i)
+        rest = ["-" for name in header[len(fields):] if name == "Covered By"]
+        return ([table_row(key.capitalize(), header, [*(r[f] for f in fields), *rest]) for r in items], n)
     return fn
 
 
@@ -574,9 +507,8 @@ def m_tracking(lines, i, env):
     rows = []
     for s in env.spec["sprints"]:
         for se in s["sessions"]:
-            row = re.sub(r"Sprint-\d+", f"Sprint-{s['number']:02d}", lines[i], count=1)
-            row = re.sub(r"Session-\d+-", f"Session-{se['number']:02d}-", row, count=1)
-            rows.append(sub_line(row, env, {"Name": M(se["name"])}))
+            cells = {0: f"Sprint-{s['number']:02d}", 1: f"Session-{se['number']:02d}-{se['name']}"}
+            rows.append(template_row("Progress", lines, i, lambda k, cell, cells=cells: cells.get(k) or sub_line(cell, env)))
     return (rows, n)
 
 
@@ -609,6 +541,12 @@ MASTER = [
     H(r"\| D1 \| \{what was decided", m_rows("decisions", ("id", "decision", "rationale"))),
     H(r"\| Sprint-\d+ \| Session-\d+-\{Name\}", m_tracking),
     H(r"### Sprint-\d+ Complete When:", m_sprint_criteria),
+    H(r"<!-- from: decisions -->", m_items),
+    H(r"<!-- from: items -->", m_items),
+    H(r"<!-- from: facts -->", m_shared_names),
+    H(r"<!-- from: input_lines -->", m_input_lines),
+    H(r"<!-- from: part_lines -->", m_input_lines),
+    H(r"<!-- from: effects -->", m_costs),
 ]
 
 
@@ -617,15 +555,15 @@ MASTER = [
 def s_session_rows(lines, i, env):
     n = table_run(lines, i)
     consume(env, lines, i, n, "metadata")
-    rows = []
+    rows, header = [], header_cells(lines, i)
     for k, se in enumerate(env.sprint["sessions"], 1):
-        sid = session_id(env.spec, env.sprint, se)
-        rows.append(f"| {k} | {sid} | {se['name']} | {se['objective']} | ~{session_total(se)}K |")
+        cells = (k, session_id(env.spec, env.sprint, se), se["name"], se["objective"], f"~{session_total(se)}K")
+        rows.append(table_row("Sessions", header, cells))
     return (rows, n)
 
 
 def sprint_write_set(env):
-    """(path, task id, role cell, KiB cell, ~Tokens cell) per written path and task of the sprint.
+    """(entry of `output_entries`, task id, role cell, KiB cell, ~Tokens cell) per written path and task of the sprint.
 
     The sizes come from the write-back's own `writeset_figures`. The spec carries no output addend, so a task's output share is its estimate
     minus its Required Context tokens, with a floor of 0. A row whose figure is
@@ -639,14 +577,14 @@ def sprint_write_set(env):
                 r["tokens_k"] for r in t["required_context"])))
             finite = all(k.is_finite() for k in (estimate, *reads))  # JSON admits Infinity and NaN
             shares[tid] = max(estimate - sum(reads), Decimal(0)) * 1000 if finite else None
-            items.extend((o, tid, role_for(o, t, env.sprint, se, env.project_root))
-                         for o in t["outputs"] if not is_outputs_path(o))
+            items.extend((o, tid, role_for(o["path"], t, env.sprint, se, env.project_root))
+                         for o in output_entries(t) if not is_outputs_path(o["path"]))
     # The plan folder is unknown here, so the sprint folder stands in for the plan root.
-    figures = writeset_figures([(o, tid) for o, tid, _role in items], env.task_texts, shares,
+    figures = writeset_figures([(o["path"], tid) for o, tid, _role in items], env.task_texts, shares,
                                env.project_root / sprint_dir(env.sprint), env.project_root)
-    return [(path, tid, role_cell(role, estimated=source not in ("cited", "measured")),
+    return [(entry, tid, role_cell(role, estimated=source not in ("cited", "measured")),
              kib or "0.0", tokens or _fmt_k(0))
-            for (path, tid, role), (kib, tokens, source) in zip(items, figures)]
+            for (entry, tid, role), (kib, tokens, source) in zip(items, figures)]
 
 
 def s_writeset_rows(lines, i, env):
@@ -655,12 +593,13 @@ def s_writeset_rows(lines, i, env):
     n = table_run(lines, i)
     consume(env, lines, i, n, "derived")
     rows = []
-    for path, tid, role, kib, tokens in env.write_set:
-        cells = {"path": "`{}`".format(path.replace("|", "\\|")), "task": tid, "role": role,
-                 "kib": kib, "~tokens": tokens}
+    for entry, tid, role, kib, tokens in env.write_set:
+        cells = {"path": output_text(entry), "task": tid, "role": role, "action": entry.get("action") or "-",
+                 "section": entry.get("section") or "-", "growth": output_growth(entry) or "-", "kib": kib, "~tokens": tokens}
         rows.append(sized_row(header, cells))
     if not rows:
-        rows.append(sized_row(header, {"path": "none", "kib": "0.0", "~tokens": _fmt_k(0)}))
+        rows.append(sized_row(header, {"path": "none", "action": "-", "section": "-", "growth": "-", "kib": "0.0",
+                                       "~tokens": _fmt_k(0)}))
     return (rows, n)
 
 
@@ -673,6 +612,7 @@ def s_session_block(lines, i, env):
     for k, se in enumerate(env.sprint["sessions"]):
         env2 = copy.copy(env)
         env2.session = se
+        env2.typed_session = typed_objects(env.typed_plan, env.sprint, se)[2]
         env2.vals = dict(env.vals)
         env2.vals.update({"SessionName": M(se["name"]), "What this session accomplishes": M(se["objective"])})
         yy = f"{se['number']:02d}"
@@ -687,7 +627,8 @@ def task_rows(lines, i, env):
     """The session's task table (sprint plan and orchestration): number, name and title, agent, estimate, dependencies."""
     n = table_run(lines, i)
     consume(env, lines, i, n, "metadata")
-    rows = [f"| {t['number']} | {t['name']}: {t['title']} | {t['agent']} | ~{t['estimate_k']}K | {dep_text(t)} |"
+    header = header_cells(lines, i)
+    rows = [table_row("Tasks", header, (t["number"], f"{t['name']}: {t['title']}", t["agent"], f"~{t['estimate_k']}K", dep_text(t)))
             for t in env.session["tasks"]]
     return (rows, n)
 
@@ -698,6 +639,7 @@ SPRINT = [
     H(r"\| 1 \| \{ABBREV\}-S\{XX\}-01 \|", s_session_rows),
     H(r"\| `\{path/or/directory\}` \| \{ABBREV\}", s_writeset_rows),
     H(r"### Session 01: \{SessionName\}", s_session_block),
+    H(r"<!-- from: facts -->", m_shared_names),
 ]
 
 
@@ -715,13 +657,14 @@ def o_intersection(lines, i, env):
     n = table_run(lines, i)
     consume(env, lines, i, n, "derived")
     tasks = {t["number"]: t for t in env.session["tasks"]}
+    writes = {number: output_entries(t) for number, t in tasks.items()}
     # The plan folder is unknown here, so the session folder stands in for the plan root.
     folder = env.project_root / session_dir(env.sprint, env.session)
     own = {task_filename(env.spec, env.sprint, env.session, t): folder for t in tasks.values()}
     rows = []
     for k, members in layers(env.session["tasks"]).items():
         first, shared = {}, set()
-        paths = [(o, m) for m in members for o in tasks[m]["outputs"] if not _names_no_path(o)]
+        paths = [(o["path"], m) for m in members for o in writes[m] if not _names_no_path(o["path"])]
         # `Outputs/` reads from the parent of the task file, whose name does not matter.
         keys = [key for key, _ids in _write_set_keys([(o, "m") for o, _ in paths], {"m": (folder / "m", None)},
                                                      own, folder, env.project_root)]
@@ -733,7 +676,7 @@ def o_intersection(lines, i, env):
                     mine.setdefault(joined.get(key, key), out)
             shared |= {first[key] for key in mine if key in first}
             first = {**mine, **first}
-        wt = " / ".join(", ".join(f"`{o}`" for o in tasks[m]["outputs"]) for m in members)
+        wt = " / ".join(", ".join(output_text(o) for o in writes[m]) for m in members)
         verdict = ("✅ single member" if len(members) == 1 else
                    "✅ disjoint — parallel stands" if not shared else "❌ NOT disjoint — serialized")
         mem = ", ".join(str(m) for m in members)
@@ -748,7 +691,7 @@ def o_intersection(lines, i, env):
         # One cell per header column. A column this function cannot derive becomes a FILL marker named by its header.
         cells = [derived[h.lower()] if h.lower() in derived else sub_line("{" + h + "}", env)
                  for h in header_cells(lines, i)]
-        rows.append(f"| {' | '.join(cells)} |")
+        rows.append(table_row("Layers", header_cells(lines, i), cells))
     return (rows, n)
 
 
@@ -758,7 +701,7 @@ def o_task_files(lines, i, env):
     rows = []
     for t in env.session["tasks"]:
         fn = task_filename(env.spec, env.sprint, env.session, t)
-        rows.append(f"| {t['number']} | [{fn}]({fn}) | {t['agent']} |")
+        rows.append(table_row("Task Files", header_cells(lines, i), (t["number"], f"[{fn}]({fn})", t["agent"])))
     return (rows, n)
 
 
@@ -892,7 +835,7 @@ def _session_doc_values(spec, sprint, session, day, config):
              for sp, se in order[here + 1:]]
     readers = [p for sp, se, tasks in later for p in task_paths(sp, se, tasks)]
     later_paths = [p for sp, se in order[here + 1:] for p in _context_paths(spec, sp, se)]
-    own = [_output_name(o) for t in session["tasks"] for o in t["outputs"] if is_outputs_path(o)]
+    own = [_output_name(o["path"]) for t in session["tasks"] for o in output_entries(t) if is_outputs_path(o["path"])]
     # A later path that cites the folder itself reads every file in it, so none of them is terminal.
     folder_read = any(_segment_in(p, outputs) and f"/{p.strip('/')}".endswith(f"/{outputs}") for p in later_paths)
     unread = [o for o in own if o and not folder_read
@@ -966,6 +909,9 @@ ORCH = [
     H(r"\| L1 \| \{1, 2\}", o_intersection),
     H(r"\| 1 \| \[\{Abbrev\}-S", o_task_files),
     H(r"- \[ \] Run `python -B \"\{plugin_root\}/scripts/outputs_coverage\.py\" named --side producer", _o_coverage),
+    H(r"\*\*Subagent overhead:\*\*", o_overhead),
+    H(r"<!-- from: close_status -->", o_close_status),
+    H(r"<!-- from: gates -->", o_gates),
 ]
 
 
@@ -976,8 +922,8 @@ def r_step_rows(lines, i, env):
     consume(env, lines, i, n, "metadata")
     rows = []
     for t in env.session["tasks"]:
-        row = re.sub(r"^\| \d+ \|", f"| {t['number']} |", lines[i], count=1)
-        rows.append(sub_line(row, env, {"Task 1": M(t["name"]), "Agent": M(t["agent"])}))
+        vals = {"Task 1": M(t["name"]), "Agent": M(t["agent"])}
+        rows.append(template_row("Steps", lines, i, lambda k, cell, t=t, vals=vals: sub_line(cell, env, vals) if k else t["number"]))
     return (rows, n)
 
 
@@ -989,6 +935,7 @@ def passthrough(lines, i, env):
 RECOVERY = [
     H(r"\| 1 \| \{Task 1\} \| \{Agent\} \|", r_step_rows),
     H(r"\| Source Task \|", passthrough),
+    H(r"<!-- from: gates -->", o_gates),
 ]
 
 
@@ -1063,55 +1010,6 @@ def resolution_gaps(text, task):
             if rc_kind(r) in ROW_CLASS and not any(row_cell(r) in ln for ln in records)]
 
 
-def role_key(path, sprint, session, root):
-    """(comparison key, whether it is a session `Outputs/` path) of one spec path.
-
-    The key has forward slashes, no leading `./`, no trailing slash and its root
-    placeholders expanded. `Outputs` and any path below it read from the session
-    folder. Any other path below `root`, on disk or not, is keyed by its path
-    from `root`, so an absent file and its folder get one spelling.
-    """
-    text = _clean_file_cell(path)
-    if is_outputs_path(path):
-        return f"{session_dir(sprint, session)}/{plain_path(substitute_roots(text, root.resolve()))}", True
-    return root_path(text, root), False
-
-
-def role_for(path, task, sprint, session, root):
-    """READ, EDIT or CREATE: what `task` does to `path`, from its `outputs` and the disk.
-
-    A path matches an output when it, or a folder above it, is that output. A
-    folder output needs no trailing slash and need not exist. The role comes from
-    the path's own existence, not the folder's. A trailing qualifier, such as
-    `(helpers)` or `:10`, is not part of the name. An output's trailing qualifier
-    is not part of its name either.
-
-    The plan folder is unknown here, so a session `Outputs/` file counts as absent,
-    and a path that ends in its session-relative text is the same file, whichever
-    of the row and the output has the longer spelling.
-    """
-    key, row_in_session = role_key(path, sprint, session, root)
-    spellings = role_spellings(key, root)
-    split = [spelling.split("/") for spelling in spellings]
-    names = ["/".join(parts[:n]) for parts in split for n in range(len(parts), 0, -1)]
-    own_dir = session_dir(sprint, session)
-    for out in task["outputs"]:
-        out_key, out_in_session = role_key(out, sprint, session, root)
-        if not out_key:
-            continue
-        # A folder above the session folder is one that every plan may hold, so its tail proves nothing.
-        if any(name == out_name or (out_in_session and name.endswith("/" + out_name))
-               or (row_in_session and name.startswith(own_dir) and out_name.endswith("/" + name))
-               for out_name in role_spellings(out_key, root) for name in names):
-            in_session = row_in_session or out_in_session
-            return "EDIT" if not in_session and os.path.exists(root / spellings[-1]) else "CREATE"
-    return "READ"
-
-
-def role_cell(role, estimated=False):
-    return f"{role} {PLAN_TIME_FLAG}" if estimated or role == "CREATE" else role
-
-
 # A bold mark: a `**` pair around a name, with no slash just inside it. Any other `**` is a glob.
 _BOLD_PAIR_RE = re.compile(r"\*\*(?![/\\])([^*]+)(?<![/\\])\*\*")
 
@@ -1140,35 +1038,9 @@ def row_role(row, env):
     return role_cell(role, estimated=role == "READ" and names_absent_file(row["path"], env))
 
 
-def header_cells(lines, i):
-    """The header cells of the table that holds line `i`, in the template's own spelling."""
-    while i > 0 and lines[i - 1].startswith("|"):
-        i -= 1
-    return [c.strip() for c in split_row_cells(lines[i])]
-
-
-def table_header(lines, i):
-    """The lowered header cells of the table that holds line `i`."""
-    return [c.lower() for c in header_cells(lines, i)]
-
-
-def role_column(lines, i):
-    """The index of the `Role` column of the table that holds line `i`, or None when it has none."""
-    header = table_header(lines, i)
-    return header.index("role") if "role" in header else None
-
-
-def context_row(cells, role, role_at):
-    """One Required Context row: `cells` with `role` at column `role_at`, or without it for None."""
-    cells = [str(c) for c in cells]
-    if role_at is not None:
-        cells.insert(role_at, role)
-    return f"| {' | '.join(cells)} |"
-
-
 def t_context_rows(lines, i, env):
     n = table_run(lines, i)
-    role_at = role_column(lines, i)
+    role_at, header = role_column(lines, i), header_cells(lines, i)
     consume(env, lines, i, n, "metadata")
     forms = row_forms(lines[i:i + n])
     rows, records = [], []
@@ -1187,8 +1059,8 @@ def t_context_rows(lines, i, env):
         if kind == "command" and tail:
             cell += tail[0] + sub_line(tail[1], env, {"N": M(r["lines"]), "B": M(r["bytes"])})
         rows.append(context_row([r["priority"], cell, f"{r['kib']:.1f}", f"~{r['tokens_k']:.1f}K",
-                                 f"{r['purpose']}{suffix}"], row_role(r, env), role_at))
-    own = self_row(lines[i:i + n], env, role_at)
+                                 f"{r['purpose']}{suffix}"], row_role(r, env), role_at, header))
+    own = self_row(lines[i:i + n], env, role_at, header)
     if own:
         rows.append(own)
     if records:
@@ -1202,7 +1074,7 @@ SELF_LABEL = "self row"
 SELF_ROW_RENDERS = 6  # re-renders of one task file; the figure settles in two or three
 
 
-def self_row(example_rows, env, role_at):
+def self_row(example_rows, env, role_at, header=None):
     """The task file's own Required Context row, or "" when the template gives no self row.
 
     The File cell is the task file's bare name, which the write-back resolves
@@ -1217,7 +1089,7 @@ def self_row(example_rows, env, role_at):
     purpose = [c for k, c in enumerate(split_row_cells(example)) if k != role_at][-1].strip()
     prios = [int(r["priority"]) for r in env.task["required_context"]
              if str(r["priority"]).isdigit()]
-    own = next((o for o in env.task["outputs"]
+    own = next((o for o in (entry["path"] for entry in output_entries(env.task))
                 if any(name.split("/")[-1] == env.self_name for name in role_spellings(
                     role_key(o, env.sprint, env.session, env.project_root)[0], env.project_root))),
                env.self_name)
@@ -1226,7 +1098,7 @@ def self_row(example_rows, env, role_at):
     tokens = estimate_tokens(size, env.task["agent"].lower(), content_class_for(Path("x.md"))[1])
     env.self_k = float(_fmt_k(tokens)[1:-1])
     return context_row([max(prios, default=0) + 1, f"`{env.self_name}`", _fmt_kib(size),
-                        _fmt_k(tokens), purpose], role, role_at)
+                        _fmt_k(tokens), purpose], role, role_at, header)
 
 
 def _rc_cells(task):
@@ -1310,7 +1182,7 @@ def _t_size_gate(lines, i, env):
         return None
     folder = f"{_PLAN_ROOT}/{session_dir(env.sprint, env.session)}"
     paths = []
-    for output in env.task["outputs"]:
+    for output in (entry["path"] for entry in output_entries(env.task)):
         text = plain_path(_clean_file_cell(output))
         while m := _QUALIFIER_RE.search(text):
             text = text[:m.start()].rstrip("/")
@@ -1324,8 +1196,25 @@ def _t_size_gate(lines, i, env):
     return ([lines[i], lines[i + 1], sub_line(lines[i + 2], env, {"size_gate_files": D(files)})], 3)
 
 
+_BUDGET_WORDS = {"1M": "1M (cost)", "paged read": "paged-read (read)"}  # as the model rule and the read gate look for them
+
+
+def _t_token_budget(lines, i, env):
+    """The Token Budget line. For version 2 the `over_limit` entry `task` gives its choice and its reason."""
+    if env.version == 1:
+        return h_field("token_budget", drop_if_absent=True)(lines, i, env)
+    row = next((row for row in env.typed_task.get("over_limit") or () if row.get("what") == "task"), None)
+    env.rec.names(env.tmpl, lines[i], "derived" if row else "inert")
+    if row is None:
+        return ([], 1)
+    place = f"{task_id(env.spec, env.sprint, env.session, env.task)}, `over_limit`"
+    choice, why = (" ".join(plan_text(str(row.get(key)), env.typed_plan, place, env.project_root, task=env.typed_task).split())
+                   for key in ("choice", "why"))
+    return ([field_sub(lines[i], f"~{env.task['estimate_k']}K (exception: {_BUDGET_WORDS.get(choice, choice)}, because: {why})")], 1)
+
+
 TASK = [
-    H(r"\*\*Token Budget:\*\*", h_field("token_budget", drop_if_absent=True)),
+    H(r"\*\*Token Budget:\*\*", _t_token_budget),
     H(r"\*\*Runs In:\*\*", h_field("runs_in", drop_if_absent=True)),
     H(r"\*\*Cross-Sprint Refs:\*\*", t_cross_sprint_refs),
     H(r"\*\*Blind To:\*\*", h_field("blind_to", drop_if_absent=True)),
@@ -1335,29 +1224,17 @@ TASK = [
     H(r"\*\*Context subtotal:\*\*", t_subtotal),
     H(r"\| `\.py` \| `\{per_type_lint_cmd\}", _t_per_type_lint),
     H(r"### Measured Output-Size Gate", _t_size_gate),
+    H(r"<!-- from: stops -->", t_turns),
+    H(r"<!-- from: effects -->", t_effects),
 ]
 
 
+# Each kind of `TEMPLATE_FILES` with its handler lists. The first one renders the document, and the others a part of it.
+KIND_HANDLERS = {"master": (MASTER,), "sprint": (SPRINT, SPRINT_INNER), "orchestration": (ORCH,), "recovery": (RECOVERY,),
+                 "task": (TASK,)}
+
+
 # ---------------------------------------------------------------- documents
-
-def sprint_dir(sprint):
-    return f"Sprint-{sprint['number']:02d}-{sprint['name']}"
-
-
-def session_dir(sprint, session):
-    return f"{sprint_dir(sprint)}/Session-{session['number']:02d}-{session['name']}"
-
-
-def session_id(spec, sprint, session):
-    return f"{spec['abbrev']}-S{sprint['number']:02d}-{session['number']:02d}"
-
-
-def task_id(spec, sprint, session, task):
-    return f"{session_id(spec, sprint, session)}-{task['number']:02d}"
-
-
-def task_filename(spec, sprint, session, task):
-    return f"{task_id(spec, sprint, session, task)}-{task['agent']}-{task['name']}.md"
 
 
 _SPRINT_PLAN_NAME_RE = re.compile(r"-S(\d{2})-Sprint-Plan\.md$")
@@ -1426,6 +1303,8 @@ def _writeback_keys(lines, doc, number, abbrev, master, notes, findings):
     plain = [row for rows, _head in named for row in rows]
     head = next((head for rows, head in named if rows), [])  # the header of the table that gave the rows
     span = _section_span(lines, _WB_KEYS)
+    if span and "<!-- from: facts -->" in (line.rstrip("\r") for line in lines[span[0]:span[1]]):
+        return lines  # the render wrote the rows of version 2 from the facts
     rows = _data_rows(lines, span) if span else None
     if rows is None:
         if plain:  # the register names this sprint, and no table can take its rows
@@ -1567,21 +1446,22 @@ def footer_separator(lines, start, end):
 
 
 def render_doc(body, env, handlers, include_optional=()):
+    pairs = getattr(env, "version", 1) == 2
     pre, secs = split_sections(body)
     footer = []
     if secs:
         # The file footer sits inside the last section. It renders even when that section is dropped.
         cut = footer_separator(secs[-1], 1, len(secs[-1]))
         secs[-1], footer = secs[-1][:cut], secs[-1][cut:]
-    out = process(strip_plain_comments("\n".join(pre)).split("\n"), env, handlers)
+    out = process(strip_plain_comments("\n".join(pre), pairs).split("\n"), env, handlers)
     for sec in secs:
         raw = "\n".join(sec)
         if "<!-- OPTIONAL" in sec[0] and heading_text(sec[0]) not in include_optional:
             env.rec.names(env.tmpl, raw, "inert")
             continue
-        out.extend(process(strip_plain_comments(raw).split("\n"), env, handlers))
+        out.extend(process(strip_plain_comments(raw, pairs).split("\n"), env, handlers))
     if footer:
-        tail = process(strip_plain_comments("\n".join(footer)).split("\n"), env, handlers)
+        tail = process(strip_plain_comments("\n".join(footer), pairs).split("\n"), env, handlers)
         # A dropped section takes its own lines only, so the footer's `---` would double the one above.
         if next((ln for ln in reversed(out) if ln.strip()), "").strip() == SEPARATOR:
             tail = tail[1:]
@@ -1591,14 +1471,17 @@ def render_doc(body, env, handlers, include_optional=()):
 
 
 def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root=None, plan_dir=None,
-               config=None):
+               fields=None, config=None):
     """Return ({relative path: text}, Rec). The spec must already pass lint_spec.
 
     `project_root` (default: the working directory) is where a `Role` cell looks for an output.
     `plan_dir` is the folder the sprint folders are written into, and the Cross-Sprint Refs line reads it.
     `config` is the loaded project config dict, or None. Each render environment carries it as `config`.
+    `fields` is the merged spec behind `derive` of `plan_fields.py`, and `spec` is what `to_core` made of it. The module
+    docstring says what a handler gets from it. A row that would break its table raises a ValueError.
     """
     root = Path(project_root) if project_root else Path.cwd()
+    spec = with_outputs(spec, fields, root)
     rec, files = Rec(), {}
     bodies = {k: extract_body(Path(templates_dir) / f) for k, f in TEMPLATE_FILES.items()}
     day = date or spec["created"]
@@ -1614,6 +1497,11 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
                             plan_dir=str(Path(plan_dir).resolve()) if plan_dir else None)
         for k, v in kw.items():
             setattr(e, k, v)
+        e.typed_plan, e.typed_sprint, e.typed_session, e.typed_task = typed_objects(fields, e.sprint, e.session, e.task)
+        e.version = 1
+        if fields is not None and (e.session is None or e.typed_session is not None):
+            from plan_fields import version_of
+            e.version = version_of(fields, e.typed_session)
         return e
 
     def put(rel, text):
@@ -1650,7 +1538,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
             opt = se.get("optional_sections", ())
             renv = env_for("recovery", se, sprint=sp, session=se)
             renv.vals.update(common)
-            recovery = render_doc(bodies["recovery"], renv, RECOVERY, opt)
+            recovery = render_doc(bodies["recovery"], renv, KIND_HANDLERS["recovery"][0], opt)
             task_texts = []
             for t in se["tasks"]:
                 name = task_filename(spec, sp, se, t)
@@ -1662,7 +1550,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
                     tenv.vals.update({"##": M(f"{t['number']:02d}"), "Agent": M(t["agent"]),
                                       "TaskName": M(t["name"]), "Haiku|Sonnet|Opus": M(t["agent"]),
                                       "X": M(t["estimate_k"])})
-                    return render_doc(bodies["task"], tenv, TASK, t.get("optional_sections", ()))
+                    return render_doc(bodies["task"], tenv, KIND_HANDLERS["task"][0], t.get("optional_sections", ()))
 
                 task_texts.append((name, settle(render_task)))
 
@@ -1686,7 +1574,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
                 oenv.vals.update({"DIRECT | DELEGATED": M(se["mode"]), "previous session*": M(se["prerequisite"]),
                                   "2-3 sentences describing what this session*": M(se["objective"])})
                 oenv.vals.update(_session_doc_values(spec, sp, se, day, config))
-                return render_doc(bodies["orchestration"], oenv, ORCH, opt)
+                return render_doc(bodies["orchestration"], oenv, KIND_HANDLERS["orchestration"][0], opt)
 
             # The surface reads the task texts, so the Orchestration renders last and is put first.
             session_files.append((f"{sd}/{sid}-Orchestration.md", settle(render_orchestration)))
@@ -1697,9 +1585,9 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
         # The Write-Set reads every task text of the sprint, so the Sprint Plan renders last and is put first.
         senv.write_set = sprint_write_set(senv)
         plan_files.append((sprint_plan_path(spec, sp),
-                           render_doc(bodies["sprint"], senv, SPRINT, sp.get("optional_sections", ()))))
+                           render_doc(bodies["sprint"], senv, KIND_HANDLERS["sprint"][0], sp.get("optional_sections", ()))))
         plan_files.extend(session_files)
-        write_sets.append((root / sprint_dir(sp), [(p, tid, kib, tok) for p, tid, _, kib, tok in senv.write_set]))
+        write_sets.append((root / sprint_dir(sp), [(o["path"], tid, kib, tok) for o, tid, _, kib, tok in senv.write_set]))
         all_tasks.extend(senv.task_texts)
     # The Write-Sets table sums every Sprint Plan, so the Master Plan renders last and is put first.
     # One stand-in plan root, so that a spelling has one key in every sprint.
@@ -1709,7 +1597,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     menv.write_sets = [path_figures(rows) or {} for rows in keyed]
     # Per sprint, each path key with its first authored spelling.
     menv.spellings = [{key: row[0] for key, row in reversed(rows)} for rows in keyed]
-    put(f"{a}-Master-Plan.md", render_doc(bodies["master"], menv, MASTER, spec.get("optional_sections", ())))
+    put(f"{a}-Master-Plan.md", render_doc(bodies["master"], menv, KIND_HANDLERS["master"][0], spec.get("optional_sections", ())))
     for rel, text in plan_files:
         put(rel, text)
     return files, rec

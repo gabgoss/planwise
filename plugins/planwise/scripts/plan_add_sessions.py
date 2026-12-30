@@ -8,7 +8,7 @@ run, and they are why this is not a `build` with a filter:
     No existing manifest hash moves. A hand edit stays a hand edit to the next build.
 
 The Sprint Plan and the Master Plan are hand-edited prose, so the run prints their new
-lines and edits neither file.
+lines and edits neither file. A printed table row has the columns of its table on disk, matched by name.
 
 The derived Depends On entries go into the new files and the printed Session Details blocks.
 A built task that an added task produces for gets a NOTE per line it would gain, and exit 1.
@@ -25,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_build as pb
 import scaffold_depends as sd
 import scaffold_plan as sp
+from markdown_parser import retried_cells, split_row_cells
+from render_rows import table_row
 
 # The gates whose detail lines name the file they are about. A scan line names the cited file and never the
 # task that cites it, and the index gate speaks about the whole plan, so neither is cut.
@@ -75,10 +77,61 @@ def row_patterns(core, pairs):
     return tests
 
 
-def add_row_lines(plan_files, tests):
-    """One `ADD-ROW: {rel}: {line}` per line of the plan documents that names a session."""
-    return [f"ADD-ROW: {rel}: {line.rstrip()}" for rel, text in plan_files.items() for line in text.splitlines()
-            if any(sid.search(line) or (folder.search(line) and sprint.search(line)) for sid, folder, sprint in tests)]
+def _table_lines(lines):
+    """[(line index, the heading above, the header cells)] of each table line outside a fence."""
+    found, heading, header, depth = [], "", None, ()
+    for k, line in enumerate(lines):
+        depth = sp.fence_step(line, depth)
+        if not depth and line.startswith("|"):
+            header = header or split_row_cells(line)
+            found.append((k, heading, header))
+            continue
+        header = None
+        if not depth and re.match(r"#{1,3} ", line):
+            heading = sp.norm_heading(line)
+    return found
+
+
+def _names(header):
+    return [name.casefold() for name in header]
+
+
+def rows_as_held(text, held):
+    """The lines of a rendered plan document, with each table row in the columns of the table that `held` has there.
+
+    `held` is the text of the same document on disk. The two tables stand below the same heading, and the
+    columns match by name. A column that only `held` has gives `n/a`, and a column that it lacks is left out.
+    A table with the same header, or with no table to match, keeps its lines.
+    """
+    on_disk = {}
+    for _k, heading, header in _table_lines(held.splitlines()):
+        on_disk.setdefault(heading, []).append(header)
+    lines = text.splitlines()
+    for k, heading, header in _table_lines(lines):
+        names = _names(header)
+        target = max(on_disk.get(heading, []), key=lambda other: len(set(names) & set(_names(other))), default=[])
+        cells = retried_cells(lines[k], split_row_cells(lines[k]), len(names))
+        if _names(target) == names or not set(names) & set(_names(target)) or len(cells) != len(names):
+            continue
+        by_name = dict(zip(names, cells, strict=True))
+        lines[k] = table_row(heading, target, [by_name.get(name, "n/a") for name in _names(target)])
+    return lines
+
+
+def add_row_lines(plan_files, tests, out):
+    """One `ADD-ROW: {rel}: {line}` per line of the plan documents that names a session.
+
+    A table row takes the columns of its table in the file under `out`. The rendered line decides whether it
+    names a session, because the table on disk may lack the column that does.
+    """
+    rows = []
+    for rel, text in plan_files.items():
+        held = (out / rel).read_bytes().decode("utf-8") if (out / rel).is_file() else ""
+        rows.extend(f"ADD-ROW: {rel}: {shown.rstrip()}"
+                    for line, shown in zip(text.splitlines(), rows_as_held(text, held), strict=True)
+                    if any(sid.search(line) or (folder.search(line) and sprint.search(line))
+                           for sid, folder, sprint in tests))
+    return rows
 
 
 def sessions_line(core, pairs):
@@ -431,7 +484,7 @@ def cmd_add_sessions(args):
             print(f"NOTE: {rel} does not exist under {args.out}. This command writes no Sprint Plan, so add it by hand.")
     for line in writeback_notes + writeback_findings + drift + migrate + status_notes(report, out, old):
         print(line)
-    printed = [*add_row_lines(authored, row_patterns(core, pairs)),
+    printed = [*add_row_lines(authored, row_patterns(core, pairs), out),
                *block_lines(plan_files, core, pairs, out, args.templates)]
     for line in printed:
         print(line)

@@ -454,12 +454,12 @@ QUALIFIED = f"{PARSE} (new)"
 
 
 def _write_set(text):
-    """[path, task, role, KiB, ~Tokens] per row, every cell filled."""
+    """[path, task, role, KiB, ~Tokens] per row, every cell of the eight columns filled."""
     section = text.replace("\r\n", "\n").split("\n## Write-Set", 1)[1].split("\n---\n", 1)[0]
     table = [[c.strip() for c in sp.split_row_cells(ln)] for ln in section.split("\n") if ln.startswith("|")]
-    assert table[0] == ["Path", "Task", "Role", "KiB", "~Tokens"]
-    assert all(len(r) == 5 and all(r) for r in table), table
-    return [[r[0].strip("`"), *r[1:]] for r in table[2:]]
+    assert table[0] == ["Path", "Task", "Role", "Action", "Section", "Growth", "KiB", "~Tokens"]
+    assert all(len(r) == 8 and all(r) for r in table), table
+    return [[r[0].strip("`"), *r[1:3], *r[6:]] for r in table[2:]]
 
 
 def _sprint_spec():
@@ -640,7 +640,7 @@ def test_a_second_write_back_of_the_sprint_plan_changes_no_byte(tmp_path, eol):
 
 def test_an_old_write_set_table_is_left_as_it_is(sprint):
     lines = sprint.text(PLAN).split("\n")
-    head = lines.index("| Path | Task | Role | KiB | ~Tokens |")
+    head = lines.index("| Path | Task | Role | Action | Section | Growth | KiB | ~Tokens |")
     end = next(i for i in range(head, len(lines)) if not lines[i].startswith("|"))
     for i in range(head, end):
         lines[i] = "| " + " | ".join(c.strip().replace("|", "\\|") for c in sp.split_row_cells(lines[i])[:2]) + " |"
@@ -793,7 +793,7 @@ def test_a_missing_part_of_the_master_grain_is_silent(tmp_path, gap):
     if gap == "plan":
         (tree.plan / PLAN_2).unlink()
     elif gap == "table":
-        tree.set(PLAN_2, tree.text(PLAN_2).replace("| Path | Task | Role | KiB | ~Tokens |", "| Path | Task | Role | A | B |"))
+        tree.set(PLAN_2, tree.text(PLAN_2).replace("| Path | Task | Role | Action | Section | Growth | KiB | ~Tokens |", "| Path | Task | Role | Action | Section | Growth | A | B |"))
     elif gap == "row":
         tree.set(MASTER, "\n".join(ln for ln in master.split("\n") if not ln.startswith("| Sprint-02 | `")))
     elif gap == "total":
@@ -820,7 +820,7 @@ def test_a_missing_part_of_the_master_grain_is_silent(tmp_path, gap):
 HEADERS = {
     "task": "| Priority | File | KiB | ~Tokens | Role | Purpose |",
     "session": "| Path | Role | KiB | ~Tokens | Cited By |",
-    "sprint": "| Path | Task | Role | KiB | ~Tokens |",
+    "sprint": "| Path | Task | Role | Action | Section | Growth | KiB | ~Tokens |",
     "master": "| Sprint | Write-set | Count | KiB | ~Tokens |",
     "master total": "**Write-set total:** ~{T}K tokens over {F} distinct paths (information only)",
 }
@@ -987,7 +987,7 @@ def test_an_undecodable_sprint_plan_never_blocks_the_other_writes(sprint, shape)
     sprint.set(ORCH, sprint.text(ORCH).replace("| 2 | IndexRows: ", "| 9 | IndexRows: "))
     text = sprint.text(PLAN)
     if shape == "old":
-        text = text.replace("| Path | Task | Role | KiB | ~Tokens |", "| Path | Task | Role | A | B |")
+        text = text.replace("| Path | Task | Role | Action | Section | Growth | KiB | ~Tokens |", "| Path | Task | Role | Action | Section | Growth | A | B |")
     data = text.encode("utf-8") + b"\n\xff cp1252\n"
     (sprint.plan / PLAN).write_bytes(data)
     report = sprint.write_back(TASK_1, TASK_2)
@@ -1000,7 +1000,7 @@ def test_an_undecodable_sprint_plan_never_blocks_the_other_writes(sprint, shape)
 def test_a_row_that_names_no_path_keeps_its_cells_and_takes_no_share(sprint):
     text = sprint.text(PLAN)
     row = next(ln for ln in text.split("\n") if ln.startswith("| `docs/` |"))
-    bare = ["| none | QZX-S01-01-01 | n/a | n/a | n/a |", "| `none (reads only)` | QZX-S01-01-01 | READ | 0.0 | ~0.0K |"]
+    bare = ["| none | QZX-S01-01-01 | n/a | - | - | - | n/a | n/a |", "| `none (reads only)` | QZX-S01-01-01 | READ | - | - | - | 0.0 | ~0.0K |"]
     sprint.set(PLAN, text.replace(row, "\n".join([row, *bare])))
     sprint.write_back(TASK_1, TASK_2, OTHER_TASK)
     after = sprint.text(PLAN)

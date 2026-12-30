@@ -10,6 +10,10 @@ Use this template when creating `{Abbrev}-S{XX}-Sprint-Plan.md`.
 **Sprint ID:** {ABBREV}-S{XX}
 **Status:** PLANNED
 <!-- All Sprint Plans start as PLANNED. Only the Master Plan uses READY_TO_EXECUTE. Lifecycle: PLANNED → IN_PROGRESS → COMPLETE. -->
+<!-- from: links -->
+**Master Plan:** [{Abbrev}-Master-Plan.md](../{Abbrev}-Master-Plan.md)
+<!-- /from: links -->
+**Review:** not reviewed
 **Estimated Tokens:** ~{XX}K total across all sessions
 <!-- Reconciliation: this total MUST equal the sum of Est. Tokens in the Sessions table below. -->
 
@@ -23,17 +27,21 @@ Use this template when creating `{Abbrev}-S{XX}-Sprint-Plan.md`.
 
 ## Sessions <!-- REQUIRED -->
 
+<!-- from: sessions -->
 | Session | ID | Name | Objective | Est. Tokens |
 |---------|----|----- |-----------|-------------|
-| 1 | {ABBREV}-S{XX}-01 | {SessionName} | {What this session delivers} | ~{XX}K |
-| 2 | {ABBREV}-S{XX}-02 | {SessionName} | {What this session delivers} | ~{XX}K |
+| 1 | {ABBREV}-S{XX}-01 | [{SessionName}](Session-01-{SessionName}/{ABBREV}-S{XX}-01-Orchestration.md) | {What this session delivers} | ~{XX}K |
+| 2 | {ABBREV}-S{XX}-02 | [{SessionName}](Session-02-{SessionName}/{ABBREV}-S{XX}-02-Orchestration.md) | {What this session delivers} | ~{XX}K |
+<!-- /from: sessions -->
 
 ---
 
 ## Prerequisites <!-- REQUIRED -->
 
+<!-- from: prerequisites -->
 - {Prerequisite 1 - e.g., Sprint {XX-1} completed}
 - {Prerequisite 2 - e.g., Required document exists}
+<!-- /from: prerequisites -->
 
 ---
 
@@ -49,10 +57,12 @@ A file in a session's `Outputs/` folder needs no Write-Set row. Every other path
 
 The size cells of a path a task cites copy the Required Context row that the task's `**Measured:**` footer pins. Any other path takes its file size or a plan-time estimate. See `references/session-context-budget.md` for the conversion rates.
 
-| Path | Task | Role | KiB | ~Tokens |
-|------|------|------|----:|--------:|
-| `{path/or/directory}` | {ABBREV}-S{XX}-{YY}-{##} | {Role} | {K} | ~{X}K |
-| `{path/or/directory}` | {ABBREV}-S{XX}-{YY}-{##} | {Role} | {K} | ~{X}K |
+<!-- from: write_set -->
+| Path | Task | Role | Action | Section | Growth | KiB | ~Tokens |
+|------|------|------|--------|---------|--------|----:|--------:|
+| `{path/or/directory}` | {ABBREV}-S{XX}-{YY}-{##} | {Role} | {action} | {section} | {growth} | {K} | ~{X}K |
+| `{path/or/directory}` | {ABBREV}-S{XX}-{YY}-{##} | {Role} | {action} | {section} | {growth} | {K} | ~{X}K |
+<!-- /from: write_set -->
 
 This declaration feeds the Master Plan's `## Execution Ordering` section, where
 every declared-parallel pair's write-sets are intersected and the computed
@@ -90,9 +100,11 @@ sprint's write-set can be checked against it, independent of landing order.
      result. A criterion accepting fewer FAILs a correct execution. See
      references/gate-anchor-outcome-set.md §10.7. -->
 
+<!-- from: criteria -->
 - [ ] {Measurable criterion 1} <!-- pre-change: {measured} → expect {expectation} -->
 - [ ] {Measurable criterion 2} <!-- pre-change: {measured} → expect {expectation} -->
 - [ ] {Measurable criterion 3} <!-- accepts {a} outcomes; task {ID} defines {a} terminal branches -->
+<!-- /from: criteria -->
 
 <!-- Before shipping any criterion above, check its command against the four semantics traps
      in references/gate-command-semantics.md §10.8: grep -c counts matching LINES not
@@ -109,19 +121,21 @@ sprint's write-set can be checked against it, independent of landing order.
      the creator artifact (schema/DDL, migration, generator, packaging declaration) is the member
      whose omission silently undoes the retirement. -->
 
+<!-- from: deliverables -->
 | # | Deliverable | Class | Producer | Description |
 |---|-------------|-------|----------|-------------|
 | 1 | {Deliverable 1} | edit | {task-id} | {What will be produced} |
 | 2 | {Deliverable 2} | create | {task-id} | {What will be produced} |
 | 3 | {Deliverable 3} | verified-absent | n/a | {What is deliberately NOT taken, and the check that proves it absent} |
 
-> [!constraint] A row that lands new behaviour names its production caller
+**Total: {writeback:deliverables_total} deliverables** — count the rows above.
+<!-- /from: deliverables -->
+
+> [!constraint] A row that lands new behaviour names its production caller <!-- REQUIRED -->
 > For a `create` (or `edit`) row that adds a function, an optional parameter, a CLI flag, a config key, an event subscription or a guarded branch, `Description` also states where production invokes it — the call site that supplies the activating argument, the parser registration, the subscription. At signoff that row anchors on a call-site search over production paths, never on the definition; a definition no production caller reaches is not a landed deliverable, and a runner's "dormant until a follow-up wires it" is PARTIAL, not COMPLETE. See `references/verify-caller-before-complete.md`.
 
-> [!constraint] An artifact a Deliverable or Signoff anchor names has exactly one producer
+> [!constraint] An artifact a Deliverable or Signoff anchor names has exactly one producer <!-- REQUIRED -->
 > A `Producer` cell names the task whose `**Output:**` line lists the artifact, or the one Orchestration Post-Session Checklist step that assembles a rollup at signoff. That step states the record format and the merge rule. An artifact a Signoff anchor reads that no task lists in its `**Output:**` gets its own Deliverables row. See `references/artifact-producer-resolution.md` §1.
-
-**Total: {writeback:deliverables_total} deliverables** — count the rows above.
 
 Every other artifact cites "every row of this table" rather than repeating {writeback:deliverables_total_ref}. That
 includes the Orchestration, the Execution Input, the exit criteria, the Signoff, and any
@@ -151,9 +165,11 @@ here — a sweep reads this line to know how many rows to expect.
 
 A guardrail is a safety promise this plan makes. Take each one from the Master Plan's `## Decisions (Locked)` and `## Risk Mitigation` rows, from the Execution Input, and from this plan's own prose ("never", "must not", "preserve", "no ... is lost or touched"). Write one row per promise.
 
+<!-- from: guardrails -->
 | # | Guardrail | Source | Implementing Step | Failing Gate |
 |---|-----------|--------|-------------------|--------------|
 | 1 | {The safety promise, in one sentence} | {Decision ID, Risk Mitigation row, or the plan sentence} | {Abbrev}-S{XX}-{YY}-{##} Step {n} | {task-id} Success Criterion "{the criterion's text, quoted}", or the command and its failing output |
+<!-- /from: guardrails -->
 
 Quote the gate in the Failing Gate cell: the Success Criterion's own text, or the command. Never cite a criterion by its number alone. A number points at a different gate once a criterion is added or reordered.
 
@@ -165,35 +181,43 @@ None — this sprint states no safety promise.
 
 ---
 
-## Session Details
+## Session Details <!-- REQUIRED when: spec version is 2 -->
 
-### Session 01: {SessionName} ({ABBREV}-S{XX}-01)
+### Session 01: {SessionName} ({ABBREV}-S{XX}-01) <!-- REQUIRED when: spec version is 2 -->
 
+<!-- from: objective -->
 **Objective:** {What this session accomplishes}
+<!-- /from: objective -->
 
 **Tasks:**
+<!-- from: tasks -->
 | # | Task | Agent | Est. Tokens | Depends On |
 |---|------|-------|-------------|------------|
 | 1 | {Task description} | Haiku | ~{X}K | - |
 | 2 | {Task description} | Sonnet | ~{X}K | 1 |
 | 3 | {Task description} | Opus | ~{X}K | 2 |
+<!-- /from: tasks -->
 
 **Key Requirements:**
+<!-- from: key_requirements -->
 - {Requirement 1}
 - {Requirement 2}
+<!-- /from: key_requirements -->
 
 ---
 
-## Cross-Sprint File Touches <!-- OPTIONAL — include when this sprint edits a file ANY other sprint of the same plan also edits, ordered or not -->
+## Cross-Sprint File Touches <!-- REQUIRED when: outputs has shared --> <!-- OPTIONAL — include when this sprint edits a file ANY other sprint of the same plan also edits, ordered or not -->
 
 List every file this sprint edits that ANOTHER sprint of the same plan also edits. Each row pairs the file with the co-writing sprint's edit so the executor can verify the other delta's state before applying this sprint's delta.
 
 **Include a row whether or not the two sprints are ordered.** The unordered case is the more dangerous one: with no ordering edge, the two sprints may run in either order or at once, and nothing else in the plan records that the file has two owners. Per `references/scaffolding-hygiene-Part-2-DerivationAndParallelism.md` §16.6, an unordered pair also needs either an ordering edge on the Master Plan's declared-ordering line or a `MUST NOT run concurrently (shared file: …)` Verdict in the pair's `(no edge)` row of the Master Plan's `### Computed Write-Set Intersection` table, and the row below goes in BOTH sprints' Sprint Plans.
 
+<!-- from: shared -->
 | File | Co-Writer Task | Co-Writer Delta Marker (content anchor) | Ordering | This Sprint Adds |
 |------|----------------|----------------------------------------|----------|------------------|
 | `{path/to/file.ext}` | {Abbrev}-S{XX_prior}-{YY}-{##} | `{anchor text the prior sprint inserted}` | prior — that sprint runs first | {delta this sprint adds} |
 | `{path/to/file2.ext}` | {Abbrev}-S{XX_other}-{YY}-{##} | `{anchor text the co-writer inserts}` | **none declared** — see the Master Plan's `(no edge)` row | {delta this sprint adds} |
+<!-- /from: shared -->
 
 <!-- Declaring a row here mechanically implies three obligations in the consuming task:
      (a) Step-1 prerequisite grep gate — see templates/task-file.md "Cross-Sprint
@@ -216,14 +240,16 @@ When this section is empty (no cross-sprint file touches in this sprint), delete
 
 ---
 
-## Consumes <!-- REQUIRED when Prerequisites or any task's Depends On names an earlier sprint (cross-sprint:) -->
+## Consumes <!-- REQUIRED when: facts has earlier --> <!-- REQUIRED when Prerequisites or any task's Depends On names an earlier sprint (cross-sprint:) -->
 
 List every value this sprint reads from an earlier sprint's output: the commit the code descends from, a line the promoted code prints, a file list, a count. Give each value one row. A Read Command MUST print the value when it runs. A pointer such as "see the producing task" or "depends on the last task of the promote sprint" is not a Read Command, because it hands the consumer nothing to read.
 
+<!-- from: consumes -->
 | Name | Artifact | Producing Task | Read Command | Consumer Asserts | Consuming Task |
 |------|----------|----------------|--------------|------------------|----------------|
 | `{ProducerCommit}` | {commit the consumed code descends from} | {Abbrev}-S{XX_prior}-{YY}-{##} | `git -C {repo} log -1 --format=%H -- {path/to/file.ext}` | {a 40-hex SHA that is an ancestor of HEAD} | {Abbrev}-S{XX}-{YY}-{##} |
 | `{PrintedLine}` | {line the produced code prints, or the file list it wrote} | {Abbrev}-S{XX_prior}-{YY}-{##} | `{command that prints that line or list}` | {the exact text, or a count of at least 1} | {Abbrev}-S{XX}-{YY}-{##} |
+<!-- /from: consumes -->
 
 Step 1.1e (CONSUMES FILL) of `handlers/run.md` fills each row at session start and injects the value into the spawn prompt. A task file refers to a filled value as `{census:<Name>}`. This plan holds no literal value, because the producing sprint has not landed when the plan is written.
 
@@ -249,12 +275,14 @@ When this sprint reproduces no reference value, delete the section entirely rath
 
 The build's write-back copies each Master Plan `## Contract Keys` row whose Defining Task or Consuming Tasks cell names a task of this sprint.
 
-> [!binding] Correct a Row in the Master Plan, Never Here
+> [!binding] Correct a Row in the Master Plan, Never Here <!-- REQUIRED -->
 > The Source cell reads `requirement: "{quote}"`, `convention: {path}:{line}` or `assumption`, copied with its row.
 
+<!-- from: facts -->
 | Key | Kind | Literal | Source | Defining Task | Consuming Tasks |
 |-----|------|---------|--------|---------------|-----------------|
 | `{writeback:contract_key_name}` | {writeback:contract_key_kind} | `{writeback:contract_key_literal}` | {writeback:contract_key_source} | {Abbrev}-S{writeback:contract_defining_sprint}-{writeback:contract_defining_session}-{writeback:contract_defining_task} | {Abbrev}-S{XX}-{writeback:contract_consuming_session}-{writeback:contract_consuming_task} |
+<!-- /from: facts -->
 
 A gate writes the `Literal` cell verbatim, never a census placeholder.
 
@@ -268,7 +296,7 @@ A gate writes the `Literal` cell verbatim, never a census placeholder.
      file under `## Pre-Known Cross-Task Coordination Flags`, and keep the row here as the record.
      Add one H3 block per source session. -->
 
-### From {source-session-id} — recorded {date}
+### From {source-session-id} — recorded {date} <!-- REQUIRED when: spec version is 2 -->
 
 | Flag # | Source Task | Consuming Session | Observation | Recommended Action |
 |--------|-------------|-------------------|-------------|--------------------|
@@ -276,11 +304,13 @@ A gate writes the `Literal` cell verbatim, never a census placeholder.
 
 ---
 
-## Change Log
+## Change Log <!-- REQUIRED when: spec version is 2 -->
 
+<!-- from: change_log -->
 | Date | Change | Author |
 |------|--------|--------|
 | {today} | Sprint plan created | Claude |
+<!-- /from: change_log -->
 
 ---
 
@@ -288,7 +318,7 @@ A gate writes the `Literal` cell verbatim, never a census placeholder.
 
 Write any section that no heading above covers here, as an `###` H3. Never add it as a new `##` H2 elsewhere in this file, and draft one `idea` feedback draft for each new H3 heading (see `references/feedback-drafting.md`).
 
-### {Section Heading}
+### {Section Heading} <!-- OPTIONAL -->
 
 {content}
 ```
