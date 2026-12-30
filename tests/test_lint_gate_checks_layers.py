@@ -1698,6 +1698,87 @@ def test_check60_a_range_in_a_register_cell_is_an_error(rendered):
     assert _of_task(whole, MASTER_PLAN) == _of_task(whole, SPRINT_TWO_PLAN) == [], whole
 
 
+def test_check60_a_range_of_another_plan_is_no_finding(rendered):
+    foreign = "ABQZX-S01-01-01, 02"
+    for cells in ((foreign, "QZX-S02-01-01"), ("QZX-S01-01-01", foreign)):
+        findings = rendered.lint(60, _consumes_row(*cells), appends=[_contract_keys(*cells)])
+        assert _of_task(findings, MASTER_PLAN) == _of_task(findings, SPRINT_TWO_PLAN) == [], (cells, findings)
+
+
+def _plan_document(rendered, rel, old="", new=""):
+    """The text of one rendered plan document, with its one ``old`` replaced by ``new``."""
+    text = (rendered.template / rel).read_text(encoding="utf-8")
+    assert not old or text.count(old) == 1, (rel, old)
+    return text.replace(old, new) if old else text + new
+
+
+def test_check60_a_plan_document_below_outputs_is_not_read(rendered):
+    cut = "QZX-S01-01-01, 02"
+    sprint = _plan_document(rendered, *_consumes_row(cut, "QZX-S02-01-01"))
+    master = _plan_document(rendered, MASTER_PLAN, new=_contract_keys(cut, "QZX-S02-01-01")[1])
+    pair = _plan_document(rendered, *_consumes_row("QZX-S01-01-02", "QZX-S02-01-01"))
+    name, before = SPRINT_TWO_PLAN.rsplit("/", 1)[1], rendered.lint(60)
+
+    def lint_copy(rel, text):
+        return rendered.lint(60, files=(rel,), appends=[(rel, text)])
+
+    for folder in ("Outputs", f"{TASK_TWO_ONE.rsplit('/', 1)[0]}/Outputs/before"):
+        for rel, text in ((f"{folder}/{name}", sprint), (f"{folder}/{MASTER_PLAN}", master), (f"{folder}/{name}", pair)):
+            assert lint_copy(rel, text) == before, rel
+    # The control: outside an Outputs/ folder each copy is read.
+    for rel, text, found_in in ((f"Copies/{name}", sprint, None), (f"Copies/{MASTER_PLAN}", master, None),
+                                (f"Copies/{name}", pair, TASK_TWO_ONE)):
+        found_in = found_in or rel
+        assert ("ERROR", found_in) in _of_task(lint_copy(rel, text), found_in), rel
+
+
+def test_check60_a_range_in_a_meta_sprint_plan_is_an_error(rendered):
+    rel = SPRINT_TWO_PLAN.replace("QZX-S02-", "QZX-META-S02-")
+    text = _plan_document(rendered, *_consumes_row("QZX-S01-01-01, 02", "QZX-S02-01-01"))
+    assert _of_task(rendered.lint(60, files=(rel,), appends=[(rel, text)]), rel) == [("ERROR", rel)]
+
+
+@pytest.mark.parametrize("name", ["S02", "Sprint-02", "QZX-S02-Extras", "qzx-S02", "META-QZX-S02"])
+def test_check60_a_file_name_without_the_plan_abbreviation_hides_no_range(rendered, name):
+    rel = f"Copies/{name}-Sprint-Plan.md"  # its own folder: some file systems read `qzx-S02` as `QZX-S02`
+    text = _plan_document(rendered, *_consumes_row("QZX-S01-01-01, 02", "QZX-S02-01-01"))
+    assert _of_task(rendered.lint(60, files=(rel,), appends=[(rel, text)]), rel) == [("ERROR", rel)]
+
+
+def test_check60_the_task_files_decide_which_ids_are_the_plans_own(rendered):
+    rel, cut = "Copies/ABQZX-S02-Sprint-Plan.md", "QZX-S01-01-01, 02"
+    path, separator, row = _consumes_row(cut, "QZX-S02-01-01")
+    text = _plan_document(rendered, path, separator, row + _consumes_row("ABQZX-S01-01-01", "ABQZX-S02-01-01")[2].split("\n")[1] + "\n")
+    prose = (MASTER_PLAN, "\nIt supersedes ABQZX-S01-01-01.\n")
+    assert _of_task(rendered.lint(60, files=(rel,), appends=[(rel, text), prose]), rel) == [("ERROR", rel)]
+
+    # Two plans under one root: neither document hides a range of the other plan's ids.
+    task = TASK_ONE_ONE.replace("QZX", "ABQZX")
+    body = (task, _plan_document(rendered, TASK_ONE_ONE).replace("QZX", "ABQZX"))
+    assert _of_task(rendered.lint(60, files=(rel, task), appends=[(rel, text), body]), rel) == [("ERROR", rel)]
+    other = _consumes_row("ABQZX-S01-01-01, 02", "QZX-S02-01-01")
+    for files, appends, count in (((), (), 0), ((task,), (body,), 1)):
+        assert len(_of_task(rendered.lint(60, other, files=files, appends=appends), SPRINT_TWO_PLAN)) == count
+
+    # A document of another plan, with no task file of that plan, still reports a range of its own ids.
+    text = _plan_document(rendered, *other)
+    assert _of_task(rendered.lint(60, files=(rel,), appends=[(rel, text)]), rel) == [("ERROR", rel)]
+
+
+@pytest.mark.parametrize(("name", "cells", "count"), [
+    ("QZX-S02", ("ABQZX-S01-01-01, 02", "QZX-S02-01-01"), 0), ("QZX-S02", ("QZX-S01-01-01, 02", "QZX-S02-01-01"), 1),
+    ("ABQZX-S02", ("QZX-S01-01-01, 02", "QZX-S02-01-01"), 1)])
+def test_check60_with_no_task_file_the_register_ids_decide(tmp_path, name, cells, count):
+    row = _consumes_row(*cells)[2].split("\n")[1]
+    head = "| Name | Artifact | Producing Task | Read Command | Consumer Asserts | Consuming Task |"
+    text = f"# Sprint\n\nIt supersedes ABQZX-S01-01-01.\n\n## Consumes\n\n{head}\n|---|---|---|---|---|---|\n{row}\n"
+    root = stop_config_walk(tmp_path) / "plan"
+    root.mkdir()
+    (root / f"{name}-Sprint-Plan.md").write_text(text, encoding="utf-8", newline="\n")
+    with redirect_stderr(StringIO()):
+        assert len([f for f in lint_plan(root, execute=False) if f["check"] == 60]) == count
+
+
 def test_check60_register_backed_entry_draws_no_warning(rendered):
     other_read = (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", "| 1 | `src/orchard/ledger.py` |")
     assert _of_task(rendered.lint(60, other_read), TASK_TWO_ONE) == [("WARNING", TASK_TWO_ONE)]

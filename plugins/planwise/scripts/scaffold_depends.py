@@ -124,6 +124,16 @@ def describe(entries) -> str:
     return ", ".join(texts) or "-"
 
 
+def document_abbrev(rel):
+    """The abbreviation that the task ids of a plan document carry, from its file name, or None.
+
+    `rel` names a Master Plan, a Master Plan Part or a Sprint Plan. The `Meta-` or `-META` marker of a Meta
+    plan's document is dropped, because its task ids may leave it out."""
+    name = posixpath.basename(rel.replace("\\", "/"))
+    kind = MASTER_FILE_RE.search(name) or _SPRINT_FILE_RE.search(name)
+    return name[:kind.start()].removeprefix("Meta-").removesuffix("-META") or None if kind else None
+
+
 def _id_re(abbrev):
     """A whole task id of the plan `abbrev`, or of any plan when `abbrev` is None."""
     prefix = re.escape(abbrev) if abbrev else r"[A-Za-z][A-Za-z0-9]*"
@@ -175,22 +185,19 @@ def register_pairs(files, abbrev=None):
             for producer in ids.findall(made) for consumer in ids.findall(used)]
 
 
-def register_cuts(cell):
-    """[(first id, last id)] for each place of a register cell that names tasks without writing their ids.
+def _cuts(cell):
+    """([(first id, last id, whether the cut is a short form that opens an entry)], the ids `cell` names).
 
-    A range after an id gives that id, and the id the range ends at or None. An entry that opens with a short
-    form gives the nearest id before it, else the first id of the cell, and None as its last id. A `/` opens an
-    entry only after an id or a space, because any other `/` is part of a path or a date. A cell with no id gives
-    one (None, None) when the whole cell is a list of short forms, because a number beside prose may count anything."""
+    `register_cuts` says what each part means."""
     text = _without_notes(_HTML_COMMENT_RE.sub(" ", cell.replace("`", "").replace("**", "")))
     text = _GROUPED_NUMBER_RE.sub(lambda m: m.group(0).replace(",", ""), text)
     named, cuts = list(_NAMED_SESSION_RE.finditer(text)), []
     if not named:
-        return [(None, None)] if _BARE_LIST_RE.fullmatch(text) else []
+        return [(None, None, True)] if _BARE_LIST_RE.fullmatch(text) else [], []
     for m in named:
         if goes_on := _ID_GOES_ON_RE.match(text, m.end()):
             last = goes_on["to"]
-            cuts.append((m.group(0), last if last and _NAMED_SESSION_RE.fullmatch(last) else None))
+            cuts.append((m.group(0), last if last and _NAMED_SESSION_RE.fullmatch(last) else None, False))
     ends = {m.end() for m in named}
     for start in _ENTRY_START_RE.finditer(text):
         at = start.start()
@@ -198,24 +205,42 @@ def register_cuts(cell):
             continue
         if _SHORT_RE.match(text, start.end()):
             before = [m for m in named if m.end() <= at] or named[:1]
-            cuts.append((before[-1].group(0), None))
-    return cuts
+            cuts.append((before[-1].group(0), None, True))
+    return cuts, [m.group(0) for m in named]
+
+
+def register_cuts(cell):
+    """[(first id, last id)] for each place of a register cell that names tasks without writing their ids.
+
+    A range after an id gives that id, and the id the range ends at or None. An entry that opens with a short
+    form gives the nearest id before it, else the first id of the cell, and None as its last id. A `/` opens an
+    entry only after an id or a space, because any other `/` is part of a path or a date. A cell with no id gives
+    one (None, None) when the whole cell is a list of short forms, because a number beside prose may count anything."""
+    return [(first, last) for first, last, _short in _cuts(cell)[0]]
 
 
 def _is_cut(cell, abbrev):
     """Whether `cell` names a task by a range or a short number, beside an id of `abbrev` or beside no id.
 
-    The short number need not follow an id. A number with a word after it is prose."""
-    return any(not abbrev or first is None or first.startswith(f"{abbrev}-") for first, _last in register_cuts(cell))
+    The short number need not follow an id. A number with a word after it is prose. In a cell with ids of
+    `abbrev` and of another plan, a short number may name a task of either, so it counts. `abbrev` is one
+    abbreviation or a set of them."""
+    cuts, named = _cuts(cell)
+    if not abbrev or not named:
+        return bool(cuts)
+    own = tuple(f"{name}-" for name in ([abbrev] if isinstance(abbrev, str) else abbrev))
+    ours = any(name.startswith(own) for name in named)
+    return any(short and ours or first.startswith(own) or (last or "").startswith(own) for first, last, short in cuts)
 
 
 def register_gaps(files, abbrev=None):
     """(path, line index, message) for each register cell that names tasks without writing their ids.
 
     Such a cell is `{id} to {id}`, `{id}, 02`, `02, 03` or a like form, so `register_pairs` misses a task of
-    it. `files` is the mapping `register_pairs` takes. With `abbrev`, a cut beside an id of another plan does
-    not count, and a cut beside no id counts for every plan. A cell that names one session id alone, a task
-    with a letter after its number, or a number with a word after it, as in `2 columns`, is not reported.
+    it. `files` is the mapping `register_pairs` takes. With `abbrev`, one abbreviation or a set of them, a
+    cut in a cell whose ids are all of another plan does not count, nor does a range between two such ids. A
+    cut beside no id counts for every plan. A cell that names one session id alone, a task with a letter after
+    its number, or a number with a word after it, as in `2 columns`, is not reported.
     """
     why = ("a range or a short number gives no producer and consumer pair. Fix: write the whole id of each task, "
            "separated by commas.")

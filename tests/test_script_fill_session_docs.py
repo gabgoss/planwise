@@ -1644,6 +1644,27 @@ def test_register_gaps_is_silent_on_a_cell_with_whole_ids(cell, column):
         assert sd.register_gaps(files, "QZX") == []
 
 
+@pytest.mark.parametrize("column", [0, 1])
+@pytest.mark.parametrize(("cell", "count"), [
+    (f"{ONE}, ABQZX-S01-01-01, 02", 1), (f"02, ABQZX-S01-01-01, {ONE}", 1), (f"`ABQZX-S01-01-01`, 02, `{ONE}`", 1),
+    (f"{ONE}, ABQZX-S01-01-01/02", 1), (f"ABQZX-S01-01-01/02, {ONE}", 1), (f"ABQZX-S01-01-01, 02 ({ONE})", 0),
+    (f"ABQZX-S01-01-01 to {ONE}", 1), (f"{ONE} to ABQZX-S01-01-05", 1), (f"{ONE}, ABQZX-S01-01-01 to ABQZX-S01-01-05", 0),
+    (f"{ONE}, ABQZX-S01-01-01–05", 0), (f"{ONE}, ABQZX-S01-01-01", 0), ("ABQZX-S01-01-01, 02, XYZ-S01-01-01, 03", 0)])
+def test_register_gaps_reports_a_number_that_may_name_a_task_of_either_plan(cell, count, column):
+    for files in register_files(cell, column):
+        assert len(sd.register_gaps(files, "QZX")) == count
+        assert len(sd.register_gaps(files, {"QZX", "ABQZX"})) == (cell != f"{ONE}, ABQZX-S01-01-01")
+
+
+@pytest.mark.parametrize(("rel", "abbrev"), [
+    ("QZX-Master-Plan.md", "QZX"), ("QZX-Master-Plan-Part-2-Keys.md", "QZX"), ("QZX-META-Master-Plan.md", "QZX"),
+    ("Sprint-02-Index/QZX-S02-Sprint-Plan.md", "QZX"), ("Sprint-02-Index\\QZX-S02-Sprint-Plan.md", "QZX"),
+    ("QZX-META-S02-Sprint-Plan.md", "QZX"), ("Meta-QZX-Master-Plan.md", "QZX"), ("AB-CD-S01-Sprint-Plan.md", "AB-CD"),
+    ("QZX-S01-01-Orchestration.md", None), ("-Master-Plan.md", None), ("Master-Plan.md", None)])
+def test_document_abbrev_is_the_abbreviation_of_the_task_ids(rel, abbrev):
+    assert sd.document_abbrev(rel) == abbrev
+
+
 def test_register_gaps_reads_an_abbreviation_that_looks_like_a_number():
     for abbrev in ("S3X", "3D"):
         first, second = f"{abbrev}-S01-01-01", f"{abbrev}-S01-01-02"

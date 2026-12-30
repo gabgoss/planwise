@@ -84,6 +84,7 @@ from scaffold_depends import (
     ENTRY_NUMBER_RE,
     MASTER_FILE_RE,
     _names_number,
+    document_abbrev,
     register_gaps,
     register_pairs,
 )
@@ -1686,15 +1687,31 @@ def _mirror_tasks(context) -> list:
 
 
 def _register_files(context) -> dict:
-    """``{path from the plan root: text}`` of the Master Plan files and the Sprint Plan files."""
+    """``{path from the plan root: text}`` of the Master Plan files and the Sprint Plan files. A file
+    below an ``Outputs/`` folder is a session's product, not a document of the plan, so it is left out."""
     root = Path(context.plan_root)
     files = {}
     for path in context.markdown_files():
+        rel = path.relative_to(root).as_posix()
+        if _OUTPUTS_FOLDER_RE.search(rel):
+            continue
         if MASTER_FILE_RE.search(path.name) or path.name.endswith(_SPRINT_PLAN_SUFFIX):
             lines = _read_lines(path)
             if lines is not None:
-                files[path.relative_to(root).as_posix()] = "\n".join(lines)
+                files[rel] = "\n".join(lines)
     return files
+
+
+def _own_abbrevs(name, text, tasks):
+    """The plan abbreviations whose ranges the register document ``name`` has to write out: the one of
+    each task file, and the one in the document's own file name. In a plan with no task file, the file
+    name counts only when a whole id in the register rows of ``text`` carries its abbreviation. None
+    stands for every plan, so a document with an unusual name hides no range."""
+    abbrev = document_abbrev(name)
+    if tasks:
+        return {task["key"][0].removesuffix("-META") for task in tasks} | ({abbrev} if abbrev else set())
+    ids = (tid for pair in register_pairs({name: text}) for tid in pair[:2])
+    return {abbrev} if any(_parse_task_id(tid)[0] == abbrev for tid in ids) else None
 
 
 def _register_producers(files) -> dict:
@@ -1744,6 +1761,9 @@ def _check60_depends_on_mirrors_required_context_producers(context) -> list:
     sprint. A ``Cross-Sprint Refs`` listing does not replace the entry (templates/task-file.md).
     ERROR: a register row that names its tasks by a range or a short number, such as
     ``{id} to {id}`` or ``{id}, 02``. It gives no pair, so the check cannot read its producers.
+    A range of another plan's ids draws none. Another plan is one that no task file here belongs to
+    and that the register's document is not named for. A plan document below an ``Outputs/`` folder
+    is not read.
     WARNING: a ``Depends On`` entry that no register row names, and whose task declares no file
     that this task's Required Context reads, that its Execution Steps name or that its own Output
     line names. An ordering gate can be legitimate.
@@ -1758,12 +1778,13 @@ def _check60_depends_on_mirrors_required_context_producers(context) -> list:
     abbreviation.
     """
     files = _register_files(context)
+    tasks = _mirror_tasks(context)
     findings = [
         _finding(check=60, severity=SEVERITY_ERROR, file=rel, line=i + 1,
                  command=files[rel].split("\n")[i].strip(), message=message[0].upper() + message[1:])
-        for rel, i, message in register_gaps(files)
+        for name in sorted(files)
+        for rel, i, message in register_gaps({name: files[name]}, _own_abbrevs(name, files[name], tasks))
     ]
-    tasks = _mirror_tasks(context)
     by_key = {}
     for task in tasks:
         by_key.setdefault(task["key"], task)
