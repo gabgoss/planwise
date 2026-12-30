@@ -28,6 +28,7 @@ import token_saver_writeback as writeback  # for the one settle-pass limit, read
 from markdown_parser import PLAN_TIME_FLAG
 from read_limits import bytes_per_token
 from token_saver_scan import (
+    _BRACKETED,
     _clean_file_cell,
     content_class_for,
     is_command_corpus,
@@ -125,7 +126,7 @@ _SURFACE_LABEL = "**Session surface:**"
 # A trailing `:line`, `:line-line` or parenthetical, spaced or glued to the name. A drive colon is not
 # a qualifier, and neither is text that fills a whole path component, as `(shop)` in `app/(shop)`.
 _QUALIFIER_RE = re.compile(
-    r"(?:(?<!^[A-Za-z])(?<=[^/]):\d+(?:[-–]\d+)?|(?:(?<=\S)\s+|(?<=[^/\s]))\([^()]*\))$")
+    r"(?:(?<!^[A-Za-z])(?<=[^/]):\d+(?:[-–]\d+)?|(?:(?<=\S)\s+|(?<=[^/\s]))" + _BRACKETED + ")$")
 _ORCHESTRATION_GLOB = "*-Orchestration.md"
 # A session id ends in its session number. A task's file name holds its number and agent before the name.
 _ORCHESTRATION_RE = re.compile(r"-S\d+-\d+-Orchestration\.md$")

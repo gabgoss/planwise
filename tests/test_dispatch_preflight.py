@@ -1813,3 +1813,10 @@ class TestBlindThirdRound:
         row = next(ln for ln in orchestration.read_text(encoding="utf-8").splitlines() if ln.endswith("| halt |"))
         code, out = blind.send(blind.prompt().replace("Scratch prefix:", f"Pinned blocks:\n{row}\nScratch prefix:"))
         assert code == 1 and _said(out, "relay: "), out
+
+
+@pytest.mark.parametrize("cell, paths", [
+    ("Outputs/ (all)", ["Outputs/"]), ("Outputs/ (all — t)", ["Outputs/"]), ("Outputs/ (all, f(x)) (b)", ["Outputs/"]),
+    ("docs/notes/ (all — t)", ["docs/notes"]), ("docs/a.md (edit — b)", ["docs/a.md"]), ("two words (edit — b)", [])])
+def test_a_note_does_not_hide_the_path_of_a_row(cell, paths):
+    assert dp._row_paths(cell) == paths

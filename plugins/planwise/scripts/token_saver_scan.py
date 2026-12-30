@@ -252,9 +252,19 @@ def parse_one_m_flag(text: str) -> bool:
     return False
 
 
+# A closed bracket group with the groups inside it, up to nine levels in all.
+_BRACKETED = r"\([^()]*\)"
+for _ in range(8):
+    _BRACKETED = rf"\([^()]*(?:{_BRACKETED}[^()]*)*\)"
+_BRACKETED_RE = re.compile(_BRACKETED)
+# What may stand behind a group that is no part of the file name: a line number, more groups, then a mark.
+_BEHIND_GROUP_RE = re.compile(
+    rf"(?::\d+(?:[-–]\d+)?|\s+{_BRACKETED})*(?:$|\s+(?:—\s|--\s|§|lines?\s+\d))")
+
+
 def _clean_file_cell(cell: str) -> str:
     """Strip markdown decoration and any trailing section-span suffix."""
-    raw = cell.replace("`", "").replace("**", "").strip()
+    raw = whole = cell.replace("`", "").replace("**", "").strip()
     # A dash ends the path. It runs first: the section split below would
     # strip the space after `path — §X` and leave the dash on the path.
     raw = re.split(r"\s+—\s|\s+--\s", raw)[0]
@@ -262,6 +272,15 @@ def _clean_file_cell(cell: str) -> str:
     raw = re.split(r"\s+§", raw)[0]
     # A line-span row cites `path lines a-b`; the path ends before `lines`.
     raw = re.split(r"\s+lines?\s+\d[\d,]*\s*[-–]\s*\d", raw)[0]
+    # A mark inside `(...)` cuts that text too. The brackets close again, so a reader can drop the group.
+    # A group that the file name goes on behind, as in `notes (v1 — draft).md`, stays cut.
+    for group in _BRACKETED_RE.finditer(whole):
+        if group.start() < len(raw) < group.end():
+            if _BEHIND_GROUP_RE.match(whole, group.end()):
+                kept = raw[group.start():]
+                # A period left in front of the new bracket would read as a file extension.
+                raw = raw.rstrip(".") + ")" * (kept.count("(") - kept.count(")"))
+            break
     return raw.strip().strip("<>").strip()
 
 

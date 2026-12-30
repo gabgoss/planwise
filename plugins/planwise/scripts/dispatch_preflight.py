@@ -1590,9 +1590,10 @@ def _row_paths(cell: str) -> list[str]:
     if not found:
         text = plain_path(_clean_file_cell(cell))
         while m := _QUALIFIER_RE.search(text):
-            text = text[: m.start()].rstrip("/")
-        if looks_like_path(text) or looks_like_path(text.split(" ", 1)[0]):
-            found = [text if looks_like_path(text) else text.split(" ", 1)[0]]
+            text = text[: m.start()]
+        # The slash of a one-level folder is all that makes it a path, so `Outputs/` keeps it.
+        words = (text.rstrip("/"), text, text.split(" ", 1)[0])
+        found = [word for word in words if looks_like_path(word)][:1]
     return list(dict.fromkeys(normalise_path(path) for path in found))
 
 

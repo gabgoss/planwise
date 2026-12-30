@@ -399,6 +399,30 @@ def test_a_qualified_cell_is_the_file_it_names(tree):
     _assert_settled(tree)
 
 
+@pytest.mark.parametrize("text", [
+    "(edit)", "(edit, section: A — b)", "(edit — see ../../b.md)", f"(edit — {'long note ' * 40})",
+    "(edit, section: A -- b §4)", "(edit, section: f(x))", "(edit, section: f(g(x)) — y)",
+    "(rules) (edit, section: f(x))", "§4–§6 (rules)", "lines 4-23 (rules)"])
+def test_the_text_behind_a_path_makes_no_second_file(tree, text):
+    task = "QZX-S01-01-01"
+    tasks = [(tree.plan / TASK_1, tree.text(TASK_1))]  # it does not cite the guide
+    cells = ["`docs/guide.md`", f"`docs/guide.md` {text}"]
+    bare, qualified = tsd.writeset_figures([(c, task) for c in cells], tasks, {task: Decimal(1)}, tree.plan, tree.root)
+    assert qualified == bare and bare[2] == "measured"
+    rows = [(c, task, *bare[:2]) for c in cells]
+    assert list(tsd.write_set_paths(rows, tasks, tree.plan, tree.root)) == ["docs/guide.md"]
+    absent = [("`docs/absent.md`", task), (f"`docs/absent.md` {text}", task)]
+    assert {k for k, _ in tsd.keyed_write_set(absent, tasks, tree.plan, tree.root)} == {"docs/absent.md"}
+
+
+def test_an_absent_file_keeps_its_row_whatever_its_note_says(tree):
+    _add_rows(tree, "`docs/new.md` (create — output table)", "`docs/next.md` (edit — read/write)")
+    before = list(_rows(tree.files[ORCH]))
+    tree.write_back(TASK_1, TASK_2)
+    assert set(_rows(tree.text(ORCH))) == {*before, "docs/new.md (create)", "docs/next.md (edit)"}
+    _assert_settled(tree)
+
+
 def test_a_trailing_slash_names_the_same_directory(tree):
     _add_rows(tree, "`src/orchard`", "`src/orchard/`", "`.\\src\\orchard\\`")
     before = list(_rows(tree.files[ORCH]))

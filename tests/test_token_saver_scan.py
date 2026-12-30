@@ -99,6 +99,30 @@ class TestParsing(unittest.TestCase):
             with self.subTest(cell=cell):
                 self.assertEqual(tss._clean_file_cell(cell), "some/path.md")
 
+    def test_clean_file_cell_closes_the_brackets_that_a_mark_cuts(self):
+        # The text behind the mark goes, and the group stays closed, so that a reader can drop it.
+        for text, kept in (
+            ("(edit)", " (edit)"),
+            ("(edit, section: A — b)", " (edit, section: A)"),
+            ("(edit, section: A -- b §4, lines 3-9)", " (edit, section: A)"),
+            ("(edit §4)", " (edit)"),
+            ("(edit, lines 3-9)", " (edit,)"),
+            ("(edit, section: f(x) — y) — note", " (edit, section: f(x))"),
+            ("(edit, section: f(x — y) z)", " (edit, section: f(x))"),
+            ("(rules) (edit — b):12", " (rules) (edit)"),
+            ("(rules) — note (edit)", " (rules)"),
+            ("(edit — b) (rules) — note", " (edit)"),
+            ("(tests etc. — all)", " (tests etc)"),
+            ("(v1 — draft).md", " (v1"),
+            ("(v1 — draft) final.md", " (v1"),
+            ("(v1 — draft)/a.md", " (v1"),
+            ("§4–§6 (rules)", ""),
+            ("lines 4-23 (rules)", ""),
+            ("(edit — open", " (edit"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(tss._clean_file_cell(f"`docs/a.md` {text}"), f"docs/a.md{kept}")
+
     def test_purpose_cell_with_escaped_pipe_does_not_shift_columns(self):
         # A Purpose cell may legitimately name a shell pipeline inline. A
         # naive `.split("|")` there would shift the row's own trailing
