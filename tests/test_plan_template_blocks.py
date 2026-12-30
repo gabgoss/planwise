@@ -184,9 +184,9 @@ def python_commands(text):
 def help_text(script, subcommand):
     argv = [sys.executable, "-B", str(SCRIPTS / script), *([subcommand] if subcommand else []), "--help"]
     done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
-    shown = done.stdout + done.stderr  # path_set_gate.py prints its usage as an error
-    assert "usage" in shown.lower(), argv
-    return shown
+    assert done.returncode == 0, (argv, done.stderr)
+    assert "usage" in done.stdout.lower(), argv
+    return done.stdout
 
 
 def command_problems(command):
