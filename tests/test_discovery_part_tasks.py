@@ -751,6 +751,24 @@ class TestTaskKinds(HandlerCase):
             "with no heading of its own", "`references/verify-discovery-consolidation.md`",
         ))
 
+    def test_the_sources_line_names_what_the_lint_accepts(self):
+        """The rule names task outputs only, and the lint refuses a live file on that line."""
+        rule = bullet(step(5), "The Purpose says what the sprint delivers")
+        self.assert_holds(rule, (
+            "The Sources line lists every task output that the part cites, and no other file",
+            "A live file stands in the text of the finding that it proves",
+        ))
+        self.assertNotIn("every file that the part cites", rule)
+        case = part_tests.TestMetaFolder("test_meta_clean_folder")
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        line = next(line for line in case.sprint_text.splitlines() if line.startswith("**Sources:** "))
+        self.assertEqual(case.run_lint("--stage", "facts", case.sprint)[0], 0)
+        case.write(case.sprint, part_tests.swap(case.sprint_text, f"{line}\n", f"{line}, `ledger-notes.md`\n"))
+        code, lines, err = case.run_lint("--stage", "facts", case.sprint)
+        self.assertEqual(code, 1, err)
+        self.assertIn("no task output of Meta-FXP is named ledger-notes.md", "\n".join(lines))
+
     def test_neither_reference_asks_for_a_heading(self):
         for name in ("verify-cross-repo-fix-discipline.md", "verify-discovery-consolidation.md"):
             with self.subTest(name=name):

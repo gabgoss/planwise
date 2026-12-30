@@ -264,7 +264,7 @@ python -B "{plugin_root}/scripts/lint_context_part.py" --config "{planwise_root}
 - A false premise of a source gets a Decisions row that states what the source says and what the tree shows. The correction stands in that row alone, with no heading of its own. `references/verify-discovery-consolidation.md` says how to check a premise.
 - It writes the first pass of the template: the part header, the facts of each work item, the decisions, the questions and the deferred rows. It writes no design field, and it never empties a filled one.
 - Every H2 section of every task output has a home in some part. The Expected Output of each consolidation task names the output files that its part must cover, so each file has one owner.
-- The Purpose says what the sprint delivers, or which decisions a reference part holds. The Sources line lists every file that the part cites, and the `**Depends On Parts:**` line names only expected parts and overflow parts on disk.
+- The Purpose says what the sprint delivers, or which decisions a reference part holds. The Sources line lists every task output that the part cites, and no other file. A live file stands in the text of the finding that it proves, with its line and the date. The `**Depends On Parts:**` line names only expected parts and overflow parts on disk.
 - Each table row starts with a pipe, with no blank line inside a table. Each code fence is closed.
 - It writes no HTML comment into a part.
 - Before it returns, it searches the part for `TBD`, for `unmeasured (`, for `Split from` and for template text in braces. The lint can pass all four.

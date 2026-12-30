@@ -182,7 +182,7 @@ When no plans folder exists, or no plan is in progress, the stage prints one lin
 
 ### Stage 29: Lesson Scripts
 
-The script prints this stage (banner: planwise doctor — lesson scripts). Pass it through verbatim. It is advisory and never changes the exit status. It compares each `Scripts/LL-{NNN}/` folder under the lessons folder with the `scripts:` field of its lesson, and prints one line per drift: a listed file that is missing, a file the lesson does not list, an entry outside the lesson's own folder, a folder with no lesson, a linked or misnamed folder, two lesson files with one id, a lesson that cannot be read, and a folder whose lesson has landed or was superseded. A drift line is a prompt to act on its text, never a failure. With no drift it prints one `clean` line. The stage runs whether or not `context.token_saver` is on.
+The script prints this stage (banner: planwise doctor — lesson scripts). Pass it through verbatim. It is advisory and never changes the exit status. It compares each `Scripts/LL-{NNN}/` folder under the lessons folder with the `scripts:` field of its lesson, and prints one line per drift: a listed file that is missing, a file the lesson does not list, an entry outside the lesson's own folder, a folder with no lesson, a linked or misnamed folder, two lesson files with one id, a lesson that cannot be read, and a folder whose lesson has landed, was superseded or was discarded. A drift line is a prompt to act on its text, never a failure. With no drift it prints one `clean` line. The stage runs whether or not `context.token_saver` is on.
 
 ---
 

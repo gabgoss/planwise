@@ -20,7 +20,7 @@ const RUN_TIMEOUT_MS = 540_000
 
 const DESCRIPTION =
   'Build a planwise plan from a JSON build spec and Markdown bodies files by running scripts/plan_build.py. ' +
-  'action=keys prints every document id with its fill markers and headings. ' +
+  'action=keys prints every document id with its fill markers and headings, and the Planned: cost line. ' +
   'action=lint checks the bodies files against those keys. ' +
   'action=build lints, writes the plan tree to `out`, and runs the post-build gates; force=true overwrites files a hand edit changed. ' +
   'Every action first writes the spec to {planwise_root}/{plans_dir}/Plan-Build/<plan folder name>/<abbrev>-build-spec.json and each bodies file to that same folder, ' +
@@ -89,7 +89,7 @@ export function hostOf($: EngineInterface): Host {
 /** One record of module memory. Every field resets with the process. */
 type Session = {
   projectRoot: string
-  /** The path of the planwise config file, which `build` passes to the script. */
+  /** The path of the planwise config file, which every action passes to the script. */
   configPath: string
   /** The unquoted `project.plans_dir` value of that config, or undefined when absent. */
   plansDirScalar: string | undefined
@@ -254,9 +254,10 @@ export const buildDirOf = (configPath: string, out: string, plansDirScalar?: str
 
 /** The script arguments after the action, for each action. */
 const scriptArgs = (checked: Extract<Checked, { ok: true }>, specPath: string, bodiesDir: string): string[] => {
-  if (checked.action === 'keys') return ['--spec', specPath]
-  if (checked.action === 'lint') return ['--spec', specPath, '--bodies-dir', bodiesDir]
-  const args = ['--spec', specPath, '--bodies-dir', bodiesDir, '--out', checked.out, '--config', session.configPath]
+  const base = ['--spec', specPath, '--config', session.configPath]
+  if (checked.action === 'keys') return base
+  if (checked.action === 'lint') return [...base, '--bodies-dir', bodiesDir]
+  const args = [...base, '--bodies-dir', bodiesDir, '--out', checked.out]
   return checked.force ? [...args, '--force'] : args
 }
 

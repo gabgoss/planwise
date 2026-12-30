@@ -140,10 +140,22 @@ def assert_size_gate(lines, step, threshold):
     # the planned cost prints on both routes, with the agent figure of the configured mode
     mode = field(lines, "context.plan_authoring")
     agents = {"delegated": "{agents_delegated}", "workflow": "{agents_workflow_max}"}[mode]
-    assert f"On either route, first print one line: {plan_preflight.PLANNED_LINE}, " in step
+    assert f"On either route, first copy the Planned: line of keys into your reply. It reads {plan_preflight.PLANNED_LINE}, " in step
     assert f"with route inline and agents 0, or route {mode} and agents {agents}. " in step
     # the opt-in answer and the fallback can each change the route after the line printed
-    assert step.endswith("Print it again when a later step changes the route")
+    assert step.endswith("Print it again with the new values when a later step changes the route")
+
+
+@pytest.mark.parametrize("mode", ["inline", "delegated", "workflow"])
+def test_card_commands_all_name_the_config(project, mode):
+    """`keys` prints the Planned line only with --config, and the three commands then cut the same names."""
+    config = project / "planwise" / "config.yaml"
+    config.write_text(CONFIG_YAML.replace("plan_authoring: inline", f"plan_authoring: {mode}"), encoding="utf-8")
+    steps = numbered_steps(block(run_router(project).stdout))
+    commands = [step for step in steps if 'plan_build.py" ' in step]
+    assert [step.split('plan_build.py" ')[1].split()[0] for step in commands] == ["keys", "lint", "build"]
+    for step in commands:
+        assert f'--config "{config.as_posix()}"' in step
 
 
 def run_card_in_process(project, monkeypatch):
@@ -233,6 +245,7 @@ def test_card_inline_next_mirrors_the_default_path(project):
     steps = numbered_steps(lines)
     assert len(steps) == 5
     assert 'plan_build.py" keys --spec ' in steps[0]
+    assert "copy the Planned: line of keys into your reply" in steps[1]
     assert f"{plan_preflight.PLANNED_LINE}, with route inline and agents 0" in steps[1]
     assert "Settle every open question before you write a body" in steps[1]
     assert "<bodies-dir>/{Abbrev}-bodies-plan.md" in steps[2]

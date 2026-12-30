@@ -25,9 +25,14 @@ sys.dont_write_bytecode = True
 # unresolved temp folder then compares two spellings of one folder and fails.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "tests"))
 
+import quiet_git
 import temp_tree
 
 _RUN_ROOT = temp_tree.start_run()
+
+# A commit in a test must leave no background git process behind. One that is still at work adds
+# and removes a lock file while the test compares its tree. See tests/quiet_git.py.
+quiet_git.stop_background_maintenance()
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

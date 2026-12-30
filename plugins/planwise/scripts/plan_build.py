@@ -29,7 +29,10 @@ Commands (run with `python -B`):
             headings: ## One | ### Two   the H2 and H3 headings outside a fence
         The line before the last reads
           plan_size sessions=<n> tasks=<n> agents_delegated=<n> agents_workflow_max=<n>
-        and counts the whole spec, also with --session. `agents_delegated` is one author
+        and counts the whole spec, also with --session. With a readable --config, the line
+        above it is the plan handler's planned cost for the configured route:
+          Planned: <n> sessions, <n> tasks, route <route>, agents <n>
+        Without one the route is not known, and no such line prints. `agents_delegated` is one author
         per session. A session whose author returns PARTIAL takes one more dispatch each
         time, and the figure leaves those out. `agents_workflow_max` is one preflight per
         sprint, because a plan chain launches the workflow once per sprint, plus an author,
@@ -1611,6 +1614,14 @@ def size_record(spec, config):
     return {"sessions": sessions, "tasks": tasks, "route": route}
 
 
+def planned_line(spec, config, agents):
+    """The planned cost line of the plan handler's size gate. `agents` maps a `plan_size` field to its figure."""
+    from plan_preflight import AGENTS_KEY, PLANNED_LINE
+
+    size = size_record(spec, config)
+    return PLANNED_LINE.format(**size, agents=agents.get(AGENTS_KEY.get(size["route"]), 0))
+
+
 def cmd_keys(args):
     ready = render_command(args)
     if ready is None:
@@ -1634,8 +1645,11 @@ def cmd_keys(args):
             print(f"  marker {name} count={count}")
         print(f"  headings: {' | '.join(info['headings'])}")
     sessions, tasks = plan_size(spec)
-    workflow_max = len(spec["sprints"]) + 3 * sessions
-    print(f"plan_size sessions={sessions} tasks={tasks} agents_delegated={sessions} agents_workflow_max={workflow_max}")
+    agents = {"agents_delegated": sessions, "agents_workflow_max": len(spec["sprints"]) + 3 * sessions}
+    config = render_config(args)
+    if config is not None:
+        print(planned_line(spec, config, agents))
+    print(f"plan_size sessions={sessions} tasks={tasks} {' '.join(f'{key}={n}' for key, n in agents.items())}")
     print(f"fill_markers={total} docs={shown}")
     return 0
 

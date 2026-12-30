@@ -22,6 +22,7 @@ AUTO_RUN = "references/auto-run.md"
 POLICY = "references/auto-mode-policy.md"
 PROTOCOL = "references/session-execution-protocol.md"
 PROMOTE_BATCH = "references/lessons-promote-batch-workflow-Part-2-DraftAndWrite.md"
+PROMOTE_SCOPE = "references/lessons-promote-batch-workflow-Part-1-ResolveAndGroup.md"
 CURATE = "references/lessons-curate-workflow.md"
 
 CAPTURE_STEP_HEADING = "### Step 1a: Session scripts"
@@ -285,6 +286,16 @@ class TestUnattendedCapture(_PinCase):
                 span = _span(CLOSE_PART, "### Step 7.1", "### Step 7.2")
                 self.assert_names(pin, span, needle)
 
+    def test_discard_option_flips_the_status_before_the_delete(self):
+        with self.subTest(pin="64"):
+            span = _span(CLOSE_PART, "### Step 7.1", "### Step 7.2")
+            hits = [line for line in span.splitlines() if line.startswith("- Acceptance criteria:")]
+            row = self.only("64", hits, "the Acceptance criteria bullet")
+            self.assert_order(
+                "64", row, "or discard it", "flip_lesson_status.py", ": discarded",
+                "when the flip exits 0", "generate_lessons_index.py", "--detach --discard",
+            )
+
     def test_loop_mode_table_has_the_session_scripts_row(self):
         with self.subTest(pin="45"):
             span = _span(LOOP_PART, "## No questions after setup", "\n## Open Questions")
@@ -379,6 +390,54 @@ class TestCaptureRecordKeeping(_PinCase):
     def test_policy_row_reads_only_folders_of_this_session(self):
         with self.subTest(pin="57"):
             self.assert_names("57", self.policy_row("57"), "entry that holds `{session}`")
+
+
+class TestDiscardedLessonPasses(_PinCase):
+    """No pass writes an orphaned or a landed status on a lesson its owner rejected."""
+
+    def _line(self, pin: str, span: str, lead: str) -> str:
+        hits = [line for line in span.splitlines() if line.strip().startswith(lead)]
+        return self.only(pin, hits, lead)
+
+    def test_curate_gives_a_discarded_lesson_its_own_case(self):
+        span = _span(CURATE, "### 4.2", "### 4.3")
+        with self.subTest(pin="65"):
+            case = self._line("65", span, "4. **The content is absent")
+            self.assert_order(
+                "65", case, "`## Resolution`", "`discarded`", "flip_lesson_status.py", "no `owner-anomaly:`",
+                "exits 0", "generate_lessons_index.py", "--detach --discard",
+            )
+        with self.subTest(pin="66"):
+            case = self._line("66", span, "3. **The content is absent")
+            self.assert_order("66", case, "records no decision to discard", "`status: orphaned`")
+
+    def test_promotion_pass_excludes_a_discarded_lesson(self):
+        span = _span(PROMOTE_SCOPE, "### 3.2", "### 3.3")
+        with self.subTest(pin="67"):
+            step = self._line("67", span, "3. **Frontmatter status check.**")
+            self.assert_order("67", step, "`status` is `discarded`, exclude", "discarded via {promoted-to}; skipping")
+        with self.subTest(pin="68"):
+            bullet = self._line("68", span, "- **Archived BB that records the decision to discard")
+            self.assert_order(
+                "68", bullet, "cover every fragment", "do not flip the lesson", "`status: discarded`",
+                "flip_lesson_status.py", "exits 0", "`promoted-to:`", "rewrite stale links",
+                "generate_lessons_index.py", "--detach --discard", "--dry-run",
+            )
+        with self.subTest(pin="69"):
+            bullet = self._line("69", span, "- **Archived BB whose owning item is COMPLETE**")
+            self.assert_order("69", bullet, "with no recorded decision to discard", "`status: orphaned`")
+
+    def test_land_stage_never_lands_a_discarded_lesson(self):
+        span = _span(HARVEST, "#### Stage 4: Land", "### Step 5: Failure Classification")
+        with self.subTest(pin="70"):
+            bullet = self._line("70", span, "- **Discard:**")
+            self.assert_order(
+                "70", bullet, "never takes `rule` or `applied`", "already reads `discarded`", "flip_lesson_status.py",
+                "generate_lessons_index.py", "--detach --discard",
+            )
+        with self.subTest(pin="71"):
+            bullet = self._line("71", span, "- **Action:**")
+            self.assert_names("71", bullet, "except a lesson that the Discard bullet covers")
 
 
 if __name__ == "__main__":

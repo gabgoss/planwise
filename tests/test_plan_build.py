@@ -358,6 +358,31 @@ def test_keys_plan_size_counts_the_whole_plan_with_a_session(tmp_path, session):
     assert result.stdout.splitlines()[-2] == "plan_size sessions=2 tasks=4 agents_delegated=2 agents_workflow_max=7"
 
 
+@pytest.mark.parametrize("context,route,agents", [
+    ("", "workflow", 7),  # an absent key reads as workflow, and two sessions are over the default threshold
+    ("  plan_authoring: delegated\n", "delegated", 2),
+    ("  plan_authoring: delegated\n  plan_inline_max_sessions: 2\n", "inline", 0),
+    ("  plan_authoring: inline\n  plan_inline_max_sessions: 0\n", "inline", 0),
+])
+def test_keys_prints_the_planned_line_of_the_configured_route(tmp_path, context, route, agents):
+    config = tmp_path / "config.yaml"
+    config.write_text("plans: plans\n" + (f"context:\n{context}" if context else ""), encoding="utf-8")
+    spec = str(_write_spec(tmp_path))
+    for extra in ((), ("--session", "S01-01")):  # the line counts the whole plan, as plan_size does
+        lines = run_script("keys", "--spec", spec, "--config", str(config), *extra).stdout.splitlines()
+        assert lines[-3] == f"Planned: 2 sessions, 4 tasks, route {route}, agents {agents}"
+        assert lines[-2].startswith("plan_size ")
+        assert sum(ln.startswith("Planned: ") for ln in lines) == 1
+
+
+def test_keys_prints_no_planned_line_when_no_config_names_the_route(tmp_path):
+    spec = str(_write_spec(tmp_path))
+    for extra in ((), ("--config", str(tmp_path / "absent.yaml"))):
+        result = run_script("keys", "--spec", spec, *extra)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Planned: " not in result.stdout
+
+
 def test_keys_unknown_session_exits_2_with_a_refused_line(tmp_path):
     result = run_script("keys", "--spec", str(_write_spec(tmp_path)), "--session", "S09-09")
     assert result.returncode == 2

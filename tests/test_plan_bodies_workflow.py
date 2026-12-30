@@ -321,7 +321,13 @@ def test_handler_size_gate_routes_a_small_plan_inline():
     assert "for every mode" in gate
     assert "After item 3's `keys`, read its `plan_size` line" in gate
     assert "`sessions` is at most `context.plan_inline_max_sessions`, the route is `inline`" in gate
-    assert "Before you write any body, print one line" in gate
+    assert "Before you write any body, copy the `Planned:` line of the `keys` output into your reply" in gate
+    assert "`keys` prints it only with `--config`" in gate
+    # both forms of the command name the config, so the line is there to copy
+    build_steps = text_of_default_path()
+    for command in ("keys", "lint", "build"):
+        line = next(ln for ln in build_steps.splitlines() if f'plan_build.py" {command} --spec' in ln)
+        assert '--config "{planwise_root}/config.yaml"' in line, command
     # the preflight card prints the same line and the same agent figures
     assert gate.count(f"`{plan_preflight.PLANNED_LINE}`") == 1
     for mode, key in plan_preflight.AGENTS_KEY.items():
@@ -331,6 +337,12 @@ def test_handler_size_gate_routes_a_small_plan_inline():
     row = next(line for line in section.splitlines() if "[plan-notes.md](../templates/plan-notes.md)" in line and line.startswith("|"))
     assert "only when the size gate's route is `workflow` or `delegated`" in row
     assert "or in a plan chain" in row
+
+
+def text_of_default_path():
+    """The numbered build steps of the handler, items 1 to 6."""
+    text = HANDLER.read_text(encoding="utf-8")
+    return text[text.index("**Default path: one spec Write"):text.index("**Fallback: the per-template steps.**")]
 
 
 def test_a_later_author_turn_reads_the_size_gate_again():
