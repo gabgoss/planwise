@@ -175,7 +175,8 @@ def test_a_table_that_the_task_creates_has_no_live_columns(sample, new, owed):
 @pytest.mark.parametrize(("runs", "owed"), [
     (["CREATE TABLE bins (id int)", "ALTER TABLE bins ADD COLUMN x int", "DROP TABLE bins"], []),
     (["DROP TABLE bins", "CREATE TABLE bins (id int)"], ["bins"]), (["SELECT * FROM bins", "CREATE TABLE bins (id int)"], ["bins"]),
-    (["CREATE TABLE dbo.bins (id int)", "INSERT INTO bins VALUES (1)"], []), (["CREATE TABLE bins (id int)", "INSERT INTO dbo.bins VALUES (1)"], []),
+    (["CREATE TABLE dbo.bins (id int)", "INSERT INTO bins VALUES (1)"], []), (["CREATE TABLE bins (id int)", "INSERT INTO dbo.bins VALUES (1)"], ["dbo.bins"]),
+    (["CREATE TABLE bins AS SELECT * FROM old.bins"], ["old.bins"]), (["SELECT * INTO bins FROM old.bins"], ["old.bins"]), (["CREATE VIRTUAL TABLE bins USING fts5(x)"], []),
     (["CREATE TABLE old.bins (id int)", "INSERT INTO dbo.bins VALUES (1)"], ["dbo.bins"]),
     (["CREATE TABLE old.bins AS SELECT * FROM bins"], ["bins"]), (["SELECT * FROM bins", "CREATE TABLE old.bins (id int)"], ["bins"]),
     (["BEGIN; CREATE TABLE bins (id int)", "SELECT * FROM bins"], []), (["CREATE TRANSIENT TABLE bins (id int)"], []), (["CREATE OR REPLACE TABLE bins (id int)"], ["bins"]),

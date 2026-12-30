@@ -145,6 +145,14 @@ jobs:
         with:
           name: suite-part-${{ matrix.os }}-${{ matrix.part }}
           path: suite-part/
+      # A part that hits the time limit leaves no folder `suite-part`. This log shows how far it came.
+      - name: Upload the log of a part that did not end well
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-log-${{ matrix.os }}-${{ matrix.part }}
+          path: .pytest_cache/planwise-suite/last-tests.*
+          include-hidden-files: true
 
   tests:
     # The check names stay "Tests (ubuntu-latest)" and "Tests (windows-latest)": branch protection

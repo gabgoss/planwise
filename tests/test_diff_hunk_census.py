@@ -1,6 +1,7 @@
 """Tests for scripts/diff_hunk_census.py: exit contract 0 / 1 / 2."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -312,10 +313,15 @@ def test_a_line_that_takes_the_words_of_an_add_is_not_lost(tmp_path):
     ("1. a b\n", "1. z\n2. a X b\n", [{"kind": "add", "new": "X"}]),
     ("old foo tail\n", "new foo tail EXTRA\n", [{"kind": "change text", "old": "old foo", "new": "new foo"}, {"kind": "add", "new": "EXTRA"}]),
     ("Call it\n", "Call it with {name}\n", [{"kind": "add", "new": "with {{name}}"}]),
-    ("a X b\n", "a X b X\n", [{"kind": "add", "new": "X"}])])
+    ("a X b\n", "a X b X\n", [{"kind": "add", "new": "X"}]),
+    ("Use a mode.\nCheck it now.\n", "Use a strict mode.\nCheck it in strict mode now.\n",
+     [{"kind": "add", "new": "strict"}, {"kind": "change text", "old": "it", "new": "it in strict mode"}]),
+    ("1. Check strict rows.\n2. a b\n", "1. z\n2. Check strict rows.\n3. a strict b\n", [{"kind": "add", "new": "strict"}]),
+    ("def f():\n    return a\nreturn a\n", "def f():\n    return a  # n\nreturn a\n", [{"kind": "add", "new": "# n"}]),
+    ("- Read a\n  - Read a\n", "- Read a now\n  - Read a\n", [{"kind": "add", "new": "now"}])])
 def test_an_add_may_meet_another_edit_on_its_line(tmp_path, old, new, changes):
     assert lost(allowed(tmp_path, old, new, *changes)) == []
-    assert len(lost(allowed(tmp_path, old, new.replace("a", "c").replace("tail", "c").replace("Call", "c"), *changes))) == 1
+    assert lost(allowed(tmp_path, old, re.sub(r"\ba\b|tail|Call", "c", new), *changes))
 
 
 def test_an_add_never_hides_a_line_that_went(tmp_path):

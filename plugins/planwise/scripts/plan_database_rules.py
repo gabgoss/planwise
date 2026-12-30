@@ -145,7 +145,7 @@ def sql_tables(text):
 
 
 # The words between CREATE and TABLE that say nothing on whether the table stood before.
-SORTS = {"UNLOGGED", "EXTERNAL", "FOREIGN", "TRANSIENT", "COLUMN", "ROW", "MANAGED"}
+SORTS = {"VIRTUAL", "UNLOGGED", "EXTERNAL", "FOREIGN", "TRANSIENT", "COLUMN", "ROW", "MANAGED"}
 
 
 def _created_in(statement, words):
@@ -178,8 +178,9 @@ def created_tables(text, known):
 
 
 def _is_created(name, created):
-    """A name stands for a created table: the same one, one with a schema in front of the created name, or the free short name."""
-    return any(name[-len(parts):] == parts or (is_free and parts[-len(name):] == name) for parts, is_free in created)
+    """A name stands for a created table: the same name, or its free short one. A name with another schema in front can be a table that stands today, as in
+    `CREATE TABLE orders AS SELECT * FROM archive.orders`. So a plan that means one table names it in one way."""
+    return any(name == parts or (is_free and parts[-len(name):] == name) for parts, is_free in created)
 
 
 def _read_statement(tokens, words, tables, temporary):
@@ -422,7 +423,7 @@ def _tables_of(task, up):
     read = [sql_tables(text) for text in texts]
     temporary = {parts for _tables, names in read for parts in names}
     # A target names its table in full, so only the same name frees it.
-    targets = [table for table in targets if not any((*table.base, *table.parts)[-len(parts):] == parts for parts, _is_free in created)]
+    targets = [table for table in targets if not any(parts in (table.parts, (*table.base, *table.parts)) for parts, _is_free in created)]
     named = sorted(dict.fromkeys(parts for tables, _names in read for parts in tables if parts not in temporary and not _is_created(parts, created)), key=len, reverse=True)
     bases, taken, more = [table.base for table in targets if table.base], set(), []
     for parts in named:

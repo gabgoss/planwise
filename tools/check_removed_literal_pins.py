@@ -83,6 +83,8 @@ KEEP: dict[tuple[str, str], str] = {
         "The start of the test's own pattern for a numbered row of a plan file, not text of the render engine.",
     ("tests/test_plan_build_chain.py", r"^\| \d+ \|"):
         "The start of the test's own pattern for the self row of a task file, not text of the render engine.",
+    ("tests/test_render_criteria.py", "### Sprint-01 Complete When:"):
+        "The text is a heading that the render still writes: the template gives its form, and the sprint gives its number.",
 }
 
 

@@ -349,6 +349,13 @@ def test_an_item_that_the_reason_the_answer_or_the_default_names_comes_along(sam
     assert [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root, texts=["Apply D9."])] == ["D9", "D10"]
 
 
+def test_a_flag_with_the_id_of_a_criterion_still_reaches_its_task(sample):
+    spec = sample.derived()[0]
+    spec["items"] = [{"id": "C1", "kind": "flag", "statement": "The ledger moved", "tasks": ["QZX-S01-01-01"]}]
+    session = spec["sprints"][0]["sessions"][0]
+    assert [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root)] == ["C1"]
+
+
 def test_an_item_that_a_quote_of_the_source_names_comes_along(sample):
     sample.spec["items"] += [dict(LOCK), {"id": "R7", "kind": "rule", "source": {"path": "docs/orchard-guide.md", "part": '"Apply D9 first"'}}]
     spec = sample.derived()[0]

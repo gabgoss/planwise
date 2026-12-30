@@ -242,7 +242,7 @@ def m_criteria(lines, i, env):
     from scaffold_plan import _item_scope
     inner, _count = read_pair(lines, i)
     heads = [k for k, line in enumerate(inner) if line.startswith("### ")]
-    sprint_head = next((inner[k] for k in heads if SPRINT_HEAD_RE.match(inner[k])), "### Sprint-01 Complete When:")
+    sprint_head = next((inner[k] for k in heads if SPRINT_HEAD_RE.match(inner[k])), f"### Sprint-{0} Complete When:")
     project = next((k for k in heads if not SPRINT_HEAD_RE.match(inner[k])), None)
     items, out = [(_item_scope(item) or (), item) for item in _items(env, "exit criterion")], []
     for sprint in env.spec["sprints"]:

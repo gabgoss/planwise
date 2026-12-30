@@ -274,9 +274,7 @@ def task_items(plan, sprint, session, task, root, config=None, texts=()):
     items = {str(row["id"]).strip(): row for row in sp._rows(plan, "items") if sp._is_text(row.get("id"))}
     taken = {str(row.get("id")).strip() for key in ("criteria", "claims") for row in sp._rows(task, key)}
     spelled = {short: name for name in items for short in (name, name.removeprefix(f"{own}.")) if short not in taken}
-    if not spelled:
-        return []
-    named = re.compile(rf"(?<![\w.-])(?:{'|'.join(re.escape(short) for short in sorted(spelled, key=len, reverse=True))})(?![\w-]|\.\w)")
+    named = re.compile(rf"(?<![\w.-])(?:{'|'.join(re.escape(short) for short in sorted(spelled, key=len, reverse=True)) or '(?!)'})(?![\w-]|\.\w)")
     shown = {name for step in sp._rows(task, "steps") for name in _covers(step)}
     found = {name for name, item in items.items() if item.get("kind") == "flag" and _is_for(item, up)}
     waiting = [*_sentences(task), *filter(sp._is_text, texts), *(text for name in sorted(shown | found) if name in items for text in item_sentences(items[name]))]

@@ -197,10 +197,9 @@ def lost_lines(control, candidate, changes, path=None, added=()):
     section or definition reads. `added` holds the lines of `new` of each `add`.
     """
     if added:
-        first, second = (lost_lines(control, lines, changes, path) for lines in (candidate, without_added(control, candidate, added)))
-        # Each of the two can blame another line for the same loss, so the result is never shorter than the shorter one.
-        both = [row for row in first if row in second]
-        return both if len(both) >= min(len(first), len(second)) else min(first, second, key=len)
+        # Each line of a candidate answers for one line, so each of these results is a whole one, and the shortest says how few lines went.
+        forms = (candidate, *(without_added(control, candidate, added, strict) for strict in (True, False)))
+        return min((lost_lines(control, lines, changes, path) for lines in forms), key=len)
     text, starts = "\n".join(control), [0]
     for line in control[:-1]:
         starts.append(starts[-1] + len(line) + 1)
@@ -228,12 +227,18 @@ def lost_lines(control, candidate, changes, path=None, added=()):
     return [(k + 1, control[k]) for k in lost]
 
 
-def without_added(control, candidate, added):
-    """The candidate without the words of each `add` in the lines that the control does not hold. A line that then says what a control line says takes its form."""
-    def packed(text):
-        return "".join(text.split())
+def without_added(control, candidate, added, strict):
+    """The candidate without the words of each `add` in the lines that the control does not hold. A line that then says what a control line says takes its form.
 
-    known, held, out = {packed(line): line for line in control if line.strip()}, set(control), []
+    With `strict` each other line stays. Without it the words go there too, because a second edit can stand in the line.
+    """
+    def packed(text):  # an entry can have another number
+        number = ENTRY_RE.match(text)
+        return "".join(text[number.end() if number else 0:].split())
+
+    known, held, out = {}, set(control), []
+    for line in control:
+        known.setdefault(packed(line), []).append(line)
     for line in candidate:
         spots = [m.span() for new in added for m in re.finditer(re.escape(new.strip()), line)] if line not in held else []
         if spots:
@@ -241,7 +246,8 @@ def without_added(control, candidate, added):
             for new in added:
                 bare = re.sub(rf"(?<=\s){re.escape(new.strip())}\s+|{re.escape(new.strip())}", "", bare)
             forms = [*(line[:start] + line[end:] for start, end in spots), bare]
-            line = next((known[packed(form)] for form in forms if packed(form) in known), bare.rstrip())
+            same, indent = next((known[packed(form)] for form in forms if packed(form) and packed(form) in known), []), len(line) - len(line.lstrip())
+            line = min(same, key=lambda one: abs(len(one) - len(one.lstrip()) - indent)) if same else line if strict else bare.rstrip()
         out.append(line)
     return out
 
