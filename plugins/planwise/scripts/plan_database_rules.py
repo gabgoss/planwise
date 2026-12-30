@@ -422,8 +422,8 @@ def _tables_of(task, up):
     texts += written
     read = [sql_tables(text) for text in texts]
     temporary = {parts for _tables, names in read for parts in names}
-    # A target names its table in full, so only the same name frees it.
-    targets = [table for table in targets if not any(parts in (table.parts, (*table.base, *table.parts)) for parts, _is_free in created)]
+    # A target names its table in full, so a bare name frees only the same one. A name with a schema frees the target that ends with it.
+    targets = [table for table in targets if not any(parts == table.parts or (len(parts) > 1 and (*table.base, *table.parts)[-len(parts):] == parts) for parts, _is_free in created)]
     named = sorted(dict.fromkeys(parts for tables, _names in read for parts in tables if parts not in temporary and not _is_created(parts, created)), key=len, reverse=True)
     bases, taken, more = [table.base for table in targets if table.base], set(), []
     for parts in named:

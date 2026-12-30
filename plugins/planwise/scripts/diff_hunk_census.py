@@ -246,8 +246,13 @@ def without_added(control, candidate, added, strict):
             for new in added:
                 bare = re.sub(rf"(?<=\s){re.escape(new.strip())}\s+|{re.escape(new.strip())}", "", bare)
             forms = [*(line[:start] + line[end:] for start, end in spots), bare]
-            same, indent = next((known[packed(form)] for form in forms if packed(form) and packed(form) in known), []), len(line) - len(line.lstrip())
-            line = min(same, key=lambda one: abs(len(one) - len(one.lstrip()) - indent)) if same else line if strict else bare.rstrip()
+            form = next((form for form in forms if packed(form) and packed(form) in known), None)
+
+            def distance(one, form=form):
+                """How far a control line is from the form: other words with their number, an entry against a plain line, and then the indent."""
+                return one.split() != form.split(), bool(ENTRY_RE.match(one)) != bool(ENTRY_RE.match(form)), abs(len(one) - len(one.lstrip()) - len(form) + len(form.lstrip()))
+
+            line = min(known[packed(form)], key=distance) if form is not None else line if strict else bare.rstrip()
         out.append(line)
     return out
 

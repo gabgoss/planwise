@@ -206,9 +206,15 @@ def test_a_program_text_that_loads_a_database_module_is_read(sample, program):
     assert _missing(sample) == ["shelves"]
 
 
-def test_a_target_that_the_task_creates_owes_no_claim(sample):
-    _writes(sample, "database: orchard: bins", run="psql orchard -c 'CREATE TABLE bins (id int)'")
+@pytest.mark.parametrize(("target", "name"), [("orchard: bins", "bins"), ("orchard: bins", "orchard.bins"), ("shop.dbo: bins", "dbo.bins"), ("srv: shop.dbo.bins", "dbo.bins")])
+def test_a_target_that_the_task_creates_owes_no_claim(sample, target, name):
+    _writes(sample, f"database: {target}", run=f"psql orchard -c 'CREATE TABLE {name} (id int)'")
     assert _errors(sample) == []
+
+
+def test_a_target_in_another_schema_than_the_created_table_owes_its_claim(sample):
+    _writes(sample, "database: orchard: dbo.bins", run="psql orchard -c 'CREATE TABLE bins (id int)'")
+    assert _missing(sample) == ["dbo.bins"]
 
 
 def test_the_name_of_a_database_program_as_an_argument_makes_no_client(sample):

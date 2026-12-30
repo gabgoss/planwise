@@ -318,6 +318,7 @@ def test_a_line_that_takes_the_words_of_an_add_is_not_lost(tmp_path):
      [{"kind": "add", "new": "strict"}, {"kind": "change text", "old": "it", "new": "it in strict mode"}]),
     ("1. Check strict rows.\n2. a b\n", "1. z\n2. Check strict rows.\n3. a strict b\n", [{"kind": "add", "new": "strict"}]),
     ("def f():\n    return a\nreturn a\n", "def f():\n    return a  # n\nreturn a\n", [{"kind": "add", "new": "# n"}]),
+    ("Run a\n1. Run a\n", "Run a\n1. Run a now\n", [{"kind": "add", "new": "now"}]), ("1. Run a\nRun a\n", "1. Run a\nRun a now\n", [{"kind": "add", "new": "now"}]),
     ("- Read a\n  - Read a\n", "- Read a now\n  - Read a\n", [{"kind": "add", "new": "now"}])])
 def test_an_add_may_meet_another_edit_on_its_line(tmp_path, old, new, changes):
     assert lost(allowed(tmp_path, old, new, *changes)) == []
