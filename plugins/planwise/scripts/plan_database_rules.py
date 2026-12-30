@@ -32,7 +32,7 @@ import sys
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 import re
-from collections import namedtuple
+from collections import Counter, namedtuple
 
 from plan_fields import _plain, _spread, lacks_fields
 
@@ -422,11 +422,14 @@ def _tables_of(task, up):
     texts += written
     read = [sql_tables(text) for text in texts]
     temporary = {parts for _tables, names in read for parts in names}
-    # A bare name frees only a target with the same name. A name with a schema frees the target that ends with it. A name that fits two targets does not say which one it means.
+    # A bare name frees only a target with the same name. A name with a schema frees the target that ends with it. A name that fits several
+    # targets does not say which one it means, so it frees them only when the task creates it once for each.
+    made = Counter(parts for text in texts for statement, words in _statements(text) for parts in _created_in(statement, words))
+    freed = []
     for parts, _is_free in created:
         fits = [table for table in targets if parts == table.parts or (len(parts) > 1 and (*table.base, *table.parts)[-len(parts):] == parts)]
-        if len(fits) == 1:
-            targets.remove(fits[0])
+        freed += fits if made[parts] >= len(fits) else []
+    targets = [table for table in targets if table not in freed]
     named = sorted(dict.fromkeys(parts for tables, _names in read for parts in tables if parts not in temporary and not _is_created(parts, created)), key=len, reverse=True)
     bases, taken, more = [table.base for table in targets if table.base], set(), []
     for parts in named:
