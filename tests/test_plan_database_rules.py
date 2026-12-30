@@ -212,6 +212,13 @@ def test_a_target_that_the_task_creates_owes_no_claim(sample, target, name):
     assert _errors(sample) == []
 
 
+def test_a_created_name_that_fits_two_targets_frees_none(sample):
+    _writes(sample, "database: shop: dbo.bins", "database: other: dbo.bins", run="psql -c 'CREATE TABLE dbo.bins (id int)'")
+    assert sorted(_missing(sample)) == ["other.dbo.bins", "shop.dbo.bins"]
+    sample.task["steps"][0]["runs"][0]["command"] = "psql -c 'CREATE TABLE shop.dbo.bins (id int)'"
+    assert _missing(sample) == ["dbo.bins"]
+
+
 def test_a_target_in_another_schema_than_the_created_table_owes_its_claim(sample):
     _writes(sample, "database: orchard: dbo.bins", run="psql orchard -c 'CREATE TABLE bins (id int)'")
     assert _missing(sample) == ["dbo.bins"]
