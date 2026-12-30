@@ -10,6 +10,9 @@ The three layers are the task file's `**Depends On:**` header, the Orchestration
 `## Session Task List` cell and the Sprint Plan `## Session Details` cell. `dependency_set` is the
 one reading of such a cell, so the write-back and the lint that compares the layers agree.
 
+A register cell writes each task id in full. `register_gaps` names the cells that write a range or a
+short number instead, because no reader of these rows can tell which tasks such a cell means.
+
 Pure: every function reads only the text it is given.
 """
 
@@ -36,10 +39,22 @@ _TASK_ID_RE = re.compile(r"-S(\d{2})-(\d{2})-(\d{2})$")
 _TASK_ID_HEADER = "**Task ID:**"
 _DEPENDS_HEADER_RE = re.compile(r"(\*\*Depends On:\*\*)(.*?)((?:\s*<!--.*?-->)?\s*)$")
 MASTER_FILE_RE = re.compile(r"-Master-Plan(?:-Part-[^/]*)?\.md$")
-_SPRINT_FILE_RE = re.compile(r"-Sprint-Plan\.md$")
+_SPRINT_FILE_RE = re.compile(r"(?:-(S\d+))?-Sprint-Plan\.md$")
 # (section, producer column, consumer column, their positions in the template's table)
 _KEYS_TABLE = ("## Contract Keys", "Defining Task", "Consuming Tasks", (4, 5))
 _CONSUMES_TABLE = ("## Consumes", "Producing Task", "Consuming Task", (2, 5))
+
+# The shapes of an id in a register cell, and the signs that continue a list or a range there.
+_ID = r"[A-Za-z0-9]+(?:-META)?-S\d+-\d+"
+_NAMED_SESSION_RE = re.compile(rf"(?<![\w-])({_ID})(?:-\d+[A-Za-z]?)?(?!\w)")
+_RANGE = r"(?:\.{2,3}|[–—-]|\b(?:to|through|thru|until)\b)"
+_JOIN = r"(?:[,;&+/]|\b(?:and|or)\b)"
+# A whole id after a join sign is the next entry of a list, also when its abbreviation opens with a digit.
+_ID_GOES_ON_RE = re.compile(
+    rf"\s*(?:{_RANGE}\s*(?:{_ID}|(?:S|Session[\s-]*|Sprint[\s-]*)?\d)|{_JOIN}\s*(?:{_JOIN}\s*)?(?!{_ID})S?\d)",
+    re.IGNORECASE
+)
+_CUT_ID_AFTER_RE = re.compile(rf"\s*{_JOIN}\s*(?:{_JOIN}\s*)?[–-]\d", re.IGNORECASE)  # `{id}, -02`
 
 
 def dependency_set(cell) -> frozenset:
@@ -64,13 +79,17 @@ def dependency_set(cell) -> frozenset:
     return frozenset(entries)
 
 
+def _without_notes(cell) -> str:
+    """`cell` with each bracketed note dropped, a note inside a note included."""
+    while (bare := _BRACKETED_RE.sub("", cell)) != cell:
+        cell = bare
+    return cell
+
+
 def stated_entries(cell) -> frozenset:
     """``dependency_set`` of ``cell`` with each bracketed note dropped first, for the check that a
     producer is listed. A comma inside a note then cuts off no piece that reads as an entry."""
-    text = cell
-    while (bare := _BRACKETED_RE.sub("", text)) != text:
-        text = bare
-    return dependency_set(text)
+    return dependency_set(_without_notes(cell))
 
 
 def describe(entries) -> str:
@@ -90,13 +109,10 @@ def _header_cells(lines, rows, span):
     return split_row_cells(lines[rows[0] - 2]) if rows[0] - 2 > span[0] else []
 
 
-def register_pairs(files, abbrev=None):
-    """(producer id, consumer id, source) for every register row of the plan documents in `files`.
+def _register_cells(files):
+    """(path, line index, producer cell, consumer cell, source) of every register row in `files`.
 
-    `files` maps a relative path to its text. A cell that holds no whole task id, such as
-    `external` or an unfilled placeholder, gives no pair. `source` names the row for a reader.
-    """
-    ids, pairs = _id_re(abbrev), []
+    `files` maps a relative path to its text. `source` names the row for a reader."""
     for rel in sorted(files):
         name = rel.replace("\\", "/")
         if MASTER_FILE_RE.search(name):
@@ -113,14 +129,53 @@ def register_pairs(files, abbrev=None):
         header = _header_cells(lines, rows, span)
         named = {cell: k for k, cell in enumerate(header)}
         at = named.get(producer_name, default[0]), named.get(consumer_name, default[1])
-        for row in lines[rows[0]:rows[1]]:
-            cells = retried_cells(row, split_row_cells(row), len(header))  # a `|` in a code span
+        for i in range(*rows):
+            cells = retried_cells(lines[i], split_row_cells(lines[i]), len(header))  # a `|` in a code span
             if max(at) >= len(cells):
                 continue
             source = f"the {heading[3:]} row {cells[0]} of {posixpath.basename(name)}"
-            pairs.extend((producer, consumer, source) for producer in ids.findall(cells[at[0]])
-                         for consumer in ids.findall(cells[at[1]]))
-    return pairs
+            yield rel, i, cells[at[0]], cells[at[1]], source
+
+
+def register_pairs(files, abbrev=None):
+    """(producer id, consumer id, source) for every register row of the plan documents in `files`.
+
+    `files` maps a relative path to its text. A cell that holds no whole task id, such as
+    `external` or an unfilled placeholder, gives no pair. `source` names the row for a reader.
+    A range or a short number gives no pair for the tasks it leaves out: see `register_gaps`.
+    """
+    ids = _id_re(abbrev)
+    return [(producer, consumer, source) for _rel, _i, made, used, source in _register_cells(files)
+            for producer in ids.findall(made) for consumer in ids.findall(used)]
+
+
+def _is_cut(cell, abbrev):
+    """Whether `cell` goes on after a task or session id with a range or a short number."""
+    text = _without_notes(cell.replace("`", "").replace("**", ""))
+    return any(_ID_GOES_ON_RE.match(text, m.end()) or _CUT_ID_AFTER_RE.match(text, m.end())
+               for m in _NAMED_SESSION_RE.finditer(text) if not abbrev or m.group(1).startswith(f"{abbrev}-"))
+
+
+def register_gaps(files, abbrev=None):
+    """(path, line index, message) for each register cell that names tasks without writing their ids.
+
+    Such a cell is `{id} to {id}`, `{id}, 02` or a like form, so `register_pairs` misses a task of it.
+    `files` is the mapping `register_pairs` takes. With `abbrev`, only an id of that plan counts. A
+    cell that names one session id alone, or a task with a letter after its number, is not reported.
+    """
+    why = ("a range or a short number gives no producer and consumer pair. Fix: write the whole id of each task, "
+           "separated by commas.")
+    return [(rel, i, f"{source} holds {cell!r}, and {why}")
+            for rel, i, made, used, source in _register_cells(files) for cell in (made, used) if _is_cut(cell, abbrev)]
+
+
+def gap_findings(files, abbrev=None):
+    """The `register_gaps` rows as finding NOTE lines, each under the doc id of its plan document."""
+    found = []
+    for rel, _i, message in register_gaps(files, abbrev):
+        sprint = _SPRINT_FILE_RE.search(rel)
+        found.append(f"NOTE: doc={(sprint and sprint.group(1)) or 'MASTER'} key=depends-on: {message}")
+    return found
 
 
 def _task_header(lines):
@@ -273,9 +328,11 @@ def depends_writeback(files, abbrev, master=None, pairs=None):
     and to the Orchestration and Sprint Plan cells whose files are in `files`. A finding writes
     nothing for its task: a producer that is not earlier than its consumer, a same-session pair
     whose number the header lacks, an entry that names the producer in another form, layers that
-    disagree before the write, and a consumer id that two task files claim. `master` is the Master Plan
-    text to read for the pairs instead of the copy in `files`. `pairs` replaces both readings, for a
-    caller whose register rows are not the ones in `files`. A second pass over the result changes nothing.
+    disagree before the write, and a consumer id that two task files claim. A register cell with a range
+    or a short number is a finding too, and the pairs its row does give are still written. `master` is the
+    Master Plan text to read for the pairs instead of the copy in `files`. `pairs` replaces both readings, for
+    a caller whose register rows are not the ones in `files`, and that caller reads `gap_findings` itself. A
+    second pass over the result changes nothing.
     """
     held = {}
 
@@ -290,14 +347,14 @@ def depends_writeback(files, abbrev, master=None, pairs=None):
             task_id, at = _task_header(split(rel))
             if task_id:
                 tasks.setdefault(task_id, []).append((rel, at))
-    wanted = {}
+    wanted, notes, findings, changed = {}, [], [], set()
     if pairs is None:
         register = files if master is None else {**files, f"{abbrev}-Master-Plan.md": master}
         pairs = register_pairs(register, abbrev)
+        findings = gap_findings(register, abbrev)
     for producer, consumer, source in pairs:
         if consumer in tasks:
             wanted.setdefault(consumer, {}).setdefault(producer, source)
-    notes, findings, changed = [], [], set()
     for consumer in sorted(wanted):
         label = f"NOTE: doc={consumer.split('-', 1)[1]} key=depends-on:"
         if len(tasks[consumer]) > 1:

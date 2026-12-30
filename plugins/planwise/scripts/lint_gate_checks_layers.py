@@ -84,6 +84,7 @@ from scaffold_depends import (
     ENTRY_NUMBER_RE,
     MASTER_FILE_RE,
     _names_number,
+    register_gaps,
     register_pairs,
 )
 from scaffold_depends import dependency_set as _dependency_set
@@ -1684,10 +1685,8 @@ def _mirror_tasks(context) -> list:
     return tasks
 
 
-def _register_producers(context) -> dict:
-    """``{consumer task id: {producer task id: the register row that names the pair}}``, from the
-    ``## Contract Keys`` rows of the Master Plan files and the ``## Consumes`` rows of the Sprint
-    Plan files."""
+def _register_files(context) -> dict:
+    """``{path from the plan root: text}`` of the Master Plan files and the Sprint Plan files."""
     root = Path(context.plan_root)
     files = {}
     for path in context.markdown_files():
@@ -1695,6 +1694,13 @@ def _register_producers(context) -> dict:
             lines = _read_lines(path)
             if lines is not None:
                 files[path.relative_to(root).as_posix()] = "\n".join(lines)
+    return files
+
+
+def _register_producers(files) -> dict:
+    """``{consumer task id: {producer task id: the register row that names the pair}}``, from the
+    ``## Contract Keys`` rows of the Master Plan files and the ``## Consumes`` rows of the Sprint
+    Plan files."""
     producers = {}
     for producer, consumer, source in register_pairs(files):
         producers.setdefault(consumer, {}).setdefault(producer, source)
@@ -1736,6 +1742,8 @@ def _check60_depends_on_mirrors_required_context_producers(context) -> list:
     is the task number for the same session, ``cross-session:`` and the full Task ID for an
     earlier session of the same sprint, and ``cross-sprint:`` and the full Task ID for an earlier
     sprint. A ``Cross-Sprint Refs`` listing does not replace the entry (templates/task-file.md).
+    ERROR: a register row that names its tasks by a range or a short number, such as
+    ``{id} to {id}`` or ``{id}, 02``. It gives no pair, so the check cannot read its producers.
     WARNING: a ``Depends On`` entry that no register row names, and whose task declares no file
     that this task's Required Context reads, that its Execution Steps name or that its own Output
     line names. An ordering gate can be legitimate.
@@ -1749,12 +1757,17 @@ def _check60_depends_on_mirrors_required_context_producers(context) -> list:
     task that appears twice under one Task ID, or a read producer in a plan with another
     abbreviation.
     """
-    findings = []
+    files = _register_files(context)
+    findings = [
+        _finding(check=60, severity=SEVERITY_ERROR, file=rel, line=i + 1,
+                 command=files[rel].split("\n")[i].strip(), message=message[0].upper() + message[1:])
+        for rel, i, message in register_gaps(files)
+    ]
     tasks = _mirror_tasks(context)
     by_key = {}
     for task in tasks:
         by_key.setdefault(task["key"], task)
-    registered = _register_producers(context)
+    registered = _register_producers(files)
     for reader in tasks:
         named = registered.get(reader["id"], {})
         if reader["depends"] is None or not (reader["reads"] or named):

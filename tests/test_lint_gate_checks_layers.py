@@ -1681,6 +1681,23 @@ def test_check60_register_pair_missing_is_error(rendered):
     assert "names it as 'cross-session: QZX-S01-01-01'" in _only_file(findings, TASK_TWO_ONE)[0]["message"]
 
 
+def test_check60_a_range_in_a_register_cell_is_an_error(rendered):
+    keys, consumes = "QZX-S01-01-02, 03", "QZX-S01-01-01 to QZX-S01-01-02"
+    cut = rendered.lint(60, appends=[_contract_keys("QZX-S01-01-01", keys)])
+    assert _of_task(cut, MASTER_PLAN) == [("ERROR", MASTER_PLAN)], cut
+    [finding] = _only_file(cut, MASTER_PLAN)
+    assert finding["message"].startswith("The Contract Keys row ") and repr(keys) in finding["message"], finding
+    assert finding["command"].startswith("| `parse_rows` |") and finding["line"] > 1, finding
+
+    cut = rendered.lint(60, _consumes_row(consumes, "QZX-S02-01-01"))
+    assert _of_task(cut, SPRINT_TWO_PLAN) == [("ERROR", SPRINT_TWO_PLAN)], cut
+    assert repr(consumes) in _only_file(cut, SPRINT_TWO_PLAN)[0]["message"], cut
+
+    whole = rendered.lint(60, _consumes_row("QZX-S01-01-01, QZX-S01-01-02", "QZX-S02-01-01"),
+                          appends=[_contract_keys("QZX-S01-01-01", "QZX-S01-01-02, QZX-S02-01-01")])
+    assert _of_task(whole, MASTER_PLAN) == _of_task(whole, SPRINT_TWO_PLAN) == [], whole
+
+
 def test_check60_register_backed_entry_draws_no_warning(rendered):
     other_read = (TASK_TWO_ONE, f"| 1 | `{PARSE_REL}` |", "| 1 | `src/orchard/ledger.py` |")
     assert _of_task(rendered.lint(60, other_read), TASK_TWO_ONE) == [("WARNING", TASK_TWO_ONE)]

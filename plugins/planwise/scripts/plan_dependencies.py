@@ -120,7 +120,11 @@ from parse_plans import normalize_status
 from resolve_next_session import scan_orchestrations, session_key
 from scaffold_depends import (
     _CONSUMES_TABLE,
+    _ID,
+    _ID_GOES_ON_RE,
     _KEYS_TABLE,
+    _NAMED_SESSION_RE,
+    _RANGE,
     MASTER_FILE_RE,
     register_pairs,
 )
@@ -134,15 +138,8 @@ _FILE_ID_RE = re.compile(r"(.+-S\d+-\d+-\d+[A-Za-z]?)-")
 _CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
-# The shapes of an id in a register cell, and the signs that continue a list or a range there.
-_ID = r"[A-Za-z0-9]+(?:-META)?-S\d+-\d+"
-_NAMED_SESSION_RE = re.compile(rf"(?<![\w-])({_ID})(?:-\d+[A-Za-z]?)?(?!\w)")
+# More shapes of an id in a register cell. `scaffold_depends` holds the ones it reads too.
 _BARE_SESSION_RE = re.compile(r"(?<![\w-])E?S\d+-\d+", re.IGNORECASE)
-_RANGE = r"(?:\.{2,3}|[–—-]|\b(?:to|through|thru|until)\b)"
-_JOIN = r"(?:[,;&+/]|\b(?:and|or)\b)"
-_ID_GOES_ON_RE = re.compile(
-    rf"\s*(?:{_RANGE}\s*(?:{_ID}|(?:S|Session[\s-]*|Sprint[\s-]*)?\d)|{_JOIN}\s*(?:{_JOIN}\s*)?S?\d)", re.IGNORECASE
-)
 _TO_A_FULL_ID_RE = re.compile(rf"\s*{_RANGE}\s*{_ID}", re.IGNORECASE)
 _BARE_TASK_OR_SESSION_RE = re.compile(r"\b(?:task|session|step)s?[\s-]*\d", re.IGNORECASE)
 _CUT_ID_RE = re.compile(r"[–-]\d")
