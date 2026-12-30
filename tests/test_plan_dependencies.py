@@ -242,7 +242,8 @@ def test_depends_register_rows_add_a_need(plan):
     assert graph.warnings == []
 
 
-@pytest.mark.parametrize("consumer", ["PNT-S02-01-02, external", "PNT-S02-01-02, as the shelf row"])
+@pytest.mark.parametrize("consumer", ["PNT-S02-01-02, external", "PNT-S02-01-02, as the shelf row",
+                                      "PNT-S02-01-02, 2 columns", "PNT-S02-01-02 - 3 rows"])
 def test_depends_register_consumer_beside_other_text(plan, consumer):
     plan.key_rows(("PNT-S01-01-01", consumer))
     graph = plan.load()
@@ -456,6 +457,18 @@ def test_depends_external_register_producer_is_no_need(plan, producer):
     ("each task of Sprint-02", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01", "PNT-S02-02-02"]),
     ("Sprint-01 to Sprint-03", TASKS[1:]),
     ("Sprints 01, 02, and 03", TASKS[1:]),
+    ("PNT-S02-01-01 and task 2", ["PNT-S02-01-01", "PNT-S02-01-02"]),
+    ("01, PNT-S02-01-02", ["PNT-S02-01-01", "PNT-S02-01-02"]),
+    ("PNT-S02-01-01 … PNT-S02-02-01", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01"]),
+    ("PNT-S02-01-01 <!-- a --> to PNT-S02-02-01", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01"]),
+    ("PNT-S02-01-01-PNT-S02-02-01", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01"]),
+    ("PNT-S02-01-01 to pnt-s02-02-01", ["PNT-S02-01-01", "PNT-S02-01-02"]),
+    ("PNT-S02-01-01 to 2 as the shelf row", ["PNT-S02-01-01", "PNT-S02-01-02"]),
+    ("PNT-S02-01-01, 2 as the shelf row", ["PNT-S02-01-01", "PNT-S02-01-02"]),
+    ("PNT-S02-01-01, 2 COMPLETE", ["PNT-S02-01-01", "PNT-S02-01-02"]),
+    ("PNT-S02-01-01, …, PNT-S02-02-01", ["PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01"]),
+    ("PNT-S01-02-01, ..., PNT-S02-02-01",
+     ["PNT-S01-02-01", "PNT-S01-02-02", "PNT-S02-01-01", "PNT-S02-01-02", "PNT-S02-02-01"]),
 ])
 def test_unread_register_consumers_in_a_range_or_a_list(plan, consumer, held):
     plan.key_rows(("PNT-S01-01-01", consumer))

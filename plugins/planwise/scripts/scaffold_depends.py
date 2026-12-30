@@ -46,15 +46,41 @@ _CONSUMES_TABLE = ("## Consumes", "Producing Task", "Consuming Task", (2, 5))
 
 # The shapes of an id in a register cell, and the signs that continue a list or a range there.
 _ID = r"[A-Za-z0-9]+(?:-META)?-S\d+-\d+"
-_NAMED_SESSION_RE = re.compile(rf"(?<![\w-])({_ID})(?:-\d+[A-Za-z]?)?(?!\w)")
-_RANGE = r"(?:\.{2,3}|[–—-]|\b(?:to|through|thru|until)\b)"
+_NAMED_SESSION_RE = re.compile(rf"(?<![\w-]){_ID}(?:-\d+[A-Za-z]?)?(?!\w)")
+_ELLIPSIS = r"(?:…|\.{2,3})"
+_RANGE_WORD = rf"(?:{_ELLIPSIS}|\b(?:to|through|thru|until)\b)"
+_RANGE = rf"(?:{_RANGE_WORD}|[–—-])"
 _JOIN = r"(?:[,;&+/]|\b(?:and|or)\b)"
-# A whole id after a join sign is the next entry of a list, also when its abbreviation opens with a digit.
-_ID_GOES_ON_RE = re.compile(
-    rf"\s*(?:{_RANGE}\s*(?:{_ID}|(?:S|Session[\s-]*|Sprint[\s-]*)?\d)|{_JOIN}\s*(?:{_JOIN}\s*)?(?!{_ID})S?\d)",
-    re.IGNORECASE
+_ENTRY_START_RE = re.compile(rf"\A|{_JOIN}", re.IGNORECASE)
+_GROUPED_NUMBER_RE = re.compile(r"(?<![\w-])[1-9]\d{0,2}(?:,\d{3})+(?!\d)")  # `1,200`
+_COUNT = r"S?\d{1,3}[a-z]?"
+_RUN = rf"{_COUNT}(?:\s*(?:{_RANGE}|{_JOIN})\s*(?:{_JOIN}\s*)?(?!{_ID}){_COUNT})*"
+# The end of a run of numbers that name tasks: the end of the cell, an id, or a join sign with no number after it.
+# The `/` of a path is no such sign.
+_RUN_END = (
+    rf"(?=[\s.]*(?:\Z|(?!/(?!{_ID})[A-Za-z]){_JOIN}"
+    rf"(?!\s*(?:{_JOIN}\s*)?(?!{_ID})S?\d+[a-z]?(?!\w|-[A-Za-z]|-\d+-)))|\s*{_RANGE}\s*{_ID})"
 )
-_CUT_ID_AFTER_RE = re.compile(rf"\s*{_JOIN}\s*(?:{_JOIN}\s*)?[–-]\d", re.IGNORECASE)  # `{id}, -02`
+# A task named without its id, in a cell that holds an id: `task 3`, `#03`, `S01-02`, a run of numbers such as `2` or
+# `3 to 5`, or a zero-padded number before any word. A run may go on to a mark or a word that is no noun (`2: the
+# shelf`, `3 others`). Before another word, as in `2 columns`, it is prose, and so is the number of a file name. A
+# whole id is no short form, also when its abbreviation opens with a digit.
+_SHORT = (
+    rf"(?!\s*{_ID})\s*(?:tasks?[\s#-]*\d|#\s*\d{{1,3}}(?!\d)|S\d+-\d|[–-]?\s*{_RUN}(?:{_RUN_END}"
+    rf"|\s*(?:\[|\?|:(?!\d))|\s+[–—-]\s+(?!{_COUNT}\b)|\s+(?:as|complete|done|inclusive|more|only|others?|too)\b)"
+    r"|[–-]?\s*S?0\d(?!\w*[-_./][A-Za-z]))"
+)
+_SHORT_RE = re.compile(_SHORT, re.IGNORECASE)
+# A range sign after an id. A dash with a space beside it can also open prose, as in `{id} - 3 rows`.
+_ID_GOES_ON_RE = re.compile(
+    rf"\s*(?:{_RANGE}|,?\s*{_ELLIPSIS}\s*,?)\s*(?:(?P<to>{_ID}(?:-\d+[A-Za-z]?)?)|(?:Session|Sprint)[\s-]*\d|{_SHORT})"
+    rf"|\s*{_RANGE_WORD}\s*S?\d|[–—-]S?\d|\s*,?\s*{_ELLIPSIS}", re.IGNORECASE
+)
+# A whole cell that is a list of tasks with no id in it: `02, 03`, `tasks 3 and 4`, `S01-01-02, S01-01-03`.
+_BARE_TASK = r"(?:tasks?[\s#-]*)?(?:S\d{1,2}-\d{1,2}(?:-\d{1,3}[a-z]?)?|\d{1,3}[a-z]?)"
+_BARE_LIST_RE = re.compile(
+    rf"\s*{_BARE_TASK}(?:\s*(?:{_RANGE}|{_JOIN})\s*(?:{_JOIN}\s*)?{_BARE_TASK})*[\s.]*", re.IGNORECASE
+)
 
 
 def dependency_set(cell) -> frozenset:
@@ -149,19 +175,47 @@ def register_pairs(files, abbrev=None):
             for producer in ids.findall(made) for consumer in ids.findall(used)]
 
 
+def register_cuts(cell):
+    """[(first id, last id)] for each place of a register cell that names tasks without writing their ids.
+
+    A range after an id gives that id, and the id the range ends at or None. An entry that opens with a short
+    form gives the nearest id before it, else the first id of the cell, and None as its last id. A `/` opens an
+    entry only after an id or a space, because any other `/` is part of a path or a date. A cell with no id gives
+    one (None, None) when the whole cell is a list of short forms, because a number beside prose may count anything."""
+    text = _without_notes(_HTML_COMMENT_RE.sub(" ", cell.replace("`", "").replace("**", "")))
+    text = _GROUPED_NUMBER_RE.sub(lambda m: m.group(0).replace(",", ""), text)
+    named, cuts = list(_NAMED_SESSION_RE.finditer(text)), []
+    if not named:
+        return [(None, None)] if _BARE_LIST_RE.fullmatch(text) else []
+    for m in named:
+        if goes_on := _ID_GOES_ON_RE.match(text, m.end()):
+            last = goes_on["to"]
+            cuts.append((m.group(0), last if last and _NAMED_SESSION_RE.fullmatch(last) else None))
+    ends = {m.end() for m in named}
+    for start in _ENTRY_START_RE.finditer(text):
+        at = start.start()
+        if start.group(0) == "/" and at not in ends and not text[:at][-1:].isspace():
+            continue
+        if _SHORT_RE.match(text, start.end()):
+            before = [m for m in named if m.end() <= at] or named[:1]
+            cuts.append((before[-1].group(0), None))
+    return cuts
+
+
 def _is_cut(cell, abbrev):
-    """Whether `cell` goes on after a task or session id with a range or a short number."""
-    text = _without_notes(cell.replace("`", "").replace("**", ""))
-    return any(_ID_GOES_ON_RE.match(text, m.end()) or _CUT_ID_AFTER_RE.match(text, m.end())
-               for m in _NAMED_SESSION_RE.finditer(text) if not abbrev or m.group(1).startswith(f"{abbrev}-"))
+    """Whether `cell` names a task by a range or a short number, beside an id of `abbrev` or beside no id.
+
+    The short number need not follow an id. A number with a word after it is prose."""
+    return any(not abbrev or first is None or first.startswith(f"{abbrev}-") for first, _last in register_cuts(cell))
 
 
 def register_gaps(files, abbrev=None):
     """(path, line index, message) for each register cell that names tasks without writing their ids.
 
-    Such a cell is `{id} to {id}`, `{id}, 02` or a like form, so `register_pairs` misses a task of it.
-    `files` is the mapping `register_pairs` takes. With `abbrev`, only an id of that plan counts. A
-    cell that names one session id alone, or a task with a letter after its number, is not reported.
+    Such a cell is `{id} to {id}`, `{id}, 02`, `02, 03` or a like form, so `register_pairs` misses a task of
+    it. `files` is the mapping `register_pairs` takes. With `abbrev`, a cut beside an id of another plan does
+    not count, and a cut beside no id counts for every plan. A cell that names one session id alone, a task
+    with a letter after its number, or a number with a word after it, as in `2 columns`, is not reported.
     """
     why = ("a range or a short number gives no producer and consumer pair. Fix: write the whole id of each task, "
            "separated by commas.")

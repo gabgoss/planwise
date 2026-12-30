@@ -121,11 +121,9 @@ from resolve_next_session import scan_orchestrations, session_key
 from scaffold_depends import (
     _CONSUMES_TABLE,
     _ID,
-    _ID_GOES_ON_RE,
     _KEYS_TABLE,
-    _NAMED_SESSION_RE,
-    _RANGE,
     MASTER_FILE_RE,
+    register_cuts,
     register_pairs,
 )
 from token_saver_scan import parse_required_context, resolve_context_path
@@ -140,7 +138,6 @@ _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
 # More shapes of an id in a register cell. `scaffold_depends` holds the ones it reads too.
 _BARE_SESSION_RE = re.compile(r"(?<![\w-])E?S\d+-\d+", re.IGNORECASE)
-_TO_A_FULL_ID_RE = re.compile(rf"\s*{_RANGE}\s*{_ID}", re.IGNORECASE)
 _BARE_TASK_OR_SESSION_RE = re.compile(r"\b(?:task|session|step)s?[\s-]*\d", re.IGNORECASE)
 _CUT_ID_RE = re.compile(r"[–-]\d")
 _EXTERNAL_RE = re.compile(r"external\b", re.IGNORECASE)
@@ -850,16 +847,13 @@ class _Loader:
             numbers = tuple(int(number) for number in re.findall(r"\d+", m.group(0)))
             if (session := self.sessions.get(numbers)) and session not in sessions:
                 sessions.append(session)
-        for m in _NAMED_SESSION_RE.finditer(text):
-            if not _ID_GOES_ON_RE.match(text, m.end()):
-                continue
+        for first, last in register_cuts(cell):
             whole = False
-            first = self.session_of(_split_session_id(m.group(1)))
-            if first and not _TO_A_FULL_ID_RE.match(text, m.end()):
-                between += first.tasks.values()  # a bare number after the id
-            elif first:
-                last = _NAMED_SESSION_RE.search(text, m.end())
-                between += self.tasks_between(m.group(0), last.group(0) if last else m.group(0))
+            if first is None:
+                continue
+            session = self.session_of(_split_session_id(first) or _split_session_id(first.rsplit("-", 1)[0]))
+            if session:  # with no last id, a short number may be any task of the session
+                between += self.tasks_between(first, last) if last else session.tasks.values()
         if not tasks and not sessions:
             for number in sorted(enumerated_sprints(text)):
                 sessions += [session for session in self.ordered() if session.numbers[0] == number]

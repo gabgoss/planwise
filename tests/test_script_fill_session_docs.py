@@ -1598,10 +1598,24 @@ CONSUMES_HEAD += "\n|---|---|---|---|---|---|\n"
 ONE, FIVE = "QZX-S01-01-01", "QZX-S01-01-05"
 GAP_CELLS = [f"{ONE} to {FIVE}", f"`{ONE}` to `{FIVE}`", f"{ONE}–05", f"{ONE}-{FIVE}", f"{ONE}, 02", f"{ONE}, -02",
              f"{ONE} and 03", f"{ONE} (parser), 02", f"{ONE} (parser (a, b)) to {FIVE}", "QZX-S01-01 to QZX-S01-03",
-             "QZX-META-S01-01-01 to QZX-META-S01-01-05"]
+             "QZX-META-S01-01-01 to QZX-META-S01-01-05",
+             f"{ONE} and task 3", f"{ONE} to task 05", f"{ONE}, #03", f"02 to {ONE}", f"01, {ONE}", "02, 03",
+             f"{ONE}, external, 03", f"{ONE} … {FIVE}", f"{ONE}, …, {FIVE}", f"{ONE} <!-- a --> to {FIVE}",
+             "S01-01-02, S01-01-03", "task 3", f"{ONE}, 3 to 5", f"{ONE} to 2 as the shelf row",
+             f"{ONE}–2 inclusive", f"{ONE} to S3 COMPLETE", f"{ONE} to qzx-s01-01-05", f"{ONE}/02", f"{ONE} / 3",
+             f"{ONE}, 3 and 4", f"{ONE}, 3, the shelf row", f"{ONE}, 02 as the shelf row", "tasks 3 and 4",
+             f"{ONE} and 3 others", f"{ONE}, 2 as the shelf row", f"{ONE}, S3", f"{ONE}, 2 COMPLETE",
+             f"{ONE}, 2: the shelf", f"{ONE}, 2 - the shelf", f"{ONE}, 2 [parser]", "02 (parser), 03", "3 to 5"]
 WHOLE_CELLS = [ONE, f"{ONE}, {FIVE}", f"`{ONE}`, **{FIVE}**", f"{ONE} and {FIVE}", f"{ONE}, external",
                f"{ONE} (rows 1 to 3)", f"{ONE}, as the shelf row", "external", "{Abbrev}-S{XX}-{YY}-{ZZ}",
-               "ABQZX-S01-01-01, 02"]
+               "ABQZX-S01-01-01, 02", "02, ABQZX-S01-01-01", f"{ONE}, 2 columns", f"{ONE} - 3 rows",
+               f"{ONE}, 3 to 5 rows", f"{ONE}, 2026-12-30", f"{ONE}, docs/02-parser.md", f"{ONE} <!-- was 01, 02 -->",
+               "the reader tasks of Sprint-03", "...", f"{ONE}, `Sprint-01/02-parser.md`", f"{ONE}, docs/v2/03-x.md",
+               f"{ONE}, 02-parser.md", "external, 02-parser.md", "external, 05 rows", "external, 1,200 rows",
+               "external, 2026/12/30", f"{ONE}, 3 and 4 columns", f"{ONE}, 3, 4 and 5 columns",
+               "external, S3", "external, #1234", "external, #12", f"{ONE}, #1234", "external, HTTP 200, 404",
+               "external, task 3 of the ABC plan", "external, S3-2 bucket", "Sprint-02, 03", "external, 3",
+               f"{ONE}, 3 - 5 columns", f"{ONE}, at 3:30"]
 
 
 def register_files(cell, column):
