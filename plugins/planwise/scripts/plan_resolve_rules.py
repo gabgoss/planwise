@@ -11,6 +11,7 @@
   ignores or that lies in a temp folder is refused, except in a `scratch` folder of the task. When git ignores the whole
   planwise folder, the files below it are no such paths. A task that has started is not tested, because the disk shows its
   own work. An `only_if` value is a word that the earlier task can write.
+* renamed: the outputs of a renamed session stand in the folder with its new name.
 * verdicts: each word of a verdict has a `then` that opens with a task id, `this task` or `stop`. An outcome that names another
   task needs a command in `recompute`, or a later task in `second` that does not read the first verdict. The lint tests the words
   that each list owes, the owed keys of a verdict, and that `second` is a later task.
@@ -21,14 +22,14 @@
   decomposed item in `resolves` brings its open sub-items into the list. When all tasks that decide an outcome have started, its
   `then` may name a complete task.
 
-Ten other modules hold the rest of the list. `plan_part_rules.py` looks each heading, quote and symbol up,
+Eleven other modules hold the rest of the list. `plan_part_rules.py` looks each heading, quote and symbol up,
 and compares a read with what an earlier task promises. `plan_source_rules.py` compares a typed statement with its source. `plan_cover_rules.py` compares the
 outcomes, the items and the callers of a new name with the tasks that act on them. `plan_output_rules.py` looks at the outputs and the commands of each task, with the rules
 `writers`, `evidence`, `code_proofs`, `effects` and `readers`, and `plan_named_files.py` at the files that a command reads. `plan_limit_rules.py` counts the turns of each task
 and compares the size of its files and of its work with their limits. `plan_mode_rules.py` compares the mode of each session with the computed one.
 `plan_order_rules.py` looks at the order: the answers of the gates, the commits of a session, `depends_on` and its cycles, the use of a value before
 a task makes it, and work that rests on something open. `plan_conflict_rules.py` compares the fields of one task, the makers of one deliverable, and
-the scope of a check. `plan_review_rules.py` puts the code review in front of each paid or destructive step.
+the scope of a check. `plan_database_rules.py` asks for a claim on the live columns of each table that a task writes. `plan_review_rules.py` puts the code review in front of each paid or destructive step.
 
 What it cannot see: a path that holds a name which only the run knows; the order of tasks that run at the same time, because an
 earlier task is one that stands earlier in the spec; a rule file whose name a step writes without a folder; a second judge whose
@@ -56,6 +57,7 @@ from plan_conflict_rules import (
     untouched_outputs,
 )
 from plan_cover_rules import callers, item_cover, outcomes, served
+from plan_database_rules import live_schema
 from plan_fields import (
     CITATION_RE,
     CITES,
@@ -506,13 +508,31 @@ def _agents(_spec, _config, root, tasks, errors, _notes):
                               f"{lowest} or higher in 'min_agent'")
 
 
-def _held(folder, numbers):
-    """The plan folder holds the sprint, the session or the task with these numbers."""
+def _names_of_today(spec, config):
+    """The names of all sprint and session folders that a build of this spec writes into."""
     import scaffold_plan as sp
-    if len(numbers) > 2:
-        return sp._task_on_disk(folder, tuple(numbers))
-    found = sp._on_disk(folder, sp.SPRINT_FOLDER_RE).get(numbers[0])
-    return bool(found if len(numbers) == 1 else sp._on_disk(found, sp.SESSION_FOLDER_RE).get(numbers[1]))
+    sprints = sp._rows(spec, "sprints")
+    return sp._folder_names("Sprint", sprints, config).union(*(sp._folder_names("Session", sp._rows(sprint, "sessions"), config) for sprint in sprints))
+
+
+def moved_outputs(spec, config, _root, _tasks, errors, _notes):
+    """The outputs of a renamed session stand in the folder that has its new name. Else each later task would read them as absent."""
+    import scaffold_plan as sp
+    from plan_fields import _each
+    plan = sp._plan_folder(spec, config)
+    if not plan or not plan.is_dir():
+        return
+    for at, sprint in _each(spec, "sprints"):
+        for spot, session in _each(sprint, "sessions"):
+            if not (sp.is_int(sprint.get("number")) and sp.is_int(session.get("number"))):
+                continue
+            today = plan / sp._folder_name("Sprint", sprint, config) / sp._folder_name("Session", session, config)
+            for old in sorted(plan.glob(f"Sprint-{sprint['number']:02d}-*/Session-{session['number']:02d}-*/Outputs")):
+                names = [path.relative_to(old).as_posix() for path in sorted(old.rglob("*")) if path.is_file() and path.name != ".gitkeep"]
+                left = [name for name in names if not (today / "Outputs" / name).exists()] if old.parent != today else []
+                if left:
+                    errors.append(f"{at}.{spot}: {len(left)} output(s) of this session, such as {left[0]}, stand in {old.relative_to(plan).as_posix()}/, and the session has the folder "
+                                  f"{today.relative_to(plan).as_posix()}/ now. Move them into its Outputs/ folder, so that a later task finds them")
 
 
 def _place(text, spec, folder):
@@ -529,13 +549,16 @@ def _place(text, spec, folder):
         if found is None:
             break
         rows = sp._rows(found, below)
-    return (("sprint", "session", "task")[len(numbers) - 1], found) if found is not None or _held(folder, numbers) else None
+    return (("sprint", "session", "task")[len(numbers) - 1], found) if found is not None or sp._task_on_disk(folder, numbers) else None
 
 
-def _is_complete(numbers, found, folder):
-    """The Recovery files show each task of a sprint, a session or a task as complete, and the spec plans no other one there."""
+def _is_complete(numbers, found, folder, wanted=()):
+    """The Recovery files show each task of a sprint, a session or a task as complete, and the spec plans no other one there.
+
+    `wanted` holds the folder names of the plan of today, because a renamed sprint leaves its old Recovery files behind.
+    """
     import scaffold_plan as sp
-    sessions = sp._on_disk(sp._on_disk(folder, sp.SPRINT_FOLDER_RE).get(numbers[0]), sp.SESSION_FOLDER_RE)
+    sessions = sp._on_disk(sp._on_disk(folder, sp.SPRINT_FOLDER_RE, wanted).get(numbers[0]), sp.SESSION_FOLDER_RE, wanted)
     planned = {_hashable(row.get("number")): row for row in ([found] if len(numbers) == 2 and found else sp._rows(found or {}, "sessions") if len(numbers) == 1 else [])}
     wanted = {numbers[1]} if len(numbers) > 1 else {*sessions, *planned}
     for number in wanted:
@@ -577,29 +600,30 @@ class _Receivers:
 
     def place(self, name):
         """The fault of a sprint, a session or a task, or None."""
+        import scaffold_plan as sp
         form = PLACE_RE.fullmatch(name if PLACE_RE.fullmatch(name) else f"{self.abbrev}-{name}")
         if not form:
             return None  # the lint reports the wrong form of the abbreviation
         numbers = [int(n) for n in form.groups()[1:] if n]
-        kind, found, folder = ("sprint", "session", "task")[len(numbers) - 1], None, self.folder
+        kind, found, folder, wanted = ("sprint", "session", "task")[len(numbers) - 1], None, self.folder, ()
         if form[1] == self.abbrev:
             place = _place(name, self.spec, folder)
             if place is None:
                 return Fault(f"the plan has no such {kind}", True)
-            found = place[1]
+            found, wanted = place[1], _names_of_today(self.spec, self.config)
         elif self.config.get("_plans_dir"):
             files, statuses = self._plans(form[1])
             if not files:
                 return None if statuses else Fault(f"no plan has the abbreviation {form[1]}", True)
             # The two halves of a plan share the abbreviation, and each one has a first sprint.
             own = [path.parent for path in files if path.name == f"{form[1]}-Master-Plan.md"]
-            folder = next((path for path in own if _held(path, numbers)), None)
+            folder = next((path for path in own if sp._task_on_disk(path, numbers)), None)
             if folder is None:
                 return Fault(f"the plan {form[1]} has no such {kind}", True)
         else:
             self._note(f"nobody looked up {name}, because the config names no plans folder")
             return None
-        if not _is_complete(numbers, found, folder):
+        if not _is_complete(numbers, found, folder, wanted):
             return None
         return Fault("it is complete" if kind == "task" else "each of its tasks is complete", False)
 
@@ -730,6 +754,6 @@ def _resolved(spec, look, errors):
 
 # The rules of `resolve`, in their order. Each one takes the spec, the config, the project root, the walk over the tasks,
 # and the lists of errors and notes.
-RULES = (_ids, _repositories, _paths, parts, promises, quoted_statements, _verdicts, _agents, _receivers, callers, outcomes, item_cover, served, writers, evidence, code_proofs, effects, named_files, readers, turns,
+RULES = (_ids, _repositories, moved_outputs, _paths, parts, promises, quoted_statements, _verdicts, _agents, _receivers, callers, outcomes, item_cover, served, writers, evidence, code_proofs, effects, named_files, readers, turns,
          limits, modes, blind_tasks, gate_answers, own_commits, dependencies, made_values, read_by, assumptions, untouched_outputs, blind_reads, shared_deliverables, tree_checks,
-         reviews, destructive_order)
+         live_schema, reviews, destructive_order)

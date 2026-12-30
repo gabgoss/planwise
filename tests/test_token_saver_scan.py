@@ -216,6 +216,19 @@ class TestGrouping(unittest.TestCase):
         self.assertEqual(sorted(grouped[0]["tasks"]), ["t1", "t2"])
 
 
+class TestUsedUnread(unittest.TestCase):
+    """A row of a file that a command uses and nobody reads."""
+
+    def test_only_the_words_of_a_use_behind_the_path_count(self):
+        for cell in ("`a/b.d.ts` \u2014 run", "`a/b/` \u2014 copy, run", "`a.md` \u2014 search", "`a.md` \u2014 Rows, lines 4 to 9, search",
+                     "`a.md` \u2014 ## Rows, and Keys, run, copy"):
+            with self.subTest(cell=cell):
+                self.assertTrue(tss.is_used_unread(cell))
+        for cell in ("`a/b.d.ts`", "`a.md` \u2014 ## Run", "`a.py` \u2014 run, lines 4 to 9", "`a.py` \u2014 run_all", "`run`", "`a.md` \u2014 Rows, lines 4 to 9", "`a.md` \u2014 How to run"):
+            with self.subTest(cell=cell):
+                self.assertFalse(tss.is_used_unread(cell))
+
+
 class TestPlanScan(unittest.TestCase):
     """End-to-end scan over a synthetic plan tree."""
 
@@ -265,6 +278,17 @@ class TestPlanScan(unittest.TestCase):
         self.assertEqual(finding["reason"], "read")
         self.assertIn("Do NOT flag 1M-exception", finding["recommendation"])
         self.assertTrue(any("PAGED" in a for a in finding["annotations"]))
+
+    def test_a_file_that_a_command_of_a_built_task_runs_is_not_judged_as_a_read(self):
+        self._write_context_file("docs/big.md", 100_000)
+        run, read = "| 1 | `docs/big.md` \u2014 run | 98 | ~0.0K | why |", "| 1 | `docs/big.md` | 98 | ~38K | why |"
+        # Only a build writes the comment. In a hand-written plan the row counts as before.
+        for rows, built, critical in ((run, True, 0), (read, True, 1), (run, False, 1)):
+            with self.subTest(rows=rows, built=built):
+                self._write_task("T-01.md", rows)
+                path = self.plan / "Session-01" / "T-01.md"
+                path.write_text(path.read_text(encoding="utf-8") + ("\n<!-- from: reads -->\n" if built else ""), encoding="utf-8")
+                self.assertEqual(tss.scan_plan(self.plan, self.config, self.project)["summary"]["critical"], critical)
 
     def test_token_saver_off_makes_the_scan_a_no_op(self):
         self._write_context_file("docs/big.md", 100_000)

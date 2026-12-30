@@ -31,6 +31,13 @@ from render_checks import (
     rooted,
     up_of,
 )
+from render_landed import (
+    landed_lines,
+    picked_lines,
+)
+from render_reload import (
+    reload_lines,
+)
 from render_rows import (
     H,
     consume,
@@ -359,9 +366,10 @@ def t_steps(lines, i, env):
                              "Correct the number, or remove the text")
     _inner, count = read_pair(lines, i)
     consume(env, lines, i, count, "derived")
-    up, out = up_of(env), [failure_line(env)]
+    up = up_of(env)
+    out = [failure_line(env), *landed_lines(env, up)]
     for n, step in enumerate(steps, 1):
-        out += ["", *step_lines(env, up, n, step)]
+        out += [*reload_lines(env, up, n), "", *step_lines(env, up, n, step), *picked_lines(env, up, n, step)]
     return [lines[i], *out, lines[i + count - 1]], count
 
 

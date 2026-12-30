@@ -85,6 +85,16 @@ def test_each_sprint_has_a_heading_of_its_own(sample):
     assert "- [ ] All sprints complete — Owner: QZX-S02-01" in lines
 
 
+@pytest.mark.parametrize("last", [[], [{"number": 1, "name": "Late", "objective": "Print.", "mode": "DIRECT", "tasks": []}]])
+def test_the_last_session_with_a_task_owns_the_items_of_the_plan(sample, last):
+    """A sprint that waits for its design has no session yet, or one without a task."""
+    first = sample.spec["sprints"][0]
+    sample.spec["sprints"].append({**{key: value for key, value in first.items() if key != "sessions"}, "number": 2, "name": "Print", "sessions": last})
+    if last:
+        sample.files["S02-01"] = {"tasks": []}
+    assert "- [ ] All sprints complete — Owner: QZX-S01-02" in render_2(sample)[1][MASTER].split("\n")
+
+
 def test_a_plan_with_a_gate_keeps_the_item_on_its_gates(sample):
     wanted = "- [ ] Every row of User-Action Gates is resolved — Owner: QZX-S01-02"
     assert wanted not in criteria_in(render_2(sample)[1], MASTER)
@@ -201,8 +211,9 @@ def test_a_task_prints_each_criterion_and_the_checks_that_the_build_adds(sample)
     files = render_2(sample, config={"build_commands": {"lint": "ruff check {path}", "test": "pytest -q"}})[1]
     assert criteria_in(files, PARSE) == [
         "- [ ] C1 (must): The parser reads a row of three cells.", "  - Check: C1.1", "- [ ] C2 (must): The notes explain the row format.", "  - Check: C2.1",
-        "- [ ] Each check that the build adds gives its expected result: lint 1, test 1, callers 1"]
-    assert not any("build adds" in line for line in criteria_in(files, REPORT))
+        "- [ ] Each check that the build adds gives its expected result: lint 1, test 1, callers 1, line ends 1, size 1, size 2"]
+    # A task with a producer in another session also tests that the producer has ended.
+    assert any("build adds" in line and "producer 1" in line for line in criteria_in(files, REPORT))
 
 
 def test_a_criterion_prints_its_items_and_its_accepted_outcomes(sample):

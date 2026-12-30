@@ -202,6 +202,7 @@ def command_problems(command):
     if not re.fullmatch(r"\w+\.py", script) or not (SCRIPTS / script).is_file():
         return [f"no script: {script}"]
     problems = [f"a slot inside a word: {word}" for word in words if "SLOT" in word and word != "SLOT"]
+    problems += [f"a sentence in the place of an argument: {word}" for word in words if re.search(r"\s|:$", word)]
     subcommands = re.search(r"positional arguments:\n +\{([a-z_,]+)\}", help_text(script, ""))
     subcommand = words[1] if len(words) > 1 and re.fullmatch(r"[a-z_]+", words[1]) else ""
     if subcommands and subcommand not in subcommands.group(1).split(","):
@@ -225,6 +226,8 @@ def test_each_command_of_a_rendered_orchestration_can_run():
     ('python -B "{plugin_root}/scripts/dispatch_preflight.py" {check}', "no subcommand: ROOT/scripts/dispatch_preflight.py SLOT"),
     ('python -B "{plugin_root}/scripts/batch_gate.py" items --id {file}', "no option: --id"),
     ('python -B "{plugin_root}/scripts/batch_gate.py" labels {folder}/a.md', "a slot inside a word: SLOT/a.md"),
+    ('python -B "{plugin_root}/scripts/batch_gate.py" labels none: no task runs', "a sentence in the place of an argument: none:"),
+    ('python -B "{plugin_root}/scripts/batch_gate.py" labels "none: no task runs"', "a sentence in the place of an argument: none: no task runs"),
 ])
 def test_a_command_that_cannot_run_is_named(command, problem):
     assert command_problems(command) == [problem]

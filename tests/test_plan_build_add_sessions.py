@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import plan_add_sessions
 import plan_build as pb
+import scaffold_depends as sd
 import scaffold_plan as sp
 from test_plan_build import (
     GATE_LINE_RE,
@@ -29,7 +30,10 @@ from test_plan_build import (
     meta_build,
     meta_spec,
 )
+from test_plan_fields import _git
+from test_render_rows import make_meta
 from test_script_fill_session_docs import KEYS_HEAD, plan_bodies, two_sprint_spec
+from test_typed_build import COPIES, SIGNOFF, Plan, built_line, lints
 
 MASTER = "QZX-Master-Plan.md"
 SPRINT = "Sprint-01-LedgerCore/QZX-S01-Sprint-Plan.md"
@@ -536,3 +540,127 @@ def test_add_sessions_names_a_sprint_plan_the_author_added_by_hand(tmp_path, cap
     entry = "cross-sprint: QZX-S01-02-01"
     named = {line.split(": ", 2)[1] for line in out.splitlines() if line.startswith("NOTE: ") and entry in line}
     assert S02_SPRINT in named, out
+
+
+# ---- a plan of version 2
+
+def remove_a_section(plan):
+    """A second change of the index task, whose `keeps` the build computes from the committed file."""
+    notes = plan.root / "docs/index-notes.md"
+    notes.write_text(notes.read_text(encoding="utf-8") + "\n## Old Keys\n\nThe `old_key` stands here.\n", encoding="utf-8")
+    for args in (("add", "-A"), ("-c", "user.name=a", "-c", "user.email=a@b.invalid", "commit", "-q", "-m", "one")):
+        _git(plan.root, *args)
+    plan.index["changes"].append({"kind": "remove", "old": "## Old Keys", "search": "old_key"})
+    plan.files["S01-01"]["items"][0]["kind"] = "requirement"  # a cut needs an item that asks for it
+
+
+class Typed(Plan):
+    """A built plan of version 2 with one session, and a spec and bodies that hold the second one."""
+
+    def __init__(self, tmp_path, capsys, meta=False, before=None):
+        super().__init__(tmp_path, capsys)
+        if before:
+            before(self)
+        if meta:
+            make_meta(self)
+        held, fields = self.spec["sprints"][0]["sessions"].pop(), self.files.pop("S01-02")
+        self.fill()
+        _code, lines = self.run("build")
+        assert built_line(lines).startswith("built "), "\n".join(lines)
+        self.spec["sprints"][0]["sessions"].append(held)
+        self.files["S01-02"] = fields
+        self.fill()
+        self.top = self.out / "Meta-QZX" if meta else self.out
+
+    def add(self, *more):
+        self.store()
+        self.capsys.readouterr()
+        code = pb.main(["add-sessions", "--spec", str(self.spec_path), "--bodies-dir", str(self.bodies), "--out", str(self.out), "--config",
+                        str(self.config_path), "--skip-index", "--session", "S01-02", *more])
+        return code, self.capsys.readouterr().out.splitlines()
+
+    def below(self):
+        return {path.relative_to(self.top).as_posix(): path.read_bytes() for path in self.top.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("meta", [False, True])
+def test_a_session_of_version_2_comes_with_its_copy_and_the_signoff_of_its_sprint(tmp_path, capsys, meta):
+    plan = Typed(tmp_path, capsys, meta)
+    signoff = SIGNOFF.replace("QZX-", "QZX-META-") if meta else SIGNOFF
+    before = plan.below()
+    assert signoff not in before and COPIES[1] not in before
+    code, lines = plan.add()
+    assert code in (0, 1) and any(line.startswith("added ") and line.endswith("fill_remaining=0; surviving_placeholders=0") for line in lines), "\n".join(lines)
+    after = plan.below()
+    assert {rel: after[rel] for rel in before} == before
+    added = set(after) - set(before)
+    assert {signoff, COPIES[1]} <= added
+    assert added == {rel for rel in added if rel == signoff or rel.startswith("Sprint-01-LedgerCore/Session-02-WriteReport/")}
+    listed = pb.read_manifest(plan.bodies / "QZX-META-build-manifest.json" if meta else plan.manifest)
+    assert added <= set(listed)
+    assert json.loads(after[COPIES[1]])["session"]["name"] == "WriteReport"
+    assert "QZX-S01-02" in after[signoff].decode("utf-8")
+    _code, lines = plan.run("build", "--force")
+    assert built_line(lines).startswith("built ")
+
+
+REPORT_TASK = "Sprint-01-LedgerCore/Session-02-WriteReport/QZX-S01-02-01-Sonnet-ReportRows.md"
+
+
+def test_add_sessions_writes_no_register_entry_into_a_session_of_version_2(tmp_path, capsys, monkeypatch):
+    plan = Typed(tmp_path, capsys)
+    monkeypatch.setattr(sd, "register_pairs", lambda *_args: [("QZX-S01-01-02", "QZX-S01-02-01", "row 1"), ("QZX-S01-02-01", "QZX-S01-01-01", "row 2")])
+    _code, lines = plan.add()
+    assert any(line.startswith("added ") for line in lines), "\n".join(lines)
+    assert not [line for line in lines if "key=depends-on" in line or "an added task produces" in line], "\n".join(lines)
+    [added] = [line for line in plan.text(REPORT_TASK).split("\n") if line.startswith("**Depends On:**")]
+    _code, lines = plan.run("build", "--force")
+    assert built_line(lines).startswith("built ") and added in plan.text(REPORT_TASK).split("\n") and "S01-01-02" not in added
+
+
+def test_each_command_accepts_a_plan_whose_task_has_started(tmp_path, capsys):
+    """The started task removed a section, so only the last copy still knows what the file keeps."""
+    plan = Typed(tmp_path, capsys, before=remove_a_section)
+    recovery = plan.out / COPIES[0].replace("-Fields.json", "-Recovery.md")
+    recovery.write_text(recovery.read_text(encoding="utf-8").replace("PENDING", "IN_PROGRESS"), encoding="utf-8")
+    assert json.loads(plan.text(COPIES[0]))["session"]["tasks"][1]["changes"][-1]["keeps"] == ["# Notes", "## Keys"]
+    notes = plan.root / "docs/index-notes.md"
+    notes.write_text("# Notes\n\n## Keys\n\nKeys keep the file order.\n", encoding="utf-8")
+    for run in (lambda: plan.run("keys"), lambda: plan.run("lint"), plan.add, lambda: plan.run("build", "--force")):
+        code, lines = run()
+        assert code in (0, 1) and lints(lines) == [], "\n".join(lines)
+        assert not (plan.bodies / "QZX-value-changes.jsonl").exists()
+
+
+def test_add_sessions_keeps_the_plan_folder_in_the_manifest(tmp_path, capsys):
+    plan = Typed(tmp_path, capsys)
+    data = json.loads(plan.manifest.read_text(encoding="utf-8"))
+    place = data.pop("plan_dir")
+    plan.manifest.write_text(json.dumps(data), encoding="utf-8")
+    plan.add()
+    assert json.loads(plan.manifest.read_text(encoding="utf-8"))["plan_dir"] == place == "planwise/Plans/OrchardLedger"
+
+
+def test_a_signoff_on_the_disk_stays_and_its_new_row_is_printed(tmp_path, capsys):
+    plan = Typed(tmp_path, capsys)
+    (plan.out / SIGNOFF).write_text("# Mine\n", encoding="utf-8")
+    _code, lines = plan.add()
+    assert (plan.out / SIGNOFF).read_text(encoding="utf-8") == "# Mine\n"
+    assert any(line.startswith(f"ADD-ROW: {SIGNOFF}: ") and "QZX-S01-02" in line for line in lines), "\n".join(lines)
+    assert SIGNOFF not in pb.read_manifest(plan.manifest)
+
+
+def test_an_added_session_of_version_2_owes_an_item_for_each_extra_heading(tmp_path, capsys):
+    plan = Typed(tmp_path, capsys)
+    plan.spec["sprints"][0]["sessions"][1]["tasks"][0]["optional_sections"] = ["Plan-Specific Sections"]
+    plan.fill()
+    before = plan.below()
+    code, lines = plan.add()
+    assert code == 2 and any("item" in line for line in lints(lines)), "\n".join(lines)
+    assert plan.below() == before
+
+
+def test_an_added_session_without_a_version_is_refused_once_the_refusal_is_on(grown, monkeypatch):
+    monkeypatch.setattr(pb, "REFUSE_MISSING_VERSION", True)
+    code, out = grown.run("S01-02")
+    assert code == 2 and "the session S01-02 is new in this plan" in out

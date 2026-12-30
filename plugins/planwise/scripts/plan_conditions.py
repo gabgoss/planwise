@@ -8,11 +8,14 @@ and `plan_fields.py` offers `conditions` again.
   the typed ones behind `derive`. A task file gives its session and its task, an Orchestration and a Recovery file the session, a Sprint Plan only the
   sprint, and the Master Plan none of them. `texts` holds the body texts of a task file, because a body can name a rule.
 
-A condition on the tasks holds when one task of the document has it. Three conditions look further:
+A condition on the tasks holds when one task of the document has it. Four conditions look further:
 
+* `outputs has sql` holds for a `.sql` output, and for an effect whose target is typed as `database: <name>: <table>, <table>`.
 * `facts has drift` reads the claims and the cited facts of these tasks, and for the Master Plan each fact.
 * `rules has any` holds only for a task file, and `mode is ...` only for a file of a session.
 * `items has any` reads the whole plan, and `items has sprint` the sprint of the document.
+
+`sql_outputs(scope)` gives (the names around the task, the output) for each `.sql` output of a `Scope`.
 """
 
 import re
@@ -48,9 +51,17 @@ def _outputs(scope):
     return [(up, {**out, "path": _plain(out["path"], up)}) for up, task in scope.tasks for out in _rows(task, "outputs") if _is_text(out.get("path"))]
 
 
-def _writes_sql(scope):
+def sql_outputs(scope):
+    """The entries of `_outputs` that are a `.sql` file, or a folder with such files."""
     from scaffold_plan import _spec_strings
-    return any(name.strip(" `").lower().endswith(".sql") for _up, out in _outputs(scope) for name in (out["path"], *_spec_strings(out.get("endings"))))
+    return [(up, out) for up, out in _outputs(scope) if any(name.strip(" `").lower().endswith(".sql") for name in (out["path"], *_spec_strings(out.get("endings"))))]
+
+
+def _writes_sql(scope):
+    from plan_database_rules import database_of
+    from plan_fields import _plain
+    from scaffold_plan import _is_text
+    return bool(sql_outputs(scope)) or any(database_of(_plain(effect["target"], up)) for up, task in scope.tasks for effect in _rows(task, "effects") if _is_text(effect.get("target")))
 
 
 def _writes_code(scope):
@@ -142,9 +153,9 @@ def _made_earlier(scope):
 def _has_rules(scope):
     if scope.task is None:
         return False
-    from render_rules import other_repositories, task_rules
+    from render_rules import other_repositories, task_items, task_rules
     around = scope.plan, scope.sprint or {}, scope.session or {}, scope.task, scope.root, scope.config
-    return bool(other_repositories(*around) or task_rules(*around, texts=scope.texts))
+    return bool(other_repositories(*around) or task_rules(*around, texts=scope.texts) or task_items(*around, texts=scope.texts))
 
 
 def _has_full_list(scope):

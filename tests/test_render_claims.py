@@ -289,6 +289,25 @@ def test_the_form_of_a_value_says_what_its_reader_asserts(sample, more, told):
     assert table_under(files[SPRINT_2], CONSUMES)[1][4] == told
 
 
+def test_a_value_that_cites_another_one_stands_resolved_in_each_table(sample):
+    sample.spec["facts"] += [{"id": "n", "kind": "count", "value": 12, "from": "arithmetic"},
+                             {"id": "moves", "kind": "measured", "value": 3, "command": COUNT, "counted": "Files", "on_drift": "halt because the notes quote it"}]
+    hand_on(sample, kind="text", value="{fact:n} rows and {fact:moves} files")
+    sample.task["claims"] = [claim(value="{fact:n} files", on_drift="halt because the notes quote it"), {"kind": "behavior", "statement": "It waits.", "unverified": "no {fact:n} hosts"},
+                             claim(value=["a", "{fact:n}"]), claim(value="${{ x }}")]
+    _spec, files = render_2(sample)
+    assert table_under(files[SPRINT_2], CONSUMES)[1][4] == "`12 rows and {census:moves} files`"
+    assert [row[2] for row in table_under(files[PARSE], CLAIMS)[1:]] == ["12 files", "UNVERIFIED (no 12 hosts)", "a, 12", "${{ x }}"]
+    assert "12 files" in [row[1] for row in table_under(files[ORCHESTRATION], CENSUS)[1:]]
+
+
+def test_a_value_of_a_meta_plan_prints_the_id_of_its_files(sample):
+    sample.task["claims"] = [claim(value="QZX-S01-01-02"), {"kind": "behavior", "statement": "It waits.", "unverified": "QZX-S01-01-02 tells"}]
+    make_meta(sample)
+    text = next(text for name, text in render_2(sample)[1].items() if "S01-01-01" in name)
+    assert [row[2] for row in table_under(text, CLAIMS)[1:]] == ["QZX-S01-01-02", "UNVERIFIED (QZX-S01-01-02 tells)"]
+
+
 def test_a_name_and_a_list_of_words_of_an_earlier_sprint_need_no_command(sample):
     hand_on(sample)
     sample.spec["facts"] += [{"id": "loader", "kind": "name", "value": "parse_rows", "from": "assumption", "made_by": "QZX-S01-01-01"},

@@ -6,7 +6,9 @@ A block is a section, a callout or a list item. The first comment beside its hea
 
 * `<!-- REQUIRED -->`: each document has the block.
 * `<!-- REQUIRED when: <condition> -->`: the documents have it for which the condition of `plan_conditions.py` holds.
-* `<!-- OPTIONAL ... -->`: `optional_sections` chooses an H2 with this mark. Any other block stays with the section around it.
+* `<!-- OPTIONAL ... -->`: `optional_sections` chooses an H2 with this mark. Any other block stays with the section around it. Two sections of version 2
+  follow the rows that the build has for them: `## Deferred Authoring` stands only with a row of `deferred_rows` of `render_overview.py`, also when
+  `optional_sections` names it, and `## Pre-Known Cross-Task Coordination Flags` stands also with a row of `flag_rows` of `render_handovers.py`.
 
 Version 2 follows the first mark. A heading or a callout without one, an unknown condition, and a condition beside any other text stop the render.
 Version 1 judges only what the plans of that version can lack: an H2 with the mark `OPTIONAL` anywhere follows `optional_sections`, `NEW_BLOCKS` and
@@ -171,13 +173,24 @@ def _check(found, lines, template):
                              "Move the mark to the block that depends on the condition")
 
 
+def _is_wanted(name, env, chosen, version):
+    """Whether a document has an optional section: by `optional_sections`, or by the rows that version 2 has for it."""
+    if version == 2 and env.tmpl == "master" and name == "Deferred Authoring":
+        from render_overview import deferred_rows
+        return bool(deferred_rows(env))
+    if version == 2 and env.tmpl == "orchestration" and name == "Pre-Known Cross-Task Coordination Flags" and name not in chosen:
+        from render_handovers import flag_rows
+        return bool(flag_rows(env))
+    return name in chosen
+
+
 def _keeps(block, env, chosen):
     """Whether a document keeps a block that nobody omits."""
     mark = mark_of(block.line)
     when, version = mark["when"] if mark else None, getattr(env, "version", 1)
     whole = block.kind == "heading" and block.level == 2
     if whole and (mark and mark["optional"] if version == 2 else "<!-- OPTIONAL" in block.line):
-        return " ".join(COMMENT_RE.sub("", block.line)[3:].split()) in chosen
+        return _is_wanted(" ".join(COMMENT_RE.sub("", block.line)[3:].split()), env, chosen, version)
     if version == 2:
         return not when or when in env.holds
     return when not in NEW_BLOCKS and not (block.kind == "item" and when in NEW_ITEMS)

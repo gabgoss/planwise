@@ -108,18 +108,14 @@ def _folders(paths):
     return sorted(one for one in found if one == "." or not any(other != one and (other == "." or one.startswith(f"{other}/")) for other in found))
 
 
-def _caller_command(up, wires):
-    """(the command, the forms of `expect`) for the names of `wires`, whose definitions stand in one repository. Only changes without a name expect `exit 0`."""
+def _caller_command(up, repository, wires):
+    """(the command, the forms of `expect`) for the names of `wires` and their definitions in one repository. Only changes without a name expect `exit 0`."""
     root = up["site"].root
-    homes = list(dict.fromkeys(_in_repository(path, up, root) for wire in wires for path in _scanned(wire.homes)))
-    repository, files = homes[0][0], [path for _repository, path in homes]
-    callers = []
+    homes = dict.fromkeys(_in_repository(path, up, root) for wire in wires for path in _scanned(wire.homes))
+    files, callers = [path for place, path in homes if place == repository], []
     for wire in wires:
-        if not wire.caller.path:  # only the task is named, so its outputs can hold the call
-            outputs = (_in_repository(path, up, root) for path in _output_paths(up))
-            callers += [path for place, path in outputs if place == repository]
-        else:
-            place, path = _in_repository(wire.caller.path, up, root)
+        # When only the task is named, each of its outputs can hold the call.
+        for place, path in [_in_repository(path, up, root) for path in ([wire.caller.path] if wire.caller.path else _output_paths(up))]:
             # The script joins a folder of another repository to the one that it searches.
             callers.append(path if place == repository else os.path.relpath(root / place / path, root / repository).replace(os.sep, "/"))
     folders = " ".join(f"--production {shlex.quote(folder)}" for folder in _folders([*files, *callers]))
@@ -148,14 +144,14 @@ def caller_checks(env, up):
         elif is_mine and wire.change.get("kind") == "design" and not wire.caller.task:
             notes.append(f"Callers: the call of {names} belongs to {printed_ids(wire.entry, env.typed_plan)}")
         elif is_mine and _is_seen(wire):
-            repository = _in_repository(_scanned(wire.homes)[0], up, up["site"].root)[0]
-            groups.setdefault((repository, wire.definer.rpartition("-")[0], bool(wire.names)), []).append(wire)
+            for repository in dict.fromkeys(_in_repository(path, up, up["site"].root)[0] for path in _scanned(wire.homes)):
+                groups.setdefault((repository, wire.definer.rpartition("-")[0], bool(wire.names)), []).append(wire)
         elif is_mine:
             where = f"{code(wire.caller.path)}{f', {wire.caller.symbol}' if wire.caller.symbol else ''}" if wire.caller.path else "the outputs of this task"
             looks.append(f"Look for a call of {names} in {where}. Expect one that is no comment and no definition")
     rows, session = [], own.rpartition("-")[0]
     for (repository, definer, _named), mine in groups.items():
-        command, expect = _caller_command(up, mine)
+        command, expect = _caller_command(up, repository, mine)
         base = "the base commit of " + (repository if repository != "." else "the session")
         if definer != session:
             base += f"{'' if repository == '.' else ' in the session'} {printed_ids(definer, env.typed_plan)}, which defines the name"

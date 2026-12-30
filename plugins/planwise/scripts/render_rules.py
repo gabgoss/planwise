@@ -8,12 +8,15 @@ This module imports nothing from `scaffold_render`.
   of an output, from `.claude/rules/` when its `paths` match an output, or from a text of a step or a criterion, or one of `texts`, that names its file.
 * `other_repositories(plan, sprint, session, task, root, config=None)` gives `{repository: [each output of the task in it]}` without the
   repository of the project. A repository that only loses a file to a move has an empty list. The keys start at the project root, and the outputs at the folder of their repository.
+* `task_items(plan, sprint, session, task, root, config=None, texts=())` gives each item of the plan that the task file must hold and that no step prints: one
+  whose id a text of the task, one of `texts` or an item that the task shows names, and each `flag` with the task in its `tasks`.
+* `item_lines(items, plan, root)` gives the lines for these items.
 * `relative_link(source, target, written)` gives the target of a link of the file `source` as the file `written` needs it.
 * `body_of(env)` gives the body texts of the document of an environment, in the form of `parse_bodies` of `plan_build.py`. `t_rules` hands them
   to `task_rules` as `texts`.
 * `from_home(path)` spells a path below the home folder with `~`.
-* `t_rules` writes the pair `rules`: each rule as a quote, so that no heading, table or fence of a rule changes the structure of the task file,
-  and then the status, commit and peer lines of each other repository. It returns None for version 1 and for a task without both.
+* `t_rules` writes the pair `rules`: the items, each rule as a quote, so that no heading, table or fence of a rule changes the structure of
+  the task file, and then the status, commit and peer lines of each other repository. It returns None for version 1 and for a task without any of them.
 
 What it cannot see: a rule file that a text names without its folder, and a link that a rule writes as HTML.
 """
@@ -29,7 +32,15 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 from frontmatter_parser import split_frontmatter_block
 from markdown_parser import fenced_lines
-from render_rows import H, code_lines, consume, links_in, read_pair, session_dir
+from render_rows import (
+    H,
+    code_lines,
+    consume,
+    item_text,
+    links_in,
+    read_pair,
+    session_dir,
+)
 from render_tables import code
 
 Rule = namedtuple("Rule", "path heading")
@@ -214,6 +225,74 @@ def task_rules(plan, sprint, session, task, root, config=None, texts=()):
     return rules
 
 
+# The fields of a task that hold sentences. A command, a path and an id are none.
+SENTENCES = {"text", "title", "if_fails", "if_absent", "for", "why", "statement", "reason", "answer", "default", "method", "then", "new", "given", "result",
+             "defect", "keeps", "leaves", "unverified", "static_because"}
+
+
+def _sentences(node):
+    if isinstance(node, list):
+        return [text for value in node for text in _sentences(value)]
+    if not isinstance(node, dict):
+        return []
+    found = []
+    for key, value in node.items():
+        found += [text for text in (value if isinstance(value, list) else [value]) if key in SENTENCES and isinstance(text, str)]
+        found += _sentences(value)
+    return found
+
+
+def item_sentences(item):
+    """The sentences of an item, as the plan types them. Without a statement the quote of the source speaks for it."""
+    from plan_source_rules import _quote_of
+    source = item.get("source")
+    quote = _quote_of(source) if isinstance(source, dict) and not str(item.get("statement") or "").strip() else ""
+    return [*_sentences(item), *([quote] if isinstance(quote, str) and quote else [])]
+
+
+def _is_for(item, up):
+    """An entry of `tasks` of an item names the task, by its id or by a folder that the task writes into."""
+    import scaffold_plan as sp
+    from plan_fields import _plain
+    full = sp._numbered_id(up, up["task"])
+    ids = {full, full.removeprefix(f"{up['plan'].get('abbrev')}-"), full.replace("-META-", "-")}
+    for entry in map(str.strip, sp._spec_strings(item.get("tasks"))):
+        folder = re.fullmatch(r"writes:\s*(\S.*)", entry, re.DOTALL)
+        if entry in ids:
+            return True
+        if folder and ((key := sp._file_key(_plain(folder[1], up), up)) == "." or any(sp._below(sp._file_key(path, up), key) is not None for _out, path in _outputs(up))):
+            return True
+    return False
+
+
+def task_items(plan, sprint, session, task, root, config=None, texts=()):
+    """The items that the file of a typed task must hold beside those that its steps print, in the order of `items`."""
+    import scaffold_plan as sp
+    from plan_cover_rules import _covers
+    up = _around(plan, sprint, session, task, root, _config_of(config, root))
+    own = "-".join(sp._numbered_id(up, task).split("-")[-3:-1])  # as in `S01-02`, in front of the id of an item of the session
+    items = {str(row["id"]).strip(): row for row in sp._rows(plan, "items") if sp._is_text(row.get("id"))}
+    taken = {str(row.get("id")).strip() for key in ("criteria", "claims") for row in sp._rows(task, key)}
+    spelled = {short: name for name in items for short in (name, name.removeprefix(f"{own}.")) if short not in taken}
+    if not spelled:
+        return []
+    named = re.compile(rf"(?<![\w.-])(?:{'|'.join(re.escape(short) for short in sorted(spelled, key=len, reverse=True))})(?![\w-]|\.\w)")
+    shown = {name for step in sp._rows(task, "steps") for name in _covers(step)}
+    found = {name for name, item in items.items() if item.get("kind") == "flag" and _is_for(item, up)}
+    waiting = [*_sentences(task), *filter(sp._is_text, texts), *(text for name in sorted(shown | found) if name in items for text in item_sentences(items[name]))]
+    while waiting:
+        fresh = {spelled[m[0]] for m in named.finditer(waiting.pop())} - found - shown
+        found |= fresh
+        waiting += [text for name in fresh for text in item_sentences(items[name])]
+    return [item for name, item in items.items() if name in found - shown]
+
+
+def item_lines(items, plan, root):
+    """The lines for the items of `task_items`, or none."""
+    return ["**Items of the plan that this task names, or that a flag brings to it:**", "", *(
+        f"- {item['id']} ({item.get('kind')}): {item_text(item['id'], plan, root)}" for item in items)] if items else []
+
+
 def _gone(up):
     """The old path of each moved output, and the path of each deleted one."""
     import scaffold_plan as sp
@@ -266,14 +345,17 @@ def t_rules(lines, i, env):
         return None
     around = env.typed_plan, env.typed_sprint, env.typed_session, env.typed_task, env.project_root, env.config
     body = body_of(env)
-    rules, repositories = task_rules(*around, [*body["fills"].values(), *body["sections"].values()]), other_repositories(*around)
-    if not rules and not repositories:
+    texts = [*body["fills"].values(), *body["sections"].values()]
+    rules, repositories, items = task_rules(*around, texts), other_repositories(*around), task_items(*around, texts)
+    if not rules and not repositories and not items:
         return None
     _inner, count = read_pair(lines, i)
     consume(env, lines, i, count, "derived")
     # The plan folder may stand there without the links of its path, and both must start at one place.
     root, out = Path(os.path.realpath(env.project_root)), []
     written = Path(os.path.realpath(env.plan_dir or root)) / session_dir(env.sprint, env.session) / env.self_name
+    if items:
+        out += ["", *item_lines(items, env.typed_plan, env.project_root)]
     for rule in rules:
         out += ["", *_pasted(rule, root, written)]
     up = _around(*around[:5], _config_of(env.config, env.project_root))

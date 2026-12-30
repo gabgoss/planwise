@@ -24,6 +24,7 @@ from render_rows import H, plan_text, printed_ids
 from render_tables import code, filled_pair
 
 NOT_RUN = "not run yet"
+CITED_RE = re.compile(r"(?<!\{)\{\s*(?:fact|claim):[^{}]+\}")
 HELD = "none, the plan holds the value"
 FORMS = {"number": "one number", "text": "a text that is not empty", "list": "a list with at least one line"}
 
@@ -77,12 +78,19 @@ def _told(row, key, env, place):
     return " ".join(plan_text(str(value), env.typed_plan, f"{place}, `{key}`", env.project_root, task=env.typed_task).split()) or "-"
 
 
-def _value(row):
+def _resolved(text, row, env, place):
+    """A value as the task text shows it: with the value of each fact or claim that it cites, and with printed ids. Other braces of a value stand for themselves."""
+    if row.get("kind") == "text" or CITED_RE.search(text):
+        return plan_text(text, env.typed_plan, f"{place}, `value`", env.project_root, task=env.typed_task)
+    return printed_ids(text, env.typed_plan)
+
+
+def _value(row, env, place):
     """The typed value of a row as a text, or None. The number 0 is a value."""
     value = row.get("value")
     if value in (None, "", [], {}):
         return None
-    return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+    return _resolved(", ".join(map(str, value)) if isinstance(value, list) else str(value), row, env, place)
 
 
 def _run_cell(row, key, env, place):
@@ -148,10 +156,10 @@ def _source(claim, env, place):
     return f"from {code(path)}{'' if part == '-' else f' {part}'}{today}"
 
 
-def _value_cell(row, source=""):
+def _value_cell(row, env, place, source=""):
     """What a row says about its value: the typed one, the reason why nobody could test it, or the state of its command, and its source."""
     from scaffold_plan import _has, _is_text
-    found = f"UNVERIFIED ({row['unverified']})" if _has(row, "unverified") else _value(row)
+    found = f"UNVERIFIED ({_told(row, 'unverified', env, place)})" if _has(row, "unverified") else _value(row, env, place)
     if found is None and _is_text(row.get("command")):
         found = NOT_RUN
     return "; ".join(filter(None, (found, source))) or "-"
@@ -165,7 +173,7 @@ def t_claims(lines, i, env):
     rows, entries = [], []
     for name, claim in claims:
         place = f"claim {name}"
-        rows.append({"id": name, "claim": _told(claim, "statement", env, place), "value": _value_cell(claim, _source(claim, env, place)),
+        rows.append({"id": name, "claim": _told(claim, "statement", env, place), "value": _value_cell(claim, env, place, _source(claim, env, place)),
                      "what was counted": _told(claim, "counted", env, place), "tool": _told(claim, "tool", env, place),
                      "commit": _run_cell(claim, "commit", env, place), "date": _run_cell(claim, "date", env, place)})
         entries += _entry(name, claim, env, place)
@@ -206,7 +214,7 @@ def o_census(lines, i, env):
             continue
         place = f"census {name}"
         entry = _entry(name, row, around, place)
-        rows.append({"name": code(name), "scaffold value": _value_cell(row), "artifact": _told(row, "counted", around, place),
+        rows.append({"name": code(name), "scaffold value": _value_cell(row, around, place), "artifact": _told(row, "counted", around, place),
                      "commit": _run_cell(row, "commit", around, place), "date": _run_cell(row, "date", around, place),
                      "re-measure command": _pointer(name, entry), "on drift": _told(row, "on_drift", around, place)})
         entries += entry
@@ -215,13 +223,13 @@ def o_census(lines, i, env):
 
 # ---------------------------------------------------------------- the values of earlier sprints
 
-def _asserted(fact):
+def _asserted(fact, env, place):
     """What a reader of a value checks: the value that the plan holds, one word of a closed list, or the form of the value."""
     from scaffold_plan import _rows
-    if (value := _value(fact)) is not None and not str(fact.get("on_drift") or "").startswith("substitute"):
+    if (value := _value(fact, env, place)) is not None and not str(fact.get("on_drift") or "").startswith("substitute"):
         return code(" ".join(value.split()))
     if fact.get("kind") == "words":
-        words = [re.sub(r":\s*exit \d+\s*$", "", str(outcome.get("value"))) for outcome in _rows(fact, "outcomes")]
+        words = [_resolved(re.sub(r":\s*exit \d+\s*$", "", str(outcome.get("value"))), fact, env, place) for outcome in _rows(fact, "outcomes")]
         return f"one of {', '.join(map(code, words))}" if words else "-"
     return FORMS.get(str(fact.get("counted")).partition(":")[0].strip().lower(), "a result that is not empty")
 
@@ -242,7 +250,7 @@ def s_consumes(lines, i, env):
         place, around = f"fact {name}", _at_maker(env, fact)
         entry = _entry(name, fact, around, place)
         rows.append({"name": code(name), "artifact": _told(fact, "counted", around, place), "producing task": printed_ids(maker, env.typed_plan),
-                     "read command": _pointer(name, entry) if entry else HELD, "consumer asserts": _asserted(fact), "consuming task": ", ".join(tasks)})
+                     "read command": _pointer(name, entry) if entry else HELD, "consumer asserts": _asserted(fact, around, place), "consuming task": ", ".join(tasks)})
         entries += entry
     return _with_fence("Consumes", lines, i, env, rows, entries) if rows else None
 

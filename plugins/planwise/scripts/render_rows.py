@@ -430,7 +430,7 @@ def _attached(value):
 
     def quoted(match):
         word = match[0].rstrip(".:")
-        return f"“{word}”{match[0][len(word):]}" if _file_words(word) else match[0]
+        return f"“{re.sub('[“”]', '', word)}”{match[0][len(word):]}" if _file_words(word) else match[0]
 
     text = WAITING_RE.sub(r"\1", replace_links(" ".join(str(value).split()), in_words)).replace("`", "")
     text = re.sub(r"(?<![\w/(*])\*\*(?=\S)(.+?)(?<=\S)\*\*(?![\w/*])", r"\1", text)  # bold marks, never a glob or a `**name`
@@ -439,6 +439,7 @@ def _attached(value):
     text = re.sub(r"\s(?:—|--)(?=\s)", " -", text)
     text = re.sub(r"\s(?:§+\s*)+", " section ", text)
     text = re.sub(r"(?<=[^\s,;:()/\"'*])\s+/\s+(?=[^\s,;()/\"'*])", "/", text)
+    text = re.sub(r"[^\s,;()\[\]\"'*]+", quoted, text)  # joined words such as `rows/e.g.` can read as a file
     return re.sub(r"(?<![^\s,;()\[\]\"'*])/+(?=[.:]*(?:[\s,;()\[\]\"'*]|$))", "“/”", text).replace("(", "[").replace(")", "]")
 
 

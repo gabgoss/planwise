@@ -16,7 +16,6 @@ What it cannot see: a file that a command names with a variable or a glob, a fil
 
 import copy
 import os
-import posixpath
 import re
 import sys
 from collections import namedtuple
@@ -25,6 +24,7 @@ from weakref import WeakKeyDictionary
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from file_checks import has_ending
 from markdown_parser import split_row_cells
 from read_limits import estimate_tokens
 from render_rows import (
@@ -243,13 +243,13 @@ def _writers_before(key, up):
     """The earlier tasks whose work the disk does not show yet and that write a file, or a file in a folder. A task that edits the files of a folder above
     writes each one with an ending of its output. Without such a task, one that writes into a folder above can bring a file that is not on the disk."""
     import scaffold_plan as sp
-    path, ending = up["site"].root / key, posixpath.splitext(key)[1] or "none"
+    path = up["site"].root / key
     acts = [act for act in up["before"].acts if not act.done and act.kind != "remove"]
 
     def edits(act):
         out = act.out or {}
         endings = list(sp._spec_strings(out.get("endings")))
-        return out.get("action") == "edit" and sp._below(key, act.key) and (not endings or ending in endings or path.is_dir())
+        return out.get("action") == "edit" and sp._below(key, act.key) and (not endings or has_ending(key, endings) or path.is_dir())
 
     sure = [act.task for act in acts if sp._below(act.key, key) is not None or edits(act)]
     return list(dict.fromkeys(sure or [act.task for act in acts if not path.exists() and sp._below(key, act.key) is not None]))

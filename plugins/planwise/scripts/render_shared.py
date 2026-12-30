@@ -8,18 +8,18 @@
 * `writes_of(up)` gives each `Written(key, path, does, out)` of one task: the file as the rules of the plan spell it, the path as the plan prints it, what
   the task does there, and the typed output or None for an output of version 1. A part of a split and the old path of a move count too.
 
-A folder meets each file in it that has one of its endings, and a row joins what a task writes into the file and into its folders. The condition `outputs has shared` decides whether the section stands, and it compares whole
+A folder meets each file in it whose name ends with one of its endings, and a row joins what a task writes into the file and into its folders. The condition `outputs has shared` decides whether the section stands, and it compares whole
 paths, so a folder or an old path alone opens no section.
 """
 
 import os
-import posixpath
 import sys
 from collections import namedtuple
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from file_checks import has_ending
 from render_rows import H, output_growth, plan_text, printed_ids
 from render_tables import code, filled_pair
 
@@ -60,7 +60,7 @@ def _meet(one, other):
     for folder, file in ((one, other), (other, one)):
         if rest := _below(file.key, folder.key):
             endings, is_folder = list(_spec_strings((folder.out or {}).get("endings"))), file.path.endswith(("/", "\\")) or (file.out or {}).get("endings")
-            return None if endings and not is_folder and (posixpath.splitext(rest)[1] or "none") not in endings else file.path
+            return file.path if not endings or is_folder or has_ending(rest, endings) else None
     return None
 
 

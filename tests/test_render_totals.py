@@ -50,6 +50,12 @@ def priced(*figures, mode="DELEGATED", **more):
 
 # ---- the function
 
+@pytest.mark.parametrize(("figures", "shown"), [((1.1, 2.2), "3.3"), ((5, 7), "12"), ((5, 0.5), "5.5"), ((), "0")])
+def test_the_total_of_a_session_shows_no_rounding_error(figures, shown):
+    session = {"tasks": [{"estimate_k": figure} for figure in figures]}
+    assert str(sp.session_total(session)) == str(sp.sprint_total({"sessions": [session]})) == shown
+
+
 def test_the_total_of_eleven_rows_reads_eleven():
     rows = [{"class": "create"}] * 9 + [{"class": "edit"}] * 2
     assert rt.total_line(rows, "deliverables") == "**Total: 11 deliverables**"

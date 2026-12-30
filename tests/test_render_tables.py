@@ -218,7 +218,7 @@ def test_the_write_back_leaves_the_names_of_version_2(sample, named):
     assert not [line for line in notes + findings if "Contract Keys" in line]
     assert dict(pairs_of(out[SPRINT_PLAN]))["facts"] == dict(pairs_of(files[SPRINT_PLAN]))["facts"]
     header = next(line for line in out[REPORT].split("\n") if line.startswith("**Depends On:**"))
-    assert header.count(TASK_1) == named
+    assert header.count(TASK_1) == 1  # the report reads a file of this task, with or without the shared name
 
 
 def test_the_write_back_of_version_1_still_copies_the_rows():

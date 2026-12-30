@@ -186,7 +186,7 @@ def test_an_output_step_compares_the_size_the_parts_and_the_rows(sample):
     assert re.search(r"about [\d,]+ bytes, because the task creates it, and at most 22,000 tokens", step)
     assert "`## Row Format`" in step and "the column `Crate Class`" in step
     assert "Count the rows of each table: `Crate: >= 2`." in step
-    assert "no text below it" in step and "smaller" not in step
+    assert "no text below it, or only the text of its template" in step and "smaller" not in step
 
 
 def test_an_edited_text_grows_from_its_size_before_the_task(sample):
@@ -451,6 +451,76 @@ def test_an_output_in_another_repository_stands_apart_in_the_commit_item(sample)
     text = commits(render(sample, {"repos": [{"path": "vendor/press", "sweep": "python tools/sweep.py"}]}))
     assert re.search(r"`vendor/press`: `docs/parse-notes.md`$", text, re.MULTILINE)
     assert "Before the commit in `vendor/press`: `python tools/sweep.py`" in text
+
+
+def second_repository(sample):
+    """The first task also writes into a repository of its own."""
+    press = sample.root / "vendor" / "press"
+    press.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(press)], check=True, capture_output=True)
+    put(sample, 0, 1, path="vendor/press/docs/parse-notes.md")
+
+
+BOTH = "Before the commit in `vendor/press` and the repository of the plan: "
+
+
+def test_one_sweep_of_two_repositories_is_one_line_that_names_both(sample):
+    second_repository(sample)
+    config = {"repos": [{"path": "vendor/press", "sweep": "python s.py"}, {"path": ".", "sweep": " python s.py\n"}]}
+    text = commits(render(sample, config))
+    assert text.count("`python s.py`") == 1 and f"- {BOTH}`python s.py` → expect exit 0" in text
+
+
+def two_rules(sample, command="grep -rc x .", **second):
+    rule = rule_of(sample, tasks=["writes: vendor/press/"], check={"command": command, "expect": ["= 0"], "fails_on": "x"})
+    sample.spec["items"].append({**rule, "id": "R9", "statement": "No note holds an x.", "tasks": ["writes: src/"], "check": {**rule["check"], **second}})
+
+
+def test_two_rules_with_one_command_and_one_expectation_are_one_line(sample):
+    second_repository(sample)
+    two_rules(sample, fails_on="y")
+    text = commits(render(sample))
+    line, = [line for line in text.split("\n") if "`grep -rc x .`" in line]
+    assert BOTH in line and re.search(r"Rules R1 \(.+\) and R9 \(No note holds an x\): ", line)
+    assert line.endswith("→ expect == 0. It fails on `x` and `y`")
+
+
+def test_two_rules_with_one_command_and_two_expectations_are_two_lines(sample):
+    second_repository(sample)
+    two_rules(sample, expect=["<= 4"])
+    lines = [line for line in commits(render(sample)).split("\n") if "`grep -rc x .`" in line]
+    assert len(lines) == 2 and "`vendor/press`: Rule R1 (" in lines[0] and "the repository of the plan: Rule R9 (" in lines[1]
+    assert "→ expect == 0" in lines[0] and "→ expect <= 4" in lines[1]
+
+
+def test_a_sweep_with_the_command_of_a_rule_adds_its_repository(sample):
+    second_repository(sample)
+    two_rules(sample, "python s.py", expect=["exit 0"], tasks=[])
+    text = commits(render(sample, {"repos": [{"path": "vendor/press", "sweep": "python s.py"}]}))
+    lines = [line for line in text.split("\n") if "`python s.py`" in line]
+    assert len(lines) == 2 and "Rule R1 (" in lines[0] and "== 0" in lines[0]
+    assert "the repository of the plan and `vendor/press`: Rule R9 (" in lines[1] and "expect exit 0" in lines[1]
+
+
+@pytest.mark.parametrize(("key", "scope", "endings", "wanted"), [
+    ("src/pkg", "src/**/*.py", [], True), ("src/pkg", "src/**/*.py", [".py"], True), ("src/pkg", "src/**/*.py", [".md", "none"], False),
+    ("src/pkg", "src/**/*.py", None, False), ("src/pkg/a.py", "src/**/*.py", None, True), ("src/a/b", "src/**.py", [".py"], True),
+    ("src", "src/**/*.py", [".py"], True), ("src", "src/**/*.py", [".md"], False), ("src", "src/**/*.py", [], True), (".", "**/*.py", [".md"], False),
+    ("lib/pkg", "src/**/*.py", [], False), ("docs/rows", "docs/*.md", [".md"], False), ("docs/rows", "docs/*/*.md", [".md"], True), ("docs/rows", "docs/*", [".md"], True),
+    ("src/pkg", "src/**/a.test.js", [".js"], True), ("src/pkg", "src/**/a.js", [".test.js"], False), ("src/pkg", "src/**/*.js", [".test.js"], True),
+    ("src/pkg", "**/pkg/x?.py", [".py"], True), ("src/pkg", "src/**/Makefile", ["none"], True), ("src/pkg", "src/**/.env", ["none"], True),
+    ("src/pkg", "src/**", [".md"], True), ("src/pkg", "src", [".md"], True), ("docs", "docs/deep", [".md"], True)])
+def test_a_written_folder_meets_a_glob_that_a_file_below_it_can_match(key, scope, endings, wanted):
+    assert ra._meets(key, scope, endings) is wanted
+
+
+@pytest.mark.parametrize(("path", "endings", "layers"), [("src/pkg/", [".py"], ["L1"]), ("src/pkg", [".py"], ["L1"]), ("src/pkg/", [".md"], []), ("src/pkg/a.txt", None, [])])
+def test_a_rule_with_a_glob_counts_a_task_that_writes_a_folder_below_it(sample, path, endings, layers):
+    session_of(sample)["mode"] = "DELEGATED"
+    rule_of(sample, tasks=["writes: src/**/*.py"])
+    put(sample, 0, 0, path="docs/other.txt")
+    put(sample, 0, 1, path=path, **({"endings": endings} if endings else {}))
+    assert [title[-2:] for title, _text in rule_groups(render(sample))] == layers
 
 
 # ---- the exit criteria in the last session

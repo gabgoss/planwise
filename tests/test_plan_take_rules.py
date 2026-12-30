@@ -104,6 +104,23 @@ def test_a_typed_entry_gets_the_cause_and_no_twin(sample):
     assert [take.get("cause") for take in found] == [commands[2], commands[0], None]
 
 
+def test_a_typed_folder_deep_below_the_temp_folder_takes_its_paths_and_no_folder_above_it(sample):
+    deep, takes = "$LOCALAPPDATA/Temp/press/rows", [{"kind": "scratch", "name": "$LOCALAPPDATA/Temp/press/rows/"}]
+    commands = [f'cp docs/index-notes.md "{deep}/a.md"', f'rm -rf "{deep}"']
+    assert _takes(sample, *commands, takes=takes) == [("scratch", f"{deep}/", commands[0])]
+    # A path beside the typed folder is still a thing of its own.
+    commands.append("cp docs/index-notes.md $LOCALAPPDATA/Temp/other/a.md")
+    assert [name for _kind, name, _cause in _takes(sample, *commands, takes=[{"kind": "scratch", "name": f"{deep}/"}])] == [f"{deep}/", "$LOCALAPPDATA/Temp/other"]
+
+
+def test_a_typed_folder_takes_a_path_only_from_the_folder_of_the_command(sample):
+    run = {"command": "cp a.md tmp/rows/deep/b.md", "folder": "vendor/press"}
+    assert [name for _kind, name, _cause in _takes(sample, run)] == ["vendor/press/tmp/rows"]
+    for typed, names in (("tmp/rows", ["tmp/rows", "vendor/press/tmp/rows"]), ("vendor/press/tmp/rows/deep", ["vendor/press/tmp/rows/deep"])):
+        sample.index["takes"] = [{"kind": "temp name", "name": typed, "freed_in": 1}]
+        assert [take["name"] for take in sample.tasks()[1]["takes"]] == names
+
+
 def test_a_scratch_folder_that_stands_in_a_list_is_taken_with_the_command_as_typed(sample):
     sample.spec["facts"].append({"id": "listed", "kind": "set", "value": ["docs/index-notes.md", "work/scratch/rows"], "from": "assumption"})
     assert _takes(sample, "cp {fact:listed}") == [("scratch", "work/scratch/rows", "cp {fact:listed}")]

@@ -4,6 +4,7 @@
 module again. This module imports nothing from `scaffold_render`.
 """
 
+import posixpath
 import re
 import sys
 
@@ -28,6 +29,7 @@ _COVERAGE_CMD_RE = re.compile(r"`python -B [^`]*--side (producer|receiver)[^`]*`
 _SPRINT_PLAN_NAME_RE = re.compile(r"-S(\d{2})-Sprint-Plan\.md$")
 _TOTAL_RE = re.compile(r"(\*\*Total: )(\{writeback:deliverables_total\}|\d+)( deliverables\*\*)")
 _TOTAL_REF_RE = re.compile(r"(rather than repeating )(\{writeback:deliverables_total_ref\}|\d+)(\.)")
+_FIELDS_COPY_RE = re.compile(r"(?:^|/)Session-[^/]+/[^/]+-S\d+-\d+-Fields\.json$")
 _WB_DELIVERABLES = "## Deliverables"
 _WB_KEYS = "## Contract Keys"
 _WB_NAME_RE = re.compile(r"\{writeback:[^}]+\}")
@@ -160,6 +162,16 @@ def build_owned_lines(text):
     return owned + ([] if rows is None else lines[rows[0]:rows[1]])
 
 
+def old_part(files):
+    """The files without the plan files of each session of version 2, which holds its fields copy in its folder.
+
+    This is the one rule for each caller of `depends_writeback`. It reads the names of `files` and no text.
+    """
+    names = {rel: rel.replace("\\", "/") for rel in files}
+    new = {posixpath.dirname(name) for name in names.values() if _FIELDS_COPY_RE.search(name)}
+    return {rel: text for rel, text in files.items() if posixpath.dirname(names[rel]) not in new}
+
+
 def sprint_writeback(files, abbrev, master=None):
     """Write the build-owned values of every Sprint Plan in `files`, and the derived Depends On entries.
 
@@ -171,7 +183,9 @@ def sprint_writeback(files, abbrev, master=None):
     names a task of the sprint, verbatim and in master order, each in the Sprint Plan's own line
     ending, under the Master Plan's header when the two headers differ. `master` is the Master Plan text to read instead of the copy in `files`. The
     cross-session and cross-sprint Depends On entries are build-owned too: `depends_writeback`
-    writes them into the three layers of each consumer task whose file is in `files`. A second
+    writes them into the three layers of each consumer task whose file is in `files`. A session
+    of version 2 has its fields copy, `{Abbrev}-S{XX}-{YY}-Fields.json`, in its folder. The render
+    wrote its entries from the fields, so its task files take none here and give no finding. A second
     pass over the result changes nothing.
     """
     if master is None:  # the Master Plan first, then its Part files
@@ -193,5 +207,6 @@ def sprint_writeback(files, abbrev, master=None):
                         for name in dict.fromkeys(_WB_NAME_RE.findall(new)))
         if new != text:
             out[rel] = new
-    out, depends_notes, depends_findings = depends_writeback(out, abbrev, master)
+    written, depends_notes, depends_findings = depends_writeback(old_part(out), abbrev, master)
+    out.update(written)
     return out, notes + depends_notes, findings + depends_findings

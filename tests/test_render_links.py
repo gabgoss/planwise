@@ -400,7 +400,7 @@ def test_a_file_that_grew_on_the_disk_is_no_change(sample, grown, where):
     ("It adds 9 bytes, from 3 lines x 3 bytes, the mean line of a.", "It adds 8 bytes, from 3 lines x 3 bytes, the mean line of a."), ("A (plan-time estimate)", "A")])
 def test_a_typed_text_that_looks_measured_is_a_change(sample, old, new):
     sample.spec["items"][0]["statement"] = old
-    assert _text_change(sample, lambda: sample.spec["items"][0].update(statement=new)) == (NEW_FOOTER, [FIRST])
+    assert _text_change(sample, lambda: sample.spec["items"][0].update(statement=new)) == (NEW_FOOTER, [FIRST, NEW_ROW])
 
 
 def test_a_typed_figure_of_an_objective_is_a_change(sample):

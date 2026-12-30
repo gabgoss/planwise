@@ -89,6 +89,10 @@ def _minutes(value, place="checks"):
     return change
 
 
+def _target(text):
+    return _set("index", "effects", [{"step": 1, "kind": "live", "target": text}])
+
+
 EFFECT = [{"step": 1, "kind": "delete", "target": "docs/old.md"}]
 ROWS = [
     ("changes has any", _nothing, _set("index", "changes", [])),
@@ -96,6 +100,8 @@ ROWS = [
     ("claims has any", _claims("halt"), _nothing),
     ("outputs has sql", _path("docs/Rows.SQL"), _path("docs/rows.sql.md")),
     ("outputs has sql", _path("docs/tables/", "endings", [".md", ".sql"]), _path("docs/tables/", "endings", [".md"])),
+    ("outputs has sql", _target("database: orchard: crates, shelves"), _target("the database of the rows")),
+    ("outputs has sql", _target("`Database: orchard`"), _target("docs/database.md")),
     ("outputs has code", _path("src/orchard/index.py"), _nothing),
     ("outputs has code", _path("src/pages/", "endings", [".py"]), _path("src/pages/", "endings", [".md"])),
     ("changes has copy", _change("copy"), _change("move")),

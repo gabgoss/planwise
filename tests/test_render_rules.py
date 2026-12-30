@@ -14,6 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import lint_task_file_structure as lint
 import plan_fields as pf
+import plan_price_rules as price
 import render_rules as ru
 import render_steps as st
 import scaffold_plan as sp
@@ -280,6 +281,109 @@ def test_the_binding_source_row_and_the_sentence_of_step_1_satisfy_the_lint_of_a
     assert files[PARSE].count(st.FULL_READ) == 1
     assert findings(files[PARSE]) & asked == set()
     assert findings(files[PARSE].replace(st.FULL_READ, "").replace("BINDING SOURCE", "")) >= asked  # the lint sees the other repository
+
+
+# ---- the items that a task names
+
+LOCK = {"id": "D9", "kind": "decision", "statement": "Each writer locks the ledger first", "reason": "Two writers lost rows", "reason_from": "own judgment"}
+LOCKED = "- D9 (decision): Each writer locks the ledger first. Reason: Two writers lost rows."
+
+
+def test_a_decision_that_a_step_only_cites_stands_in_its_task_file(sample):
+    sample.spec["items"].append(dict(LOCK))
+    assert not any(LOCKED in text for text in render_2(sample)[1].values())
+    sample.task["steps"][0]["text"] = "Write the parser and apply D9."
+    files = render_2(sample)[1]
+    assert LOCKED in rules_in(files[PARSE])
+    assert "### Rules of the Repositories" in files[PARSE]
+    assert LOCKED not in files[INDEX]
+
+
+def test_a_flag_stands_in_each_task_that_it_names(sample):
+    sample.spec["items"].append({"id": "F9", "kind": "flag", "statement": "The ledger moved to `data/`", "tasks": ["S01-01-01"]})
+    files = render_2(sample)[1]
+    assert "- F9 (flag): The ledger moved to `data/`" in rules_in(files[PARSE])
+    assert "The ledger moved" not in files[INDEX]
+
+
+def names_in(sample, texts=()):
+    spec, errors = sample.derived()
+    assert errors == []
+    session = spec["sprints"][0]["sessions"][0]
+    return [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root, texts=texts)]
+
+
+@pytest.mark.parametrize(("text", "wanted"), [
+    ("Apply D9.", ["D9"]), ("See `D9`/R1, not D90.", ["R1", "D9"]), ("Apply D9.4 or D9-a or a.D9.", []), ("Nothing.", []),
+    ("Do what N1 says.", ["S01-01.N1"]), ("Do what S01-01.N1 says.", ["S01-01.N1"]), ("Do what S01-02.N1 says.", ["S01-02.N1"]),
+    ("Keep D1.", []),  # the step covers D1 and prints it
+    ("Meet C1.", []),  # the criterion of the task
+])
+def test_a_text_names_an_item_by_its_id(sample, text, wanted):
+    sample.spec["items"] += [dict(LOCK), {"id": "C1", "kind": "rule", "statement": "One rule with the name of a criterion", "check": {"none": "no check"}}]
+    sample.spec["items"][-1].pop("check")
+    spec = sample.derived()[0]
+    session = spec["sprints"][0]["sessions"][0]
+
+    def found_ids(texts):
+        return [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root, texts=texts)]
+
+    assert found_ids([text]) == wanted  # a text of the bodies file
+    session["tasks"][0]["steps"][0]["text"] = text
+    assert found_ids([]) == wanted
+
+
+def test_an_item_that_a_named_item_names_comes_along(sample):
+    sample.spec["items"] += [dict(LOCK, statement="Lock as D10 says"), dict(LOCK, id="D10", statement="Lock by the path, against D9")]
+    assert names_in(sample, ["Apply D9."]) == ["D9", "D10"]
+    sample.spec["items"][0]["statement"] = "The ledger stays flat, as in D9."  # the item that the step prints
+    assert names_in(sample) == ["D9", "D10"]
+
+
+@pytest.mark.parametrize("key", ["reason", "answer", "default"])
+def test_an_item_that_the_reason_the_answer_or_the_default_names_comes_along(sample, key):
+    sample.spec["items"] += [dict(LOCK), dict(LOCK, id="D10")]
+    spec = sample.derived()[0]
+    next(item for item in spec["items"] if item["id"] == "D9")[key] = "As D10 says"
+    session = spec["sprints"][0]["sessions"][0]
+    assert [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root, texts=["Apply D9."])] == ["D9", "D10"]
+
+
+def test_an_item_that_a_quote_of_the_source_names_comes_along(sample):
+    sample.spec["items"] += [dict(LOCK), {"id": "R7", "kind": "rule", "source": {"path": "docs/orchard-guide.md", "part": '"Apply D9 first"'}}]
+    spec = sample.derived()[0]
+    session = spec["sprints"][0]["sessions"][0]
+    assert [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root, texts=["See R7."])] == ["D9", "R7"]
+
+
+@pytest.mark.parametrize("change", [{"defect": "It breaks D9"}, {"keeps": ["The lock of D9"]}])
+def test_an_item_that_a_change_names_stands_in_the_task_file(sample, change):
+    sample.spec["items"].append(dict(LOCK))
+    spec = sample.derived()[0]
+    session = spec["sprints"][0]["sessions"][0]
+    session["tasks"][0]["changes"][0].update(change)
+    assert [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root)] == ["D9"]
+
+
+@pytest.mark.parametrize(("tasks", "meta", "found"), [
+    (["QZX-S01-01-01"], False, True), (["QZX-META-S01-01-01"], True, True), ([" QZX-S01-01-01 "], False, True), (["QZX-S01-01-02"], False, False),
+    (["writes: src/orchard"], False, True), (["writes: src/orchard/parse.py"], False, True), (["writes: src/other"], False, False)])
+def test_a_flag_finds_its_task_in_each_form_of_tasks(sample, tasks, meta, found):
+    spec = sample.derived()[0]
+    spec["items"].append({"id": "F9", "kind": "flag", "statement": "The ledger moved", "tasks": tasks})
+    spec["meta"] = meta
+    session = spec["sprints"][0]["sessions"][0]
+    assert ("F9" in [item["id"] for item in ru.task_items(spec, spec["sprints"][0], session, session["tasks"][0], sample.root)]) is found
+
+
+@pytest.mark.parametrize("statement", ["It costs {size:QZX-S01-01-01} here.", "As {fact:nothing} says.", ""])
+def test_the_price_of_a_task_resolves_no_text_of_an_item(sample, statement):
+    sample.spec["items"].append({"id": "F9", "kind": "flag", "statement": statement, "tasks": ["QZX-S01-01-01"]})
+    spec, errors = sample.derived()
+    assert errors == []
+    sample.errors()  # each fault is an error line, and none stops the lint
+    task = spec["sprints"][0]["sessions"][0]["tasks"][0]
+    assert price.pasted_items(spec, spec["sprints"][0], spec["sprints"][0]["sessions"][0], task, sample.root, None) >= len(statement)
 
 
 # ---- the texts of the bodies file

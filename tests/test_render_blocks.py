@@ -420,3 +420,20 @@ def test_the_pairs_of_a_kept_block_stand_and_those_of_a_dropped_one_go(sample):
     assert "claims" in names and "rules" not in names and "helpers" not in names
     assert line_of(text, "### Claims").endswith("<!-- REQUIRED when: claims has any -->")
     assert rb.block_name("### Field Mapping (Required for MERGE/upsert tasks) <!-- REQUIRED when: x -->") == "Field Mapping"
+
+
+# ---- the optional sections that follow their rows
+
+def test_the_rows_of_the_build_decide_two_optional_sections_of_version_2(monkeypatch):
+    import render_handovers
+    import render_overview
+    deferral, flags = "Deferred Authoring", "Pre-Known Cross-Task Coordination Flags"
+    body = "\n".join(f"## {name} <!-- OPTIONAL -->\n\ntext\n" for name in (deferral, flags, "Other Notes"))
+    for rows, chosen, master, orchestration in (([], (), [], []), ([1], (), [deferral], [flags]), ([], (deferral, flags), [], [flags]), ([1], (deferral, flags), [deferral], [flags])):
+        monkeypatch.setattr(render_overview, "deferred_rows", lambda env, rows=rows: rows)
+        monkeypatch.setattr(render_handovers, "flag_rows", lambda env, rows=rows: rows)
+        for kind, kept in (("master", master), ("orchestration", orchestration)):
+            text = doc(body, kind=kind, chosen=chosen)
+            assert [name for name in (deferral, flags) if f"## {name}" in text and (kind == "master") == (name == deferral)] == kept
+        old = doc(body, version=1, kind="master", chosen=chosen)
+        assert [name for name in (deferral, flags) if f"## {name}" in old] == list(chosen)

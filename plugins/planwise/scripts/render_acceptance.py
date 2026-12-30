@@ -296,20 +296,54 @@ def _session_ups(env):
 
 
 def _written_paths(up):
-    """Each path that a task writes, moves away or deletes."""
+    """[(path, endings)] of each path that a task writes, moves away or deletes. The endings of a file are None, and a folder that takes each file has none."""
     from plan_fields import _plain
-    from scaffold_plan import _is_text, _rows, _split_paths
-    return [_plain(path, up).strip() for out in _rows(up["task"], "outputs") if _is_text(out.get("path"))
-            for path in (out["path"], out.get("moved_from"), *_split_paths(out)) if _is_text(path)]
+    from scaffold_plan import _file_key, _is_text, _rows, _spec_strings, _split_paths
+    found = []
+    for out in _rows(up["task"], "outputs"):
+        if not _is_text(out.get("path")):
+            continue
+        endings = list(_spec_strings(out.get("endings")))
+        for path, takes in ((out["path"], endings), (out.get("moved_from"), endings), *((part, []) for part in _split_paths(out))):
+            if _is_text(path):
+                path = _plain(path, up).strip()
+                is_folder = takes or path.endswith(("/", "\\")) or (up["site"].root / _file_key(path, up)).is_dir()
+                found.append((path, takes if is_folder else None))
+    return found
 
 
-def _meets(key, scope):
-    """A written path lies in a folder, a file or a glob, or it is a folder that holds one of them."""
+def _takes_name(glob, ending):
+    """A name with this ending can match the last part of a glob. `none` stands for no ending, as in `Makefile` and `.env`."""
+    last = re.split(r"/|\*\*", glob)[-1]
+    if "." not in last:  # also the name of a folder, which holds files with each ending
+        return True
+    if ending == "none":
+        return last.rfind(".") == 0
+    for have, want in zip(reversed(last), reversed(ending), strict=False):
+        if have == "*":
+            return True
+        if have not in ("?", want):
+            return False
+    return len(last) >= len(ending) or glob.endswith(f"**{last}")
+
+
+def _meets(key, scope, endings=None):
+    """A written path lies in a folder, a file or a glob, or it is a folder that can hold one of them. `endings` is None for a file, and [] for a folder that takes each file."""
     from plan_derive_rules import _glob_re
     from scaffold_plan import _below
     front = re.split(r"[*?\[]", scope)[0]
-    front = scope if front == scope else front.rpartition("/")[0] or "."
-    return scope == "." or key == "." or _below(front, key) is not None or (_below(key, scope) is not None if front == scope else bool(_glob_re(scope).fullmatch(key)))
+    if front == scope or scope == ".":
+        return scope == "." or key == "." or _below(scope, key) is not None or _below(key, scope) is not None
+    if _glob_re(scope).fullmatch(key):
+        return True
+    front = front.rpartition("/")[0] or "."
+    if key != "." and _below(front, key) is None:
+        # A file below a folder can match when the folder with its slash matches a front part of the glob.
+        forms = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+        words = [forms.get(word) or re.escape(word) for word in re.findall(r"\*\*/?|(?s:.)", scope)]
+        if endings is None or not any(re.fullmatch("".join(words[:k]), f"{key}/", re.DOTALL) for k in range(1, len(words) + 1)):
+            return False
+    return not endings or any(_takes_name(scope, ending) for ending in endings)
 
 
 def _scope_of(item, command, up):
@@ -358,8 +392,8 @@ def _rule_checks(env):
         for number, up in ups:
             paths, scope = _written_paths(up), _scope_of(item, check["command"], up)
             if _numbered_id(up, up["task"]) not in [entry.strip() for entry in _spec_strings(item.get("tasks"))] and scope:
-                paths = [path for path in paths if any(_meets(_file_key(path, up), one) for one in scope)]
-            if paths:
+                paths = [(path, endings) for path, endings in paths if any(_meets(_file_key(path, up), one, endings) for one in scope)]
+            if paths := [path for path, _endings in paths]:
                 writers.append(number)
                 repositories.update(dict.fromkeys(_by_repository(paths, up)))
                 if any(not _outside(path, up) for path in paths):
@@ -375,21 +409,29 @@ def _built_command(env, command, place):
     return _command(rooted(command, AT_ROOT, env), env, place)
 
 
-def _rule_step(env, rule, before=""):
-    """The text that runs the check of a rule: its command, what it must return, and what the rule says."""
+def _rule_texts(env, rule, key):
+    """The texts of one key of the check of a rule, with their values."""
     from scaffold_plan import _spec_strings
-    name, check = str(rule.item["id"]).strip(), rule.item["check"]
-    place = f"item {name}, `check`"
-    expect, fails = ([plan_text(text, env.typed_plan, place, env.project_root) for text in _spec_strings(check.get(key))] for key in ("expect", "fails_on"))
-    base = ", with the base commit of the session" if re.search(r"(?<!\{)\{base\}(?!\})", rule.command) else ""
-    broken = f". It fails on {code(' '.join(fails[0].split()))}" if fails and fails[0].strip() else ""
-    says = item_statement(rule.item, env.typed_plan, env.project_root).rstrip(".")
-    return shown_command(_built_command(env, rule.command, place), f"{before}Rule {name} ({says}): ", f"{base} → expect {_expected(expect)}{broken}")
+    return [plan_text(text, env.typed_plan, _rule_place(rule), env.project_root) for text in _spec_strings(rule.item["check"].get(key))]
+
+
+def _rule_place(rule):
+    return f"item {str(rule.item['id']).strip()}, `check`"
+
+
+def _rule_step(env, rules, before=""):
+    """The text that runs the one check of these rules: its command, what it must return, and what each rule says."""
+    first = rules[0]
+    base = ", with the base commit of the session" if re.search(r"(?<!\{)\{base\}(?!\})", first.command) else ""
+    fails = dict.fromkeys(code(" ".join(text.split())) for rule in rules for text in _rule_texts(env, rule, "fails_on")[:1] if text.strip())
+    says = _joined([f"{str(rule.item['id']).strip()} ({item_statement(rule.item, env.typed_plan, env.project_root).rstrip('.')})" for rule in rules])
+    return shown_command(_built_command(env, first.command, _rule_place(first)), f"{before}Rule{'s' if len(rules) > 1 else ''} {says}: ",
+                         f"{base} → expect {_expected(_rule_texts(env, first, 'expect'))}{f'. It fails on {_joined(list(fails))}' if fails else ''}")
 
 
 def _layer_group(env, layer, members, is_last):
     """The group behind a layer of the dispatch, with the check of each rule that one of its tasks can break."""
-    steps = [_rule_step(env, rule) for rule in rule_checks(env) if set(rule.tasks) & set(members)]
+    steps = [_rule_step(env, [rule]) for rule in rule_checks(env) if set(rule.tasks) & set(members)]
     if not steps:
         return []
     when = "before the session closes" if is_last else "before the next layer starts"
@@ -434,18 +476,24 @@ def _commit_paths(env):
 
 
 def _commit_steps(env, repositories):
-    """The texts of the last commands before the commit: the checks of the rules, and behind them the sweeps, each command once."""
-    texts = {}
+    """The texts of the last commands before the commit: the checks of the rules, and behind them the sweeps. Equal commands with one expectation are one text."""
+    found = {}  # {(the command, what it must return): ({repository}, [rule])}
+
+    def add(command, place, expected, names):
+        held, rules = found.setdefault((_built_command(env, command, place).strip(), expected), ({}, []))
+        held.update(dict.fromkeys(names))
+        return rules
+
     for rule in rule_checks(env):
-        texts.setdefault(" ".join(rule.command.split()), (rule.repositories, lambda before, rule=rule: _rule_step(env, rule, before)))
+        add(rule.command, _rule_place(rule), _expected(_rule_texts(env, rule, "expect")), rule.repositories).append(rule)
     for repository, path, command in _sweeps(env):
-        shown = _built_command(env, command, f"the `sweep` of {path}")
-        texts.setdefault(" ".join(command.split()), ([repository], lambda before, shown=shown: shown_command(shown, before, " → expect exit 0")))
+        add(command, f"the `sweep` of {path}", "exit 0", [repository])
     several = len(repositories) > 1
 
     def front(names):
         return f"Before the commit in {_joined([code(name) if name != '.' else 'the repository of the plan' for name in names])}: " if several and names else ""
-    return [make(front(names)) for names, make in texts.values()]
+    return [_rule_step(env, rules, front(names)) if rules else shown_command(command, front(names), f" → expect {expected}")
+            for (command, expected), (names, rules) in found.items()]
 
 
 def o_commits(lines, i, env):

@@ -1,6 +1,7 @@
 """Tests for scripts/render_window.py: how the estimate of a task adds up, and how full the main session gets."""
 
 import re
+import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -374,6 +375,72 @@ def test_a_part_of_a_file_has_the_size_of_its_part(sample):
     assert 1 < further_of(files)[-1][1] < 5
 
 
+def tree(folder, **sizes):
+    for name, size in sizes.items():
+        file = folder / name.replace("__", "/").replace("_md", ".md")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("x" * size, encoding="utf-8")
+
+
+def test_a_folder_of_the_installed_plugin_has_the_size_of_its_files(sample):
+    size = rw._tokens_today("{plugin_root}/templates/", "", sample.root, None)
+    assert size == rw._tokens_today((SCRIPTS.parent / "templates").as_posix(), "", sample.root, None) > 20_000
+
+
+@pytest.mark.parametrize("is_repository", [False, True])
+@pytest.mark.parametrize("place", ["../beside", "vendor/press"])
+def test_a_folder_that_the_project_does_not_list_has_the_size_of_its_files(sample, place, is_repository):
+    root, folder = sample.root / "project", sample.root / "project" / place
+    root.mkdir()
+    tree(folder, docs__a_md=4_000, docs__deep__b_md=4_000)
+    whole = rw._tokens_today(f"{place}/docs", "", root, None)
+    assert whole > 1_500
+    (folder / "docs" / "__pycache__").mkdir()
+    (folder / "docs" / "__pycache__" / "c.md").write_text("x" * 9_000, encoding="utf-8")
+    (folder / "docs" / "left.md").write_text("x" * 9_000, encoding="utf-8")
+    if is_repository:
+        (folder / ".gitignore").write_text("__pycache__/\nleft.md\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+        assert rw._tokens_today(f"{place}/docs/", "", root, None) == whole
+    else:
+        assert whole * 3 < rw._tokens_today(f"{place}/docs/", "", root, None) < whole * 4
+
+
+def test_a_folder_that_its_repository_ignores_as_a_whole_has_the_size_of_its_files(sample):
+    folder = sample.root / "home"
+    tree(folder, plugins__docs__a_md=4_000)
+    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+    (folder / ".gitignore").write_text("plugins/\n", encoding="utf-8")
+    (sample.root / "project").mkdir()
+    assert rw._tokens_today("../home/plugins/docs", "", sample.root / "project", None) > 700
+
+
+def test_an_ignored_folder_of_the_project_counts_and_the_repository_in_it_answers_for_itself(sample):
+    root = sample.root / "project"
+    tree(root, vendor__in__docs__a_md=4_000, vendor__in__node__b_md=90_000)
+    (root / ".gitignore").write_text("vendor/\n", encoding="utf-8")
+    (root / "vendor" / "in" / ".gitignore").write_text("node/\n.gitignore\n", encoding="utf-8")
+    for folder in (root, root / "vendor" / "in"):
+        subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+    sizes = [rw._tokens_today(path, "", root, None) for path in ("vendor/in/docs/", "vendor/in/", "vendor/")]
+    assert sizes[0] > 700 and len(set(sizes)) == 1
+
+
+def test_the_root_comes_from_the_own_plan_beside_the_master_plan_of_another_one(tmp_path):
+    plan = tmp_path / "Plans" / "A"
+    for path in (plan / "Sprint-01-Rows" / "ABC-S01-Sprint-Plan.md", tmp_path / "Plans" / "B" / "XYZ-Master-Plan.md"):
+        path.parent.mkdir(parents=True)
+        path.write_text("# Plan\n", encoding="utf-8")
+    foreign, own = ("Plans/B/XYZ-Master-Plan.md", 1.0), ("Plans/A/Sprint-01-Rows/ABC-S01-Sprint-Plan.md", 1.0)
+    assert rw._project_root([foreign, own], plan, []) == rw._project_root([foreign], plan, [own[0]]) == tmp_path
+
+
+def test_each_spelling_of_a_folder_gives_its_size(sample):
+    tree(sample.root, docs__deep__a_md=4_000)
+    sizes = {rw._tokens_today(path, "", sample.root, None) for path in ("docs/deep", "./docs/deep/", (sample.root / "docs/deep").as_posix(), "docs/../docs/deep")}
+    assert len(sizes) == 1 and sizes.pop() > 700
+
+
 def test_the_write_back_measures_the_further_files_again(sample):
     gate(sample, GUIDE, "docs/parse-notes.md", "docs/deep/")
     (sample.root / "docs/deep").mkdir()
@@ -421,6 +488,22 @@ def test_a_further_file_that_nobody_can_measure_keeps_the_line_and_is_reported(s
     assert window_now(plan)[0] == before and report["errors"] == []
     assert [line for line in after.split("\n") if "iles of the orchestrator:**" in line] == [line for line in text.split("\n") if "iles of the orchestrator:**" in line]
     assert [reason in entry["reason"] for entry in report["unreadable"] if entry["what"] == "Main session window"] == [True]
+
+
+@pytest.mark.parametrize("plans", [PLAN_FILES[1:], PLAN_FILES, [f"./{PLAN_FILES[1]}", PLAN_FILES[0]]])
+def test_the_write_back_finds_the_root_when_a_task_of_the_main_session_reads_the_plans(sample, plans):
+    gate(sample, other := "docs/gate-guide.md")
+    grow(sample, other, 9_000)
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["runs_in"] = "main session, because step 1 asks the user"
+    sample.task["steps"][0]["reads"] += [{"path": path, "for": "The plan"} for path in plans]
+    files = render_2(sample)[1]
+    assert not {PLAN_FILES[1]} & {row[0] for row in further_of(files)}
+    plan = write_plan(sample, files)
+    grow(sample, other, 200_000)
+    report = tsw.write_estimates([plan / PARSE], plan, sample.root)
+    assert not [entry for entry in report["unreadable"] if entry["what"] == "Main session window"]
+    found = further_of({ORCHESTRATION: (plan / ORCHESTRATION).read_text(encoding="utf-8")})
+    assert {path: size for path, size, _guess in found}[other] > 60
 
 
 def test_a_window_without_the_addend_rolls_as_before(sample):

@@ -28,6 +28,12 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
 from constants import OLD_BUILD_DEFAULT_PLACEHOLDER
+from render_guards import (
+    guard_checks,
+)
+from render_landed import (
+    landed_checks,
+)
 from render_rows import (
     D,
     H,
@@ -40,6 +46,10 @@ from render_rows import (
     session_dir,
     sub_line,
     task_id,
+)
+from render_survival import (
+    size_checks,
+    survival_checks,
 )
 from render_waits import caller_checks, run_once, wait_checks
 from token_saver_derived import _QUALIFIER_RE, plain_path
@@ -598,7 +608,8 @@ def repository_checks(env, up):
 # ---------------------------------------------------------------- the pair
 
 # Each source of rows, in the order in which the blocks show them.
-CHECK_SOURCES = [run_once(typed_checks), config_gates, run_once(run_checks), scratch_checks, caller_checks, repository_checks, wait_checks]
+CHECK_SOURCES = [run_once(typed_checks), config_gates, run_once(run_checks), scratch_checks, caller_checks, landed_checks, guard_checks, size_checks, survival_checks,
+                 repository_checks, wait_checks]
 
 
 def _block(label, rows):

@@ -37,6 +37,7 @@ from collections import namedtuple
 from decimal import Decimal
 from types import SimpleNamespace
 
+from file_checks import has_ending
 from plan_edges import paths_of
 from plan_fields import CITATION_RE, _plain, _spread, is_caller_path, starts_of
 from plan_sizes import _all_files, _disk_size, _growth, _read_size
@@ -68,6 +69,13 @@ def _kept_bytes(holds, chosen, omitted):
     return len(re.sub(r"(<!-- from: (\S+) -->\n).*?(?=<!-- /from: \2 -->)", r"\1", text, flags=re.DOTALL).encode("utf-8"))
 
 
+def pasted_items(spec, sprint, session, task, root, config):
+    """The size of the items that the build pastes, as the plan types them. A text can cite the size of this very task, so nothing is resolved here."""
+    from render_rules import item_sentences, task_items
+    items = task_items(spec, sprint, session, task, root, config)
+    return sum(len(f"- {item['id']} ({item.get('kind')}): {' '.join(item_sentences(item))}\n".encode()) for item in items)
+
+
 def _pasted_bytes(spec, up, task):
     """The size of the rules that the build pastes, and of its lines for each other repository."""
     from render_rules import (
@@ -79,7 +87,7 @@ def _pasted_bytes(spec, up, task):
     root = up["site"].root
     around = spec, up["sprint"], up["session"], task, root, up["config"]
     lines = [line for rule in task_rules(*around) for line in _pasted(rule, root, root / "task.md")]
-    return sum(len(line.encode("utf-8")) + 1 for line in (*lines, *REPOSITORY_LINES * len(other_repositories(*around))))
+    return pasted_items(*around) + sum(len(line.encode("utf-8")) + 1 for line in (*lines, *REPOSITORY_LINES * len(other_repositories(*around))))
 
 
 def _new_file_bytes(spec, up, task):
@@ -359,7 +367,7 @@ def _picked(folder, endings, fact, up, root, config, agent):
     import scaffold_plan as sp
     key = sp._file_key(folder, up)
     names = [name for name in _all_files(up, root, config) if (key == "." or sp._below(name, key)) and sp.path_kind(name) != "media" and (root / name).is_file()
-             and (not endings or (posixpath.splitext(name)[1] or "none") in endings)]
+             and (not endings or has_ending(name, endings))]
     number, sizes = _number_of(fact), [(root / name).stat().st_size for name in names]
     whole = sum(sizes), sum(_tokens(size, name, agent) for size, name in zip(sizes, names, strict=True))
     return whole if number is None or not names else tuple(round(number * part / len(names)) for part in whole)

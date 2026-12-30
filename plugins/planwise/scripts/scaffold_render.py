@@ -44,7 +44,8 @@ The handlers stand in one script per subject, and each script gives a list of it
 reading list), `render_rules.py` (pasted rules), `render_checks.py` (verification commands), `render_parts.py` (outputs and
 deliverables), `render_steps.py`, `render_criteria.py`, `render_acceptance.py`, `render_closing.py` (the files that a close
 changes), `render_totals.py`, `render_links.py` (links, dates and change logs), `render_signoff.py` (the Sprint Signoff),
-`render_claims.py`, `render_window.py`, `render_shared.py`, `render_readers.py` and `render_tables.py`. `render_blocks.py` says
+`render_claims.py`, `render_window.py`, `render_shared.py`, `render_readers.py`, `render_order.py`, `render_layers.py`,
+`render_slots.py` (the Recovery file), `render_overview.py`, `render_handovers.py` and `render_tables.py`. `render_blocks.py` says
 which template blocks a document keeps. `render_prompt.py` fills the spawn prompt, and `render_writeback.py` writes the lines of
 a Sprint Plan that the build itself owns. This module joins the lists and holds `render_all`.
 """
@@ -103,6 +104,13 @@ from render_criteria import (
     SPRINT_CRITERIA,
     TASK_CRITERIA,
 )
+from render_handovers import (
+    ORCH_HANDOVERS,
+)
+from render_layers import (
+    ORCH_LAYERS,
+    o_intersection,
+)
 from render_links import (
     BUILD_DAY,
     MASTER_LINKS,
@@ -111,6 +119,23 @@ from render_links import (
     SPRINT_LINKS,
     TASK_LINKS,
     finished,
+)
+from render_order import (
+    ORCH_ORDER,
+    SPRINT_INNER_ORDER,
+    SPRINT_ORDER,
+    TASK_ORDER,
+    dep_text,
+    int_deps,
+    is_int,
+    layers,
+    o_layers,
+    t_depends,
+    task_rows,
+)
+from render_overview import (
+    MASTER_OVERVIEW,
+    SPRINT_INNER_OVERVIEW,
 )
 from render_parts import (
     SPRINT_PARTS,
@@ -190,6 +215,10 @@ from render_signoff import (
     SIGNOFF,
     linked,
 )
+from render_slots import (
+    RECOVERY_SLOTS,
+    r_step_rows,
+)
 from render_steps import (
     TASK_STEPS,
 )
@@ -220,8 +249,6 @@ from render_writeback import (
 )
 from token_saver_derived import (
     _QUALIFIER_RE,
-    _names_no_path,
-    _write_set_keys,
     joined_outputs,
     keyed_write_set,
     path_figures,
@@ -242,7 +269,7 @@ from token_saver_writeback import _fmt_k, _fmt_kib
 # Names that this module offers its callers and does not use itself.
 __all__ = [
     "FIELD_RE", "FILL", "ROW_CLASS", "RUNTIME_NAME_RE", "SELF_LABEL", "brace_spans", "brace_sub",
-    "build_owned_lines", "context_row", "lookup", "names_absent_file", "rc_kind", "resolution_gaps", "role_column",
+    "build_owned_lines", "context_row", "dep_text", "int_deps", "is_int", "layers", "lookup", "names_absent_file", "rc_kind", "resolution_gaps", "role_column",
     "role_key", "row_forms", "row_role", "self_row", "sprint_writeback",
 ]
 
@@ -416,39 +443,16 @@ def optional_headings(templates_dir):
 
 
 def session_total(session):
-    return sum(t["estimate_k"] for t in session["tasks"])
+    figures = [t["estimate_k"] for t in session["tasks"]]
+    return sum(figures) if all(map(is_int, figures)) else sum(Decimal(str(k)) for k in figures)  # 1.1 + 2.2 as floats prints 3.3000000000000003
 
 
 def sprint_total(sprint):
     return sum(session_total(s) for s in sprint["sessions"])
 
 
-def is_int(value):
-    """A JSON integer. A bool is not one, although Python counts it as an int."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def int_deps(task):
-    return [d for d in task["depends_on"] if is_int(d)]
-
-
-def layers(tasks):
-    lv = {}
-    for t in tasks:
-        lv[t["number"]] = 1 + max([lv[d] for d in int_deps(t)] or [0])
-    out = {}
-    for n, k in sorted(lv.items()):
-        out.setdefault(k, []).append(n)
-    return out
-
-
-def dep_text(task, sep=", "):
-    parts = [f"{d:02d}" if isinstance(d, int) else str(d) for d in task["depends_on"]]
-    return sep.join(parts) or "-"
 
 
 # ---------------------------------------------------------------- engine
@@ -623,6 +627,7 @@ MASTER = [
     *MASTER_CRITERIA,
     *MASTER_LINKS,
     *MASTER_TOTALS,
+    *MASTER_OVERVIEW,
     H(r"\*\*Token Saver:\*\*", h_field("token_saver")),
     H(r"\*\*Resolves:\*\*", h_field("resolves")),
     H(r"\*\*Requirements:\*\*", h_field("requirements")),
@@ -718,17 +723,7 @@ def s_session_block(lines, i, env):
     return (out, j - i)
 
 
-def task_rows(lines, i, env):
-    """The session's task table (sprint plan and orchestration): number, name and title, agent, estimate, dependencies."""
-    n = table_run(lines, i)
-    consume(env, lines, i, n, "metadata")
-    header = header_cells(lines, i)
-    rows = [table_row("Tasks", header, (t["number"], f"{t['name']}: {t['title']}", t["agent"], f"~{t['estimate_k']}K", dep_text(t)))
-            for t in env.session["tasks"]]
-    return (rows, n)
-
-
-SPRINT_INNER = [H(r"\| 1 \| \{Task description\} \|", task_rows)]
+SPRINT_INNER = [*SPRINT_INNER_ORDER, *SPRINT_INNER_OVERVIEW, H(r"\| 1 \| \{Task description\} \|", task_rows)]
 SPRINT = [
     *SPRINT_PARTS,
     *SPRINT_CRITERIA,
@@ -736,6 +731,7 @@ SPRINT = [
     *SPRINT_TOTALS,
     *SPRINT_CLAIMS,
     *SPRINT_SHARED,
+    *SPRINT_ORDER,
     H(r"\*\*Estimated Tokens:\*\* ~\{XX\}K", h_derived("XX", lambda env: sprint_total(env.sprint))),
     H(r"\| 1 \| \{ABBREV\}-S\{XX\}-01 \|", s_session_rows),
     H(r"\| `\{path/or/directory\}` \| \{ABBREV\}", s_writeset_rows),
@@ -745,55 +741,6 @@ SPRINT = [
 
 
 # ---- orchestration handlers
-
-def o_layers(lines, i, env):
-    env.rec.names(env.tmpl, lines[i], "derived")
-    lv = layers(env.session["tasks"])
-    txt = " · ".join(f"L{k} = {{" + ", ".join(str(n) for n in v) + "}" for k, v in lv.items())
-    return ([field_sub(lines[i], txt)], 1)
-
-
-def o_intersection(lines, i, env):
-    """One row per layer: the files two members write, as the first of them spells each."""
-    n = table_run(lines, i)
-    consume(env, lines, i, n, "derived")
-    tasks = {t["number"]: t for t in env.session["tasks"]}
-    writes = {number: output_entries(t) for number, t in tasks.items()}
-    # The plan folder is unknown here, so the session folder stands in for the plan root.
-    folder = env.project_root / session_dir(env.sprint, env.session)
-    own = {task_filename(env.spec, env.sprint, env.session, t): folder for t in tasks.values()}
-    rows = []
-    for k, members in layers(env.session["tasks"]).items():
-        first, shared = {}, set()
-        paths = [(o["path"], m) for m in members for o in writes[m] if not _names_no_path(o["path"])]
-        # `Outputs/` reads from the parent of the task file, whose name does not matter.
-        keys = [key for key, _ids in _write_set_keys([(o, "m") for o, _ in paths], {"m": (folder / "m", None)},
-                                                     own, folder, env.project_root)]
-        joined = joined_outputs(keys, own)
-        for m in members:
-            mine = {}
-            for key, (out, by) in zip(keys, paths):
-                if by == m:
-                    mine.setdefault(joined.get(key, key), out)
-            shared |= {first[key] for key in mine if key in first}
-            first = {**mine, **first}
-        wt = " / ".join(", ".join(output_text(o) for o in writes[m]) for m in members)
-        verdict = ("✅ single member" if len(members) == 1 else
-                   "✅ disjoint — parallel stands" if not shared else "❌ NOT disjoint — serialized")
-        mem = ", ".join(str(m) for m in members)
-        inter = ", ".join(f"`{s}`" for s in sorted(shared)) or "∅"
-        derived = {"layer": f"L{k}", "members": f"{{{mem}}}", "member write-targets": wt,
-                   "intersection": inter, "verdict": verdict}
-        # A layer-mate read needs two members. A DIRECT session has neither a layer-mate nor a shared namespace.
-        if env.session["mode"] == "DIRECT":
-            derived.update({"reads from a layer-mate's output": "n/a", "allocates from": "n/a"})
-        elif len(members) == 1:
-            derived["reads from a layer-mate's output"] = "n/a"
-        # One cell per header column. A column this function cannot derive becomes a FILL marker named by its header.
-        cells = [derived[h.lower()] if h.lower() in derived else sub_line("{" + h + "}", env)
-                 for h in header_cells(lines, i)]
-        rows.append(table_row("Layers", header_cells(lines, i), cells))
-    return (rows, n)
 
 
 def o_task_files(lines, i, env):
@@ -987,6 +934,9 @@ ORCH = [
     *ORCH_CLAIMS,
     *ORCH_READERS,
     *ORCH_WINDOW,
+    *ORCH_ORDER,
+    *ORCH_LAYERS,
+    *ORCH_HANDOVERS,
     H(r"\| `\{path\}` \| \{Role\}", o_surface),
     H(r"\*\*Session surface:\*\*", o_surface_total),
     H(r"\| Priority \| File \| Purpose \|", o_required_context),
@@ -1004,15 +954,6 @@ ORCH = [
 
 # ---- recovery handlers
 
-def r_step_rows(lines, i, env):
-    n = table_run(lines, i)
-    consume(env, lines, i, n, "metadata")
-    rows = []
-    for t in env.session["tasks"]:
-        vals = {"Task 1": M(t["name"]), "Agent": M(t["agent"])}
-        rows.append(template_row("Steps", lines, i, lambda k, cell, t=t, vals=vals: sub_line(cell, env, vals) if k else t["number"]))
-    return (rows, n)
-
 
 def passthrough(lines, i, env):
     env.rec.names(env.tmpl, lines[i], "inert")
@@ -1021,6 +962,7 @@ def passthrough(lines, i, env):
 
 RECOVERY = [
     *RECOVERY_LINKS,
+    *RECOVERY_SLOTS,
     H(r"\| 1 \| \{Task 1\} \| \{Agent\} \|", r_step_rows),
     H(r"\| Source Task \|", passthrough),
     H(r"<!-- from: gates -->", o_gates),
@@ -1029,10 +971,6 @@ RECOVERY = [
 
 
 # ---- task-file handlers
-
-def t_depends(lines, i, env):
-    consume(env, lines, i, 1, "metadata")
-    return ([field_sub(lines[i], dep_text(env.task))], 1)
 
 
 def t_output(lines, i, env):
@@ -1117,6 +1055,7 @@ TASK = [
     *TASK_LINKS,
     *TASK_CLAIMS,
     *TASK_WINDOW,
+    *TASK_ORDER,
     H(r"\*\*Token Budget:\*\*", _t_token_budget),
     H(r"\*\*Runs In:\*\*", h_field("runs_in", drop_if_absent=True)),
     H(r"\*\*Cross-Sprint Refs:\*\*", t_cross_sprint_refs),
@@ -1212,7 +1151,7 @@ def _today():
 
 
 def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root=None, plan_dir=None,
-               fields=None, bodies=None, changes=None, config=None):
+               fields=None, bodies=None, changes=None, shared=None, config=None):
     """Return ({relative path: text}, Rec). The spec must already pass lint_spec.
 
     `project_root` (default: the working directory) is where a `Role` cell looks for an output.
@@ -1222,6 +1161,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     docstring says what a handler gets from it. A row that would break its table raises a ValueError.
     `bodies` maps the id of a document, such as `S01-02-03`, to its body texts as `parse_bodies` of `plan_build.py` returns them.
     `changes` holds the entries that `changed` of `plan_fields.py` returns. Each environment carries both.
+    `shared` is the dict of `edges` of `plan_fields.py`. Each environment holds the result of that function as `edges`, computed once.
     `date` is the day of the build. Without it a plan of version 2 takes today, and one of version 1 the date of its creation. In a plan of version 2 the
     line `Created` and the row `CREATED` take `created` of the spec.
     """
@@ -1229,10 +1169,10 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     spec = with_outputs(spec, fields, root)
     rec, files, held = Rec(), {}, {}
     templates = {k: extract_body(Path(templates_dir) / f) for k, f in TEMPLATE_FILES.items()}
-    two = False
+    two, order = False, {}
     if fields is not None:
-        from plan_fields import version_of
-        two = version_of(fields) == 2
+        from plan_fields import edges, version_of
+        two, order = version_of(fields) == 2, edges(fields, root=root, shared=shared)
     if two:
         spec = {**spec, "spec_version": 2}  # `plan_paths` reads it, also for the links of each document
     day = date or (_today() if two else spec["created"])
@@ -1245,7 +1185,7 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
     def env_for(tmpl, item, **kw):
         e = SimpleNamespace(tmpl=tmpl, rec=rec, spec=spec, item=item, vals=dict(base),
                             sprint=None, session=None, task=None, project_root=root, config=config,
-                            bodies=bodies or {}, changes=changes, day=day,
+                            bodies=bodies or {}, changes=changes, day=day, edges=order,
                             plan_dir=str(Path(plan_dir).resolve()) if plan_dir else None)
         for k, v in kw.items():
             setattr(e, k, v)

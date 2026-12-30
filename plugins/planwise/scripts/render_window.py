@@ -56,6 +56,7 @@ FURTHER_RE = re.compile(r"(\d+) further files? of the orchestrator")
 ENTRY_RE = re.compile(r"(`+)(?!`)(?P<path>(?:(?!(?<!`)\1(?!`))[^\r\n])+)\1(?!`)(?:, the part (`+)(?!`)(?P<part>(?:(?!(?<!`)\3(?!`))[^\r\n])+)\3(?!`))? ~(?P<size>[\d.]+)K(?P<guess>, estimated)?(?:; |$)")
 # The most lines that a runner returns, by section 1.28 of `references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md`.
 RETURN_LINES = 18
+CACHES = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
 RETURN_LINE_BYTES = 100  # assumed: nobody measured the mean line of a return
 
 
@@ -148,17 +149,42 @@ def _reads_of(env, task):
     return _kept(env, ("reads", id(typed)), lambda: _reads(walk.plan, walk.around(typed), typed, walk.tasks, walk.root, walk.config, str(task["agent"]).lower()))
 
 
+def _folder_files(folder):
+    """The path of each file below a folder, from that folder. In a repository git says which ones count, and elsewhere each file outside a cache does.
+
+    A folder that its repository ignores is read from the disk, and each repository below it answers for itself.
+    """
+    from plan_fields import _git, repository_of
+    if repository_of(folder) and (os.path.lexists(folder / ".git") or not _git(folder.parent, "check-ignore", "-z", "--stdin", text=folder.name)):
+        names = _git(folder, "ls-files", "-z", "-c", "-o", "--exclude-standard")
+        if names is not None:
+            return list(dict.fromkeys(names))
+    names = []
+    for above, below, files in os.walk(folder):
+        inner = [name for name in below if name not in CACHES and os.path.lexists(os.path.join(above, name, ".git"))]
+        below[:] = [name for name in below if name not in CACHES and name not in inner]
+        names += [Path(os.path.relpath(os.path.join(above, name, file), folder)).as_posix() for name in inner for file in _folder_files(Path(above, name))]
+        names += [Path(os.path.relpath(os.path.join(above, name), folder)).as_posix() for name in files]
+    return names
+
+
 def _tokens_today(path, part, root, config):
     """The tokens of a file, of a part of it or of the files in a folder on the disk, or None when nothing stands there. It takes the heaviest tokenizer."""
-    from plan_fields import _files
+    from plan_fields import _files, repository_of
     from plan_part_rules import part_span
     from plan_price_rules import _tokens, installed_file
     from scaffold_plan import _below, path_kind
     file = installed_file(path) or root / os.path.expanduser(path)
     if os.path.isdir(file):
-        key = posixpath.normpath(path)
-        names = [name for name in _files(config, root) if (key == "." or _below(name, key)) and path_kind(name) != "media" and os.path.isfile(root / name)]
-        return sum(_tokens((root / name).stat().st_size, name, None) for name in names)
+        folder, base = Path(os.path.abspath(file)), Path(os.path.abspath(root))
+        if folder.is_relative_to(base) and repository_of(folder) == repository_of(base):
+            key = folder.relative_to(base).as_posix()
+            names = [name for name in _files(config, root) if key == "." or _below(name, key)]
+            if not names:  # git ignores the folder
+                base, names = folder, _folder_files(folder)
+        else:  # no list of the project holds these files
+            base, names = folder, _folder_files(folder)
+        return sum(_tokens((base / name).stat().st_size, name, None) for name in names if path_kind(name) != "media" and os.path.isfile(base / name))
     if not os.path.isfile(file):
         return None
     if path_kind(path) == "media":
@@ -262,18 +288,26 @@ def _table_tokens(lines, start=0):
     return []
 
 
-def _project_root(files, plan):
-    """The folder from which the further files are spelled: the one from which the path of the Master Plan leads to the plan."""
-    for path, *_rest in files:
-        if path.endswith("-Master-Plan.md") and not os.path.isabs(path) and ".." not in path.split("/"):
+def _project_root(files, plan, read):
+    """The folder from which the further files are spelled: the one from which the path of the Master Plan or of a Sprint Plan leads into the plan.
+
+    A plan file that a task of the main session reads is no further file. So `read`, the paths in the tables of the task files, can name it too.
+    """
+    named = [path for path, *_rest in files]
+    own = {path.name for path in plan.glob("*-Master-Plan.md")}  # a gate can hand over the Master Plan of another plan
+    masters = [path for path in named if path.replace("\\", "/").rpartition("/")[2] in own]
+    for path in masters or [*named, *read]:
+        path = path.replace("\\", "/")
+        depth = 1 if path.endswith("-Master-Plan.md") else 2 if path.endswith("-Sprint-Plan.md") else 0
+        if depth and not os.path.isabs(path) and ".." not in path.split("/"):
             for root in (plan, *plan.parents):
-                if (root / path).parent == plan and (root / path).is_file():
+                if (root / path).is_file() and (root / path).parents[depth - 1] == plan:
                     return root
-    raise ValueError(f"no path of the line `{FURTHER_LABEL}` leads from a project root to the Master Plan")
+    raise ValueError(f"no path of the line `{FURTHER_LABEL}` or of a task file leads from a project root to a plan file")
 
 
-def _measured_again(line, label, plan):
-    """The line of the further files with the sizes of today. A ValueError says which one nobody can measure."""
+def _measured_again(line, label, plan, read):
+    """The line of the further files with the sizes of today. `read` holds the paths that the task files name. A ValueError says which one nobody can measure."""
     from scaffold_plan import _found_config
     if line is None:
         raise ValueError(f"no line names the files of `{label}`")
@@ -284,7 +318,7 @@ def _measured_again(line, label, plan):
     if len(entries) != int(FURTHER_RE.fullmatch(label)[1]):
         raise ValueError(f"it counts {label}, and the line below it names {len(entries)}")
     files = [(entry["path"].strip(), (entry["part"] or "").strip(), Decimal(entry["size"]), bool(entry["guess"])) for entry in entries]
-    root, found = _project_root(files, plan), []
+    root, found = _project_root(files, plan, read), []
     config = _found_config(root)
     for path, part, size, guess in files:
         today = _tokens_today(path, part, root, config)
@@ -341,7 +375,8 @@ def roll_window(buf, report, orch, write_surface):
     if label := next((m[2] for m in ADDEND_RE.finditer(old) if FURTHER_RE.fullmatch(m[2])), None):
         named, named_eol = tsw._split_eol(lines[below]) if below is not None else (None, "")
         try:
-            files = _measured_again(named, label, Path(os.path.abspath(orch)).parents[2])
+            read = [file for path, text in _surface_tasks(buf, orch.parent) if path != orch for file, _size in _table_tokens(text.split("\n"))]
+            files = _measured_again(named, label, Path(os.path.abspath(orch)).parents[2], read)
             further = sum(size for _path, _part, size, _guess in files)
             before = [*original[:below], further_line(files) + named_eol, *original[below + 1:]]
         except (ValueError, OSError) as exc:

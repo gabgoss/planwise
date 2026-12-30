@@ -156,7 +156,7 @@ The table holds each measured figure that this task relies on. One fence below t
 
 ### Rules of the Repositories <!-- REQUIRED when: rules has any -->
 
-Each rule in this section binds an output of this task.
+Each rule in this section binds an output of this task, or a text of the task names it. Each item is quoted from the plan, so do not open another plan file for it.
 
 <!-- from: rules -->
 <!-- /from: rules -->

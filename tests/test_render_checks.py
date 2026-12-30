@@ -159,7 +159,7 @@ def test_a_check_with_a_method_is_an_item_below_the_fence(sample):
     item = f"- C1.1 · runner · work: Read the new part. Reads {'docs/index-notes.md'}. Expect an order; fails on today; {MEASURED}"
     lines = section(files, INDEX)
     assert lines.count(item) == 2
-    assert blocks(files, INDEX) == {"Before": [], "After": []}
+    assert not any("C1.1" in note for rows in blocks(files, INDEX).values() for _command, note in rows)
     sample.index["criteria"][0]["checks"][0].update(reads=["none"], method="Ask\nthe owner.")
     _spec, files = render_2(sample)
     assert "- C1.1 · runner · work: Ask the owner. Reads no file. Expect an order;" in "\n".join(section(files, INDEX))
@@ -364,7 +364,7 @@ def test_a_folder_is_matched_by_its_endings(sample):
     sample.task["changes"][0]["home"] = ["src/rows/"]
     _spec, files = render_2(sample, config=repos(LINT))
     assert after(files)["lint 1"][0] == "ruff check -q --statistics src/rows/"
-    text = "\n".join(section(files))
+    text = "\n".join(line for line in section(files) if "matches" in line)
     assert "build_commands.lint matches src/rows/*.sh" in text and "src/rows/*.py" not in text.replace("test matches src/rows/*.py", "") and "*.md" not in text
 
 

@@ -312,6 +312,15 @@ def is_command_corpus(cell: str) -> bool:
     return low.startswith(_CORPUS_PREFIXES)
 
 
+# How a step uses a file that the runner does not read: the last words of the cell in the pair `reads` of a task file, also behind a part and its lines.
+_USE_ONLY_RE = re.compile(r"`\s*\u2014\s*(?:[^\r\n]*,\s+)?(?:search|run|copy)(?:,\s*(?:search|run|copy))*\s*$")
+
+
+def is_used_unread(cell: str) -> bool:
+    """True for a file that a command searches, runs or copies, as in "`tools/load.py` \u2014 run". Its text never enters the context."""
+    return bool(_USE_ONLY_RE.search(cell))
+
+
 def parse_projected_bytes(purpose: str, path: str | None) -> int:
     """Read an optional `+N lines` / `+N bytes` growth annotation from Purpose.
 
@@ -645,7 +654,7 @@ def scan_plan(
     for task_path in find_task_files(plan_root):
         text = task_path.read_text(encoding="utf-8", errors="replace")
         model = parse_agent(text)
-        rows = parse_required_context(text)
+        rows, typed = parse_required_context(text), "<!-- from: reads -->" in text  # only a build writes this comment
         task_paged_exception = parse_paged_read_exception(text)
         task_rel = str(task_path.relative_to(project_root)) \
             if _is_relative(task_path, project_root) else str(task_path)
@@ -678,7 +687,7 @@ def scan_plan(
                 result["summary"]["over_ceiling_unflagged"] += 1
 
         for row in rows:
-            if is_command_corpus(row["file_cell"]):
+            if is_command_corpus(row["file_cell"]) or (typed and is_used_unread(row["file_cell"])):
                 continue
             resolved = resolve_noted_path(
                 row["file_cell"], task_path, plan_root, project_root

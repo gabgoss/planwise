@@ -15,7 +15,7 @@ Use this template when creating `{Abbrev}-PlanNotes.md`, the state file the `pla
 
 | Number | Decision | Reason | Item |
 |--------|----------|--------|------|
-| 1 | {authoring choice the metadata spec did not fix} | {reason} | {id of the item it serves, or `-`} |
+| 1 | {authoring choice the metadata spec did not fix} | {reason} | {ids of the items that hold the answer, or `-` in a plan of version 1} |
 
 ## Open Questions <!-- REQUIRED when: spec version is 2 -->
 

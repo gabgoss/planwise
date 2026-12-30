@@ -218,10 +218,12 @@ def _or_none(rows, scope):
 
 
 def _fixed_items(block, env):
-    """The items of the template that hold for each plan. The last session of the plan owns them."""
+    """The items of the template that hold for each plan. The last session of the plan with a task owns them."""
     from scaffold_plan import _rows
-    last = max(env.spec["sprints"], key=lambda sprint: sprint["number"])
-    owner = session_id(env.spec, last, max(last["sessions"], key=lambda session: session["number"]))
+    sessions = [(sprint["number"], session["number"], session_id(env.spec, sprint, session)) for sprint in env.spec["sprints"] for session in sprint["sessions"] if session["tasks"]]
+    if not sessions:
+        return []
+    owner = max(sessions)[2]
     gates = any(_rows(session, "gates") for sprint in _rows(env.typed_plan, "sprints") for session in _rows(sprint, "sessions"))
     out = []
     for line in block:

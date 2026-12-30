@@ -21,6 +21,7 @@ from test_scaffold_plan import TEMPLATES, make_spec
 CODE = "src/orchard/parse.py"
 CALLER = 'python -B "{plugin_root}/scripts/check_symbol_callers.py" --repo . --base {base} --production src/orchard -- src/orchard/parse.py'
 BUILD = "python tools/build.py --all"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 LONG = "Commands above five minutes: "
 
 
@@ -153,6 +154,31 @@ def test_a_name_in_another_repository_is_checked_there(sample):
     (command, note), = caller_rows(render(sample))
     assert "--repo vendor/press --base {base} --production src -- src/rows.py" in command
     assert "base: the base commit of vendor/press" in note
+
+
+@pytest.mark.parametrize("entry", ["src/orchard/index.py index_rows", "QZX-S01-01-01"])
+def test_a_change_in_two_repositories_has_a_command_for_each_one(sample, entry):
+    press = sample.root / "vendor" / "press"
+    (press / "src").mkdir(parents=True)
+    _git(press, "init", "-q")
+    (press / "src/rows.py").write_text("x = 1\n", encoding="utf-8")
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"][1]["path"] = "vendor/press/src/rows.py"
+    sample.task["outputs"][1]["path"] = "vendor/press/src/rows.py"
+    rows = caller_rows(render(wire(sample, entry, home=[CODE, "vendor/press/src/rows.py"])))
+    assert [re.search(r"--repo (\S+) .* -- (.*)", command).groups() for command, _note in rows] == [(".", CODE), ("vendor/press", "src/rows.py")]
+    assert ["base: the base commit of vendor/press" in note for _command, note in rows] == [False, True]
+    assert all('not "ZERO function parse_rows ("' in note for _command, note in rows)
+    (press / "src/rows.py").write_text("def parse_rows(text):\n    return text\n", encoding="utf-8")
+    _git(press, "add", "-A")
+    command = rows[1][0].replace("{plugin_root}", SCRIPTS.parent.as_posix()).replace("{base}", EMPTY_TREE).replace('"', "").split()
+    seen = []
+    for call in ("import rows\n", "import rows\nprint(rows.parse_rows(1))\n"):
+        (sample.root / CODE).write_text(call, encoding="utf-8")
+        (sample.root / "src/orchard/index.py").write_text(call, encoding="utf-8")
+        ran = subprocess.run([sys.executable, *command[1:]], cwd=sample.root, capture_output=True, text=True, check=False)
+        assert "added symbols scanned" in ran.stdout, ran.stdout + ran.stderr
+        seen.append("ZERO function parse_rows (" in ran.stdout)
+    assert seen == [True, False]
 
 
 # ---- a long command

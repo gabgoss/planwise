@@ -86,14 +86,48 @@ def test_keys_passes_the_loaded_config(tmp_path, spy):
     assert spy and isinstance(spy[0], dict)
 
 
-def test_keys_without_config_passes_none(tmp_path, spy):
+def test_keys_without_config_passes_none(tmp_path, spy, capsys):
+    (tmp_path / ".git").touch()  # the search stops here
     keys(tmp_path)
     assert spy == [None]
+    assert capsys.readouterr().out.splitlines()[0] == "config: none, shipped defaults"
+
+
+@pytest.mark.parametrize("command", ["keys", "lint"])
+def test_a_config_above_the_spec_sets_the_caps_and_the_root(tmp_path, spy, capsys, command):
+    (tmp_path / ".git").touch()
+    config = tmp_path / "planwise" / "config.yaml"
+    config.parent.mkdir()
+    config.write_text("project:\n  plans_dir: Plans\nplan_names:\n  folder_max: 60\n", encoding="utf-8")
+    folder = tmp_path / "planwise" / "bodies"
+    folder.mkdir()
+    spec = make_spec()
+    name = "LedgerCoreWithEveryRowOfTheOrchardBook"
+    spec["sprints"][0]["name"] = name
+    path = folder / "spec.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    extra = ["--bodies-dir", str(folder)] if command == "lint" else []
+    pb.main([command, "--spec", str(path), *extra])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"config: {config.resolve()}"
+    assert not [line for line in lines if "cut to" in line]
+    assert isinstance(spy[0], dict)
+    pb.main([command, "--spec", str(path), *extra, "--config", str(config)])
+    assert capsys.readouterr().out.splitlines() == lines[1:]
+
+
+def test_a_named_config_wins_over_the_one_above_the_spec(tmp_path, spy, capsys):
+    (tmp_path / ".git").touch()
+    copy_template(tmp_path)
+    keys(tmp_path, "--config", str(tmp_path / "absent.yaml"))
+    assert spy == [None]
+    assert "config: " not in capsys.readouterr().out
 
 
 def test_keys_with_unreadable_config_passes_none(tmp_path, spy):
     bad = tmp_path / "bad.yaml"
     bad.write_text("plans: [unclosed\n  : : :\n", encoding="utf-8")
+    (tmp_path / ".git").touch()
     code_bad = keys(tmp_path, "--config", str(bad))
     code_none = keys(tmp_path)
     assert spy == [None, None]

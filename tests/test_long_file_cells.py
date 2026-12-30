@@ -139,6 +139,17 @@ def test_a_check_answers_as_path_does(tree, name):
     assert (fc.exists(path), fc.is_file(path), fc.is_dir(path)) == known.get(name, (False, False, False))
 
 
+@pytest.mark.parametrize("number", [errno.ENAMETOOLONG, errno.ENOTDIR, errno.ELOOP])
+def test_a_name_that_the_system_refuses_reads_as_absent(monkeypatch, simulated, number):
+    """Each platform refuses other names, so the error itself is simulated."""
+    monkeypatch.setattr(os, "stat", simulated.side_effect(OSError(number, os.strerror(number))))
+    try:
+        answers = (fc.exists("docs/a.md"), fc.is_file("docs/a.md"), fc.is_dir("docs/a.md"))
+    finally:
+        monkeypatch.undo()  # pytest itself reads the disk
+    assert answers == (False, False, False)
+
+
 @pytest.fixture
 def closed(tree, monkeypatch, simulated):
     """A path below a folder that this user may not open."""
@@ -170,3 +181,10 @@ def test_a_file_that_the_reader_may_not_read_is_neither_swapped_nor_called_absen
             read()
     with pytest.raises(OSError):  # the lint reads this error as "not known" and reports no absent file
         dispatch._file_state(closed, task, plan, root)
+
+
+@pytest.mark.parametrize(("path", "endings", "answer"), [
+    ("types/a.d.ts", [".d.ts"], True), ("types/a.d.ts", [".ts"], True), ("types/a.ts", [".d.ts"], False), ("a.test.js", [".md", ".test.js"], True),
+    ("bin/Makefile", ["none"], True), ("bin/.env", ["none"], True), ("bin/a.sh", ["none"], False), ("bin.d/run", ["none", ".sh"], True), ("a.md", [], False)])
+def test_an_ending_can_hold_two_dots(path, endings, answer):
+    assert fc.has_ending(path, endings) is answer

@@ -245,10 +245,19 @@ def _from_here(path) -> str:
         return Path(path).as_posix()
 
 
+def _task_names(spec: dict, at: str) -> list:
+    """The names of the sprint, the session and the task at a place such as `sprint[0].session[0].task[1]`, or none."""
+    names, holder = [], spec
+    for key, number in re.findall(r"(sprint|session|task)\[(\d+)\]", at):
+        holder = rows_of(holder, f"{key}s")[int(number)]
+        names.append(holder.get("name"))
+    return names
+
+
 def _stored_fields(subject: Subject, about: str, answer: str) -> set[str] | None:
     """The fields that this answer was given for, or None when no build stored it. `store_answers` writes the evidence of each answer."""
     folder = _build_folder(subject)
-    found = None
+    found, own = None, _task_names(subject.spec, about)
     for line in (subject.text(f"{folder}/{subject.spec.get('abbrev')}-answers.jsonl") or "").splitlines() if folder else ():
         try:
             row = json.loads(line)
@@ -256,7 +265,9 @@ def _stored_fields(subject: Subject, about: str, answer: str) -> set[str] | None
             continue
         if isinstance(row, dict) and row.get("ask") == "absent-fields" and row.get("answer") == answer:
             holder = re.match(r"(sprint\[\d+\]\.session\[\d+\]\.task\[\d+\])\.", str(row.get("at")))
-            if about in (row.get("about"), place_of(str(row.get("about")), holder[1] if holder else "")):
+            place = place_of(str(row.get("about")), holder[1] if holder else "")
+            # A task can stand at another place since then, so its names count when the line has them.
+            if (row["names"] == own and holder and place == holder[1]) if row.get("names") and own else about in (row.get("about"), place):
                 found = {field for new, field in re.findall(r"(?:^|; )(new: )?([\w.\[\]]+), when ", str(row.get("evidence"))) if not new}
     return found
 

@@ -162,7 +162,8 @@ def written(path, **out):
 
 @pytest.mark.parametrize("file, endings, meets", [
     ("src/Makefile", [".py"], False), ("src/Makefile", ["none"], True), ("src/Makefile", [".py", "none"], True), ("src/Makefile", [], True),
-    ("src/.env", [".py"], False), ("src/a.py", [".py"], True), ("src/deep/", [".py"], True), ("src/v1.2/", [".py"], True)])
+    ("src/.env", [".py"], False), ("src/a.py", [".py"], True), ("src/deep/", [".py"], True), ("src/v1.2/", [".py"], True),
+    ("src/a.d.ts", [".d.ts"], True), ("src/deep/a.test.js", [".test.js"], True), ("src/a.d.ts", [".ts"], True), ("src/a.ts", [".d.ts"], False), ("src/a.d.ts", ["none"], False)])
 def test_a_file_meets_a_folder_that_takes_its_ending(file, endings, meets):
     pair = written("src/", endings=endings), written(file)
     assert [rs._meet(*pair), rs._meet(*pair[::-1])] == [file if meets else None] * 2

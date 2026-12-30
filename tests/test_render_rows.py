@@ -50,10 +50,11 @@ def render_2(sample, change=None, config=None):
     """
     spec, errors = sample.derived()
     assert errors == []
-    core = pf.to_core(spec, sample.root)
+    shared = {}  # one search of the repository serves both calls
+    core = pf.to_core(spec, sample.root, shared=shared)
     if change:
         change(core)
-    files, _rec = sp.render_all(core, TEMPLATES, project_root=sample.root, plan_dir=sample.root / PLAN, fields=spec, config=config)
+    files, _rec = sp.render_all(core, TEMPLATES, project_root=sample.root, plan_dir=sample.root / PLAN, fields=spec, shared=shared, config=config)
     return spec, files
 
 
@@ -373,6 +374,7 @@ def _entry(**more):
      "`docs/keys.md` (edit, section: ## Keys; when: open; adds 4 bytes, from arithmetic)"),
     # Bold marks go. A recursive glob and a `**name` stay.
     (_entry(section="**Keys** of load(**options)"), "`docs/keys.md` (edit, section: Keys of load[**options])"),
+    (_entry(section="the tables / e.g. the rows"), "`docs/keys.md` (edit, section: the “tables/e.g”. the rows)"),
     # What a reader of the plan would take for another path, a second bracket or the end of the path.
     (_entry(section="parse_rows(text)"), "`docs/keys.md` (edit, section: parse_rows[text])"),
     (_entry(section="## Keys — old", when="`docs/a.md` / b exists"), "`docs/keys.md` (edit, section: ## Keys - old; when: “docs/a.md”/b exists)"),
@@ -386,7 +388,8 @@ def test_the_text_of_a_write_target(entry, text):
     {"adds_bytes": 9, "size_from": "`docs/b.md`: 3 rows"}, {"section": ")(", "when": "x (y"},
     *[{key: value} for key, value in itertools.product(("section", "when"), (
         "§4 Keys", "§ §4", "-- old", "— old", "-- — old", "(old) keys", ")", "[old]", "`docs/a.md`", "docs/a.md", "/ x", "x /", "/", "a file matches src/**/*.py", "load(**options)", "**/rows/*.md", "a / , b", "docs/new/",
-        "lines 3-9", "line 3 – 9", "<docs/a.md>", "'docs/a.md'", "**docs/a.md**", "**§4 Keys**", "the '3'/", "x /: y", "x / * y", ", docs/a.md", "; docs/new/", ":12", "## Keys"))],
+        "lines 3-9", "line 3 – 9", "<docs/a.md>", "'docs/a.md'", "**docs/a.md**", "**§4 Keys**", "the '3'/", "x /: y", "x / * y", ", docs/a.md", "; docs/new/", ":12", "## Keys",
+        "the tables / e.g. the rows", "the tables / i.e. the rows", "a / b / e.g. c", "and / ... more", "`docs/a.md` / e.g. b", "e.g. / docs/a.md", "docs/a.md / docs/b.md"))],
     {"adds_bytes": 9, "size_from": "§4 of docs/b.md"}, {"adds_bytes": 9, "size_from": "-- docs/b.md"},
 ])
 def test_no_reader_takes_the_text_for_another_path(more, tmp_path):

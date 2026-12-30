@@ -23,10 +23,13 @@ Functions:
   `notes` is a list that receives each line that refuses nothing: the title behind each cited number, and what nobody could look up.
 * `derive(spec, root, last_copy=None, notes=None, config=None)`: writes the values that nobody types into a merged spec, by the
   rules of `plan_derive_rules.py`, and returns the errors. `last_copy` is a list of what `read_copy` gave for the sessions. Without `config`
-  it reads the config below `root`. A second call changes nothing. Call it before `resolve` and before the lint.
+  it reads the config below `root`. A second call changes nothing. Call it before `resolve` and before the lint. A task that has started keeps the
+  values of its last copy, by `hold_values` of `plan_typed_build.py`.
 * `size_after(spec, path, task, root=None, config=None)`: the bytes of a file behind the work of a task, or None for another task. It is the
   size on the disk plus the growth of each writer up to the task. `root` is the working folder when it is absent.
-* `ceiling(spec, output, root=None, config=None)`: `(number, unit)`, the limit of an output in `bytes`, `lines` or `tokens`, or None when it has none.
+* `ceiling(spec, output, root=None, config=None, tasks=None)`: `(number, unit)`, the limit of an output in `bytes`, `lines` or `tokens`, or None when it has none.
+  `tasks` is the walk of a caller that asks for many outputs. The build puts the limit that a task had at its start into the key `limit` of the output,
+  and this function returns it. For an edit a caller with `tasks` gets the same room above the size that the walk finds today.
 * `substitute(text, spec, task=None, command=False, root=None, written=None)`: `(text, errors)`, with the value in place of each `{fact:<id>}` and
   `{claim:<id>}`, and of each reference of `plan_references.py`, such as `{count:criteria}`. A value that can move, or that nobody knows yet, becomes `{census:<id>}`, in a text with `(after task <id>)` when an earlier
   task moves it. Doubled braces become single ones. `{link:<path>}` and a typed link to a local file start at the folder of the file `written`.
@@ -34,8 +37,9 @@ Functions:
   needs, by `plan_order_rules.py`. `depends_on` of each task holds the producers that `edges` finds in its session, beside the typed ones, and a
   task stands behind them in the list. Without `root` nobody searches for the readers of an edited file.
 * `repository_of(path)`: the nearest folder at or above a path that holds `.git`, or None. The path need not exist.
-* `price(spec, session, task, root=None)`: `{"addends": {<name>: <tokens>}, "total": <sum>, "assumed": <count>}` of a task behind `derive`, or None for a
+* `price(spec, session, task, root=None, config=None, walk=None)`: `{"addends": {<name>: <tokens>}, "total": <sum>, "assumed": <count>}` of a task behind `derive`, or None for a
   task that is not in the session or is of version 1. `plan_price_rules.py` holds the addends, and `assumed` counts its figures without a recorded run.
+  `walk` is the list of `_walk` over the spec, for a caller that prices many tasks.
 * `edges(spec, root=None, shared=None)`: `{task id: [{"task": <id of a producer>, "cause": <text>}]}` for each task of version 2 behind `derive`, from what the tasks
   share. `plan_edges.py` lists the causes. A typed `depends_on` is not among them.
 * `session_copy(spec, session, root=None)`: the text of the fields copy of one session of the merged spec. Each output has `readers`, the
@@ -450,13 +454,13 @@ def _walk(spec, config, root, shared=None):
     """
     import scaffold_plan as sp
     site = sp.Site(root, sp._plan_folder(spec, config), [])
-    sprints, measured = sp._on_disk(site.folder, sp.SPRINT_FOLDER_RE), {} if shared is None else {"search": shared}
+    sprints, measured = sp._on_disk(site.folder, sp.SPRINT_FOLDER_RE, sp._folder_names("Sprint", spec.get("sprints"), config)), {} if shared is None else {"search": shared}
 
     def now():
         return site._replace(acts=list(site.acts))
 
     for sprint_at, sprint in _each(spec, "sprints"):
-        folders = sp._on_disk(sprints.get(_hashable(sprint.get("number"))), sp.SESSION_FOLDER_RE)
+        folders = sp._on_disk(sprints.get(_hashable(sprint.get("number"))), sp.SESSION_FOLDER_RE, sp._folder_names("Session", sprint.get("sessions"), config))
         up = {"config": config, "plan": spec, "sprint": sprint, "session": {}, "folder": None, "measured": measured}
         yield "sprint", sprint_at, {**up, "site": now(), "before": now()}
         for session_at, session in _each(sprint, "sessions"):
@@ -552,9 +556,13 @@ def derive(spec, root, last_copy=None, notes=None, config=None):
     errors, root = [], Path(os.path.abspath(root)) if root else None
     config = _found_config(root) if config is None and root else config
     tasks = list(_walk(spec, config, root))
+    from plan_typed_build import hold_values
+    last = [copy for copy in last_copy or [] if copy]
+    give_back = hold_values(tasks, last)
     for _name, rule in DERIVE:
         if rule:
-            rule(spec, config, root, tasks, [copy for copy in last_copy or [] if copy], errors, [] if notes is None else notes)
+            rule(spec, config, root, tasks, last, errors, [] if notes is None else notes)
+    give_back()
     return errors
 
 
@@ -576,15 +584,15 @@ def edges(spec, *, root=None, shared=None):
 
 # ---- sizes
 
-def price(spec, session, task, *, root=None):
+def price(spec, session, task, *, root=None, config=None, walk=None):
     """The addends of a task estimate, their sum and the number of assumed figures, or None."""
     from plan_price_rules import estimate
     from scaffold_plan import _found_config, _rows
     if not isinstance(spec, dict) or not any(row is task for row in _rows(session, "tasks")):
         return None
     root = Path(os.path.abspath(root or "."))
-    config = _found_config(root)
-    return estimate(spec, list(_walk(spec, config, root)), task, root, config)
+    config = _found_config(root) if config is None else config
+    return estimate(spec, list(_walk(spec, config, root)) if walk is None else walk, task, root, config)
 
 
 def size_after(spec, path, task, root=None, config=None):
@@ -595,16 +603,20 @@ def size_after(spec, path, task, root=None, config=None):
     return None if size is None else round(size[0])
 
 
-def ceiling(spec, output, root=None, config=None):
+def ceiling(spec, output, root=None, config=None, *, tasks=None):
     """(number, unit) of the first limit that applies: the `cap`, the warning limit of one read, or the size before the task with its growth and a quarter more."""
     import scaffold_plan as sp
     from plan_sizes import _sizes
     from read_limits import READ_TOKEN_WARN, bytes_per_token, content_class_for_path
-    root = Path(os.path.abspath(root or "."))
-    tasks = list(_walk(spec, config, root))
+    root, held = Path(os.path.abspath(root or ".")), output.get("limit")
+    if isinstance(held, dict) and (tasks is None or "room" not in held):
+        return held["size"], held["unit"]
+    tasks = list(_walk(spec, config, root)) if tasks is None else tasks
     up = next((up for kind, _at, up in tasks if kind == "task" and any(out is output for out in sp._rows(up["task"], "outputs"))), None)
     if up is None or not sp._is_text(output.get("path")) or output.get("action") == "delete":
         return None
+    if isinstance(held, dict):
+        return round(_sizes(tasks, output["path"], up["task"], root, config, before=True)[0]) + held["room"], held["unit"]
     if sp._has(output, "cap"):
         cap = re.fullmatch(r"(\d+)\s+(bytes|lines)", _plain(str(output["cap"]), up).strip())
         return (int(cap[1]), cap[2]) if cap else None

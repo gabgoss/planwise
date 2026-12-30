@@ -94,6 +94,26 @@ def test_the_answer_none_holds_opens_again_when_the_list_has_grown(project):
     assert asked(spec(), "absent-fields", CONFIG) == {}, "a shorter list opens nothing"
 
 
+def test_a_task_at_another_place_keeps_the_list_of_its_own_answer(project):
+    """The first line belongs to a task with another list, which stood where the second task stands today."""
+    folder = "plans/Plan-Build/Ledger"
+    add_file(f"{folder}/none.txt", "")
+    task = answered({**THREE_RUNS, **output("docs/rows.md", "edit")}, "absent-fields", "task", "none holds")
+    today = plan(tasks=[answered(THREE_RUNS, "absent-fields", "task", "none holds"), task], **PLACES)
+    sprint = today["sprints"][0]
+    sprint["name"], sprint["sessions"][0]["name"] = "Ledger", "Load"
+    for row, name in zip(sprint["sessions"][0]["tasks"], ("Count", "Rows"), strict=True):
+        row.update(name=name, depends_on=[{"task": "S01-01-09"}])  # else the second place asks for this field and the first one does not
+    path = sp.store_answers(today, folder, project_root=".", config=CONFIG)
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row, name in zip(rows, ("Count", "Rows"), strict=True):
+        row["names"] = ["Ledger", "Load", name]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert asked(today, "absent-fields", CONFIG) == {}
+    sprint["sessions"][0]["tasks"].reverse()
+    assert asked(today, "absent-fields", CONFIG) == {}
+
+
 @pytest.mark.parametrize("task,field", [
     (step("Repeat the run until it is stable.", runs=[{"command": "make load"}]), "steps[0].runs[0].times"),
     (step("Take the median of the runs.", runs=[{"command": "make load"}]), "steps[0].runs[0].times"),

@@ -40,7 +40,7 @@ from render_acceptance import (
     session_commands,
     verdict_steps,
 )
-from render_checks import CHECK_SOURCES, typed_checks, up_of
+from render_checks import _PLAN_ROOT, CHECK_SOURCES, typed_checks, up_of
 from render_closing import closing_files
 from render_reads import _walk_of
 from render_rows import (
@@ -88,14 +88,14 @@ class _Said(str):
 
 def session_env(plan, sprint, session, root, *, config=None, bodies=None, plan_dir=None):
     """What `session_readers` takes, for a script that renders nothing. `plan` is the merged spec behind `derive`, with its typed `sprint` and `session`."""
-    from plan_fields import to_core
-    root = Path(os.path.abspath(root))
-    core = with_outputs(to_core(plan, root), plan, root)
+    from plan_fields import edges, to_core
+    root, shared = Path(os.path.abspath(root)), {}  # one search of the repository serves both calls
+    core = with_outputs(to_core(plan, root, shared=shared), plan, root)
     own = next(row for row in core["sprints"] if row["number"] == sprint["number"])
     around = next(row for row in own["sessions"] if row["number"] == session["number"])
     return SimpleNamespace(tmpl="orchestration", rec=Rec(), spec=core, item=around, vals={}, sprint=own, session=around, task=None, project_root=root, config=config,
                            bodies=bodies or {}, changes=None, plan_dir=str(Path(plan_dir).resolve()) if plan_dir else None, version=2,
-                           typed_plan=plan, typed_sprint=sprint, typed_session=session, typed_task=None)
+                           typed_plan=plan, typed_sprint=sprint, typed_session=session, typed_task=None, edges=edges(plan, root=root, shared=shared))
 
 
 def _task_of(env):
@@ -108,7 +108,7 @@ def _key(path, up, env):
     """The one spelling of a path. Without the plans folder of a config, a file of the plan starts at the folder that the plan is written into."""
     from plan_fields import _from_root
     from scaffold_plan import _file_key
-    key = _file_key(path, up)
+    key = _file_key(path.removeprefix(f"{_PLAN_ROOT}/"), up)  # a generated command writes a file of the plan below the plan root of the run
     if env.plan_dir and up["folder"] is None and up["site"].folder is None and key.startswith(f"{sprint_dir(env.sprint)}/"):
         return f"{_from_root(env.plan_dir, _walk_of(env).root)}/{key}"
     return key
