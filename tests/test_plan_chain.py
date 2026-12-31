@@ -2393,6 +2393,20 @@ class CheckoutTests(_GateBase):
         self.halt(self.root, run)  # the ledger lies here now, so a second --here copies nothing
         self.assertEqual(len(self.ok(self.root, "--resume", "--run", run, "--here")[0]), 2)
 
+    def test_checkout_here_leaves_a_ledger_in_the_main_checkout(self):
+        self.link()
+        run = self.designed()
+        self.place_plan(self.root)
+        gate = self.park("plan")
+        self.halt(self.tree, run)
+        lines, _ = self.ok(self.tree, "--resume", "--run", run, "--here")
+        self.assertEqual(len(lines), 2, lines)  # no line says that the ledger was copied
+        self.assertFalse(self.ledger_in(self.tree).exists())
+        with self.in_tree():
+            self.answer(gate)
+        self.remove_worktree()
+        self.assertEqual([record["status"] for record in self.read(self.ledger_in(self.root))["records"]], ["answered"])
+
     def test_checkout_here_copies_no_ledger_when_the_call_is_refused(self):
         self.link()
         run = self.start(self.tree)

@@ -73,9 +73,10 @@ single-line JSON object:
                     another linked worktree moves to the same place in this
                     checkout (`State file moved to <path>`), while one in an
                     ordinary checkout stays there. Before both, the furthest
-                    copy of the decision ledger comes here when it lies in
-                    another checkout (`Decision ledger copied to <path>`), and
-                    the old copy stays. `--here` is refused when
+                    copy of the decision ledger is copied here when it lies in
+                    another linked worktree (`Decision ledger copied to <path>`),
+                    and the old copy stays. One in an ordinary checkout stays
+                    there and is not copied. `--here` is refused when
                     this checkout lacks the Master Plan of the run, when no
                     checkout holds that run file, or when two copies of a file,
                     the ledger included, differ, so that neither history is the start of the other.

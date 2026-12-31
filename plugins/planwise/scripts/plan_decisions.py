@@ -69,8 +69,9 @@ share it. Without a main checkout (a submodule, a bare repository or no git at a
 behind is open to every user. On a network mount, a file that this user may only read cannot be locked,
 and the refusal says so.
 
-`--resume --here` of a run and of a chain calls `bring_ledger_here`, which copies the furthest copy to this checkout
-under the same lock. The old worktree can then go away, and the copy there stays until it does.
+`--resume --here` of a run and of a chain calls `bring_ledger_here`. When the furthest copy lies in another linked
+worktree, it copies that one to this checkout under the same lock. The old worktree can then go away, and the copy
+there stays until it does. A furthest copy in an ordinary checkout stays there, and no copy is made.
 
 One case stays open, when a checkout links its plans to a place outside the repository. Two checkouts
 that have no ledger yet, or two equal copies, can then write in both places at the same moment. The
@@ -1060,20 +1061,38 @@ def change_ledger(target: Target, *, run: "str | None" = None, record_id: "str |
                           "nothing was written. Run the command again")
 
 
+def _stays_in_main(ledger: Ledger, main: Path) -> bool:
+    """True when `ledger` was found in the main checkout and no removal of a worktree takes it away.
+
+    The folders are compared, because a worktree whose .git file is gone names no main checkout either. A link in
+    the main checkout can lead into a worktree, also into one that git does not list here, so the real folder of the
+    ledger counts too."""
+    if _same_path_key(ledger.checkout) != _same_path_key(main):
+        return False
+    real = Path(_same_path_key(ledger.path.parent))
+    return main_checkout_root(real) is None and not any(
+        real.is_relative_to(_same_path_key(root)) for root in linked_worktrees(main))
+
+
 def bring_ledger_here(config: dict, plan) -> "Path | None":
-    """Copy the furthest copy of the ledger of `plan` to this checkout, and return the new path.
+    """Copy the furthest copy of the ledger of `plan` out of another linked worktree to this checkout, and return the new path.
 
     `plan` is what `find_ledgers` takes. Without a ledger, or when that copy lies here already, nothing is
-    written and the result is None. A copy here that the other one goes on from is replaced. Diverged
+    written and the result is None. The same holds when it lies in an ordinary checkout, as for a state file in
+    `state_target_here` of auto_run.py: every linked worktree finds it there, and an answer in a second copy
+    would go away with its worktree. A copy here that the other one goes on from is replaced. Diverged
     copies are refused, and an unreadable one is exit 2. The old copy stays where it is.
 
     The lock is the one of the place where the furthest copy stands, as in `change_ledger`, and the
     search that counts, the read and the save stand inside it."""
-    own = Path(os.path.abspath(config["_plans_dir"])) / PLAN_DECISIONS_DIRNAME
+    plans = Path(os.path.abspath(config["_plans_dir"]))
+    own, main = plans / PLAN_DECISIONS_DIRNAME, _git_roots(plans)[1]
     deadline = time.monotonic() + LOCK_WAIT
     while True:
         found = _only_copy(find_ledgers(config, plan))
         if found is None or _same_path_key(found.path.parent) == _same_path_key(own):
+            return None
+        if main is not None and _stays_in_main(found, main):
             return None
         with _locked(_lock_place(found.path.parent, found.plan), [], deadline):
             again = _only_copy(find_ledgers(config, plan))

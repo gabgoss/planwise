@@ -1606,6 +1606,65 @@ def test_bring_replaces_an_older_copy(repo):
     assert len(repo.main.read()["records"]) == 2
 
 
+def test_bring_leaves_a_ledger_in_the_main_checkout(repo):
+    repo.main.park()
+    assert _bring(repo.linked) is None
+    assert _files_beside(repo.linked) == []
+    repo.linked.answered("--id", "D1")
+    assert repo.main.record("D1")["status"] == "answered"
+    # An older copy in the worktree stays as it is, and a write from there still goes to the main checkout.
+    _copy_ledger(repo.main, repo.linked)
+    repo.main.assume()
+    older = repo.linked.ledger().read_bytes()
+    assert _bring(repo.linked) is None
+    repo.linked.assume(question="Which nail?")
+    assert repo.linked.ledger().read_bytes() == older
+    assert len(repo.main.read()["records"]) == 3
+    # Between two linked worktrees the copy is still made.
+    repo.main.ledger().unlink()
+    assert _bring(repo.second).samefile(repo.second.ledger())
+    assert repo.second.ledger().read_bytes() == older
+
+
+def test_bring_takes_the_ledger_of_a_worktree_that_lost_its_git_file(own_repo):
+    # The main checkout still lists the folder, and a prune or a deletion by hand takes the ledger away.
+    own_repo.linked.park()
+    before = own_repo.linked.ledger().read_bytes()
+    (own_repo.linked.root / ".git").unlink()
+    assert _bring(own_repo.main).samefile(own_repo.main.ledger())
+    assert own_repo.main.ledger().read_bytes() == before
+
+
+def test_bring_takes_the_ledger_that_the_main_checkout_reaches_through_a_link(own_repo):
+    # The file stands in the first worktree, so it goes away with it, whatever the main checkout shows.
+    own_repo.linked.park()
+    _link(own_repo.main.ledger().parent, own_repo.linked.ledger().parent)
+    before = own_repo.linked.ledger().read_bytes()
+    assert _bring(own_repo.second).samefile(own_repo.second.ledger())
+    assert own_repo.second.ledger().read_bytes() == before
+
+
+@pytest.mark.parametrize("case", ["moved by hand", "another repository"])
+def test_bring_takes_a_linked_ledger_out_of_a_worktree_that_git_does_not_list(own_repo, tmp_path, case):
+    away = tmp_path / "away"
+    if case == "moved by hand":
+        own_repo.linked.root.rename(away)
+        away = away / "planwise" / "Plans"
+    else:
+        other = tmp_path / "other"
+        other.mkdir()
+        _git(other, "init", "-q")
+        _git(other, "commit", "-q", "--allow-empty", "-m", "start")
+        _git(other, "worktree", "add", "-q", away)
+    place = own_repo.main.ledger()
+    (away / place.parent.name).mkdir()
+    _link(place.parent, away / place.parent.name)
+    own_repo.main.park()
+    before = place.read_bytes()
+    assert _bring(own_repo.second).samefile(own_repo.second.ledger())
+    assert own_repo.second.ledger().read_bytes() == before
+
+
 def test_bring_refuses_diverged_copies(repo, tmp_path):
     repo.main.assume(question="Which wood?")
     start = repo.main.ledger().read_bytes()

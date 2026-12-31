@@ -74,8 +74,9 @@ and its plan and its commits lie in the worktree. The rule on the two is the one
                   checkout. It records this checkout, and it needs the Master Plan here. A state
                   file that lies in another linked worktree moves to this checkout, and the line
                   `State file moved to <path>` names its new place. Before that, the furthest copy
-                  of the decision ledger is copied here when it lies in another checkout, and the
-                  line `Decision ledger copied to <path>` names it. The old copy stays. A boundary
+                  of the decision ledger is copied here when it lies in another linked worktree, and
+                  the line `Decision ledger copied to <path>` names it. The old copy stays. One in an
+                  ordinary checkout stays there and is not copied. A boundary
                   from a linked worktree is not refused after --here, because the work went on
                   there, and the key then names that worktree
   Checkout:       the line of --status --run that names the folder of the work

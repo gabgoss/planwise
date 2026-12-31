@@ -5776,6 +5776,21 @@ class ResumeRunTests(_CheckoutBase):
         self.assertEqual(self.enter(wt, run)[1]["session"], S1)
         self.assert_refused(p, run, wt.root)
 
+    def test_resume_run_here_leaves_a_ledger_in_the_main_checkout(self):
+        # Each linked worktree finds it there, and an answer in a copy would go away with its worktree.
+        p = self.pantry()
+        p.git_commit_all()
+        wt = self.worktree(p)
+        run = self.start_pantry(p)
+        gate = self.park(p, P2)
+        self.stop(p, run)
+        lines, _payload = self.resumed(wt, run, "run", "--here")
+        self.assertFalse([line for line in lines if line.startswith("Decision ledger copied")], lines)
+        self.assertFalse(self.ledger(wt).exists())
+        self.answer(wt, gate)
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        self.assertEqual([record["status"] for record in self.records(p)], ["answered"])
+
     def test_resume_run_here_moves_a_state_file_between_two_worktrees(self):
         p, wt, run = self.stopped_elsewhere()
         self.stop(wt, run)
