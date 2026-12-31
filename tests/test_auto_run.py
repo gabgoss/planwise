@@ -2685,6 +2685,50 @@ class _PantryBase(_AutoRunBase):
         git("add", "-A", "--", ".", *(f":(exclude){path}" for path in keep_dirty))
         git(*GIT_IDENTITY, "commit", "-q", "--allow-empty", "-m", "fixture")
 
+    def put(self, p: _Project, rel: str, data: bytes) -> None:
+        (p.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (p.root / rel).write_bytes(data)
+
+    def nested(self, p: _Project, rel: str, **files: bytes) -> None:
+        """A repository of its own in the folder `rel`, with the committed file `old.py` and the uncommitted `files`."""
+        self.put(p, f"{rel}/old.py", b"one\n")
+        self.commit(p.root / rel)
+        for name, data in files.items():
+            self.put(p, f"{rel}/{name}.py", data)
+
+    COMMANDS = ("filter", "fsmonitor", "hook", "submodule")
+
+    def command_in(self, repository: Path, kind: str, marker: Path) -> None:
+        """Make `git status` in the committed `repository` write `marker`, and prove that it does."""
+        def git(folder: Path, *args: str) -> None:
+            subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+        command = f"touch '{marker.as_posix()}'"
+        old = repository / "old.py"
+        if kind == "filter":
+            (repository / ".gitattributes").write_bytes(b"old.py filter=a=b\n")
+            self.commit(repository)
+            git(repository, "config", "filter.a=b.clean", f"{command}; cat")
+        elif kind == "fsmonitor":
+            git(repository, "config", "core.fsmonitor", f"{command}; false")
+        elif kind == "hook":
+            hook = repository / ".git/hooks/post-index-change"
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_bytes(f"#!/bin/sh\n{command}\n".encode())
+            hook.chmod(0o755)
+        else:
+            (repository / "part").mkdir()
+            (repository / "part/old.py").write_bytes(b"one\n")
+            self.commit(repository / "part")
+            git(repository, "submodule", "add", "-q", "./part", "part")
+            self.commit(repository)
+            git(repository / "part", "config", "core.fsmonitor", f"{command}; false")
+        os.utime(old, (1_000_000_000, 1_000_000_000))  # git then reads the file again, and writes its index
+        git(repository, "status", "--porcelain")
+        self.assertTrue(marker.exists(), f"the fixture starts no command: {kind}")
+        marker.unlink()
+        os.utime(old, (1_000_000_001, 1_000_000_001))
+
     def subfolder_project(self) -> tuple[_Project, Path]:
         """A project in the folder `app` of a repository: (project, root of the repository)."""
         self._count += 1
@@ -3354,6 +3398,414 @@ class HeldPathTests(_PantryBase):
         with mock.patch.object(auto_run.subprocess, "run", side_effect=AssertionError("a process started")):
             lines, _payload = self.enter(p, run)
         self.assertFalse(any("held paths were not checked" in line for line in lines), lines)
+
+    IGNORES = ("", "vendor/\n")
+
+    def test_path_of_a_nested_repository_is_named_when_its_own_git_lists_it(self):
+        new, gone, plain = "vendor/lib/new.py", "vendor/lib/gone.py", "vendor/plain/new.py"
+        cases = (((new,), [new], [new]),
+                 (("vendor/",), [gone, new], ["vendor/lib/", plain, gone, new]),
+                 (("**/new.py",), [new], [plain, new]),
+                 ((gone, "vendor/lib/old.py", plain), [gone], [plain, gone]))
+        for ignore in self.IGNORES:
+            for held, when_ignored, when_not in cases:
+                with self.subTest(ignore=ignore, held=held):
+                    p = self.pantry(self.new_project())
+                    self.put(p, ".gitignore", ignore.encode())
+                    run = self.init_pantry(p)
+                    self.commit(p.root)
+                    self.gate_on(p, *held)
+                    self.put(p, gone, b"one\n")
+                    self.nested(p, "vendor/lib", new=b"two\n")
+                    (p.root / gone).unlink()
+                    self.put(p, plain, b"a folder that is no repository\n")
+                    lines = self.held_lines(self.enter(p, run)[0])
+                    self.assertCountEqual(lines, [f"Held path, not committed: {name}"
+                                                  for name in (when_ignored if ignore else when_not)])
+
+    def test_path_of_a_nested_repository_without_git_leaves_the_other_lines(self):
+        p = self.pantry()
+        self.write(p, self.HELD, "one\n")
+        self.put(p, ".gitignore", b"vendor/\n")
+        run = self.init_pantry(p)
+        self.commit(p.root)
+        self.gate_on(p, self.HELD, "vendor/lib/new.py")
+        self.write(p, self.HELD, "two\n")
+        self.nested(p, "vendor/lib", new=b"two\n")
+        (p.root / "vendor/lib/.git").rename(self.tmp / "away.git")
+        self.put(p, "vendor/lib/.git", b"gitdir: gone\n")
+        lines = self.enter(p, run)[0]
+        self.assertEqual(self.held_lines(lines), [f"Held path, not committed: {self.HELD}"])
+        notes = [line for line in lines if line.startswith("note: the held paths")]
+        self.assertEqual(len(notes), 1, lines)
+        self.assertTrue(notes[0].startswith("note: the held paths in vendor/lib were not checked: "), notes)
+
+    def test_path_below_a_folder_that_cannot_be_listed_leaves_the_other_lines(self):
+        p = self.pantry()
+        self.write(p, self.HELD, "one\n")
+        self.put(p, ".gitignore", b"vendor/\n")
+        run = self.init_pantry(p)
+        self.commit(p.root)
+        self.gate_on(p, self.HELD, "vendor/")
+        self.write(p, self.HELD, "two\n")
+        self.put(p, "vendor/sub/new.py", b"two\n")
+        with self.unlisted_folder(p.root.resolve() / "vendor", PermissionError(13, "denied")):
+            lines = self.enter(p, run)[0]
+        self.assertEqual(self.held_lines(lines), [f"Held path, not committed: {self.HELD}"])
+        notes = [line for line in lines if line.startswith("note: the held paths in nested repositories were not all checked: "
+                                                           "cannot list the folder ")]
+        self.assertEqual(len(notes), 1, lines)
+
+    def test_path_check_starts_no_command_of_a_nested_repository(self):
+        for kind in self.COMMANDS:
+            with self.subTest(command=kind):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"vendor/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, "vendor/lib/new.py")
+                self.nested(p, "vendor/lib")
+                marker = self.tmp / f"started-{kind}"
+                self.command_in(p.root / "vendor/lib", kind, marker)
+                self.put(p, "vendor/lib/new.py", b"two\n")
+                lines = self.enter(p, run)[0]
+                self.assertFalse(marker.exists())
+                notes = [line for line in lines if line.startswith("note: the held paths in vendor/lib were not checked: ")
+                         and "could start a command" in line]
+                if kind in ("hook", "submodule"):  # git writes no index, and enters no submodule
+                    self.assertEqual((notes, self.held_lines(lines)), ([], ["Held path, not committed: vendor/lib/new.py"]))
+                else:
+                    self.assertEqual((len(notes), self.held_lines(lines)), (1, []), lines)
+
+    def test_path_of_a_nested_repository_with_the_monitor_of_git_is_named(self):
+        for value in ("true", "false"):  # a word, and no command
+            with self.subTest(value=value):
+                p = self.pantry(self.new_project())
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, "vendor/lib/new.py")
+                self.nested(p, "vendor/lib", new=b"two\n")
+                subprocess.run(["git", "-C", str(p.root / "vendor/lib"), "config", "core.fsmonitor", value], check=True)
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: vendor/lib/new.py"])
+
+    def test_path_check_asks_git_only_with_a_harmless_configuration(self):
+        repository = self.tmp / "asked"
+        repository.mkdir()
+        (repository / "old.py").write_bytes(b"one\n")
+        self.commit(repository)
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(repository), *args], check=True, capture_output=True)
+
+        for key, value in (("remote.origin.url", "x"), ("remote.origin.promisor", "true"), ("branch.a.b.merge", "x"),
+                           ("core.hooksPath", ".husky/_"), ("core.fsmonitor", "TRUE"), ("submodule.active", "."),
+                           ("lfs.repositoryformatversion", "0"), ("user.name", "a"), ("core.sparseCheckout", "false"),
+                           ("remote.origin.gh-resolved", "base"), ("http.postBuffer", "1"), ("maintenance.auto", "true"),
+                           ("core.fscache", "true"), ("credential.helper", "x")):
+            with self.subTest(harmless=key):
+                git("config", key, value)
+                self.assertEqual(auto_run.own_command(repository), "")
+                git("config", "--unset", key)
+        for key in ("remote.origin.uploadpack", "core.sshCommand", "lfs.extension.e.clean", "filter.a=b.process",
+                    "core.fsmonitor", "core.alternateRefsCommand", "made.up", "include.path"):
+            with self.subTest(refused=key):
+                git("config", key, "touch started")
+                self.assertIn(key.lower(), auto_run.own_command(repository).lower())
+                git("config", "--unset", key)
+        with self.subTest("a filter that the user has too"), mock.patch.dict(os.environ, {
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "filter.lfs.clean",
+                "GIT_CONFIG_VALUE_0": "git-lfs clean -- %f"}):
+            git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+            self.assertEqual(auto_run.own_command(repository), "")
+            git("config", "filter.lfs.clean", "touch started")
+            self.assertIn("filter.lfs.clean", auto_run.own_command(repository))
+
+    def test_path_check_enters_no_submodule_of_a_nested_repository(self):
+        # A submodule can lead git to another folder: by `core.worktree`, and on Windows as a junction.
+        for by_link in (False, True):
+            if by_link and os.name != "nt":
+                continue
+            with self.subTest(by_link=by_link):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"vendor/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, "vendor/lib/new.py")
+                lib, far, marker = p.root / "vendor/lib", p.root / "vendor/far", self.tmp / f"entered-{by_link}"
+                self.nested(p, "vendor/far")
+                self.nested(p, "vendor/far/deep")
+                self.command_in(far if by_link else far / "deep", "filter", marker)
+                self.nested(p, "vendor/lib")
+                self.nested(p, "vendor/lib/part")
+                self.nested(p, "vendor/lib/part/deep")
+
+                def git(folder: Path, *args: str) -> None:
+                    subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+                git(lib / "part", "submodule", "add", "-q", "./deep", "deep")
+                self.commit(lib / "part")
+                git(lib, "submodule", "add", "-q", "./part", "part")
+                self.commit(lib)
+                if by_link:
+                    (lib / "part").rename(self.tmp / "away-part")
+                    subprocess.run(["cmd", "/c", "mklink", "/J", str(lib / "part"), str(far)], check=True, capture_output=True)
+                else:
+                    (lib / "part/deep").rename(self.tmp / "away-deep")
+                    git(lib / "part", "config", "core.worktree", str(far))
+                for number in (2, 3):  # the first call proves that a plain `git status` starts the command
+                    os.utime((far if by_link else far / "deep") / "old.py", (1_000_000_000 + number,) * 2)
+                    if number == 2:
+                        git(lib, "status", "--porcelain")
+                        self.assertTrue(marker.exists(), "the fixture starts no command")
+                        marker.unlink()
+                self.put(p, "vendor/lib/new.py", b"two\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: vendor/lib/new.py"])
+                self.assertFalse(marker.exists())
+                auto_run.only_held_work(self.config(p), ("vendor/lib/", "vendor/lib/"), ["vendor/lib/new.py"])
+                self.assertFalse(marker.exists())
+
+    def test_path_check_leaves_a_folder_with_a_broken_git_to_the_project(self):
+        p = self.pantry()
+        self.write(p, "docs/a.md", "one\n")
+        run = self.init_pantry(p)
+        self.commit(p.root)
+        self.gate_on(p, "docs/")
+        (p.root / "docs/.git").mkdir()  # git takes no notice of it
+        lines = self.enter(p, run)[0]
+        self.assertEqual([line for line in lines if "eld path" in line], [])
+        self.write(p, "docs/a.md", "two\n")
+        self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: docs/a.md"])
+
+    def test_path_check_gives_git_no_transport_in_a_nested_repository(self):
+        # A partial clone would fetch a missing object, and its configuration names the program that does it.
+        p = self.pantry()
+        self.put(p, ".gitignore", b"vendor/\n")
+        run = self.init_pantry(p)
+        self.commit(p.root)
+        self.gate_on(p, "vendor/lib/new.py")
+        self.nested(p, "vendor/lib", new=b"two\n")
+        real, calls = subprocess.run, []
+
+        def spy(command, **options):
+            if "--git-dir=.git" in command:
+                calls.append((command, options.get("env") or {}))
+            return real(command, **options)
+
+        with mock.patch.object(auto_run.subprocess, "run", spy):
+            self.enter(p, run)
+            auto_run.files_below(p.root / "vendor/lib")
+        for word in ("config", "status", "--others"):
+            self.assertTrue(any(word in command for command, _env in calls), word)
+        for command, env in calls:
+            with self.subTest(command=command):
+                self.assertEqual((env.get("GIT_ALLOW_PROTOCOL"), env.get("GIT_NO_LAZY_FETCH")), ("none", "1"))
+                self.assertIn("--no-optional-locks", command)
+
+    @contextlib.contextmanager
+    def unlisted_folder(self, folder: Path, error: OSError):
+        """While it is active, a listing of `folder` raises `error`. It has to happen once at least."""
+        real = os.scandir
+        with simulated_errors() as sim:
+            def scandir(place="."):
+                if Path(place) == folder:
+                    raise sim.error(type(error)(*error.args, str(place)))
+                return real(place)
+
+            with mock.patch.object(os, "scandir", scandir):
+                yield
+
+    def test_path_search_keeps_what_it_found_beside_a_folder_that_it_cannot_list(self):
+        for error, noted in ((PermissionError(13, "denied"), 1), (FileNotFoundError(2, "gone"), 0)):
+            with self.subTest(error=type(error).__name__):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"vendor/\ncache/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, "**/new.py")
+                self.nested(p, "vendor/lib", new=b"two\n")
+                self.put(p, "cache/a.txt", b"another program deletes this folder\n")
+                with self.unlisted_folder(p.root.resolve() / "cache", error):
+                    lines = self.enter(p, run)[0]
+                self.assertEqual(self.held_lines(lines), ["Held path, not committed: vendor/lib/new.py"])
+                self.assertEqual(len([line for line in lines if line.startswith("note: the held paths in nested")]), noted)
+
+    def test_path_search_enters_no_folder_that_the_pattern_cannot_reach(self):
+        for held in ("*.md", "docs/*/a.md", "src/*.py"):
+            with self.subTest(held=held):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"pgdata/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, held)
+                for folder in ("pgdata", "docs/b/pgdata", "src/pgdata"):
+                    self.put(p, f"{folder}/base", b"of another user\n")
+                real, seen = os.scandir, []
+
+                def scandir(place=".", real=real, seen=seen):
+                    seen.append(Path(place).name)
+                    return real(place)
+
+                with mock.patch.object(os, "scandir", scandir):
+                    self.enter(p, run)
+                self.assertNotIn("pgdata", seen)
+
+    def test_path_search_stays_in_the_repository_of_the_project(self):
+        for held, named in (("../../*/app/vendor/lib/new.py", []), ("../*/vendor/lib/new.py", []),
+                            ("../..", ["app/vendor/lib/new.py"])):
+            with self.subTest(held=held):
+                p, repository = self.subfolder_project()
+                self.pantry(p)
+                (repository / ".gitignore").write_bytes(b"vendor/\n")
+                run = self.init_pantry(p)
+                self.commit(repository)
+                self.nested(p, "vendor/lib", new=b"two\n")
+                self.gate_on(p, held)
+                real, seen = os.scandir, []
+
+                def scandir(place=".", real=real, seen=seen):
+                    seen.append(Path(place).resolve())
+                    return real(place)
+
+                with mock.patch.object(auto_run.os, "scandir", scandir):
+                    config = self.config(p)
+                    lines = auto_run.held_path_lines(config, [held])
+                self.assertEqual([line for line in self.held_lines(lines) if "vendor" in line],
+                                 [f"Held path, not committed: {name}" for name in named])
+                self.assertEqual([place for place in seen if not place.is_relative_to(repository.resolve())], [])
+                self.enter(p, run)
+
+    def test_path_in_a_nested_repository_is_found_by_a_pattern_that_reaches_it(self):
+        for held in ("*/lib/new.py", "vendor/l*/new.py", "{vendor,other}/lib/*.py", "<any>/new.py", "VENDOR/*/new.py", "v*/",
+                     "VENDOR/lib/new.py", "Vendor/"):
+            with self.subTest(held=held):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"vendor/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, held)
+                self.nested(p, "vendor/lib", new=b"two\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: vendor/lib/new.py"])
+
+    def test_path_in_a_checkout_beside_its_nested_repository_counts_with_any_other_held_path(self):
+        for held in (("vendor/trees/",), ("vendor/trees/", "vendor/lib/x.py")):
+            with self.subTest(held=held):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"vendor/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, *held)
+                self.put(p, "vendor/Outputs/any.txt", b"any\n")
+                self.nested(p, "vendor/lib")
+                subprocess.run(["git", "-C", str(p.root / "vendor/lib"), "worktree", "add", "-q", "-b", "peer",
+                                str(p.root / "vendor/trees/peer")], check=True, capture_output=True)
+                self.put(p, "vendor/trees/peer/new.py", b"two\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), ["Held path, not committed: vendor/trees/peer/new.py"])
+
+    def test_path_in_another_checkout_of_a_nested_repository_counts_only_by_its_name(self):
+        peer = "vendor/lib/trees/peer/new.py"
+        for held, named in (("vendor/", []), ("**/new.py", []), (peer, [peer])):
+            with self.subTest(held=held):
+                p = self.pantry(self.new_project())
+                self.put(p, ".gitignore", b"vendor/\n")
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, held)
+                self.nested(p, "vendor/lib")
+                subprocess.run(["git", "-C", str(p.root / "vendor/lib"), "worktree", "add", "-q", "-b", "peer",
+                                str(p.root / "vendor/lib/trees/peer")], check=True, capture_output=True)
+                self.put(p, peer, b"work of another session\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]),
+                                 [f"Held path, not committed: {name}" for name in named])
+
+    def test_path_in_a_peer_checkout_that_the_project_lists_is_left_out(self):
+        for submodule in (False, True):  # the folder of git of a submodule lies in the one of the project
+            with self.subTest(submodule=submodule):
+                p = self.pantry(self.new_project())
+                run = self.init_pantry(p)
+                self.commit(p.root)
+                self.gate_on(p, "**/new.py")
+                self.nested(p, "vendor/lib")
+                lib, peer = p.root / "vendor/lib", "vendor/lib/trees/peer" if submodule else "vendor/peer"
+                if submodule:
+                    for args in (("submodule", "add", "-q", "./vendor/lib", "vendor/lib"),
+                                 ("submodule", "absorbgitdirs", "vendor/lib")):
+                        subprocess.run(["git", "-C", str(p.root), *args], check=True, capture_output=True)
+                    self.assertTrue((lib / ".git").is_file())
+                    self.commit(p.root)
+                subprocess.run(["git", "-C", str(lib), "worktree", "add", "-q", "-b", "peer", str(p.root / peer)],
+                               check=True, capture_output=True)
+                self.put(p, f"{peer}/new.py", b"work of another session\n")
+                self.assertEqual(self.held_lines(self.enter(p, run)[0]), [])
+                if submodule:
+                    self.put(p, "vendor/lib/new.py", b"two\n")
+                    names = next(names for names in auto_run.uncommitted_paths(self.config(p)).items() if "lib" in names[0])
+                    self.assertTrue(auto_run.only_held_work(self.config(p), names, ["**/new.py"]))
+
+    def test_path_of_a_nested_repository_with_held_work_only_is_not_uncommitted(self):
+        lib, deep = "vendor/lib", "vendor/lib/deep"
+
+        def clean(p: _Project) -> None:
+            self.nested(p, lib)
+
+        def only_held(p: _Project) -> None:
+            self.nested(p, lib, new=b"two\n")
+
+        def one_free(p: _Project) -> None:
+            self.nested(p, lib, new=b"two\n", free=b"no gate holds this file\n")
+
+        def deep_held(p: _Project) -> None:
+            self.nested(p, lib)
+            self.nested(p, deep, new=b"two\n")
+
+        def deep_free(p: _Project) -> None:
+            self.nested(p, lib)
+            self.nested(p, deep, new=b"two\n", free=b"no gate holds this file\n")
+
+        def submodule(p: _Project, inner: str = "") -> None:
+            """`lib` as a submodule of the project, or `inner` as a submodule of the nested `lib`."""
+            self.nested(p, inner or lib)
+            folder, name = (p.root / lib, "deep") if inner else (p.root, lib)
+            subprocess.run(["git", "-C", str(folder), "submodule", "add", "-q", f"./{name}", name], check=True,
+                           capture_output=True)
+            self.commit(folder)
+            self.put(p, f"{inner or lib}/new.py", b"two\n")
+
+        def new_commit(p: _Project, inner: str = "") -> None:
+            submodule(p, inner)
+            (p.root / (inner or lib) / "new.py").unlink()
+            self.put(p, f"{inner or lib}/later.py", b"a commit that the repository around it does not record\n")
+            self.commit(p.root / (inner or lib))
+            self.put(p, f"{inner or lib}/new.py", b"two\n")
+
+        def deep_submodule(p: _Project) -> None:
+            self.nested(p, lib)
+            submodule(p, deep)
+
+        def deep_new_commit(p: _Project) -> None:
+            self.nested(p, lib)
+            new_commit(p, deep)
+
+        def peer(p: _Project) -> None:
+            only_held(p)
+            subprocess.run(["git", "-C", str(p.root / lib), "worktree", "add", "-q", "-b", "peer",
+                            str(p.root / lib / "trees/peer")], check=True, capture_output=True)
+
+        cases = ((clean, ["vendor/lib/"]), (only_held, []), (one_free, ["vendor/lib/"]), (deep_held, []), (peer, []),
+                 (deep_free, ["vendor/lib/"]), (deep_submodule, []), (deep_new_commit, ["vendor/lib/"]))
+        for ignore in self.IGNORES:
+            for make, listed in (*cases, *(((submodule, []), (new_commit, [lib])) if not ignore else ())):
+                with self.subTest(ignore=ignore, case=make.__name__):
+                    p = self.pantry(self.new_project())
+                    self.put(p, ".gitignore", ignore.encode())
+                    run = self.after_the_loop(p)
+                    make(p)
+                    if make in (submodule, new_commit):
+                        self.assertNotIn("vendor/lib/", auto_run.uncommitted_paths({"_project_root": str(p.root)}))
+                    self.gate_on(p, "**/new.py")
+                    if listed and not ignore:
+                        self.assert_uncommitted(p, run, *listed)
+                    else:
+                        self.enter(p, run)
 
     def test_path_below_a_subfolder_project_counts_when_it_changes_after_the_baseline(self):
         # `git status` prints a path from the root of the repository, not from the project folder.
@@ -5244,17 +5696,20 @@ class ResumeRunTests(_CheckoutBase):
 
     HELD_FILE = "src/count.py"
 
-    def held_work(self, *held: str, prefix: str = "", files: tuple[str, ...] = (HELD_FILE,)) -> tuple[
-            _Project, _Project, str, str]:
+    def held_work(self, *held: str, prefix: str = "", files: tuple[str, ...] = (HELD_FILE,),
+                  ignore: str = "") -> tuple[_Project, _Project, str, str]:
         """A stopped run whose work lies in the worktree, and an open gate: (main checkout, worktree, run id, gate id).
 
         Each of `files` is committed with the text `one`. A `prefix` puts the project into that folder of its repository.
+        `ignore` is the text of a committed `.gitignore`.
         """
         p, root = self.subfolder_project() if prefix else (self.new_project(), None)
         root = root or p.root
         self.pantry(p)
         for rel in files:
             self.put(p, rel, b"one\n")
+        if ignore:
+            self.put(p, ".gitignore", ignore.encode())
         self.commit(root)
         folder = self.tmp / f"{root.name}-wt"
         self.git(root, "worktree", "add", "-q", "-b", "wt", str(folder))
@@ -5265,10 +5720,6 @@ class ResumeRunTests(_CheckoutBase):
         gate = self.park(p, "session end", where=P1, held_paths=held or (self.HELD_FILE,))
         self.stop(wt, run)
         return p, wt, run, gate
-
-    def put(self, p: _Project, rel: str, data: bytes) -> None:
-        (p.root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (p.root / rel).write_bytes(data)
 
     def held_back(self, p: _Project, wt: _Project, run: str, *paths: str) -> str:
         """`--resume --here` names exactly `paths` and the worktree, and writes no file. Returns the message."""
@@ -5390,13 +5841,6 @@ class ResumeRunTests(_CheckoutBase):
             self.put(place, self.HELD_FILE, b"two\nnewer\n")
         self.resumed(p, run, "run", "--here")
 
-    def nested(self, p: _Project, rel: str, **files: bytes) -> None:
-        """A repository of its own in the folder `rel`, with the committed file `old.py` and the uncommitted `files`."""
-        self.put(p, f"{rel}/old.py", b"one\n")
-        self.commit(p.root / rel)
-        for name, data in files.items():
-            self.put(p, f"{rel}/{name}.py", data)
-
     def without_git(self, off: bool = True):
         """While it is active, `git status` fails when `off` is true."""
         error = auto_run.LoopExit(1, "git status could not start")
@@ -5510,6 +5954,177 @@ class ResumeRunTests(_CheckoutBase):
             with self.without_git(), mock.patch.object(os, "scandir", scandir):
                 self.unlisted(p, run, wt.root / "docs")
 
+    def test_resume_run_here_waits_for_a_held_file_of_an_ignored_nested_repository(self):
+        new = "vendor/lib/new.py"
+        for ignore in ("", "vendor/\n"):
+            for linked in (False, True):
+                with self.subTest(ignore=ignore, linked=linked):
+                    p, wt, run, _gate = self.held_work(new, ignore=ignore)
+                    if linked:
+                        source = self.tmp / f"{p.root.name}-lib"
+                        source.mkdir()
+                        (source / "old.py").write_bytes(b"one\n")
+                        self.commit(source)
+                        self.git(source, "worktree", "add", "-q", "-b", "side", str(wt.root / "vendor/lib"))
+                        self.assertTrue((wt.root / "vendor/lib/.git").is_file())
+                        self.put(wt, new, b"two\n")
+                    else:
+                        self.nested(wt, "vendor/lib", new=b"two\n")
+                    self.put(wt, "vendor/lib/free.py", b"no gate holds this file\n")
+                    self.held_back(p, wt, run, new)
+                    self.nested(p, "vendor/lib", new=b"other\n")
+                    self.held_back(p, wt, run, new)
+                    self.put(p, new, b"two\n")
+                    self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_a_committed_file_of_a_nested_repository_out(self):
+        for ignore in ("", "vendor/\n"):
+            with self.subTest(ignore=ignore):
+                p, wt, run, _gate = self.held_work("vendor/lib/old.py", ignore=ignore)
+                self.nested(wt, "vendor/lib", free=b"no gate holds this file\n")
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_an_ignored_folder_that_is_no_repository_out(self):
+        for ignore in ("", "vendor/\n"):
+            with self.subTest(ignore=ignore):
+                p, wt, run, _gate = self.held_work("vendor/plain/new.py", ignore=ignore)
+                self.put(wt, "vendor/plain/new.py", b"two\n")
+                if ignore:
+                    self.resumed(p, run, "run", "--here")
+                else:
+                    self.held_back(p, wt, run, "vendor/plain/new.py")
+
+    def test_resume_run_here_finds_a_repository_that_a_nested_one_ignores(self):
+        for held in ("vendor/lib/deep/new.py", "vendor/", "**/new.py"):
+            with self.subTest(held=held):
+                p, wt, run, _gate = self.held_work(held, ignore="vendor/\n")
+                self.put(wt, "vendor/lib/.gitignore", b"deep/\n")
+                self.nested(wt, "vendor/lib")
+                self.nested(wt, "vendor/lib/deep", new=b"two\n")
+                self.held_back(p, wt, run, "vendor/lib/deep/new.py")
+        with self.subTest(held="an ignored checkout of the project"):
+            p, wt, run, _gate = self.held_work("**/note.py", ignore="trees/\n")
+            peer = wt.root / "trees" / "peer"
+            self.git(p.root, "worktree", "add", "-q", "-b", "peer", str(peer))
+            (peer / "note.py").write_bytes(b"work of another session\n")
+            self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_a_committed_repository_in_an_ignored_one_out(self):
+        for held in ("vendor/", "**/old.py"):
+            with self.subTest(held=held):
+                p, wt, run, _gate = self.held_work(held, ignore="vendor/\n")
+                self.nested(wt, "vendor/lib")
+                self.nested(wt, "vendor/lib/deep")
+                self.resumed(p, run, "run", "--here")
+        with self.subTest(changed="new.py"):
+            p, wt, run, _gate = self.held_work("vendor/", ignore="vendor/\n")
+            self.nested(wt, "vendor/lib")
+            self.nested(wt, "vendor/lib/deep", new=b"two\n")
+            self.held_back(p, wt, run, "vendor/lib/deep/new.py")
+
+    def test_resume_run_here_leaves_another_checkout_of_a_nested_repository_out(self):
+        for ignore in ("", "vendor/\n"):
+            for own in (False, True):  # with a filter of its own, git is not asked, and each file is compared
+                with self.subTest(ignore=ignore, own_filter=own):
+                    p, wt, run, _gate = self.held_work("vendor/", ignore=ignore)
+                    for place in (p, wt):
+                        self.nested(place, "vendor/lib")
+                    lib = wt.root / "vendor/lib"
+                    self.git(lib, "worktree", "add", "-q", "-b", "peer", str(lib / "trees/peer"))
+                    self.put(wt, "vendor/lib/trees/peer/note.py", b"work of another session\n")
+                    if own:
+                        self.git(lib, "config", "filter.a.clean", "cat")
+                    self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_a_held_commit_of_a_submodule_in_a_nested_repository(self):
+        p, wt, run, _gate = self.held_work("vendor/", ignore="vendor/\n")
+        self.nested(wt, "vendor/lib")
+        self.nested(wt, "vendor/lib/deep")
+        self.git(wt.root / "vendor/lib", "submodule", "add", "-q", "./deep", "deep")
+        self.commit(wt.root / "vendor/lib")
+        self.put(wt, "vendor/lib/deep/later.py", b"two\n")
+        self.commit(wt.root / "vendor/lib/deep")
+        self.held_back(p, wt, run, "vendor/lib/deep/later.py", "vendor/lib/deep/old.py")
+        self.commit(wt.root / "vendor/lib")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_a_committed_file_beside_a_broken_git_to_the_merge(self):
+        p, wt, run, _gate = self.held_work("docs/", files=("docs/a.md",))
+        self.put(p, "docs/a.md", b"newer\n")
+        (wt.root / "docs/.git").mkdir()
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_a_peer_checkout_out_that_the_project_lists(self):
+        for held in ("**/new.py", "vendor/"):
+            with self.subTest(held=held):
+                p, wt, run, _gate = self.held_work(held)
+                for place in (p, wt):
+                    self.nested(place, "vendor/lib")
+                self.git(wt.root / "vendor/lib", "worktree", "add", "-q", "-b", "peer", str(wt.root / "vendor/peer"))
+                self.put(wt, "vendor/peer/new.py", b"work of another session\n")
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_refuses_a_locked_folder_above_an_exact_held_path(self):
+        p, wt, run, _gate = self.held_work("vendor/lib/new.py", ignore="vendor/\n")
+        self.nested(wt, "vendor/lib", new=b"two\n")
+        with locked_folder(wt.root / "vendor") as holds:
+            if not holds:
+                self.skipTest("this user can list every folder")
+            self.unlisted(p, run, wt.root / "vendor")
+        self.held_back(p, wt, run, "vendor/lib/new.py")
+
+    def test_resume_run_here_leaves_the_links_out_that_a_nested_repository_ignores(self):
+        p, wt, run, _gate = self.held_work("vendor/", ignore="vendor/\n")
+        self.put(wt, "vendor/lib/.gitignore", b"modules/\n")
+        self.put(wt, "vendor/lib/.gitattributes", b"old.py bad*name\n")  # git warns about it at each call
+        self.nested(wt, "vendor/lib")
+        self.link(wt, "vendor/lib/modules/linked", str(self.tmp))
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_lists_no_folder_that_a_missing_held_path_cannot_reach(self):
+        p, wt, run, _gate = self.held_work("notes.md", files=("notes.md",), ignore="pgdata/\n")
+        for place in (p, wt):
+            (place.root / "notes.md").unlink()
+            self.put(place, "pgdata/base", b"of another user\n")
+        real = os.scandir
+        with simulated_errors(expect=0) as sim:
+            def scandir(place="."):
+                if Path(place) == wt.root / "pgdata":
+                    raise sim.error(PermissionError(13, "denied", str(place)))
+                return real(place)
+
+            with mock.patch.object(os, "scandir", scandir):
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_starts_no_command_of_a_nested_repository(self):
+        for ignore in ("", "vendor/\n"):
+            for kind in self.COMMANDS:
+                with self.subTest(ignore=ignore, command=kind):
+                    p, wt, run, _gate = self.held_work("vendor/lib/new.py", ignore=ignore)
+                    self.nested(wt, "vendor/lib")
+                    marker = self.tmp / f"started-{p.root.name}"
+                    self.command_in(wt.root / "vendor/lib", kind, marker)
+                    self.put(wt, "vendor/lib/new.py", b"two\n")
+                    self.held_back(p, wt, run, "vendor/lib/new.py")
+                    self.assertFalse(marker.exists())
+
+    def test_resume_run_here_counts_each_file_of_an_ignored_repository_that_git_cannot_read(self):
+        p, wt, run, _gate = self.held_work("vendor/lib/new.py", "vendor/lib/old.py", ignore="vendor/\n")
+        self.nested(wt, "vendor/lib", new=b"two\n")
+        (wt.root / "vendor/lib/.git").rename(self.tmp / "away.git")
+        (wt.root / "vendor/lib/.git").mkdir()  # git would answer for the repository around it
+        self.held_back(p, wt, run, "vendor/lib/new.py", "vendor/lib/old.py")
+
+    def test_resume_run_here_refuses_an_ignored_folder_that_it_cannot_list(self):
+        p, wt, run, _gate = self.held_work("vendor/", ignore="vendor/\n")
+        self.put(wt, "vendor/sub/new.py", b"two\n")
+        folder = wt.root / "vendor/sub"
+        with locked_folder(folder) as holds:
+            if not holds:
+                self.skipTest("this user can list every folder")
+            self.unlisted(p, run, folder)
+        self.resumed(p, run, "run", "--here")  # no repository lies in it
+
     @unittest.skipIf(os.name == "nt", "Windows has no executable bit")
     def test_resume_run_here_waits_for_a_held_file_with_another_executable_bit(self):
         p, wt, run, _gate = self.held_work()
@@ -5598,6 +6213,26 @@ class ResumeRunTests(_CheckoutBase):
                 (p.root / rel).unlink()
                 self.link(p, rel, "gone", folder)
                 self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_reads_nothing_through_a_link_of_a_nested_repository(self):
+        # On Windows, git lists the files behind a junction. Both targets hold the same file.
+        for number, ignore in enumerate(("", "vendor/\n")):
+            with self.subTest(ignore=ignore):
+                p, wt, run, _gate = self.held_work("vendor/lib/link", ignore=ignore)
+                for place, name in ((wt, f"there{number}"), (p, f"here{number}")):
+                    (self.tmp / name).mkdir()
+                    (self.tmp / name / "same.py").write_bytes(b"one\n")
+                    self.nested(place, "vendor/lib")
+                    self.link(place, "vendor/lib/link", str(self.tmp / name))
+                self.held_back(p, wt, run, "vendor/lib/link")
+
+    def test_resume_run_here_compares_a_held_link_of_an_ignored_nested_repository(self):
+        p, wt, run, _gate = self.held_work("vendor/lib/link", ignore="vendor/\n")
+        self.nested(wt, "vendor/lib")
+        self.link(wt, "vendor/lib/link", "gone")  # git prints no junction whose target is missing
+        self.held_back(p, wt, run, "vendor/lib/link")
+        self.link(p, "vendor/lib/link", "gone")
+        self.resumed(p, run, "run", "--here")
 
     def test_resume_run_here_tells_a_held_link_from_a_file_with_the_same_bytes(self):
         p, wt, run, _gate = self.held_work("src/link")

@@ -1043,6 +1043,13 @@ def _meet(first: str, second: str) -> bool:
     return False
 
 
+def _climb_and_rest(path: str) -> tuple[int, str]:
+    """The length of the leading ``../`` parts, and what follows them in lower case. The root itself has no rest."""
+    path = posixpath.normpath(path)
+    climb = re.match(r"(?:\.\./)*", f"{path}/").end()
+    return climb, "" if path == "." else path[climb:].casefold()
+
+
 def covers(entry: str, path: str) -> bool:
     """Whether the held path ``entry`` covers the concrete file ``path``. Both are relative to one root.
 
@@ -1053,12 +1060,7 @@ def covers(entry: str, path: str) -> bool:
     """
     if not entry.strip():
         return False
-    climbs, rests = [], []
-    for text in (entry, path):
-        text = posixpath.normpath(text)
-        climb = re.match(r"(?:\.\./)*", f"{text}/").end()
-        climbs.append(climb)
-        rests.append("" if text == "." else text[climb:].casefold())
+    climbs, rests = zip(*map(_climb_and_rest, (entry, path)), strict=True)
     if not rests[0]:  # the root itself, or a folder above it
         return climbs[1] <= climbs[0]
     if climbs[0] != climbs[1]:
@@ -1071,6 +1073,41 @@ def covers(entry: str, path: str) -> bool:
         name = form.rstrip("/").casefold()
         folder = form.endswith("/") or not _WILD_RE.search(name.rsplit("/", 1)[-1])
         if re.fullmatch(_pattern(name) + ("(?:/.*)?" if folder else ""), rests[1]):
+            return True
+    return False
+
+
+def fixed_folder(entry: str) -> str:
+    """The part of a held path that holds no wildcard: its folder before the first one, or all of it."""
+    wild = _WILD_RE.search(entry)
+    return entry if wild is None else entry[:wild.start()].rpartition("/")[0] or "."
+
+
+def reaches(entry: str, folder: str) -> bool:
+    """Whether the held path ``entry`` can cover something below ``folder``. Both are relative to one root.
+
+    A search for held files enters such a folder and no other one. ``covers`` says what the entry covers.
+    """
+    if not entry.strip():
+        return False
+    (climb, rest), (folder_climb, names) = map(_climb_and_rest, (entry, folder))
+    if not rest:  # the root itself, or a folder above it
+        return folder_climb <= climb
+    if not names:
+        return folder_climb >= climb
+    if folder_climb != climb:
+        return False
+    if f"{names}/".startswith(f"{rest}/"):
+        return True
+    parts = names.split("/")
+    for form in _spellings(rest + ("/" if entry.endswith("/") else "")):
+        form = form.casefold()
+        # From a wildcard that may hold a slash on, the entry reaches any depth.
+        wide = next((m.start() for m in _WILD_RE.finditer(form) if m.group(0) not in ("*", "?")), None)
+        folders = form[:wide].split("/")[:-1]
+        if len(parts) > len(folders) and wide is None and not form.endswith("/"):
+            continue
+        if all(re.fullmatch(_pattern(name), part) for name, part in zip(folders, parts, strict=False)):
             return True
     return False
 

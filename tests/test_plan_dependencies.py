@@ -1545,3 +1545,37 @@ def test_covers_the_path_and_what_lies_below_it(entry, path):
 ])
 def test_covers_no_path_outside_the_entry(entry, path):
     assert not pd.covers(entry, path)
+
+
+@pytest.mark.parametrize("entry, folder", [
+    ("docs/a.md", "docs/a.md"), ("docs/", "docs/"), ("*.md", "."), ("docs/a*/b.md", "docs"), ("docs/**/b.md", "docs"),
+    ("src/{a,b}.py", "src"), ("../docs/x*", "../docs"),
+])
+def test_fixed_folder_ends_before_the_first_wildcard(entry, folder):
+    assert pd.fixed_folder(entry) == folder
+
+
+PATTERNS = ("*.md", "*", "*/", "a/*.md", "a/*/c.md", "*/b/*.md", "**/c.md", "a/**", "a/**/c.md", "{a,x}/b/c.md",
+            "a/{b/c,d}.md", "<any>/c.md", "A/B*/c.md", "a?/b/c.md", "a*/b", "[a]/b/c.md", "a/b/c*", "*/Outputs/",
+            "a/outputs/", "a/b/c.md", "A/B", "a/b/", ".", "..", "../a/*.md", "../a/b/", "a/v1.2")
+FILES = ("c.md", "a/c.md", "a/b/c.md", "ab/b/c.md", "x/b/c.md", "a/b/d/c.md", "A/B/C.MD", "a/d.md", "x/y/z/c.md",
+         "a/Outputs/x/c.md", "../a/c.md", "../a/b/c.md", "a/v1.2/x/c.md")
+
+
+@pytest.mark.parametrize("pattern", PATTERNS)
+def test_reaches_each_folder_above_a_covered_file(pattern):
+    covered = [path for path in FILES if pd.covers(pattern, path)]
+    assert covered, "the pattern covers no file of the list, so the test proves nothing"
+    for path in covered:
+        for end in (i for i, sign in enumerate(path) if sign == "/"):
+            assert pd.reaches(pattern, path[:end]), path[:end]
+        assert pd.reaches(pattern, ".." if path.startswith("../") else ".")
+
+
+@pytest.mark.parametrize("pattern, folder", [
+    ("*.md", "a"), ("*", "a"), ("a/*.md", "a/b"), ("a/*/c.md", "b"), ("a/*/c.md", "a/b/c"), ("a/**/c.md", "b/a"),
+    ("{a,x}/b/c.md", "y"), ("a*/b/*.md", "ab/c"), ("notes.md", "a"), ("a/b.md", "b"), ("a/", "../a"), ("../a/", "a"),
+    ("../a/b.md", "."), ("", "a"),
+])
+def test_reaches_no_folder_that_holds_nothing_for_the_pattern(pattern, folder):
+    assert not pd.reaches(pattern, folder)

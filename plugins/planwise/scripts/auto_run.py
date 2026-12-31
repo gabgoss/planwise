@@ -29,10 +29,14 @@ single-line JSON object:
                     session, and stops with `parked-gates` when each open
                     session is held. It prints one line
                     `Held path, not committed: <path>` for each uncommitted
-                    path that an open or a rejected gate holds. On a finished
+                    path that an open or a rejected gate holds. The git of a
+                    nested repository is asked too, also when the project
+                    ignores that repository. On a finished
                     run it exits 0 on the `done` marker and writes nothing.
                     Exit 4 while a finished backlog phase left paths
-                    uncommitted. A held path never counts there. Refuses with
+                    uncommitted. A held path never counts there, and neither
+                    does a nested repository whose only change is held work.
+                    Refuses with
                     `work-in-other-checkout`, no marker line and no write, in a
                     checkout that does not hold the work of the run, and names
                     the folder that does. The refusal of a loop that has not
@@ -73,9 +77,11 @@ single-line JSON object:
                     path is missing here or has other bytes, because no merge
                     brings it. Outside Windows, another executable bit counts
                     as a difference. An answer commits nothing, so an answered
-                    gate counts too. The files of a nested repository or a
-                    submodule are compared one by one, without those that it
-                    ignores, and a link by its target. The message and the JSON
+                    gate counts too. In a nested repository or a submodule, the
+                    uncommitted files count, also when the project ignores it.
+                    When the project lists it and a held path covers all of it,
+                    each file counts that it does not ignore. A link is compared
+                    by its target. The message and the JSON
                     key `held_paths` name each path. A folder that cannot be
                     listed refuses too, and the message names it
   --status          print one run, or list every run, in plain lines; never
@@ -198,7 +204,7 @@ from plan_decisions import (
     pending_answers,
     summary_lines,
 )
-from plan_dependencies import covers, load_graph, runnable_tasks
+from plan_dependencies import covers, fixed_folder, load_graph, reaches, runnable_tasks
 from recovery_surfaces import is_link
 from resolve_next_session import first_open_session, is_complete
 
@@ -331,6 +337,27 @@ LAND_DISABLED = "disabled"
 # --land runs git as GIT_COMMAND, and stops a call that outlives GIT_TIMEOUT_SECONDS.
 GIT_COMMAND = ("git",)
 GIT_TIMEOUT_SECONDS = 60
+# How git is asked in a nested repository, which may come from anywhere. The folder of git is named, so
+# that git never answers for a repository further up. Without the optional locks, git writes no index, and
+# so starts no hook. No real protocol is called `none`, so git fetches no missing object of a partial clone.
+NESTED_GIT = ("--no-optional-locks", "--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=false")
+NESTED_GIT_ENV = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+# The keys of a repository's own configuration with which `git status` starts no command. Any other key
+# is a reason not to ask git, because no list of the dangerous ones stays complete.
+HARMLESS_GIT_KEY_RE = re.compile(
+    r"(?:advice|alias|apply|author|blame|branch|checkout|clone|color|column|commit|committer|credential|extensions|feature"
+    r"|fetch|gc|gitflow|github|gui|http|i18n|index|init|log|maintenance|merge|pack|pull|push|rebase|receive|rerere|stash"
+    r"|status|submodule|tag|url|user|vscode)\..*"
+    r"|core\.(?:abbrev|attributesfile|autocrlf|bare|bigfilethreshold|checkstat|commentchar|commitgraph|compression|editor"
+    r"|eol|excludesfile|filemode|fscache|hidedotfiles|hookspath|ignorecase|ignorestat|logallrefupdates|longpaths"
+    r"|multipackindex|precomposeunicode|preloadindex|protecthfs|protectntfs|quotepath|repositoryformatversion|safecrlf"
+    r"|sharedrepository|sparsecheckout|sparsecheckoutcone|splitindex|symlinks|trustctime|untrackedcache|whitespace"
+    r"|worktree)"
+    r"|diff\.(?:algorithm|ignoresubmodules|renamelimit|renames|submodule)"
+    r"|lfs\.(?:repositoryformatversion|(?:.*\.)?(?:access|locksverify|url))"
+    r"|remote\.(?:pushdefault|.*\.(?:fetch|gh-resolved|mirror|partialclonefilter|promisor|prune|push|pushurl"
+    r"|skipdefaultupdate|skipfetchall|tagopt|url))")
+GIT_WORDS = frozenset({"", "true", "false", "yes", "no", "on", "off", "1", "0"})
 
 REQUIRED_KEYS = {
     "schema_version": int,
@@ -1211,18 +1238,22 @@ def cites_item(token: str, item_id: str) -> bool:
     return token == item_id or (_BACKLOG_ID_TOKEN_RE.match(token) is not None and same_id(token, item_id))
 
 
-def uncommitted_paths(config: dict, warned: Callable[[], object] | None = None) -> dict[str, str]:
+def uncommitted_paths(config: dict, warned: Callable[[], object] | None = None, *, nested: bool = False,
+                      options: tuple[str, ...] = ()) -> dict[str, str]:
     """Every path `git status` reports, from the root of the repository, each with its name before a rename.
 
     A path that was not renamed stands with its own name. Raises on a git failure. `warned` is called when
-    git succeeds with a message, because git only warns about a folder that it cannot list.
+    git succeeds with a message, because git only warns about a folder that it cannot list. `options` holds
+    more options of `git status`. With `nested`, the project folder is a repository that may come from
+    anywhere. Git enters none of its submodules then, so one is only named for another commit.
     """
     root = Path(config["_project_root"])
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), "-c", "status.renames=true", "status", "--porcelain", "-z",
-             "--untracked-files=all"],
+            ["git", "-C", str(root), *(NESTED_GIT if nested else ()), "-c", "status.renames=true", "status",
+             "--porcelain", "-z", "--untracked-files=all", *(("--ignore-submodules=dirty",) if nested else ()), *options],
             capture_output=True, check=False,  # bytes: a text read would change a line break in a file name
+            env={**os.environ, **NESTED_GIT_ENV} if nested else None,
         )
     except OSError as exc:
         raise LoopExit(EXIT_USAGE, f"git status could not start: {exc}")
@@ -1325,11 +1356,187 @@ def is_held_path(config: dict, names: tuple[str, str], held: list[str]) -> bool:
     return any(entry is not None and covers(entry, path) for entry in entries for path in paths)
 
 
+def project_checkouts(root: Path) -> set[Path]:
+    """The main checkout and each linked worktree of the repository whose checkout is `root`."""
+    main = main_checkout_root(root) or root
+    return {folder.resolve() for folder in (main, *linked_worktrees(main))}
+
+
+def is_repository(place: Path) -> bool:
+    """Whether a folder has a `.git` of its own. A linked worktree and a submodule have a file of that name."""
+    return os.path.isdir(place) and os.path.exists(place / ".git") and not is_link(place)
+
+
+def nested_git(place: Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    """`run_git` in a repository that may come from anywhere, with bytes as its output."""
+    return run_git(place, *NESTED_GIT, *args, text=False, env=NESTED_GIT_ENV, stdin=stdin)
+
+
+def own_command(place: Path) -> str:
+    """Why `git status` in the repository `place` could start a command of that repository, or an empty text.
+
+    A repository can come with its folder of git, as in an unpacked archive, and its own configuration can
+    then name a command. A key counts as harmless when it is on the list, or when the user has it too, with
+    the same value. A git failure is a reason too.
+    """
+    try:
+        done = nested_git(place, "config", "--show-scope", "-z", "--list")
+    except GitUnavailable as exc:
+        return str(exc)
+    if done.returncode != 0:
+        return "git cannot read it"
+    fields = done.stdout.decode("utf-8", "replace").split("\0")
+    settings = [(scope in ("system", "global", "command"), setting)
+                for scope, setting in zip(fields[::2], fields[1::2], strict=False)]
+    of_user = {setting for users, setting in settings if users}
+    for users, setting in settings:
+        key, _, value = setting.partition("\n")
+        harmless = value.lower() in GIT_WORDS if key == "core.fsmonitor" else HARMLESS_GIT_KEY_RE.fullmatch(key)
+        if not users and not harmless and setting not in of_user:
+            return f"its own git configuration sets `{key}`, which could start a command"
+    return ""
+
+
+def submodules(place: Path) -> list[str]:
+    """Each submodule of the repository `place` that has a `.git` on the disk. Raises on a git failure.
+
+    A link raises too. Git for Windows enters a junction, and that leads to a repository elsewhere.
+    """
+    done = nested_git(place, "ls-files", "-z", "--stage")
+    names = [os.fsdecode(line.split(b"\t", 1)[1]) for line in done.stdout.split(b"\0") if line.startswith(b"160000 ")]
+    names = [name for name in names if os.path.exists(place / name / ".git")]
+    if done.returncode != 0 or any(is_link(place / name) for name in names):
+        raise GitUnavailable(f"the submodules of {place.as_posix()} cannot be read")
+    return names
+
+
+def git_folders(place: Path) -> tuple[Path, Path]:
+    """The git folder of a checkout, and the one that it shares with every other checkout of its repository.
+
+    The two differ in a linked worktree only. Reads files only, and runs no git process.
+    """
+    own = place / ".git"
+    try:
+        if own.is_file():
+            own = place / own.read_text(encoding="utf-8", errors="replace").partition("gitdir:")[2].strip()
+        named = own / "commondir"
+        shared = own / named.read_text(encoding="utf-8", errors="replace").strip() if named.is_file() else own
+        return own.resolve(), shared.resolve()
+    except (OSError, ValueError):  # ValueError: a NUL byte, which no path may carry
+        return own, own
+
+
+def same_repository(first: Path, second: Path) -> bool:
+    """Whether two folders with a `.git` are checkouts of one repository."""
+    return git_folders(first)[1] == git_folders(second)[1]
+
+
+def has_git(place: Path) -> bool:
+    """Whether the `.git` in a folder is one for git, and not an empty folder or a file that leads nowhere."""
+    return os.path.exists(git_folders(place)[0] / "HEAD")
+
+
+def is_part_of_project(root: Path, place: Path) -> bool:
+    """Whether the `.git` in the folder `place` is none for git, and the project's own git tracks files there."""
+    if has_git(place):
+        return False
+    try:
+        done = run_git(root, "ls-files", "-z", "--", f":(literal){place.relative_to(root).as_posix()}", text=False)
+    except GitUnavailable:
+        return False
+    return done.returncode == 0 and bool(done.stdout)
+
+
+def nested_repositories(config: dict, dirty: dict[str, str], held: list[str],
+                        unlisted: Callable[[OSError], object]) -> dict[str, str]:
+    """Each repository inside the project's own in which a held path can cover a file, with its name before a rename.
+
+    `git status` prints such a repository as one name, or not at all when the project ignores it. So each
+    one is looked for, in the folders that a held path reaches and in no other one. `unlisted` is called for
+    a folder that cannot be listed. One that is gone in the meantime holds no work. The other checkouts of
+    the project never count. A linked worktree of a nested repository is left out when the same held path
+    reaches the main checkout of that repository too, and names no place in the worktree.
+    """
+    root, project = repository_root(config), "/" + Path(config["_project_root"]).resolve().as_posix()
+    entries = {held_entry(config, text) for text in held} - {None}
+
+    def relative(place: Path) -> str:
+        return posixpath.relpath("/" + place.as_posix(), project)
+
+    reached = {place: hits for place, hits in repositories_below(root, entries, relative, unlisted).items()
+               if not is_part_of_project(root, place)}
+    mains = {}
+    for place, hits in reached.items():
+        own, shared = git_folders(place)
+        if own == shared:
+            mains[shared] = hits
+    left_out: dict[Path, set[str]] = {}
+    found = {}
+    for place in sorted(reached):  # a folder stands before what lies in it
+        hits = reached[place] - set().union(*(left_out.get(above, set()) for above in place.parents))
+        own, shared = git_folders(place)
+        if own != shared:
+            left_out[place] = {entry for entry in hits & mains.get(shared, set())
+                               if not covers(relative(place), fixed_folder(entry))}
+            hits = hits - left_out[place]
+        if hits:
+            name = place.relative_to(root).as_posix()
+            found[name] = name
+    for name, old in ((name.rstrip("/"), old.rstrip("/")) for name, old in dirty.items() if name != old):
+        if name in found or (is_repository(root / name) and any(reaches(entry, relative(root / old)) for entry in entries)):
+            found[name] = old
+    return found
+
+
+def repositories_below(root: Path, entries: set[str], relative: Callable[[Path], str],
+                       unlisted: Callable[[OSError], object]) -> dict[Path, set[str]]:
+    """Each repository below `root`, also one inside another, with the held paths that reach or cover it.
+
+    `relative` gives the name of a place as the held paths `entries` spell it.
+    """
+    def skipped(error: OSError) -> None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            unlisted(error)
+
+    checkouts, found = project_checkouts(root), {}
+    for text, below, _files in os.walk(root, onerror=skipped):
+        folder, inside = Path(text), []
+        for name in below:
+            place = folder / name
+            try:
+                if name == ".git" or place in checkouts or is_link(place):
+                    continue
+            except OSError as exc:
+                skipped(exc)
+                continue
+            spelled = relative(place)
+            hits = {entry for entry in entries if reaches(entry, spelled)}
+            if hits:
+                inside.append(name)
+            if is_repository(place) and (hits := hits | {entry for entry in entries if covers(entry, spelled)}):
+                found[place] = hits
+        below[:] = inside
+    return found
+
+
+def nested_paths(config: dict, name: str, old: str, warned: Callable[[], object] | None = None) -> dict[str, str]:
+    """`uncommitted_paths` of the nested repository `name`, from the root of the project's repository.
+
+    A repository that could start a command of its own is not asked, and that raises as a git failure does.
+    """
+    place = repository_root(config) / name
+    if reason := own_command(place):
+        raise LoopExit(EXIT_USAGE, reason)
+    inner = uncommitted_paths({"_project_root": str(place)}, warned, nested=True)
+    return {f"{name}/{new}": f"{old}/{before}" for new, before in inner.items()}
+
+
 def held_path_lines(config: dict, held: list[str]) -> list[str]:
     """One line for each uncommitted path that a gate holds, whatever the baseline says about it.
 
-    Without a held path it starts no git process. A git failure gives one `note:` line, because
-    these lines only inform.
+    A file of a nested repository counts as uncommitted when the git of that repository says so. Without a
+    held path it starts no git process. A git failure gives one `note:` line, because these lines only
+    inform. A failure in a nested repository leaves the other lines as they are.
     """
     if not held:
         return []
@@ -1337,8 +1544,23 @@ def held_path_lines(config: dict, held: list[str]) -> list[str]:
         dirty = uncommitted_paths(config)
     except LoopExit as exc:
         return [f"note: the held paths were not checked: {one_line(exc.message)}"]
+    notes = []
+
+    def unlisted(error: OSError) -> None:
+        if not notes:  # one folder is enough to say that the search is not complete
+            notes.append("note: the held paths in nested repositories were not all checked: cannot list the folder "
+                         f"{path_line(state_text(Path(error.filename or repository_root(config))))}: "
+                         f"{one_line(error.strerror)}")
+
+    for name, old in nested_repositories(config, dirty, held, unlisted).items():
+        try:
+            # A name with a slash at its end is one more repository, which stands in the list by itself.
+            dirty = {**dirty, **{new: before for new, before in nested_paths(config, name, old).items()
+                                 if not new.endswith("/")}}
+        except LoopExit as exc:
+            notes.append(f"note: the held paths in {path_line(name)} were not checked: {one_line(exc.message)}")
     return [f"Held path, not committed: {path_line(names[0])}" for names in dirty.items()
-            if is_held_path(config, names, held)]
+            if is_held_path(config, names, held)] + notes
 
 
 def checkout_view(config: dict, folder: Path) -> dict:
@@ -1386,15 +1608,19 @@ def files_below(place: Path) -> set[str]:
     """Each file and each link below a folder, relative to it, without what lies in a `.git`.
 
     A file or a link gives `.` for itself, and a missing path nothing. A nested repository gives the files
-    that its git knows, also a deleted one, and not the ignored ones. All else is walked.
+    that its git knows, also a deleted one, and not the ignored ones. All else is walked. Another checkout
+    of that repository inside it is left out.
     """
     if not os.path.lexists(place):
         return set()
     if is_link(place) or not place.is_dir():
         return {"."}
-    names = files_of_git(place) if os.path.exists(place / ".git") else None
+    repository = os.path.exists(place / ".git")
+    names = files_of_git(place) if repository else None
     found = set()
     for name in walked_files(place) if names is None else names:
+        if repository and is_repository(place / name) and same_repository(place, place / name):
+            continue
         if os.path.isdir(place / name) and not is_link(place / name):  # a repository of its own
             found |= {f"{name}/{tail}" for tail in files_below(place / name)}
         else:
@@ -1406,23 +1632,27 @@ def files_of_git(place: Path) -> set[str] | None:
     """The tracked files of the repository `place` and the untracked ones that it does not ignore, or None.
 
     None stands for a git failure, and also for a message of git, which only warns about a folder that it
-    cannot list. The folder of git is named, so that git never answers for a repository further up. A name
-    that leads through a link gives the link: on Windows, git lists the files behind a junction.
+    cannot list. No command that the repository names is started. A name that leads through a link gives the
+    link: on Windows, git lists the files behind a junction.
     """
     try:
-        done = run_git(place, "--git-dir=.git", "--work-tree=.", "ls-files", "-z", "--cached", "--others",
-                       "--exclude-standard", text=False)
+        done = nested_git(place, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     except GitUnavailable:
         return None
     if done.returncode != 0 or done.stderr:
         return None
     names = {os.fsdecode(name).rstrip("/") for name in done.stdout.split(b"\0") if name}
     try:
-        links = sorted(folder for folder in {above.as_posix() for name in names for above in PurePosixPath(name).parents}
-                       if is_link(place / folder))
+        return set(cut_at_links(place, names).values())
     except OSError:
         return None
-    return {next((link for link in links if name.startswith(f"{link}/")), name) for name in names}
+
+
+def cut_at_links(place: Path, names: set[str]) -> dict[str, str]:
+    """Each name below `place`, with the link that it leads through, or else with itself."""
+    links = sorted(folder for folder in {above.as_posix() for name in names for above in PurePosixPath(name).parents}
+                   if is_link(place / folder))
+    return {name: next((link for link in links if name.startswith(f"{link}/")), name) for name in names}
 
 
 def walked_files(place: Path) -> set[str]:
@@ -1441,10 +1671,45 @@ def walked_files(place: Path) -> set[str]:
             below[:] = [name for name in below if name != ".git" and name not in single]
             found.update((Path(folder) / name).relative_to(place).as_posix() for name in {*files, *single} - {".git"})
     except OSError as exc:
-        raise LoopExit(EXIT_USAGE, f"--here cannot list the folder {state_text(Path(exc.filename or place))}, and held "
-                                   f"work may lie in it: {one_line(exc.strerror)}. Make the folder readable, "
-                                   "then run the command again")
+        raise unlisted_folder(exc, place)
     return found
+
+
+def unlisted_folder(exc: OSError, place: Path) -> LoopExit:
+    """The refusal of `--here` for a folder that cannot be listed. `place` stands for an error without a name."""
+    return LoopExit(EXIT_USAGE, f"--here cannot list the folder {state_text(Path(exc.filename or place))}, and held "
+                                f"work may lie in it: {one_line(exc.strerror)}. Make the folder readable, "
+                                "then run the command again")
+
+
+def uncommitted_below(there: dict, name: str, old: str) -> dict[str, str] | None:
+    """`nested_paths` with the link in place of each name that leads through one, or None when git fails.
+
+    An untracked repository inside this one is left out, because `nested_repositories` names it by itself. After a
+    warning of git, every link counts that git neither tracks nor ignores: on Windows, git prints no
+    junction whose target is missing. A folder that cannot be listed is a refusal of `--here`.
+    """
+    root, warnings = repository_root(there), []
+    try:
+        paths = nested_paths(there, name, old, lambda: warnings.append(name))
+        if warnings:
+            links = {tail for tail in walked_files(root / name) if is_link(root / name / tail)}
+            paths |= {f"{name}/{tail}": f"{old}/{tail}" for tail in unknown_to_git(root / name, links)}
+        stops = cut_at_links(root, {*paths, *paths.values()})
+    except (LoopExit, GitUnavailable, OSError):  # an unlisted folder is refused by the caller, which then walks it again
+        return None
+    return {stops[new]: stops[before] for new, before in paths.items() if not new.endswith("/")}
+
+
+def unknown_to_git(place: Path, names: set[str]) -> set[str]:
+    """Those of `names` that the git of the repository `place` neither tracks nor ignores."""
+    if not names:
+        return names
+    tracked = nested_git(place, "ls-files", "-z", "--cached")
+    ignored = nested_git(place, "check-ignore", "-z", "--stdin", stdin=b"\0".join(map(os.fsencode, names)))
+    if tracked.returncode != 0 or ignored.returncode not in (0, 1):  # 1: it ignores none of them
+        raise GitUnavailable(f"git failed in {place.as_posix()}")
+    return names - {os.fsdecode(name) for done in (tracked, ignored) for name in done.stdout.split(b"\0")}
 
 
 def names_without_git(there: dict, held: list[str]) -> dict[str, str]:
@@ -1470,8 +1735,10 @@ def check_held_work(config: dict, state: dict, path: Path) -> None:
     files, the decision ledgers and the other checkouts of the repository never count. A folder that
     cannot be listed is a refusal too.
 
-    Git prints a nested repository or a submodule as one name, so each file below it is compared, without
-    the ignored ones. When a held path covers only a part of it, only that part counts.
+    Git prints a nested repository or a submodule as one name, or not at all when the project ignores it.
+    When git prints it and a held path covers all of it, each file below it is compared, without the ignored
+    ones. Else its own git says which of its files are uncommitted. All of them count when that git fails, or
+    when the repository could start a command of its own.
     """
     work = Path(work_checkout(config, state, path))
     if same_folder(work, Path(config["_project_root"])):
@@ -1487,13 +1754,26 @@ def check_held_work(config: dict, state: dict, path: Path) -> None:
     except LoopExit:
         names = names_without_git(there, held)
     root, here, prefixes = repository_root(there), repository_root(config), run_file_prefixes(there)
-    main = main_checkout_root(root) or root
-    checkouts = {folder.resolve() for folder in (main, *linked_worktrees(main))}
+    checkouts = project_checkouts(root)
+
+    def unlisted(error: OSError) -> None:
+        raise unlisted_folder(error, root)
+
+    nested = nested_repositories(there, names, held, unlisted)
+    inner: dict[str, str] = {}
+    for name, old in nested.items():
+        paths = uncommitted_below(there, name, old)
+        if paths is None:
+            paths = {f"{name}/{tail}": f"{old}/{tail}" for tail in files_below(root / name) | files_below(here / name)}
+        inner |= paths
     left = set()
-    for names_of_one in names.items():
+    for names_of_one in (names | inner).items():
         if root / names_of_one[0] in checkouts:
             continue
         whole = is_held_path(there, names_of_one, held)
+        name = names_of_one[0].rstrip("/")
+        if is_repository(root / name) and (not whole if name in nested else has_git(root / name)):
+            continue  # `inner` names its uncommitted files, or it is another checkout of a repository that stands there
         places = [place / name for place in (root, here) for name in set(names_of_one)]
         tails = {tail for tail in set().union(*map(files_below, places))
                  if not all(is_missing(place / tail) for place in places)}
@@ -1528,14 +1808,50 @@ def dirty_baseline(config: dict) -> dict[str, str] | None:
 def new_dirty_paths(config: dict, state: dict, *, held: list[str]) -> list[str]:
     """Dirty paths that are new since the baseline, or whose bytes changed since it.
 
-    The run state files, the loop run files, the decision ledgers and the held paths never count.
-    Raises on a git failure.
+    The run state files, the loop run files, the decision ledgers and the held paths never count, and
+    neither does a nested repository whose only change is held work. Raises on a git failure.
     """
     baseline = state.get("git_baseline") or {}
     prefixes = run_file_prefixes(config)
     return [rel for rel, old in uncommitted_paths(config).items()
             if not rel.startswith(prefixes) and not is_held_path(config, (rel, old), held)
-            and not in_baseline(config, baseline, rel)]
+            and not in_baseline(config, baseline, rel) and not (held and only_held_work(config, (rel, old), held))]
+
+
+def only_held_work(config: dict, names: tuple[str, str], held: list[str]) -> bool:
+    """Whether a path of `git status` is a nested repository with uncommitted files that are all held.
+
+    A submodule with another commit than the project records has one more change, so it is a no. A git
+    failure is a no too.
+    """
+    if not is_repository(repository_root(config) / names[0].rstrip("/")):
+        return False
+    try:
+        if not names[0].endswith("/") and names[0] in (  # git ends the name of an untracked repository with a slash
+                uncommitted_paths(config, options=("--ignore-submodules=dirty",))):
+            return False
+        inner = work_below(config, *(name.rstrip("/") for name in names))
+    except (LoopExit, GitUnavailable, OSError):
+        return False
+    return bool(inner) and all(is_held_path(config, pair, held) for pair in inner.items())
+
+
+def work_below(config: dict, name: str, old: str) -> dict[str, str]:
+    """`nested_paths` with the files of each repository inside `name` in place of that repository.
+
+    One without an uncommitted file stands with its own name when it is untracked. Another checkout of the
+    repository `name` is no change of it. Raises on a git failure.
+    """
+    place, found = repository_root(config) / name, {}
+    inside = [(f"{name}/{part}", f"{old}/{part}", {}) for part in submodules(place)]
+    for new, before in nested_paths(config, name, old).items():
+        if not new.endswith("/"):
+            found[new] = before
+        elif not same_repository(place, repository_root(config) / new):
+            inside.append((new.rstrip("/"), before.rstrip("/"), {new: before}))
+    for new, before, without in inside:
+        found |= work_below(config, new, before) or without
+    return found
 
 
 def in_baseline(config: dict, baseline: dict, rel: str) -> bool:
@@ -2497,16 +2813,18 @@ class GitUnavailable(Exception):
     """A git call that could not start or did not finish in time."""
 
 
-def run_git(repo: Path, *args: str, text: bool = True) -> subprocess.CompletedProcess:
+def run_git(repo: Path, *args: str, text: bool = True, env: dict[str, str] | None = None,
+            stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """One git call in `repo`, with no credential prompt and a timeout. Without `text`, its output is bytes.
 
+    `env` holds more variables of the environment. `stdin` goes with a call without `text`.
     Raises GitUnavailable when git cannot start or outlives GIT_TIMEOUT_SECONDS.
     """
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", **(env or {})}
     try:
         return subprocess.run([*GIT_COMMAND, "-C", str(repo), *args], capture_output=True,
                               encoding="utf-8" if text else None, errors="replace" if text else None, check=False,
-                              env=env, timeout=GIT_TIMEOUT_SECONDS)
+                              env=env, input=stdin, timeout=GIT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         raise GitUnavailable(f"git {args[0]} timed out after {GIT_TIMEOUT_SECONDS} s")
     except OSError as exc:
