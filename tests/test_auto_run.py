@@ -1428,6 +1428,13 @@ class SessionCapTests(_AutoRunBase):
                 code, _lines, payload = self.from_worktree(worktree_config, "--enter", "--run", str(state))
                 self.assertEqual((code, payload.get("stop")), (1, "session-cap-reached"), payload)
                 self.assertIn(auto_run.state_text(self.p.config_path), payload["error"])
+                # The worktree's own config sets no cap for this run, so a changed cap there is no person's edit.
+                loaded = config_loader.load_config(config_path=worktree_config)
+                dirty = auto_run.new_dirty_paths(loaded, {"git_baseline": {}})
+                self.assertIn("planwise/config.yaml", dirty)
+                self.assertIsNone(auto_run.cap_edit_path(loaded, {
+                    "git_baseline": {"planwise/config.yaml": "x"},
+                    "config_baseline": auto_run.config_digest(loaded)}, state, dirty))
                 self.p.config_path.write_text(f"{head}context:\n{LAND_KEY_OFF}{off}", encoding="utf-8")
                 worktree_config.write_text(f"{head}context:\n{LAND_KEY_OFF}{on}", encoding="utf-8")
                 _code, lines, _payload = self.from_worktree(worktree_config, "--status", "--run", str(state))

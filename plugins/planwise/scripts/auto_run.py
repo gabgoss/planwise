@@ -767,10 +767,13 @@ def new_dirty_paths(config: dict, state: dict) -> list[str]:
 def cap_edit_path(config: dict, state: dict, path: Path, dirty: list[str]) -> str | None:
     """The path of config.yaml in `dirty` when only the session cap changed there, else None.
 
-    Only the checkout that holds the run's state file counts. The run reads no cap from another
-    checkout's config, so a person changes the cap here, and a change there is a backlog item's.
+    Only the config that the run reads its cap from counts, because a person changes the cap there.
+    The same change in the config of another checkout is a backlog item's.
     """
-    if not dirty or path.resolve().parent != runs_dir_of(config).resolve():
+    try:
+        if not dirty or run_config(config, path)["_config_path"] != config["_config_path"]:
+            return None
+    except LoopExit:  # no cap can be read, so nothing shows that the change is a person's
         return None
     # git names each path from the repository root, and a project can be a folder below it.
     prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip()
