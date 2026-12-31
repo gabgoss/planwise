@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import yaml_fallback
@@ -111,6 +112,27 @@ def _is_config_here(candidate: Path) -> bool:
         return False
 
 
+def configs_at(folder: Path) -> Iterator[Path]:
+    """Every planwise config.yaml of one level: the folder's own, then those one level down by name."""
+    candidate = folder / "config.yaml"
+    if _is_config_here(candidate):
+        yield candidate
+    # One level down (e.g., planwise/config.yaml). Test for the config file and not for the
+    # folder: a parent such as the system temp folder can hold tens of thousands of entries,
+    # and each file system call is paid once per entry. The sort then covers only the hits.
+    # `os.path.isfile` answers False for a folder this user may not enter.
+    try:
+        with os.scandir(folder) as entries:
+            hits = [
+                folder / entry.name / "config.yaml" for entry in entries
+                if not entry.name.startswith(".")
+                and os.path.isfile(os.path.join(entry.path, "config.yaml"))
+            ]
+    except OSError:
+        hits = []
+    yield from (candidate for candidate in sorted(hits) if _is_config_here(candidate))
+
+
 def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | None:
     """Walk upward from start_path to find this project's config.yaml.
 
@@ -133,26 +155,9 @@ def find_config_upward(start_path: Path, stop_at: Path | None = None) -> Path | 
     current = start_path.resolve()
     stop = stop_at.resolve() if stop_at is not None else None
     while True:
-        # Direct check
-        candidate = current / "config.yaml"
-        if _is_config_here(candidate):
-            return candidate
-        # One level down (e.g., planwise/config.yaml). Test for the config file and not for the
-        # folder: a parent such as the system temp folder can hold tens of thousands of entries,
-        # and each file system call is paid once per entry. The sort then covers only the hits.
-        # `os.path.isfile` answers False for a folder this user may not enter.
-        try:
-            with os.scandir(current) as entries:
-                hits = [
-                    current / entry.name / "config.yaml" for entry in entries
-                    if not entry.name.startswith(".")
-                    and os.path.isfile(os.path.join(entry.path, "config.yaml"))
-                ]
-        except OSError:
-            hits = []
-        for candidate in sorted(hits):
-            if _is_config_here(candidate):
-                return candidate
+        found = next(configs_at(current), None)
+        if found is not None:
+            return found
         if current == stop or (current / ".git").exists() or current == current.parent:
             return None
         current = current.parent

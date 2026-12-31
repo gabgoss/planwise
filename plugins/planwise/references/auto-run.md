@@ -189,7 +189,7 @@ The script also refuses five cases that are not stops of the run:
 | A filed item does not name its session | `filed-item-names-no-session` | `--boundary`, exit 1 |
 | The loop child failed for another reason | `loop-start-failed` | `--boundary`, exit 1 |
 | An open run exists for the plan | `open-run-exists` | `--init`, exit 1, no state written |
-| Uncommitted paths after a backlog phase | `backlog-phase-uncommitted` | `--enter`, exit 4, no state written |
+| Uncommitted paths after a backlog phase, `config.yaml` excepted, because a person may change the session cap there | `backlog-phase-uncommitted` | `--enter`, exit 4, no state written |
 
 `--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. A halted loop item takes the default Skip, and the run continues.
 

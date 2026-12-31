@@ -1463,6 +1463,37 @@ class SessionCapTests(_AutoRunBase):
         self.assertTrue(any("sessions entered 1 of 1" in line for line in _lines), _lines)
         self.assertEqual(first.state(run)["caps"]["source"], "config")
 
+    def test_a_session_the_run_already_entered_reads_no_cap(self):
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 1\n")
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "INCOMPLETE")[0], 0)
+        with mock.patch.object(auto_run, "session_cap", side_effect=AssertionError("the cap was read")):
+            code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload["session"], payload["attempt"]), (0, S1, 2), payload)
+
+    def test_plans_elsewhere_in_the_same_checkout_and_a_sample_config_beside_the_project(self):
+        base = self.tmp / "mono"
+        (base / ".git").mkdir(parents=True)
+        config = base / "app" / "planwise" / "config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text("project:\n  name: App\n  plans_dir: ../../plans\ncontext:\n  auto_run_max_sessions: 7\n",
+                          encoding="utf-8")
+        loaded = config_loader.load_config(config_path=config)
+        run_file = base / "plans" / "Plan-Runs" / "x.json"
+        with mock.patch.object(auto_run, "main_checkout_root", side_effect=AssertionError("the main config was read")):
+            self.assertIs(auto_run.run_config(loaded, run_file), loaded)
+        # The same shape one level up: `demo` sorts before `planwise` and holds a sample config.
+        other = self.tmp / "other"
+        (other / ".git").mkdir(parents=True)
+        for name, plans in (("demo", "Plans"), ("planwise", "../docs")):
+            (other / name).mkdir()
+            (other / name / "config.yaml").write_text(
+                f"project:\n  name: {name}\n  plans_dir: {plans}\ncontext:\n  auto_run_max_sessions: 7\n",
+                encoding="utf-8")
+        found = auto_run.run_config(loaded, other / "docs" / "Plan-Runs" / "x.json")
+        self.assertEqual(found["_config_path"], (other / "planwise" / "config.yaml").resolve())
+
     def test_a_run_that_started_in_a_linked_worktree_follows_the_config_there(self):
         self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
         self.p.two_session_plan()
@@ -1526,9 +1557,16 @@ class SessionCapTests(_AutoRunBase):
                                             "--candidates-file", str(self.p.candidates("one")))
         self.assertEqual((code, payload["phase"]), (0, "backlog"), payload)
         self.p.finish_loop(self.p.state(run)["current"]["loop_run"], {"003": "COMPLETE"})
-        self.p.git_commit_all("planwise/config.yaml")
+        # The person changes the config again while the loop works, beside one path the loop left.
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
+        self.p.git_commit_all("planwise/config.yaml", "left.txt")
+        (self.p.root / "left.txt").write_text("the loop's own work\n", encoding="utf-8")
         code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload.get("paths")), (4, ["left.txt"]), payload)
+        self.p.git_commit_all("planwise/config.yaml")
+        code, lines, payload = self.p.auto("--enter", "--run", run)
         self.assertEqual(code, 0, payload)
+        self.assertTrue(any(line.startswith("planwise/config.yaml changed during") for line in lines), lines)
 
     def test_a_flag_below_one_is_refused_with_no_write(self):
         self.p.two_session_plan()

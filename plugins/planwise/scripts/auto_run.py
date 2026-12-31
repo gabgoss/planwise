@@ -78,7 +78,7 @@ from backlog_loop import (
 from backlog_questions import QuestionError, answer_question, unanswered_questions
 from config_loader import (
     CONFIG_READ_ERRORS,
-    find_config_upward,
+    configs_at,
     get_auto_run_land,
     get_auto_run_questions,
     get_auto_run_session_cap,
@@ -341,7 +341,7 @@ def run_config(config: dict, path: Path) -> dict:
     """
     folder = path.resolve().parent
     holds = folder == runs_dir_of(config).resolve()
-    if holds and folder.is_relative_to(Path(config["_project_root"]).resolve()):
+    if holds and folder.is_relative_to(checkout_root(Path(config["_project_root"]).resolve())):
         return config
     own = Path(config["_config_path"])
     main_root = main_checkout_root(own.parent)
@@ -362,15 +362,18 @@ def run_config(config: dict, path: Path) -> dict:
     raise LoopExit(EXIT_USAGE, f"{reason}. Repair it, or add {SESSION_FLAG} <n> to set the session cap of this run")
 
 
-def configs_above(folder: Path) -> Iterator[Path]:
-    """The planwise config of each level from `folder` up to the checkout root, nearest first.
+def checkout_root(folder: Path) -> Path:
+    """The nearest folder at or above `folder` that holds a `.git`, or `folder` outside git."""
+    return next((level for level in (folder, *folder.parents) if (level / ".git").exists()), folder)
 
-    A plan folder can hold a config of its own, so the nearest one need not be the project's.
+
+def configs_above(folder: Path) -> Iterator[Path]:
+    """Every planwise config of each level from `folder` up to the checkout root, nearest first.
+
+    A plan folder or a sample folder can hold a config too, so the first one need not be the project's.
     """
     for level in (folder, *folder.parents):
-        hit = find_config_upward(level, stop_at=level)
-        if hit is not None:
-            yield hit
+        yield from configs_at(level)
         if (level / ".git").exists():
             return
 
@@ -717,12 +720,15 @@ def dirty_baseline(config: dict) -> dict[str, str] | None:
 def new_dirty_paths(config: dict, state: dict) -> list[str]:
     """Dirty paths that are new since the baseline, or whose bytes changed since it.
 
-    The run state files and the loop run files never count. Raises on a git failure.
+    The run state files and the loop run files never count. Neither does config.yaml: a person
+    may raise the session cap there while the run goes on, and the run must not commit that.
+    Raises on a git failure.
     """
     baseline = state.get("git_baseline") or {}
     prefixes = run_file_prefixes(config)
+    own_config = rel_text(config, Path(config["_config_path"]))
     return [rel for rel in uncommitted_paths(config)
-            if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
+            if not rel.startswith(prefixes) and rel != own_config and baseline.get(rel) != path_digest(config, rel)]
 
 
 def require_master(config: dict, state: dict) -> Path:
@@ -917,6 +923,11 @@ def cmd_enter(args, config: dict) -> int:
             emit(lines, {**base_payload(state, path), "error": REFUSE_UNCOMMITTED, "paths": dirty})
             return EXIT_UNCOMMITTED
         notes = reconcile_loop(config, state)
+        own_config = rel_text(config, Path(config["_config_path"]))
+        if own_config in uncommitted_paths(config) and (
+                state["git_baseline"].get(own_config) != path_digest(config, own_config)):
+            notes.append(f"{own_config} changed during the backlog phase and stays uncommitted: a person's edit is "
+                         "theirs to commit")
     if state["phase"] == "stopped":
         notes.append(f"resuming after stop {(state.get('stop') or {}).get('reason')}")
         state["stop"] = None
@@ -960,12 +971,13 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_NEXT_UNSCAFFOLDED, head)
         session = session_id_of(orchestration) or orchestration.stem
         resume = session in state["sessions"]
-        cap, cap_source = session_cap(config, state, path)
-        if "source" not in state["caps"] and state["caps"].get("max_sessions") != cap:
+        # A session that the run already entered is no new one, so no cap applies and none is read.
+        cap, cap_source = (None, "") if resume else session_cap(config, state, path)
+        if not resume and "source" not in state["caps"] and state["caps"].get("max_sessions") != cap:
             notes.append(f"Session cap: {'off' if cap is None else cap} ({cap_source}). This run file of an older "
                          f"version holds {state['caps'].get('max_sessions')}, its default. "
                          f"{SESSION_FLAG} <n> on the resume command sets another cap")
-        if not resume and cap is not None and len(state["sessions"]) >= cap:
+        if cap is not None and len(state["sessions"]) >= cap:
             raise AutoRunStop(STOP_SESSION_CAP, session_cap_detail(
                 config, path, len(state["sessions"]), cap, cap_source))
     except AutoRunStop as stop:
