@@ -86,6 +86,7 @@ from token_saver_scan import (
     resolve_noted_path,
     unresolved_reason,
 )
+from token_saver_typed import TypedSizes
 
 # ---------------------------------------------------------------------------
 # Write-back (--write-estimates)
@@ -268,11 +269,13 @@ class _FileCache(dict):
     stand in for the disk copy, which predates the run's edits. `sized`
     collects every resolved path whose size a price read. `spans` maps each span
     read, as (reader, path, its other arguments), to what it returned.
+    `typed` is the `TypedSizes` of the run.
     """
 
-    def __init__(self, held: dict[Path, bytes] | None = None):
+    def __init__(self, held: dict[Path, bytes] | None = None, typed=None):
         super().__init__()
         self.held = held or {}
+        self.typed = typed and typed.hold(self.held)
         self.sized: set[Path] = set()
         self.spans: dict[tuple, object] = {}
 
@@ -459,8 +462,11 @@ def price_row(
     `own_bytes` is the encoded size of the task file's in-memory text. A
     whole-file row that resolves to the task file itself takes that size, not
     the size on disk, because the disk copy predates this run's edits.
+    In a session with a fields copy `TypedSizes` prices the row first: a part, and a
+    file that an earlier task still writes at its planned size. No copy: no such price.
     """
     cache = cache if cache is not None else _FileCache()
+    cache.typed = cache.typed or TypedSizes(project_root).hold(cache.held)
     raw = cell.replace("`", "").replace("**", "").strip().strip("<>").strip()
     if not raw:
         return {"priced": False, "reason": "empty File cell"}
@@ -484,6 +490,12 @@ def price_row(
     span = None
     m = _LINES_SPAN_RE.match(raw)
     s = _SECTION_SPAN_RE.match(raw) if not m else None
+    try:
+        price = cache.typed.price(cell, task_path, model, cache)
+    except ValueError as exc:
+        return {"priced": False, "reason": str(exc)}
+    if price and (price["priced"] or not (m or s)):
+        return price
     if (m or s) and (reason := _path_group_reason((m or s).group("path"))):
         return {"priced": False, "reason": reason}
     if m:
@@ -913,8 +925,8 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
                       _fmt_kib(price["bytes"]), f"row {n} KiB")
             _set_cell(buf, report, task_path, row_idx, tok_idx, cells,
                       _fmt_k(price["tokens"]), f"row {n} ~Tokens")
-            # A measured row is no estimate, wherever the resolver found its file.
-            if role_idx is not None and " ".join(cells[role_idx].split()) == f"READ {PLAN_TIME_FLAG}":
+            # A measured row is no estimate, wherever the resolver found its file. A planned size stays one.
+            if role_idx is not None and not price.get("planned") and " ".join(cells[role_idx].split()) == f"READ {PLAN_TIME_FLAG}":
                 _set_cell(buf, report, task_path, row_idx, role_idx, cells, "READ", f"row {n} Role")
             if price["span"]:
                 report["spans"].append({"file": where, "row": n,
@@ -991,13 +1003,14 @@ def write_estimates(
     reported as unreadable, because a later run may move the rows that cite it.
     """
     stamp = (today or datetime.now().astimezone().date()).isoformat()
+    typed = TypedSizes(project_root)
     held: dict[Path, bytes] = {}
     original: dict[Path, bytes] = {}
     for _ in range(_SELF_ROW_PASSES):
         report = {"plan": str(plan_root), "dry_run": dry_run, "tasks": [str(p) for p in task_paths],
                   "changes": [], "left": [], "spans": [], "shares": [], "unreadable": [], "roles": [],
                   "written": [], "errors": []}
-        buf, cache = _Buffers(), _FileCache(held)
+        buf, cache = _Buffers(), _FileCache(held, typed)
         _write_pass(buf, report, task_paths, plan_root, project_root, cache, stamp)
         new = {p.resolve(): "\n".join(buf.lines[p]).encode("utf-8") for p in buf.changed()}
         original.update((p.resolve(), text.encode("utf-8")) for p, text in buf.original.items())
@@ -1061,6 +1074,10 @@ def _write_pass(buf: _Buffers, report: dict, task_paths: list[Path], plan_root: 
     by_session: dict[Path, list[tuple[str, str, str]]] = {}
     try:
         for task_path in task_paths:
+            try:
+                cache.typed.check(task_path)
+            except ValueError as exc:
+                raise _Undecodable(str(task_path.parent), str(exc)) from None
             total = _write_task(buf, report, task_path, plan_root, project_root, cache,
                                 stamp)
             if total is not None:
@@ -1074,7 +1091,7 @@ def _write_pass(buf: _Buffers, report: dict, task_paths: list[Path], plan_root: 
                 continue
             total_text = _write_orchestration(buf, report, orch, totals)
             roll_window(buf, report, orch,
-                        lambda orch=orch: _write_session_surface(buf, report, orch, plan_root, project_root, cache))
+                        lambda orch=orch: _write_session_surface(buf, report, orch, plan_root, project_root, cache), cache)
             if total_text is None:
                 continue
             sprint_plan = _one_file(session_dir.parent, "*Sprint-Plan*.md", report,

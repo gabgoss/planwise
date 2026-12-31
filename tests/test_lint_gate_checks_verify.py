@@ -147,6 +147,89 @@ class TestCheck32FileProducingTaskWithoutSizeGate(unittest.TestCase):
         )
         self.assertEqual(_lint(32, QUIET, extra=extra), [])
 
+    def test_a_measured_size_gate_in_the_after_block_counts(self):
+        out = "Outputs/X-Summary.md"
+        for command in (
+            f"wc -c < {out}   # expect at most 40000",
+            f"wc -l {out}   # expect at most 300 lines",
+            f"cat {out} | wc -c   # expect below 40000",
+            f"wc -lc '{out}'   # runner. pre-edit: file absent (2030-01-15) -> expect at most 300 and 9000",
+            f'test "$(wc -c < {out})" -le 9000',
+            f'test "$(wc -c < "./{out}")" -le 9000   # runner',
+            f"[ $(wc --bytes < {out}) -lt 9000 ]",
+            f"wc -c {out} | awk '$1 > 9000 {{exit 1}}'",
+            f"python -B {{plugin_root}}/scripts/measure_files.py {out} --md",
+            'wc -c < "$OUT"   # expect at most 40000',
+            'wc -c < "$DIR/X-Summary.md"   # expect at most 40000',
+            "wc -c < X-Summary.md   # expect at most 40000",
+            "wc -c Outputs/*.md   # expect at most 40000 each",
+            "python measure_files.py Outputs/",
+            "wc -c < Outputs\\X-Summary.md   # expect at most 40000",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(_lint(32, [command], extra=self.BAD), [])
+        for lines in ([f"wc -c < {out}", "# expect at most 40000"], [f'test "$(wc -c < {out})" \\', "  -le 9000"]):
+            with self.subTest(lines=lines):
+                self.assertEqual(_lint(32, lines, extra=self.BAD), [])
+                self.assertEqual(_lint(32, lines, extra=self.BAD, newline="\r\n"), [])
+
+    def test_what_measures_no_size_of_the_output_is_no_gate(self):
+        out = "Outputs/X-Summary.md"
+        for command in (
+            f"wc -c < {out}",
+            f"wc -c < {out}   # runner, 2030-01-15, expect a small file, exit 0",
+            f"wc -c {out} 2>/dev/null | head -1",
+            f"wc -w {out}   # expect at most 900",
+            f"grep -c Rows {out} | wc -l   # expect 1",
+            f"grep Rows {out} | wc -l   # expect 3",
+            "wc -c < Outputs/Other.md   # expect at most 40000",
+            "wc -c < Outputs/Old-X-Summary.md   # expect at most 40000",
+            "wc -c < Drafts/X-Summary.md   # expect at most 40000",
+            "python measure_files.py src/rows.py",
+            f"grep -c measure_files.py {out}   # expect 1",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(len(_lint(32, [command], extra=self.BAD)), 1)
+
+    def test_a_size_reading_of_the_before_block_is_no_gate(self):
+        self.assertEqual(len(_lint(32, QUIET, extra=self.BAD, before_lines=["wc -c < Outputs/X-Summary.md   # 40000"])), 1)
+
+    def test_a_criterion_counts_for_the_output_that_it_names(self):
+        for text, found in (
+            ("`wc -c < Outputs/X-Summary.md` is at most 40000", 0),
+            ("`wc -c` on `Outputs/X-Summary.md` prints a figure\n  under 40,000", 0),
+            ("`wc -c` on the record prints a figure under 30000", 0),
+            ("`measure_files.py` reports level OK", 0),
+            ("`measure_files.py` on `Outputs/X-Summary.md` reports level OK", 0),
+            ("The summary stays in its token budget (per `references/size-rules.md` section 2)", 0),
+            ("The summary stays in its token budget (`references/size-rules.md` \u00a72)", 0),
+            ("`measure_files.py` on `Outputs/Other.md` reports level OK", 1),
+            ("`wc -c < Outputs/Other.md` is at most 40000", 1),
+            ("`wc -c` on `Outputs/X-Summary.md` stays small", 1),
+            ("Done\n\nThe `wc -l` range is 3 to 5 lines around the body, and `wc -l {Report}.md` prints it", 1),
+            ("`grep -c Rows Outputs/X-Summary.md | wc -l` prints 1", 1),
+        ):
+            with self.subTest(text=text):
+                extra = self.HEAD + f"## Success Criteria\n\n- [ ] {text}\n- [ ] Done\n\n"
+                self.assertEqual(len(_lint(32, QUIET, extra=extra)), found)
+
+    def test_each_output_needs_a_gate_and_the_message_names_the_one_without(self):
+        head = "**Output:** `Outputs/report.md` (create), `./docs/old-report.md`, `src/rows.py`, and `docs/my notes.md`\n\n## Expected Output\n\n- two\n\n"
+        rows = {"report.md": ["old-report.md", "my notes.md"], "docs/old-report.md": ["Outputs/report.md", "my notes.md"],
+                "'docs/my notes.md'": ["Outputs/report.md", "old-report.md"]}
+        for gated, missing in rows.items():
+            with self.subTest(gated=gated):
+                findings = _lint(32, [f"wc -c < {gated}   # expect at most 9000"], extra=head)
+                self.assertEqual(len(findings), 1)
+                named = findings[0]["message"].partition(": ")[2].partition(". ")[0]
+                self.assertEqual([name.strip("`").endswith(want) for name, want in zip(named.split(", "), missing, strict=True)], [True, True], named)
+        self.assertEqual(_lint(32, ["measure_files.py Outputs/report.md docs/old-report.md 'docs/my notes.md'"], extra=head), [])
+
+    def test_a_path_with_a_slot_meets_the_path_that_fills_it(self):
+        head = "**Output:** `Outputs/{Topic}-Notes.md`\n\n## Expected Output\n\n- the notes\n\n"
+        self.assertEqual(_lint(32, ["wc -c < Outputs/Rows-Notes.md   # expect at most 9000"], extra=head), [])
+        self.assertEqual(len(_lint(32, ["wc -c < Outputs/Rows.md   # expect at most 9000"], extra=head)), 1)
+
 
 class TestCheck33WriterCommandWithoutScratchTarget(unittest.TestCase):
     def test_bad_fixer_on_live_tree(self):

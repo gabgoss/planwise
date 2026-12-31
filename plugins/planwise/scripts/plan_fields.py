@@ -45,6 +45,7 @@ Functions:
 * `session_copy(spec, session, root=None)`: the text of the fields copy of one session of the merged spec. Each output has `readers`, the
   tests and scripts below `root` that `readers` of `impact_search.py` finds. `sizes` lists each place of `{size:}`, when there is one.
 * `read_copy(session_dir)`: the parsed fields copy of a session folder, or None.
+* `spec_from_copies(plan_dir, notes=None)`: the merged spec that the fields copies of a plan came from, or None without a copy. `plan_copies.py` holds it.
 
 A build makes one empty dict and gives it as `shared` to `lint_spec` of `scaffold_plan.py`, `resolve`, `edges` and `to_core`. The first search for the readers of an edited file
 writes its index and its results into the dict, and the later calls read them there. Take a new dict when a file of the project has changed.
@@ -72,6 +73,10 @@ from pathlib import Path
 
 from plan_conditions import (
     conditions,  # noqa: F401  -- offered to the callers of this module
+)
+from plan_copies import (
+    copies_of,
+    spec_from_copies,  # noqa: F401  -- offered to the callers of this module
 )
 
 # The keys that the author of a session types, by the kind of object. Every other key of a task or an output is the planner's.
@@ -418,8 +423,7 @@ def session_copy(spec, session, *, root=None):
 
 def read_copy(session_dir):
     """The parsed fields copy of a session folder, or None. A copy that is no JSON raises ValueError."""
-    folder = Path(session_dir)
-    found = sorted(folder.glob("*-S*-*-Fields.json")) if folder.is_dir() else []
+    found = copies_of(session_dir)
     return json.loads(found[0].read_bytes().decode("utf-8")) if found else None
 
 

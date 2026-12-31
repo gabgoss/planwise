@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The one list of checks on a plan of version 2, and the command that runs them.
+"""The one list of checks on a built plan, and the command that runs them. Most checks bind the sessions of version 2.
 
     plan_checks.py --plan <folder> [--bodies-dir <folder>] [--session S01-02 ...] [--at <moment>]
     plan_checks.py --paid-patterns [--plan <folder> --task <task id>]
@@ -17,8 +17,8 @@ Exit codes: 0 no error is open, 1 an error is open, 2 the call is wrong or the p
 Functions:
 
 * `run_checks(plan_dir, *, project_root, bodies_dir=None, sessions=None, at="build", notes=None)`: the list of findings. `plan_dir` is a
-  folder, or a mapping from the path of a plan file to its text. `notes` receives what no finding says: the sessions of version 1 and the
-  checks that did not run. A plan that cannot be read raises `PlanError`.
+  folder, or a mapping from the path of a plan file to its text. `notes` receives what no finding says: the sessions of version 1, which
+  only a check of that version reads, and the checks that did not run. A plan that cannot be read raises `PlanError`.
 * `finding(...)`: a finding with the six keys of `make_finding`, and `field` and `session`.
 
 An entry of `CHECKS` is a dict, so another script can define one and import nothing from here:
@@ -38,6 +38,9 @@ The checks of this file:
 * growth-cap: each file and task over its limit has a decision, by the rule `limits` of `plan_limit_rules.py`, and each built plan file that a runner reads
   stays under the limits of one read. A message opens with `warn:` above 95 percent of the first limit and with `hard:` above the second one.
   For a plan file `warn:` is a warning. Each other finding is an error.
+* verify-callout: a task file of a session of version 1 whose task writes code, a notebook or a migration has a `[!verify]` callout with a Before
+  and an After part, and a command for each of its file types. It calls `run` of `lint_task_file_structure.py`.
+* loose-command: a command in a step text or in an authored part of a task file stands in a run or a check of the task, by `typed_gates.py`.
 
 What it cannot see: a plan of version 2 in which no session has a fields copy. It reads as a plan of version 1.
 """
@@ -453,6 +456,37 @@ def _growth_cap(plan):
             yield plan.finding(f"{found[0]}: {found[1]}", severity=SEVERITY_WARNING if found[0] == "warn" else None, file=plan.tree.shown(name), session=folders.get(folder, ""))
 
 
+# ---- verify-callout
+
+def _verify_callout(plan):
+    """The task files of version 1 without a callout, a part of it, or a command for one of their file types."""
+    from lint_task_file_structure import run
+    for row in run(plan.tree.folder or plan.tree.texts, project_root=plan.root):
+        if row["session"] in plan.old:
+            yield {**row, "check": plan.check["id"]}
+
+
+# ---- loose-command
+
+def _loose_command(plan):
+    """The commands that a text of a task holds, and none of its runs and checks."""
+    from typed_gates import loose_commands
+    files = {}
+    for session in plan.sessions:
+        for name in plan.tree.names:
+            if posixpath.dirname(name) == session.folder and (found := TASK_FILE_RE.fullmatch(posixpath.basename(name))):
+                files.setdefault((session.id, int(found[1])), name)
+    for where, up, task in plan.tasks:
+        session = plan.session_of(up)
+        name = files.get((session, task.get("number")))
+        for loose in loose_commands(up, plan.tree.text(name) if name else ""):
+            in_step = loose.step is not None
+            place = plan.place(session, task["steps"][loose.step]["text"]) if in_step else {"file": plan.tree.shown(name), "line": loose.line}
+            yield plan.finding(f"{plan.task_id(up)}: only a text holds the command `{loose.command}`, and no run and no check of the task. If the runner has to run it, type it in "
+                               "`runs` of its step or as a check. If the text only names it, take it out of the code marks", command=loose.command,
+                               field=f"{short(where)}.steps[{loose.step}].text" if in_step else "", session=session, **place)
+
+
 # ---- the list
 
 def _sample(*tasks, facts=(), items=(), listed="ABC-S01-01-Recovery.md"):
@@ -484,6 +518,11 @@ def _with_master(rows):
     return {**sample, "tree": {**sample["tree"], "ABC-Master-Plan.md": "# One\n\n## Rows\n\n" + "A row.\n" * rows}}
 
 
+def _old_task(output):
+    """A plan of version 1 with one task that types no command."""
+    return {"tree": {f"{SAMPLE_FOLDER}/ABC-S01-01-01-Sonnet-One.md": f"# One\n\n**Task ID:** ABC-S01-01-01\n**Output:** `{output}`\n\n## Verification Commands\n\nNone.\n"}}
+
+
 CHECKS = (
     {"id": "doubles", "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_ERROR, "run": _doubles,
      "bad": _sample({}, facts=(_counted("rows", "wc -l docs/rows.md"), _counted("S01-01.size", "wc  -l 'docs/rows.md'"))),
@@ -497,6 +536,11 @@ CHECKS = (
     {"id": "growth-cap", "versions": (2,), "moments": ("lint", "build", "dispatch"), "severity": SEVERITY_ERROR, "run": _growth_cap,
      "bad": _with_master(9_000), "good": _with_master(90)},
     *plan_spend_checks.CHECKS,
+    {"id": "verify-callout", "versions": (1,), "moments": ("lint", "build", "review"), "severity": SEVERITY_WARNING, "run": _verify_callout,
+     "bad": _old_task("tools/rows.py"), "good": _old_task("docs/rows.md")},
+    {"id": "loose-command", "versions": (2,), "moments": ("lint", "build", "review"), "severity": SEVERITY_WARNING, "run": _loose_command,
+     "bad": _sample({"steps": [{"text": "Run `python tools/gen.py --check`."}]}),
+     "good": _sample({"steps": [{"text": "Run `python tools/gen.py --check`.", "runs": [{"command": "python tools/gen.py  --check"}]}]})},
 )
 
 
@@ -510,7 +554,8 @@ def run_checks(plan_dir, *, project_root, bodies_dir=None, sessions=None, at="bu
     plan = Plan(plan_dir, root, bodies_dir, set(sessions) if sessions else None, at)
     if plan.old:
         notes.append(f"{_count(len(plan.old), 'session')} of version 1 left out: {', '.join(plan.old)}")
-    here = [check for check in CHECKS if at in check["moments"] and 2 in check["versions"]] if plan.sessions else []
+    versions = {number for number, sessions in ((1, plan.old), (2, plan.sessions)) if sessions}
+    here = [check for check in CHECKS if at in check["moments"] and versions & set(check["versions"])]
     skipped = [check["id"] for check in here if check.get("reads_notes") and bodies_dir is None]
     if skipped:
         notes.append(f"no bodies folder was given, so these checks did not run: {', '.join(skipped)}")
@@ -559,7 +604,7 @@ def _paid_lines(plan, task_id):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the checks on a built plan of version 2.")
+    parser = argparse.ArgumentParser(description="Run the checks on a built plan.")
     parser.add_argument("--plan", metavar="FOLDER", help="the folder that holds the Sprint-NN-* folders")
     parser.add_argument("--bodies-dir", metavar="DIR", help="the folder with the bodies files and the plan notes")
     parser.add_argument("--session", metavar="SXX-YY", action="append", type=_session_name, help="report only this session; it can stand several times")

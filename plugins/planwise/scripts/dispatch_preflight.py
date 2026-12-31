@@ -10,21 +10,12 @@ when it lists a difference, and 2 on unreadable or missing input.
     Pass ``--running none``, or omit ``--running``, when no other task is
     running, and the check reports ``disjoint``. ``none`` is the empty-set token.
     It is accepted only as the sole value, and ``none`` beside a path exits 2.
-    A candidate task's ``**Output:**`` paths are compared with a running task's.
-    Two paths meet when equal or when one ends with the other on a
-    path-component boundary. A folder path, one with a trailing slash, also meets
-    the files under it, except an ``Outputs/`` folder. Each candidate path that meets a running path is
-    listed per running task. ``write_targets`` reads the paths: every
-    path-shaped word of each code span, so a conditional split pair written
-    inside the span counts, and a bare file name takes the folder of the span's
-    first path. Outside code spans it reads a word that holds a slash and names a
-    file or a folder, and a file name with no slash only when nothing else was
-    found. An empty ``**Output:**`` value, or one that
-    ends in a colon, is read with the list under it. A task
-    that yields no path exits 2, unless the value opens with ``none`` or ``n/a``,
-    the declared empty set. A scaffold-time layer check imports
-    ``write_targets``. Cannot see: a file named in words, and two spellings that
-    differ other than by a leading prefix.
+    The write targets of the candidate are compared with those of each running task,
+    and each one that meets another is listed per running task. ``typed_targets.py``
+    holds the rule. It reads the fields copy beside a task file, and without one the
+    ``**Output:**`` line. A task that yields no path exits 2, unless the value opens
+    with ``none`` or ``n/a``, the declared empty set. A fields copy that cannot be
+    read exits 2 too.
 
 ``prereq --sprint-plan <plan.md> [--sprint-folder <plan folder>]``
     The plan folder is the parent of the plan's nearest ``Sprint-NN-*`` folder.
@@ -105,7 +96,10 @@ when it lists a difference, and 2 on unreadable or missing input.
     root that is not a folder. Cannot see: a bare task number or a session id
     inside parentheses, and a COMPLETE row whose output was later deleted.
 
-``prompt --prompt <file or -> [--skeleton <file>]``
+``prompt --prompt <file or -> [--skeleton <file>] [--task <task file>]``
+    With ``--task`` and a fields copy, the prompt against the one that ``spawn_prompt.py``
+    writes for the task. ``prompt_compare.py`` holds the rule. Everything below is the
+    check without ``--task``, or for a session without a copy.
     A filled spawn prompt, against the placeholders of its skeleton and the
     numbered HARD CONSTRAINTS of the template beside this script. ``-`` reads the
     prompt from stdin. The skeleton comes from ``--skeleton``, else from the one
@@ -145,7 +139,9 @@ when it lists a difference, and 2 on unreadable or missing input.
     or entry that cannot be read. PROMPT: every line comes from the skeleton, one
     of the run handler's ENVIRONMENT DISCIPLINE, BLIND DISPATCH or write-by
     fences, the runner's status block, the template's numbered HARD CONSTRAINTS
-    or the task file, and every filled placeholder meets its rule, else ``relay:``. ``conflict:`` marks a census the
+    or the task file, or it is a line that ``spawn_prompt.py`` writes for this task on its
+    environment, its approval and its ``Dispatch:`` number, and every filled placeholder meets
+    its rule, else ``relay:``. ``conflict:`` marks a census the
     task itself names, or a task that runs in the main session. Without
     ``--prompt``, a row under ``Outputs/``, or one a task of the session is to
     write, prints ``pending:`` while its file is not there and does not fail. A line of a listed task's
@@ -174,35 +170,59 @@ sys.dont_write_bytecode = True
 from file_checks import exists, is_dir, is_file
 from markdown_parser import fenced_lines, split_row_cells
 from parse_plans import normalize_status
+from prompt_compare import (  # noqa: F401  -- this module offers each name to its callers
+    _BLOCK_BREAK_RE,
+    _CODE_RUN_RE,
+    _ENVIRONMENT_HEADING,
+    _ENVIRONMENT_REFERENCE,
+    _FENCE_OPEN_RE,
+    _ORCHESTRATION_TEMPLATE,
+    _RUN_HANDLER,
+    _SPACE_RE,
+    addendum_tokens,
+    brace_tokens,
+    canonical_items,
+    check_prompt,
+    drop_inline_code,
+    fenced_blocks,
+    prompt_skeleton,
+    script_lines,
+    skeleton_fence,
+    split_pinned,
+)
+from typed_targets import (  # noqa: F401  -- this module offers each name to its callers
+    _CODE_SPAN_RE,
+    _EXTENSION_RE,
+    _LIST_ITEM_RE,
+    _PARENTHETICAL_RE,
+    _TOKEN_SPLIT_RE,
+    _TOKEN_WRAPPERS,
+    _cmd_overlap,
+    _file_words,
+    _is_outputs_folder,
+    _locator_folders,
+    _output_value,
+    declares_no_output,
+    empty_set_token,
+    folder_covers,
+    looks_like_path,
+    normalise_path,
+    output_paths,
+    overlap,
+    paths_meet,
+    shared_writes,
+    span_path,
+    write_targets,
+)
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
 _SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?\Z")
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)")
-_SPACE_RE = re.compile(r"\s+")
 _COMMENT_RE = re.compile(r"<!--.*?-->")
-_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
-# The separators between two paths written outside code spans.
-_TOKEN_SPLIT_RE = re.compile(r"[\s,;()]+")
-# Bold, italic-star and quote marks around such a path. Underscores stay: ``__init__.py``.
-_TOKEN_WRAPPERS = "*\"'"
-_OUTPUT_LINE_RE = re.compile(r"^\s*\*\*Output:\*\*")
-_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]+\Z")
-# A later word of a span is a file only when its extension holds a letter: ``2.1`` is not one.
-_FILE_WORD_RE = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*\Z")
 # One entry of a list of allowed reads: a path without a glob, a quote or a blank, and the lines or the heading behind it.
 _READ_ENTRY_RE = re.compile(
     r"(?P<path>(?:[A-Za-z]:(?=[\\/])|\{(?:plugin|project|planwise)_root\})?[^\x00-\x20*?\[\]{}<>()|\"'`\u2018-\u201f\u00a7:;#]+)"
     r"(?::\d+(?:-\d+)?|#(?P<heading>[\w.-]+))?")
 _READ_MARK_RE = re.compile(r"[ ()\[\]']")
-_ABBREVIATIONS = frozenset({"e.g", "i.e"})
-# An Output value that declares no write at all: it opens with ``none`` or ``n/a``.
-_NO_OUTPUT_RE = re.compile(r"(?:none|n/a)(?=\s*(?:$|[(.,;:–—]|-\s))", re.IGNORECASE)
-# A code span that opens with one of these is a command, and it names no write.
-_COMMAND_WORDS = frozenset({
-    "bash", "claude", "gh", "git", "make", "node", "npm", "npx", "powershell",
-    "pwsh", "py", "pytest", "python", "python3", "ruff", "sh", "uv",
-})
-_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 _DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _PREREQ_LINE_RE = re.compile(r"\b(prerequisites?|depends on)\b", re.IGNORECASE)
 _QUANTIFIER_RE = re.compile(r"\b(all|every|any)\b", re.IGNORECASE)
@@ -224,7 +244,6 @@ _TASK_ID_RE = re.compile(r"^([A-Za-z0-9]+-S\d+-\d+-\d+[A-Za-z]?)-")
 _PLACEHOLDER_CHARS = frozenset("*?{}[]<>")
 # A Depends On value: the spellings that name no producer, and the shapes that name one.
 _NO_PRODUCER = frozenset({"", "-", "–", "—", "∅", "none", "n/a"})
-_PARENTHETICAL_RE = re.compile(r"\([^()]*\)")
 _ENTRY_SPLIT_RE = re.compile(r"[,;&]|\s+and\s+", re.IGNORECASE)
 _REMOTE_PREFIX_RE = re.compile(r"^cross-(?:session|sprint)\s*:\s*", re.IGNORECASE)
 # A session id such as ABC-S01-02, or ABC-META-S01-02 in a Meta-plan.
@@ -239,30 +258,6 @@ _NOTED_ID_RE = re.compile(rf"(?<![\w-]){_SESSION_ID}-\d+[A-Za-z]?(?!\w)")
 _NOTED_TARGET_RE = re.compile(
     r"cross-(?:session|sprint)\s*:\s*(?:Sprint-\d+|[A-Za-z0-9]+(?:-META)?-S\d+(?:-\d+)*[A-Za-z]?)", re.IGNORECASE
 )
-# The skeleton the ``prompt`` check reads, and the shapes it reads there.
-_ORCHESTRATION_TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "orchestration.md"
-# The dispatch addenda: the blocks the run handler adds on top of a filled skeleton,
-# and the environment block of the dispatch reference. Their placeholders count too.
-_RUN_HANDLER = Path(__file__).resolve().parent.parent / "handlers" / "run.md"
-_ENVIRONMENT_REFERENCE = (
-    Path(__file__).resolve().parent.parent
-    / "references"
-    / "agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md"
-)
-_ADDENDA_OPENER_RE = re.compile(r"addenda go on top of the filled skeleton")
-_ENVIRONMENT_HEADING = "## ENVIRONMENT DISCIPLINE"
-# A one-line addendum written in a code span, such as ``Recovery file: {path}``.
-_LABEL_SPAN_RE = re.compile(r"`([A-Z][A-Za-z ]*: \{[^`{}]+\})`")
-# A shell variable in a pasted command, such as ``${name}``, is never a placeholder.
-_SHELL_VARIABLE_RE = re.compile(r"\$\{[^{}]*\}")
-_SKELETON_HEADING_RE = re.compile(r"^##\s+Spawn-Prompt Skeleton\b")
-_TOP_HEADING_RE = re.compile(r"^#{1,2}\s")
-# A code span that opens and closes on one line: the way to write a token literally.
-_CODE_RUN_RE = re.compile(r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)")
-# A line that ends the paragraph before it, so no code span reaches past it.
-_BLOCK_BREAK_RE = re.compile(r"^\s*(?:$|```|~~~|#|[-*+]\s|\d+\.\s)")
-_TASK_FILE_RE = re.compile(r"^Task file:[ \t]*(\S[^\r\n]*?)[ \t]*$", re.MULTILINE)
-_NUMBERED_ITEM_RE = re.compile(r"^(\d+)\.\s+(.*)")
 # The openings of a line that starts something new after a header value.
 _NOT_A_CONTINUATION = ("**", "#", "---", "<!--", "|", ">")
 
@@ -273,29 +268,6 @@ _NOT_A_CONTINUATION = ("**", "#", "---", "<!--", "|", ">")
 def normalise(text: str) -> str:
     """Fold case, drop backticks and collapse whitespace."""
     return _SPACE_RE.sub(" ", text.replace("`", "")).strip().casefold()
-
-
-def normalise_path(path: str) -> str:
-    """Forward slashes, no leading ``./``, no surrounding space."""
-    path = path.strip().replace("\\", "/")
-    while path.startswith("./"):
-        path = path[2:]
-    return path
-
-
-def looks_like_path(token: str) -> bool:
-    """A code span is a path when it holds a slash or ends in an extension."""
-    token = token.strip()
-    if not token or " " in token:
-        return False
-    return "/" in token or "\\" in token or bool(_EXTENSION_RE.search(token))
-
-
-def span_path(span: str) -> str | None:
-    """The path a code span names, or ``None``. A span names a path when its first word looks
-    like one, so the text the plan writer puts after a path inside the span does not hide it."""
-    words = span.split(None, 1)
-    return words[0] if words and looks_like_path(words[0]) else None
 
 
 def unfenced(lines: list[str]) -> list[str]:
@@ -364,199 +336,6 @@ def table_rows(lines: list[str]) -> list[list[str]]:
                     rows.append(cells)
         block = []
     return rows
-
-
-# --- overlap ----------------------------------------------------------------
-
-
-def output_paths(text: str) -> set[str] | None:
-    """Paths in a task file's ``**Output:**`` line; ``None`` when no such line exists."""
-    for line in text.splitlines():
-        if _OUTPUT_LINE_RE.match(line):
-            return {normalise_path(p) for t in _CODE_SPAN_RE.findall(line) if (p := span_path(t)) is not None}
-    return None
-
-
-def _file_words(text: str) -> list[str]:
-    """The words of ``text`` that name a file or a folder: an extension, or a closing slash."""
-    words = (
-        normalise_path(w.lstrip(_TOKEN_WRAPPERS).rstrip(_TOKEN_WRAPPERS + ".:"))
-        for w in _TOKEN_SPLIT_RE.split(text)
-    )
-    return [w for w in words
-            if w.strip("/") and w.casefold() not in _ABBREVIATIONS
-            and (w.endswith("/") or _FILE_WORD_RE.search(w))]
-
-
-def _span_targets(span: str) -> list[str]:
-    """Every path one code span of an ``**Output:**`` value can name.
-
-    The first word counts as ``output_paths`` reads it. A later word counts when
-    it names a file or a folder, so ``and/or`` in prose is not a path. A later
-    word with no slash takes the folder of the span's first path.
-    """
-    found: list[str] = []
-    folder = ""
-    head = span.split(None, 1)
-    if head and head[0].casefold() in _COMMAND_WORDS:
-        return found
-    first = span_path(span)
-    if first is not None:
-        found.append(normalise_path(first))
-        span = span.split(None, 1)[1] if len(span.split(None, 1)) > 1 else ""
-    for word in _file_words(span):
-        if found and not folder and "/" in found[0]:
-            folder = found[0].rsplit("/", 1)[0]
-        found.append(f"{folder}/{word}" if folder and "/" not in word else word)
-    return found
-
-
-def _output_value(text: str) -> list[str] | None:
-    """The ``**Output:**`` value, with the list under an empty one or one that ends in a colon.
-
-    ``None`` with no Output line.
-    """
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        m = _OUTPUT_LINE_RE.match(line)
-        if not m:
-            continue
-        value = line[m.end():].strip()
-        if value and not value.endswith(":"):
-            return [value]
-        items: list[str] = []
-        for rest in lines[i + 1:]:
-            if _LIST_ITEM_RE.match(rest):
-                items.append(_LIST_ITEM_RE.sub("", rest))
-            elif items and rest[:1].isspace():
-                items.append(rest.strip())
-            elif rest.strip():
-                break
-        return [value, *items] if value else items
-    return None
-
-
-def write_targets(text: str, keep_locators: bool = False) -> set[str] | None:
-    """Every path a task's ``**Output:**`` value can write, for a disjointness check.
-
-    Wider than ``output_paths``, which names the declared set: a conditional
-    split pair written inside a span counts here, and so does a path written
-    with no code span. ``None`` when no Output line exists. ``keep_locators``
-    keeps a folder that only says where the named files go.
-    """
-    values = _output_value(text)
-    if values is None:
-        return None
-    found = {path for value in values for span in _CODE_SPAN_RE.findall(value) for path in _span_targets(span)}
-    outside = [_CODE_SPAN_RE.sub(" ", value) for value in values]
-    if declares_no_output(text):  # a parenthetical there explains; it names no write
-        outside = [_PARENTHETICAL_RE.sub(" ", value) for value in outside]
-    words = [word for value in outside for word in _file_words(value)]
-    found |= {word for word in words if "/" in word}
-    if not found:
-        found = set(words)
-    found = {path for path in found if path.casefold() != "n/a"}
-    return found if keep_locators else found - _locator_folders(found)
-
-
-def _locator_folders(targets: set[str]) -> set[str]:
-    """Folders that only say where the named files go, so they cover no write of their own.
-
-    A folder is one when the set also holds a bare file name, or a file under it.
-    An ``Outputs/`` folder is kept: it covers nothing (``folder_covers``).
-    """
-    files = [path for path in targets if not path.endswith("/")]
-    bare = any("/" not in path for path in files)
-    return {
-        folder for folder in targets
-        if folder.endswith("/") and not _is_outputs_folder(folder)
-        and (bare or any(f"/{folder}" in f"/{path}" for path in files))
-    }
-
-
-def _is_outputs_folder(folder: str) -> bool:
-    return folder.rstrip("/").rsplit("/", 1)[-1] == "Outputs"
-
-
-def folder_covers(folder: str, path: str) -> bool:
-    """Whether a write target with a trailing slash holds ``path``.
-
-    ``Outputs/`` never does: every task writes its own report there.
-    """
-    return folder.endswith("/") and not _is_outputs_folder(folder) and f"/{folder}" in f"/{path}"
-
-
-def shared_writes(first: set[str], second: set[str]) -> set[str]:
-    """Paths of ``first`` that meet a path of ``second``, or that hold or sit in one of its folders."""
-    return {
-        a for a in first
-        if any(paths_meet(a, b) or folder_covers(a, b) or folder_covers(b, a) for b in second)
-    }
-
-
-def declares_no_output(text: str) -> bool:
-    """Whether the ``**Output:**`` value opens with ``none`` or ``n/a``."""
-    values = _output_value(text)
-    if not values:
-        return False
-    value = values[0].replace("`", "").replace("*", "").strip()
-    return bool(_NO_OUTPUT_RE.match(value))
-
-
-def overlap(candidate: set[str], running: dict[str, set[str]]) -> dict[str, set[str]]:
-    """Candidate paths that meet a running task's path, only for tasks with at least one."""
-    shared = {name: shared_writes(candidate, paths) for name, paths in running.items()}
-    return {name: paths for name, paths in shared.items() if paths}
-
-
-def empty_set_token(paths: list[Path], flag: str) -> tuple[list[Path], str | None]:
-    """Map a sole ``none`` (any case) to the empty list.
-
-    Returns the paths and ``None``, or the paths and an error line when ``none``
-    sits beside other paths, because the caller cannot tell which was meant.
-    """
-    if not any(str(p).lower() == "none" for p in paths):
-        return paths, None
-    if len(paths) == 1:
-        return [], None
-    return paths, f"error: {flag} none is the empty set and cannot be combined with other paths"
-
-
-def _cmd_overlap(args: argparse.Namespace) -> int:
-    running, problem = empty_set_token(args.running, "--running")
-    if problem:
-        print(problem)
-        return 2
-    texts = {}
-    for path in [args.candidate, *running]:
-        try:
-            texts[str(path)] = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            print(f"error: {exc}")
-            return 2
-    parsed = {name: write_targets(text) for name, text in texts.items()}
-    missing = [name for name, paths in parsed.items() if paths is None]
-    if missing:
-        for name in missing:
-            print(f"error: no **Output:** line in {name}")
-        return 2
-    unread = [name for name, paths in parsed.items() if not paths and not declares_no_output(texts[name])]
-    if unread:
-        for name in unread:
-            print(f"error: no output path parsed in {name}")
-        return 2
-    candidate = parsed.pop(str(args.candidate))
-    print(f"candidate output paths: {len(candidate)}")
-    print(f"running tasks: {len(parsed)}, output paths: {sum(len(p) for p in parsed.values())}")
-    shared = overlap(candidate, parsed)
-    if not shared:
-        print("disjoint: no running task shares an output path")
-        return 0
-    for name, paths in shared.items():
-        print(f"shared with {name}: {len(paths)}")
-        for path in sorted(paths):
-            print(f"  {path}")
-    return 1
 
 
 # --- prereq -----------------------------------------------------------------
@@ -711,14 +490,6 @@ def read_list(path: Path) -> set[str]:
         if line and not line.startswith("#"):
             out.add(normalise_path(line))
     return out
-
-
-def paths_meet(a: str, b: str) -> bool:
-    """Equal, or one ends with the other on a path-component boundary."""
-    if a == b:
-        return True
-    longer, shorter = (a, b) if len(a) > len(b) else (b, a)
-    return longer.endswith("/" + shorter)
 
 
 def intersect(modified: set[str], edit_set: set[str]) -> set[str]:
@@ -1100,220 +871,8 @@ def _cmd_depends(args: argparse.Namespace) -> int:
 # --- prompt -----------------------------------------------------------------
 
 
-def skeleton_fence(text: str) -> list[str] | None:
-    """Lines of the first fenced block under ``## Spawn-Prompt Skeleton``; ``None`` when there is none.
-
-    No fence state is kept before the heading, because the template holds the whole
-    Orchestration, this heading too, inside its own wrapping fence. A run at least as
-    long as the opening one nests with an info string and closes without one.
-    """
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if _SKELETON_HEADING_RE.match(line)), None)
-    if start is None:
-        return None
-    run, depth, body = "", 0, []
-    for line in lines[start + 1:]:
-        m = _FENCE_OPEN_RE.match(line)
-        if not depth:
-            if m:
-                run, depth = m.group(1), 1
-            elif _TOP_HEADING_RE.match(line):
-                return None
-            continue
-        if m and m.group(1)[0] == run[0] and len(m.group(1)) >= len(run):
-            depth += 1 if m.group(2).strip() else -1
-            if not depth:
-                return body
-        body.append(line)
-    return None
-
-
-def brace_tokens(text: str) -> list[str]:
-    """Every balanced ``{...}`` of ``text``, nested ones too, whitespace collapsed, once each in order."""
-    opened: list[int] = []
-    spans: list[tuple[int, int]] = []
-    for i, char in enumerate(text):
-        if char == "{":
-            opened.append(i)
-        elif char == "}" and opened:
-            spans.append((opened.pop(), i + 1))
-    return list(dict.fromkeys(_SPACE_RE.sub(" ", text[a:b]) for a, b in sorted(spans)))
-
-
-def drop_inline_code(lines: list[str]) -> str:
-    """``lines`` joined, with each one-line code span replaced by a space.
-
-    Backticks pair across a paragraph, as markdown pairs them, so a wrapped span
-    cannot shift the pairing and hide the text after it. A wrapped span stays.
-    """
-    blocks: list[list[str]] = [[]]
-    for line in lines:
-        if _BLOCK_BREAK_RE.match(line):
-            blocks.append([])
-        blocks[-1].append(line)
-    return "\n".join(
-        _CODE_RUN_RE.sub(lambda m: m.group(0) if "\n" in m.group(0) else " ", "\n".join(block))
-        for block in blocks
-        if block
-    )
-
-
-def split_pinned(lines: list[str]) -> tuple[str, list[str]]:
-    """The ``Pinned blocks:`` line, and the lines outside the block text that line opens.
-
-    The block text runs to the line before ``Scratch prefix:``. A block can quote that line,
-    so the one whose next text is the HARD CONSTRAINTS heading wins, the last such first.
-    With no ``Scratch prefix:`` line after it, nothing is cut.
-    """
-    start = next((i for i, line in enumerate(lines) if line.startswith("Pinned blocks:")), None)
-    if start is None:
-        return "", lines
-    ends = [i for i in range(start + 1, len(lines)) if lines[i].startswith("Scratch prefix:")]
-    heads = [
-        i for i in ends
-        if next((line for line in lines[i + 1:] if line.strip()), "").startswith("## HARD CONSTRAINTS")
-    ]
-    if not ends:
-        return "", lines
-    end = heads[-1] if heads else ends[0]
-    return lines[start], lines[:start] + lines[end:]
-
-
-def canonical_items(fence: list[str]) -> list[tuple[str, str]]:
-    """``(number, text)`` per numbered HARD CONSTRAINT, cut at its first ``{`` or ``. ``."""
-    items: list[list[str]] = []
-    current: list[str] | None = None
-    inside = False
-    for line in fence:
-        if line.startswith("## "):
-            inside, current = line.startswith("## HARD CONSTRAINTS"), None
-            continue
-        if not inside:
-            continue
-        m = _NUMBERED_ITEM_RE.match(line)
-        if m:
-            current = [m.group(1), m.group(2)]
-            items.append(current)
-        elif current and line[:1].isspace() and line.strip():
-            current.append(line)
-        else:
-            current = None
-    cut = []
-    for number, *parts in items:
-        text = _SPACE_RE.sub(" ", " ".join(parts)).split("{", 1)[0].split(". ", 1)[0].strip()
-        if text:
-            cut.append((number, text))
-    return cut
-
-
-def fenced_blocks(lines: list[str]) -> tuple[list[str], list[list[str]]]:
-    """The lines outside every code fence, and the lines inside each fence."""
-    outside: list[str] = []
-    blocks: list[list[str]] = []
-    run = ""
-    for line in lines:
-        m = _FENCE_OPEN_RE.match(line)
-        if not run:
-            if m:
-                run = m.group(1)
-                blocks.append([])
-            else:
-                outside.append(line)
-        elif m and m.group(1)[0] == run[0] and len(m.group(1)) >= len(run) and not m.group(2).strip():
-            run = ""
-        else:
-            blocks[-1].append(line)
-    return outside, blocks
-
-
-def addendum_tokens(handler: str, reference: str) -> list[str]:
-    """The placeholders a dispatch adds beside its skeleton, once each.
-
-    From the run handler: the fences and the labelled code spans that follow its
-    addenda opener, up to the next bold paragraph. From the reference: each fence
-    that opens with the environment heading.
-    """
-    lines = handler.splitlines()
-    start = next((i for i, line in enumerate(lines) if _ADDENDA_OPENER_RE.search(line)), None)
-    region: list[str] = []
-    inside = False
-    for line in lines[start + 1:] if start is not None else []:
-        if _FENCE_OPEN_RE.match(line):
-            inside = not inside
-        elif not inside and line.startswith("**"):
-            break
-        region.append(line)
-    outside, blocks = fenced_blocks(region)
-    blocks += [
-        block for block in fenced_blocks(reference.splitlines())[1]
-        if _ENVIRONMENT_HEADING in block[:1]
-    ]
-    texts = [drop_inline_code(block) for block in blocks]
-    texts += _LABEL_SPAN_RE.findall("\n".join(outside))
-    return list(dict.fromkeys(token for text in texts for token in brace_tokens(text)))
-
-
-def prompt_skeleton(prompt: str, explicit: Path | None) -> tuple[Path, list[str] | None]:
-    """The file the skeleton is read from and its fence lines, as ``prompt`` resolves them."""
-    if explicit is not None:
-        return explicit, skeleton_fence(explicit.read_text(encoding="utf-8-sig"))
-    m = _TASK_FILE_RE.search(prompt)
-    task = m.group(1).strip("`") if m else ""
-    if task and "{" not in task:  # an unfilled path names no folder
-        if not Path(task).is_file():
-            raise ValueError(f"the Task file: path names no file, so its skeleton cannot be found: {task}")
-        found = sorted(Path(task).parent.glob("*-Orchestration.md"))
-        if len(found) > 1:
-            names = ", ".join(path.name for path in found)
-            raise ValueError(f"more than one Orchestration beside the task file, pass --skeleton: {names}")
-        if found and (fence := skeleton_fence(found[0].read_text(encoding="utf-8-sig"))) is not None:
-            return found[0], fence
-    return _ORCHESTRATION_TEMPLATE, skeleton_fence(_ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8-sig"))
-
-
 def _cmd_prompt(args: argparse.Namespace) -> int:
-    try:
-        if args.prompt == "-":
-            prompt = sys.stdin.buffer.read().decode("utf-8-sig")
-        else:
-            prompt = Path(args.prompt).read_text(encoding="utf-8-sig")
-        source, fence = prompt_skeleton(prompt, args.skeleton)
-        template = skeleton_fence(_ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8-sig"))
-        added = addendum_tokens(_RUN_HANDLER.read_text(encoding="utf-8-sig"),
-                                _ENVIRONMENT_REFERENCE.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        print(f"error: {exc}")
-        return 2
-    if fence is None:
-        print(f"error: no Spawn-Prompt Skeleton fence in {source.as_posix()}")
-        return 2
-    items = canonical_items(template or [])
-    if not items:
-        print(f"error: no numbered HARD CONSTRAINTS in {_ORCHESTRATION_TEMPLATE.as_posix()}")
-        return 2
-    if not added:
-        print(f"error: no dispatch addenda in {_RUN_HANDLER.as_posix()}")
-        return 2
-    tokens = brace_tokens(drop_inline_code(fence))
-    pinned_line, rest = split_pinned(prompt.splitlines())
-    scanned = _SPACE_RE.sub(" ", _SHELL_VARIABLE_RE.sub(" ", drop_inline_code(rest)))
-    opening = _SPACE_RE.sub(" ", _SHELL_VARIABLE_RE.sub(" ", drop_inline_code([pinned_line])))
-    pinned_tokens = set(brace_tokens(drop_inline_code([split_pinned(fence)[0]])))
-    survivors = [t for t in tokens if t in scanned or (t in pinned_tokens and t in opening)]
-    # The template's numbered items may stand over an older skeleton's.
-    slots = [t for t in brace_tokens(drop_inline_code(template or [])) if t.startswith("{prompt:")]
-    survivors += [t for t in [*added, *slots] if t not in tokens and t in scanned]
-    flat = _SPACE_RE.sub(" ", "\n".join(rest))
-    missing = [(number, text) for number, text in items if text not in flat]
-    print(f"skeleton: {source.as_posix()}")
-    print(f"skeleton placeholders: {len(tokens)}")
-    print(f"addendum placeholders: {len(added)}")
-    print(f"canonical constraints: {len(items)}")
-    for token in survivors:
-        print(f"PLACEHOLDER {token}")
-    for number, text in missing:
-        print(f"MISSING {number}. {text}")
-    return 1 if survivors or missing else 0
+    return check_prompt(args, _ORCHESTRATION_TEMPLATE, _RUN_HANDLER, _ENVIRONMENT_REFERENCE)
 
 
 # --- blind ------------------------------------------------------------------
@@ -1386,6 +945,7 @@ _SLOT_RULES = {
     "{prompt:project_root}": "{project root}", "{prompt:write_list}": _OUTPUT_LIST_TOKEN,
     "{prompt:base}": "{resolved SHA literal}", "{prompt:write_by}": "{W}",
 }
+_HEADER_TOKENS = ("{task-id}", "{task-file-absolute-path}", "{output-dir-absolute-path}", "{value of config.yaml plugin_root", "{project root", "{Abbrev}", "{XX}", "{YY}", "{NN}")
 # One line of the slot `ceiling`.
 _CEILING_RE = re.compile(
     r"- \*\*(?:Edit ceiling:\*\* ~\d+ file edits expected \(ceiling: 25 per dispatch\)"
@@ -1469,6 +1029,13 @@ def blind_entries(cell: str, session: str, own_steps=()) -> list[_Entry]:
     return list(dict.fromkeys(entries))
 
 
+def recorded_value(text: str) -> str:
+    """The value behind the ``=`` of a Key Findings line, without its note, its code marks and its bold marks. The ``**`` of a glob stays."""
+    bare = _CENSUS_NOTE_RE.sub("", text).replace("`", "").strip()
+    bare = re.sub(r"(?<![\w/])\*\*(?!/)([^*\r\n]+)(?<!/)\*\*(?![\w/])", r"\1", bare)
+    return _SPACE_RE.sub(" ", re.sub(r"^\*\*(?!/)|(?<!/)\*\*$", "", bare)).strip()
+
+
 def _recovery_values(recovery: str) -> dict[str, list[str]]:
     """Every value each ``CENSUS`` or ``CONSUMES`` Key Findings line records, by name."""
     values: dict[str, list[str]] = {}
@@ -1476,7 +1043,7 @@ def _recovery_values(recovery: str) -> dict[str, list[str]]:
         m = _CENSUS_LINE_RE.match(line)
         if not m:
             continue
-        value = _SPACE_RE.sub(" ", _CENSUS_NOTE_RE.sub("", m.group(3)).replace("`", "").replace("**", "")).strip()
+        value = recorded_value(m.group(3))
         if value and value not in values.setdefault(m.group(2), []):
             values[m.group(2)].append(value)
     return values
@@ -1532,8 +1099,8 @@ def _whole_token(value: str, text: str) -> bool:
 
 
 def _short_number(value: str) -> bool:
-    """An all-digit value under three digits meets step and task numbers, so it only asks for a look."""
-    return value.isdigit() and len(value) < 3
+    """An all-digit value under three digits meets step and task numbers, and ``none`` a fixed word, so it only asks for a look."""
+    return (value.isdigit() and len(value) < 3) or value.casefold() == "none"
 
 
 def _context_cells(text: str) -> list[str]:
@@ -1934,7 +1501,9 @@ class _PromptCheck:
         return line[: m.start()] if m and m.group(0).strip() in self.notes else line
 
     def _relayed(self, line: str, fill: str, token: str = "") -> bool:
-        """Whether a fill holds a withheld value. A short number only asks for a look."""
+        """Whether a fill holds a withheld value. A short number only asks for a look, and an id or a path of the header was compared as a whole."""
+        if _SLOT_RULES.get(token, token).startswith(_HEADER_TOKENS):
+            return False
         for value in self.listed:
             if not _whole_token(value, _SPACE_RE.sub(" ", fill)):
                 continue
@@ -2377,6 +1946,7 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
             context=list(read_rows), env_source=env_source,
             plugin_root=str(read_config_mapping(config).get("plugin_root") or ""), prompt=prompt,
         )
+        check.exact |= script_lines(candidate, root, recovery, check.lines)
         report.append(f"prompt lines: {len(check.lines)}")
         report += check.run()
     return report
@@ -2443,6 +2013,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("prompt", help="spawn prompt against its skeleton placeholders and the canonical constraints")
     p.add_argument("--prompt", required=True, help="the filled prompt file, or - for stdin")
     p.add_argument("--skeleton", type=Path, help="the file holding the skeleton; derived from Task file: when omitted")
+    p.add_argument("--task", type=Path, help="the task file: compare the prompt with the one that spawn_prompt.py writes from its fields copy")
     p.set_defaults(func=_cmd_prompt)
 
     p = sub.add_parser("blind", help="a blind task's paths, read content and spawn prompt against its Blind To entries")

@@ -93,7 +93,9 @@ Commands (run with `python -B`):
           dependencies lint Checks 58 and 60, from the same lint run as pre-edit. A Check 60
                       ERROR, a task that reads another task's file with no Depends On entry
                       for it, is a finding. A WARNING alone is ok. A finding also sets the
-                      status of each Master Plan this run wrote to PLANNING.
+                      status of each Master Plan this run wrote to PLANNING. `left_out=<n>`
+                      counts the sessions with a fields copy, whose Check 60 is left out.
+                      The status is `left_out` when each session has one and no finding stands.
           scan        the Token Saver scan with --config
           index       `generate_plans_index.py --config FILE --write` as a subprocess,
                       because its `main()` takes no argv. --skip-index skips it.
@@ -102,7 +104,7 @@ Commands (run with `python -B`):
         Then `write_manifest(out, spec)` runs again, so the manifest covers the task
         files the estimates gate rewrote. The report, after the `built` line and any
         SURVIVING, STALE and ADDED lines, holds one line per gate:
-          gate=<name> status=<ok|finding|skipped> files=<n> <figures>
+          gate=<name> status=<ok|finding|skipped|left_out> files=<n> <figures>
         `files` is the number of rendered files the gates were handed. At most 20
         indented detail lines follow a gate line, then `  +<k> more` when cut. The
         figures are `sessions= tasks= failed=` (estimates), `h2= stray=` (headings),
@@ -454,6 +456,7 @@ import plan_open_slots as open_slots
 import plan_typed_build as typed_build
 import scaffold_plan as sp
 from atomic_replace import write_text_atomic
+from left_out_checks import finding_line, gate_dependencies, lint_findings
 from lint_plan_strategy import task_marker
 
 BUILD_KEYS = ("meta", "omit_sections", "omit_code_sections", "output_k", "working_k")
@@ -1896,21 +1899,6 @@ def gate_aliases(out):
     return ("finding" if found else "ok"), f"aliases={len(found)}", details
 
 
-def lint_findings(out):
-    """The findings of one lint run over the built tree. The pre-edit and dependencies gates read it."""
-    import contextlib
-    import io
-
-    import lint_verification_gates as lint
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        return lint.lint_plan(Path(out).resolve())
-
-
-def _finding_line(finding):
-    return f"{finding['file']}:{finding['line']}: Check {finding['check']} {finding['severity']}: {finding['message']}"
-
-
 def gate_pre_edit(out, *, findings=None):
     """Lint Checks 7 and 66: a gate that states a pre-edit value the live file does not hold."""
     import lint_verification_gates as lint
@@ -1918,21 +1906,8 @@ def gate_pre_edit(out, *, findings=None):
     found = [f for f in (lint_findings(out) if findings is None else findings) if f["check"] in (7, 66)]
     found.sort(key=lambda f: f["severity"] != lint.SEVERITY_ERROR)  # the report cuts the list, so errors lead
     errors = sum(f["severity"] == lint.SEVERITY_ERROR for f in found)
-    details = [_finding_line(f) for f in found]
+    details = [finding_line(f) for f in found]
     return ("finding" if errors else "ok"), f"error={errors} warning={len(found) - errors}", details
-
-
-def gate_dependencies(out, *, findings=None):
-    """Lint Checks 58 and 60: a task that reads another task's file and does not declare it.
-
-    Only a Check 60 ERROR is a finding. Check 58 and the Check 60 WARNINGs advise, so they are counted and not listed.
-    """
-    import lint_verification_gates as lint
-
-    found = [f for f in (lint_findings(out) if findings is None else findings) if f["check"] in (58, 60)]
-    errors = [f for f in found if f["check"] == 60 and f["severity"] == lint.SEVERITY_ERROR]
-    figures = f"error={len(errors)} warning={len(found) - len(errors)}"
-    return ("finding" if errors else "ok"), figures, [_finding_line(f) for f in errors]
 
 
 def mark_not_ready(out, files):

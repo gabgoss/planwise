@@ -11,9 +11,10 @@
   checks take into the context, and its task file counts once, among the task files. The last addend holds each further file that `session_readers` of
   `render_readers.py` gives the orchestrator to read, such as the Master Plan and the document of a gate. The line `Further files of the orchestrator`
   below the window names each one with its size today. A file that is not on the disk has the size that the plan gives it, or 0, and the word `estimated`.
-* `roll_window(buf, report, orch, write_surface)` writes that line again behind the build, for the write-back. The label of an addend says what it
+* `roll_window(buf, report, orch, write_surface, cache)` writes that line again behind the build, for the write-back. The label of an addend says what it
   counts, so each one can be measured again: the files of the plan by the surface table, and the reads by the tables of the task files. The start cost and the
-  returns keep their figures, because no file holds them. The further files are measured on the disk, and an estimated one keeps its size until it stands there.
+  returns keep their figures, because no file holds them. The further files are measured on the disk or, when the same run writes one, by the text that `cache` holds.
+  An estimated one keeps its size until it stands on the disk.
 
 What the window leaves out: the work and the outputs of a task in the main session, and the texts that an author adds behind the render.
 Each handler returns None for a document of version 1.
@@ -168,12 +169,17 @@ def _folder_files(folder):
     return names
 
 
-def _tokens_today(path, part, root, config):
-    """The tokens of a file, of a part of it or of the files in a folder on the disk, or None when nothing stands there. It takes the heaviest tokenizer."""
+def _tokens_today(path, part, root, config, cache=None):
+    """The tokens of a file, of a part of it or of the files in a folder on the disk, or None when nothing stands there. It takes the heaviest tokenizer.
+
+    `cache` is the `_FileCache` of a write-back. It gives a file that the same run writes the size that it will have.
+    """
     from plan_fields import _files, repository_of
-    from plan_part_rules import part_span
     from plan_price_rules import _tokens, installed_file
     from scaffold_plan import _below, path_kind
+    from token_saver_typed import part_bytes
+    from token_saver_writeback import _FileCache
+    cache = _FileCache() if cache is None else cache
     file = installed_file(path) or root / os.path.expanduser(path)
     if os.path.isdir(file):
         folder, base = Path(os.path.abspath(file)), Path(os.path.abspath(root))
@@ -184,14 +190,13 @@ def _tokens_today(path, part, root, config):
                 base, names = folder, _folder_files(folder)
         else:  # no list of the project holds these files
             base, names = folder, _folder_files(folder)
-        return sum(_tokens((base / name).stat().st_size, name, None) for name in names if path_kind(name) != "media" and os.path.isfile(base / name))
+        return sum(_tokens(cache.size(base / name), name, None) for name in names if path_kind(name) != "media" and os.path.isfile(base / name))
     if not os.path.isfile(file):
         return None
     if path_kind(path) == "media":
         return 0
-    rows = file.read_bytes().splitlines(keepends=True)
-    first, last = (part_span(file, part) if part else None) or (1, len(rows))
-    return _tokens(sum(map(len, rows[first - 1:last])), path, None)
+    span = cache.span(part_bytes, Path(file), part) if part else None
+    return _tokens(span[2] if span else cache.size(Path(file)), path, None)
 
 
 def _planned_tokens(env, path, part):
@@ -306,7 +311,7 @@ def _project_root(files, plan, read):
     raise ValueError(f"no path of the line `{FURTHER_LABEL}` or of a task file leads from a project root to a plan file")
 
 
-def _measured_again(line, label, plan, read):
+def _measured_again(line, label, plan, read, cache=None):
     """The line of the further files with the sizes of today. `read` holds the paths that the task files name. A ValueError says which one nobody can measure."""
     from scaffold_plan import _found_config
     if line is None:
@@ -321,7 +326,7 @@ def _measured_again(line, label, plan, read):
     root, found = _project_root(files, plan, read), []
     config = _found_config(root)
     for path, part, size, guess in files:
-        today = _tokens_today(path, part, root, config)
+        today = _tokens_today(path, part, root, config, cache)
         if today is None and not guess:
             raise ValueError(f"{path} is not on the disk")
         found.append((path, part, size, True) if today is None else (path, part, _thousands(today), False))
@@ -355,7 +360,7 @@ def _rolled(line, name, surface, tasks, further):
     return window_line(terms, Decimal(form[1]))
 
 
-def roll_window(buf, report, orch, write_surface):
+def roll_window(buf, report, orch, write_surface, cache=None):
     """Run `write_surface`, which writes the surface table of an Orchestration, and write the line of its pair `window` from the new sizes.
 
     The line is a part of the file whose size it names. So both start again from the text before them, with the line of the last try, until it stays.
@@ -376,7 +381,7 @@ def roll_window(buf, report, orch, write_surface):
         named, named_eol = tsw._split_eol(lines[below]) if below is not None else (None, "")
         try:
             read = [file for path, text in _surface_tasks(buf, orch.parent) if path != orch for file, _size in _table_tokens(text.split("\n"))]
-            files = _measured_again(named, label, Path(os.path.abspath(orch)).parents[2], read)
+            files = _measured_again(named, label, Path(os.path.abspath(orch)).parents[2], read, cache)
             further = sum(size for _path, _part, size, _guess in files)
             before = [*original[:below], further_line(files) + named_eol, *original[below + 1:]]
         except (ValueError, OSError) as exc:

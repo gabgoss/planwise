@@ -376,7 +376,7 @@ def test_missing_part_lint_exits_3_only_for_a_part_that_needs_it(tmp_path, part,
     build(tmp_path, {**BASE, "consolidated": part})
     alone = tmp_path / "scripts-alone"
     alone.mkdir()
-    for name in ("lint_execution_input.py", "lint_execution_input_plan.py", "markdown_parser.py"):
+    for name in ("lint_execution_input.py", "lint_execution_input_plan.py", "markdown_parser.py", "path_words.py"):
         (alone / name).write_bytes((SCRIPTS / name).read_bytes())
     proc = subprocess.run(
         [

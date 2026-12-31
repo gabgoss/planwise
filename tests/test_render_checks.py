@@ -730,7 +730,6 @@ def test_the_search_names_the_repository_of_its_base(sample):
 def test_the_linter_reads_no_value_behind_the_expected_one(sample, expect, more):
     check_of(sample, 1).update(expect=expect, **more)
     comment = after(render(sample))["C2.1"][1]
-    assert _parse_expectation(comment) is not None  # the trap is there
     assert lvg._parse_expectation(comment) is None
     assert lvg._is_absence_gate(comment) == (expect == ["empty"])
 

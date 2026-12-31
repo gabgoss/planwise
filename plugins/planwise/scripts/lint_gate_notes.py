@@ -35,6 +35,8 @@ names a line, a step, a task, a section, a rule or an exit code.
     ``refused``, ``zero``, ``ok`` or ``mismatch`` for the value a run read.
 ``stated_pre_edit(note)``
     ``(value, spelling)``, ``(None, "deferral")`` or ``(None, None)``.
+``expected_part(note)``
+    The note without the parts that a generated comment has behind its expected value.
 ``count_like_unread(note)``
     True when a note seems to state a count that no spelling reads.
 ``shell_stages(text)``
@@ -73,6 +75,16 @@ DEFERRAL_RE = re.compile(
     r"|tbd\b|todo\b|to\s+be\s+(?:measured|determined))",
     re.IGNORECASE,
 )
+
+# The parts that `render_checks.py` puts behind the expected value of a generated comment. They describe the gate, and a number in them is no expected value.
+_BEHIND_EXPECTED_RE = re.compile(
+    r"(?P<front>\b(?:(?i:expect)|MUST)\b[^\r\n]*?); (?:fails on |(?:base|exempt|repeats|record_rule|tool|reads|when|record|folder|shell): |before: the runner )[^\r\n]*"
+)
+
+
+def expected_part(note):
+    """The note up to the parts behind its expected value. A note without such a part stays whole."""
+    return _BEHIND_EXPECTED_RE.sub(lambda found: found["front"], note)
 
 
 @dataclass(frozen=True)

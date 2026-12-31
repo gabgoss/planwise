@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lint_gate_grep_tool import locate_relative_path
+from lint_gate_notes import expected_part
 from lint_gate_tool_calls import iter_tool_calls
 
 SEVERITY_ERROR = "ERROR"
@@ -107,19 +108,17 @@ def _parse_expectation(note: str):
     all -- prose only -- returns None, and a caller must treat that as "nothing
     to evaluate", not as zero.
     """
+    note = expected_part(note)
     match = _EXPECT_KEYWORD_RE.search(note)
     if not match:
         match = _MUST_BE_RE.search(note)
     if not match:
         match = _BARE_COMPARATOR_RE.search(note)
     if not match:
-        # A trailing-comment gate can be terse enough to state only the bare
-        # number and nothing else -- no "expect" keyword, no comparator
-        # symbol. Treat a comment/annotation pair that reduces (once the
-        # leading '#' and surrounding whitespace are stripped) to nothing
-        # but digits as an implicit equality expectation. Anything with
-        # additional words does not match this, so it cannot mask an
-        # unparseable gate as a false zero.
+        # A trailing-comment gate can state only the bare number. A note that
+        # reduces, without its leading '#' and blanks, to nothing but digits
+        # is an equality expectation. Anything with additional words does not
+        # match, so it cannot mask an unparseable gate as a false zero.
         bare = _BARE_NUMBER_ONLY_RE.match(note.strip())
         if not bare:
             return None
@@ -134,7 +133,7 @@ def _is_absence_gate(note: str) -> bool:
     expectation = _parse_expectation(note)
     if expectation is not None and expectation.value == 0 and expectation.comparator in (None, "=="):
         return True
-    return bool(_EMPTY_EXPECT_RE.search(note))
+    return bool(_EMPTY_EXPECT_RE.search(expected_part(note)))
 
 _GIT_TIMEOUT_SECONDS = 30
 

@@ -12,6 +12,9 @@ task, the count comes from its fields, and the typed numbers of the header line 
 * runs -- the commands of the steps, each one as often as its `times` says.
 * checks -- the checks of the runner in the blocks before and after the work, each one as
   often as its `repeats` says. A check of a paid, live or run-once step runs in that step only.
+  The commands that the build adds are no fields. They count when the lines of the rendered
+  task file are given: each command of the two blocks whose comment names the runner and no typed
+  check, and each check of the list before step 1.
 
 One dispatch ends after each step that `stops` names before the last step.
 
@@ -50,7 +53,8 @@ line prints the limit and its 80 percent figure too.
 Cannot see: batched commands and scripted writes, which make the derived count
 run high; a dispatch split worded another way; an estimate written in free prose
 away from a line that starts ``Turn estimate:``. In a fields copy: a check that a step
-runs beside the two blocks.
+runs beside the two blocks, a line in words that the build adds, such as a file to open or to
+measure, and, without the lines of the task file, each command that the build adds.
 """
 
 from __future__ import annotations
@@ -86,6 +90,8 @@ _PASTE_MARK_RE = re.compile(r"^\s*<!--\s*paste-ready:")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 _PLACEHOLDER_RE = re.compile(r"^\{[^{}]*\}\s*(?:#.*)?$")
+# The comment line that the build writes below a command: its name, its owner and its kind.
+_ROW_RE = re.compile(r"^# (?P<name>[^\u00b7]+?) \u00b7 (?P<owner>[\w-]+) \u00b7 (?:work\b|invariant:)")
 _SEPARATOR_RE = re.compile(r"^\s*\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 
 
@@ -253,16 +259,38 @@ def _field_terms(task: dict) -> tuple[int, int, int, int]:
     return len(reads), edits + len(written), runs, checks
 
 
+def _generated_count(lines: list[str], task: dict) -> int:
+    """The commands that the build added to a rendered task file for the runner. A typed check is not among them."""
+    from scaffold_plan import _rows
+    typed = {str(check.get("id")) for criterion in _rows(task, "criteria") for check in _rows(criterion, "checks")}
+    rows = (_ROW_RE.match(_QUOTE_MARK_RE.sub("", line)) for line in _section_lines(lines, "Verification Commands"))
+    count = sum(row["owner"] == "runner" and row["name"] not in typed for row in rows if row)
+    before = False
+    for line in _section_lines(lines, "Execution Steps"):
+        if line.startswith("Before step 1, run each check"):
+            before = True
+        elif re.match(r"[0-9]+\. ", line):
+            break
+        count += before and line.startswith("- ") and " \u2192 expect " in line
+    return count
+
+
 def fields_of(path: Path) -> dict | None:
-    """The fields of a task file from the fields copy of its session, or ``None``. A copy that is no JSON raises ValueError.
+    """The fields of a task file from the fields copy of its session, or ``None``. A copy that is no JSON raises ValueError."""
+    from plan_fields import read_copy
+    from scaffold_plan import NUMBERED_TASK_RE
+    form = NUMBERED_TASK_RE.match(path.name)
+    return task_in(read_copy(path.parent), int(form.group(1))) if form else None
+
+
+def task_in(copy: object, number: int) -> dict | None:
+    """The fields of the task with this number in a parsed fields copy, or ``None``.
 
     Each text that cites a fact of the plan holds the value of the fact, so two spellings of one path count once.
     """
-    from plan_fields import read_copy
-    from scaffold_plan import NUMBERED_TASK_RE, _plain_text, _rows
-    form, copy = NUMBERED_TASK_RE.match(path.name), read_copy(path.parent)
+    from scaffold_plan import _plain_text, _rows
     session = copy.get("session") if isinstance(copy, dict) else None
-    if not form or not isinstance(session, dict):
+    if not isinstance(session, dict):
         return None
 
     def plain(value):
@@ -270,16 +298,18 @@ def fields_of(path: Path) -> dict | None:
             return {key: plain(row) for key, row in value.items()}
         return [plain(row) for row in value] if isinstance(value, list) else _plain_text(value, copy) if isinstance(value, str) else value
 
-    return next((plain(task) for task in _rows(session, "tasks") if task.get("number") == int(form.group(1))), None)
+    return next((plain(task) for task in _rows(session, "tasks") if task.get("number") == number), None)
 
 
 def derived_terms(lines: list[str], task: dict | None = None) -> tuple[int, ...]:
     """(Output paths, Required Context rows, verification commands) of a task file.
 
-    With ``task``, the fields of the task, it is (reads, edits, runs, checks).
+    With ``task``, the fields of the task, it is (reads, edits, runs, checks). The checks hold the commands
+    that the build added to ``lines``, when these are the lines of the rendered task file.
     """
     if task is not None:
-        return _field_terms(task)
+        *terms, checks = _field_terms(task)
+        return *terms, checks + _generated_count(lines, task)
     return _output_count(lines), _required_context_count(lines), _command_count(lines)
 
 

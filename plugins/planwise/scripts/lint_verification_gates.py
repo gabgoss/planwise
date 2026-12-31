@@ -16,7 +16,8 @@ This module has two halves.
     ``Verification Commands`` Before/After blocks and out of exit-criteria
     sections, preserving each command verbatim and carrying the provenance a
     finding needs in order to name its source: file, line, block, trailing
-    comment, and adjacent annotation line.
+    comment, and adjacent annotation line. A task that a fields copy holds
+    gives its typed checks instead of that block (``typed_gates``).
 
 ``run_command``
     Runs a command only when its executable is one of five read-only names, and
@@ -83,16 +84,22 @@ from dispatch_preflight import (
     step_key,
     write_targets,
 )
+from left_out_checks import (
+    _translate_bre_to_python,
+    basic_grouping,
+    is_brace_group,
+    leave_out,
+)
 from lint_gate_checks_commands import (
     _EMPTY_EXPECT_RE,
     _WORDED_EXPECT_RE,
     _Expectation,
     _grep_digit_escape_as_letter,
+    _is_absence_gate,
     _is_task_file,
     _norm,
+    _parse_expectation,
 )
-from lint_gate_checks_commands import _is_absence_gate as _is_absence_note
-from lint_gate_checks_commands import _parse_expectation as _expectation_of
 from lint_gate_checks_plan import _gate_bases, _lines, _output_paths, _repo_root
 from lint_gate_checks_verify import _session_state_reader
 from lint_gate_git_policy import git_refusal, hardened_git_argv_env
@@ -114,7 +121,13 @@ from lint_gate_grep_tool import measured_value as grep_tool_measured_value
 
 # The note grammar holds the deferral phrases, so that each is written once.
 from lint_gate_notes import DEFERRAL_RE as _PRE_EDIT_DEFERRAL_RE
-from lint_gate_notes import control_status, parse_control, run_control, shell_stages
+from lint_gate_notes import (
+    control_status,
+    expected_part,
+    parse_control,
+    run_control,
+    shell_stages,
+)
 from lint_gate_tool_calls import (
     GLOB_FOLDER_LED_MESSAGE,
     GLOB_TOOL_CALL_RE,
@@ -126,7 +139,32 @@ from lint_gate_tool_calls import (
 )
 from lint_gate_variables import METACHARACTERS as _METACHARACTERS
 from lint_gate_variables import declared_variables, substitute
+from lint_report import (  # noqa: F401 -- callers and tests take these names from here
+    _SEVERITY_ORDER,
+    EXIT_ADVISORY_ONLY,
+    EXIT_ERROR_PRESENT,
+    EXIT_INTERNAL_ERROR,
+    EXIT_NO_FINDINGS,
+    EXIT_NOT_CHECKED,
+    SEVERITY_ERROR,
+    SEVERITY_UNCERTAIN,
+    SEVERITY_WARNING,
+    _findings_by_check,
+    _print_findings,
+    _print_placeholder_gates,
+    _use_utf8_stdio,
+    clear_report,
+    coverage_line,
+    gate_counts,
+    is_report,
+    none_ran,
+    placeholder_gates,
+    report,
+)
 from markdown_parser import is_section_boundary
+from typed_gates import COMMAND_SHAPED_RE as _COMMAND_SHAPED_RE
+from typed_gates import ExtractedCommand, folder_of, is_typed, with_typed_gates
+from typed_gates import looks_like_command as _looks_like_command
 
 # The whole allowlist. Five bare names, each of which only ever reads. Four of
 # them read by construction. ``git`` reads only through the subcommand-and-flag
@@ -143,9 +181,6 @@ ALLOWED_EXECUTABLES = frozenset(
 
 DEFAULT_TIMEOUT_SECONDS = 30
 
-SEVERITY_ERROR = "ERROR"
-SEVERITY_WARNING = "WARNING"
-SEVERITY_UNCERTAIN = "UNCERTAIN"
 
 # A command that could not be run has no verdict, so it reports the same value
 # as a check that could not reach one. There is deliberately no passing
@@ -268,6 +303,8 @@ def _is_slot(found: re.Match, masked: str) -> bool:
         return not _REDIRECT_RE.match(command, at)
     if _PATTERN_BRACE_RE.fullmatch(text) or _SHELL_GROUP_RE.fullmatch(text) or _REVISION_BRACE_RE.match(command, at):
         return False
+    if is_brace_group(masked, at):
+        return False
     if text.endswith("\\}") and command[:at].endswith("\\"):
         return False
     if _FILLED_BRACE_RE.fullmatch(text) and _FILLER_RE.search(command):
@@ -294,12 +331,6 @@ def _holds_slot(text: str) -> bool:
 # denominator and in front of the static checks instead of skipping it.
 _PLUGIN_ROOT_TOKEN = "{plugin_root}"
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.as_posix()
-
-# A command-shaped inline span: a bare lowercase executable name followed by at
-# least one argument. A bare path, a table cell, and a lone token are not
-# commands and must not be treated as though somebody meant to run them.
-_COMMAND_SHAPED_RE = re.compile(r"^[a-z][a-z0-9_.-]*\s+\S")
-
 
 @dataclass
 class _Scan:
@@ -362,60 +393,6 @@ def _scan(text: str) -> _Scan:
     return _Scan(comment_at, metacharacters, bool(quote), "".join(masked))
 
 
-@dataclass
-class ExtractedCommand:
-    """One command lifted out of a plan file, with the provenance to cite it.
-
-    ``command`` is the command text exactly as written, with only the trailing
-    comment removed. It is never whitespace-normalised, unquoted, or rewritten:
-    a check that looks for a missing flag reads the text as the author typed
-    it, so normalising here would destroy the evidence the checks depend on.
-    The one exception is the ``{plugin_root}`` token, which is replaced with
-    the plugin root. Nothing else changes. ``raw`` keeps the whole source line,
-    comment and token included.
-
-    The executor's reading lives apart from that text. ``resolved`` is the
-    command with the task file's declared variables substituted, and is empty
-    when nothing was substituted. ``resolve_refusal`` says why a variable the
-    command reads has no static value.
-    """
-
-    file: str
-    path: Path
-    line: int
-    block: str
-    command: str
-    comment: str = ""
-    annotation: str = ""
-    raw: str = ""
-    is_placeholder: bool = False
-    result: dict | None = None
-    resolved: str = ""
-    resolve_refusal: str = ""
-    # A marker line written above this command. ``annotation`` holds it too.
-    above: str = ""
-    # The bold block label above the command's fence names it an invariant.
-    label_names_invariant: bool = False
-
-    @property
-    def executed_text(self) -> str:
-        """The text the executor reads, and the one that names a gate's target.
-
-        A check that reasons about the variables themselves reads ``command``.
-        """
-        return self.resolved or self.command
-
-    @property
-    def is_gate(self) -> bool:
-        """True when the author recorded an expectation against this command.
-
-        A command with neither a trailing comment nor an adjacent annotation
-        line states no expectation, so there is nothing for a check to compare
-        a measurement against and nothing to run it for.
-        """
-        return bool(self.comment or self.annotation)
-
-
 def _strip_blockquote(line: str) -> str:
     """Drop one level of blockquote marker, leaving the content untouched."""
     match = _BLOCKQUOTE_RE.match(line)
@@ -446,10 +423,13 @@ def _section_for_heading(stripped: str) -> str | None:
 
 
 def _build_command(line: str, rel: str, path: Path, number: int, block: str):
-    """Split one source line into command text, trailing comment, provenance."""
-    scan = _scan(line)
-    head = line if scan.comment_at < 0 else line[: scan.comment_at]
-    comment = "" if scan.comment_at < 0 else line[scan.comment_at:].strip()
+    """Split one source line into command text, trailing comment, provenance. A comment ends with its line, so the later lines of a longer command stay."""
+    head, comments = line, []
+    while (at := _scan(head).comment_at) >= 0:
+        note, *rest = head[at:].split("\n", 1)
+        head = "\n".join([head[:at].rstrip(), *rest])
+        comments.append(note.strip())
+    comment = " ".join(comments)
     head = head.replace(_PLUGIN_ROOT_TOKEN, _PLUGIN_ROOT)
     command = head.rstrip()
     if not command.strip():
@@ -729,21 +709,22 @@ def _extract_from_file(path: Path, plan_root: Path, text: str) -> list:
     return found
 
 
-def extract_commands(plan_root) -> list:
+def extract_commands(plan_root, context=None) -> list:
     """Walk a plan tree and return every command it states a gate for.
 
     Each command carries the file, line and block it came from, so a finding
-    can cite its source rather than describe it.
+    can cite its source rather than describe it. A report that ``--out`` wrote
+    into the tree is no file of the plan. The typed checks of a fields copy stand
+    in place of the text of their task file. ``context`` keeps what was read.
     """
-    plan_root = Path(plan_root)
+    context = context or LintContext(plan_root=Path(plan_root), execute=False)
     commands: list = []
-    for path in sorted(plan_root.rglob("*.md")):
-        if not path.is_file():
-            continue
+    for path in context.markdown_files():
         try:
-            commands.extend(extract_file_commands(path, plan_root))
+            found = extract_file_commands(path, context.plan_root)
         except (OSError, UnicodeDecodeError):
             continue
+        commands.extend(with_typed_gates(context, path, found, _build_command))
     return commands
 
 
@@ -977,11 +958,12 @@ class LintContext:
     execute: bool
     commands: list = field(default_factory=list)
     bases: dict = field(default_factory=dict)
+    reports: dict = field(default_factory=dict)
 
     def base_of(self, command) -> Path:
         """The folder ``command`` runs from, and the folder a check reads its
         target from."""
-        return self.base_at(command.path, command.line)
+        return folder_of(self, command) or self.base_at(command.path, command.line)
 
     def base_at(self, path: Path, line: int) -> Path:
         """The folder a gate on ``line`` of ``path`` runs from: the one Check 34
@@ -993,8 +975,13 @@ class LintContext:
         return by_line.get(line, default) or self.plan_root
 
     def markdown_files(self) -> list:
-        """Every markdown file in the plan tree, for checks that read siblings."""
-        return sorted(p for p in self.plan_root.rglob("*.md") if p.is_file())
+        """Every markdown file in the plan tree, for checks that read siblings,
+        without the reports that ``--out`` wrote."""
+        found = sorted(p for p in self.plan_root.rglob("*.md") if p.is_file())
+        for path in found:
+            if path not in self.reports:
+                self.reports[path] = is_report(path)
+        return [path for path in found if not self.reports[path]]
 
 
 # Each entry takes a LintContext and returns a list of findings. Checks are
@@ -1056,21 +1043,18 @@ def _lint(plan_root, execute: bool):
     """Lint a plan tree and return ``(findings, context)``.
 
     The context keeps each gate's execution result, which is what a coverage
-    count is read from.
+    count is read from. ``left_out_checks`` drops the hits of its table.
     """
     plan_root = Path(plan_root)
-    context = LintContext(
-        plan_root=plan_root,
-        execute=execute,
-        commands=extract_commands(plan_root),
-    )
+    context = LintContext(plan_root=plan_root, execute=execute)
+    context.commands = extract_commands(plan_root, context)
 
     findings: list = []
     if execute:
         findings.extend(_run_gates(context))
     for check in CHECK_REGISTRY:
         findings.extend(check(context))
-    return findings, context
+    return leave_out(context, findings), context
 
 
 def lint_plan(plan_root, execute: bool = True) -> list:
@@ -1084,58 +1068,6 @@ def lint_plan(plan_root, execute: bool = True) -> list:
     """
     findings, _ = _lint(plan_root, execute)
     return findings
-
-
-def gate_counts(context: LintContext) -> tuple:
-    """Return ``(total, checked)`` for the gates of a lint run.
-
-    ``total`` counts gates that are not placeholders. ``checked`` counts the
-    ones the executor ran. The coverage line and the exit code both read this
-    one count, so the line and the code cannot disagree.
-    """
-    gates = [c for c in context.commands if c.is_gate and not c.is_placeholder]
-    checked = sum(1 for c in gates if c.result and c.result["executed"])
-    return len(gates), checked
-
-
-def none_ran(context: LintContext) -> bool:
-    """Say whether execution was on, gates exist, and the executor ran none."""
-    if not context.execute:
-        return False
-    total, checked = gate_counts(context)
-    return bool(total) and not checked
-
-
-def placeholder_gates(context: LintContext) -> list:
-    """The gates that are never run because their command holds an authoring slot."""
-    return [c for c in context.commands if c.is_gate and c.is_placeholder]
-
-
-def coverage_line(context: LintContext) -> str:
-    """Say how many gates the executor actually ran, in one line.
-
-    A report made only of refusals carries no findings about the gates, yet it
-    reads as a quiet scan. This line states the denominator so the two cannot
-    be confused: ``checked`` counts gates that ran, ``refused`` counts gates
-    the allowlist turned away. When gates exist and none ran, the line starts
-    with ``NOT CHECKED``.
-
-    A gate whose command holds an authoring slot is never run and is in no
-    count above, so the line ends with the number of those gates. Such a gate
-    never makes the line start with ``NOT CHECKED``.
-    """
-    total, checked = gate_counts(context)
-    skipped = len(placeholder_gates(context))
-    tail = f"; {skipped} placeholder gates not run." if skipped else "."
-    if not context.execute:
-        return f"Coverage: execution disabled; {total} gates not run{tail}"
-    refused = total - checked
-    if total and not checked:
-        return (
-            f"Coverage: NOT CHECKED -- 0 of {total} gates ran; {refused} refused. "
-            f"Derive the verification gates by hand{tail}"
-        )
-    return f"Coverage: checked {checked} of {total} gates; {refused} refused{tail}"
 
 
 # ---------------------------------------------------------------------------
@@ -1403,47 +1335,6 @@ def _measured_value(command: ExtractedCommand):
 # extensions grep itself supports). Python's `re` module -- like extended
 # regular expressions -- inverts that convention: unescaped, they are
 # special; escaped, they are literal.
-_BRE_SPECIAL_WHEN_ESCAPED = frozenset("(){}|+?")
-
-
-def _translate_bre_to_python(pattern: str) -> str:
-    """Translate a grep basic regular expression into the equivalent Python
-    ``re`` pattern.
-
-    Swapping the escape state of exactly ``_BRE_SPECIAL_WHEN_ESCAPED`` is the
-    whole translation: every other character -- including ``.``, ``*``,
-    ``^``, ``$``, ``[...]``, and any other escape such as ``\\.`` -- already
-    means the same thing under BRE and under Python, so it passes through
-    untouched.
-    """
-    out = []
-    index = 0
-    length = len(pattern)
-    while index < length:
-        char = pattern[index]
-        if char == "\\" and index + 1 < length:
-            nxt = pattern[index + 1]
-            if nxt in _BRE_SPECIAL_WHEN_ESCAPED:
-                # BRE: escaped -> special. Python: unescaped -> special.
-                out.append(nxt)
-            else:
-                # Every other escape already agrees between BRE and Python
-                # (\. is a literal dot in both, \\ is a literal backslash in
-                # both, and so on), so it passes through verbatim.
-                out.append(char)
-                out.append(nxt)
-            index += 2
-            continue
-        if char in _BRE_SPECIAL_WHEN_ESCAPED:
-            # BRE: unescaped -> literal. Python: escaped -> literal.
-            out.append("\\" + char)
-            index += 1
-            continue
-        out.append(char)
-        index += 1
-    return "".join(out)
-
-
 def _has_perl_flag(argv) -> bool:
     """True when the grep command reads its pattern as a Perl regular
     expression (``-P`` or ``--perl-regexp``). Reads option letters only, the
@@ -1601,46 +1492,9 @@ _NATIVE_CALL_ARGS_RE = re.compile(
 )
 _KIND_SUCCESS = "success"
 _KIND_EXIT = "exit"
-# A code span of command shape counts as a command when its first word is a
-# known executable, or when its arguments carry a flag. A span of plain words,
-# such as ``all tests pass`` or ``see notes.md``, is prose, and so is a
-# comparison of a variable such as ``unaccounted == 0``.
-_KNOWN_EXECUTABLES = frozenset(
-    {
-        "python", "python3", "pytest", "ruff", "pip", "uv", "uvx", "git", "gh",
-        "grep", "egrep", "rg", "wc", "ls", "cat", "head", "tail", "sed", "awk",
-        "find", "test", "diff", "sort", "uniq", "jq", "claude", "node", "npm",
-        "npx", "tsc", "bash", "sh", "make", "cargo", "go", "echo", "cd", "cp",
-        "mv", "rm", "mkdir", "touch", "curl",
-    }
-)
-_COMMAND_FLAG_RE = re.compile(r"(?:^|\s)-\S")
-
-
-# The parts that `render_checks.py` puts behind the expected value of a generated comment. They describe the gate, and a number in them is no expected value.
-_BEHIND_EXPECTED_RE = re.compile(
-    r"(?P<front>\b(?:(?i:expect)|MUST)\b[^\r\n]*?); (?:fails on |(?:base|exempt|repeats|record_rule|tool|reads|when|record|folder|shell): |before: the runner )[^\r\n]*"
-)
-
-
-def _expected_part(note: str) -> str:
-    """The note up to the parts behind its expected value. A note without such a part stays whole."""
-    return _BEHIND_EXPECTED_RE.sub(lambda found: found["front"], note)
-
-
-def _parse_expectation(note: str):
-    """The expected value of a note, read only in front of the parts that describe the gate."""
-    return _expectation_of(_expected_part(note))
-
-
-def _is_absence_gate(note: str) -> bool:
-    """True when a note expects an empty result, read as `_parse_expectation` reads it."""
-    return _is_absence_note(_expected_part(note))
-
-
 def _states_expectation(note: str) -> bool:
     """True when a note states a numeric expectation or a worded empty one."""
-    return _parse_expectation(note) is not None or bool(_WORDED_EXPECT_RE.search(_expected_part(note)))
+    return _parse_expectation(note) is not None or bool(_WORDED_EXPECT_RE.search(expected_part(note)))
 
 
 def _is_presence_gate(note: str) -> bool:
@@ -1651,7 +1505,7 @@ def _is_presence_gate(note: str) -> bool:
     expectation = _parse_expectation(note)
     if expectation is not None:
         return not expectation.satisfies(0)
-    note = _expected_part(note)
+    note = expected_part(note)
     return bool(_WORDED_EXPECT_RE.search(note)) and not _EMPTY_EXPECT_RE.search(note)
 
 
@@ -1896,15 +1750,6 @@ def _criteria_kind(stripped_heading: str):
     return None
 
 
-def _looks_like_command(span: str) -> bool:
-    """True when a code span of command shape is a command and not prose or a
-    comparison of a variable."""
-    if not _COMMAND_SHAPED_RE.match(span):
-        return False
-    first, _, rest = span.partition(" ")
-    return first in _KNOWN_EXECUTABLES or bool(_COMMAND_FLAG_RE.search(rest))
-
-
 def _native_call_text(stripped: str):
     """The text of the first native ``Grep`` or ``Glob`` call on a line, or
     None. A call inside a code span is the whole span. Any other call runs
@@ -2004,6 +1849,12 @@ def _criteria_rows(path: Path):
         yield subject, index + 1, call_text, note
 
 
+def _untyped_rows(context: LintContext, path: Path):
+    """``_criteria_rows`` without the Success Criteria rows of a task whose checks are typed."""
+    typed = is_typed(context, path)
+    return (row for row in _criteria_rows(path) if not (typed and row[0] == _SUCCESS_CRITERIA_SUBJECT))
+
+
 # A PASS directly after one of these words requires nothing, and a FAIL directly
 # after a negation names no accepted outcome.
 _UNREQUIRED_PASS_RE = re.compile(r"\b(?i:on|never|not|no|if|when|unless)[\s`*]+PASS\b")
@@ -2037,7 +1888,8 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
     row is read only when it states an expectation, since a comment such as
     "prints the count" gives nothing to check a measurement against. A
     Success Criteria row is read from its own line and the ``#`` line below
-    it. The gate may be fine; nothing in the artifact establishes that, which
+    it. A typed check is skipped, because the record of the run holds its value.
+    The gate may be fine; nothing in the artifact establishes that, which
     is indistinguishable from an author who never measured at all.
 
     A second finding covers an absence gate, whatever its command kind: a Grep
@@ -2089,7 +1941,8 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
 
     for command in context.commands:
         if (
-            command.block not in _CHECK2_SUBJECTS
+            command.check_id
+            or command.block not in _CHECK2_SUBJECTS
             or command.is_placeholder
             or not command.is_gate
         ):
@@ -2114,7 +1967,7 @@ def _check2_missing_pre_edit_baseline(context: LintContext) -> list:
             findings.append(finding)
     for path in context.markdown_files():
         rel = _relative_name(path, context.plan_root)
-        for subject, number, call_text, note in _criteria_rows(path):
+        for subject, number, call_text, note in _untyped_rows(context, path):
             if not _states_expectation(note):
                 continue
             finding = _check2_finding(
@@ -2158,7 +2011,7 @@ def _check3_bre_ere_and_line_count_absorption(context: LintContext) -> list:
         if (
             not _has_extended_flag(argv)
             and not _has_fixed_flag(argv)
-            and ("(" in pattern or ")" in pattern or "\\|" in pattern)
+            and basic_grouping(pattern)
         ):
             findings.append(
                 make_finding(
@@ -3988,7 +3841,7 @@ def _gate_polarity(note: str, quiet: bool):
     """True for a gate that expects a match, False for one that expects none,
     None when the note states neither. A quiet search states it as an exit
     status."""
-    status = _EXIT_STATUS_RE.search(_expected_part(note)) if quiet else None
+    status = _EXIT_STATUS_RE.search(expected_part(note)) if quiet else None
     if status:
         return {"0": True, "1": False}.get(status.group(1))
     if _is_presence_gate(note):
@@ -4109,7 +3962,7 @@ def _check86_verdict_gate_accepts_fail(context: LintContext) -> list:
         rel = _relative_name(path, context.plan_root)
         gates.extend(
             (path, rel, number, call, call, note, False)
-            for _, number, call, note in _criteria_rows(path)
+            for _, number, call, note in _untyped_rows(context, path)
         )
 
     presence: list = []
@@ -4613,7 +4466,6 @@ from lint_gate_checks_verify import CHECKS as _VERIFY_CHECKS
 CHECK_REGISTRY.extend(_VERIFY_CHECKS)
 
 from lint_gate_checks_dispatch import CHECKS as _DISPATCH_CHECKS
-from lint_gate_checks_dispatch import subject_line
 
 CHECK_REGISTRY.extend(_DISPATCH_CHECKS)
 
@@ -4646,93 +4498,15 @@ CHECK_REGISTRY.extend(_DESTRUCTIVE_CHECKS)
 # CLI
 #
 # Invocation:  python lint_verification_gates.py {plan_root} [--no-execute]
-#                                                [--checks N[,N...]]
+#                                                [--checks N[,N...]] [--out FILE]
 #
 # ``--checks`` keeps only the named checks' findings, for the report lines, the
 # per-check counts and the exit code. A refusal carries no check number, so it
 # is dropped too. The coverage line still counts every gate.
 #
-# Exit codes distinguish the outcomes a caller must be able to tell apart
-# without parsing output text:
-#   0  no findings at all.
-#   1  findings present, none at ERROR -- WARNING and UNCERTAIN advise only.
-#   2  at least one finding at ERROR -- the caller should halt.
-#   3  the linter itself crashed. The report is incomplete, so a caller must
-#      not read it as a clean or advisory-only scan. The traceback is on stderr.
-#   4  execution was on, gates exist, the executor ran none of them, and no
-#      finding is at ERROR. The scan decided nothing about the gates.
-#
-# The first line of stdout is always a ``Coverage:`` line. It starts with
-# ``Coverage: NOT CHECKED`` when gates exist and the executor ran none of them.
-# Placeholder gates do not count there. The line ends with their number, and one
-# ``[NOT RUN]`` entry after the findings names each of them.
-# That case exits 4, unless a finding at ERROR exists: an ERROR still exits 2,
-# because the caller should halt on it. The same helper feeds the line and the
-# code, so the two cannot disagree.
-#
-# The second line of stdout is always the ``Dispatch subjects`` line. It counts
-# what Checks 42-47 read, and ends ``-- nothing examined`` when they read no task
-# or orchestration file. The third line is the ``Findings by check:`` line, or
-# ``No findings.`` when there are none. Every finding follows the summary line.
+# The docstring of ``lint_report.py`` states the lines of the report, its exit
+# codes, and the files that ``--out`` writes.
 # ---------------------------------------------------------------------------
-
-EXIT_NO_FINDINGS = 0
-EXIT_ADVISORY_ONLY = 1
-EXIT_ERROR_PRESENT = 2
-EXIT_INTERNAL_ERROR = 3
-EXIT_NOT_CHECKED = 4
-
-
-def _use_utf8_stdio() -> None:
-    """Make stdout and stderr encode any character a plan file can hold.
-
-    Findings echo command text lifted verbatim from plan files. A Windows
-    console encodes with cp1252, and one character outside it raised
-    UnicodeEncodeError part-way through the report. Streams without a
-    ``reconfigure`` method (a test double, for instance) are left alone.
-    """
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8")
-
-
-_SEVERITY_ORDER = {SEVERITY_ERROR: 0, SEVERITY_WARNING: 1, SEVERITY_UNCERTAIN: 2}
-
-
-def _findings_by_check(findings) -> str:
-    """The ``Findings by check:`` line: one ``Check N SEVERITY count`` entry for
-    each (check, severity) pair, ordered by check number with refusals last."""
-    counts: dict = {}
-    for finding in findings:
-        key = (finding["check"], finding["severity"])
-        counts[key] = counts.get(key, 0) + 1
-    ordered = sorted(
-        counts,
-        key=lambda key: (key[0] is None, key[0] or 0, _SEVERITY_ORDER.get(key[1], len(_SEVERITY_ORDER)), key[1]),
-    )
-    entries = [
-        f"{f'Check {check}' if check is not None else 'Refusal'} {severity} {counts[(check, severity)]}"
-        for check, severity in ordered
-    ]
-    return "Findings by check: " + ", ".join(entries)
-
-
-def _print_findings(findings) -> None:
-    for finding in findings:
-        check = finding["check"]
-        label = f"Check {check}" if check is not None else "Refusal"
-        print(f"[{finding['severity']}] {label}: {finding['file']}:{finding['line']} -- {finding['message']}")
-        print(f"    {finding['command']}")
-
-
-def _print_placeholder_gates(context: LintContext) -> None:
-    """Name each gate the coverage line counts as a placeholder, so a reader can
-    check it by hand. An entry is not a finding and moves no exit code."""
-    for command in placeholder_gates(context):
-        print(f"[NOT RUN] Placeholder gate: {command.file}:{command.line}")
-        print(f"    {command.command}")
-
 
 def _check_numbers(value: str) -> frozenset:
     """Read the ``--checks`` value. A number no registered check carries is
@@ -4779,6 +4553,11 @@ def _run_cli() -> None:
         metavar="N[,N...]",
         help="Report only the findings of these check numbers",
     )
+    parser.add_argument(
+        "--out",
+        metavar="FILE",
+        help="Write the findings to parts beside FILE, which becomes their index; stdout then holds the head lines only",
+    )
     args = parser.parse_args()
 
     plan_root = Path(args.plan_root)
@@ -4786,26 +4565,15 @@ def _run_cli() -> None:
         print(f"Error: plan root not found at {plan_root}", file=sys.stderr)
         sys.exit(EXIT_ERROR_PRESENT)
 
+    if args.out is not None and (reason := clear_report(args.out)):
+        print(f"Error: {reason}", file=sys.stderr)
+        sys.exit(EXIT_ERROR_PRESENT)
+
     findings, context = _lint(plan_root, execute=not args.no_execute)
     if args.checks:
         findings = [finding for finding in findings if finding["check"] in args.checks]
-    print(coverage_line(context))
-    print(subject_line(context))
-
-    if not findings:
-        print("No findings.")
-        _print_placeholder_gates(context)
-        sys.exit(EXIT_NOT_CHECKED if none_ran(context) else EXIT_NO_FINDINGS)
-
-    print(_findings_by_check(findings))
-    _print_findings(findings)
-    _print_placeholder_gates(context)
-
-    if any(finding["severity"] == SEVERITY_ERROR for finding in findings):
-        sys.exit(EXIT_ERROR_PRESENT)
-    if none_ran(context):
-        sys.exit(EXIT_NOT_CHECKED)
-    sys.exit(EXIT_ADVISORY_ONLY)
+        context.only_checks = args.checks
+    sys.exit(report(findings, context, args.out))
 
 
 if __name__ == "__main__":

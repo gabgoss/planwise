@@ -26,8 +26,9 @@ Exit codes: 0 when every classified file is Green (or the scan does not apply),
 or when every Critical row is handled and nothing else is Warn or worse.
 1 when any file classifies Warn, or Critical without a handled row, or when a
 task's `**Estimated Tokens:**` plus the runner overhead exceeds the session
-target and the task carries no 1M flag (`1M (cost)` or `1M-exception`). 2 on a
-usage error.
+target and the task carries no 1M flag (`1M (cost)` or `1M-exception`), or when
+a fields copy cannot be read. For a task with planned stops the largest of its
+dispatches takes the place of the estimate. 2 on a usage error.
 
 Handled rows
 ------------
@@ -102,6 +103,7 @@ from read_limits import (
     read_routes_advice,
 )
 from resolve_next_session import find_master_plan, is_complete, session_key
+from token_saver_typed import TypedSizes
 
 # A Required Context row whose File cell is a command corpus, not a path: the
 # command's OUTPUT is what the task reads, and no file measurement prices it.
@@ -343,6 +345,21 @@ def parse_projected_bytes(purpose: str, path: str | None) -> int:
     with open(path, "rb") as f:
         lines = max(1, f.read().count(b"\n"))
     return int(value * (num_bytes / lines))
+
+
+def projected_bytes(task_dir, path, purpose, *, task=None, typed=None) -> int:
+    """The bytes that the plan adds to a file on the disk, up to and with one task.
+
+    A session folder `task_dir` with a fields copy takes `adds_bytes` of the tasks from it, and a note
+    in Purpose counts for nothing there. Any other session reads the note, by `parse_projected_bytes`.
+    `task` is the name of the task file, and without it the last task of the folder counts. `typed` is
+    the `TypedSizes` of the run.
+    """
+    if typed is None:
+        from plan_fields import repository_of
+        typed = TypedSizes(repository_of(task_dir) or Path.cwd())
+    added = typed.growth(Path(task_dir) / task if task else typed.last_task(task_dir), path)
+    return parse_projected_bytes(purpose, path) if added is None else added
 
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -616,7 +633,12 @@ def scan_plan(
     project_root: Path,
     projected: dict[str, int] | None = None,
 ) -> dict:
-    """Classify every Required Context file in every task under `plan_root`."""
+    """Classify every Required Context file in every task under `plan_root`.
+
+    A session with a fields copy gives the growth of each file and the planned dispatches of a
+    task, by `token_saver_typed`. A copy that cannot be read stands under the key
+    `unreadable_copies`, and its sessions count as sessions without one.
+    """
     projected = projected or {}
     override = parse_plan_token_saver_override(plan_root)
     ts_config = get_effective_token_saver_config(config, override)
@@ -650,6 +672,8 @@ def scan_plan(
     result["thresholds"] = thresholds
     cli_version = config_cli_version(config)
     complete_cache: dict[Path, set[tuple[int, int]]] = {}
+    problems: list[str] = []
+    sizes = TypedSizes(project_root, config if config.get("_plans_dir") else None, problems=problems)
 
     for task_path in find_task_files(plan_root):
         text = task_path.read_text(encoding="utf-8", errors="replace")
@@ -667,18 +691,23 @@ def scan_plan(
         # a session the Master Plan already marks COMPLETE has run, so it is
         # listed as no-action and stays out of the exit code. A task the scan
         # cannot map to a COMPLETE row stays flagged.
+        # A task with planned stops loads one dispatch at a time.
         estimate = parse_estimated_tokens(text)
+        share = sizes.largest_share(task_path)
+        load = share[0] if share else estimate
         if (
-            estimate is not None
-            and estimate + runner_overhead > session_target
+            load is not None
+            and load + runner_overhead > session_target
             and not parse_one_m_flag(text)
         ):
             entry = {
                 "task": task_rel,
-                "estimate": estimate,
+                "estimate": load,
                 "runner_overhead": runner_overhead,
                 "session_target": session_target,
             }
+            if share:
+                entry.update(share=share[1], task_estimate=estimate)
             if in_complete_session(task_path, complete_cache):
                 result["over_ceiling_complete"].append(entry)
                 result["summary"]["over_ceiling_complete"] += 1
@@ -691,7 +720,7 @@ def scan_plan(
                 continue
             resolved = resolve_noted_path(
                 row["file_cell"], task_path, plan_root, project_root
-            )
+            ) or sizes.planned_file(row["file_cell"], task_path)
             if resolved is None:
                 cleaned = _clean_file_cell(row["file_cell"])
                 if cleaned:
@@ -705,7 +734,8 @@ def scan_plan(
             file_type, content = content_class_for(resolved)
             added = projected.get(str(resolved)) or projected.get(
                 _clean_file_cell(row["file_cell"])
-            ) or parse_projected_bytes(row["purpose"], str(resolved))
+            ) or projected_bytes(task_path.parent, str(resolved), row["purpose"],
+                                 task=task_path.name, typed=sizes)
             verdict = classify_file(
                 str(resolved),
                 model=model or "",
@@ -751,7 +781,16 @@ def scan_plan(
                 result["findings"].append(entry)
 
         result["tasks"].append(task_entry)
+    if problems:
+        result["unreadable_copies"] = problems
     return result
+
+
+def _load_words(entry: dict) -> str:
+    """The load of an over-ceiling task, behind the name of its share when stops divide the task."""
+    share = f"{entry['share']}: " if entry.get("share") else ""
+    return (f"({share}~{entry['estimate']:,} tok + {entry['runner_overhead']:,} overhead > "
+            f"{entry['session_target']:,} target)")
 
 
 def is_token_cap_crossing(verdict: dict, cli_version: str) -> bool:
@@ -906,7 +945,7 @@ def format_report(result: dict) -> str:
                 f"  [{f['level']} / reason={f['reason']}{tag}] {f['cell']}"
             )
             projected = (
-                f"  (+{f['projected_added_bytes']:,} projected)"
+                f"  ({f['projected_added_bytes']:+,} projected)"
                 if f["projected_added_bytes"] else ""
             )
             out.append(
@@ -948,9 +987,7 @@ def format_report(result: dict) -> str:
         )
         for o in result["over_ceiling"]:
             out.append(
-                f"  - {o['task']}  (~{o['estimate']:,} tok + "
-                f"{o['runner_overhead']:,} overhead > "
-                f"{o['session_target']:,} target)"
+                f"  - {o['task']}  {_load_words(o)}"
             )
         out.append("")
 
@@ -964,10 +1001,14 @@ def format_report(result: dict) -> str:
         # pattern (`^  - \S`), so the build gate never reports them.
         for o in result["over_ceiling_complete"]:
             out.append(
-                f"    - {o['task']}  (~{o['estimate']:,} tok + "
-                f"{o['runner_overhead']:,} overhead > "
-                f"{o['session_target']:,} target)"
+                f"    - {o['task']}  {_load_words(o)}"
             )
+        out.append("")
+
+    if result.get("unreadable_copies"):
+        # The build gate takes a line with this indent as an entry of its worklist.
+        out.append("Fields copies that cannot be read. The figures of their sessions rest on the task files alone:")
+        out.extend(f"  - {text}" for text in result["unreadable_copies"])
         out.append("")
 
     if result["unresolved"]:
@@ -1132,7 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
         summary["warn"] + summary["critical"]
         - summary["critical_handled"] - summary["warn_handled"]
     )
-    return 1 if open_rows or summary["over_ceiling_unflagged"] else 0
+    return 1 if open_rows or summary["over_ceiling_unflagged"] or result.get("unreadable_copies") else 0
 
 
 if __name__ == "__main__":

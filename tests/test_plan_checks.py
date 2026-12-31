@@ -1,4 +1,4 @@
-"""Tests for scripts/plan_checks.py: the list of checks, the reader of a built plan, the command, and the checks `doubles`, `session-mode`, `item-cover`, `lost-part` and `growth-cap`."""
+"""Tests for scripts/plan_checks.py: the list of checks, the reader of a built plan, the command, and the checks `doubles`, `session-mode`, `item-cover`, `lost-part`, `growth-cap`, `verify-callout` and `loose-command`."""
 
 import json
 import os
@@ -463,8 +463,58 @@ def test_a_large_file_without_an_entry_is_reported_on_a_built_plan_too(root):
     one(run(tree([{"steps": [{"text": "Read.", "reads": [{"path": "docs/rows.md", "for": "The rows"}]}]}]), root, "growth-cap"), "ERROR", "warn: docs/rows.md")
 
 
-def test_the_list_holds_nine_checks():
-    assert {"lost-part", "growth-cap"} < {row["id"] for row in pc.CHECKS} and len(pc.CHECKS) == 9
+def test_the_list_holds_eleven_checks():
+    assert {"lost-part", "growth-cap", "verify-callout", "loose-command"} < {row["id"] for row in pc.CHECKS} and len(pc.CHECKS) == 11
+
+
+# --- verify-callout ---
+
+UNPROVEN = "# Task\n\n**Task ID:** QZX-S01-01-01\n**Output:** `tools/rows.py`\n\n## Verification Commands\n\nNone.\n"
+
+
+def _untested(*versions):
+    """A plan with one session for each version. The task of each one writes a script and types no command."""
+    files = {}
+    for number, version in enumerate(versions, 1):
+        own = tree(*([{"outputs": [{"path": "tools/rows.py", "action": "create"}]}] for _ in range(number)), version=version)
+        files.update({name: UNPROVEN if name.endswith("Task1.md") else text for name, text in own.items() if f"Session-{number:02d}" in name})
+        copy = f"Sprint-01-Ledger/Session-{number:02d}-Rows/QZX-S01-{number:02d}-Fields.json"
+        if version == 2:  # the plan itself has no version, so a session of version 1 can stand beside it
+            data = json.loads(files[copy])
+            data["session"]["spec_version"] = data["plan"].pop("spec_version")
+            files[copy] = json.dumps(data)
+    return files
+
+
+@pytest.mark.parametrize("moment", pc.MOMENTS)
+def test_a_task_of_version_1_without_a_command_is_warned_at_three_moments(root, moment):
+    found = run(_untested(1), root, at=moment)
+    if moment not in ("lint", "build", "review"):
+        assert found == []
+        return
+    assert [(row["check"], row["severity"], row["session"]) for row in found] == [("verify-callout", "WARNING", "S01-01")] * 2
+    assert "Reviewer Check 035" in found[0]["message"] and "Reviewer Check 015" in found[1]["message"]
+    assert {row["line"] for row in found} == {6}
+
+
+def test_only_the_sessions_of_version_1_are_warned(root):
+    notes = []
+    assert {row["session"] for row in run(_untested(2, 1), root, "verify-callout", notes=notes)} == {"S01-02"}
+    assert notes == ["1 session of version 1 left out: S01-02"]
+    assert run(_untested(2, 1), root, "verify-callout", sessions=["S01-01"]) == []
+    assert len(run(_untested(1, 1), root, "verify-callout", sessions=["S01-02"])) == 2
+    assert run(_untested(2), root, "verify-callout") == []
+
+
+def test_a_warning_on_an_old_plan_leaves_the_exit_code_at_0(root):
+    folder = write(root / "plans" / "Old", _untested(1), "\r\n")
+    in_memory, on_disk = run(_untested(1), root), run(folder, root)
+    assert [{**row, "file": f"plans/Old/{row['file']}"} for row in in_memory] == on_disk and on_disk
+    code, out, _err = command("--plan", folder, cwd=root)
+    assert code == 0 and "WARNING verify-callout S01-01" in out and "plans/Old/" in out and "0 errors, 2 warnings" in out
+    next(folder.rglob("*Task1.md")).write_bytes(b"\xff")
+    code, out, _err = command("--plan", folder, cwd=root)
+    assert code == 0 and "cannot be read" in out and "crashed" not in out
 
 
 def test_a_command_over_a_list_and_the_same_command_with_its_files_run_one_command(root):
@@ -481,3 +531,105 @@ def test_two_gates_over_the_files_of_a_list_share_their_exemption(root):
         found = run(tree([{"criteria": [gate(f"python tools/check.py {path}", "The ledger holds no table.")]}, {"criteria": [gate("python tools/check.py docs/notes.md")]}],
                          facts=[files]), root)
         assert [row for row in found if "The ledger holds no table." in row["message"]]
+
+
+# --- loose-command ---
+
+GEN = "python tools/gen.py --check"
+TASK_1 = "Sprint-01-Ledger/Session-01-Rows/QZX-S01-01-01-Sonnet-Task1.md"
+
+
+def _says(text, **more):
+    """A plan with one step of this text."""
+    step = {"text": text, **more.pop("step", {})}
+    return tree([{"steps": [step], **more}])
+
+
+def _filed(text, **more):
+    """A plan whose task file holds this text."""
+    return {**_says("Write the rows.", **more), TASK_1: text}
+
+
+@pytest.mark.parametrize("moment", ["lint", "build", "review"])
+def test_a_command_that_only_a_step_text_holds_is_warned_at_three_moments(root, moment):
+    row = one(run(_says(f"Write the rows. Then run `{GEN}`."), root, "loose-command", at=moment), "WARNING", GEN, "QZX-S01-01-01", "`runs`")
+    assert (row["command"], row["field"], row["session"]) == (GEN, "task[0].steps[0].text", "S01-01") and row["file"].endswith("Fields.json")
+    assert run(_says(f"Run `{GEN}`."), root, "loose-command", at="dispatch") == []
+
+
+@pytest.mark.parametrize("more", [
+    {"step": {"runs": [{"command": "python  tools/gen.py   --check"}]}}, {"criteria": [gate(GEN)]},
+    {"step": {"runs": [{"command": f"cd docs && {GEN}"}]}}, {"step": {"runs": [{"command": f"ls docs\n{GEN}\n"}]}},
+    {"step": {"runs": [{"command": "python tools/gen.py \\\n  --check"}]}},
+    {"claims": [claim("The rows stand.", command=GEN)], "criteria": [{"id": "C1", "text": "x", "checks": [{"expect": ["{claim:K1}"]}]}]}])
+def test_a_command_that_a_run_or_a_check_holds_is_no_loose_one(root, more):
+    assert run(_says(f"Run `{GEN}`.", **more), root, "loose-command") == []
+
+
+@pytest.mark.parametrize("text", [
+    "Run `python`.", "Read `docs/rows.md`.", "Read `docs/my rows.md`.", "All tests pass: `all tests pass`.", "Python runs " + GEN, "", "Type ``a `b` c``."])
+def test_a_program_alone_a_path_and_a_plain_text_are_no_command(root, text):
+    assert run(_says(text), root, "loose-command") == []
+
+
+@pytest.mark.parametrize("text", [
+    f"Run this:\n\n```bash\n# the rows\n$ {GEN}\n```\n", "Run `python tools/gen.py\n--check` now.", f"Run ``{GEN}``.",
+    "Run this:\n\n```\npython tools/gen.py \\\n  --check\n```", f"- Run\n  `{GEN}`"])
+def test_a_fence_and_a_span_over_two_lines_are_read(root, text):
+    assert one(run(_says(text), root, "loose-command"), "WARNING")["command"] == GEN
+
+
+def test_a_command_is_held_by_its_own_task_only(root):
+    files = tree([{"steps": [{"text": f"Run `{GEN}`."}]}, {"steps": [{"text": "Go.", "runs": [{"command": GEN}]}]}])
+    assert one(run(files, root, "loose-command"), "WARNING")["field"] == "task[0].steps[0].text"
+
+
+def test_one_command_in_several_places_is_one_finding(root):
+    files = {**_says(f"Run `{GEN}`, and `python tools/gen.py  --check` again."), TASK_1: f"# Task: Rows\n\n## Notes for Agent\n\nRun `{GEN}`.\n"}
+    one(run(files, root, "loose-command"), "WARNING")
+
+
+def test_the_line_of_a_command_in_the_task_file_is_told(root):
+    row = one(run(_filed(f"# Task: Rows\n\n## Notes for Agent\n\nFirst\nrun `{GEN}`.\n"), root, "loose-command"), "WARNING", GEN)
+    assert (row["file"], row["line"], row["field"], row["session"]) == (TASK_1, 6, "", "S01-01")
+
+
+@pytest.mark.parametrize("text", [
+    f"## Verification Commands\n\n`{GEN}`\n", f"## Success Criteria <!-- REQUIRED -->\n\n- [ ] `{GEN}` ends\n",
+    f"## Notes\n\n<!-- from: links -->\n`{GEN}`\n<!-- /from: links -->\n", f"## Notes\n\n<!-- run\n`{GEN}` -->\n", f"## Expected Output\n\n```\n`{GEN}`\n{GEN}\n```\n",
+    f"## Steps\n\n<!-- from: steps -->\nRun `{GEN}` first.\n\n1. Write.\n   - **Runs:** `{GEN}`\n     - `{GEN}`\n<!-- /from: steps -->\n",
+    f"<!-- from: checks -->\n> ```\n> {GEN}\n> # sweep 1 · runner\n> ```\n<!-- /from: checks -->\n\n## Notes\n\n`{GEN}`\n"])
+def test_what_the_build_writes_and_the_two_sections_are_not_read(root, text):
+    assert run(_filed(f"# Task: Rows\n\n{text}"), root, "loose-command") == []
+
+
+def test_a_body_text_of_a_step_is_read(root):
+    steps = f"<!-- from: steps -->\n1. Write.\n   - **Performs:** D1\n\n   Then run:\n\n   ```\n   {GEN}\n   ```\n<!-- /from: steps -->\n"
+    assert one(run(_filed(f"# Task: Rows\n\n## Execution Steps\n\n{steps}"), root, "loose-command"), "WARNING", GEN)["line"] == 12
+
+
+def test_a_cited_fact_reads_alike_in_the_text_and_in_the_run(root):
+    facts = [{"id": "tool", "kind": "path", "value": "tools/gen.py"}]
+    files = tree([{"steps": [{"text": "Run `python {fact:tool} --check`.", "runs": [{"command": GEN}]}]}], facts=facts)
+    assert run(files, root, "loose-command") == []
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_folder_gives_the_loose_commands_of_the_tree(root, newline):
+    files = {**_filed(f"# Task: Rows\n\n## Notes for Agent\n\nRun `{GEN}`.\n"), "Sprint-01-Ledger/Session-02-Old/QZX-S01-02-01-Sonnet-Old.md": f"Run `{GEN}`.\n"}
+    del files["Sprint-01-Ledger/Session-02-Old/QZX-S01-02-01-Sonnet-Old.md"]
+    folder = write(root / "Plans" / "Ledger", files, newline)
+    inside, outside = (one(run(given, root, "loose-command"), "WARNING") for given in (files, folder))
+    assert (inside["line"], inside["message"]) == (outside["line"], outside["message"]) and outside["file"] == f"Plans/Ledger/{TASK_1}"
+
+
+@pytest.mark.parametrize("task", [
+    {"steps": "x"}, {"steps": [{"text": 4}, 7]}, {"steps": [7, {"text": f"`{GEN}`"}]}, {"steps": [{"text": f"`{GEN}`", "runs": {"command": 3}}], "criteria": 5, "claims": [2]}])
+def test_a_wrong_type_ends_in_no_crash(root, task):
+    assert not [row for row in run(tree([task]), root, "loose-command") if "crashed" in row["message"]]
+
+
+def test_the_built_sample_draws_no_loose_command(tmp_path):
+    from test_typed_surfaces import _build
+    built = _build(tmp_path)
+    assert run(built / "planwise" / "Plans" / "OrchardLedger", built, "loose-command") == []

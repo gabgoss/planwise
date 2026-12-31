@@ -498,3 +498,258 @@ def test_diff_ignores_the_callers_git_environment(tmp_path):
     result = run(*diff_args(root), env=env)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "[external-id]" in result.stdout
+
+
+# The two private families. Every user, git name and mail address is invented, and the child reads the names from its
+# own environment and its own git config, never from the machine that runs the test.
+QUIET = (
+    "lines outside zones: external-id=0 structure-name=0 plan-abbrev=0 review-finding=0\n"
+    "summary: 1 files scanned, 0 binary skipped; leak=0 sample=0 candidate=0\n"
+)
+
+
+def machine(tmp_path, name="Jane Invented", email="jinvented@example.invalid", user="sysinvented"):
+    """Return the environment of a machine with this git name, mail address and system user."""
+    config = tmp_path / "machine.gitconfig"
+    config.write_text("", encoding="utf-8")
+    for key, value in (("user.name", name), ("user.email", email)):
+        if value is not None:
+            subprocess.run(["git", "config", "--file", str(config), key, value], check=True)
+    return {
+        **os.environ, "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
+        "USERNAME": user, "USER": user, "LOGNAME": user,
+    }
+
+
+def private(tmp_path, text, *families, env=None):
+    subject = write(tmp_path, "subject.md", text)
+    more = [part for family in families for part in ("--family", family)]
+    return run(subject, *more, env=env or machine(tmp_path))
+
+
+def test_home_path_reports_a_real_user_folder(tmp_path):
+    result = private(tmp_path, CLEAN + "write /home/jdoe/plan.md\n", "home-path")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "subject.md:3: [home-path] candidate: /home/\n" in result.stdout
+    assert "jdoe" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "C:/Users/jdoe/x", r"C:\Users\jdoe\x", r"C:\\Users\\jdoe\\x", r"c:\users\jdoe", r"D:\Users/jdoe",
+        "/c/Users/jdoe", "/mnt/c/Users/jdoe", "file:///C:/Users/jdoe", r"\\?\C:\Users\jdoe",
+        "/Users/jdoe/x", r"\Users\jdoe\x", r"\\Users\\jdoe\\x",
+        "/home/jdoe", r"\home\jdoe", r"\\home\\jdoe", r"\/home\/jdoe", "file:///home/jdoe",
+        "`/home/jdoe`", "(/home/jdoe)", "<code>/home/jdoe", "host:/home/jdoe", "+/home/jdoe", "HOME=/home/jdoe",
+        "/home/j", "/home/j.doe", "/home/j+doe", "/home/jos\u00e9", "/home/\u00e9mile", "/home/_svc",
+        "C:/Users/Jane Doe/x", "/home/user2", "/home/user-data", "/home/username.old", "/home/meg", "/home/user/a /home/jdoe",
+        r"\\wsl$\Debian\home\jdoe\x", r"\\\\wsl$\\Debian\\home\\jdoe", r"\\wsl.localhost\Ubuntu-22.04\home\jdoe", "//wsl.localhost/Debian/home/jdoe", r"\\WSL$\Debian\home\jdoe",
+    ],
+)
+def test_home_path_forms_that_count(tmp_path, text):
+    result = private(tmp_path, text + "\n", "home-path")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "home-path=1\n" in result.stdout
+    assert "doe" not in result.stdout.lower()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/homework/x", "/Users", "/Users/", "/home", "/home/", "/home/ x", "C:/Users", "C:\\Users\\", "/Usersx/jdoe",
+        "docs/home/page.md", "./home/page", "../Users/list.ts", "~/home/x", "{root}/home/x", "**/home/x",
+        "https://example.com/home/page", "http://home/page", "GET /users/list", "/home/*/x", "/home/.../x", "/home/[a-z]+",
+        r"'/home/\n'", r"'/Users\n'", "/home/$(whoami)/x", "/home/${USER}/x", "~jdoe/x", "/etc/home.d/jdoe",
+        r"\\wsl$\Debian\home\user", r"\\wsl$\Debian\etc\jdoe", r"\\server\home\jdoe",
+    ],
+)
+def test_home_path_forms_that_do_not_count(tmp_path, text):
+    result = private(tmp_path, text + "\n", "home-path")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("email", ["123456+handle7@users.noreply.github.com", "handle7@users.noreply.github.com", "handle7+planner@example.invalid"])
+def test_user_name_knows_the_handle_of_an_address_with_a_plus(tmp_path, email):
+    env = machine(tmp_path, email=email)
+    result = private(tmp_path, "by handle7 in handle7/planner\n", "user-name", env=env)
+    assert result.returncode == 1 and "handle7" not in result.stdout + result.stderr
+    assert "user-name=1\n" in result.stdout
+
+
+PLACEHOLDERS = [
+    "<user>", "{user}", "$USER", "%USERNAME%", "user", "username", "you", "me", "name", "runner", "root", "admin",
+    "administrator", "ubuntu", "public", "default", "shared",
+]
+
+
+@pytest.mark.parametrize("name", PLACEHOLDERS)
+def test_a_placeholder_never_counts_in_any_letter_case(tmp_path, name):
+    lines = [
+        root + spelled + end
+        for spelled in (name, name.upper(), name.lower(), name.title())
+        for root in ("/home/", "/Users/", "C:/Users/", "C:\\Users\\", "C:\\\\Users\\\\")
+        for end in ("/x", "", ".", ", then")
+    ]
+    folder = private(tmp_path, "\n".join(lines) + "\n", "home-path")
+    assert folder.returncode == 0, folder.stdout + folder.stderr
+    env = machine(tmp_path, name=name.upper(), email=f"{name}@example.invalid", user=name.title())
+    person = private(tmp_path, f"{name} {name.upper()} {name.title()}\n", "user-name", env=env)
+    assert person.returncode == 0, person.stdout + person.stderr
+    assert person.stdout.startswith("NOTE: "), person.stdout
+
+
+@pytest.mark.parametrize(
+    ("text", "hits"),
+    [
+        ("by Jane Invented", 1),
+        ("by JANE   INVENTED.", 1),
+        ("by Jane\nInvented", 1),
+        ("ask jinvented", 1),
+        ("mail Jinvented@example.invalid", 1),
+        ("in /srv/sysinvented/x", 1),
+        ("SYSINVENTED", 1),
+        ("Jane Invented and jinvented and sysinvented", 1),
+        ("jinvented\nsysinvented", 2),
+        ("Jane\nand Invented", 0),
+        ("jinvented2 xjinvented sysinventedly", 0),
+        ("Jane Inventedson", 0),
+    ],
+)
+def test_user_name_finds_the_git_user_and_the_system_user(tmp_path, text, hits):
+    result = private(tmp_path, text + "\n", "user-name")
+    assert result.returncode == (1 if hits else 0), result.stdout + result.stderr
+    assert f"lines outside zones: user-name={hits}\n" in result.stdout
+    assert result.stdout.count("[user-name] candidate: <user>\n") == hits
+    assert "invented" not in result.stdout.lower() + result.stderr.lower()
+    assert "NOTE" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "counts"),
+    [
+        ("j.doe", "ask j.doe.", True),
+        ("j.doe", "ask jxdoe", False),
+        ("jane+plans", "ask jane+plans now", True),
+        ("jane+plans", "ask janeeplans", False),
+        ("Zo\u00eb Zed", "by zo\u00cb zed", True),
+        ("Zo\u00eb Zed", "by Zoe\u0308 Zed", True),
+        ("Zo\u00eb", "by Zo\u00eb", False),
+        ("Jane (dev)", "by Jane (dev), today", True),
+        ("....", "wait .... what", False),
+    ],
+)
+def test_user_name_reads_a_git_name_as_plain_text(tmp_path, name, text, counts):
+    env = machine(tmp_path, name=name, email=None)
+    result = private(tmp_path, text + "\n", "user-name", env=env)
+    assert result.returncode == (1 if counts else 0), result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("email", "text", "code"),
+    [("jlocal", "ask jlocal", 1), ("@example.invalid", "at example.invalid", 0), ("", "x", 0), (None, "None", 0)],
+)
+def test_user_name_reads_an_odd_mail_address(tmp_path, email, text, code):
+    result = private(tmp_path, text + "\n", "user-name", env=machine(tmp_path, email=email))
+    assert result.returncode == code, result.stdout + result.stderr
+
+
+def test_a_short_name_is_skipped_with_one_note_that_does_not_hold_it(tmp_path):
+    env = machine(tmp_path, name="Qzx", email="qz@example.invalid")
+    result = private(tmp_path, "Qzx and qz and sysinvented\n", "user-name", env=env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.count("NOTE: ") == 1
+    assert "under 4 characters" in result.stdout
+    assert "qz" not in result.stdout.lower() + result.stderr.lower()
+    assert "user-name=1\n" in result.stdout
+
+
+@pytest.mark.parametrize("case", ["no-git", "no-git-user"])
+def test_user_name_works_without_a_git_identity(tmp_path, case):
+    env = machine(tmp_path, name=None, email=None)
+    if case == "no-git":
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        env["PATH"] = str(empty)
+    result = private(tmp_path, "sysinvented\nJane Invented\n", "user-name", env=env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "user-name=1\n" in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_user_name_reads_the_identity_of_the_scanned_repository(tmp_path):
+    root = make_repo(tmp_path / "r", {A: "one\n"})
+    git(root, "config", "user.name", "Local Invented")
+    put(root / A, "one\nby Local Invented\n")
+    result = run(root / SUB, "--family", "user-name", env=machine(tmp_path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "a.md:2: [user-name] candidate: <user>\n" in result.stdout
+
+
+def test_a_call_that_names_no_private_family_reports_as_before(tmp_path):
+    text = "/home/jdoe/plan.md and C:/Users/jdoe by Jane Invented, sysinvented\n"
+    result = private(tmp_path, text)
+    assert (result.returncode, result.stdout, result.stderr) == (0, QUIET, "")
+    named = private(tmp_path, text, "external-id", "structure-name")
+    assert named.stdout == QUIET.replace(" plan-abbrev=0 review-finding=0", "")
+
+
+def test_all_six_families_run_together(tmp_path):
+    text = "LL-123\nSprint-04\nXYZ-S01-01-a\nFinding F5\n/home/jdoe\njinvented\n"
+    names = ("external-id", "structure-name", "plan-abbrev", "review-finding", "home-path", "user-name")
+    result = private(tmp_path, text, *names)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "lines outside zones: " + " ".join(f"{name}=1" for name in names) + "\n" in result.stdout
+
+
+def test_an_exempt_zone_can_name_a_private_family(tmp_path):
+    subject = write(tmp_path, "zone.md", "/home/jdoe\n/Users/jdoe\njinvented\n")
+    args = ("--family", "home-path", "--family", "user-name", "--exempt")
+    good = run(subject, *args, f"{subject}=home-path:2", env=machine(tmp_path))
+    assert good.returncode == 1, good.stdout + good.stderr
+    assert "home-path=2 total=2" in good.stdout
+    assert "[home-path]" not in good.stdout
+    assert "zone.md:3: [user-name]" in good.stdout
+    wrong = run(subject, *args, f"{subject}=user-name:2", env=machine(tmp_path))
+    assert wrong.returncode == 3, wrong.stdout + wrong.stderr
+
+
+def test_diff_reports_a_private_name_on_an_added_line_only(tmp_path):
+    root = make_repo(tmp_path / "r", {A: "/home/jdoe\njinvented\n"})
+    git(root, "branch", "jinvented/topic")
+    put(root / A, "/home/jdoe\njinvented\n/home/other\n")
+    result = run(
+        root / SUB, "--diff", "jinvented/topic", "--family", "home-path", "--family", "user-name", env=machine(tmp_path)
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "home-path=1 user-name=0\n" in result.stdout
+    assert "a.md:3: [home-path]" in result.stdout
+    assert "jinvented" not in result.stdout
+
+
+def test_no_printed_path_token_or_error_holds_a_name(tmp_path):
+    args = ("--family", "home-path", "--family", "user-name")
+    env = machine(tmp_path)
+    absent = run("/home/Jane Doe/absent.md", "/srv/jinvented/absent.md", *args, env=env)
+    assert absent.returncode == 2, absent.stdout + absent.stderr
+    assert "/<user>/absent.md" in absent.stderr.replace("\\", "/")
+    assert "doe" not in absent.stderr.lower()
+    assert "jinvented" not in absent.stderr
+    subject = write(tmp_path, "sysinvented/note.md", "see jinvented/plan\n")
+    result = run(subject, *args, "--extra", r"see \S+", "--exempt", f"{tmp_path / 'sysinvented'}", env=env)
+    assert "<user>/note.md:1: [extra] candidate: see <user>/plan\n" in result.stdout, result.stdout
+    assert "invented" not in result.stdout
+
+
+def test_the_private_constant_works_in_scan_text(tmp_path, monkeypatch):
+    for key, value in machine(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import check_identifier_leaks as leaks; "
+        "text = '/home/jdoe jinvented'; "
+        "print(leaks.scan_text(text), leaks.scan_text(text, leaks.PRIVATE_FAMILIES))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-B", "-c", code, str(SCRIPT.parent)], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    assert done.stdout.strip() == "[] [(1, 'home-path', '/home/', 1), (1, 'user-name', '<user>', 1)]"

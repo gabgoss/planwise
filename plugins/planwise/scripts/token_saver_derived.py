@@ -27,7 +27,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 import token_saver_writeback as writeback  # for the one settle-pass limit, read at each use
 from file_checks import is_file
 from markdown_parser import CLOSING_TASK, PLAN_TIME_FLAG
-from read_limits import bytes_per_token
+from read_limits import bytes_per_token, estimate_tokens
 from token_saver_scan import (
     _QUALIFIER_RE,
     _clean_file_cell,
@@ -63,6 +63,7 @@ from token_saver_writeback import (
     _text_bytes,
     price_row,
 )
+from typed_targets import typed_sizes
 
 
 def _one_file(folder: Path, pattern: str, report: dict, what: str,
@@ -384,21 +385,30 @@ def joined_outputs(keys: list[str], own: dict[str, Path]) -> dict[str, str]:
 
 def writeset_figures(rows: list[tuple[str, str]], tasks: list[tuple[Path, str]],
                      shares: dict[str, Decimal | None], plan_root: Path, project_root: Path,
-                     cache: _FileCache | None = None, size_of=None) -> list[tuple]:
+                     cache: _FileCache | None = None, size_of=None, typed=None) -> list[tuple]:
     """(KiB cell, ~Tokens cell, source) per Write-Set row; the first source found wins.
 
     `rows` holds (path cell, task cell), `tasks` every task file of the sprint
     with its text, and `shares` each Task ID's output tokens. The sources:
-    "cited" is the highest Required Context figure for the path, "measured" the
+    "typed" is the size behind the last writer of the file, from the fields copies
+    of the plan, "cited" is the highest Required Context figure for the path, "measured" the
     file's own price for the costliest Agent of its tasks, and "share" the
     output tokens of a task split over its rows that reach this step. A row
-    with none of the three gets (None, None, None). Rows that name one file
+    with none of the four gets (None, None, None), and so does each row when a
+    fields copy cannot be read. Rows that name one file
     get one figure. A row that names no path gets (None, None, "no path") and
     takes no share. `size_of` gives the present size of the file that holds the rows.
+    `typed` is what `typed_sizes` gave. Without it the copies below `plan_root` are read.
     """
     cache = cache if cache is not None else _FileCache()
     named = {_task_id(text.split("\n"), path): (path, parse_agent(text)) for path, text in tasks}
     own = {path.name: path.parent for path, _ in tasks}
+    if typed is None:
+        try:
+            typed = typed_sizes(plan_root, project_root, named)
+        except (OSError, ValueError):
+            return [(None, None, "no path" if _names_no_path(r[0]) else None) for r in rows]
+    typed = {key.casefold(): size for key, size in typed.items()}  # a file on the disk has the disk's spelling
     cited: dict[str, tuple[str, Decimal]] = {}
     for entry in surface_entries(tasks, [], plan_root, project_root):
         key = _identity(entry["path"], own, project_root)
@@ -437,7 +447,11 @@ def writeset_figures(rows: list[tuple[str, str]], tasks: list[tuple[Path, str]],
 
     figures: dict[str, tuple] = {}
     for key, ids in ids_of.items():
-        if key in cited:
+        if (size := typed.get(key.casefold())) is not None:
+            tokens = max(estimate_tokens(size, model or "", content_class_for(Path(key))[1])
+                         for model in {named[i][1] for i in ids} or {None})
+            figures[key] = (_fmt_kib(size), _fmt_k(tokens), "typed")
+        elif key in cited:
             figures[key] = (cited[key][0], _fmt_k(cited[key][1]), "cited")
         elif (found := measure(key, ids)) is not None:
             figures[key] = found
@@ -475,7 +489,7 @@ def _write_writeset(buf: _Buffers, report: dict, sprint_plan: Path, plan_root: P
     and a table without them is left alone and not reported. The figures come
     from every task file of the sprint, so every row is priced, also a row of a
     session this run does not name. A row with no figure, or that names no path,
-    keeps its cells. The Sprint Plan may be a row itself, so the pass repeats
+    keeps its cells. The Sprint Plan may be a row itself, with its measured size, so the pass repeats
     until its size settles. Each changed row that was sized from its task's
     output share is also listed in `report["shares"]`, because the share
     replaces an authored size that nothing pins.
@@ -508,11 +522,13 @@ def _write_writeset(buf: _Buffers, report: dict, sprint_plan: Path, plan_root: P
             # Any other file this run rewrites is priced from `cache`.
             return _text_bytes(lines) if _same_file(sprint_plan, path) else None
 
+        typed = typed_sizes(sprint_plan.parent.parent, project_root, shares) if before else {}
+        typed = {key: size for key, size in typed.items() if not _same_file(sprint_plan, project_root / key)}
         sources: dict[int, str | None] = {}
         for _ in range(writeback._SELF_ROW_PASSES):
             measured = _text_bytes(lines)
             figures = writeset_figures([(c[path_at], c[task_at]) for _, c in before.values()], tasks,
-                                       shares, plan_root, project_root, cache, size_of)
+                                       shares, plan_root, project_root, cache, size_of, typed)
             for (i, (_, cells)), (kib, tokens, source) in zip(before.items(), figures):
                 if source == "no path":
                     continue

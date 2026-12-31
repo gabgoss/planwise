@@ -81,8 +81,10 @@ Per Orchestration with a `## Session Surface` table:
 Per Sprint Plan with a sized `## Write-Set` table:
 
     writeset-tokens       the `~Tokens` cell of each path a task cites against the
-                          highest citing cell of the sprint's task files
-    writeset-kib          the `KiB` cell against the `KiB` cell of that citing row
+                          highest citing cell of the sprint's task files. A session
+                          with typed fields gives the size from them
+    writeset-kib          the `KiB` cell against the `KiB` cell of that citing row, or
+                          against the typed size
 
 Per Master Plan with a sized `### Write-Sets` table or a `**Write-set total:**` line:
 
@@ -670,9 +672,9 @@ class Checker:
         for (r, cells), (kib, tokens, source) in zip(rows, figures):
             if source == "no path":
                 continue
-            cited = source == "cited"
+            known = source in ("cited", "typed")
             self.sized("writeset", plan, r, cells, tok_at, kib_at,
-                       tokens if cited else None, kib if cited else None)
+                       tokens if known else None, kib if known else None)
             cell = cells[kib_at].strip()
             if _kib_figure(cell) is not None and _KIB_CELL_RE.match(cell) is None:
                 self.miss("writeset-kib", plan, f"no figure in {cell!r} that the sum reads", r)

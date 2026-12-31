@@ -21,7 +21,8 @@ reports at ERROR because a count equality over a directory beside a Write-Set fa
 work whenever a peer writes under that directory. Checks 72 to 74 read
 one task file for the three turn-cap counts: unpriced proof runs, many write deliverables with
 a suite gate, and a per-item native gate with no call budget. Check 90 compares one task file's
-turn estimate per dispatch with the task-runner's turn limit. Check 91 compares one task file's
+turn estimate per dispatch with the task-runner's turn limit, and stands in ``typed_surfaces``
+with the branches of Checks 54 and 59 for a session with a fields copy. Check 91 compares one task file's
 wording and Required Context with its ``**Blind To:**`` line. Each docstring states the
 predicate, the input and what the check cannot see.
 """
@@ -38,6 +39,7 @@ sys.dont_write_bytecode = True
 
 import lint_execution_input_plan
 import turn_estimate
+import typed_surfaces
 from dispatch_preflight import (
     _BLIND_LINE_RE,
     _COMMENT_RE,
@@ -79,7 +81,6 @@ from lint_gate_checks_verify import (
     _lint_project_root,
     _task_files,
 )
-from lint_plan_strategy import mode_of, task_marker
 from scaffold_depends import (
     ENTRY_NUMBER_RE,
     MASTER_FILE_RE,
@@ -95,15 +96,29 @@ from token_saver_writeback import (
     _cells,
     _col,
     _split_eol,
-    _table_header_at,
-    _table_rows,
+)
+from typed_surfaces import (
+    _HTML_COMMENT_RE,
+    _MEMBER_SURFACE,
+    _ORCHESTRATION_SUFFIX,
+    _OUTPUT_LINE_RE,
+    _OUTPUT_SURFACE,
+    _SPRINT_PLAN_SUFFIX,
+    _TASK_ID_HEADER_RE,
+    _TURN_CAP_DOCTRINE,
+    _WRITE_SET_SURFACE,
+    _check90_turn_estimate_over_turn_limit,
+    _clean_path,
+    _header_fields,
+    _read_lines,
+    _turn_limit,
+    _unfenced,
 )
 
 # --- Check 54: an Execution Step or a Notes for Agent line reads a path with no Required Context row
 # (task-content-fidelity.md §9.A.17), or names a pinned block the dispatch cannot reach ---
 _CODE_SPAN_RE = re.compile(r"`([^`]+)`")
 _PATH_ARG_RE = re.compile(r"\bpath\s*=\s*(['\"])(.*?)\1")
-_PATH_SUFFIX_RE = re.compile(r"(?:#.*|:\d[\d,\-–]*)\Z")
 _FILE_EXTENSION_RE = re.compile(
     r"\.(?:md|py|json|ya?ml|toml|txt|csv|ini|cfg|sh|ps1|js|ts|template|html)\Z", re.IGNORECASE
 )
@@ -188,11 +203,6 @@ _BLOCK_BEFORE_RE = re.compile(
     r"(?P<words>pinned block(?P<plural>s)?)\b(?!\s+(?:(?:named|called)\s+)?`)",
     re.IGNORECASE,
 )
-
-
-def _clean_path(token: str) -> str:
-    """Normalise a cited path and drop a trailing ``#heading`` or ``:line`` qualifier."""
-    return _PATH_SUFFIX_RE.sub("", normalise_path(token))
 
 
 def _is_file_path(token: str) -> bool:
@@ -447,6 +457,9 @@ def _check54_step_reads_path_without_required_context_row(context) -> list:
     before the block, silences it. An Orchestration has no fixed form for defining a block,
     so a common one-word name can read as held by unrelated text.
 
+    A task in a fields copy compares with its fields: the ``path`` of each read, output, claim source and
+    take, and the words of its commands, a folder or a pattern among them included.
+
     Advisory, so WARNING, as Check 123 states; Check 123's ERROR
     tier needs a measured cost and is not applied here. It cannot see a read written
     without a code span, a Notes read whose verb is more than a few words before the
@@ -460,8 +473,10 @@ def _check54_step_reads_path_without_required_context_row(context) -> list:
     for rel, lines in _orchestration_files(context):
         orchestrations.setdefault(Path(rel).parent.as_posix(), []).append("\n".join(lines))
     for rel, lines in _task_files(context):
-        if not any(True for _hit in _walk_section(lines, ("required context",), first_only=True)):
+        typed = typed_surfaces.typed_task(context, root / rel, lines)
+        if typed is None and not any(True for _hit in _walk_section(lines, ("required context",), first_only=True)):
             continue
+        held = typed_surfaces.held_paths(typed, _lint_project_root(root)) if typed else None
         output = output_paths("\n".join(lines)) or set()
         covered = [
             path for _number, _line, cells, _header in _required_context_rows(lines)
@@ -477,16 +492,22 @@ def _check54_step_reads_path_without_required_context_row(context) -> list:
                 for path in reads(line):
                     if path in seen:
                         continue
-                    if any(paths_meet(path, declared) for declared in output):
+                    if held:
+                        if typed_surfaces.is_held(held, path):
+                            continue
+                    elif any(paths_meet(path, declared) for declared in output) or any(
+                            _row_covers(row, path) for row in covered):
                         continue
-                    if any(_row_covers(row, path) for row in covered):
-                        continue
-                    if _names_listed_file(path, [*covered, *output], root / rel, root, places):
+                    if _names_listed_file(path, held.paths if held else [*covered, *output], root / rel, root, places):
                         continue
                     seen.add(path)
                     findings.append(_finding(
                         check=54, severity=SEVERITY_WARNING, file=rel, line=number, command=line.strip(),
                         message=(
+                            f"{opening.format(path)}, and no `reads`, `runs` or `outputs` entry of the task holds it, so "
+                            "the file has no price. Add it to the `reads` of the step that uses it, and run the build "
+                            "again (task-content-fidelity.md, Reviewer Check 123)"
+                        ) if held else (
                             f"{opening.format(path)}, and no Required Context row covers it "
                             "or the Output field names it. The token budget trusts Required Context, so "
                             "the file is unpriced and the estimate runs low by its size. Add a measured "
@@ -519,7 +540,6 @@ def _check54_step_reads_path_without_required_context_row(context) -> list:
 # --- Check 57: one task's Depends On differs across the three layers that state it ---
 # --- Check 58: a cross-sprint Required Context row with no Cross-Sprint Refs field ---
 _DEPENDS_HEADER_RE = re.compile(r"^\*\*Depends On:\*\*(.*)$")
-_TASK_ID_HEADER_RE = re.compile(r"^\*\*Task ID:\*\*(.*)$")
 _CROSS_SPRINT_REFS_RE = re.compile(r"^\*\*Cross-Sprint Refs:\*\*")
 # A list item, or an indented line that continues one.
 _LIST_LINE_RE = re.compile(r"\s*(?:[-*+]|\d+\.)\s|\s+\S")
@@ -534,30 +554,9 @@ _QUOTED_WORD_RE = re.compile(r"(?:[\w.-]+=)?(?:'[^']*'|\"[^\"]*\")|\S+")
 _ASSIGNMENT_RE = re.compile(r"^[\w.-]+=")
 # A root a listed path can start from, which stands for no folder to compare.
 _PLAN_ALIAS_RE = re.compile(r"^\{(?:project_root|planwise_root|plan_path)\}/*")
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->")
 # A folder, so a last component with an extension, such as ``Sprint-NN-retro.md``, is none.
 _SPRINT_FOLDER_RE = re.compile(r"(?:^|/)Sprint-(\d{2})(?=/|-[^/]*/|-[^/.]*$)")
 _TASK_NUMBER_RE = re.compile(r"-(\d+)\s*$")
-_ORCHESTRATION_SUFFIX = "-Orchestration.md"
-
-
-def _header_fields(lines):
-    """The task file's header lines, down to its first ``## `` heading, as ``(number, line)``."""
-    for number, line in enumerate(lines, start=1):
-        if line.startswith("## "):
-            return
-        yield number, line
-
-
-def _read_lines(path):
-    """A file's lines with carriage returns removed, or None when it cannot be read."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    return [raw.rstrip("\r") for raw in text.split("\n")]
-
-
 def _depends_by_task(lines, start, stop):
     """``{task number: Depends On cell}`` for the one task table in ``lines[start:stop]`` that
     has ``#``, ``Task`` and ``Depends On`` columns, or None when there is not exactly one."""
@@ -863,24 +862,13 @@ def _check58_cross_sprint_read_without_refs_field(context) -> list:
 
 
 # --- Check 59: the Sprint Plan Write-Set, the Orchestration write-targets, a task's Output line and its Expected Output paths agree ---
-_OUTPUT_LINE_RE = re.compile(r"^\s*\*\*Output:\*\*")
 _OUTPUTS_FOLDER_RE = re.compile(r"(?:^|/)Outputs/")
-_SPRINT_PLAN_SUFFIX = "-Sprint-Plan.md"
-_MEMBERS_COLUMN = ("members",)
-_MEMBER_TARGETS_COLUMN = ("member write-targets",)
-# A slash that stands alone as a word parts one member's write-targets from the next.
-_MEMBER_PART_RE = re.compile(r"(?:^|(?<=\s))/(?=\s|$)")
 _QUALIFIER_EDGE = " \t,;.:+-/()—–"
 _QUALIFIER_JOINER_RE = re.compile(r"^(?:and|or)\b|\b(?:and|or)$")
 # A span that shortens a path, is a bare extension or starts with a hyphen names no one file.
 _SHORTENED_PATH_RE = re.compile(r"…|\.\.\.|^-|^\.[A-Za-z0-9]+$")
 # A first segment in the alias shape that no legend expanded.
 _UNEXPANDED_ALIAS_RE = re.compile(r"^[A-Z][A-Z0-9]{0,3}/")
-_OUTPUT_SURFACE = "the Output line"
-_WRITE_SET_SURFACE = "the Sprint Plan Write-Set"
-_MEMBER_SURFACE = 'the Orchestration "Member write-targets" cell'
-
-
 def _path_covers(declared: str, path: str) -> bool:
     """Two paths cover each other when they meet on a path-component boundary, or when one
     is a folder (a trailing slash) that holds the other at a component boundary."""
@@ -1058,21 +1046,6 @@ def _is_comparable(path: str) -> bool:
     return bool(path) and not _UNRESOLVED_RE.search(path)
 
 
-def _member_parts(cell: str) -> list:
-    """One text per member of a ``Member write-targets`` cell. The cell is cut at each slash
-    that stands alone as a word outside a code span, which is how the plan writer joins the
-    members' write-targets. HTML comment text is removed first."""
-    parts = [""]
-    for position, segment in enumerate(re.split(r"(`[^`]*`)", _HTML_COMMENT_RE.sub("", cell))):
-        if position % 2:
-            parts[-1] += segment
-            continue
-        pieces = _MEMBER_PART_RE.split(segment)
-        parts[-1] += pieces[0]
-        parts.extend(pieces[1:])
-    return parts
-
-
 def _member_path(token: str, legend: dict) -> str:
     """The comparable path a ``Member write-targets`` span names, or an empty string. An alias
     the legend defines is expanded, and leading ``../`` segments are dropped, because a cell
@@ -1090,30 +1063,15 @@ def _member_path(token: str, legend: dict) -> str:
 
 def _member_write_targets(folder, sprint_legend):
     """``{task number: [(path, attached text), ...]}`` from the one Orchestration in ``folder``.
-    None when that file is missing, not unique or unreadable, or when it does not hold exactly
-    one unfenced table with ``Members`` and ``Member write-targets`` columns. A row whose part
-    count differs from its member count is left out, because its parts cannot be given to
-    members. A task that sits in several rows takes the paths of each. A path written with an
+    None and the rows are as ``typed_surfaces.member_cells`` reads them. A task that sits in several rows takes the paths of each. A path written with an
     alias is expanded from the legend the Orchestration's own prose states, in the Write-Set
     legend form, and then from ``sprint_legend``, the Sprint Plan's. A span that
     ``_member_path`` cannot resolve keeps its entry with an empty path, so a caller can tell
     that the cell names something it could not read."""
-    files = sorted(folder.glob(f"*{_ORCHESTRATION_SUFFIX}"))
-    lines = _read_lines(files[0]) if len(files) == 1 else None
-    if lines is None:
+    found = typed_surfaces.member_cells(folder)
+    if found is None:
         return None
-    fenced = {number - 1 for number, _line, is_fenced in _fence_marked(lines) if is_fenced}
-    tables = []
-    for index in range(len(lines)):
-        header = None if index in fenced else _table_header_at(lines, index)
-        if header is None:
-            continue
-        columns = (_col(header, _MEMBERS_COLUMN), _col(header, _MEMBER_TARGETS_COLUMN))
-        if None not in columns:
-            tables.append((index, header, columns))
-    if len(tables) != 1:
-        return None
-    index, header, (members_col, targets_col) = tables[0]
+    lines, fenced, cells = found
     plan = lint_execution_input_plan
     legend: dict = {}
     for position, line in enumerate(lines):
@@ -1124,18 +1082,10 @@ def _member_write_targets(folder, sprint_legend):
     for alias, prefix in sprint_legend.items():
         legend.setdefault(alias, prefix)
     targets: dict = {}
-    for row in _table_rows(lines, index):
-        cells = _cells(_split_eol(lines[row])[0], len(header))
-        if len(cells) != len(header):
-            continue
-        members = [int(found) for found in re.findall(r"\d+", _HTML_COMMENT_RE.sub("", cells[members_col]))]
-        parts = _member_parts(cells[targets_col])
-        if not members or len(parts) != len(members):
-            continue
-        for member, part in zip(members, parts):
-            targets.setdefault(member, []).extend(
-                (_member_path(token, legend), text) for token, text in _path_texts(part)
-            )
+    for _row, member, part in cells:
+        targets.setdefault(member, []).extend(
+            (_member_path(token, legend), text) for token, text in _path_texts(part)
+        )
     return targets
 
 
@@ -1191,12 +1141,20 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
     whose task cell names no full Task ID, a second Write-Set table, a Sprint Plan that is
     missing, not unique or without a Write-Set section, a write the plan states nowhere, an Expected Output path written
     without a code span, or attached text that only one surface states.
+
+    A task in a fields copy has its three surfaces compared with its typed ``outputs`` instead, by
+    ``typed_surfaces.write_surface_findings``. Each difference is an ERROR that names the field. A fields
+    copy that cannot be used is one ERROR, and its session is read as one without a copy.
     """
-    findings = []
+    findings = typed_surfaces.broken_copies(context)
     root = Path(context.plan_root)
     cache: dict = {}
+    typed_cache: dict = {}
     orchestrations: dict = {}
     for rel, lines in _task_files(context):
+        typed = typed_surfaces.typed_task(context, root / rel, lines)
+        if typed:
+            findings.extend(typed_surfaces.write_surface_findings(context, rel, lines, typed, typed_cache))
         output_line = next(((n, ln) for n, ln in enumerate(lines, start=1) if _OUTPUT_LINE_RE.match(ln)), None)
         output = output_paths("\n".join(lines))
         if output_line is None or output is None:
@@ -1226,6 +1184,9 @@ def _check59_write_set_output_expected_output_agree(context) -> list:
             (path, other) for path, tasks, other in plan_texts if task_id and task_id in tasks and _is_comparable(path)
         ]
         reported = []
+        if typed:  # the fields decide on the three surfaces, and only the Expected Output section is left to read
+            stated_paths = stated_paths | set(typed_surfaces.held_paths(typed, root).paths)
+            bare, rows, member, output_texts = set(), None, [], []
         if bare:
             findings.append(_finding(
                 check=59, severity=SEVERITY_ERROR, file=rel, line=number, command=text.strip(),
@@ -1827,10 +1788,6 @@ def _check60_depends_on_mirrors_required_context_producers(context) -> list:
 
 
 # --- Checks 72-74 and 90: a single-task brief sized for the turn cap (§1.23.1 of the delegated-dispatch Part 3) ---
-_TURN_CAP_DOCTRINE = (
-    "(agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md, "
-    "'Size a single-task brief for the turn cap at scaffold')"
-)
 _PROOF_RUN_RE = re.compile(
     r"\b(smokes?|run (it |them |(?:each|the|this) [^\n]{0,40})?once|before and after|projections?)\b",
     re.IGNORECASE,
@@ -1855,13 +1812,6 @@ _CALL_BUDGET_RE = re.compile(
 )
 _NEGATING_RE = re.compile(r"\b(?:WRONG|no|not|never)\b", re.IGNORECASE)
 _CLAUSE_END_RE = re.compile(r"[.;]\s")
-
-
-def _unfenced(lines):
-    """Yield ``(number, line)`` for each line outside a fenced block."""
-    for number, line, fenced in _fence_marked(lines):
-        if not fenced:
-            yield number, line
 
 
 def _asks_for(pattern, text: str) -> bool:
@@ -1919,11 +1869,6 @@ def _check72_proof_runs_unpriced(context) -> list:
             ),
         ))
     return findings
-
-
-def _turn_limit() -> int | None:
-    """The turn limit of the dispatched agent, read from the installed agent file."""
-    return turn_estimate.turn_limit(Path(__file__).resolve().parent.parent)
 
 
 def _check73_deliverables_plus_suite_gate(context) -> list:
@@ -1989,77 +1934,6 @@ def _check74_per_item_native_gate_without_budget(context) -> list:
                     f"the batch form beside the gate {_TURN_CAP_DOCTRINE}"
                 ),
             ))
-    return findings
-
-
-def _session_is_direct(folder) -> bool:
-    """True when the one Orchestration file in ``folder`` declares DIRECT."""
-    files = sorted(folder.glob(f"*{_ORCHESTRATION_SUFFIX}"))
-    lines = _read_lines(files[0]) if len(files) == 1 else None
-    return lines is not None and mode_of("\n".join(lines))[0] == "DIRECT"
-
-
-def _check90_turn_estimate_over_turn_limit(context) -> list:
-    """Check 90 -- a task's turn estimate per dispatch is above 80 percent of the task-runner's
-    turn limit (agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md, "Size a
-    single-task brief for the turn cap at scaffold", count 4). Predicate:
-    ``turn_estimate.over_limit`` over the count of ``turn_estimate.estimate`` and the
-    ``maxTurns`` of ``agents/task-runner.md``. A task with no estimate line is compared on the
-    count derived from its file. A ``**Turn estimate:**`` header line that reads as neither
-    form is reported whatever the count, because its extra calls are lost. A task whose
-    folder's Orchestration declares DIRECT, or whose own ``**Runs In:** main session`` line is
-    valid, is skipped, because no task-runner runs it. Input:
-    each task file. One finding per task, at the estimate line, or at the Output line when
-    there is no estimate line. When the limit cannot be read, one finding per run says that
-    nothing was compared. WARNING. It cannot see a dispatch split worded in free words, an
-    estimate written in lowercase prose or on a ``Turn budget`` line, or batched commands and
-    scripted writes, which make the derived count run high.
-    """
-    findings = []
-    root = Path(context.plan_root)
-    limit = _turn_limit()
-    direct = {}
-    for rel, lines in _task_files(context):
-        folder = (root / rel).parent
-        if folder not in direct:
-            direct[folder] = _session_is_direct(folder)
-        marker = None if direct[folder] else task_marker("\n".join(lines))
-        if direct[folder] or (marker is not None and not marker[2]):
-            continue
-        if limit is None:
-            return [_finding(
-                check=90, severity=SEVERITY_WARNING, file=rel, line=1, command="",
-                message=(
-                    f"No turn estimate was compared: agents/{turn_estimate.DISPATCHED_AGENT}.md "
-                    f"gives no readable maxTurns {_TURN_CAP_DOCTRINE}"
-                ),
-            )]
-        stated = turn_estimate.read_line(lines)
-        result = turn_estimate.estimate(lines)
-        output = next(((n, ln) for n, ln in _unfenced(lines) if _OUTPUT_LINE_RE.match(ln)), None)
-        line = stated.number if stated else output[0] if output else 1
-        command = lines[line - 1].strip()
-        if stated is not None and stated.kind == "unreadable":
-            findings.append(_finding(
-                check=90, severity=SEVERITY_WARNING, file=rel, line=line, command=command,
-                message=(
-                    "The Turn estimate line is not readable, so its extra calls and dispatches are not "
-                    "counted. Write 'derived count + about <number> tool calls, in <number> "
-                    f"dispatch(es)' {_TURN_CAP_DOCTRINE}"
-                ),
-            ))
-        if not turn_estimate.over_limit(result, limit):
-            continue
-        findings.append(_finding(
-            check=90, severity=SEVERITY_WARNING, file=rel, line=line, command=command,
-            message=(
-                f"The turn estimate is about {result.total} tool calls in {result.dispatches} dispatch(es), "
-                f"about {result.per_dispatch} per dispatch, above 80 percent of the {limit}-turn limit of "
-                f"{turn_estimate.DISPATCHED_AGENT} ({4 * limit // 5} turns). Source: {result.source}. Split "
-                "the task at a natural seam, or plan its dispatches on the estimate line "
-                f"{_TURN_CAP_DOCTRINE}"
-            ),
-        ))
     return findings
 
 

@@ -6,6 +6,7 @@ cannot satisfy shows up here as a failing positive control rather than passing
 on a fixture written from the script's own rules.
 """
 
+import json
 import re
 import subprocess
 import sys
@@ -16,9 +17,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "plugins" / "planwise" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lint_task_file_structure as lint
+import plan_checks
 import scaffold_render as render
+from temp_tree import stop_config_walk
 
 SCRIPT = SCRIPTS / "lint_task_file_structure.py"
 TEMPLATE = REPO_ROOT / "plugins" / "planwise" / "templates" / "task-file.md"
@@ -802,7 +806,9 @@ XR_TARGET = "vendor/upstream/lib/mod.md"
 XR_YAML = "vendor/upstream/conf/app.yaml"
 XR_GOOD_ROW = (f"| 1 | `{XR_TARGET}` | **BINDING SOURCE — full read required, do not work "
                "from audit excerpts** |")
-XR_BAD_ROW = f"| 1 | `{XR_TARGET}` | the module this task edits |"
+# A row that names a part of the file, so the rules on the label and the full read apply.
+XR_BAD_ROW = f"| 1 | `{XR_TARGET}` lines 1-40 | the module this task edits |"
+XR_LABELLED_PART = XR_GOOD_ROW.replace("mod.md`", "mod.md` lines 1-40")
 XR_GOOD_STEPS = (f"1. Read `{XR_TARGET}` in full before any fix reasoning. Do NOT begin from "
                  "audit excerpts.\n2. Edit the `## Usage` section.")
 XR_BAD_STEPS = "1. Read the audit notes.\n2. Edit the `## Usage` section."
@@ -845,7 +851,7 @@ def test_cross_repo_known_good_has_no_finding(tmp_path):
 
 
 def test_cross_repo_binding_row_must_be_priority_one(tmp_path):
-    row = XR_GOOD_ROW.replace("| 1 |", "| 2 |", 1)
+    row = XR_LABELLED_PART.replace("| 1 |", "| 2 |", 1)
     assert len(_xr(tmp_path, lint.RULE_CROSS_REPO_BINDING, rows=row)) == 1
 
 
@@ -869,7 +875,7 @@ def test_cross_repo_undecided_root_is_a_warning_naming_the_path():
     assert XR_TARGET in findings[0].message
 
 
-def _xr_no_git(tmp_path: Path, output: str, row_path: str) -> list:
+def _xr_no_git(tmp_path: Path, output: str, row_path: str, part: str = "") -> list:
     """A project with planwise/config.yaml and no .git anywhere above it."""
     root = tmp_path / "proj"
     (root / "planwise").mkdir(parents=True)
@@ -878,7 +884,7 @@ def _xr_no_git(tmp_path: Path, output: str, row_path: str) -> list:
     (root / "docs" / "guide.md").write_text("# file\n", encoding="utf-8")
     task_dir = root / "planwise" / "Plans" / "s1"
     task_dir.mkdir(parents=True)
-    path = _write(task_dir, _xr_text(output=output, rows=f"| 1 | `{row_path}` | edit |",
+    path = _write(task_dir, _xr_text(output=output, rows=f"| 1 | `{row_path}`{part} | edit |",
                                      steps=XR_BAD_STEPS))
     return lint.lint_text(path.read_text(encoding="utf-8"), str(path))
 
@@ -890,14 +896,14 @@ def test_cross_repo_no_git_in_project_path_has_no_finding(tmp_path):
 
 def test_cross_repo_no_git_path_outside_project_is_a_warning(tmp_path):
     outside = (tmp_path / "elsewhere" / "mod.md").as_posix()
-    findings = _xr_no_git(tmp_path, f"`{outside}`", outside)
+    findings = _xr_no_git(tmp_path, f"`{outside}`", outside, " lines 1-40")
     assert [(f.rule, f.severity) for f in findings] == [
         (lint.RULE_CROSS_REPO_BINDING, lint.SEVERITY_WARNING)]
     assert outside in findings[0].message
 
 
 def test_cross_repo_step1_known_bad_is_one_blocker(tmp_path):
-    findings = _xr(tmp_path, steps=XR_BAD_STEPS)
+    findings = _xr(tmp_path, rows=XR_LABELLED_PART, steps=XR_BAD_STEPS)
     assert [(f.rule, f.severity) for f in findings] == [
         (lint.RULE_CROSS_REPO_STEP_ONE, lint.SEVERITY_BLOCKER)]
     assert "verify-cross-repo-fix-discipline.md §7.3:" in findings[0].message
@@ -960,6 +966,187 @@ def test_cross_repo_rules_survive_the_verification_exemption(tmp_path):
 def test_cross_repo_cli_exits_1(tmp_path):
     path = _xr_file(tmp_path, _xr_text(rows=XR_BAD_ROW))
     assert lint.main([str(path.parent)]) == lint.EXIT_FINDING
+
+
+# --- the kinds come from the outputs, never from the prose ------------------------
+
+BARE_TASK = """# Task
+
+**Task ID:** AB-S01-01-01
+**Output:** {output}
+
+## Expected Output
+
+The report names `scripts/a.py`, `nb/rates.ipynb` and `db/migrations/0001.sql`.
+
+## Verification Commands
+
+> [!verify] Before / After Commands
+> **After (runner):**
+> ```
+> grep -c '^## ' report.md
+> ```
+"""
+
+
+def _asked(output: str) -> set:
+    return {f.rule for f in lint.lint_text(BARE_TASK.format(output=output), TASK_NAME)}
+
+
+@pytest.mark.parametrize("output", [
+    "`report.md`", "`docs/`", "`tools/Makefile`", "`report.md` <!-- not `scripts/a.py` -->", "", "\n\nThe report. See `scripts/a.py`.", "These files: `report.md`\n\n- `scripts/a.py`", "1. `report.md`"])
+def test_a_script_that_the_prose_only_mentions_asks_for_no_command(output):
+    assert _asked(output) == set()
+
+
+@pytest.mark.parametrize("output", [
+    "`scripts/a.py`", "scripts/a.py (new)", "`report.md`, `.\\scripts\\a.py`", "\n- `report.md`\n  - `scripts/a.py`", "\n\n* `scripts/a.py`",
+    "These files:\n- `scripts/a.py`", "\n1. `scripts/a.py`", "\n- `report.md`\n\n- `scripts/a.py`", "\n- `report.md`, which tells\n  how many rows stand\n- `scripts/a.py`"])
+def test_a_script_on_the_output_line_asks_for_the_lint_command_and_the_callout(output):
+    assert _asked(output) == {lint.RULE_PER_TYPE, lint.RULE_CALLOUT}
+
+
+# --- run ------------------------------------------------------------------------
+
+PLAN_FOLDER = "Sprint-01-Rows/Session-{:02d}-Read"
+CALLOUT_KEYS = {"check", "severity", "file", "line", "command", "message", "field", "session"}
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    """An empty project that reads no settings of this machine."""
+    project = tmp_path / "orchard"
+    project.mkdir()
+    stop_config_walk(project)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "user"))
+    return project
+
+
+def _plan(*outputs, typed=None):
+    """A plan in memory, with a session for each Output line. `typed` maps a session number to the outputs of its fields copy."""
+    files = {"AB-Master-Plan.md": "# Plan\n"}
+    for number, output in enumerate(outputs, 1):
+        folder = PLAN_FOLDER.format(number)
+        files[f"{folder}/AB-S01-{number:02d}-Orchestration.md"] = "# Session\n"
+        files[f"{folder}/AB-S01-{number:02d}-01-Sonnet-Größe One.md"] = BARE_TASK.format(output=output).replace("S01-01-01", f"S01-{number:02d}-01")
+        if number in (typed or {}):
+            files[f"{folder}/AB-S01-{number:02d}-Fields.json"] = json.dumps({
+                "plan": {"spec_version": 2}, "sprint": {"number": 1},
+                "session": {"number": number, "tasks": [{"number": 1, "outputs": typed[number]}]}})
+    return files
+
+
+def _on_disk(root: Path, files: dict, newline: str = "\n") -> Path:
+    folder = root / "plans" / "Rows"
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8", newline=newline)
+    return folder
+
+
+def _hits(found: list) -> list:
+    assert all(set(row) == CALLOUT_KEYS and row["severity"] == "WARNING" for row in found), found
+    return [(row["session"], row["check"]) for row in found]
+
+
+BOTH = [lint.RULE_PER_TYPE, lint.RULE_CALLOUT]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_run_gives_the_same_findings_for_a_folder_and_a_tree_in_memory(root, newline):
+    files = _plan("`scripts/a.py`", "`report.md`")
+    in_memory = lint.run(files, project_root=root)
+    folder = _on_disk(root, files, newline)
+    on_disk = lint.run(folder, project_root=root)
+    assert _hits(in_memory) == [("S01-01", rule) for rule in BOTH]
+    assert [{**row, "file": f"plans/Rows/{row['file']}"} for row in in_memory] == on_disk
+    lines = (root / on_disk[0]["file"]).read_bytes().decode("utf-8").split("\n")
+    assert all(lines[row["line"] - 1].startswith("## Verification Commands") for row in on_disk)
+    assert lint.run({name.replace("/", "\\"): text.replace("\n", newline) for name, text in files.items()}, project_root=root) == in_memory
+    assert _hits(lint.run(folder)) == _hits(lint.run(files)) == _hits(on_disk), "without a project root"
+
+
+def test_run_returns_no_finding_of_another_rule(root):
+    files = _plan("`scripts/a.py`")
+    name = next(name for name in files if "Sonnet" in name)
+    files[name] = (files[name].split("> [!verify]")[0] + "```\n{cmd_after_1}\n```\n\n## Execution Steps\n\n1. Copy `lib/helper.py`. MERGE the rows.\n")
+    every = {f.rule for f in lint.lint_text(files[name], TASK_NAME)}
+    assert {lint.RULE_SECTION, lint.RULE_USED_HELPER, lint.RULE_FIELD_MAPPING} < every
+    assert _hits(lint.run(files, project_root=root)) == [("S01-01", rule) for rule in BOTH]
+    files[name] += "\n<!-- VERIFICATION: not-applicable (a sample) -->\n"
+    assert lint.run(files, project_root=root) == []
+
+
+def test_the_typed_outputs_win_over_the_output_line_of_the_same_session_only(root):
+    files = _plan("`scripts/a.py`", "`report.md`", "`scripts/a.py`", typed={
+        1: [{"path": "report.md", "action": "create"}, {"path": "scripts/old.py", "action": "delete"}], 2: [{"path": "scripts/a.py", "action": "edit"}]})
+    wanted = [(name, rule) for name in ("S01-02", "S01-03") for rule in BOTH]
+    assert _hits(lint.run(files, project_root=root)) == wanted
+    folder = _on_disk(root, files)
+    assert _hits(lint.run(folder, project_root=root)) == wanted
+    by_file = [f.rule for name in sorted(files) if "Sonnet" in name for f in lint.lint_text(files[name], str(folder / name))]
+    assert by_file == BOTH * 2
+
+
+def test_the_endings_of_a_typed_folder_name_its_kinds(root):
+    files = _plan("`src/`", typed={1: [{"path": "src/", "action": "create", "endings": [".md", ".d.ts"]}]})
+    assert _hits(lint.run(files, project_root=root)) == [("S01-01", rule) for rule in BOTH]
+
+
+@pytest.mark.parametrize("copy", [
+    "{", "[]", "{}", '{"plan": {"spec_version": 2}, "sprint": {}, "session": {}}', '{"plan": {"spec_version": 2}, "sprint": {}, "session": {"tasks": 3}}',
+    '{"plan": {"spec_version": 2}, "sprint": {}, "session": {"tasks": [1, {"number": 1, "outputs": 4}]}}',
+    '{"plan": {"spec_version": 1}, "sprint": {}, "session": {"tasks": [{"number": 1, "outputs": []}]}}'])
+def test_a_copy_without_the_outputs_of_the_task_leaves_the_output_line(root, copy):
+    files = _plan("`scripts/a.py`")
+    files[f"{PLAN_FOLDER.format(1)}/AB-S01-01-Fields.json"] = copy
+    assert _hits(lint.run(files, project_root=root)) == [("S01-01", rule) for rule in BOTH]
+    folder = _on_disk(root, files)
+    name = next(name for name in files if "Sonnet" in name)
+    assert [f.rule for f in lint.lint_text(files[name], str(folder / name))] == BOTH
+
+
+def test_a_typed_output_without_a_path_is_passed_over(root):
+    files = _plan("`scripts/a.py`", typed={1: [{"action": "create"}, 3, {"path": 5}, {"path": "report.md", "endings": 7}]})
+    assert lint.run(files, project_root=root) == []
+
+
+def test_run_goes_on_behind_a_file_that_it_cannot_read(root):
+    folder = _on_disk(root, _plan("`report.md`", "`scripts/a.py`"))
+    broken = next((folder / PLAN_FOLDER.format(1)).glob("*Sonnet*"))
+    broken.write_bytes(b"**Task ID:** AB\xff")
+    found = lint.run(folder, project_root=root)
+    assert _hits(found) == [("S01-01", lint.RULE_CALLOUT), *(("S01-02", rule) for rule in BOTH)]
+    assert "cannot be read" in found[0]["message"] and found[0]["file"].endswith(broken.name)
+
+
+def test_run_reads_the_lint_command_of_the_project(root):
+    files = _plan("`scripts/a.py`")
+    name = next(name for name in files if "Sonnet" in name)
+    files[name] = files[name].replace("grep -c '^## ' report.md", "make lint")
+    assert _hits(lint.run(files, project_root=root)) == [("S01-01", rule) for rule in BOTH]
+    (root / "planwise").mkdir()
+    (root / "planwise" / "config.yaml").write_text(_MARKED_CONFIG, encoding="utf-8")
+    assert _hits(lint.run(files, project_root=root)) == [("S01-01", lint.RULE_CALLOUT)]
+    assert _hits(lint.run(_on_disk(root, files))) == [("S01-01", lint.RULE_CALLOUT)]
+
+
+def test_run_reads_only_the_task_files_of_a_session(root):
+    files = _plan("`report.md`")
+    folder = PLAN_FOLDER.format(1)
+    text = BARE_TASK.format(output="`scripts/a.py`")
+    files.update({f"{folder}/Outputs/AB-S01-01-01-Sonnet-Report.md": text, f"{folder}/AB-S01-01-02-Sonnet-Notes.md": text.replace("**Task ID:**", "Task"),
+                  f"{folder}/notes.md": text})
+    assert lint.run(files, project_root=root) == []
+    assert lint.run({f"{folder}/AB-S01-01-Orchestration.md": "# Session\n"}, project_root=root) == [], "a session with no task file"
+    assert lint.run({}, project_root=root) == []
+
+
+def test_run_refuses_a_plan_folder_that_does_not_exist(root):
+    with pytest.raises(plan_checks.PlanError, match="absent"):
+        lint.run(root / "absent", project_root=root)
+    with pytest.raises(plan_checks.PlanError, match="absent"):
+        lint.run(root / "absent")
 
 
 # --- exemption ------------------------------------------------------------------
