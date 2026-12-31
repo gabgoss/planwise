@@ -135,9 +135,10 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt
 | `last_verdict` | `PASS` or `FAIL`, the last verdict a `--boundary` recorded. Absent before the first one |
 | `plan_size` | null, or the plan size record of the build manifest, such as `sessions`, `tasks` and `route` |
 | `git_baseline` | each dirty path with the digest of its bytes, as the tree stood at `--init` or when the last backlog loop started |
+| `config_baseline` | the digest of `config.yaml` without its session-cap keys, taken with `git_baseline` |
 | `history` | rows of `at`, `event`, `detail`, one row per writing subcommand |
 
-Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size` and `git_baseline`. A state file without a `git_baseline` counts every dirty path as new.
+Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size`, `git_baseline` and `config_baseline`. A state file without a `git_baseline` counts every dirty path as new.
 
 ---
 

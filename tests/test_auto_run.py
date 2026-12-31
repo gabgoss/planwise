@@ -16,6 +16,7 @@ Run with:  python -m pytest tests/test_auto_run.py -q
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -1570,7 +1571,9 @@ class SessionCapTests(_AutoRunBase):
         # The person switches the cap off, and an item changed another key of the same file.
         p.write_config(off + "  launch_effort: max\n")
         code, _lines, payload = p.auto("--enter", "--run", run)
-        self.assertEqual((code, payload.get("paths")), (4, ["planwise/config.yaml"]), payload)
+        # The paths start at the repository root, where the handler's commit command reads them.
+        listed = f"{folder}/planwise/config.yaml" if folder else "planwise/config.yaml"
+        self.assertEqual((code, payload.get("paths")), (4, [listed]), payload)
         # Only the cap differs from the commit.
         p.write_config(off)
         code, _lines, payload = p.auto("--enter", "--run", run)
@@ -1581,8 +1584,12 @@ class SessionCapTests(_AutoRunBase):
         self.p.git_commit_all()
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n")
         config = config_loader.load_config(config_path=self.p.config_path)
-        state = {"git_baseline": auto_run.dirty_baseline(config)}
+        state = {"git_baseline": auto_run.dirty_baseline(config), "config_baseline": auto_run.config_digest(config)}
         self.assertEqual(auto_run.new_dirty_paths(config, state), [])
+        # A state file of an older version holds the digest of the whole file and no second one.
+        older = {"git_baseline": {"planwise/config.yaml": hashlib.sha256(
+            self.p.config_path.read_bytes()).hexdigest()}}
+        self.assertEqual(auto_run.new_dirty_paths(config, older), [])
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n  auto_run_session_cap: off\n")
         self.assertEqual(auto_run.new_dirty_paths(config, state), [])
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: low\n  auto_run_session_cap: off\n")

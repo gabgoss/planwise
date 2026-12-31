@@ -56,7 +56,6 @@ import hashlib
 import itertools
 import json
 import os
-import posixpath
 import re
 import subprocess
 import sys
@@ -685,41 +684,53 @@ def git_in_project(config: dict, *args: str) -> subprocess.CompletedProcess:
 
 
 def uncommitted_paths(config: dict) -> list[str]:
-    """Every path `git status` reports, relative to the project root; raises on a git failure."""
+    """Every path `git status` reports in the project; raises on a git failure."""
     done = git_in_project(config, "status", "--porcelain", "--untracked-files=all")
     if done.returncode != 0:
         raise LoopExit(EXIT_USAGE, f"git status failed in {Path(config['_project_root']).as_posix()}: "
                                    f"{done.stderr.strip()}")
-    entries = [line[3:].split(" -> ", 1)[-1].strip('"') for line in done.stdout.splitlines() if line.strip()]
-    # git names each path from the repository root, and a project can be a folder below it.
-    prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip() if entries else ""
-    return [posixpath.relpath(entry, prefix) for entry in entries] if prefix else entries
+    paths = []
+    for line in done.stdout.splitlines():
+        if line.strip():
+            entry = line[3:]
+            paths.append(entry.split(" -> ", 1)[-1].strip('"'))
+    return paths
 
 
 def path_digest(config: dict, rel: str) -> str:
-    """The sha256 of a project file's bytes, or `absent` for a deleted path.
-
-    The digest of the project's config.yaml leaves the session-cap keys out: see cap_free_digest.
-    """
+    """The sha256 of a project file's bytes, or `absent` for a deleted path."""
     try:
-        data = (Path(config["_project_root"]) / rel).read_bytes()
+        return hashlib.sha256((Path(config["_project_root"]) / rel).read_bytes()).hexdigest()
     except OSError:
         return "absent"
-    return cap_free_digest(data) if rel == config_rel(config) else hashlib.sha256(data).hexdigest()
-
-
-def config_rel(config: dict) -> str:
-    return rel_text(config, Path(config["_config_path"]))
 
 
 def cap_free_digest(data: bytes) -> str:
-    """The digest of a config.yaml without its two session-cap lines and without its line endings.
+    """The digest of a config.yaml without its two session-cap lines and without its line endings."""
+    kept = [line for line in data.splitlines() if not SESSION_CAP_LINE_RE.match(line)]
+    return hashlib.sha256(b"\n".join(kept)).hexdigest()
+
+
+def config_digest(config: dict) -> str | None:
+    try:
+        return cap_free_digest(Path(config["_config_path"]).read_bytes())
+    except OSError:
+        return None
+
+
+def only_the_cap_changed(config: dict, state: dict) -> bool:
+    """True when config.yaml differs in its session-cap lines only, from the baseline or from its commit.
 
     A person may change the session cap while a run goes on, and the run must not commit that. Any
     other change of the file counts, because a backlog item may have made it.
     """
-    kept = [line for line in data.splitlines() if not SESSION_CAP_LINE_RE.match(line)]
-    return hashlib.sha256(b"\n".join(kept)).hexdigest()
+    now = config_digest(config)
+    if now is None:
+        return False
+    if now == state.get("config_baseline"):
+        return True
+    committed = git_in_project(config, "show", f"HEAD:./{rel_text(config, Path(config['_config_path']))}")
+    return committed.returncode == 0 and now == cap_free_digest(committed.stdout.encode("utf-8"))
 
 
 def run_file_prefixes(config: dict) -> tuple[str, ...]:
@@ -746,15 +757,15 @@ def new_dirty_paths(config: dict, state: dict) -> list[str]:
     """
     baseline = state.get("git_baseline") or {}
     prefixes = run_file_prefixes(config)
-    dirty = uncommitted_paths(config)
-    own_config = config_rel(config)
-    if own_config in dirty and own_config not in baseline:
-        # Clean when the baseline was taken, so the committed file is what it held then.
-        committed = git_in_project(config, "show", f"HEAD:./{own_config}")
-        if committed.returncode == 0:
-            baseline = {**baseline, own_config: cap_free_digest(committed.stdout.encode("utf-8"))}
-    return [rel for rel in dirty
-            if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
+    changed = [rel for rel in uncommitted_paths(config)
+               if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
+    if changed:
+        # git names each path from the repository root, and a project can be a folder below it.
+        prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip()
+        own_config = prefix + rel_text(config, Path(config["_config_path"]))
+        if own_config in changed and only_the_cap_changed(config, state):
+            changed.remove(own_config)
+    return changed
 
 
 def require_master(config: dict, state: dict) -> Path:
@@ -879,6 +890,7 @@ def cmd_init(args, config: dict) -> int:
         "loop_candidates": [],
         "stop": None,
         "git_baseline": dirty_baseline(config) or {},
+        "config_baseline": config_digest(config),
         "history": [],
     }
     add_history(state, "init", head)
@@ -1405,6 +1417,7 @@ def cmd_boundary(args, config: dict) -> int:
             baseline = dirty_baseline(config)
             if baseline is not None:
                 state["git_baseline"] = baseline
+                state["config_baseline"] = config_digest(config)
             lines.append(f"Loop run {loop_id} started over {len(filed)} item(s)")
             next_line = None
         else:
