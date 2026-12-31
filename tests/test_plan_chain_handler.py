@@ -15,6 +15,8 @@ Run with:  python -m pytest tests/test_plan_chain_handler.py -q
 
 import os
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -56,8 +58,8 @@ REAL_HOOK_CONDITION = "In a plan chain (`context.plan_auto_run` true), f"
 # The five actions of plan_chain.py. The chain procedure names all five.
 ACTIONS = ("--init", "--boundary", "--stop", "--resume", "--status")
 
-# The four stop literals of plan_chain.py. The Stops section names all four.
-STOP_LITERALS = ("build-failed", "critical-question", "review-needs-user", "other")
+# The five stop literals of plan_chain.py. The Stops section names all five.
+STOP_LITERALS = ("build-failed", "critical-question", "review-needs-user", "parked-gates", "other")
 
 STOP_SENTENCE = "End the turn on the marker the stop printed."
 
@@ -216,7 +218,7 @@ class ChainProcedureTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertIn(stage, stages)
 
-    def test_every_stop_literal_is_a_script_literal_and_all_four_are_named(self):
+    def test_every_stop_literal_is_a_script_literal_and_all_five_are_named(self):
         script = _script_stop_literals()
         self.assertEqual(script, set(STOP_LITERALS), "the stop literals of plan_chain.py changed")
         stops = _section(_read(CHAIN), "Stops")
@@ -346,7 +348,7 @@ CHAIN_REFERENCE = PLUGIN / "references" / "plan-chain.md"
 REVIEW_CONDITION = "With the argument `--chain <chain id>`"
 REVIEW_ENTRY_PREFIX = "   - With the argument `--chain <chain id>`, run `plan_chain.py --status --run <chain id>` first"
 REVIEW_EXIT_PREFIX = "7. With the argument `--chain <chain id>`, items 5 and 6 print nothing"
-REVIEW_STATUS_WRITE = "1. Update the plan's Master Plan with status `REVIEWED` (or `APPROVED` / `NEEDS_FIXES`)"
+REVIEW_STATUS_WRITE = "1. Set the Master Plan status to `REVIEWED` (or `APPROVED` / `NEEDS_FIXES`)"
 REVIEW_STOP_SENTENCE = "stop the chain with verdict `needs-user` by item 7 of Post-Report Actions."
 
 # The critical question sites of review.md, each named by the start of its line.
@@ -614,6 +616,330 @@ class ReviewChainFormTests(unittest.TestCase):
         line = next(l for l in _lines(CHAIN) if l.startswith("On re-entry with `--auto-resume <chain id>`"))
         self.assertIn(REENTRY_REVIEW + ", the form the hooks module passes, or with the chain id in place of the path "
                       "when the path holds whitespace or a quote", line)
+
+
+DECISIONS_SCRIPT = PLUGIN / "scripts" / "plan_decisions.py"
+AUTO_RUN_REFERENCE = PLUGIN / "references" / "auto-run.md"
+POLICY = PLUGIN / "references" / "auto-mode-policy.md"
+
+# The subcommands of plan_decisions.py that a chain turn needs.
+LEDGER_SUBCOMMANDS = {"apply", "assume", "list", "park", "withdraw"}
+
+# The critical rows of the stop table that report no question: the start of the event, and the text with its literal.
+STOPS_WITHOUT_A_QUESTION = (
+    ("Build exit 2 or 3", "--reason build-failed "),
+    ("The requirements copy of another plan stands under this plan's name, or a lock", "--reason other "),
+    ("`plan_decisions.py` refuses a record a second time", "--reason other "),
+    ("Session BLOCKED or PARTIAL after one re-dispatch", "--reason other "),
+    ("`auto_run.py --init` refuses the hand-off", "records `other`"),
+)
+
+NEW_ANSWER_LABEL = "**A `New answer` block.**"
+REJECTED_LABEL = "**A `Rejected gate` line.**"
+
+
+def _subsection(text: str, heading: str) -> str:
+    """The body of one `### ` heading, up to the next heading of its level or above."""
+    match = re.search(rf"(?ms)^### {re.escape(heading)}\r?$(.*?)(?=^###? |\Z)", text)
+    if match is None:
+        raise AssertionError(f"heading {heading!r} is missing")
+    return match.group(1)
+
+
+def _line_of(text: str, prefix: str) -> str:
+    """The one line of the text that starts with the prefix."""
+    found = [line for line in text.splitlines() if line.startswith(prefix)]
+    if len(found) != 1:
+        raise AssertionError(f"{len(found)} lines start with {prefix!r}, expected 1")
+    return found[0]
+
+
+def _split_at(text: str, label: str) -> tuple:
+    """The text before and after a label that stands once."""
+    parts = text.split(label)
+    if len(parts) != 2:
+        raise AssertionError(f"{label!r} stands {len(parts) - 1} times, expected 1")
+    return parts[0], parts[1]
+
+
+def _first_out_of_order(text: str, needles: tuple):
+    """The first needle that does not stand after the ones before it, or None."""
+    at = 0
+    for needle in needles:
+        found = text.find(needle, at)
+        if found < 0:
+            return needle
+        at = found + len(needle)
+    return None
+
+
+class ChainDecisionTests(unittest.TestCase):
+    """How a chain turn settles a question, parks a gate, applies an answer and stops."""
+
+    def _rows(self) -> list:
+        return [line for line in _section(_read(CHAIN), "Stops").splitlines() if line.startswith("| ")]
+
+    def _row(self, needle: str) -> str:
+        found = [row for row in self._rows() if needle in row]
+        self.assertEqual(len(found), 1, f"{needle!r} stands in {len(found)} rows of the stop table")
+        return found[0]
+
+    def test_decisions_order_of_classification(self):
+        rules = _section(_read(CHAIN), "Rules of Every Chain Turn")
+        order = ("do-the-hard-things.md", 'heading "Real User Gates"', "plan_decisions.py assume", "plan_decisions.py park")
+        self.assertEqual(_missing(rules, order), [])
+        self.assertEqual(sorted(order, key=rules.index), list(order), "the first mentions are out of order")
+
+    def test_decisions_ledger_commands_are_script_subcommands(self):
+        done = subprocess.run([sys.executable, "-B", str(DECISIONS_SCRIPT), "--help"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        listed = set(re.findall(r"(?m)^ {4}([a-z]+) {2,}\S", done.stdout))
+        named = set(re.findall(r"plan_decisions\.py ([^\s`]+)", _read(CHAIN))) - {"<subcommand>"}
+        self.assertLessEqual(LEDGER_SUBCOMMANDS, named)
+        self.assertEqual(named - listed, set())
+
+    def test_decisions_stops_without_a_question_keep_their_literal(self):
+        for event, literal in STOPS_WITHOUT_A_QUESTION:
+            with self.subTest(event=event):
+                row = self._row(f"| {event}")
+                self.assertIn("| critical |", row)
+                self.assertIn(literal, row)
+                self.assertNotIn("Decisions: stop", row)
+
+    def test_decisions_parked_stop_and_the_rows_of_the_value_stop(self):
+        commands = [c for c in _chain_commands(_read(CHAIN)) if "--reason parked-gates" in c]
+        self.assertTrue(commands, "no stop command with the reason parked-gates")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn("--parked <D ids>", command)
+        for literal in ("critical-question", "`needs-user`"):
+            with self.subTest(literal=literal):
+                self.assertIn("`Decisions: stop`", self._row(literal))
+        text = _read(CHAIN)
+        self.assertIn("--plan-name", _line_of(text, "- `registration: unknown`"))
+        stops = _section(text, "Stops")
+        after_table = stops[stops.index(self._rows()[-1]) + len(self._rows()[-1]):]
+        self.assertIn("--plan-name", after_table)
+
+    def test_decisions_ledger_is_committed(self):
+        text = _read(CHAIN)
+        final = _line_of(_section(text, "Final Boundary"), "2. **Commit in a worktree.**")
+        self.assertEqual(_missing(final, ("decision ledger", "{plans_dir}/Plan-Decisions/<plan name>.json")), [])
+        self.assertIn("decision ledger", _line_of(_section(text, "Fix Turn"), "3. When the chain runs in a git worktree"))
+
+    def test_decisions_new_answers_and_rejected_gates(self):
+        text = _read(CHAIN)
+        before, after = _split_at(_subsection(text, "New Answers"), REJECTED_LABEL)
+        self.assertIsNone(_first_out_of_order(after, ("plan_decisions.py list", "plan_decisions.py withdraw", "final message")))
+        self.assertIsNone(_first_out_of_order(
+            before, ("New answer: D4 (gate, rejected)", "RATIFIED", "REJECTED", "plan_decisions.py apply")))
+        fix = _section(text, "Fix Turn")
+        self.assertIn("rejected gate", _line_of(fix, "1. "))
+        skip = [sentence for sentence in _sentences(fix) if sentence.endswith("skip the rebuild.")]
+        self.assertEqual(len(skip), 1)
+        self.assertIn("rejected gate", skip[0])
+
+    def test_decisions_folder_of_the_work(self):
+        text = _read(CHAIN)
+        rules = _section(text, "Rules of Every Chain Turn")
+        folder = _split_at(rules, "**The folder of the work.**")[1].split("### Settle or Park")[0]
+        bullets = [line for line in folder.splitlines() if line.startswith("- ")]
+        self.assertEqual(len(bullets), 3)
+        for bullet, command in zip(bullets, ("--resume", "--status --run", "--boundary")):
+            with self.subTest(command=command):
+                self.assertIn(command, bullet)
+        self.assertEqual(_missing(folder, ("Checkout:", "work-in-other-checkout", "stands in no linked worktree",
+                                           '`references/auto-run.md` heading "The Checkout of a Run"')), [])
+        self.assertEqual([c for c in _chain_commands(text) if "--here" in c], [])
+
+    def test_decisions_one_record_and_a_refused_tool_call(self):
+        settle = _subsection(_read(CHAIN), "Settle or Park")
+        once = [s for s in _sentences(_line_of(settle, "- **One record for each question.**")) if "never asked again" in s]
+        self.assertEqual(len(once), 1, "the bullet does not say that a rejected question is never asked again")
+        self.assertEqual(_missing(once[0], ("rejected", "`withdrawn`")), [])
+        refused = _line_of(settle, "- **A refused tool call.**")
+        self.assertEqual(_missing(refused, ("never settles it", "park", "class `permission`", "`refused_tool_call`")), [])
+
+    def test_decisions_ledger_lines_stand_above_the_marker(self):
+        before, after = _split_at(_line_of(_read(CHAIN), "2. **The marker"), "Above it")
+        self.assertIn("write nothing after it", before)
+        self.assertEqual(_missing(after, ("parked or rejected gate", "assumed decision", "answer", "`Answer:`", "`Ledger:`")), [])
+
+    def test_decisions_author_turn_and_the_abbreviation(self):
+        text = _read(CHAIN)
+        author = _section(text, "Author Turn")
+        first = _line_of(author, "1. **First sprint only.**")
+        self.assertIsNone(_first_out_of_order(first, (
+            "each open gate", "block `plan`", "first park the question again with the ids",
+            "then retire the old gate with `plan_decisions.py withdraw`")))
+        every = _line_of(author, "2. **Every sprint.**")
+        self.assertEqual(_missing(every, ("D id", "`## Decisions`", "reset `## Open Questions` to `none`",
+                                          "dispatch the `plan-author` that returned it again")), [])
+        step = _line_of(_section(text, "Start Turn"), "4. **Derive the plan name and the abbreviation**")
+        self.assertIsNone(_first_out_of_order(step, ("Check the abbreviation", "When it is taken, derive another free one.")))
+
+    def test_decisions_gate_that_names_nothing_is_parked_again_before_it_is_retired(self):
+        line = _line_of(_subsection(_read(CHAIN), "Settle or Park"), "- **A gate that names nothing.**")
+        self.assertIsNone(_first_out_of_order(line, (
+            "`gate-names-no-task`", "first park the question again with ids of the plan",
+            "then retire the old gate with `plan_decisions.py withdraw`", "run the same boundary again")))
+
+    def test_decisions_review_passes_only_the_ids_that_still_wait(self):
+        settle = _subsection(_read(CHAIN), "Settle or Park")
+        line = _line_of(settle, "- **The ids of a review.**")
+        self.assertIsNone(_first_out_of_order(line, (
+            "plan_decisions.py list", "before the review boundary", "`--parked`", "still open or rejected",
+            "still refuses an id", "run `list` again and repeat the boundary without that id", "`findings`", "`clean`")))
+        bullets = [text for text in settle.splitlines() if text.startswith("- ")]
+        self.assertTrue(bullets[bullets.index(line) - 1].startswith("- **A gate that names nothing.**"))
+
+    def test_decisions_lost_ledger_ends_the_turn_and_first_stops_a_live_chain(self):
+        settle = _subsection(_read(CHAIN), "Settle or Park")
+        line = _line_of(settle, "- **A lost ledger.**")
+        self.assertIsNone(_first_out_of_order(line, (
+            "`gate-not-in-ledger`", "Never go on without it", "live stage", "first stop the chain with reason `other`",
+            "`--detail`", "end the turn", "only a person")))
+        bullets = [text for text in settle.splitlines() if text.startswith("- ")]
+        self.assertTrue(bullets[bullets.index(line) - 1].startswith("- **The ids of a review.**"))
+
+    def test_decisions_reference_names_the_ledger_that_here_brings(self):
+        reference = _read(CHAIN_REFERENCE)
+        here = _line_of(_subsection(reference, "The Checkout of a Chain"), "- **`--resume --here`**")
+        self.assertEqual(_missing(here, ("`Decision ledger copied to <path>`", "diverged")), [])
+        self.assertIn('f"Decision ledger copied to {', _script_text())
+        for action in ("--boundary", "--resume"):
+            with self.subTest(action=action):
+                self.assertIn("`gate-not-in-ledger`", _line_of(_section(reference, "Script Interface"), f"| `{action}` |"))
+
+    def test_decisions_unreadable_ledger_stops_a_live_chain(self):
+        line = _line_of(_section(_read(CHAIN), "Rules of Every Chain Turn"), "4. **One command.**")
+        self.assertIsNone(_first_out_of_order(line, (
+            "Exit 2", "`ledger_error`", "live stage", "reason `other`", "every other case", "end the turn")))
+
+    def test_decisions_value_stop_covers_every_question_with_no_default(self):
+        for path in (CHAIN, CHAIN_REFERENCE, POLICY):
+            with self.subTest(file=path.name):
+                self.assertNotIn("scope, architecture or an invariant", _read(path))
+        rows = {value: self._row(f"| Any other open question, with `Decisions: {value}` |") for value in ("recommend", "stop")}
+        self.assertIn("| decision |", rows["recommend"])
+        self.assertIn("--reason critical-question ", rows["stop"])
+        self.assertIn("With `Decisions: stop`, every question with no documented default stops the chain",
+                      _subsection(_read(CHAIN), "Settle or Park"))
+
+    def test_decisions_replies_that_allow_nothing(self):
+        text = _read(CHAIN)
+        settle = _subsection(text, "Settle or Park")
+        exit_1 = _split_at(settle, "Exit 1 is a refusal")[1].split("Exit 2 means")[0]
+        self.assertIsNone(_first_out_of_order(exit_1, ("repair it and run the command once more", "second refusal", "reason `other`")))
+        before, after = _split_at(_subsection(text, "New Answers"), NEW_ANSWER_LABEL)
+        self.assertEqual(_missing(before, ("answer of", "not applied:", "postpones", "refuses", "`OPEN`", "`apply`")), [])
+        for site, line in (("postponed gate", _line_of(before, "- **It postpones.**")), ("stale decision", _line_of(after, "4. An overturned"))):
+            with self.subTest(site=site):
+                self.assertIsNone(_first_out_of_order(line, ("`Decisions: stop`", "`critical-question`")))
+
+    def test_decisions_reference_names_the_stops_the_refusals_and_the_keys(self):
+        reference = _read(CHAIN_REFERENCE)
+        table = _section(reference, "Stop Conditions")
+        literals = _script_stop_literals()
+        self.assertIn("parked-gates", literals)
+        for literal in sorted(literals):
+            with self.subTest(literal=literal):
+                self.assertTrue(_line_of(table, f"| `{literal}` |"))
+        refusals = set(re.findall(r'(?m)^REFUSE_[A-Z_]+ = "([a-z-]+)"', _script_text()))
+        self.assertIn("gate-names-no-task", refusals)
+        # The checkout refusal is a constant of auto_run.py, so its literal stands here.
+        self.assertIn("work-in-other-checkout", _script_text())
+        spans = [f"`{refusal}`" for refusal in sorted(refusals | {"work-in-other-checkout"})]
+        self.assertEqual(_missing(reference, (*spans, "`review.parked`", "`stop.gates`", "holds: plan")), [])
+        for flag in ("--parked", "--plan-name"):
+            with self.subTest(flag=flag):
+                self.assertRegex(reference, rf"`{flag}[ `]")
+
+    def test_decisions_reference_holds_the_checkout_of_a_chain(self):
+        reference = _read(CHAIN_REFERENCE)
+        self.assertEqual(len(re.findall(r"(?m)^### The Checkout of a Chain\r?$", reference)), 1)
+        checkout = _subsection(_section(reference, "Script Interface"), "The Checkout of a Chain")
+        self.assertEqual(_missing(checkout, ("`checkout`", "`Checkout: <path>`", "`work-in-other-checkout`", "`--resume --here`",
+                                             '[auto-run.md](auto-run.md) heading "The Checkout of a Run"')), [])
+        self.assertTrue(_section(_read(AUTO_RUN_REFERENCE), "The Checkout of a Run").strip())
+        self.assertTrue(_line_of(_section(reference, "State File"), "| `checkout` |"))
+        self.assertEqual(_missing(_script_text(), ("Checkout:", "--here")), [])
+
+    def test_decisions_policy_rows_name_both_values_of_the_key(self):
+        policy = _read(POLICY)
+        for name in ("Open question with a documented default (plan authoring, plan chain)", "Review fix pass"):
+            with self.subTest(row=name):
+                row = _line_of(policy, f"| {name}")
+                self.assertIsNone(_first_out_of_order(row, ("`context.auto_run_decisions` reads `recommend`", "reads `stop`")))
+        self.assertNotIn("critical-question", _line_of(policy, "| Plan name (plan.md Step 0, plan chain) |"))
+
+    def _assert_fails_without(self, check, line: str, named: str):
+        """The check holds on the real line, and fails once the named text is removed."""
+        self.assertTrue(check(line), "the check fails on the real line")
+        bad = line.replace(named, "")
+        self.assertNotEqual(bad, line, "the known-bad arm removed nothing")
+        self.assertFalse(check(bad), f"the check passes without {named!r}")
+
+    def test_decisions_review_settles_or_parks_before_the_boundary(self):
+        def check(line):
+            needles = ('heading "Settle or Park"', "plan_chain.py --boundary")
+            return _first_out_of_order(line, needles) is None and "--parked <D ids>" in line
+
+        line = _line_of(_read(REVIEW), REVIEW_EXIT_PREFIX)
+        for named in ('heading "Settle or Park"', "--parked <D ids>"):
+            with self.subTest(named=named):
+                self._assert_fails_without(check, line, named)
+
+    def test_decisions_review_needs_user_applies_with_the_value_stop_only(self):
+        order = ("`Decisions: stop`", "`needs-user`, which stops the chain with `review-needs-user`")
+
+        def check(line):
+            return any(_first_out_of_order(sentence, order) is None for sentence in _sentences(line))
+
+        line = _line_of(_read(REVIEW), REVIEW_EXIT_PREFIX)
+        for named in order:
+            with self.subTest(named=named):
+                self._assert_fails_without(check, line, named)
+
+    def test_decisions_review_maps_the_three_verdicts_in_order(self):
+        needs_user = "`needs-user`, which stops the chain with `review-needs-user`"
+        approved = "APPROVED with nothing settled is `clean`"
+        start = "Else NEEDS_FIXES or a settled finding is `findings`"
+        end = "else `clean`."
+
+        def check(line):
+            sentences = list(_sentences(line))
+            found = [[i for i, s in enumerate(sentences) if needs_user in s],
+                     [i for i, s in enumerate(sentences) if approved in s],
+                     [i for i, s in enumerate(sentences) if s.startswith(start) and s.endswith(end)]]
+            return all(len(hits) == 1 for hits in found) and found[0] < found[1] < found[2]
+
+        line = _line_of(_read(REVIEW), REVIEW_EXIT_PREFIX)
+        for named in (needs_user, approved, start, end):
+            with self.subTest(named=named):
+                self._assert_fails_without(check, line, named)
+
+    def test_decisions_review_writes_a_status_that_the_auto_run_accepts(self):
+        proceeds = _line_of(_read(HANDLERS / "run.md"), "- If `READY_TO_EXECUTE`").split(" -- proceed")[0]
+        self.assertIn("`REVIEWED`", proceeds)
+        self.assertNotIn("NEEDS_FIXES", proceeds)
+        named = "writes `REVIEWED` for `clean`"
+
+        def check(line):
+            return _first_out_of_order(line, (FINDINGS_SKIP, named)) is None
+
+        self._assert_fails_without(check, _line_of(_read(REVIEW), REVIEW_EXIT_PREFIX), named)
+
+    def test_decisions_review_resolves_check_records_no_verdict(self):
+        pointer = ("In a plan chain, a closed item or an existing deliverable needs a user decision: "
+                   "see item 7 of Post-Report Actions.")
+
+        def check(line):
+            return pointer in line and "needs-user" not in line
+
+        line = _line_of(_read(REVIEW), "     The review continues after a finding.")
+        self._assert_fails_without(check, line, "see item 7 of Post-Report Actions")
 
 
 if __name__ == "__main__":

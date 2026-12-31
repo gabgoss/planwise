@@ -68,6 +68,9 @@ share it. Without a main checkout (a submodule, a bare repository or no git at a
 behind is open to every user. On a network mount, a file that this user may only read cannot be locked,
 and the refusal says so.
 
+`plan_chain.py --resume --here` calls `bring_ledger_here`, which copies the furthest copy to this checkout
+under the same lock. The old worktree can then go away, and the copy there stays until it does.
+
 One case stays open, when a checkout links its plans to a place outside the repository. Two checkouts
 that have no ledger yet, or two equal copies, can then write in both places at the same moment. The
 copies read as diverged after that, so both are listed and every write is refused.
@@ -453,6 +456,14 @@ def _diverged(copies: "list[Ledger]") -> str:
     return f"the copies of the ledger {copies[0].plan} have diverged: {places}"
 
 
+def _only_copy(copies: "list[Ledger]") -> "Ledger | None":
+    """The one ledger that a write can go on from, or None. Diverged copies are refused, because a write would have to choose."""
+    if len(copies) > 1:
+        raise _refuse(f"{_diverged(copies)}. Nothing was written. Each copy has a change that the other one lacks, "
+                      "so move all but one of them away first")
+    return copies[0] if copies else None
+
+
 def _run_files(config: dict, run: str) -> "list[tuple[str, Path]]":
     """The state files that a run id or a chain id names in any checkout, each with its kind. The
     files of this checkout come first."""
@@ -497,9 +508,23 @@ def _beside(state_path: Path) -> Path:
     return state_path.parent.parent / PLAN_DECISIONS_DIRNAME
 
 
-def _checked_name(name: str) -> str:
+def _is_folder_name(name: str) -> bool:
+    """True when a folder can have this name on every platform."""
     bad = name in ("", ".", "..") or name != name.strip() or name.endswith(".") or _NAME_REFUSED_RE.search(name)
-    if bad or "/" in name or "\\" in name:
+    return not (bad or "/" in name or "\\" in name)
+
+
+def is_plan_name(name: str) -> bool:
+    """True when a folder can have this name on every platform, and `--plan` takes it as a name.
+
+    `resolve_plan` reads a name that ends in `.md` or `.json` as a path, and one of the form of a run id as that id.
+    """
+    return _is_folder_name(name) and not name.lower().endswith((".md", ".json")) and not _RUN_ID_RE.fullmatch(name)
+
+
+def _checked_name(name: str) -> str:
+    """The name of a plan or of its existing folder. It checks the characters only, because a path can lead to any folder."""
+    if not _is_folder_name(name):
         raise _refuse(f"--plan {name!r} is no plan name. Pass the name of the plan folder, the path of a Master Plan, "
                       "a run id, a chain id or the path of a ledger file")
     return name
@@ -533,11 +558,8 @@ class Target:
         """The ledger file that a write goes to. `run` is the run or the chain that a new record
         names as its source. Diverged copies are refused, because a write would have to choose.
         Another writer can make or extend a copy at any time, so only an answer inside the lock counts."""
-        found = find_ledgers(self.config, self.plan)
-        if len(found) > 1:
-            raise _refuse(f"{_diverged(found)}. Nothing was written. Each copy has a change that the other one lacks, "
-                          "so move all but one of them away first")
-        beside = found[0].path.parent if found else self.beside
+        found = _only_copy(find_ledgers(self.config, self.plan))
+        beside = found.path.parent if found else self.beside
         if beside is None and run and _RUN_ID_RE.fullmatch(run):
             beside = next((_beside(path) for _, path in _run_files(self.config, run)), None)
         if beside is None:
@@ -884,9 +906,12 @@ def _remove_empty(folders: "list[Path]") -> None:
 
 
 def _save(path: Path, ledger: dict) -> None:
-    """Write the ledger. The failed first save of another plan can remove the folder while it is empty,
-    because that writer holds another lock. The folder is then made again, once."""
-    text = json.dumps(ledger, indent=2, ensure_ascii=False) + "\n"
+    _save_text(path, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
+
+
+def _save_text(path: Path, text: str) -> None:
+    """Write the text of a ledger. The failed first save of another plan can remove the folder while it is
+    empty, because that writer holds another lock. The folder is then made again, once."""
     for is_last in (False, True):
         new_folders = _missing_folders(path.parent)
         try:
@@ -1030,6 +1055,36 @@ def change_ledger(target: Target, *, run: "str | None" = None, record_id: "str |
                 return
         if time.monotonic() >= deadline:
             raise _refuse(f"the ledger of {target.plan} moved to another place again and again for {LOCK_WAIT:g} s, so "
+                          "nothing was written. Run the command again")
+
+
+def bring_ledger_here(config: dict, plan) -> "Path | None":
+    """Copy the furthest copy of the ledger of `plan` to this checkout, and return the new path.
+
+    `plan` is what `find_ledgers` takes. Without a ledger, or when that copy lies here already, nothing is
+    written and the result is None. A copy here that the other one goes on from is replaced. Diverged
+    copies are refused, and an unreadable one is exit 2. The old copy stays where it is.
+
+    The lock is the one of the place where the furthest copy stands, as in `change_ledger`, and the
+    search that counts, the read and the save stand inside it."""
+    own = Path(os.path.abspath(config["_plans_dir"])) / PLAN_DECISIONS_DIRNAME
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        found = _only_copy(find_ledgers(config, plan))
+        if found is None or _same_path_key(found.path.parent) == _same_path_key(own):
+            return None
+        with _locked(_lock_place(found.path.parent, found.plan), [], deadline):
+            again = _only_copy(find_ledgers(config, plan))
+            if again is not None and again.path == found.path:
+                _check_links(own)  # the copy must not land behind a dead link
+                try:
+                    text = _read_retrying(Path.read_bytes, found.path).decode("utf-8")
+                except (OSError, ValueError) as exc:
+                    raise LedgerError(found.path, _one_line(exc)) from exc
+                _save_text(own / found.path.name, text)
+                return own / found.path.name
+        if time.monotonic() >= deadline:
+            raise _refuse(f"the ledger of {found.plan} moved to another place again and again for {LOCK_WAIT:g} s, so "
                           "nothing was written. Run the command again")
 
 

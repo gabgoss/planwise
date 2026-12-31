@@ -174,6 +174,33 @@ def project(tmp_path):
     return Project(tmp_path / "project", tmp_path)
 
 
+@pytest.mark.parametrize("name", ["Pantry", "Pantry Shelves", "v1.2", "F" * 41])
+def test_is_plan_name_takes_a_folder_name(name):
+    assert plan_decisions.is_plan_name(name) is True
+
+
+@pytest.mark.parametrize("name", ["", " ", ".", "..", " Pantry", "Pantry ", "Pantry.", "a/Pantry", "a\\Pantry", "Pan:try",
+                                  "Pan*try", "Pan\ntry"])
+def test_is_plan_name_refuses_what_no_folder_can_have(name):
+    assert plan_decisions.is_plan_name(name) is False
+
+
+READ_AS_ANOTHER_FORM = ["Notes.md", "NOTES.MD", "Data.json", "20261230-120000", "20261230-120000-2"]
+
+
+@pytest.mark.parametrize("name", READ_AS_ANOTHER_FORM)
+def test_is_plan_name_refuses_what_the_plan_flag_reads_as_another_form(name):
+    assert plan_decisions.is_plan_name(name) is False
+
+
+@pytest.mark.parametrize("name", READ_AS_ANOTHER_FORM)
+def test_an_existing_plan_with_such_a_name_is_reached_by_its_master_plan(project, name):
+    master = project.plans / name / "PNT-Master-Plan.md"
+    master.parent.mkdir()
+    master.write_text(MASTER, encoding="utf-8")
+    assert plan_decisions.resolve_plan(load_config(config_path=project.config), str(master)).plan == name
+
+
 # ------------------------------------------------------------------ the records
 
 
@@ -1525,6 +1552,101 @@ def test_search_takes_the_longer_copy(repo):
     assert repo.second.assume() == "D4"
     assert repo.main.ledger().read_bytes() == before
     assert len(repo.linked.read()["records"]) == 4
+
+
+def _bring(project, plan=None):
+    return plan_decisions.bring_ledger_here(_config(project), plan or project.plans / "Pantry" / "PNT-Master-Plan.md")
+
+
+def _files_beside(project) -> "list[str]":
+    folder = project.ledger().parent
+    return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+
+@pytest.mark.parametrize("plan", [None, "Pantry"])
+def test_bring_copies_the_ledger_under_the_lock(repo, plan):
+    repo.linked.assume()
+    before = repo.linked.ledger().read_bytes()
+    lock = plan_decisions._lock_place(repo.linked.ledger().parent, "Pantry")
+    held = []
+
+    def write(path, text):
+        held.append(lock.exists())
+        atomic_replace.write_text_atomic(path, text)
+
+    with mock.patch.object(plan_decisions, "write_text_atomic", side_effect=write):
+        assert _bring(repo.main, plan).samefile(repo.main.ledger())
+    assert (held, lock.exists()) == ([True], False)
+    assert repo.main.ledger().read_bytes() == repo.linked.ledger().read_bytes() == before
+    assert _files_beside(repo.main) == ["Pantry.json"]
+
+
+def test_bring_writes_nothing_when_the_newest_copy_is_here_or_none_exists(repo):
+    assert _bring(repo.main) is None
+    assert _files_beside(repo.main) == []
+    repo.main.assume()
+    assert _bring(repo.main) is None
+    _copy_ledger(repo.main, repo.linked)
+    assert _bring(repo.main) is None  # two equal copies
+    repo.main.ledger().unlink()
+    repo.linked.assume()
+    _copy_ledger(repo.linked, repo.main)
+    repo.main.assume(question="Which paint?")
+    before = [project.ledger().read_bytes() for project in (repo.main, repo.linked)]
+    assert _bring(repo.main) is None  # the copy here goes on from the other one
+    assert [project.ledger().read_bytes() for project in (repo.main, repo.linked)] == before
+
+
+def test_bring_replaces_an_older_copy(repo):
+    repo.main.assume()
+    _copy_ledger(repo.main, repo.linked)
+    repo.linked.assume(question="Which nail?")
+    assert _bring(repo.main).samefile(repo.main.ledger())
+    assert repo.main.ledger().read_bytes() == repo.linked.ledger().read_bytes()
+    assert len(repo.main.read()["records"]) == 2
+
+
+def test_bring_refuses_diverged_copies(repo, tmp_path):
+    repo.main.assume(question="Which wood?")
+    start = repo.main.ledger().read_bytes()
+    repo.main.assume(question="Which paint?")
+    away = tmp_path / "away.json"
+    repo.main.ledger().replace(away)
+    repo.linked.ledger().parent.mkdir(exist_ok=True)
+    repo.linked.ledger().write_bytes(start)
+    repo.linked.assume(question="Which nail?")
+    away.replace(repo.main.ledger())
+    before = [project.ledger().read_bytes() for project in (repo.main, repo.linked)]
+    for project in repo:
+        with pytest.raises(plan_decisions.LoopExit) as caught:
+            _bring(project)
+        assert caught.value.code == 1
+        for holder in (repo.main, repo.linked):
+            assert plan_decisions.state_text(holder.ledger()) in caught.value.message
+    assert [project.ledger().read_bytes() for project in (repo.main, repo.linked)] == before
+    assert _files_beside(repo.second) == []
+
+
+def test_bring_with_an_unreadable_copy_is_exit_2(repo):
+    repo.linked.assume()
+    repo.second.ledger().parent.mkdir(exist_ok=True)
+    repo.second.ledger().write_text("no JSON", encoding="utf-8")
+    with pytest.raises(plan_decisions.LoopExit) as caught:
+        _bring(repo.main)
+    assert caught.value.code == 2
+    assert plan_decisions.state_text(repo.second.ledger()) in caught.value.message
+    assert _files_beside(repo.main) == []
+
+
+def test_bring_that_cannot_write_leaves_no_folder(repo):
+    repo.linked.assume()
+    with simulated_errors() as sim, \
+            mock.patch.object(plan_decisions, "write_text_atomic", side_effect=sim.side_effect(OSError(28, "disk full"))), \
+            pytest.raises(plan_decisions.LoopExit) as caught:
+        _bring(repo.main)
+    assert caught.value.code == 1
+    assert "nothing was written" in caught.value.message
+    assert not repo.main.ledger().parent.exists()
 
 
 def test_search_lists_two_diverged_copies_and_refuses_a_write(repo, tmp_path):

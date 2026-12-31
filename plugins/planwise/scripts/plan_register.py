@@ -85,6 +85,22 @@ def line_ending(data):
     return b"\r\n" if end > 0 and data[end - 1:end] == b"\r" else b"\n"
 
 
+def plan_name_refusal(name, plans_dir, caps):
+    """The one REFUSED line for a plan name that no plan may have, whatever its abbreviation, or None."""
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return (f"REFUSED: --plan-name {name} is not one folder name. "
+                "Fix: pass a name with no / or \\ that is not . or .., such as OrchardLedger.")
+    reserved = next((r for r in RESERVED_FOLDERS if r.casefold() == name.casefold()), None)
+    if reserved:
+        return (f"REFUSED: --plan-name {name} is reserved, because {plans_dir / reserved} holds no plan. "
+                "Fix: pass another plan name.")
+    if len(name) > caps["folder_max"]:
+        return (f"REFUSED: --plan-name {name} is {len(name)} characters, over the folder_max cap of "
+                f"{caps['folder_max']}. Fix: pass a shorter plan name, or raise folder_max in the config's "
+                "plan_names block.")
+    return None
+
+
 def name_refusal(args, plans_dir, caps, root):
     """The one REFUSED line for a plan name or abbreviation that register may not write from, or None.
 
@@ -93,20 +109,12 @@ def name_refusal(args, plans_dir, caps, root):
     from the project root the way `build` measures its generated paths.
     """
     name, abbrev = args.plan_name, args.abbrev
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
-        return (f"REFUSED: --plan-name {name} is not one folder name. "
-                "Fix: pass a name with no / or \\ that is not . or .., such as OrchardLedger.")
-    reserved = next((r for r in RESERVED_FOLDERS if r.casefold() == name.casefold()), None)
-    if reserved:
-        return (f"REFUSED: --plan-name {name} is reserved, because {plans_dir / reserved} holds no plan. "
-                "Fix: pass another plan name.")
+    refused = plan_name_refusal(name, plans_dir, caps)
+    if refused:
+        return refused
     if not sp.ABBREV_RE.match(abbrev):
         return (f"REFUSED: --abbrev {abbrev} is not a plan abbreviation, which must be 2-6 of A-Z and 0-9, "
                 "letter first. Fix: pass the abbreviation the plan's spec will carry, such as QZX.")
-    if len(name) > caps["folder_max"]:
-        return (f"REFUSED: --plan-name {name} is {len(name)} characters, over the folder_max cap of "
-                f"{caps['folder_max']}. Fix: pass a shorter plan name, or raise folder_max in the config's "
-                "plan_names block.")
     paths = [f"{name}/{abbrev}-Design-Document.md", f"{name}/{stub_name(abbrev)}",
              f"{BODIES_ROOT}/{name}/{abbrev}-build-manifest.json"]
     prefix, measured = sp.repo_prefix(plans_dir, root)

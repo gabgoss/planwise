@@ -763,13 +763,29 @@ def recorded_folder(config: dict, state: dict) -> Path | None:
     return Path(value) if holds_plan(config, state, Path(value)) else None
 
 
+def config_place(config: dict) -> Path | None:
+    """The configuration file relative to the project folder, or None when it lies outside the project.
+
+    The paths of the config come first as they are written, because the planwise folder can be a link
+    to a place outside. The resolved paths then serve two spellings of one folder.
+    """
+    own, planwise = Path(config["_project_root"]), Path(config["_planwise_root"])
+    for project, folder in ((own, planwise), (own.resolve(), planwise.resolve())):
+        if folder.is_relative_to(project):
+            return folder.relative_to(project) / "config.yaml"
+    return None
+
+
 def holds_plan(config: dict, state: dict, folder: Path) -> bool:
-    """The test of `recorded_folder`, for any project folder."""
+    """The test of `recorded_folder`, for any project folder.
+
+    With no plan inside the project, the configuration file stands for it. A planwise folder outside
+    the project says nothing about the folder of the work, so the answer is then False.
+    """
     plan = state.get("plan")
     if not plan or Path(plan).is_absolute():
-        own = Path(config["_project_root"]).resolve()
-        plan = Path(config["_planwise_root"]).resolve().relative_to(own) / "config.yaml"
-    return folder.is_dir() and (folder / plan).is_file()
+        plan = config_place(config)
+    return plan is not None and folder.is_dir() and (folder / plan).is_file()
 
 
 def compare_histories(first: list, second: list) -> str:

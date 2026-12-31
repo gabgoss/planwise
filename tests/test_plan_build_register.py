@@ -5,6 +5,7 @@ folder the config resolves. The later-build case uses the real sample spec and b
 `test_plan_build`.
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -234,6 +235,18 @@ def test_refuses_a_plan_name_over_the_folder_cap(tmp_path, capsys):
     tree = Tree(tmp_path, capsys, config_extra="plan_names:\n  folder_max: 10\n")
     line = _refusal(tree)
     assert "folder_max" in line and PLAN in line
+
+
+@pytest.mark.parametrize("name, needle", [("a/b", "is not one folder name"), ("", "is not one folder name"),
+                                          ("plan-runs", "is reserved"), ("OrchardLedger", "folder_max cap of 10")])
+def test_plan_name_refusal_gives_the_line_of_register_for_the_name_alone(tmp_path, name, needle):
+    from plan_register import name_refusal, plan_name_refusal
+
+    caps = {"folder_max": 10, "path_max": 160}
+    line = plan_name_refusal(name, tmp_path, caps)
+    assert line.startswith("REFUSED: --plan-name ") and needle in line
+    assert name_refusal(argparse.Namespace(plan_name=name, abbrev=ABBREV), tmp_path, caps, tmp_path) == line
+    assert plan_name_refusal("Orchard", tmp_path, caps) is None
 
 
 def test_refuses_a_path_over_the_path_cap(tmp_path, capsys):

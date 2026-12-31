@@ -4114,16 +4114,42 @@ class CheckoutTests(_CheckoutBase):
         self.assert_refused(p, run, folder / "app")
         self.assertEqual(self.enter(wt, run)[1]["session"], S2)
 
+    def link_folder(self, link: Path, target: Path) -> None:
+        """A symbolic link, or a junction on Windows. It goes before the temp folder does, so no cleanup walks through it."""
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+            self.addCleanup(os.rmdir, link)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+            self.addCleanup(link.unlink)
+
+    def test_checkout_with_a_linked_planwise_folder_holds_the_plan(self):
+        shared, linked, bare = (self.tmp / name for name in ("shared", "linked", "bare"))
+        for folder in (shared, linked, bare):
+            folder.mkdir()
+        (shared / "config.yaml").write_text("project: {}\n", encoding="utf-8")
+        self.link_folder(linked / "planwise", shared)
+        for label, project, planwise, holds in (
+                ("the link lies in the project", linked, linked / "planwise", True),
+                ("the planwise folder lies outside the project", bare, shared, False)):
+            config = {"_project_root": project, "_planwise_root": planwise}
+            for plan in (None, str(self.tmp / "far" / "Master-Plan.md")):
+                with self.subTest(label=label, plan=plan):
+                    self.assertIs(auto_run.holds_plan(config, {"plan": plan}, linked), holds)
+                    self.assertIs(auto_run.holds_plan(config, {"plan": plan}, bare), False)
+        # The two paths differ in spelling only, so the resolved ones give the place.
+        own = self.tmp / "own"
+        (own / "planwise").mkdir(parents=True)
+        (own / "planwise" / "config.yaml").write_text("project: {}\n", encoding="utf-8")
+        other = self.tmp / "other"
+        self.link_folder(other, own)
+        config = {"_project_root": own, "_planwise_root": other / "planwise"}
+        self.assertIs(auto_run.holds_plan(config, {"plan": None}, own), True)
+
     def test_checkout_in_another_spelling_is_the_same_folder(self):
         p, wt, run = self.recorded()
         link = self.tmp / "link"
-        if os.name == "nt":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(wt.root)], check=True, capture_output=True)
-            # The junction goes before the temp folder does, so no cleanup walks through it.
-            self.addCleanup(os.rmdir, link)
-        else:
-            link.symlink_to(wt.root, target_is_directory=True)
-            self.addCleanup(link.unlink)
+        self.link_folder(link, wt.root)
         spellings = [link.as_posix()]
         if os.name == "nt":
             real = self.text(wt.root)
@@ -4160,6 +4186,8 @@ class CheckoutTests(_CheckoutBase):
     def test_checkout_of_a_chain_created_in_a_worktree(self):
         p, wt = self.checkouts()
         state, path = self.chain(wt)
+        self.assertEqual(state.pop("checkout"), self.text(wt.root), "--init records the worktree")
+        # An older state file has no key. A call from the main checkout says nothing about its work.
         auto_run.record_checkout(self.config(p), state, path)
         self.assertNotIn("checkout", state)
         self.assertEqual(self.refusal(p, state, path).extra["checkout"], self.text(wt.root))
