@@ -141,6 +141,8 @@ context:
   launch_effort: high
   auto_run_land: on
   auto_run_questions: leave-open
+  auto_run_session_cap: on
+  auto_run_max_sessions: 10
   release_review: on
   verified_cli_version: "2.1.263"
   verified_cli_version_measured_on: "2026-09-07"
