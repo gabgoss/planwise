@@ -53,11 +53,13 @@ ever reads it as a plan file.
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 # Import shared helpers from the sibling scripts
@@ -344,22 +346,33 @@ def run_config(config: dict, path: Path) -> dict:
     own = Path(config["_config_path"])
     main_root = main_checkout_root(own.parent)
     main = None if main_root is None else main_root / own.name
-    way_out = f"Repair it, or add {SESSION_FLAG} <n> to set the session cap of this run"
-    for found in (main if main and main.is_file() else None, None if holds else find_config_upward(folder)):
-        if found is None:
-            continue
+    unreadable = None
+    for found in itertools.chain([main] if main and main.is_file() else [], [] if holds else configs_above(folder)):
         try:
             beside = load_config(Path(__file__), config_path=found)
         except CONFIG_READ_ERRORS as exc:
-            reason = " ".join(str(exc).split())
-            raise LoopExit(EXIT_USAGE, f"config.yaml cannot be read: {state_text(found)}: {reason}. {way_out}")
-        # The upward search skips a file it cannot read, and can then reach an outer project's config.
+            unreadable = unreadable or f"config.yaml cannot be read: {state_text(found)}: {' '.join(str(exc).split())}"
+            continue
         if folder == runs_dir_of(beside).resolve():
             return beside
-    if holds:
+    if holds and unreadable is None:
         return config
-    raise LoopExit(EXIT_USAGE, f"no readable planwise config.yaml names {state_text(folder)}, "
-                               f"which holds the run's state file. {way_out}")
+    reason = unreadable or (f"no readable planwise config.yaml names {state_text(folder)}, "
+                            "which holds the run's state file")
+    raise LoopExit(EXIT_USAGE, f"{reason}. Repair it, or add {SESSION_FLAG} <n> to set the session cap of this run")
+
+
+def configs_above(folder: Path) -> Iterator[Path]:
+    """The planwise config of each level from `folder` up to the checkout root, nearest first.
+
+    A plan folder can hold a config of its own, so the nearest one need not be the project's.
+    """
+    for level in (folder, *folder.parents):
+        hit = find_config_upward(level, stop_at=level)
+        if hit is not None:
+            yield hit
+        if (level / ".git").exists():
+            return
 
 
 def session_cap(config: dict, state: dict, path: Path) -> tuple[int | None, str]:
@@ -377,10 +390,6 @@ def session_cap(config: dict, state: dict, path: Path) -> tuple[int | None, str]
         return fixed, SESSION_FLAG
     cap = get_auto_run_session_cap(run_config(config, path))
     return cap, "context.auto_run_session_cap" if cap is None else "context.auto_run_max_sessions"
-
-
-def set_session_flag(state: dict, cap: int) -> None:
-    state["caps"].update(max_sessions=cap, source=SESSION_FLAG)
 
 
 def session_cap_detail(config: dict, path: Path, entered: int, cap: int, source: str) -> str:
@@ -813,6 +822,12 @@ def cmd_init(args, config: dict) -> int:
 
     size = built_plan_size(config, master)
     runs_dir = runs_dir_of(config)
+    # Before the run file exists: a cap that cannot be read must leave no run behind.
+    caps = {"max_sessions": args.max_sessions, "max_items": args.max_items,
+            "source": CONFIG_SOURCE if args.max_sessions is None else SESSION_FLAG}
+    cap, cap_source = session_cap(config, {"caps": caps}, runs_dir / "new.json")
+    # An older version reads this number and knows no source, so it is a number in every run.
+    caps["max_sessions"] = cap or UNFLAGGED_MAX_SESSIONS
     runs_dir.mkdir(parents=True, exist_ok=True)
     run_id, path = allocate_run_path(runs_dir)
     state = {
@@ -824,9 +839,7 @@ def cmd_init(args, config: dict) -> int:
         "ended": None,
         "phase": "run",
         "seq": 0,
-        # An older version reads this number and knows no source, so it is a number in every run.
-        "caps": {"max_sessions": get_auto_run_session_cap(config) or UNFLAGGED_MAX_SESSIONS,
-                 "max_items": args.max_items, "source": CONFIG_SOURCE},
+        "caps": caps,
         "counters": {"sessions_closed": 0, "items_filed": 0, "items_closed": 0},
         "current": {"session": None, "orchestration": None, "owner_token": None, "next": head},
         "sessions": {},
@@ -836,8 +849,6 @@ def cmd_init(args, config: dict) -> int:
         "git_baseline": dirty_baseline(config) or {},
         "history": [],
     }
-    if args.max_sessions is not None:
-        set_session_flag(state, args.max_sessions)
     add_history(state, "init", head)
     try:
         save_state(path, state)
@@ -848,7 +859,6 @@ def cmd_init(args, config: dict) -> int:
         raise
     land_setting = get_auto_run_land(config)
     questions_setting = get_auto_run_questions(config)
-    cap, cap_source = session_cap(config, state, path)
     lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes,
              f"Session cap: {'off' if cap is None else cap} ({cap_source})",
              f"Land at done: context.auto_run_land is {land_setting}",
@@ -913,7 +923,7 @@ def cmd_enter(args, config: dict) -> int:
         state["ended"] = None
     state["phase"] = "run"
     if args.max_sessions is not None:
-        set_session_flag(state, args.max_sessions)
+        state["caps"].update(max_sessions=args.max_sessions, source=SESSION_FLAG)
         notes.append(f"Session cap: {args.max_sessions} (--max-sessions)")
     # An open attempt of the current session resumes before the resolver runs: the closeout
     # may already have marked the plan row COMPLETE, and the attempt's items are not yet filed.

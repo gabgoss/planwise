@@ -1436,6 +1436,32 @@ class SessionCapTests(_AutoRunBase):
                 self.assertEqual(code, 1, payload)
                 self.assertIn(f"config.yaml cannot be read: {auto_run.state_text(self.p.config_path)}",
                               payload["error"])
+                if "shared" in shape:
+                    # A start that cannot read its cap leaves no run file, so the next start is not refused.
+                    state.unlink()
+                    plan = ("--init", "--plan", data["plan"])
+                    code, _lines, payload = self.from_worktree(worktree_config, *plan)
+                    self.assertEqual(code, 1, payload)
+                    self.assertIn("config.yaml cannot be read", payload["error"])
+                    self.assertEqual(list(state.parent.glob("*.json")), [])
+                    code, _lines, payload = self.from_worktree(worktree_config, *plan, "--max-sessions", "2")
+                    self.assertEqual(code, 0, payload)
+
+    def test_a_run_of_another_worktree_needs_neither_the_main_config_nor_the_nearest_one(self):
+        run = self.capped("  auto_run_max_sessions: 1\n")
+        # A second project stands for worktree B, and a plan folder of the first holds a fixture config.
+        fixture = self.p.plan_dir / "config.yaml"
+        fixture.write_text("project:\n  name: Fixture\ncontext:\n  auto_run_session_cap: off\n", encoding="utf-8")
+        self.assertEqual(config_loader.find_config_upward(self.p.runs_dir), fixture.resolve())
+        state = self.p.state_path(run)
+        first, self.p = self.p, self.new_project()
+        self.p.two_session_plan()
+        worktree_config = self.linked_worktree()
+        self.p.config_path.write_text("project:\n  name: [\n", encoding="utf-8")
+        code, _lines, payload = self.from_worktree(worktree_config, "--status", "--run", str(state))
+        self.assertEqual(code, 0, payload)
+        self.assertTrue(any("sessions entered 1 of 1" in line for line in _lines), _lines)
+        self.assertEqual(first.state(run)["caps"]["source"], "config")
 
     def test_a_run_that_started_in_a_linked_worktree_follows_the_config_there(self):
         self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
