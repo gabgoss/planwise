@@ -75,8 +75,11 @@ from backlog_loop import (
 )
 from backlog_questions import QuestionError, answer_question, unanswered_questions
 from config_loader import (
+    CONFIG_READ_ERRORS,
+    find_config_upward,
     get_auto_run_land,
     get_auto_run_questions,
+    get_auto_run_session_cap,
     get_launch_config,
     get_token_saver_extension_config,
     load_config,
@@ -99,8 +102,11 @@ EXIT_STATE_FILE = 2
 EXIT_UNCOMMITTED = 4
 
 PHASES = ("run", "backlog", "done", "stopped")
+# Older versions stored this number in every run that had no --max-sessions flag.
+UNFLAGGED_MAX_SESSIONS = 10
+SESSION_FLAG = "--max-sessions"
+CONFIG_SOURCE = "config"
 OUTCOMES = ("COMPLETE", "INCOMPLETE", "CHECKPOINT")
-DEFAULT_MAX_SESSIONS = 10
 DEFAULT_MAX_ITEMS = 20
 MAX_ITEMS_PER_SESSION = 8
 OWNER_TOKEN_PREFIX = "auto-run:"
@@ -315,6 +321,67 @@ def add_history(state: dict, event: str, detail: str) -> None:
 
 def marker(state: dict, path: Path) -> str:
     return MARKER_FORMAT.format(run=state["run_id"], seq=state["seq"], phase=state["phase"], state=state_text(path))
+
+
+def run_config(config: dict, path: Path) -> dict:
+    """The config of the checkout that holds the run's state file: the one source of the session cap.
+
+    A run that started in the main checkout keeps its state file there while its sessions work
+    in a linked worktree, and a worktree has a config file of its own. Reading the cap beside
+    the state file gives `--init`, each `--enter` and a resume from any folder the same answer.
+    A config that is not found or not readable is an error, never a reason to read another one.
+    """
+    folder = path.resolve().parent
+    if folder == runs_dir_of(config).resolve():
+        return config
+    found = find_config_upward(folder)
+    way_out = f"Repair it, or add {SESSION_FLAG} <n> to set the session cap of this run"
+    try:
+        beside = load_config(Path(__file__), config_path=found) if found else None
+    except CONFIG_READ_ERRORS as exc:
+        reason = " ".join(str(exc).split())
+        raise LoopExit(EXIT_USAGE, f"config.yaml cannot be read: {state_text(found)}: {reason}. {way_out}")
+    # The search skips a file it cannot read, and can then reach the config of an outer project.
+    if beside is None or folder != runs_dir_of(beside).resolve():
+        raise LoopExit(EXIT_USAGE, f"no readable planwise config.yaml names {state_text(folder)}, "
+                                   f"which holds the run's state file. {way_out}")
+    return beside
+
+
+def session_cap(config: dict, state: dict, path: Path) -> tuple[int | None, str]:
+    """The session cap that applies now, None for no cap, and the setting it comes from.
+
+    A number that `--max-sessions` gave holds for this run. Without one the run follows
+    its run_config, which is read again on each call, so a changed key frees a run that
+    stopped at the cap. A state file of an older version names no
+    source: any number but its default came from the flag there.
+    """
+    caps = state["caps"]
+    fixed = caps.get("max_sessions")
+    unnamed = "source" not in caps and fixed not in (None, UNFLAGGED_MAX_SESSIONS)
+    if caps.get("source") == SESSION_FLAG or unnamed:
+        return fixed, SESSION_FLAG
+    cap = get_auto_run_session_cap(run_config(config, path))
+    return cap, "context.auto_run_session_cap" if cap is None else "context.auto_run_max_sessions"
+
+
+def set_session_flag(state: dict, cap: int) -> None:
+    state["caps"].update(max_sessions=cap, source=SESSION_FLAG)
+
+
+def session_cap_detail(config: dict, path: Path, entered: int, cap: int, source: str) -> str:
+    """The detail of a session-cap stop: the cap, its source, how to raise it, and the file read."""
+    if source == SESSION_FLAG:
+        how = f"add {SESSION_FLAG} <n> to the resume command"
+    else:
+        file = state_text(run_config(config, path)["_config_path"])
+        how = f"raise that key or set context.auto_run_session_cap to off in {file}, then resume"
+    return f"{entered} sessions entered, cap {cap} from {source}; to go on, {how}"
+
+
+def require_session_flag(args) -> None:
+    if args.max_sessions is not None and args.max_sessions < 1:
+        raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1")
 
 
 def resume_command(state: dict) -> str:
@@ -709,8 +776,9 @@ def cmd_init(args, config: dict) -> int:
         raise LoopExit(EXIT_USAGE, f"{STOP_PLAN_COMPLETE}: {plan} has no open session", refusal=STOP_PLAN_COMPLETE)
     if head.startswith("NEXT_UNSCAFFOLDED:"):
         raise LoopExit(EXIT_USAGE, f"{STOP_NEXT_UNSCAFFOLDED}: {head}", refusal=STOP_NEXT_UNSCAFFOLDED)
-    if args.max_sessions < 1 or args.max_items < 0:
-        raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1 and --max-items at least 0")
+    require_session_flag(args)
+    if args.max_items < 0:
+        raise LoopExit(EXIT_USAGE, "--max-items must be at least 0")
 
     warnings: list[str] = []
     notes: list[str] = []
@@ -742,7 +810,9 @@ def cmd_init(args, config: dict) -> int:
         "ended": None,
         "phase": "run",
         "seq": 0,
-        "caps": {"max_sessions": args.max_sessions, "max_items": args.max_items},
+        # An older version reads this number and knows no source, so it is a number in every run.
+        "caps": {"max_sessions": get_auto_run_session_cap(config) or UNFLAGGED_MAX_SESSIONS,
+                 "max_items": args.max_items, "source": CONFIG_SOURCE},
         "counters": {"sessions_closed": 0, "items_filed": 0, "items_closed": 0},
         "current": {"session": None, "orchestration": None, "owner_token": None, "next": head},
         "sessions": {},
@@ -752,6 +822,8 @@ def cmd_init(args, config: dict) -> int:
         "git_baseline": dirty_baseline(config) or {},
         "history": [],
     }
+    if args.max_sessions is not None:
+        set_session_flag(state, args.max_sessions)
     add_history(state, "init", head)
     try:
         save_state(path, state)
@@ -762,7 +834,9 @@ def cmd_init(args, config: dict) -> int:
         raise
     land_setting = get_auto_run_land(config)
     questions_setting = get_auto_run_questions(config)
+    cap, cap_source = session_cap(config, state, path)
     lines = [f"Auto run {run_id} for {plan}", *resolved, *warnings, *notes,
+             f"Session cap: {'off' if cap is None else cap} ({cap_source})",
              f"Land at done: context.auto_run_land is {land_setting}",
              f"Unattended questions: {questions_setting}",
              "Plan size: " + ("not recorded" if size is None else
@@ -770,7 +844,8 @@ def cmd_init(args, config: dict) -> int:
              marker(state, path)]
     emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
                  "notes": notes, "prompts_denied": bool(args.prompts_denied), "auto_run_land": land_setting,
-                 "questions": questions_setting, "plan_size": size})
+                 "questions": questions_setting, "plan_size": size, "session_cap": cap,
+                 "session_cap_source": cap_source})
     return EXIT_OK
 
 
@@ -801,6 +876,7 @@ def reconcile_loop(config: dict, state: dict) -> list[str]:
 
 
 def cmd_enter(args, config: dict) -> int:
+    require_session_flag(args)
     path = resolve_state_path(config, args.run)
     state = load_state(path)
     if state["phase"] == "done":
@@ -822,6 +898,9 @@ def cmd_enter(args, config: dict) -> int:
         state["stop"] = None
         state["ended"] = None
     state["phase"] = "run"
+    if args.max_sessions is not None:
+        set_session_flag(state, args.max_sessions)
+        notes.append(f"Session cap: {args.max_sessions} (--max-sessions)")
     # An open attempt of the current session resumes before the resolver runs: the closeout
     # may already have marked the plan row COMPLETE, and the attempt's items are not yet filed.
     open_session = state["current"].get("session")
@@ -857,9 +936,14 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_NEXT_UNSCAFFOLDED, head)
         session = session_id_of(orchestration) or orchestration.stem
         resume = session in state["sessions"]
-        if not resume and len(state["sessions"]) >= state["caps"]["max_sessions"]:
-            raise AutoRunStop(STOP_SESSION_CAP, f"{len(state['sessions'])} sessions entered, cap "
-                                                f"{state['caps']['max_sessions']}")
+        cap, cap_source = session_cap(config, state, path)
+        if "source" not in state["caps"] and state["caps"].get("max_sessions") != cap:
+            notes.append(f"Session cap: {'off' if cap is None else cap} ({cap_source}). This run file of an older "
+                         f"version holds {state['caps'].get('max_sessions')}, its default. "
+                         f"{SESSION_FLAG} <n> on the resume command sets another cap")
+        if not resume and cap is not None and len(state["sessions"]) >= cap:
+            raise AutoRunStop(STOP_SESSION_CAP, session_cap_detail(
+                config, path, len(state["sessions"]), cap, cap_source))
     except AutoRunStop as stop:
         return refuse(state, path, "enter", stop)
 
@@ -1326,12 +1410,17 @@ def cmd_stop(args, config: dict) -> int:
     return EXIT_OK
 
 
-def status_lines(state: dict, path: Path) -> list[str]:
+def status_lines(config: dict, state: dict, path: Path) -> list[str]:
     counters = state["counters"]
+    try:
+        cap, _source = session_cap(config, state, path)
+        shown = "with no cap" if cap is None else f"of {cap}"
+    except LoopExit as exc:
+        shown = f"with an unknown cap ({exc.message})"
     lines = [
         f"Auto run {state['run_id']}: phase {state['phase']}, seq {state['seq']}, plan {state['plan']}",
         (
-            f"sessions entered {len(state['sessions'])} of {state['caps']['max_sessions']} "
+            f"sessions entered {len(state['sessions'])} {shown} "
             f"(closed {counters['sessions_closed']}), "
             f"items filed {counters['items_filed']} of {state['caps']['max_items']}, "
             f"items closed {counters['items_closed']}"
@@ -1348,7 +1437,7 @@ def cmd_status(args, config: dict) -> int:
     if args.run:
         path = resolve_state_path(config, args.run)
         state = load_state(path)
-        emit(status_lines(state, path), {**base_payload(state, path), "record": state})
+        emit(status_lines(config, state, path), {**base_payload(state, path), "record": state})
         return EXIT_OK
     overviews, lines = [], []
     for path in state_files(runs_dir_of(config)):
@@ -1537,8 +1626,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "fast-forward only.")
     parser.add_argument("--run", default=None, help="Run id (file stem) or path to the state file.")
     parser.add_argument("--plan", default=None, help="With --init: the Master Plan file.")
-    parser.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS, dest="max_sessions",
-                        help=f"With --init: the session cap (default {DEFAULT_MAX_SESSIONS}).")
+    parser.add_argument("--max-sessions", type=int, default=None, dest="max_sessions",
+                        help="With --init or --enter: the session cap of this run. Without it, the run follows "
+                             "context.auto_run_session_cap and context.auto_run_max_sessions.")
     parser.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS, dest="max_items",
                         help=f"With --init: the filed-item cap (default {DEFAULT_MAX_ITEMS}).")
     parser.add_argument("--prompts-denied", action="store_true", dest="prompts_denied",

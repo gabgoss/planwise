@@ -582,6 +582,7 @@ def load_config(script_path: Path | None = None, *, config_path: Path | None = N
     planwise_root = config_path.parent
 
     config["_planwise_root"] = planwise_root
+    config["_config_path"] = config_path
     # Project root is one level above planwise root
     config["_project_root"] = planwise_root.parent
 
@@ -1209,6 +1210,28 @@ def get_auto_run_questions(config: dict) -> str:
     if isinstance(value, str) and value.strip().lower() in AUTO_RUN_QUESTIONS_VALUES:
         return value.strip().lower()
     return "leave-open"
+
+
+DEFAULT_AUTO_RUN_MAX_SESSIONS = 10
+
+
+def get_auto_run_session_cap(config: dict) -> int | None:
+    """How many plan sessions one auto run may enter, or None when the cap is off.
+
+    `context.auto_run_session_cap` switches the cap. A YAML boolean maps to its enum
+    word, and a string is matched without case or padding. Only "off" switches it off:
+    an absent key and any other value read "on", so a typo never removes the limit.
+    `context.auto_run_max_sessions` is the cap as a whole number. An absent key, a value
+    that is no number and a value below 1 read DEFAULT_AUTO_RUN_MAX_SESSIONS.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if not isinstance(context, dict):
+        return DEFAULT_AUTO_RUN_MAX_SESSIONS
+    switch = context.get("auto_run_session_cap")
+    if switch is False or (isinstance(switch, str) and switch.strip().lower() == "off"):
+        return None
+    cap = _as_int_default(context.get("auto_run_max_sessions"), DEFAULT_AUTO_RUN_MAX_SESSIONS)
+    return cap if cap >= 1 else DEFAULT_AUTO_RUN_MAX_SESSIONS
 
 
 def get_release_review(config: dict) -> str:

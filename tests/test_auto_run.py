@@ -328,7 +328,7 @@ class InitTests(_AutoRunBase):
         self.assertEqual(state["phase"], "run")
         self.assertIsNone(state["ended"])
         self.assertIsNone(state["stop"])
-        self.assertEqual(state["caps"], {"max_sessions": 3, "max_items": 5})
+        self.assertEqual(state["caps"], {"max_sessions": 3, "max_items": 5, "source": "--max-sessions"})
         self.assertEqual(state["counters"], {"sessions_closed": 0, "items_filed": 0, "items_closed": 0})
         self.assertEqual(state["current"]["next"], self.p.next_line(1, 1))
         self.assertEqual([row["event"] for row in state["history"]], ["init"])
@@ -1259,6 +1259,203 @@ class UnansweredQuestionTests(_AutoRunBase):
                 self.assertIn(f"Unattended questions: {word}", lines)
                 self.assertEqual(payload["questions"], word)
                 self.assert_marker(lines, payload, "run")
+
+
+class SessionCapTests(_AutoRunBase):
+    """The config keys `context.auto_run_session_cap` and `context.auto_run_max_sessions`."""
+
+    def capped(self, context: str, *extra: str) -> str:
+        """A run that closed its first of two sessions, under the config lines of `context`."""
+        self.p.write_config(LAND_KEY_OFF + context)
+        self.p.two_session_plan()
+        run = self.start(self.p, *extra)
+        self.p.set_row(0, DONE)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")[0], 0)
+        return run
+
+    def assert_entered(self, run: str, *extra: str) -> list[str]:
+        code, lines, payload = self.p.auto("--enter", "--run", run, *extra)
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["session"], S2)
+        return lines
+
+    def test_getter_reads_the_switch_and_the_number(self):
+        number = "auto_run_max_sessions"
+        switch = "auto_run_session_cap"
+        cases = ((None, 10), ({}, 10), ({"context": None}, 10), ({"context": {}}, 10),
+                 ({"context": {number: 3}}, 3), ({"context": {number: 1}}, 1), ({"context": {number: " 25 "}}, 25),
+                 ({"context": {number: 0}}, 10), ({"context": {number: -4}}, 10), ({"context": {number: True}}, 10),
+                 ({"context": {number: None}}, 10), ({"context": {number: "many"}}, 10),
+                 ({"context": {number: [3]}}, 10), ({"context": {number: float("inf")}}, 10),
+                 ({"context": {switch: "off", number: 3}}, None), ({"context": {switch: False}}, None),
+                 ({"context": {switch: " OFF "}}, None),
+                 ({"context": {switch: "on", number: 3}}, 3), ({"context": {switch: True, number: 3}}, 3),
+                 ({"context": {switch: "offf", number: 3}}, 3), ({"context": {switch: None, number: 3}}, 3),
+                 ({"context": {switch: 0, number: 3}}, 3))
+        for config, cap in cases:
+            with self.subTest(config=config):
+                self.assertEqual(config_loader.get_auto_run_session_cap(config), cap)
+
+    def test_init_prints_the_cap_and_stores_its_source(self):
+        # A run without a cap stores the old default, so an older version still reads a number.
+        cases = (("", (), "10 (context.auto_run_max_sessions)", 10, 10),
+                 ("  auto_run_max_sessions: 4\n", (), "4 (context.auto_run_max_sessions)", 4, 4),
+                 ("  auto_run_session_cap: off\n", (), "off (context.auto_run_session_cap)", None, 10),
+                 ("  auto_run_session_cap: off\n", ("--max-sessions", "3"), "3 (--max-sessions)", 3, 3))
+        for context, extra, shown, cap, stored in cases:
+            with self.subTest(context=context, extra=extra):
+                p = self.new_project()
+                p.write_config(LAND_KEY_OFF + context)
+                p.two_session_plan()
+                code, lines, payload = p.auto("--init", "--plan", PLAN_ARG, *extra)
+                self.assertEqual(code, 0, payload)
+                self.assertIn(f"Session cap: {shown}", lines)
+                self.assertEqual(payload["session_cap"], cap)
+                self.assertEqual(p.state(payload["run"])["caps"], {
+                    "max_sessions": stored, "max_items": 20, "source": extra[0] if extra else "config"})
+                self.assert_marker(lines, payload, "run")
+
+    def test_the_number_stops_the_run_and_a_raised_number_frees_it(self):
+        run = self.capped("  auto_run_max_sessions: 1\n")
+        state = self.assert_stopped(self.p, run, self.p.auto("--enter", "--run", run), "session-cap-reached", "enter")
+        self.assertIn("cap 1 from context.auto_run_max_sessions", state["stop"]["detail"])
+        named = str(self.p.config_path.resolve()).replace("\\", "/")
+        self.assertIn(f"context.auto_run_session_cap to off in {named}, then resume", state["stop"]["detail"])
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 2\n")
+        self.assert_entered(run)
+
+    def test_the_switch_frees_a_stopped_run(self):
+        run = self.capped("  auto_run_max_sessions: 1\n")
+        self.assertEqual(self.p.auto("--enter", "--run", run)[2]["stop"], "session-cap-reached")
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 1\n  auto_run_session_cap: off\n")
+        self.assert_entered(run)
+        _code, lines, _payload = self.p.auto("--status", "--run", run)
+        self.assertTrue(any("sessions entered 2 with no cap" in line for line in lines), lines)
+
+    def test_a_flag_cap_ignores_the_config_and_a_resume_flag_raises_it(self):
+        run = self.capped("  auto_run_session_cap: off\n", "--max-sessions", "1")
+        state = self.assert_stopped(self.p, run, self.p.auto("--enter", "--run", run), "session-cap-reached", "enter")
+        self.assertIn("cap 1 from --max-sessions", state["stop"]["detail"])
+        self.assertIn("add --max-sessions <n> to the resume command", state["stop"]["detail"])
+        self.assertIn("Session cap: 2 (--max-sessions)", self.assert_entered(run, "--max-sessions", "2"))
+        self.assertEqual(self.p.state(run)["caps"]["max_sessions"], 2)
+
+    def test_a_run_file_of_an_older_version_follows_the_config_unless_its_number_came_from_the_flag(self):
+        on = {"context": {"auto_run_max_sessions": 4}}
+        off = {"context": {"auto_run_session_cap": "off"}}
+        key, switch, flag = "context.auto_run_max_sessions", "context.auto_run_session_cap", "--max-sessions"
+        cases = (({"max_sessions": 10, "max_items": 20}, on, (4, key)),
+                 ({"max_sessions": 10, "max_items": 20}, off, (None, switch)),
+                 ({"max_sessions": 3, "max_items": 20}, off, (3, flag)),
+                 ({"max_sessions": 999, "max_items": 20}, on, (999, flag)),
+                 ({"max_sessions": 10, "max_items": 20, "source": flag}, off, (10, flag)),
+                 ({"max_sessions": 7, "max_items": 20, "source": "config"}, on, (4, key)),
+                 ({"max_sessions": 7, "max_items": 20, "source": "config"}, off, (None, switch)),
+                 ({"max_items": 20}, on, (4, key)))
+        for caps, config, expected in cases:
+            with self.subTest(caps=caps, config=config):
+                folder = self.p.runs_dir
+                config = {**config, "_plans_dir": str(folder.parent)}
+                self.assertEqual(auto_run.session_cap(config, {"caps": caps}, folder / "run.json"), expected)
+
+    def test_enter_says_when_the_config_replaces_the_number_of_an_older_run_file(self):
+        for context, shown in (("  auto_run_session_cap: off\n", "off (context.auto_run_session_cap)"),
+                               ("  auto_run_max_sessions: 4\n", "4 (context.auto_run_max_sessions)"), ("", None)):
+            with self.subTest(context=context):
+                self.p = self.new_project()
+                run = self.capped(context)
+                state = self.p.state(run)
+                state["caps"] = {"max_sessions": 10, "max_items": 20}
+                self.p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+                told = [line for line in self.assert_entered(run) if line.startswith("Session cap:")]
+                self.assertEqual(len(told), 0 if shown is None else 1, told)
+                if shown:
+                    self.assertTrue(told[0].startswith(f"Session cap: {shown}. This run file"), told)
+
+    def test_the_cap_is_read_beside_the_state_file_and_not_in_the_worktree(self):
+        # `other` stands for the linked worktree: the same plan, with a config file of its own.
+        other = self.new_project()
+        other.two_session_plan()
+        other.set_row(0, DONE)
+        run = self.capped("  auto_run_max_sessions: 1\n")
+        state_path = str(self.p.state_path(run))
+        other.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
+        code, _lines, payload = other.auto("--enter", "--run", state_path)
+        self.assertEqual((code, payload.get("stop")), (1, "session-cap-reached"), payload)
+        self.assertIn(auto_run.state_text(self.p.config_path), payload["error"])
+        other.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 1\n")
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
+        _code, lines, _payload = other.auto("--status", "--run", state_path)
+        self.assertTrue(any("sessions entered 1 with no cap" in line for line in lines), lines)
+        code, _lines, payload = other.auto("--enter", "--run", state_path)
+        self.assertEqual((code, payload.get("session")), (0, S2), payload)
+
+    def test_an_unreadable_config_beside_the_state_file_is_an_error_and_never_the_worktree_config(self):
+        other = self.new_project()
+        other.two_session_plan()
+        other.set_row(0, DONE)
+        other.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
+        run = self.capped("  auto_run_max_sessions: 1\n")
+        path = self.p.state_path(run)
+        good = self.p.config_path.read_text(encoding="utf-8")
+        named = auto_run.state_text(self.p.config_path)
+        cases = (("a YAML typo", (good + "  broken: [1, 2\n").encode("utf-8"), f"config.yaml cannot be read: {named}"),
+                 ("another encoding", good.encode("utf-16"), "no readable planwise config.yaml names"))
+        # An outer project whose config the upward search reaches once it skips the unreadable one.
+        outer = self.tmp / "planwise"
+        outer.mkdir()
+        (outer / "config.yaml").write_text(CONFIG_YAML_FIXTURE + "context:\n  auto_run_session_cap: off\n",
+                                           encoding="utf-8")
+        self.assertEqual(config_loader.find_config_upward(self.tmp), (outer / "config.yaml").resolve())
+        for name, content, error in cases:
+            with self.subTest(case=name):
+                self.p.config_path.write_bytes(content)
+                before = path.read_bytes()
+                code, lines, payload = other.auto("--enter", "--run", str(path))
+                self.assertEqual(code, 1, payload)
+                self.assertIn(error, payload["error"])
+                self.assertIn("add --max-sessions <n>", payload["error"])
+                self.assertEqual(len(lines), 1, lines)
+                self.assertEqual(path.read_bytes(), before)
+                code, lines, payload = other.auto("--status", "--run", str(path))
+                self.assertEqual(code, 0, payload)
+                self.assertTrue(any("sessions entered 1 with an unknown cap" in line for line in lines), lines)
+        code, _lines, payload = other.auto("--enter", "--run", str(path), "--max-sessions", "2")
+        self.assertEqual((code, payload.get("session")), (0, S2), payload)
+
+    def test_a_config_edit_that_raised_the_cap_is_never_listed_for_the_run_to_commit(self):
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 1\n")
+        self.p.master([("Sprint-01", "Session-01-Work1", OPEN), ("Sprint-01", "Session-02-Work2", NOT_STARTED),
+                       ("Sprint-01", "Session-03-Work3", NOT_STARTED)])
+        for session in (1, 2, 3):
+            self.p.orch(1, session)
+        self.p.git_commit_all()
+        run = self.start(self.p)
+        self.p.set_row(0, DONE)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")[0], 0)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[2]["stop"], "session-cap-reached")
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 5\n")
+        self.assert_entered(run)
+        self.p.file_item("003", S2)
+        self.p.set_row(1, DONE)
+        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                            "--candidates-file", str(self.p.candidates("one")))
+        self.assertEqual((code, payload["phase"]), (0, "backlog"), payload)
+        self.p.finish_loop(self.p.state(run)["current"]["loop_run"], {"003": "COMPLETE"})
+        self.p.git_commit_all("planwise/config.yaml")
+        code, _lines, payload = self.p.auto("--enter", "--run", run)
+        self.assertEqual(code, 0, payload)
+
+    def test_a_flag_below_one_is_refused_with_no_write(self):
+        self.p.two_session_plan()
+        self.assertEqual(self.p.auto("--init", "--plan", PLAN_ARG, "--max-sessions", "0")[0], 1)
+        self.assertEqual(self.p.run_files(), [])
+        run = self.start(self.p)
+        before = self.p.state_path(run).read_bytes()
+        code, _lines, payload = self.p.auto("--enter", "--run", run, "--max-sessions", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("--max-sessions must be at least 1", payload["error"])
+        self.assertEqual(self.p.state_path(run).read_bytes(), before)
 
 
 class PlanSizeTests(_AutoRunBase):
