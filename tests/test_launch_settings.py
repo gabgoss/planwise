@@ -77,6 +77,9 @@ class MigrateTests(_Base):
         # A bare `on` is a YAML boolean, so the getter, not the raw value, is what the script reads.
         self.assertIn("  auto_run_land: on\n", self.config_path().read_text(encoding="utf-8"))
         self.assertEqual(config_loader.get_auto_run_land({"context": context}), "on")
+        self.assertIn("  auto_run_session_cap: on\n", self.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(context.get("auto_run_max_sessions"), 10)
+        self.assertEqual(config_loader.get_auto_run_session_cap({"context": context}), 10)
         self.assertIn("  release_review: on\n", self.config_path().read_text(encoding="utf-8"))
         self.assertEqual(config_loader.get_release_review({"context": context}), "on")
         self.assertEqual(context.get("plan_tier"), "pro")

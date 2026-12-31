@@ -125,7 +125,7 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt
 | `run_id`, `plan`, `created`, `ended` | strings. `plan` is project-relative. `ended` is null while the run is live |
 | `phase` | `run`, `backlog`, `done` or `stopped` |
 | `seq` | an integer equal to the length of `history` |
-| `caps` | `max_sessions` (default 10), `max_items` (default 20) |
+| `caps` | `source`: `--max-sessions`, or `config` while the run follows the config keys. `max_sessions`: the number that the flag gave, or the cap at the start, which counts only for an older version. `max_items` (default 20) |
 | `counters` | `sessions_closed`, `items_filed`, `items_closed` |
 | `current` | `session`, `orchestration`, `owner_token`, `backlog_snapshot` (an id list), `loop_run`, `next` |
 | `sessions` by id | `attempts`, `incomplete`, `outcome`, `candidates`, `admitted`, `filed`, `retired`, `loop_run`, and `verdict` once a `--boundary --verdict` gave one |
@@ -135,9 +135,10 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt
 | `last_verdict` | `PASS` or `FAIL`, the last verdict a `--boundary` recorded. Absent before the first one |
 | `plan_size` | null, or the plan size record of the build manifest, such as `sessions`, `tasks` and `route` |
 | `git_baseline` | each dirty path with the digest of its bytes, as the tree stood at `--init` or when the last backlog loop started |
+| `config_baseline` | the digest of `config.yaml` without its session-cap keys, taken with `git_baseline` |
 | `history` | rows of `at`, `event`, `detail`, one row per writing subcommand |
 
-Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size` and `git_baseline`. A state file without a `git_baseline` counts every dirty path as new.
+Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size`, `git_baseline` and `config_baseline`. A state file without a `git_baseline` counts every dirty path as new.
 
 ---
 
@@ -189,7 +190,7 @@ The script also refuses five cases that are not stops of the run:
 | A filed item does not name its session | `filed-item-names-no-session` | `--boundary`, exit 1 |
 | The loop child failed for another reason | `loop-start-failed` | `--boundary`, exit 1 |
 | An open run exists for the plan | `open-run-exists` | `--init`, exit 1, no state written |
-| Uncommitted paths after a backlog phase | `backlog-phase-uncommitted` | `--enter`, exit 4, no state written |
+| Uncommitted paths after a backlog phase. The `config.yaml` that the run reads its cap from is not one when only the two session-cap keys changed, and `--enter` prints a line that names it | `backlog-phase-uncommitted` | `--enter`, exit 4, no state written |
 
 `--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. A halted loop item takes the default Skip, and the run continues.
 
@@ -203,6 +204,8 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 
 - **Model and effort** come from the config keys `context.launch_model` (default `opus`) and `context.launch_effort` (default `high`). The effort is one of `low`, `medium`, `high`, `xhigh` or `max`. `--init` prints this line with both values filled in, and `/planwise doctor` reports a value the line cannot use.
 - **Landing** is set by the config key `context.auto_run_land` (default `on`). With the key on, starting the run is the authorization to land. The script lands the branch when the run reaches phase `done`. With the key off, or with a value that is neither `on` nor `off`, it pushes nothing. `--init` prints the key's value.
+- **The session cap** is set by two config keys. `context.auto_run_session_cap` (default `on`) switches it, and `off` removes the limit. Any other value reads as `on`. `context.auto_run_max_sessions` (default 10) is the cap as a whole number. A value that is no number or is below 1 reads as 10. `--init` prints the cap and its source.
+- **A run that stopped at the session cap** goes on after a change of these keys, because `--enter` reads them again. The run reads the `config.yaml` of the checkout that holds its state file, also while its sessions work in a git worktree, and the stop detail names that file. For a plans folder outside the checkouts it reads the `config.yaml` of the main checkout. When it cannot read that file, `--enter` exits 1 with no marker and changes nothing. A state file of an older version that holds the default of 10 follows the keys too, and `--enter` prints a line when the keys give another cap. `--max-sessions <n>` on `--init` or `--enter` sets the cap of that run instead, and the config then no longer applies to it. To raise such a cap, resume with `/planwise run --auto-resume <run-id> --max-sessions <n>`.
 - **Unattended questions** are set by the config key `context.auto_run_questions` (default `leave-open`). The value `leave-open` files the item with its question open, and the loop excludes it. The value `stop` ends the run at `--boundary` with the stop `unanswered-question`, and names each item. The value `assume` writes the recommended option of each question that names one as an answer that starts with `Assumed:`. It leaves any other question open and prints a `Not assumed:` line. Any other value reads as `leave-open`. `--init` prints the key's value.
 
 - **Auto mode** approves the work, the calls of a workflow's agents included. It also decides a workflow launch. The hooks module answers only the launch of the plugin's own plan-bodies workflow, and that answer does not count where the built-in guard `cc-plugin-sec-default` loads. Pass `--permission-mode auto` where the project's settings set another default mode. Without auto mode, the allow rule `Workflow(planwise:plan-bodies)` in `permissions.allow` lets that launch through there. The rule needs the plugin-qualified name.
