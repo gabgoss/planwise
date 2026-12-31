@@ -756,20 +756,27 @@ def dirty_baseline(config: dict) -> dict[str, str] | None:
 def new_dirty_paths(config: dict, state: dict) -> list[str]:
     """Dirty paths that are new since the baseline, or whose bytes changed since it.
 
-    The run state files and the loop run files never count, and neither does a config.yaml in
-    which only the session cap changed. Raises on a git failure.
+    The run state files and the loop run files never count. Raises on a git failure.
     """
     baseline = state.get("git_baseline") or {}
     prefixes = run_file_prefixes(config)
-    changed = [rel for rel in uncommitted_paths(config)
-               if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
-    if changed:
-        # git names each path from the repository root, and a project can be a folder below it.
-        prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip()
-        own_config = prefix + rel_text(config, Path(config["_config_path"]))
-        if own_config in changed and only_the_cap_changed(config, state, own_config in baseline):
-            changed.remove(own_config)
-    return changed
+    return [rel for rel in uncommitted_paths(config)
+            if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
+
+
+def cap_edit_path(config: dict, state: dict, path: Path, dirty: list[str]) -> str | None:
+    """The path of config.yaml in `dirty` when only the session cap changed there, else None.
+
+    Only the checkout that holds the run's state file counts. The run reads no cap from another
+    checkout's config, so a person changes the cap here, and a change there is a backlog item's.
+    """
+    if not dirty or path.resolve().parent != runs_dir_of(config).resolve():
+        return None
+    # git names each path from the repository root, and a project can be a folder below it.
+    prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip()
+    own = prefix + rel_text(config, Path(config["_config_path"]))
+    dirty_then = own in (state.get("git_baseline") or {})
+    return own if own in dirty and only_the_cap_changed(config, state, dirty_then) else None
 
 
 def require_master(config: dict, state: dict) -> Path:
@@ -960,11 +967,16 @@ def cmd_enter(args, config: dict) -> int:
     # A run stopped during its backlog phase still holds the loop: reconcile it first.
     if state["phase"] == "backlog" or state["current"].get("loop_run"):
         dirty = new_dirty_paths(config, state)
+        cap_edit = cap_edit_path(config, state, path, dirty)
+        if cap_edit:
+            dirty.remove(cap_edit)
         if dirty:
             lines = [f"{REFUSE_UNCOMMITTED}: commit the backlog phase's changes, then run --enter again", *dirty]
             emit(lines, {**base_payload(state, path), "error": REFUSE_UNCOMMITTED, "paths": dirty})
             return EXIT_UNCOMMITTED
         notes = reconcile_loop(config, state)
+        if cap_edit:
+            notes.append(f"{cap_edit}: only the session cap changed, so the run leaves the change uncommitted")
     if state["phase"] == "stopped":
         notes.append(f"resuming after stop {(state.get('stop') or {}).get('reason')}")
         state["stop"] = None

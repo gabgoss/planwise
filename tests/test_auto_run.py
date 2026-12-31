@@ -1589,8 +1589,27 @@ class SessionCapTests(_AutoRunBase):
         self.assertEqual((code, payload.get("paths")), (4, [listed]), payload)
         # Only the cap differs from the commit.
         p.write_config(off)
-        code, _lines, payload = p.auto("--enter", "--run", run)
+        code, lines, payload = p.auto("--enter", "--run", run)
         self.assertEqual((code, payload.get("session")), (0, S2), payload)
+        self.assertIn(f"{listed}: only the session cap changed, so the run leaves the change uncommitted", lines)
+
+    def listed(self, config: dict, state: dict) -> list[str]:
+        """What `--enter` lists for the commit: the changed paths without a changed session cap."""
+        dirty = auto_run.new_dirty_paths(config, state)
+        skipped = auto_run.cap_edit_path(config, state, self.p.runs_dir / "run.json", dirty)
+        return [rel for rel in dirty if rel != skipped]
+
+    def test_a_changed_cap_in_a_checkout_that_does_not_hold_the_run_is_listed(self):
+        self.p.write_config(LAND_KEY_OFF)
+        self.p.git_commit_all()
+        config = config_loader.load_config(config_path=self.p.config_path)
+        state = {"git_baseline": auto_run.dirty_baseline(config), "config_baseline": auto_run.config_digest(config)}
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 30\n")
+        dirty = auto_run.new_dirty_paths(config, state)
+        self.assertEqual(dirty, ["planwise/config.yaml"])
+        elsewhere = self.tmp / "main" / "planwise" / "Plans" / "Plan-Runs" / "run.json"
+        self.assertIsNone(auto_run.cap_edit_path(config, state, elsewhere, dirty))
+        self.assertEqual(self.listed(config, state), [])
 
     def test_a_config_that_was_dirty_before_the_loop_compares_with_its_state_then(self):
         self.p.write_config(LAND_KEY_OFF)
@@ -1598,15 +1617,15 @@ class SessionCapTests(_AutoRunBase):
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n")
         config = config_loader.load_config(config_path=self.p.config_path)
         state = {"git_baseline": auto_run.dirty_baseline(config), "config_baseline": auto_run.config_digest(config)}
-        self.assertEqual(auto_run.new_dirty_paths(config, state), [])
+        self.assertEqual(self.listed(config, state), [])
         # A state file of an older version holds the digest of the whole file and no second one.
         older = {"git_baseline": {"planwise/config.yaml": hashlib.sha256(
             self.p.config_path.read_bytes()).hexdigest()}}
-        self.assertEqual(auto_run.new_dirty_paths(config, older), [])
+        self.assertEqual(self.listed(config, older), [])
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n  auto_run_session_cap: off\n")
-        self.assertEqual(auto_run.new_dirty_paths(config, state), [])
+        self.assertEqual(self.listed(config, state), [])
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: low\n  auto_run_session_cap: off\n")
-        self.assertEqual(auto_run.new_dirty_paths(config, state), ["planwise/config.yaml"])
+        self.assertEqual(self.listed(config, state), ["planwise/config.yaml"])
 
     def test_a_config_put_back_to_its_text_before_a_commit_of_the_loop_is_listed(self):
         self.p.write_config(LAND_KEY_OFF)
@@ -1616,7 +1635,7 @@ class SessionCapTests(_AutoRunBase):
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n")
         self.p.git_commit_all()
         self.p.write_config(LAND_KEY_OFF)
-        self.assertEqual(auto_run.new_dirty_paths(config, state), ["planwise/config.yaml"])
+        self.assertEqual(self.listed(config, state), ["planwise/config.yaml"])
 
     def test_a_flag_below_one_is_refused_with_no_write(self):
         self.p.two_session_plan()
