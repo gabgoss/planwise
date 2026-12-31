@@ -428,7 +428,7 @@ def test_apply_a_section_body_stops_at_the_first_kept_line(tmp_path, capsys, ind
     assert text.count("<!-- FILL: ") == left
 
 
-SIZE_HEADING = "### Measured Output-Size Gate (Required when the Output line names a markdown file)"
+SIZE_HEADING = "### Measured Output-Size Gate (Required when the Output line names a markdown file) <!-- REQUIRED when: spec version is 1 -->"
 
 
 def _built_with_a_criteria_body(tmp_path, capsys, index):

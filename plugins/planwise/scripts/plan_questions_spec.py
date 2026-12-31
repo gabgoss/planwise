@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 
+from file_checks import has_ending
 from markdown_parser import split_row_cells
 from plan_question_types import (
     FILE_NAME,
@@ -446,8 +447,8 @@ def _present_code(subject: Subject, out: dict) -> list[tuple[str, str]]:
         if path_kind(path) != "folder":
             found.append((path, subject.text(path) or ""))
             continue
-        endings = ["" if ending == "none" else ending.lower() for ending in texts_of(out, "endings")]
-        files = [file for file in subject.files_below(path) if Path(file).suffix.lower() in endings]
+        endings = [ending.lower() for ending in texts_of(out, "endings")]
+        files = [file for file in subject.files_below(path) if has_ending(file.lower(), endings)]
         found += [(file, subject.text(file) or "") for file in files if path_kind(file) == "code"]
     return found
 

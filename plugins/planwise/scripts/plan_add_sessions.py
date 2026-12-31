@@ -8,10 +8,14 @@ run, and they are why this is not a `build` with a filter:
     No existing manifest hash moves. A hand edit stays a hand edit to the next build.
 
 The Sprint Plan and the Master Plan are hand-edited prose, so the run prints their new
-lines and edits neither file.
+lines and edits neither file. A printed table row has the columns of its table on disk, matched by name.
 
 The derived Depends On entries go into the new files and the printed Session Details blocks.
 A built task that an added task produces for gets a NOTE per line it would gain, and exit 1.
+Neither holds for a session of version 2, because the render writes its entries from the fields.
+
+A sprint of a version 2 plan that gets its second session gets its Sprint Signoff too. A Signoff that stands on the disk
+stays as it is, and the run prints its new lines as `ADD-ROW`.
 """
 
 import os
@@ -23,8 +27,13 @@ sys.dont_write_bytecode = True  # a direct import must not grow scripts/__pycach
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import plan_build as pb
+import plan_open_slots as open_slots
+import plan_typed_build as typed_build
 import scaffold_depends as sd
 import scaffold_plan as sp
+from markdown_parser import retried_cells, split_row_cells
+from render_rows import table_row
+from render_writeback import old_part
 
 # The gates whose detail lines name the file they are about. A scan line names the cited file and never the
 # task that cites it, and the index gate speaks about the whole plan, so neither is cut.
@@ -75,10 +84,61 @@ def row_patterns(core, pairs):
     return tests
 
 
-def add_row_lines(plan_files, tests):
-    """One `ADD-ROW: {rel}: {line}` per line of the plan documents that names a session."""
-    return [f"ADD-ROW: {rel}: {line.rstrip()}" for rel, text in plan_files.items() for line in text.splitlines()
-            if any(sid.search(line) or (folder.search(line) and sprint.search(line)) for sid, folder, sprint in tests)]
+def _table_lines(lines):
+    """[(line index, the heading above, the header cells)] of each table line outside a fence."""
+    found, heading, header, depth = [], "", None, ()
+    for k, line in enumerate(lines):
+        depth = sp.fence_step(line, depth)
+        if not depth and line.startswith("|"):
+            header = header or split_row_cells(line)
+            found.append((k, heading, header))
+            continue
+        header = None
+        if not depth and re.match(r"#{1,3} ", line):
+            heading = sp.norm_heading(line)
+    return found
+
+
+def _names(header):
+    return [name.casefold() for name in header]
+
+
+def rows_as_held(text, held):
+    """The lines of a rendered plan document, with each table row in the columns of the table that `held` has there.
+
+    `held` is the text of the same document on disk. The two tables stand below the same heading, and the
+    columns match by name. A column that only `held` has gives `n/a`, and a column that it lacks is left out.
+    A table with the same header, or with no table to match, keeps its lines.
+    """
+    on_disk = {}
+    for _k, heading, header in _table_lines(held.splitlines()):
+        on_disk.setdefault(heading, []).append(header)
+    lines = text.splitlines()
+    for k, heading, header in _table_lines(lines):
+        names = _names(header)
+        target = max(on_disk.get(heading, []), key=lambda other: len(set(names) & set(_names(other))), default=[])
+        cells = retried_cells(lines[k], split_row_cells(lines[k]), len(names))
+        if _names(target) == names or not set(names) & set(_names(target)) or len(cells) != len(names):
+            continue
+        by_name = dict(zip(names, cells, strict=True))
+        lines[k] = table_row(heading, target, [by_name.get(name, "n/a") for name in _names(target)])
+    return lines
+
+
+def add_row_lines(plan_files, tests, out):
+    """One `ADD-ROW: {rel}: {line}` per line of the plan documents that names a session.
+
+    A table row takes the columns of its table in the file under `out`. The rendered line decides whether it
+    names a session, because the table on disk may lack the column that does.
+    """
+    rows = []
+    for rel, text in plan_files.items():
+        held = (out / rel).read_bytes().decode("utf-8") if (out / rel).is_file() else ""
+        rows.extend(f"ADD-ROW: {rel}: {shown.rstrip()}"
+                    for line, shown in zip(text.splitlines(), rows_as_held(text, held), strict=True)
+                    if any(sid.search(line) or (folder.search(line) and sprint.search(line))
+                           for sid, folder, sprint in tests))
+    return rows
 
 
 def sessions_line(core, pairs):
@@ -112,12 +172,14 @@ def late_consumers(register, plans, out, old, sessions, abbrev):
     `register` holds the plan documents as the current bodies render them. `plans` names the
     plan documents under the names they have on disk, so a Sprint Plan added by hand is read
     too. This command changes no existing file, so it prints each line the entry would change.
+    `old` also names the fields copies, so `old_part` leaves out the built sessions of version 2.
     """
     pairs = [(producer, consumer, source) for producer, consumer, source in sd.register_pairs(register, abbrev)
              if _session_of_task(producer) in sessions and _session_of_task(consumer) not in sessions]
     rels = [rel for rel in old if rel.endswith(".md") and (out / rel).is_file()]
     rels += [rel for rel in plans if sp.file_kind(rel) == "sprint" and (out / rel).is_file()]
     built = {rel: (out / rel).read_text(encoding="utf-8") for rel in rels}
+    built = {rel: text for rel, text in old_part({**dict.fromkeys(old, ""), **built}).items() if rel in built}
     after, _notes, findings = sd.depends_writeback(built, abbrev, pairs=pairs)
     lines = [f"NOTE: {rel}: an added task produces for a task here, and this command changes no existing file. "
              f"The derived line is: {new.strip()} Fix: add the row that names the producer to the plan, then "
@@ -265,14 +327,16 @@ def read_built_manifest(path):
     return pb.read_manifest(path), pb.read_stale(path), pb.marker_table(path)  # each doc's entry as stored
 
 
-def record_added(path, out, added, old, stale, markers, granted=None, size=None):
-    """Add the new files to the manifest. Every earlier hash stays as the last build wrote it."""
+def record_added(path, out, added, old, stale, markers, granted=None, size=None, place=None):
+    """Add the new files to the manifest. Every earlier hash stays as the last build wrote it. `place` is the plan folder that it keeps."""
     hashes = {**old, **{rel: pb.file_hash(Path(out) / rel) for rel in added}}
     pb.store_manifest(path, hashes, {rel: digest for rel, digest in stale.items() if rel not in added}, markers,
-                      granted, size)
+                      granted, size, place)
 
 
 def cmd_add_sessions(args):
+    from plan_fields import load, version_of
+
     refusal = pb.build_inputs_refusal(args)
     if refusal:
         print(refusal)
@@ -301,6 +365,10 @@ def cmd_add_sessions(args):
         print(f"REFUSED: {args.out} is not a built plan folder. Fix: pass the folder that build wrote.")
         return 2
     path = pb.manifest_path(args.spec, spec)
+    missing = typed_build.version_errors(spec, path) if pb.REFUSE_MISSING_VERSION else []
+    if missing:
+        pb.refuse_errors(missing, "version", typed_build.VERSION_FIX)
+        return 2
     try:
         old, stale, known = read_built_manifest(path)
     except pb.MANIFEST_ERRORS as exc:
@@ -313,22 +381,31 @@ def cmd_add_sessions(args):
 
     granted = pb.granted_table(path)  # the manifest read above, so a missing record means a build before it
     docs, load_errors, figures = pb.load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
+    typed = load(spec, args.bodies_dir)[0]
     lint = [line for group in (pb.PLAN_GROUP, *sessions)  # the plan bodies fill the printed rows
-            for line in pb.lint_bodies(index, docs, load_errors, group, known, granted, known is None)[0]]
+            for line in pb.lint_bodies(index, docs, load_errors, group, known, granted, known is None, typed)[0]]
     if lint:
         pb.refuse_errors(lint, "bodies lint", "correct the bodies files, then re-run this command.")
         return 2
     pairs = named_sessions(core, sessions)
     skeleton_new = session_files(skeleton, sessions)
+    held_signoffs = {}
+    for rel, text in typed_build.signoffs(core, pairs, skeleton).items():
+        name = next(iter(pb.meta_tree({rel: text}, abbrev, True))) if pb.is_meta(spec) else rel
+        (held_signoffs if os.path.lexists(out / name) else skeleton_new)[rel] = text
     files, left = pb.apply_bodies(skeleton_new, docs, args.templates)
+    unfilled = open_slots.slot_errors(open_slots.open_slots(skeleton_new, files, args.templates, spec))
+    if unfilled:
+        pb.refuse_errors(unfilled, "open slot", "write a body for the slot, or type the field that fills it.")
+        return 2
     plan_files, _left = pb.apply_bodies(plan_documents(skeleton, pairs), docs, args.templates)
     plan_docs = {pb.doc_id(rel) for rel in plan_files}  # the plan documents this run re-renders
     plan_files, writeback_notes, writeback_findings = sp.sprint_writeback(plan_files, abbrev,
                                                                           writeback_master(plan_files, out, old))
-    authored = plan_files  # for ADD-ROW: a derived cell names a producer's session, and its row is no new row
-    derived, depends_notes, depends_findings = sd.depends_writeback({**files, **plan_files}, abbrev,
+    authored = {**plan_files, **held_signoffs}  # for ADD-ROW: a derived cell names a producer's session, and its row is no new row
+    derived, depends_notes, depends_findings = sd.depends_writeback(old_part({**files, **plan_files}), abbrev,
                                                                     writeback_master(plan_files, out, old))
-    files, plan_files = ({rel: derived[rel] for rel in tree} for tree in (files, plan_files))
+    files, plan_files = ({rel: derived.get(rel, text) for rel, text in tree.items()} for tree in (files, plan_files))
     writeback_notes, writeback_findings = writeback_notes + depends_notes, writeback_findings + depends_findings
     others, _others_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # the other sprints' plans
                                             if sp.file_kind(rel) == "sprint" and rel not in plan_files},
@@ -343,7 +420,7 @@ def cmd_add_sessions(args):
         register[f"{abbrev}-Master-Plan.md"] = built_master
     fresh = {**orchestrations, **others, **plan_files}
     if pb.is_meta(spec):  # compare under the names the build wrote
-        fresh = pb.meta_tree(fresh, abbrev)
+        fresh = pb.meta_tree(fresh, abbrev, version_of(spec) == 2)
     drift, migrate = drift_lines(fresh, out)
     late, late_findings = late_consumers(register, fresh, out, old, sessions, abbrev)
     # `register` also holds the Sprint Plans this run does not re-render, and the write-backs above read some rows twice.
@@ -352,7 +429,7 @@ def cmd_add_sessions(args):
     if pb.is_meta(spec):
         plan_level = f"{pb.OUTPUTS_DIR}/.gitkeep"  # `meta_tree` adds it, and the built plan already holds it
         skeleton_new, files, plan_files, authored = (
-            {rel: text for rel, text in pb.meta_tree(tree, abbrev).items() if rel != plan_level}
+            {rel: text for rel, text in pb.meta_tree(tree, abbrev, version_of(spec) == 2).items() if rel != plan_level}
             for tree in (skeleton_new, files, plan_files, authored))
     over = sp.path_cap_lines(list(files), args.out, caps)
     if over:
@@ -379,8 +456,8 @@ def cmd_add_sessions(args):
               "Fix: restore their names and numbers in the spec, and give each new session an unused number.")
         return 2
 
-    leaked ={rel: names for rel, text in skeleton_new.items()
-              if rel.endswith(".md") and (names := sp.unmasked_braces(text))}
+    leaked = {rel: names for rel, text in skeleton_new.items()
+              if rel.endswith(".md") and not open_slots.of_version_2(rel, spec) and (names := sp.unmasked_braces(text))}
     # The new documents and the plan documents this run re-renders take their current counts. Every other
     # document keeps its entry as the last build wrote it.
     new_index = {doc: info for doc, info in index.items() if pb.session_of(doc) in sessions or doc in plan_docs}
@@ -389,11 +466,12 @@ def cmd_add_sessions(args):
     granted = {**{doc: v for doc, v in granted.items() if doc not in new_index},
                **pb.grandfather_record(known, granted, new_index, docs)}
     size = pb.size_record(spec, pb.render_config(args))
+    place = typed_build.place_to_keep(out, spec, sp.config_root(args.config))
     held = hold_bytes(out)
     landed = []
     try:
         pb.write_built(files, out, landed)
-        record_added(path, out, landed, old, stale, markers, granted, size)
+        record_added(path, out, landed, old, stale, markers, granted, size, place)
     except OSError as exc:
         reason = " ".join(f"{type(exc).__name__}: {exc}".split())
         for rel in landed:
@@ -433,7 +511,7 @@ def cmd_add_sessions(args):
             print(f"NOTE: {rel} does not exist under {args.out}. This command writes no Sprint Plan, so add it by hand.")
     for line in writeback_notes + writeback_findings + drift + migrate + status_notes(report, out, old):
         print(line)
-    printed = [*add_row_lines(authored, row_patterns(core, pairs)),
+    printed = [*add_row_lines(authored, row_patterns(core, pairs), out),
                *block_lines(plan_files, core, pairs, out, args.templates)]
     for line in printed:
         print(line)

@@ -1018,7 +1018,7 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
         self.assertIn("'.claude/hooks/create.py'", findings[0]["message"])
         self.assertIn("QZX-S01-01-02", findings[0]["message"])
-        self.assertEqual(findings[0]["line"], 8)
+        self.assertEqual(findings[0]["line"], 10)
 
     def test_bad_the_output_line_names_only_the_report(self):
         edits = ((TASK_ONE_TWO, INDEX_OUTPUT, "**Output:** `Outputs/QZX-index.md`\n"),)
@@ -1105,7 +1105,7 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(59, "ERROR", TASK_ONE_TWO)])
         self.assertIn("'src/orchard/extra.py'", findings[0]["message"])
         self.assertIn('"Member write-targets"', findings[0]["message"])
-        self.assertEqual(findings[0]["line"], 8)
+        self.assertEqual(findings[0]["line"], 10)
 
     def test_bad_a_two_member_cell_gives_each_part_to_its_member(self):
         two = "| L1 | {1, 2} | `src/orchard/parse.py`, `Outputs/QZX-parse.md` / `src/orchard/extra.py` |"
@@ -1340,7 +1340,7 @@ class TestCheck59WriteSetOutputExpectedOutputAgree(_RenderedPlan):
         self.assertEqual([f["file"] for f in self.only(edit)], [TASK_ONE_TWO])
 
     def test_good_a_path_under_an_expected_output_sub_heading_is_not_read(self):
-        sub_heading = "### References Moved That May Now Be False (Required when the task moves or splits text)\n"
+        sub_heading = "### References Moved That May Now Be False (Required when the task moves or splits text) <!-- REQUIRED when: changes has move -->\n"
         edit = (TASK_ONE_TWO, sub_heading, f"{sub_heading}\nWrite `docs/notes.md`.\n")
         self.assertEqual(self.only(edit), [])
 
@@ -1468,7 +1468,7 @@ class TestCheck60DependsOnMirrorsProducers(_RenderedPlan):
         self.assertEqual([(f["check"], f["severity"], f["file"]) for f in findings], [(60, "ERROR", TASK_ONE_TWO)])
         self.assertIn("'src/orchard/parse.py'", findings[0]["message"])
         self.assertIn("has no '01' entry", findings[0]["message"])
-        self.assertEqual(findings[0]["line"], 7)
+        self.assertEqual(findings[0]["line"], 9)
 
     def test_good_a_leading_zero_and_a_bare_number_are_the_same_task(self):
         self.assertEqual(self.reader_of_task_one((TASK_ONE_TWO, INDEX_DEPENDS, "**Depends On:** 1\n")), [])

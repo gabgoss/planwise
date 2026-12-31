@@ -45,7 +45,9 @@ from token_saver_scan import (
     _clean_file_cell,
     find_master_plan,
     is_command_corpus,
+    names_folder,
     resolve_context_path,
+    resolve_noted_path,
     unresolved_reason,
 )
 from token_saver_writeback import _FOOTER_LABEL, _PATH_HEAD_END_RE, price_row
@@ -346,18 +348,22 @@ def _dry_run_dates(cell: str, records) -> bool:
 
 def _file_state(cell, task_path, plan_root, project_root) -> bool | None:
     """True when the file a File cell names is on disk, False when it is not, and None when
-    the cell names no file: a command, a pattern, a placeholder, a web address or prose."""
+    the cell names no file: a command, a pattern, a placeholder, a web address, a folder or prose."""
     if is_command_corpus(cell):
         return None
     cleaned = _clean_file_cell(cell)
     # The second spelling drops text after the path, such as `(the first block)`.
     head = _PATH_HEAD_END_RE.split(cleaned, maxsplit=1)[0]
-    if _NO_ONE_FILE_RE.search(head):
+    # A slash ends the name of a folder. In `app/(shop)/page.md` the name goes on behind it.
+    folder = head.endswith(("/", "\\")) and not cleaned.startswith("(", len(head))
+    if folder or _NO_ONE_FILE_RE.search(head):
         return None
-    for text in (cleaned, head):
-        if resolve_context_path(text, task_path, plan_root, project_root) is not None:
+    for resolve, text in ((resolve_noted_path, cleaned), (resolve_context_path, head)):
+        if resolve(text, task_path, plan_root, project_root) is not None:
             return True
-    return False if unresolved_reason(cell, project_root) in _ABSENT_REASONS else None
+    if unresolved_reason(cell, project_root) not in _ABSENT_REASONS:
+        return None
+    return None if names_folder(cell, task_path, plan_root, project_root) else False
 
 
 def _write_back_prices(cell, task_path, plan_root, project_root) -> bool:

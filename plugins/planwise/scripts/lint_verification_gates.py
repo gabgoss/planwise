@@ -88,11 +88,11 @@ from lint_gate_checks_commands import (
     _WORDED_EXPECT_RE,
     _Expectation,
     _grep_digit_escape_as_letter,
-    _is_absence_gate,
     _is_task_file,
     _norm,
-    _parse_expectation,
 )
+from lint_gate_checks_commands import _is_absence_gate as _is_absence_note
+from lint_gate_checks_commands import _parse_expectation as _expectation_of
 from lint_gate_checks_plan import _gate_bases, _lines, _output_paths, _repo_root
 from lint_gate_checks_verify import _session_state_reader
 from lint_gate_git_policy import git_refusal, hardened_git_argv_env
@@ -1617,9 +1617,30 @@ _KNOWN_EXECUTABLES = frozenset(
 _COMMAND_FLAG_RE = re.compile(r"(?:^|\s)-\S")
 
 
+# The parts that `render_checks.py` puts behind the expected value of a generated comment. They describe the gate, and a number in them is no expected value.
+_BEHIND_EXPECTED_RE = re.compile(
+    r"(?P<front>\b(?:(?i:expect)|MUST)\b[^\r\n]*?); (?:fails on |(?:base|exempt|repeats|record_rule|tool|reads|when|record|folder|shell): |before: the runner )[^\r\n]*"
+)
+
+
+def _expected_part(note: str) -> str:
+    """The note up to the parts behind its expected value. A note without such a part stays whole."""
+    return _BEHIND_EXPECTED_RE.sub(lambda found: found["front"], note)
+
+
+def _parse_expectation(note: str):
+    """The expected value of a note, read only in front of the parts that describe the gate."""
+    return _expectation_of(_expected_part(note))
+
+
+def _is_absence_gate(note: str) -> bool:
+    """True when a note expects an empty result, read as `_parse_expectation` reads it."""
+    return _is_absence_note(_expected_part(note))
+
+
 def _states_expectation(note: str) -> bool:
     """True when a note states a numeric expectation or a worded empty one."""
-    return _parse_expectation(note) is not None or bool(_WORDED_EXPECT_RE.search(note))
+    return _parse_expectation(note) is not None or bool(_WORDED_EXPECT_RE.search(_expected_part(note)))
 
 
 def _is_presence_gate(note: str) -> bool:
@@ -1630,6 +1651,7 @@ def _is_presence_gate(note: str) -> bool:
     expectation = _parse_expectation(note)
     if expectation is not None:
         return not expectation.satisfies(0)
+    note = _expected_part(note)
     return bool(_WORDED_EXPECT_RE.search(note)) and not _EMPTY_EXPECT_RE.search(note)
 
 
@@ -3966,7 +3988,7 @@ def _gate_polarity(note: str, quiet: bool):
     """True for a gate that expects a match, False for one that expects none,
     None when the note states neither. A quiet search states it as an exit
     status."""
-    status = _EXIT_STATUS_RE.search(note) if quiet else None
+    status = _EXIT_STATUS_RE.search(_expected_part(note)) if quiet else None
     if status:
         return {"0": True, "1": False}.get(status.group(1))
     if _is_presence_gate(note):

@@ -48,6 +48,7 @@ from types import SimpleNamespace
 
 from config_loader import PROJECT_DIR_DEFAULTS, resolve_index_name
 from constants import CLOSED_STATUSES, OPEN_STATUSES
+from file_checks import has_ending
 from plan_fields import (
     CITATION_RE,
     CITES,
@@ -172,7 +173,7 @@ def _shares(use, out, root):
     from scaffold_plan import _below
     rest = _below(use.look.key, out.write.key)
     ending = posixpath.splitext(rest)[1] if rest else ""
-    return not (out.endings and ending and ending not in out.endings) and _touches(use.look, out.write, root)
+    return not (out.endings and ending and not has_ending(rest, out.endings)) and _touches(use.look, out.write, root)
 
 
 # ---- a command without one of its files

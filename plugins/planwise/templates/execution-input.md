@@ -10,13 +10,20 @@ Use this template when creating sprint-scoped Execution Input files during scaff
 # Sprint {XX} Execution Input: {Sprint Name}
 
 **Sprint:** {ABBREV}-S{XX}
+**Status:** EXTRACTED
+**Review:** not reviewed
+<!-- from: links -->
+**Sprint Plan:** [{file name}]({path})
+<!-- /from: links -->
+<!-- from: sprint.sources -->
 **Extracted from:** Spec #{N} ({exact-source-filename.md}), Spec #{M} ({exact-source-filename.md})
 **Source lines:** {total from source parts} → Extracted: {lines in this file}
 **Retention:** {RETENTION_PCT}%
+<!-- /from: sprint.sources -->
 
 ---
 
-## How to Use This File
+## How to Use This File <!-- REQUIRED when: spec version is 2 -->
 
 This file contains ALL the specification content needed for Sprint {XX}.
 Task files reference specific sections below by number. Agents executing tasks should:
@@ -26,7 +33,7 @@ Task files reference specific sections below by number. Agents executing tasks s
 
 ---
 
-## Section 1: {Topic} (Tasks {comma-separated task numbers})
+## Section 1: {Topic} (Tasks {comma-separated task numbers}) <!-- REQUIRED when: spec version is 2 -->
 
 {Extracted content from relevant Consolidated Context part section(s).
 Include FULL DETAIL — tables, code blocks, field definitions, constraints.
@@ -34,27 +41,40 @@ This is NOT a summary. It is a reorganized extraction of the source content.}
 
 ---
 
-## Section 2: {Topic} (Tasks {comma-separated task numbers})
+## Section 2: {Topic} (Tasks {comma-separated task numbers}) <!-- OPTIONAL -->
 
 {Extracted content from another relevant section.
 Each section should be self-contained enough for its listed tasks.}
 
 ---
 
-## Section N: Cross-Sprint Conventions (All Tasks)
+## Section N: Cross-Sprint Conventions (All Tasks) <!-- OPTIONAL -->
 
 {Content extracted from cross-sprint reference parts (e.g., DesignDecisions).
 Only include decisions/conventions relevant to THIS sprint's scope.}
 
 ---
 
-## Cross-References
+## Items of This Sprint <!-- REQUIRED when: items has sprint -->
 
+Each row is one item of the plan's design that this sprint covers.
+
+<!-- from: items -->
+| Id | Kind | Statement | Source |
+|----|------|-----------|--------|
+<!-- /from: items -->
+
+---
+
+## Cross-References <!-- REQUIRED when: spec version is 2 -->
+
+<!-- from: cross_references -->
 | Section | Source | Source Section(s) |
 |---------|--------|-------------------|
 | 1 | Spec #{N} ({exact-source-filename.md}) | {Section name(s)} |
 | 2 | Spec #{N} ({exact-source-filename.md}) | {Section name(s)} |
 | N | Spec #{N} ({exact-source-filename.md}) | {Decision N, Convention M} |
+<!-- /from: cross_references -->
 
 ---
 
@@ -66,10 +86,10 @@ Only include decisions/conventions relevant to THIS sprint's scope.}
 
 ## Rules
 
-1. **Extract, don't summarize.** Copy substantive content verbatim from Consolidated Context parts. Reorganize by sprint scope, but do NOT compress or paraphrase
+1. **Extract, don't summarize.** Copy substantive content verbatim from each source. Reorganize by sprint scope, but do NOT compress or paraphrase
 2. **Section-to-Task mapping.** Each section header lists which tasks use it in parentheses — this tells agents exactly where to look
-3. **Self-contained.** Executing agents should NOT need the original Consolidated Context parts. The Execution Input replaces them for that sprint's scope
-4. **Cross-references table.** Trace every section back to its source part and section — enables auditing and recovery
+3. **Self-contained.** Executing agents should NOT need the original sources. The Execution Input replaces them for that sprint's scope
+4. **Cross-references table.** Trace every section back to its source and the section of that source — enables auditing and recovery
 5. **One-read token limit.** Keep each file under 22,000 measured tokens (verify with `measure_files.py`). State the target in bytes beside the token figure, and add a split index when the estimate is within 20% of the ceiling. If a sprint needs more, split into parts:
    - `{Abbrev}-S{XX}-Execution-Input-Part-1-{Topic}.md`
    - `{Abbrev}-S{XX}-Execution-Input-Part-2-{Topic}.md`
@@ -110,12 +130,12 @@ Sprint-{XX}-{Name}/
 
 During scaffolding, for each sprint:
 
-1. **Identify source parts.** Which Consolidated Context parts feed this sprint? (from the Sprint-to-Part mapping)
-2. **Read source parts.** Read each identified part fully
+1. **Identify the sources.** Which sources of the three tiers feed this sprint? The tiers are the raw task outputs, the Consolidated Context parts (from the Sprint-to-Part mapping), and the triage or cross-reference file when Discovery produced one
+2. **Read the sources.** Read each identified source fully: the raw task outputs, the Consolidated Context parts, and the triage or cross-reference file
 3. **Extract by task scope.** For each task in the sprint, identify which sections of which parts it needs
 4. **Group into sections.** Organize extracted content into logical sections, noting which tasks use each
 5. **Filter cross-sprint parts.** From cross-sprint reference parts, extract ONLY the decisions/conventions this sprint needs
-6. **Build cross-references table.** Map each section back to its source part and section
+6. **Build cross-references table.** Map each section back to its source and the section of that source. A source is one of the raw task outputs, one of the Consolidated Context parts, or the triage or cross-reference file
 7. **Measure the file.** Run `measure_files.py`; if at/over 22K measured tokens (or any other Read gate), split into topic-focused parts. State the target in bytes beside the token figure, and add a split index when the estimate is within 20% of the ceiling.
 
 ---

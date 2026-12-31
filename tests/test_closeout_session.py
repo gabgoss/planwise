@@ -25,7 +25,11 @@ import resolve_next_session
 import scaffold_plan
 from check_prior_sprint_outputs import resolve_complete_outputs_dirs
 from closeout_session import main
+from markdown_parser import split_row_cells
 from test_plan_build import make_spec
+from test_plan_fields import Sample
+from test_plan_fields import _git as git
+from test_render_rows import render_2
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "templates"
 TODAY = "2026-11-23"
@@ -789,6 +793,18 @@ class TestFlagBlockKeepsTheFileFooter(unittest.TestCase):
     def test_a_block_below_a_stranded_footer_is_still_seen(self):
         text = self._without_footer_and_divided(self.FOOTER)
         self.assertEqual(self.add(text, SESSION, 1), (text, 0))
+
+
+def test_a_session_in_two_repositories_has_a_commit_row_for_each(tmp_path):
+    sample = Sample(tmp_path)
+    press = sample.root / "vendor" / "press"
+    press.mkdir(parents=True)
+    git(press, "init", "-q")
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append({"path": "vendor/press/notes.md", "action": "create"})
+    text = render_2(sample)[1]["Sprint-01-LedgerCore/Session-01-ReadPath/QZX-S01-01-Recovery.md"]
+    lines, rows = closeout_session._section_table(text, "Session Commit Pin")
+    assert [split_row_cells(line) for line in lines[rows[0]:rows[1]] if "---" not in line][-2:] == [
+        ["the repository of this plan", "-", "not pushed", "-"], ["`vendor/press`", "-", "not pushed", "-"]]
 
 
 if __name__ == "__main__":

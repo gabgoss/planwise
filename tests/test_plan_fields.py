@@ -663,7 +663,7 @@ def test_a_citation_that_names_nothing_is_refused_in_a_text_too(cited, text):
 
 
 @pytest.mark.parametrize(("text", "ok"), [
-    ("git diff {base} -- {plugin_root}/x {census:rows} {run:next_task}", True), ("ls {guard_file}", False), ("ls {bases}", False), ("ls {census:}", False),
+    ("git diff {base} -- {plugin_root}/x {census:rows} {run:next_task}", True), ("ls {guard_file}", False), ("ls {bases}", False), ("ls {census:}", False), ("ls {prompt:task_id}", False),
     ("echo ${HOME} ${A:-${B}}", True), ("find . -exec rm {} ;", True), ("ls {a,b} {1..3}", True), ("grep -E 'x{2}' a", True),
     ("awk '{print $1}' a", True), ("curl -w '%{http_code}' x", False)])
 def test_only_a_known_name_stands_in_the_braces_of_a_command(cited, text, ok):

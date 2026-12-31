@@ -222,7 +222,8 @@ def test_card_inventory_counts_equal_the_renderer_distinct_names(project):
         kind = scaffold_plan.file_kind(rel)
         if kind:
             expected.setdefault(kind, set()).update(FILL_RE.findall(text))
-    assert set(expected) == set(scaffold_plan.TEMPLATE_FILES)
+    # The inventory spec has one session, so it renders no Sprint Signoff, whose places hold no FILL marker either.
+    assert set(expected) == set(scaffold_plan.TEMPLATE_FILES) - {"signoff"}
     # Recovery renders no FILL marker for the inventory spec, which has no optional sections.
     assert expected["recovery"] == set()
     for kind, names in expected.items():
@@ -233,7 +234,7 @@ def test_card_inventory_counts_equal_the_renderer_distinct_names(project):
         assert fills <= names, kind  # every name the recorder classes as fill reaches the text as a marker
     lines = block(run_router(project).stdout)
     shown = dict(pair.split("=") for pair in field(lines, "fill_inventory").split())
-    assert {k: int(v) for k, v in shown.items()} == {k: len(v) for k, v in expected.items()}
+    assert {k: int(v) for k, v in shown.items()} == {**{k: len(v) for k, v in expected.items()}, "signoff": 0}
 
 
 def test_card_inline_next_mirrors_the_default_path(project):

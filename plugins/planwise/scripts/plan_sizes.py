@@ -215,7 +215,9 @@ def _mean_line(out, like, up, task, tasks, root, config, size):
             return measured[0] / measured[1], f"the mean line of {_told(name, up, root, config)}"
     ending, kept = os.path.splitext(path)[1], up["measured"]
     if ending and ending not in kept:
-        kept[ending] = [(name, found) for name in _all_files(up, root, config) if name.endswith(ending) and (found := _disk_size(root / name))[1]]
+        plan = f"{up['plan'].get('abbrev')}-"  # the files of the plan itself, which the build writes, would move the mean with each build
+        kept[ending] = [(name, found) for name in _all_files(up, root, config)
+                        if name.endswith(ending) and not os.path.basename(name).startswith(plan) and (found := _disk_size(root / name))[1]]
     sizes = [row for row in kept[ending] if row[0] != sp._file_key(path, up)] if ending else []
     if sizes:
         example = _example([name for name, _found in sizes], up)

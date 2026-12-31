@@ -104,13 +104,16 @@ def _is_whole(read):
 def _loads(up, tasks, config, root):
     """A `Load` for each file that a task writes or reads."""
     import scaffold_plan as sp
-    from plan_price_rules import _given_reads
+    from plan_price_rules import _finder, _given_reads, task_reads, words_of
     from read_limits import READ_TOKEN_WARN
     task, started = up["task"], {sp._numbered_id(other, other["task"]) for kind, _where, other in tasks if kind == "task" and not other["pending"]}
     outputs = [out for out in sp._rows(task, "outputs") if sp._is_text(out.get("path")) and out.get("action") in ("create", "edit", "move")]
     given = [(out["path"], out) for out in outputs] + [
         (read["path"], None) for read in sorted(_given_reads(task), key=lambda read: not _is_whole(read))]
     whole = {sp._file_key(_plain(read["path"], up), up) for read in _given_reads(task) if _is_whole(read)}
+    named = [reading for reading in task_reads(up, _finder(up["plan"], root, tasks)) if not words_of(reading)]  # a source names a file too
+    given += [(reading.key, None) for reading in sorted(named, key=lambda reading: bool(reading.part))]
+    whole |= {reading.key for reading in named if not reading.part}
     seen = set()
     for typed, out in given:
         path = _plain(typed, up).strip()

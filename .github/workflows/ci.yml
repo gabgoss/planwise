@@ -103,16 +103,17 @@ jobs:
         # module-level name this PR removes; collection alone does not see it.
         run: python -B tests/test_removed_names.py --base-ref "origin/${{ github.base_ref }}"
 
-  tests:
-    # The check names stay "Tests (ubuntu-latest)" and "Tests (windows-latest)": branch protection
-    # requires them. `runner` pins the image. `tools/suite.py --linux` builds its container from the
-    # Ubuntu release on the `runner:` line, so keep that line's form.
-    name: Tests (${{ matrix.os }})
+  # The full suite is too long for one job, so each platform runs it in parts. `tests` below joins them.
+  # Each `include` entry gives its runner to the combinations with the same `os`.
+  test-parts:
+    name: Test part (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
+        part: [1, 2]
         include:
           - os: ubuntu-latest
             runner: ubuntu-26.04
@@ -136,12 +137,57 @@ jobs:
       - run: python -m pip install -r tools/requirements-test.txt
       # The Windows runner's TEMP is the 8.3 short path C:\Users\RUNNER~1\...
       # Keep it: conftest.py resolves it, and this job proves that it does.
-      - name: Full suite
-        run: python -B tools/suite.py --full --no-cache
+      - name: Part of the full suite
+        run: python -B tools/suite_part.py run ${{ matrix.part }} 2 --out suite-part
+      - name: Upload the result of the part
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-part-${{ matrix.os }}-${{ matrix.part }}
+          path: suite-part/
+      # A part that hits the time limit leaves no folder `suite-part`. This log shows how far it came.
+      - name: Upload the log of a part that did not end well
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-log-${{ matrix.os }}-${{ matrix.part }}
+          path: .pytest_cache/planwise-suite/last-tests.*
+          include-hidden-files: true
+
+  tests:
+    # The check names stay "Tests (ubuntu-latest)" and "Tests (windows-latest)": branch protection
+    # requires them. `runner` pins the image. `tools/suite.py --linux` builds its container from the
+    # Ubuntu release on the `runner:` line, so keep that line's form.
+    name: Tests (${{ matrix.os }})
+    needs: test-parts
+    # Branch protection takes a skipped job for a passed one, so this job runs also behind a failed part.
+    if: always()
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-26.04
+          - os: windows-latest
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: suite-part-${{ matrix.os }}-*
+          path: suite-parts
+      # A part that failed, that left no result, or a test file that no part ran fails here.
+      - name: Every part passed
+        run: python -B tools/suite_part.py join suite-parts --out suite-results
       # CI checks this repo out alone, so a guarded outer read skips here.
       # The step fails on a skip that no reviewed entry names.
       - name: Every skip is reviewed
-        run: python -B tests/test_outer_repo_reads.py --skip-report .pytest_cache/planwise-suite/last-full.log
+        run: python -B tests/test_outer_repo_reads.py --skip-report suite-results/last-full.log
       # suite.py prints only a summary. The log holds the pytest output, and the XML file holds the
       # outcome of every test by name, which tools/compare_results.py compares with a local run.
       - name: Upload the suite results
@@ -149,10 +195,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: suite-results-${{ matrix.os }}
-          path: |
-            .pytest_cache/planwise-suite/last-full.log
-            .pytest_cache/planwise-suite/last-full.xml
-          include-hidden-files: true
+          path: suite-results/
 
   # Each handler that a simulated OSError reaches must have a test that fails without it.
   # tools/mutation_audit.py removes each one in turn. A handler can act on one platform only,

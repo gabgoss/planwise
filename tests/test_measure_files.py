@@ -348,5 +348,149 @@ class TestMeasureFiles(unittest.TestCase):
         self.assertIn("\n  --json     additionally write", mf.__doc__)
 
 
+class TestLimits(unittest.TestCase):
+    """The ceilings `--max-tokens`, `--max-bytes` and `--max-lines`, with `--before` and `--names`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rso_measure_limits_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _file(self, name, data):
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return str(path)
+
+    def _main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = mf.main([str(arg) for arg in argv])
+            except SystemExit as stop:
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_tokens_over_the_ceiling_exit_three(self):
+        path = self._file("big.md", b"x" * 67_600)  # 26,000 tokens at 2.6 bytes each
+        code, out, _err = self._main("--max-tokens", 22000, path)
+        self.assertEqual((code, out), (3, f"OVER bytes=67600 lines=1 tokens=26000 max-tokens=22000 {path}\n"))
+        self.assertEqual(self._main("--max-tokens", 26000, path)[0], 0)
+        self.assertEqual(self._main("--max-tokens", 25999, path)[0], 3)
+        self.assertEqual(self._main(path)[0], 0)
+
+    def test_bytes_and_lines_each_have_a_ceiling(self):
+        path = self._file("a b.md", b"one\r\ntwo\r\nthree")
+        for option, size in (("--max-bytes", 15), ("--max-lines", 3)):
+            self.assertEqual(self._main(option, size, path)[0], 0, option)
+            code, out, _err = self._main(option, size - 1, path)
+            self.assertEqual((code, out.split()[0]), (3, "OVER"), option)
+        code, out, _err = self._main("--max-bytes", 15, "--max-lines", 2, path)
+        self.assertEqual((code, out), (3, f"OVER bytes=15 lines=3 tokens=6 max-bytes=15 max-lines=2 {path}\n"))
+
+    def test_one_line_per_file_and_an_empty_file_is_ok(self):
+        small, big = self._file("a.md", b""), self._file("b.md", b"x\n" * 9)
+        code, out, _err = self._main("--max-lines", 5, small, big)
+        self.assertEqual((code, [line.split()[0] for line in out.splitlines()]), (3, ["OK", "OVER"]))
+
+    def _before(self, *argv, encoding="utf-8", ends="\n"):
+        code, out, _err = self._main(*argv)
+        self.assertEqual(code, 0)
+        return self._file("before.txt", out.replace("\n", ends).encode(encoding))
+
+    def test_a_plus_ceiling_adds_to_the_size_from_before(self):
+        path = self._file("a.md", b"x" * 2_600_000)
+        for option, grown in (("--max-bytes", 100), ("--max-lines", 2), ("--max-tokens", 39)):
+            self._file("a.md", b"x" * 2_600_000)
+            for more in ({}, {"ends": "\r\n"}, {"ends": "\r\n", "encoding": "utf-16"}, {"encoding": "utf-8-sig"}):
+                before = self._before(path, **more)
+                self._file("a.md", b"x" * 2_600_000 + b"\n" + b"y" * 98 + b"\n")
+                self.assertEqual(self._main(option, f"+{grown}", "--before", before, path)[0], 0, (option, more))
+                self.assertEqual(self._main(option, f"+{grown - 1}", "--before", before, path)[0], 0 if option == "--max-lines" else 3, (option, more))
+                self._file("a.md", b"x" * 2_600_000)
+        self._file("a.md", b"x" * 2_600_000 + b"\n")
+        self.assertIn("max-bytes=2600000+0", self._main("--max-bytes", "+0", "--before", self.tmp / "before.txt", path)[1])
+
+    def test_one_file_has_one_size_in_each_spelling(self):
+        path = self._file("sub/a.md", b"x" * 10)
+        before = self._before(path)
+        other = f"{self.tmp}/./sub/a.md"
+        self.assertEqual(self._main("--max-bytes", "+0", "--before", before, other)[0], 0)
+        if "\\" in path:
+            self.assertEqual(self._main("--max-bytes", "+0", "--before", before, path.replace("\\", "/"))[0], 0)
+
+    def test_a_file_that_the_report_lacks_is_an_error_of_its_own(self):
+        old, new = self._file("a.md", b"x"), self._file("new.md", b"x")
+        before = self._before(old)
+        code, out, err = self._main("--max-bytes", "+9", "--before", before, old, new)
+        self.assertEqual(code, 2)
+        self.assertIn(f"ERROR: {new}: --before names no size for this file", err)
+        self.assertEqual(out, f"OK bytes=1 lines=1 tokens=1 max-bytes=1+9 {old}\n")
+        self.assertEqual(self._main("--max-bytes", 9, "--max-lines", "+1", "--before", before, new)[0], 2)
+
+    def test_a_report_of_another_measure_or_form_is_refused(self):
+        path = self._file("a.md", b"x" * 100)
+        for argv, wanted in (((path, "--model", "haiku"), "model=haiku"), ((path, "--md"), "no report")):
+            before = self._before(*argv)
+            code, _out, err = self._main("--max-tokens", "+5", "--before", before, path)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(wanted, err)
+        before = self._before(path, "--model", "haiku")
+        self.assertEqual(self._main("--max-bytes", "+5", "--before", before, path)[0], 0)
+        self.assertEqual(self._main("--max-tokens", "+5", "--model", "haiku", "--before", before, path)[0], 0)
+        self.assertEqual(self._main("--max-bytes", "+5", "--before", self.tmp / "gone.txt", path)[0], 2)
+
+    def test_names_gives_the_files_of_a_folder(self):
+        small, big = self._file("out/a b.md", b"x"), self._file("out/\u017c.md", b"x" * 50)
+        names = self._file("names.txt", f"{small}\r\n\r\n{big}\r\n".encode())
+        code, out, _err = self._main("--max-bytes", 10, "--names", names)
+        self.assertEqual((code, [line.split()[0] for line in out.splitlines()]), (3, ["OK", "OVER"]))
+        self.assertEqual(len(self._main("--max-bytes", 90, "--names", names, small)[1].splitlines()), 2)
+        self.assertIn("2 file(s)", self._main("--names", names)[1])
+        self.assertEqual(self._main("--max-bytes", 10, "--names", self._file("none.txt", b"\n"))[0], 2)
+        self.assertEqual(self._main("--max-bytes", 10, "--names", self.tmp / "gone.txt")[0], 2)
+
+    def test_a_missing_file_and_a_folder_exit_one(self):
+        big = self._file("sub/a.md", b"x" * 50)
+        for path in (self.tmp / "gone.md", self.tmp / "sub"):
+            code, out, err = self._main("--max-bytes", 10, path, big)
+            self.assertEqual(code, 1)
+            self.assertIn(f"ERROR: {path}", err)
+            self.assertTrue(out.startswith("OVER "))
+
+    def test_a_minus_ceiling_asks_for_a_smaller_file(self):
+        path = self._file("a.md", b"x" * 100)
+        before = self._before(path)
+        for left, code in ((100, 3), (91, 3), (90, 0)):
+            self._file("a.md", b"x" * left)
+            self.assertEqual(self._main("--max-bytes", "-10", "--before", before, path)[:2], (code, f"{'OK' if code == 0 else 'OVER'} bytes={left} lines=1 tokens={mf.measure_file(path)['tokens']} max-bytes=100-10 {path}\n"))
+
+    def test_options_that_contradict_each_other_are_usage_errors(self):
+        path = self._file("a.md", b"x")
+        before = self._before(path)
+        for argv, reason in ((("--max-bytes", "+5", path), "needs --before"),
+                             (("--max-bytes", 5, "--before", before, path), "--before needs a ceiling +N"),
+                             (("--before", before, path), "--before needs a ceiling +N"),
+                             (("--max-bytes", 5, "--md", path), "--md"),
+                             (("--max-bytes", "-5", path), "needs --before"), (("--max-bytes", "5k", path), "--max-bytes"),
+                             (("--max-bytes", 5), "paths")):
+            code, out, err = self._main(*argv)
+            self.assertEqual((code, out), (2, ""), argv)
+            self.assertIn(reason, err, argv)
+
+    def test_json_holds_the_ceilings(self):
+        path = self._file("a.md", b"x" * 9)
+        code, out, _err = self._main("--max-bytes", 5, "--json", path)
+        payload = Path(out.splitlines()[-1][len("JSON: "):])
+        self.addCleanup(shutil.rmtree, payload.parent, ignore_errors=True)
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(payload.read_text(encoding="utf-8"))["files"][0]["limits"], {"bytes": 5})
+
+    def test_without_the_options_the_report_is_the_one_of_today(self):
+        path = self._file("a.md", b"one\ntwo\n")
+        self.assertEqual(self._main(path), (0, (
+            "Read-gate measurement \u2014 ratio 2.6 B/tok (model=default)\n\n"
+            f"{path}\n  bytes:  8 (0.0 KiB)\n  lines:  2\n  tokens: ~4\n  level:  OK\n\n1 file(s): 1 OK, 0 WARN, 0 OVER\n"), ""))
+
+
 if __name__ == "__main__":
     unittest.main()

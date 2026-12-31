@@ -123,6 +123,12 @@ def test_a_folder_with_other_endings_shares_nothing_with_a_file_below_it(sample)
     assert FIRST in _of(sample)
 
 
+def test_a_folder_shares_a_file_whose_ending_holds_two_dots(sample):
+    _add_output(sample, 0, "types/", "create", endings=[".d.ts"])
+    sample.index["steps"][0]["reads"].append(_read("types/row.d.ts"))
+    assert FIRST in _of(sample)
+
+
 def test_two_tasks_that_write_one_file_have_an_order(sample):
     _add_output(sample, 0, "docs/index-notes.md")
     sample.index["steps"][0]["reads"] = []

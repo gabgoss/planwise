@@ -143,6 +143,76 @@ def test_check27_fires_on_a_git_C_pathspec_missing_under_the_C_directory(tmp_pat
     assert _found(plan, 27) == [(27, "WARNING", "Sprint-Signoff.md", 9)]
 
 
+# ---- Checks 26 and 27 on a table whose rows name their folder and their expected value
+
+
+def _row_table(tmp_path: Path, *rows, lead: str = "") -> Path:
+    """A Signoff whose first anchor row stands on line 7, or on line 9 below a `lead` sentence."""
+    _write(tmp_path / "repo" / "scripts" / "tool.py", "")
+    plan = tmp_path / "plan"
+    _write(plan / "Sprint-Signoff.md", "# Sprint Signoff\n\n## Mechanical Anchor Checks\n\n" + lead + (
+        "| # | Exit Criterion | Mechanical Anchor | Folder | Expect | Branches | Result |\n|---|---|---|---|---|---|---|\n"
+    ) + "".join(f"| 1 | done | {row} | not run |\n" for row in rows))
+    return plan
+
+
+@pytest.mark.parametrize(("expect", "branches", "found"), [
+    ("`repoint`, `route`, or `CLOSED`", "2/3", True), ("exit `0` or `1`", "1/1", True),
+    ("the report reads `repoint` or `route`", "1/2", True), ("`repoint`, `route`, or `CLOSED`", "3/3", False),
+    ("named under `## A` or `## B`", "1/1", False), ("≥ 1", "2/2", False)])
+def test_check26_reads_the_outcomes_of_the_expect_cell(tmp_path, expect, branches, found):
+    plan = _row_table(tmp_path, f"`type a.md` | `repo` | {expect} | {branches}")
+    assert _found(plan, 26) == ([(26, "WARNING", "Sprint-Signoff.md", 7)] if found else [])
+
+
+def test_check27_resolves_each_path_from_the_folder_of_its_row(tmp_path):
+    (tmp_path / ".git").mkdir()
+    plan = _row_table(tmp_path, "`test -f src/a.md` | `repo` | present | 1/1", "`test -f scripts/tool.py` | repo/ | present | 1/1",
+                      "`test -f repo/scripts/tool.py` | `.` | present | 1/1", "`test -f scripts/tool.py` | `.` | present | 1/1")
+    assert _found(plan, 27) == [(27, "WARNING", "Sprint-Signoff.md", line) for line in (7, 10)]
+
+
+def test_check27_names_an_unknown_folder_once_and_only_beside_a_path(tmp_path):
+    plan = _row_table(tmp_path, "`grep -c x {file}` | `{folder}` | 1 | 1/1", *["`test -f src/a.md` | `gone` | present | 1/1"] * 2)
+    assert _found(plan, 27) == [(27, "UNCERTAIN", "Sprint-Signoff.md", 8)]
+
+
+def test_check27_reads_the_sentence_for_a_row_with_no_folder(tmp_path):
+    rows = ("`test -f src/a.md` | - | present | 1/1", "`test -f repo/scripts/tool.py` | `../` | present | 1/1")
+    assert _found(_row_table(tmp_path, *rows), 27) == []
+    plan = _row_table(tmp_path, *rows, lead="Run all anchors from `repo/`.\n\n")
+    assert _found(plan, 27) == [(27, "WARNING", "Sprint-Signoff.md", 9)]
+
+
+def _anchor_table(tmp_path, header, *rows):
+    _write(tmp_path / "repo" / "scripts" / "tool.py", "")
+    plan = tmp_path / "plan"
+    names = [name.strip() for name in header.split("|")]
+    _write(plan / "Sprint-Signoff.md", "# Sprint Signoff\n\n## Mechanical Anchor Checks\n\n"
+           f"| {header} |\n{'|---' * len(names)}|\n" + "".join(f"| {row} |\n" for row in rows))
+    return plan
+
+
+@pytest.mark.parametrize("header", [
+    "Mechanical Anchor (run from `repo/`, not the plan folder)", "Mechanical Anchor (cwd: `repo/`)"])
+def test_check27_takes_no_anchor_column_for_the_folder(tmp_path, header):
+    plan = _anchor_table(tmp_path, header, "`test -f src/a.md`", "`test -f scripts/tool.py`")
+    assert _found(plan, 27) == [(27, "WARNING", "Sprint-Signoff.md", 7)]
+
+
+@pytest.mark.parametrize(("name", "reads"), [
+    ("Folder", True), ("`folder`", True), ("**FOLDER**", True), ("Folders", False), ("Sub-folder", False), ("Folder note", False)])
+def test_check27_reads_only_a_column_with_the_header_folder(tmp_path, name, reads):
+    plan = _anchor_table(tmp_path, f"Mechanical Anchor (cwd: `repo/`) | {name}", "`test -f repo/scripts/tool.py` | `../`", "`test -f src/a.md` | `../`")
+    assert _found(plan, 27) == [(27, "WARNING", "Sprint-Signoff.md", line) for line in ((8,) if reads else (7, 8))]
+
+
+@pytest.mark.parametrize(("name", "found"), [("Expect", True), ("`EXPECT`", True), ("Expect note", False), ("What we expected", False)])
+def test_check26_reads_only_a_column_with_the_header_expect(tmp_path, name, found):
+    plan = _anchor_table(tmp_path, f"Mechanical Anchor | {name}", "`type a.md` | `repoint`, `route`, or `CLOSED`")
+    assert _found(plan, 26) == ([(26, "WARNING", "Sprint-Signoff.md", 7)] if found else [])
+
+
 # ---------------------------------------------------------------------------
 # Check 28 -- a file count over a sibling task's Output
 # ---------------------------------------------------------------------------
@@ -1635,9 +1705,10 @@ _TRACE_SECTION = "## Requirement Traceability"
 
 
 def _template_trace_header_cells() -> list:
-    """The cells of the first table row under the template's traceability heading."""
+    """The cells of the first table row under the template's traceability heading for version 1."""
     lines = _MASTER_PLAN_TEMPLATE.read_text(encoding="utf-8").splitlines()
-    starts = [i for i, line in enumerate(lines) if line.startswith(_TRACE_SECTION)]
+    starts = [i for i, line in enumerate(lines)
+              if line.startswith(f"{_TRACE_SECTION} <!-- REQUIRED when: spec version is 1 -->")]
     assert len(starts) == 1, f"expected one {_TRACE_SECTION!r} heading, found {len(starts)}"
     for line in lines[starts[0] + 1:]:
         if line.startswith("## "):

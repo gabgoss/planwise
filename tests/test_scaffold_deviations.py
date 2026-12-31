@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import scaffold_plan as sp
+import scaffold_render as sr
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"
 # DEV_SCRIPT lets a mutation control aim these tests at a scratch copy of the script.
@@ -398,3 +400,95 @@ def test_optional_recovery_section_is_not_required(bad_copy):
     path.write_bytes(path.read_bytes() + b"\n## User-Action Gate\n\n| Gate | Status | Date Asked | Answer |\n")
     code, lines = check(bad_copy)
     assert (code, lines) == (0, ["deviations: A=0 B=0 C=0"])
+
+
+# A script picks each block of a template by the first mark on its heading or callout line.
+MARKED_TEMPLATES = ("plan-notes.md", "execution-input.md", "master-plan.md", "orchestration.md",
+                    "task-file.md", "sprint-plan.md", "recovery.md", "sprint-signoff.md", "summary-template.md",
+                    "scaffolding-master-plan.md")
+BLOCK_RE = re.compile(r"#{2,3} |> \[!")
+FIRST_MARK_RE = re.compile(r"[^<]*<!-- (?:REQUIRED|REQUIRED when: [^<>]+|OPTIONAL|OPTIONAL — [^<>]+) -->")
+LAST_MARK_RE = re.compile(r"-->$")
+# The places a script writes, per template and in file order.
+FROM_PAIRS = {
+    "execution-input.md": ("links", "sprint.sources", "items", "cross_references"),
+    "master-plan.md": ("input_lines", "part_lines", "sprints", "strategy", "effects", "deferral", "ordering",
+                       "write_sets", "pairs", "dependencies", "decisions", "tracking", "criteria", "items",
+                       "facts", "change_log"),
+    "orchestration.md": ("prerequisite", "objective", "reads", "strategy", "boundary", "overhead", "tasks",
+                         "window", "surface", "layers", "collisions", "criteria", "census", "prompt",
+                         "acceptance", "coverage", "task_files", "flags", "direct_acceptance",
+                         "exit_criteria", "close_status", "owed", "commits", "gates"),
+    "task-file.md": ("links", "stops", "depends_on", "outputs", "effects", "reads", "subtotal", "claims", "rules",
+                     "steps", "helpers", "parts", "checks", "criteria"),
+    "sprint-plan.md": ("links", "sessions", "prerequisites", "write_set", "criteria", "deliverables", "guardrails",
+                       "objective", "tasks", "key_requirements", "shared", "consumes", "facts", "change_log"),
+    "recovery.md": ("links", "steps", "received", "base", "census", "consumes", "commit_pin", "gates"),
+    "sprint-signoff.md": ("links", "objective", "sessions", "criteria", "anchors"),
+    "scaffolding-master-plan.md": ("part_lines", "input_lines", "sprints", "tracking", "ordering", "write_sets",
+                                   "pairs", "dependencies", "decisions", "items", "criteria", "facts", "change_log"),
+}
+
+
+def plain_lines(body):
+    """The lines of a template body outside every fence and every HTML comment that spans lines."""
+    out, depth, inside = [], (), False
+    for line in body.split("\n"):
+        if inside:
+            inside = sr.comment_open_after(line, True)
+            continue
+        fenced = bool(depth)
+        depth = sr.fence_step(line, depth)
+        if not fenced and not depth:
+            inside = sr.comment_open_after(line, False)
+            out.append(line)
+    return out
+
+
+def unmarked_blocks(body):
+    """The H2, H3 and callout lines whose first comment is no mark, or that do not end with a mark."""
+    return [line for line in plain_lines(body)
+            if BLOCK_RE.match(line) and not (FIRST_MARK_RE.match(line) and LAST_MARK_RE.search(line))]
+
+
+def pair_comments(body):
+    """Each `from` comment that stands alone on a plain line, as `name` for an opener and `/name` for a closer."""
+    found = (re.fullmatch(r"<!-- (/?)from: (\S+) -->", line) for line in plain_lines(body))
+    return [m.group(1) + m.group(2) for m in found if m]
+
+
+class TestTemplateMarks(unittest.TestCase):
+    def test_each_block_carries_a_mark(self):
+        for name in MARKED_TEMPLATES:
+            with self.subTest(template=name):
+                body = sp.extract_body(TEMPLATES / name)
+                self.assertTrue([line for line in plain_lines(body) if BLOCK_RE.match(line)])
+                self.assertEqual(unmarked_blocks(body), [])
+
+    def test_a_block_without_a_mark_is_named(self):
+        body = """## Good <!-- REQUIRED when: items has any --> <!-- OPTIONAL — chosen by name -->
+## Bare
+### Old <!-- CONDITIONAL — read by hand -->
+> [!gate] No Mark
+<!-- hidden
+## Inside
+-->
+```text
+## Fenced
+```
+> [!gate] Marked <!-- REQUIRED -->
+> plain quote
+## Moved <!-- REQUIRED --> (note)"""
+        self.assertEqual(unmarked_blocks(body), [
+            "## Bare", "### Old <!-- CONDITIONAL — read by hand -->", "> [!gate] No Mark",
+            "## Moved <!-- REQUIRED --> (note)"])
+
+
+class TestTemplatePairs(unittest.TestCase):
+    def test_each_pair_stands_once_closed_and_not_nested(self):
+        for name, pairs in FROM_PAIRS.items():
+            with self.subTest(template=name):
+                body = sp.extract_body(TEMPLATES / name)
+                self.assertEqual(pair_comments(body), [mark for pair in pairs for mark in (pair, "/" + pair)])
+                # A comment in a fence, in a callout or beside text is no pair a script can fill.
+                self.assertEqual(len(re.findall(r"<!-- /?from: ", body)), 2 * len(pairs))

@@ -145,6 +145,16 @@ def test_the_mean_line_of_the_other_files_leaves_out_the_file_itself(sample):
     assert report["outputs"][1]["size_from"].startswith("2 lines x 20 bytes, the mean line of the 1 files")
 
 
+def test_the_mean_line_leaves_out_the_files_that_the_plan_itself_writes(sample):
+    before = sample.tasks()[0]["outputs"][1]["size_from"]
+    folder = sample.root / "planwise/Plans/OrchardLedger/Sprint-01-LedgerCore"
+    folder.mkdir(parents=True)
+    (folder / f"{sample.spec['abbrev']}-S01-Sprint-Plan.md").write_bytes(b"y" * 499 + b"\n")
+    assert sample.tasks()[0]["outputs"][1]["size_from"] == before
+    (folder / "notes.md").write_bytes(b"y" * 499 + b"\n")
+    assert sample.tasks()[0]["outputs"][1]["size_from"] != before
+
+
 def test_a_share_of_the_reads_counts_each_file_of_a_list_fact(sample):
     paths = ["docs/big.md", "docs/orchard-guide.md"]
     for path, size in zip(paths, (3_000, 500), strict=True):

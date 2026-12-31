@@ -106,6 +106,7 @@ def _takes_of(command, powershell, base, config, root, up):
     import scaffold_plan as sp
     found, sweeps = [], [text for repo in sp._rows(config or {}, "repos") if sp._is_text(repo.get("path")) for text in
                          (repo.get("sweep"), *(gate.get("command") for gate in sp._rows(repo, "gates") if gate.get("kind") in ("lint", "test"))) if sp._is_text(text)]
+    typed = [_plain(take["name"], up).strip() for take in sp._rows(up["task"], "takes") if take.get("kind") in ("scratch", "temp name") and sp._is_text(take.get("name"))]
     for part in sp._scan(command, powershell).parts:
         words = sp._launched(list(part.bare))
         folder = sp._in_folder(base, part.folder)
@@ -125,6 +126,11 @@ def _takes_of(command, powershell, base, config, root, up):
                 if not form or (not form["below"] and not (form["own"] and form["own"].lower().endswith("scratch"))):
                     continue
                 own = form["own"] is not None
+                # A path in a folder that the task typed is taken by that entry, also when the folder lies deeper than the first one below the temp folder.
+                place = posixpath.normpath(sp._in_folder(folder, text)) if own else text
+                if mine := next((name for name in typed if sp._below(sp._file_key(place, up), sp._file_key(name, up)) is not None), None):
+                    found.append(("temp name", mine))
+                    continue
                 name = text[:form.end("below")] if form["below"] else form["own"]
                 name = posixpath.normpath(sp._in_folder(folder, name)) if own else name
                 if own and _is_kept(name, root, up):

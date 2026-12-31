@@ -12,13 +12,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import plan_fields as pf
 import plan_price_rules as prices
+import scaffold_plan as sp
 import test_plan_fields as base
 from read_limits import bytes_per_token, estimate_tokens
 from test_plan_fields import _read, _write
+from test_render_rows import render_2
 from test_scaffold_plan import make_spec
 
-# pytest finds a fixture by its name in the module of the test.
-sample = base.sample
+
+@pytest.fixture
+def sample(tmp_path):
+    """The shared sample, whose last task reads no file beside those that a test gives it."""
+    sample = base.Sample(tmp_path)
+    del sample.report["criteria"][0]["checks"][0]["expect_from"]
+    return sample
+
+
 SONNET = bytes_per_token("sonnet")
 
 
@@ -135,6 +144,23 @@ def test_a_report_that_a_check_opens_counts_and_the_file_of_a_command_does_not(s
     assert _price(sample)[0]["addends"]["reads"] == 0
 
 
+def test_a_file_that_only_a_source_names_costs_its_size_and_loads_its_rule(sample, monkeypatch):
+    _own(sample, monkeypatch)
+    _fill(sample, "docs/state.md", 26_000)
+    _rule(sample, "state.md", ["docs/state.md"], 2_600)
+    sample.report["steps"][0]["reads"] = []
+    assert _price(sample)[0]["addends"]["reads"] == _rules(sample) == 0
+    sample.report["criteria"][0]["checks"][0]["expect_from"] = "docs/state.md"
+    assert _price(sample)[0]["addends"]["reads"] == pytest.approx(26_000 / SONNET, abs=1) and _rules(sample) == 1_000
+
+
+def test_a_file_of_the_installed_plugin_costs_its_size(sample, monkeypatch):
+    _own(sample, monkeypatch)
+    sample.report["steps"][0]["reads"] = [_read("{plugin_root}/README.md")]
+    size = (Path(prices.__file__).resolve().parent.parent / "README.md").stat().st_size
+    assert _price(sample)[0]["addends"]["reads"] == estimate_tokens(size, "sonnet") > 0
+
+
 def test_a_cut_and_a_file_that_a_command_writes_cost_no_output(sample, monkeypatch):
     _own(sample, monkeypatch)
     _fill(sample, "docs/index-notes.md", 9_000)
@@ -166,6 +192,45 @@ def test_the_task_file_costs_its_size_on_the_disk_or_else_an_estimate(sample):
     (folder / "QZX-S01-02-01-Sonnet-ReportRows.md").write_bytes(b"x" * 26_000)
     (sample.root / "planwise" / "config.yaml").write_text("project:\n  name: Orchard\npaths:\n  planwise_root: planwise\n  plans_dir: Plans\n", encoding="utf-8")
     assert _price(sample)[0]["addends"]["reads"] == pytest.approx(26_000 / SONNET, abs=1)
+
+
+def _guess_and_size(sample, number):
+    """(the bytes that the estimate gives the file of a task, those of the rendered file)."""
+    spec, files = render_2(sample)
+    up = [up for kind, _at, up in pf._walk(spec, sample.config, sample.root) if kind == "task"][number]
+    text = next(text for name, text in files.items() if name.rpartition("/")[2].startswith(f"{sp._numbered_id(up, up['task'])}-"))
+    return prices._task_file_bytes(spec, up, up["task"]), len(text.encode("utf-8"))
+
+
+@pytest.mark.parametrize("number", [0, 1, 2])
+def test_the_estimate_of_a_new_task_file_is_near_the_rendered_size(sample, number):
+    guess, size = _guess_and_size(sample, number)
+    assert guess == pytest.approx(size, rel=0.4)
+
+
+def _paste_a_rule(sample):
+    rows = "".join(f"## Rule {n}\n\nWrite each line with one line end, and name the reason beside it.\n\n" for n in range(120))
+    (sample.root / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
+    (sample.root / ".claude" / "rules" / "parser.md").write_text(f'---\npaths:\n  - "src/**"\n---\n\n# Parser Rules\n\n{rows}', encoding="utf-8")
+
+
+def test_the_estimate_counts_a_claim_a_pasted_rule_and_the_blocks_of_an_sql_output(sample):
+    plain = _guess_and_size(sample, 0)[0]
+    sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"].append({"path": "src/rows.sql", "action": "create"})
+    sample.task["outputs"].append({"path": "src/rows.sql", "adds_bytes": 900})
+    assert sample.task["claims"]
+    with_sql = _guess_and_size(sample, 0)[0]
+    _paste_a_rule(sample)
+    guess, size = _guess_and_size(sample, 0)
+    assert guess == pytest.approx(size, rel=0.4)
+    assert with_sql > plain + 1_000 and guess > with_sql + 8_000
+
+
+def test_the_estimate_leaves_out_a_block_that_the_task_omits(sample):
+    whole = _guess_and_size(sample, 0)[0]
+    sample.task["omit_sections"] = [{"name": "Change-Surface Census", "reason": "One new function"}]
+    guess, size = _guess_and_size(sample, 0)
+    assert guess < whole - 1_000 and guess == pytest.approx(size, rel=0.4)
 
 
 def test_price_changes_nothing_and_answers_none_for_a_task_that_it_cannot_price(sample, tmp_path):
@@ -292,6 +357,31 @@ def test_a_step_that_can_fail_has_the_retries_of_its_mode_or_its_own(sample, mod
     before = _work(sample)[0]
     sample.report["steps"][0].update(runs=[{"command": "python tools/x.py"}], **({} if typed is None else {"retries": typed}))
     assert _work(sample)[0] == before + retries * prices.WORK_COSTS["retry"][0]
+
+
+@pytest.mark.parametrize(("effect", "step", "tries"), [
+    ({"kind": "run once"}, {}, 0), ({"kind": "run once"}, {"retries": 2}, 2), ({"kind": "delete"}, {}, 3),
+    ({"kind": "paid", "cost_per_launch": "3 USD", "cost_total": "3 USD"}, {}, 0), ({"kind": "paid", "cost_per_launch": "0.1 USD", "cost_total": "0.3 USD"}, {}, 2),
+    ({"kind": "paid", "cost_per_launch": "3 USD", "cost_total": "2 USD"}, {}, 0), ({"kind": "paid", "cost_per_launch": "3 USD"}, {}, 0),
+    ({"kind": "paid", "cost_per_launch": "3", "cost_total": "9 USD"}, {}, 0), ({"kind": "paid", "cost_per_launch": "3 EUR", "cost_total": "9 USD"}, {}, 0),
+    ({"kind": "paid", "cost_per_launch": 3, "cost_total": [9]}, {}, 0), ({"kind": "paid", "cost_per_launch": "0 USD", "cost_total": "0 USD"}, {}, 3),
+    ({"kind": "outside write", "cost_expected": "1 USD", "cost_per_launch": "1 USD", "cost_total": "2 USD"}, {}, 1),
+    ({"kind": "outside write", "cost_expected": "none"}, {}, 3), ({"kind": "live", "cost_expected": "none"}, {}, 3),
+    ({"kind": "paid", "cost_per_launch": "1 USD", "cost_total": "9 USD"}, {"runs": [{"command": "x", "times": 3}]}, 2),
+    ({"kind": "paid", "cost_per_launch": "1 USD", "cost_total": "300 USD"}, {}, 3),
+])
+def test_an_effect_limits_how_often_its_step_runs_again(effect, step, tries):
+    task = {"steps": [{"text": "Look."}, {"runs": [{"command": "x"}], **step}], "effects": [{"step": 2, **effect}]}
+    up = {"task": task, "session": {"mode": "DIRECT"}}
+    assert prices.tries_of(task["steps"][1], 2, up) == tries
+    assert prices.tries_of(task["steps"][0], 1, up) == 3
+    assert prices.work_counts(up, task)["retry"] == tries
+
+
+def test_the_repeats_of_a_check_are_launches_of_the_paid_step():
+    task = {"steps": [{"checks": ["C1"]}], "effects": [{"step": 1, "kind": "paid", "cost_per_launch": "1 USD", "cost_total": "6 USD"}],
+            "criteria": [{"id": "C1", "checks": [{"command": "x", "repeats": 3}]}]}
+    assert prices.tries_of(task["steps"][0], 1, {"task": task, "session": {"mode": "DIRECT"}}) == 1
 
 
 def test_a_check_on_code_has_a_repair_round_and_one_on_a_text_has_none(sample):

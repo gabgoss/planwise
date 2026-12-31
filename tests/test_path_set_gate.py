@@ -59,6 +59,26 @@ def test_usage_exit_two(tmp_path):
     assert psg.main(["nope.txt", "nope2.txt", "nope3.txt"]) == 2
 
 
+def _run_script(argv):
+    return subprocess.run(
+        [sys.executable, "-B", psg.__file__, *argv], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["-h"], ["list", "--help"], ["list", "-h"]], ids=" ".join)
+def test_help_exits_zero_with_the_usage_on_stdout(argv):
+    done = _run_script(argv)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert "usage:" in done.stdout.lower()
+
+
+@pytest.mark.parametrize("argv", [[], ["bogus"]], ids=["no argument", "unknown command"])
+def test_a_wrong_call_exits_two_with_the_usage_on_stderr(argv):
+    done = _run_script(argv)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Usage:" in done.stderr
+
+
 def test_compare_form_accepts_a_changed_list_named_list(tmp_path, monkeypatch):
     _, allowed, expected = _lists(tmp_path, [], ["x/a.md"], [])
     (tmp_path / "list").write_bytes(b"x/a.md\n")

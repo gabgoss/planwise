@@ -221,9 +221,10 @@ def test_terminal_accepts_several_names_and_the_receiver_still_exits_zero(tmp_pa
 
 
 def test_orchestration_template_states_exit_semantics_and_terminal_slot():
-    """The checklist line restates the exit codes per side and names the terminal slot."""
-    text = ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8")
-    line = next(ln for ln in text.splitlines() if "outputs_coverage.py" in ln and " named " in ln)
+    """The checklist line restates the exit codes per side and names the terminal slot. The line below it gives exit 2."""
+    lines = ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8").splitlines()
+    at = next(i for i, ln in enumerate(lines) if "outputs_coverage.py" in ln and " named " in ln)
+    line = lines[at]
     spans = line.split("`")[1::2]
     producer = [s for s in spans if "outputs_coverage.py" in s and "--side producer" in s]
     receiver = [s for s in spans if "outputs_coverage.py" in s and "--side receiver" in s]
@@ -238,7 +239,7 @@ def test_orchestration_template_states_exit_semantics_and_terminal_slot():
     low = line.lower()
     assert "producer run exits 0" in low and "exits 1" in low
     assert "receiver run always exits 0" in low
-    assert "exit 2 means the gate did not run" in low
+    assert "2 means the gate did not run" in lines[at + 1]
 
 
 def test_comma_glued_tasks_exit_two_and_name_the_separator(tmp_path):
