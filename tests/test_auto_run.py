@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1355,7 +1356,7 @@ class SessionCapTests(_AutoRunBase):
         for caps, config, expected in cases:
             with self.subTest(caps=caps, config=config):
                 folder = self.p.runs_dir
-                config = {**config, "_plans_dir": str(folder.parent)}
+                config = {**config, "_plans_dir": str(folder.parent), "_project_root": str(self.p.root)}
                 self.assertEqual(auto_run.session_cap(config, {"caps": caps}, folder / "run.json"), expected)
 
     def test_enter_says_when_the_config_replaces_the_number_of_an_older_run_file(self):
@@ -1389,6 +1390,63 @@ class SessionCapTests(_AutoRunBase):
         self.assertTrue(any("sessions entered 1 with no cap" in line for line in lines), lines)
         code, _lines, payload = other.auto("--enter", "--run", state_path)
         self.assertEqual((code, payload.get("session")), (0, S2), payload)
+
+    def linked_worktree(self) -> Path:
+        """A real linked worktree of the project; returns the path of its own config file."""
+        self.p.git_commit_all()
+        worktree = self.tmp / f"{self.p.root.name}-worktree"
+        subprocess.run(["git", "-C", str(self.p.root), "worktree", "add", "-q", "--detach", str(worktree)],
+                       check=True, capture_output=True)
+        return worktree / "planwise" / "config.yaml"
+
+    def from_worktree(self, config: Path, *argv: str) -> tuple[int, list[str], dict]:
+        return _run_main(auto_run, ["--config", str(config), *argv])
+
+    def test_a_linked_worktree_reads_the_main_config_also_when_the_search_cannot_reach_it(self):
+        on, off = "  auto_run_max_sessions: 1\n", "  auto_run_session_cap: off\n"
+        shared = self.tmp / "shared-plans"
+        for shape in ("plans folder with a .git of its own", "plans folder shared by all checkouts"):
+            with self.subTest(shape=shape):
+                self.p = self.new_project()
+                run = self.capped(on)
+                state = self.p.state_path(run)
+                worktree_config = self.linked_worktree()
+                head = CONFIG_YAML_FIXTURE
+                if "shared" in shape:
+                    shutil.copytree(self.p.plans_dir, shared)
+                    state = shared / "Plan-Runs" / state.name
+                    self.assertIn("plans_dir: Plans", head)
+                    head = head.replace("plans_dir: Plans", f'plans_dir: "{shared.as_posix()}"')
+                    data = json.loads(state.read_text(encoding="utf-8"))
+                    data["plan"] = (shared / "Demo" / "DEM-Master-Plan.md").as_posix()
+                    state.write_text(json.dumps(data), encoding="utf-8")
+                else:
+                    (self.p.plans_dir / ".git").mkdir()
+                self.p.config_path.write_text(f"{head}context:\n{LAND_KEY_OFF}{on}", encoding="utf-8")
+                worktree_config.write_text(f"{head}context:\n{LAND_KEY_OFF}{off}", encoding="utf-8")
+                code, _lines, payload = self.from_worktree(worktree_config, "--enter", "--run", str(state))
+                self.assertEqual((code, payload.get("stop")), (1, "session-cap-reached"), payload)
+                self.assertIn(auto_run.state_text(self.p.config_path), payload["error"])
+                self.p.config_path.write_text(f"{head}context:\n{LAND_KEY_OFF}{off}", encoding="utf-8")
+                worktree_config.write_text(f"{head}context:\n{LAND_KEY_OFF}{on}", encoding="utf-8")
+                _code, lines, _payload = self.from_worktree(worktree_config, "--status", "--run", str(state))
+                self.assertTrue(any("sessions entered 1 with no cap" in line for line in lines), lines)
+                self.p.config_path.write_bytes(head.encode("utf-16"))
+                code, _lines, payload = self.from_worktree(worktree_config, "--enter", "--run", str(state))
+                self.assertEqual(code, 1, payload)
+                self.assertIn(f"config.yaml cannot be read: {auto_run.state_text(self.p.config_path)}",
+                              payload["error"])
+
+    def test_a_run_that_started_in_a_linked_worktree_follows_the_config_there(self):
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
+        self.p.two_session_plan()
+        worktree_config = self.linked_worktree()
+        worktree_config.write_text(f"{CONFIG_YAML_FIXTURE}context:\n  auto_run_max_sessions: 6\n", encoding="utf-8")
+        code, lines, payload = self.from_worktree(worktree_config, "--init", "--plan", PLAN_ARG)
+        self.assertEqual(code, 0, payload)
+        self.assertIn("Session cap: 6 (context.auto_run_max_sessions)", lines)
+        code, lines, _payload = self.from_worktree(worktree_config, "--status", "--run", payload["run"])
+        self.assertTrue(any("of 6" in line for line in lines), lines)
 
     def test_an_unreadable_config_beside_the_state_file_is_an_error_and_never_the_worktree_config(self):
         other = self.new_project()

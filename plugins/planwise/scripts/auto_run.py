@@ -85,7 +85,12 @@ from config_loader import (
     load_config,
 )
 from constants import PLAN_BUILD_DIRNAME
-from install_check import default_config_dir, state_file, state_files
+from install_check import (
+    default_config_dir,
+    main_checkout_root,
+    state_file,
+    state_files,
+)
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from markdown_parser import normalize_id
@@ -329,23 +334,32 @@ def run_config(config: dict, path: Path) -> dict:
     A run that started in the main checkout keeps its state file there while its sessions work
     in a linked worktree, and a worktree has a config file of its own. Reading the cap beside
     the state file gives `--init`, each `--enter` and a resume from any folder the same answer.
-    A config that is not found or not readable is an error, never a reason to read another one.
+    A plans folder outside the checkouts belongs to all of them, and the main checkout's config
+    then counts. A config that is not readable is an error, never a reason to read another one.
     """
     folder = path.resolve().parent
-    if folder == runs_dir_of(config).resolve():
+    holds = folder == runs_dir_of(config).resolve()
+    if holds and folder.is_relative_to(Path(config["_project_root"]).resolve()):
         return config
-    found = find_config_upward(folder)
+    own = Path(config["_config_path"])
+    main_root = main_checkout_root(own.parent)
+    main = None if main_root is None else main_root / own.name
     way_out = f"Repair it, or add {SESSION_FLAG} <n> to set the session cap of this run"
-    try:
-        beside = load_config(Path(__file__), config_path=found) if found else None
-    except CONFIG_READ_ERRORS as exc:
-        reason = " ".join(str(exc).split())
-        raise LoopExit(EXIT_USAGE, f"config.yaml cannot be read: {state_text(found)}: {reason}. {way_out}")
-    # The search skips a file it cannot read, and can then reach the config of an outer project.
-    if beside is None or folder != runs_dir_of(beside).resolve():
-        raise LoopExit(EXIT_USAGE, f"no readable planwise config.yaml names {state_text(folder)}, "
-                                   f"which holds the run's state file. {way_out}")
-    return beside
+    for found in (main if main and main.is_file() else None, None if holds else find_config_upward(folder)):
+        if found is None:
+            continue
+        try:
+            beside = load_config(Path(__file__), config_path=found)
+        except CONFIG_READ_ERRORS as exc:
+            reason = " ".join(str(exc).split())
+            raise LoopExit(EXIT_USAGE, f"config.yaml cannot be read: {state_text(found)}: {reason}. {way_out}")
+        # The upward search skips a file it cannot read, and can then reach an outer project's config.
+        if folder == runs_dir_of(beside).resolve():
+            return beside
+    if holds:
+        return config
+    raise LoopExit(EXIT_USAGE, f"no readable planwise config.yaml names {state_text(folder)}, "
+                               f"which holds the run's state file. {way_out}")
 
 
 def session_cap(config: dict, state: dict, path: Path) -> tuple[int | None, str]:
