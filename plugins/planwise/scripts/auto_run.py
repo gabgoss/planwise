@@ -119,9 +119,11 @@ The optional state key `gates` holds each gate that waits, with its id, its
 question and its blocks: each open or rejected one, and each one whose answer no
 turn applied. Each stop, each --enter that enters a session and each --boundary
 bring it up to date. A ledger never deletes a record, so a recorded question
-that no copy holds as a gate means a lost ledger. The id does not decide,
-because a new ledger counts from D1 again. A state with no such key reads a
-missing ledger as empty.
+that no copy holds as a gate means a lost ledger. The id alone does not decide,
+because a new ledger counts from D1 again. A gate with the same question and
+blocks under another id counts only while it still waits, because an older copy
+of the ledger can hold an earlier gate that was withdrawn or applied. A state
+with no such key reads a missing ledger as empty.
 
 A run state, a chain state and a loop run file each hold a `history` that only
 grows. Of two copies in two checkouts, the one whose history goes on from the
@@ -700,21 +702,29 @@ def gate_records(ledgers: list[Ledger]) -> list[dict]:
     return [record for ledger in ledgers for record in ledger.data["records"] if record["kind"] == GATE]
 
 
-def is_kept(gate: "dict | str", records: list[dict]) -> bool:
-    """True when one of the gate records is the recorded gate: the same question for the same work, under any id.
+def still_waits(record: dict) -> bool:
+    """True for a gate that is open or rejected, and for one whose answer no turn applied."""
+    return record["status"] in HOLDING or is_answer_due(record)
 
-    A chain records only the id of a gate, as a text, and then the id decides."""
+
+def is_kept(gate: "dict | str", records: list[dict]) -> bool:
+    """True when one of the gate records is the recorded gate: the same question for the same work.
+
+    Under its own id it counts with any status. Under another id it is the gate that a person parked again, and it
+    counts only while it still waits: a withdrawn or an applied one can be an earlier gate in an older copy of a lost
+    ledger. A chain records only the id of a gate, as a text, and then the id decides."""
     if isinstance(gate, str):
         return any(record["id"] == gate for record in records)
-    return any(gate_entry({**record, "id": gate["id"]}) == gate for record in records)
+    return any((record["id"] == gate["id"] or still_waits(record)) and gate_entry({**record, "id": gate["id"]}) == gate
+               for record in records)
 
 
 def check_gates_kept(config: dict, plan, gates: list, whose: str, **extra) -> None:
-    """Refuse when a gate that the state of a run or a chain recorded stands in no copy of its ledger, whatever its status.
+    """Refuse when a gate that the state of a run or a chain recorded stands in no copy of its ledger, by `is_kept`.
 
-    An answered, a rejected and a withdrawn gate keep their rows, so a missing one means that the ledger is lost
-    or is another one. A decision is no such gate. A `plan` of None has no ledger. A copy that cannot be read
-    raises, with exit code 2. `extra` goes into the JSON line of the refusal.
+    An answered, a rejected and a withdrawn gate keep their rows, so a missing one means that the ledger is lost,
+    or is another or an older one. A decision is no such gate. A `plan` of None has no ledger. A copy that cannot be
+    read raises, with exit code 2. `extra` goes into the JSON line of the refusal.
     """
     if not gates:
         return
@@ -729,7 +739,8 @@ def check_gates_kept(config: dict, plan, gates: list, whose: str, **extra) -> No
         ids = in_id_order(gate["id"] for gate in lost)
         names = "; ".join(f"{gate['id']} (blocks {', '.join(gate['blocks'])}{' of ' + gate['where'] if gate['where'] else ''}: "
                           f"{gate['question']})" for gate in lost)
-        way = "Give it the same question and the same blocks. Its new id can be another one"
+        way = ("Give it the same question and the same blocks. Its new id can be another one. Under another id, a gate "
+               "that was withdrawn or whose answer was applied does not count")
     raise LoopExit(EXIT_USAGE, f"{REFUSE_LOST_GATE}: no decision ledger of the {whose} holds the gate {names}, so nobody can "
                                "tell whether the user answered. Put the ledger file back, or ask each question again with "
                                f"plan_decisions.py park. {way}",
@@ -755,7 +766,7 @@ def note_gates(config: dict, state: dict) -> None:
     records = gate_records(ledgers)
     lost = [gate for gate in state.get("gates", []) if not is_kept(gate, records)]
     gates: list[dict] = []
-    for gate in (*lost, *(gate_entry(record) for record in records if record["status"] in HOLDING or is_answer_due(record))):
+    for gate in (*lost, *(gate_entry(record) for record in records if still_waits(record))):
         if gate not in gates:  # two copies of a ledger that differ can hold one gate twice
             gates.append(gate)
     if gates:

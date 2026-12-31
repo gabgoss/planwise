@@ -429,7 +429,8 @@ class DecisionTextTests(unittest.TestCase):
         self.assertIn('REFUSE_LOST_GATE = "gate-not-in-ledger"', _read(AUTO_RUN_SCRIPT))
         reference, part = _read(AUTO_RUN_REFERENCE), _read(AUTO_RUN_PART)
         lost = _subsection(_section(reference, "State File"), "A Lost Ledger")
-        self.assert_holds(lost, (refusal, "end the turn", "`gates`", "the same question and the same blocks"), heading)
+        self.assert_holds(lost, (refusal, "end the turn", "`gates`", "the same question and the same blocks",
+                                 "do not apply its answer, before an `--enter` has recorded it", "asked once more"), heading)
         for name, text in (("auto-run.md", reference), ("run-Part-2-AutoRun.md", part)):
             for command in ("--enter", "--resume", "--boundary"):
                 with self.subTest(file=name, command=command):

@@ -5021,6 +5021,77 @@ class ResumeRunTests(_CheckoutBase):
         self.ledger(p).unlink()
         self.enter(p, run)
 
+    def close_gate(self, p: _Project, gate: str, close: str) -> None:
+        """Bring an open gate into one of the states `withdrawn`, `applied`, `answered` and `rejected`."""
+        if close == "withdrawn":
+            self.decide(p, "withdraw", "--plan", "Pantry", "--id", gate, "--reason", "asked again")
+        elif close != "open":
+            self.answer(p, gate, *(["--reject"] if close == "rejected" else []))
+            if close == "applied":
+                self.apply(p, gate)
+
+    def test_lost_ledger_behind_an_older_copy_with_a_closed_gate_is_refused(self):
+        for close in ("withdrawn", "applied"):
+            with self.subTest(older_gate=close):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                first = self.park(p, P2)
+                self.close_gate(p, first, close)
+                older = self.ledger(p).read_bytes()
+                gate = self.park(p, P2)
+                newest = self.ledger(p).read_bytes()
+                self.stop(p, run)
+                self.assertEqual(self.noted(p, run), [gate])
+                self.ledger(p).write_bytes(older)
+                self.assert_lost(p, run, [gate])
+                self.ledger(p).write_bytes(newest)
+                self.resumed(p, run, "run")
+                self.ledger(p).write_bytes(older)
+                self.assert_lost(p, run, [gate], ("--enter",), ("--boundary", "--outcome", "COMPLETE"))
+                self.stop(p, run)
+                self.assertEqual(self.noted(p, run), [gate], "a stop forgets no lost gate")
+                self.park(p, P2)
+                self.resumed(p, run, "run")
+
+    def test_lost_ledger_counts_a_gate_under_another_id_only_while_it_waits(self):
+        for status, kept in (("open", True), ("rejected", True), ("answered", True), ("applied", False), ("withdrawn", False)):
+            with self.subTest(status=status):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                gate = self.park(p, P2)
+                self.stop(p, run)
+                self.ledger(p).unlink()
+                self.assume(p)
+                again = self.park(p, P2)
+                self.assertNotEqual(again, gate)
+                self.close_gate(p, again, status)
+                if kept:
+                    self.resumed(p, run, "run")
+                    self.stop(p, run)
+                    self.assertEqual(self.noted(p, run), [again])
+                else:
+                    self.assert_lost(p, run, [gate])
+
+    def test_lost_ledger_takes_the_answer_of_a_new_gate_after_an_enter_recorded_it(self):
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                gate = self.park(p, P2)
+                self.stop(p, run)
+                self.ledger(p).unlink()
+                self.assume(p)
+                again = self.park(p, P2)
+                if recorded:
+                    self.enter(p, run)
+                    self.assertEqual(self.noted(p, run), [again])
+                self.close_gate(p, again, "applied")
+                if not recorded:
+                    self.assert_lost(p, run, [gate])
+                    self.close_gate(p, self.park(p, P2), "answered")
+                self.enter(p, run)
+                self.assertEqual(self.close(p, run, "COMPLETE")[0], 0)
+
     def test_lost_ledger_of_an_older_state_reads_as_empty(self):
         for call in ("--enter", "--resume"):
             with self.subTest(call=call):
