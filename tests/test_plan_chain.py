@@ -1049,6 +1049,14 @@ class _GateBase(_ChainBase):
     def park(self, *blocks: str, plan: str = "Demo") -> str:
         return self.record("park", plan, {**SAMPLE_GATE, "blocks": list(blocks)})
 
+    def entry(self, gate: str, *blocks: str) -> dict:
+        """What a chain state records of a gate that `park` wrote."""
+        return {"id": gate, "question": SAMPLE_GATE["question"], "blocks": sorted(blocks), "where": None}
+
+    def park_other(self, *blocks: str) -> str:
+        """A gate with another question for the same work."""
+        return self.record("park", "Demo", {**SAMPLE_GATE, "question": "Delete the data?", "blocks": list(blocks)})
+
     def assume(self, plan: str = "Demo") -> str:
         return self.record("assume", plan, {"question": "Which shelf order?", "recommended": "A",
                                             "choices": [{"letter": "A", "text": "By name"},
@@ -1179,7 +1187,7 @@ class TestParkedFlag(_GateBase):
         code, lines, payload = self.boundary(run, "review", "--verdict", "clean", "--parked", gate)
         self.assertEqual(code, 0, payload)
         self.assert_handed_off(run, lines)
-        self.assertEqual(self.state(run)["review"]["parked"], [gate])
+        self.assertEqual(self.state(run)["review"]["parked"], [self.entry(gate, "DEM-S01-02")])
 
     def test_parked_findings_records_each_id_once_in_order(self):
         run = self.to_review()
@@ -1188,7 +1196,8 @@ class TestParkedFlag(_GateBase):
                                          "--parked", f" {second}, ,{first},{second}, ")
         self.assertEqual(code, 0, payload)
         state = self.state(run)
-        self.assertEqual((state["stage"], state["review"]["parked"]), ("fix", [second, first]))
+        self.assertEqual((state["stage"], state["review"]["parked"]),
+                         ("fix", [self.entry(second, "DEM-S01-01"), self.entry(first, "DEM-S01-02")]))
 
     def test_parked_refuses_an_id_that_is_no_open_or_rejected_gate(self):
         run = self.to_review()
@@ -1232,7 +1241,7 @@ class TestParkedFlag(_GateBase):
         code, lines, payload = self.stop(run, "parked-gates", "--parked", gate, "--detail", "which tier?")
         self.assertEqual(code, 0, payload)
         stop = self.state(run)["stop"]
-        self.assertEqual((stop["reason"], stop["gates"], stop["from"]), ("parked-gates", [gate], "author"))
+        self.assertEqual((stop["reason"], stop["gates"], stop["from"]), ("parked-gates", [self.entry(gate, "plan")], "author"))
         self.assertEqual((payload["stop"], payload["stage"]), ("parked-gates", "stopped"))
         self.assert_marker(lines[-1], run, "stopped")
 
@@ -1271,7 +1280,8 @@ class TestParkedFlag(_GateBase):
         self.assertEqual(code, 0, payload)
         self.assertEqual(lines[1:-1], self.ledger_lines("Pantry"))
         state = self.state(run)
-        self.assertEqual((state["plan_name"], state["abbrev"], state["stop"]["gates"]), ("Pantry", None, [gate]))
+        self.assertEqual((state["plan_name"], state["abbrev"], state["stop"]["gates"]),
+                         ("Pantry", None, [self.entry(gate, "plan")]))
         code, lines, payload = self.status(run)
         self.assertEqual(code, 0, payload)
         self.assertIn(f"Parked gate {gate} (money): Buy the paid tier? | holds: plan", lines)
@@ -1372,7 +1382,7 @@ class TestParkedFlag(_GateBase):
                     self.assert_no_marker(lines)
                 code, lines, payload = self.boundary(run, "review", "--verdict", verdict, "--parked", still_open)
                 self.assertEqual(code, 0, payload)
-                self.assertEqual(self.state(run)["review"]["parked"], [still_open])
+                self.assertEqual(self.state(run)["review"]["parked"], [self.entry(still_open, "DEM-S01-02")])
                 if verdict == "findings":
                     self.assert_marker(lines[-1], run, "fix")
                 else:
@@ -1472,6 +1482,20 @@ class TestParkedHandOff(_GateBase):
         with mock.patch.object(subprocess, "run", side_effect=run):
             yield starts
 
+    def test_handoff_records_the_question_of_a_gate_that_is_younger_than_the_reading(self):
+        run, first, young = self.to_review(), self.park("plan"), []
+        real = subprocess.run
+
+        def park_then_run(command, *args, **kwargs):
+            if not young and any(str(part).endswith("auto_run.py") for part in command):
+                young.append(self.park_other("plan"))
+            return real(command, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=park_then_run):
+            self.assertEqual(self.boundary(run, "review", "--verdict", "clean")[0], 1)
+        self.assertEqual(self.state(run)["stop"]["gates"],
+                         [self.entry(first, "plan"), {**self.entry(young[0], "plan"), "question": "Delete the data?"}])
+
     def test_handoff_with_every_session_held_stops_with_the_gates(self):
         run = self.to_review()
         gate = self.park("plan")
@@ -1484,7 +1508,7 @@ class TestParkedHandOff(_GateBase):
         code, lines, payload = self.boundary(run, "review", "--verdict", "clean")
         self.assertEqual(code, 1, payload)
         stop = self.state(run)["stop"]
-        self.assertEqual((stop["reason"], stop["gates"]), ("parked-gates", [gate]))
+        self.assertEqual((stop["reason"], stop["gates"]), ("parked-gates", [self.entry(gate, "plan")]))
         self.assertEqual(stop["detail"], child["error"][len("parked-gates: "):])
         self.assertEqual(lines[0], f"Plan chain {run} stopped: {child['error']}")
         self.assertEqual(lines[0].count("parked-gates"), 1)
@@ -1811,24 +1835,147 @@ class TestParkedResume(_GateBase):
         self.answer(gate)
         self.assert_resumes(run, "author")
 
-    def test_lost_ledger_that_is_recorded_again_counts_from_the_start(self):
+    def assert_waits(self, run: str, gates: list[str]) -> None:
+        """The refusal of a chain whose gates are open, with the ids under which they stand now.
+
+        The call saves an id that is new to the state, and nothing else, so the next call writes nothing.
+        """
+        def recorded() -> list[str]:
+            return [gate if isinstance(gate, str) else gate["id"] for gate in self.state(run)["stop"]["gates"]]
+
+        before, known = self.path_of(run).read_bytes(), recorded() == gates
+        for call in ("first", "second"):
+            with self.unchanged(run) if call == "second" else contextlib.nullcontext():
+                code, _, payload = self.resume(run)
+            self.assertEqual((code, payload.get("refusal"), payload["gates"]), (1, None, gates), payload)
+            self.assertIn("waits for an answer", payload["error"])
+            self.assertEqual((recorded(), self.state(run)["stage"]), (gates, "stopped"))
+        self.assertEqual(self.path_of(run).read_bytes() == before, known)
+
+    def with_ids_only(self, run: str) -> None:
+        """Give the state file the form of an older script, which recorded no question and no blocks."""
+        state = self.state(run)
+        for record, key in ((state["stop"], "gates"), (state["review"], "parked")):
+            if record and key in record:
+                record[key] = [gate["id"] for gate in record[key]]
+        self.path_of(run).write_text(json.dumps(state), encoding="utf-8")
+
+    def test_lost_ledger_that_is_recorded_again_counts_under_the_new_id(self):
         self.assertEqual((self.assume(), self.park("plan")), ("D1", "D2"))
         run = self.parked_stop("D2")
         self.ledger_path().unlink()
         self.assertEqual(self.park("plan"), "D1")
-        self.assert_lost(run, ["D2"], lambda: self.resume(run))
+        self.assert_waits(run, ["D1"])
         self.ledger_path().unlink()
         # A decision at the place of the gate is no answer: the ledger is another one.
         self.assertEqual((self.assume(), self.assume()), ("D1", "D2"))
-        self.assert_lost(run, ["D2"], lambda: self.resume(run))
+        self.assert_lost(run, ["D1"], lambda: self.resume(run))  # the id that the call before recorded
         self.ledger_path().unlink()
         self.assertEqual((self.assume(), self.park("plan")), ("D1", "D2"))
-        with self.unchanged(run):
-            code, _, payload = self.resume(run)
-        self.assertEqual((code, payload.get("refusal"), payload["gates"]), (1, None, ["D2"]), payload)
-        self.assertIn("waits for an answer", payload["error"])
+        self.assert_waits(run, ["D2"])
         self.answer("D2")
         self.assert_resumes(run, "author")
+
+    def test_lost_ledger_with_another_gate_under_the_id_is_refused(self):
+        gate = self.park("DEM-S01-02")
+        stopped, live = self.parked_stop(gate), self.to_review()
+        self.assertEqual(self.boundary(live, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        self.ledger_path().unlink()
+        self.assertEqual(self.park_other("DEM-S01-02"), gate)
+        self.answer(gate)
+        for run, call in ((stopped, lambda: self.resume(stopped)), (live, lambda: self.boundary(live, "fix"))):
+            with self.subTest(stage=self.state(run)["stage"]):
+                self.assert_lost(run, [gate], call)
+        again = self.park("DEM-S01-02")
+        self.assertNotEqual(again, gate)
+        self.assert_waits(stopped, [again])
+        self.answer(again)
+        self.assert_resumes(stopped, "author")
+
+    def test_lost_ledger_gate_that_was_asked_again_passes_the_fix_boundary_after_its_answer_is_applied(self):
+        gate = self.park("DEM-S01-02")
+        run = self.to_review()
+        self.assertEqual(self.boundary(run, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        self.ledger_path().unlink()
+        self.assertEqual(self.stop(run, "other", "--detail", "gate-not-in-ledger")[0], 0)
+        self.assertEqual((self.assume(), again := self.park("DEM-S01-02")), ("D1", "D2"))
+        self.answer(again)
+        self.assert_resumes(run, "fix")
+        self.assertEqual(self.state(run)["review"]["parked"], [self.entry(again, "DEM-S01-02")])
+        self.decide("apply", "--plan", "Demo", "--id", again, "--where", "fix")
+        code, lines, payload = self.boundary(run, "fix")
+        self.assertEqual(code, 0, payload)
+        self.assert_handed_off(run, lines)
+
+    def test_lost_ledger_gate_with_a_new_id_is_recorded_by_the_fix_boundary_and_by_a_stop(self):
+        for name, call in (("fix boundary", lambda run: self.boundary(run, "fix")[0] - 1),
+                           ("stop", lambda run: self.stop(run, "other")[0])):
+            with self.subTest(call=name):
+                self.ledger_path().unlink(missing_ok=True)
+                gate, run = self.park("plan"), self.to_review()
+                self.assertEqual(self.boundary(run, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+                self.ledger_path().unlink()
+                self.assume()
+                again = self.park("plan")
+                self.assertNotEqual(again, gate)
+                self.assertEqual(call(run), 0)
+                self.assertEqual(self.state(run)["review"]["parked"], [self.entry(again, "plan")])
+                self.answer(again, "--reject", text="No, stay free.")
+                held = self.park_other("plan")
+                self.withdraw(again)
+                self.assert_resumes(run, "fix")
+                code, _, payload = self.boundary(run, "fix")  # the withdrawn gate is no lost one, and only `held` stops it
+                self.assertEqual((code, payload.get("stop"), [gate["id"] for gate in self.state(run)["stop"]["gates"]]),
+                                 (1, "parked-gates", [held]), payload)
+
+    def test_lost_ledger_gate_with_a_new_id_can_be_withdrawn_after_a_resume_named_it(self):
+        self.assume()
+        run = self.parked_stop(self.park("plan"))
+        self.ledger_path().unlink()
+        again = self.park("plan")
+        self.assert_waits(run, [again])
+        self.withdraw(again)
+        self.assert_resumes(run, "author")
+
+    def test_stop_with_a_parked_review_and_an_unreadable_ledger_is_still_recorded(self):
+        gate, run = self.park("DEM-S01-02"), self.to_review()
+        self.assertEqual(self.boundary(run, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        self.break_ledger()
+        code, _, payload = self.stop(run, "other")
+        self.assertEqual((code, self.state(run)["stage"]), (0, "stopped"))
+        self.assertIn("ledger_error", payload)
+        self.assertEqual(self.state(run)["review"]["parked"], [self.entry(gate, "DEM-S01-02")])
+
+    def test_lost_ledger_that_cannot_be_read_never_refuses_the_resume_of_another_stop(self):
+        gate = self.park("DEM-S01-02")
+        run = self.to_review()
+        self.assertEqual(self.boundary(run, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        self.assertEqual(self.stop(run, "other")[0], 0)
+        self.break_ledger()
+        self.assert_resumes(run, "fix")
+        self.assertEqual(self.state(run)["review"]["parked"], [self.entry(gate, "DEM-S01-02")])
+
+    def test_old_form_with_ids_only_loads_and_goes_by_the_id(self):
+        gate = self.park("DEM-S01-02")
+        stopped, live = self.parked_stop(gate), self.to_review()
+        self.assertEqual(self.boundary(live, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        for run in (stopped, live):
+            self.with_ids_only(run)
+        self.assertEqual((self.state(stopped)["stop"]["gates"], self.state(live)["review"]["parked"]), ([gate], [gate]))
+        away = self.tmp / "away.json"
+        self.ledger_path().rename(away)
+        self.assert_lost(stopped, [gate], lambda: self.resume(stopped))
+        self.assert_lost(live, [gate], lambda: self.boundary(live, "fix"))
+        away.rename(self.ledger_path())
+        self.assert_waits(stopped, [gate])
+        self.answer(gate)
+        self.assert_resumes(stopped, "author")
+        self.assertEqual(self.stop(live, "other")[0], 0)
+        self.assert_resumes(live, "fix")
+        self.assertEqual(self.state(live)["review"]["parked"], [gate])
+        code, lines, payload = self.boundary(live, "fix")
+        self.assertEqual(code, 0, payload)
+        self.assert_handed_off(live, lines)
 
     def test_lost_ledger_names_the_missing_ids_only_and_a_chain_with_no_plan_misses_each(self):
         gate = self.park("plan")
@@ -1890,7 +2037,9 @@ class TestParkedResume(_GateBase):
         with self.unchanged(run):
             self.assert_unreadable(lambda: self.resume(run))
         self.ledger_path().write_bytes(readable)
-        for gates in (gate, [1], None):  # a record of the chain itself that no script wrote
+        entry = self.entry(gate, "plan")
+        # a record of the chain itself that no script wrote
+        for gates in (gate, [1], None, entry, [entry, gate], [{**entry, "blocks": None}], [{"id": gate}]):
             with self.subTest(gates=gates):
                 state = self.state(run)
                 state["stop"]["gates"] = gates
@@ -2642,6 +2791,48 @@ class CheckoutTests(_GateBase):
         self.assertIn(self.text(theirs), payload["error"])
 
     # Copies of the decision ledger -------------------------------------------------------
+
+    def test_parked_id_that_two_ledger_copies_give_to_two_gates_names_the_one_of_this_checkout(self):
+        self.link()
+        run = self.designed()
+        here, there = (checkout / "planwise" / "Plans" / "Plan-Decisions" / "Demo.json"
+                       for checkout in (self.tree, self.root))
+        with mock.patch.object(self, "config_path", self.tree / "planwise" / "config.yaml"):
+            other = self.park_other("plan")
+            there.parent.mkdir()
+            here.rename(there)
+            aside = there.with_suffix(".aside")
+            there.rename(aside)
+            gate = self.park("plan")
+            self.assertEqual(gate, other)
+            aside.rename(there)
+            self.ok(self.tree, "--stop", "--run", run, "--reason", "parked-gates", "--parked", gate)
+            self.assertEqual(self.state(run)["stop"]["gates"], [self.entry(gate, "plan")])
+            there.unlink()  # a person keeps the copy of this checkout, as the refusal of an answer asks
+            self.answer(gate)
+            self.ok(self.tree, "--resume", "--run", run)
+
+    def test_gate_that_two_ledger_copies_ask_again_takes_the_id_of_this_checkout(self):
+        self.link()
+        run = self.designed()
+        here, there = (checkout / "planwise" / "Plans" / "Plan-Decisions" / "Demo.json"
+                       for checkout in (self.tree, self.root))
+        there.parent.mkdir()
+        aside = there.with_suffix(".aside")
+        with mock.patch.object(self, "config_path", self.tree / "planwise" / "config.yaml"):
+            for _ in range(3):
+                self.assume()
+            lost = self.park("plan")
+            self.ok(self.tree, "--stop", "--run", run, "--reason", "parked-gates", "--parked", lost)
+            here.unlink()
+            self.assume()
+            self.park("plan")
+            here.rename(aside)
+            again = self.park("plan")
+            aside.rename(there)
+            code, _, payload = self.at(self.tree, "--resume", "--run", run)
+            self.assertEqual((code, payload["gates"]), (1, [again]), payload)
+            self.assertEqual(self.state(run)["stop"]["gates"], [self.entry(again, "plan")])
 
     def test_resume_gates_waits_while_two_ledger_copies_contradict(self):
         self.link()

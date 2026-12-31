@@ -484,7 +484,7 @@ def load_state(path: Path) -> dict:
     if not isinstance(data.get("git_baseline"), dict):
         data["git_baseline"] = {}
     gates = data.get("gates", [])
-    if not isinstance(gates, list) or not all(_is_gate_entry(gate) for gate in gates):
+    if not isinstance(gates, list) or not all(is_gate_entry(gate) for gate in gates):
         raise LoopExit(EXIT_STATE_FILE, "state file key gates needs a list of gates with the keys id, question, blocks and "
                                         f"where: {state_text(path)}")
     return data
@@ -690,7 +690,7 @@ def gate_entry(record: dict) -> dict:
     return {"id": record["id"], "question": _one_line(record["question"]), "blocks": sorted(set(record["blocks"])), "where": where}
 
 
-def _is_gate_entry(value) -> bool:
+def is_gate_entry(value) -> bool:
     return (isinstance(value, dict) and set(value) == {"id", "question", "blocks", "where"}
             and isinstance(value["id"], str) and _ID_RE.fullmatch(value["id"]) is not None
             and isinstance(value["question"], str) and isinstance(value["where"], (str, type(None)))
@@ -712,7 +712,7 @@ def is_kept(gate: "dict | str", records: list[dict]) -> bool:
 
     Under its own id it counts with any status. Under another id it is the gate that a person parked again, and it
     counts only while it still waits: a withdrawn or an applied one can be an earlier gate in an older copy of a lost
-    ledger. A chain records only the id of a gate, as a text, and then the id decides."""
+    ledger. A chain state of an older script holds only the id of a gate, as a text, and then the id decides."""
     if isinstance(gate, str):
         return any(record["id"] == gate for record in records)
     return any((record["id"] == gate["id"] or still_waits(record)) and gate_entry({**record, "id": gate["id"]}) == gate

@@ -207,12 +207,45 @@ class LostGateOfAChain(chains._GateBase):
         held = self.park("plan")
         self.withdraw(again)
         code, _lines, payload = self.boundary(run, "fix")
-        self.assertEqual((code, self.state(run)["stop"]["reason"], self.state(run)["stop"]["gates"]), (1, "parked-gates", [held]), payload)
+        self.assertEqual((code, self.state(run)["stop"]["reason"], self.state(run)["stop"]["gates"]), (1, "parked-gates", [self.entry(held, "plan")]), payload)
         self.assertEqual(self.resume(run)[0], 1)
         self.answer(held)
         code, lines, payload = self.resume(run)
         self.assertEqual(code, 0, payload)
         self.assert_marker(lines[-1], run, "fix")
+
+    def test_a_refused_fix_boundary_records_the_new_id_so_the_turn_can_withdraw_the_gate(self):
+        run = self.to_review()
+        gate = self.park("DEM-S01-02")
+        self.assertEqual(self.boundary(run, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        self.lose()
+        self.assume()
+        again = self.ask()
+        self.assert_refused(lambda: self.boundary(run, "fix"), "gate-names-no-task")
+        state = self.state(run)
+        self.assertEqual((state["stage"], state["review"]["fix"], state["review"]["parked"]),
+                         ("fix", None, [self.entry(again, "DEM-S01-02")]))
+        self.assertEqual((state["seq"], state["history"][-1]["detail"]), (len(state["history"]), f"{gate} asked again as {again}"))
+        held = self.park("plan")
+        self.withdraw(again)
+        code, _lines, payload = self.boundary(run, "fix")
+        self.assertEqual((code, self.state(run)["stop"]["gates"]), (1, [self.entry(held, "plan")]), payload)
+
+    def test_a_resume_records_the_new_id_so_the_fix_turn_can_withdraw_the_gate(self):
+        run = self.to_review()
+        gate = self.park("DEM-S01-02")
+        self.assertEqual(self.boundary(run, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+        self.lose()
+        self.assertEqual(self.stop(run, "other", "--detail", LOST)[0], 0)
+        self.assume()  # the lost gate gets another id in the new ledger
+        again = self.ask()
+        self.assertNotEqual(again, gate)
+        self.assertEqual(self.resume(run)[0], 0)
+        self.assertEqual(self.state(run)["review"]["parked"], [self.entry(again, "DEM-S01-02")])
+        held = self.park("plan")
+        self.withdraw(again)
+        code, _lines, payload = self.boundary(run, "fix")
+        self.assertEqual((code, self.state(run)["stop"]["gates"]), (1, [self.entry(held, "plan")]), payload)
 
 
 class TheReferencesNameTheWayOut(unittest.TestCase):

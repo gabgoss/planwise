@@ -49,15 +49,23 @@ is the recorded `plan`, else the recorded `plan_name`, and a chain with neither 
                   the refusal of a gate whose `blocks` name no task and no
                   session of the built plan. The last-sprint boundary, the
                   verdict clean and the fix boundary check it before a run
-                  starts, and the state file keeps its bytes
+                  starts. The state file keeps its bytes, apart from the new id
+                  of a gate that was asked again
   gate-not-in-ledger
                   the refusal of a chain whose recorded gate stands in no copy of
                   the ledger. A ledger never deletes a record, so the file is lost
-                  or is another one. --resume checks the ids of stop.gates, and
-                  the fix boundary checks those of review.parked. The state file
-                  keeps its bytes
-  review.parked  the optional state key with the ids of --parked at the review
-  stop.gates      the optional state key with the gates of a parked-gates stop.
+                  or is another one. --resume checks stop.gates, and the fix
+                  boundary checks review.parked. The question and the blocks
+                  decide, and a gate that was asked again counts under its new
+                  id while it waits. The state file keeps its bytes. The next
+                  --stop writes the new id into the state. So does the next
+                  --resume or fix boundary that misses no gate, also when it
+                  then refuses an open gate or one that names no task
+  review.parked   the optional state key with the gates of --parked at the review.
+                  Each gate holds its id, its question and its blocks. A list of
+                  ids, as an older script wrote it, still loads. Then the id decides
+  stop.gates      the optional state key with the gates of a parked-gates stop,
+                  in the same two forms.
                   --resume is refused while each of them is still open
   Decisions:      the line of --init and --status --run that prints the config
                   value of context.auto_run_decisions, recommend or stop
@@ -88,8 +96,8 @@ that call leaves no key, and `Checkout:` still names the main checkout.
 
 Every stop, the hand-off, the close boundary, --status --run and a --resume refused on open gates
 print what the ledger leaves for the user, and their JSON line carries `parked` and
-`assumed_decisions`. A stop is saved before the ledger is read, except for parked-gates. A failed
-read after the save prints one line and sets `ledger_error`. A stop at the hand-off of a clean
+`assumed_decisions`. An unreadable ledger never loses a stop, except for parked-gates. The failed
+read prints one line and sets `ledger_error`. A stop at the hand-off of a clean
 review or a fix resumes at stage `fix`, because the review is done.
 
 Exit codes: 0 ok; 1 usage error, refusal (a stop on a live chain writes the
@@ -169,8 +177,8 @@ AUTO_RUN_MARKER_PREFIX = "PLANWISE AUTO RUN: run="
 # Stop literals. Each names one stop row of an unattended chain. `other` covers every stop
 # with no literal of its own: a session BLOCKED or PARTIAL after one re-dispatch (the cause
 # goes in --detail) and a refused hand-off (the child's message goes in stop.detail).
-# `parked-gates` is the stop on gates of the decision ledger, whose ids go in stop.gates: a stop
-# call names them with --parked, and a hand-off takes them from the child's refusal.
+# `parked-gates` is the stop on gates of the decision ledger, which go in stop.gates: a stop call
+# names their ids with --parked, and a hand-off takes the ids from the child's refusal.
 STOP_BUILD_FAILED = "build-failed"
 STOP_CRITICAL_QUESTION = "critical-question"
 STOP_REVIEW_NEEDS_USER = "review-needs-user"
@@ -253,6 +261,17 @@ def resolve_state_path(config: dict | None, run: str | None) -> Path:
     return state_file(chains_dir_of(config), name)
 
 
+def is_gate_list(value) -> bool:
+    """A list of gate entries, as `gate_entry` of `auto_run.py` makes them, or of ids only, as an older script wrote it."""
+    if not isinstance(value, list):
+        return False
+    if all(isinstance(gate, str) for gate in value):
+        return True
+    from auto_run import is_gate_entry
+
+    return all(is_gate_entry(gate) for gate in value)
+
+
 def load_state(path: Path) -> dict:
     """Read and validate a state file. Any failure is exit 2, before any write."""
     try:
@@ -287,16 +306,14 @@ def load_state(path: Path) -> dict:
     stop = data["stop"]
     if stop is not None and not isinstance(stop.get("from"), (str, type(None))):
         raise LoopExit(EXIT_STATE_FILE, f"state file stop record needs a string or null from: {state_text(path)}")
-    gates = (stop or {}).get("gates", [])
-    if not isinstance(gates, list) or not all(isinstance(gate, str) for gate in gates):
-        raise LoopExit(EXIT_STATE_FILE, f"state file stop record needs a list of ids in gates: {state_text(path)}")
+    if not is_gate_list((stop or {}).get("gates", [])):
+        raise LoopExit(EXIT_STATE_FILE, f"state file stop record needs a list of gates in gates: {state_text(path)}")
     review = data["review"]
     if review is not None and any(key not in review for key in REVIEW_KEYS):
         raise LoopExit(EXIT_STATE_FILE,
                        f"state file review record needs keys {', '.join(REVIEW_KEYS)}: {state_text(path)}")
-    parked = (review or {}).get("parked", [])
-    if not isinstance(parked, list) or not all(isinstance(gate, str) for gate in parked):
-        raise LoopExit(EXIT_STATE_FILE, f"state file review record needs a list of ids in parked: {state_text(path)}")
+    if not is_gate_list((review or {}).get("parked", [])):
+        raise LoopExit(EXIT_STATE_FILE, f"state file review record needs a list of gates in parked: {state_text(path)}")
     return data
 
 
@@ -351,7 +368,7 @@ def gate_record(kind: str | None, config: dict | None) -> dict | None:
 
 
 def write_stop(state: dict, path: Path, action: str, literal: str, detail: str, *, config: dict | None,
-               ledger: tuple[list[str], dict] | None = None, gates: list[str] | None = None,
+               ledger: tuple[list[str], dict] | None = None, gates: list | None = None,
                resume_at: str | None = None) -> tuple[list[str], dict]:
     """Record a stop, save the state, and return the lines that end on the marker and the JSON values.
 
@@ -450,12 +467,85 @@ def ledger_refusals(state: dict, path: Path):
         raise LoopExit(exc.code, exc.message, **exc.extra, **error, stage=state["stage"], state=state_text(path))
 
 
-def check_gates_kept(config: dict, state: dict, path: Path, ids: list[str]) -> None:
+def gate_entries(values: dict, ids: list[str]) -> list[dict]:
+    """What the state records of the waiting gates `ids`: each entry holds the question and the blocks beside the id.
+
+    Two copies of a ledger that differ can give one id to two gates. The first record counts, and that is the one of
+    this checkout. An entry of the other copy would refuse the chain once a person moved that copy away.
+    """
+    from auto_run import gate_entry
+
+    first: dict[str, dict] = {}
+    for record in values["parked"]:
+        first.setdefault(record["id"], record)
+    return [gate_entry(first[gate]) for gate in ids if gate in first]
+
+
+def gate_copies_of(config: dict, state: dict) -> list[list[dict]]:
+    """The gates of the chain's ledger, whatever their status, as one list for each copy that differs.
+
+    The copy of this checkout comes first. A ledger that cannot be read raises, with exit code 2.
+    """
+    from auto_run import gate_records
+    from plan_decisions import find_ledgers
+
+    plan = plan_of(config, state)
+    return [] if plan is None else [gate_records([ledger]) for ledger in find_ledgers(config, plan)]
+
+
+def records_of(gate: dict | str, copies: list[list[dict]]) -> list[dict]:
+    """The records that are the recorded gate: the ones under its own id, else each one that asks it again.
+
+    The first one is the one to follow: the newest of the first copy that holds one.
+    """
+    from auto_run import is_kept
+
+    own_id = gate if isinstance(gate, str) else gate["id"]
+    kept = [record for copy in copies for record in reversed(copy) if is_kept(gate, [record])]
+    return [record for record in kept if record["id"] == own_id] or kept
+
+
+def follow_gates(config: dict, state: dict) -> str:
+    """Give each gate of `review.parked` and `stop.gates` the id under which its question stands now, in memory only.
+
+    A gate that was asked again counts under its new id only while it waits. A turn or a person can apply its
+    answer or withdraw it later, so each call that finds the new id records it. A lost gate stays as it is, and
+    the check refuses it. A ledger that cannot be read changes nothing. Returns what changed, as one line, or "".
+    """
+    lists = [(record, key) for record, key in ((state["review"], "parked"), (state["stop"], "gates")) if (record or {}).get(key)]
+    if not lists:
+        return ""
+    try:
+        copies = gate_copies_of(config, state)
+    except (LoopExit, OSError):
+        return ""
+    changes: list[str] = []
+    for record, key in lists:
+        followed: list = []
+        for gate in record[key]:
+            found = [] if isinstance(gate, str) else records_of(gate, copies)
+            entry = {**gate, "id": found[0]["id"]} if found else gate
+            if entry != gate:
+                changes.append(f"{gate['id']} asked again as {entry['id']}")
+            if entry not in followed:
+                followed.append(entry)
+        record[key] = followed
+    return ", ".join(dict.fromkeys(changes))
+
+
+def save_new_ids(state: dict, path: Path, changes: str) -> None:
+    """Save what `follow_gates` changed, before a refusal that leaves the rest of the state as it was."""
+    if changes:
+        add_history(state, "gates", changes)
+        save_state(path, state)
+
+
+def check_gates_kept(config: dict, state: dict, path: Path, gates: list) -> None:
     """Refuse when a gate that the chain recorded stands in no copy of its ledger. The rule is the one of `auto_run.py`."""
     from auto_run import check_gates_kept as check
 
     with ledger_refusals(state, path):  # the file can break after the first reading of the caller
-        check(config, plan_of(config, state), ids, "chain")
+        check(config, plan_of(config, state), gates, "chain")
 
 
 def bring_ledger(config: dict, state: dict, path: Path) -> list[str]:
@@ -724,9 +814,11 @@ def hand_off(args, config: dict, state: dict, path: Path, event: str, detail: st
     if payload.get("refusal") == STOP_PARKED_GATES:
         # The review is done at `review` and `fix`, and the fix turn is the one that applies an answer. The
         # child's line starts with its refusal, which is also the stop literal, so the detail leaves it out.
+        # The child read the ledger last, so its records can hold a gate that the reading of the caller lacks.
+        records = [*payload.get("parked", []), *values["parked"]]
         lines, stopped = write_stop(state, path, "boundary", STOP_PARKED_GATES,
                                     message.removeprefix(f"{STOP_PARKED_GATES}: "), config=config, ledger=ledger,
-                                    gates=payload.get("gates"),
+                                    gates=gate_entries({"parked": records}, payload.get("gates", [])),
                                     resume_at="author" if state["stage"] == "author" else "fix")
     else:
         lines, stopped = write_stop(state, path, "boundary", STOP_OTHER, f"auto_run.py --init failed: {message}",
@@ -802,7 +894,7 @@ def boundary_review(args, config: dict, state: dict, path: Path) -> int:
     ledger = require_ledger(config, state, path) if parked or clean else ([], {"parked": []})
     if parked:
         check_parked_ids(config, state, path, parked, ledger[1])
-        review["parked"] = parked
+        review["parked"] = gate_entries(ledger[1], parked)
     if clean:
         check_gates_placed(config, state, path, ledger[1])
     state["review"] = review
@@ -816,6 +908,7 @@ def boundary_fix(args, config: dict, state: dict, path: Path) -> int:
         raise LoopExit(EXIT_USAGE, "the chain records no review: a fix follows the review boundary")
     ledger = require_ledger(config, state, path)
     check_gates_kept(config, state, path, state["review"].get("parked", []))
+    save_new_ids(state, path, follow_gates(config, state))
     check_gates_placed(config, state, path, ledger[1])
     state["review"]["fix"] = {"at": now_iso()}
     return hand_off(args, config, state, path, "boundary:fix", "fix applied", ledger=ledger)
@@ -866,10 +959,12 @@ def cmd_stop(args, config: dict | None) -> int:
         from auto_run import record_checkout
 
         record_checkout(config, state, path)
-    ledger, gates = None, parked_ids(args)
-    if gates:  # only the reason parked-gates takes them, and each one is proved before the stop is written
+        follow_gates(config, state)
+    ledger, gates, ids = None, None, parked_ids(args)
+    if ids:  # only the reason parked-gates takes them, and each one is proved before the stop is written
         ledger = require_ledger(config, state, path)
-        check_parked_ids(config, state, path, gates, ledger[1])
+        check_parked_ids(config, state, path, ids, ledger[1])
+        gates = gate_entries(ledger[1], ids)
     emit(*write_stop(state, path, "stop", args.reason, args.detail or "no detail given", config=config, ledger=ledger,
                      gates=gates))
     return EXIT_OK
@@ -890,16 +985,20 @@ def cmd_resume(args, config: dict) -> int:
     elif state["plan"] and not (master := project_path(config, state["plan"])).is_file():
         raise LoopExit(EXIT_USAGE, "--here needs the Master Plan of the chain in this checkout: "
                                    f"{state_text(master)} does not exist", state=state_text(path))
+    changes = follow_gates(config, state)
     reason, gates = state["stop"].get("reason"), state["stop"].get("gates")
     if reason == STOP_PARKED_GATES and gates:
         ledger_lines, values = require_ledger(config, state, path)
         check_gates_kept(config, state, path, gates)
         # A rejected gate counts as answered here: the chain can still change its plan. Of two copies of a
         # ledger that differ, one that says `open` is enough.
-        still_open = {record["id"] for record in values["parked"] if record["status"] == "open"}
-        if still_open.issuperset(gates):
-            message = f"chain {state['run_id']} waits for an answer: each gate of its stop is open: {', '.join(gates)}"
-            emit([*ledger_lines, message], {"error": message, "gates": gates, "stage": state["stage"],
+        with ledger_refusals(state, path):
+            copies = gate_copies_of(config, state)
+        if all(any(record["status"] == "open" for record in records_of(gate, copies)) for gate in gates):
+            save_new_ids(state, path, changes)
+            ids = [gate if isinstance(gate, str) else gate["id"] for gate in gates]
+            message = f"chain {state['run_id']} waits for an answer: each gate of its stop is open: {', '.join(ids)}"
+            emit([*ledger_lines, message], {"error": message, "gates": ids, "stage": state["stage"],
                                             "state": state_text(path), **values})
             return EXIT_USAGE
     notes = []
