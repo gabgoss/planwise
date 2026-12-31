@@ -68,6 +68,8 @@ generated here and stay uncapped.
         total. Exit 0 every count is 1, 1 a count is 0 or above 1, 2 a PATH does
         not exist.
 
+    fields: fills the generated blocks of a plan that exists. `plan_fields_command.py` holds the command and its docstring.
+
 Spec format (JSON, UTF-8). `spec_version` of the plan names the schema, 1 or 2. A plan without it is
 read as version 1, and render and lint-spec print one NOTE line for each plan of version 1. A
 session may name a version of its own, which binds that session and its tasks only. Each other
@@ -80,7 +82,8 @@ with `cases`, `effects`, `verdicts` and more. The plan holds `items` and `facts`
 design files, or reads `none because <reason>`. An entry of `answers`, in the plan or in a task, holds
 `ask` (the id of a question), `about` (a field path or a part of a file), `answer` and `reason`. A cost of an
 effect reads `<number> <unit>`. A check of a measured run holds `record_rule`, `tool` and `repeats`, and a criterion
-says in `static_because` why nothing can run its output. Render cannot write a version 2 spec, and lint-spec can test one.
+says in `static_because` why nothing can run its output. With `--bodies-dir`, the folder of its fields files,
+render writes a version 2 spec with its fields copies, and lint-spec tests the merged one.
 
 Version 1. Required keys are marked *; every other key is optional and takes the default
 shown. Any key not listed here is a lint error.
@@ -323,7 +326,7 @@ line; and a rule or winner in the answer to `binding-rules`, or a choice in the 
 words in `source.part` that stand once in the file. With `design_parts` of `lint_spec` also a design part that no item names in
 `source.part`, by its heading or by words of its text, and no change names in `design`, by its heading or as `<path>#<heading>`. A
 heading alone names no part when two parts bear it. The caller sets it once all changes are typed.
-  Answers. An `ask` that is no question of `plan_questions.QUESTIONS` and of no clause of `SCHEMA_2`; an `about` that names no field
+  Answers. An `ask` that is no question of `plan_questions.QUESTIONS`, of the config or of a clause of `SCHEMA_2`, and no hit of a check, by `plan_answer_rules.py`; an `about` that names no field
 of the spec and no part of a file; and an answer to a question whose condition does not hold, or that is asked about another
 place. The last test runs when the spec has no other error, not for a question that only a clause holds, and not for one whose
 condition looks at the project when there is no project root. A field path starts at the task
@@ -349,7 +352,6 @@ import argparse
 import contextlib
 import copy
 import fnmatch
-import hashlib
 import io
 import json
 import os
@@ -373,6 +375,15 @@ from parse_plans import (
     normalize_status,
     parse_index_table,
 )
+from plan_answer_rules import (  # noqa: F401  -- offered to the callers of this module
+    _answers,
+    _lint_answers,
+    _plan_changed,
+    _without_answers,
+    store_answers,
+)
+from plan_fields_command import cmd_fields, render_typed, typed_lint
+from plan_owed import missing_key
 from read_limits import READ_TOKEN_WARN, estimate_file_tokens, estimate_tokens
 from scaffold_render import (
     DATE_RE,
@@ -1297,8 +1308,7 @@ def _keys_2(obj, kind, where, errors, up):
         if k not in obj or (form is not None and not _has(obj, k)):
             why = next((c for c in clauses if c == ALWAYS or (isinstance(c, When) and c.test(obj, up))), None)
             if why:
-                errors.append(f"{where}: missing required key '{k}'"
-                              + ("" if why == ALWAYS else f" (owed when {why.text})"))
+                errors.append(missing_key(where, k, up, form, why))
                 usable = usable and why != ALWAYS
             continue
         if form is not None and not _form(obj[k], k, form, where, errors, up) and ALWAYS in clauses:
@@ -5044,117 +5054,6 @@ def _unit_text(about, root):
     return "\n".join(found) if found else None
 
 
-def _answers(spec):
-    """(where, place of the object that holds it, answer) for each answer of a version 2 plan and of its version 2 sessions."""
-    version = spec.get("spec_version", 1)
-    found = [(at, (), answer) for at, answer in _located(spec, "answers", "plan")] if version == 2 else []
-    for sprint_at, sprint in _located(spec, "sprints", "plan"):
-        for session_at, session in _located(sprint, "sessions", sprint_at):
-            for task_at, task in _located(session, "tasks", session_at) if session.get("spec_version", version) == 2 else ():
-                at = re.sub(r"(sprint|session|task)s\[", r"\1[", task_at.removeprefix("plan."))
-                found += [(where, _place_of(at, ()), answer) for where, answer in _located(task, "answers", at)]
-    return found
-
-
-def _asked(spec, names, root, config):
-    """(the asked questions with these ids, answered or not; the ids of which nobody can say whether they are asked).
-
-    Without a project root the second value holds each question whose condition looks at the project. It also holds the questions of
-    a moment whose conditions cannot read a design or the config.
-    """
-    asks, unsure = [], set()
-    with _work_folder(root or Path.cwd()):
-        for moment in dict.fromkeys(question.moment for question in plan_questions.QUESTIONS if question.id in names):
-            looked = set()
-            try:
-                asks += [ask for ask in plan_questions.owed(spec, moment, answered=True, config=config, looked=looked) if ask.id in names]
-            except (plan_questions.DesignError, OSError, UnicodeDecodeError):
-                looked = {question.id for question in plan_questions.QUESTIONS if question.moment == moment}
-                unsure |= looked
-            unsure |= set() if root else looked
-    return asks, unsure
-
-
-def _asks_for(asks, name, about, base):
-    """The asked questions with this id, and the one of them that is about this place, or None."""
-    same, place = [ask for ask in asks if ask.id == name], _place_of(about, base)
-    return same, next((ask for ask in same if ask.about == about or (place is not None and place in (_place_of(ask.about, base), _place_of(ask.about, ())))), None)
-
-
-def _lint_answers(spec, errors, site, config):
-    """Each answer of version 2: a known question, a place that exists, and a question that somebody asked. A condition reads
-    the whole spec, so nobody can say what is asked while the spec has another error."""
-    clean, known, moments = not errors, _question_ids(), {question.id: question.moment for question in plan_questions.QUESTIONS}
-    rows = [row for row in _answers(spec) if _is_text(row[2].get("ask"))]
-    # Without a project root no design file is read, so the questions about a design stay out of this test.
-    judged = {row[2]["ask"] for row in rows if clean and row[2]["ask"] in moments and (site.root or moments[row[2]["ask"]] != "design")}
-    asks, unsure = _asked(spec, judged, site.root, config) if judged else ([], set())
-    judged -= unsure
-    for where, base, answer in rows:
-        name, about = answer["ask"], answer.get("about")
-        if name not in known:
-            errors.append(f"{where}: 'ask' must be the id of a question, one of {', '.join(sorted(known))}, got {_quoted(name)}")
-        if name not in known or not _is_text(about):
-            continue
-        same, asked = _asks_for(asks, name, about, base)
-        place = _place_of(about, base)
-        if not asked and not (place is not None and _field_at(spec, place)) and _unit_text(about, site.root) is None:
-            if _plan_changed(about, spec, config, site.root):
-                continue  # the text went with the work of the plan, and the question about it went too
-            errors.append(f"{where}: 'about' must be the path of a field, such as `steps[0].reads`, or a part of a file, such as "
-                          f"`docs/guide.md ## Rows`, and `{about}` names nothing")
-        elif name in judged and not same:
-            errors.append(f"{where}: 'ask' answers {name}, which nobody asked, because its condition does not hold in this spec. Remove the answer")
-        elif name in judged and not asked:
-            errors.append(f"{where}: 'about' is {about}, and {name} is asked about {', '.join(dict.fromkeys(ask.about for ask in same))}")
-
-
-def _plan_changed(about, spec, config, root):
-    """A task of the plan that has started writes the file that an answer is about."""
-    from plan_fields import _walk
-    from plan_source_rules import _begun
-    form = UNIT_RE.fullmatch(about.strip())
-    tasks = list(_walk(spec, config, root)) if form and root else []
-    return bool(tasks) and _begun(form["path"], tasks)
-
-
-def _without_answers(value):
-    if isinstance(value, dict):
-        return {key: _without_answers(below) for key, below in value.items() if key != "answers"}
-    return [_without_answers(below) for below in value] if isinstance(value, list) else value
-
-
-def store_answers(spec, folder, project_root=None, config=None):
-    """Write one line per answer of a lint-clean spec into `{Abbrev}-answers.jsonl` in `folder`, and return its path.
-
-    A line is an object with `at` (the place of the answer), `ask`, `about`, `question` (its words), `evidence` (what owes
-    it), `answer`, `reason` and `hash`. `question` and `evidence` are empty for an id that only the schema holds. `hash` is
-    the SHA-256 of the text that the answer is about: the value of a field, the object around an absent field, or a part of a
-    file. It leaves the answers out. A spec without answers gets no new file and returns None, and an old file is emptied.
-    """
-    root, lines = Path(project_root) if project_root else Path.cwd(), []
-    rows, path = _answers(spec), Path(folder) / f"{spec['abbrev']}-answers.jsonl"
-    if not rows and not path.exists():
-        return None
-    asks, _unsure = _asked(spec, {answer["ask"] for _where, _base, answer in rows}, root, config)
-    for where, base, answer in rows:
-        about = answer["about"]
-        _same, ask = _asks_for(asks, answer["ask"], about, base)
-        place = _place_of(about, base)
-        field = _field_at(spec, place) if place is not None else None
-        if field:
-            text = json.dumps(_without_answers(field[1] if field[0] is None else field[0]), ensure_ascii=False, sort_keys=True)
-        else:
-            text = _unit_text(about, root) or (ask.seen if ask else "")
-        lines.append(json.dumps({
-            "at": where, "ask": answer["ask"], "about": about, "question": ask.words if ask else "", "evidence": ask.seen if ask else "",
-            "answer": answer["answer"], "reason": answer.get("reason", ""), "hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        }, ensure_ascii=False) + "\n")
-    path.write_bytes("".join(lines).encode("utf-8"))
-    return path
-
-
-
 def _task_on_disk(folder, numbers):
     """The plan folder holds the sprint, the session or the task with these numbers. A renamed sprint can have two folders, and each one counts."""
     found = [folder]
@@ -5576,6 +5475,8 @@ def cmd_render(args):
     if err:
         print(f"REFUSED: {err}. Fix: pass a readable UTF-8 JSON spec.")
         return 2
+    if args.bodies_dir and (code := render_typed(spec, args)) is not None:
+        return code
     root = config_root(args.config)
     config, version_notes = load_render_config(args.config), []
     errors = lint_spec(spec, args.templates, root, config=config, notes=version_notes)
@@ -5629,8 +5530,7 @@ def cmd_lint(args):
         print(f"ERROR: {err}")
         return 2
     version_notes = []
-    errors = lint_spec(spec, args.templates, config_root(args.config), config=load_render_config(args.config),
-                       notes=version_notes)
+    spec, errors = typed_lint(spec, args, version_notes)
     for line in version_notes:
         print(f"NOTE: {line}")
     for e in errors:
@@ -5734,7 +5634,9 @@ def main(argv=None):
     s.add_argument("--templates", default=str(DEFAULT_TEMPLATES))
     s.add_argument("--config", help="the project config: its plan_names block sets the name caps and its project is the root "
                    "(default: the shipped caps and the working directory)")
-    c = sub.add_parser("check-headings", help="report H2 headings outside the template set")
+    for command in (r, s):
+        command.add_argument("--bodies-dir", help="the folder with the fields files of a spec of version 2")
+    c = sub.add_parser("check-headings",help="report H2 headings outside the template set")
     c.add_argument("paths", nargs="+", metavar="PATH")
     c.add_argument("--templates", default=str(DEFAULT_TEMPLATES))
     k = sub.add_parser("check-scope-line", help="report DELEGATED Orchestrations without exactly one Execute ONLY clause")
@@ -5742,7 +5644,13 @@ def main(argv=None):
     w = sub.add_parser("writeback", help="write the Sprint Plan Deliverables totals and Contract Keys rows, and the "
                    "cross-session and cross-sprint Depends On entries, of a filled plan")
     w.add_argument("--dir", required=True, help="the plan folder that holds the Master Plan")
+    f = sub.add_parser("fields", help="fill the generated blocks of a plan that exists, from its fields files")
+    for name in ("--spec", "--bodies-dir", "--session", "--out"):
+        f.add_argument(name, required=True)
+    f.add_argument("--config")
     args = ap.parse_args(argv)
+    if args.cmd == "fields":
+        return cmd_fields(args)
     if args.cmd == "writeback":
         return cmd_writeback(args)
     if args.cmd == "render":

@@ -14,6 +14,11 @@ The derived Depends On entries go into the new files and the printed Session Det
 A built task that an added task produces for gets a NOTE per line it would gain, and exit 1.
 Neither holds for a session of version 2, because the render writes its entries from the fields.
 
+With a session of version 2 in the plan the run does what `build` does with the typed fields. It refuses an answer whose text changed and an
+error of a check at the moment `lint`. It records the changed values and the answers as its last step before the write. It prints one `ASK` line for each
+open question of the plan and of a named session, and exits 1 while one is open. A question of another session gives no line. The logs and the dates
+of the plan documents stay to the next build, because this command writes none of them. The gate `checks` reads the plan with the printed rows in it.
+
 A sprint of a version 2 plan that gets its second session gets its Sprint Signoff too. A Signoff that stands on the disk
 stays as it is, and the run prints its new lines as `ADD-ROW`.
 """
@@ -27,6 +32,7 @@ sys.dont_write_bytecode = True  # a direct import must not grow scripts/__pycach
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import plan_build as pb
+import plan_build_checks as build_checks
 import plan_open_slots as open_slots
 import plan_typed_build as typed_build
 import scaffold_depends as sd
@@ -294,15 +300,17 @@ def only_new(report, files):
     return kept_report, outside
 
 
-def status_notes(report, out, built):
-    """A NOTE for the built Master Plan that still reads ready while the dependencies gate holds a finding.
+def status_notes(report, out, built, asks=()):
+    """A NOTE for the built Master Plan that still reads ready while the gate `dependencies` or `checks` holds a finding, or a question is open.
 
     `build` sets that status itself. This command changes no existing file, so it names the line to change.
     """
-    if not any(name == "dependencies" and status == "finding" for name, status, _figures, _details in report):
+    named = " and ".join(name for name, status, _figures, _details in report if name in ("dependencies", "checks") and status == "finding")
+    until = [f"the {named} finding is fixed"] * bool(named) + ["each question of an ASK line has its answer"] * bool(asks)
+    if not until:
         return []
     return [f"NOTE: {rel}: the status reads READY_TO_EXECUTE, and this command changes no existing file. "
-            f"Fix: set it to {pb.PARTIAL_STATUS} until the dependencies finding is fixed."
+            f"Fix: set it to {pb.PARTIAL_STATUS} until {' and '.join(until)}."
             for rel in built if pb.doc_id(rel) == "MASTER" and (out / rel).is_file()
             and pb.READY_STATUS_RE.search((out / rel).read_text(encoding="utf-8"))]
 
@@ -334,14 +342,22 @@ def record_added(path, out, added, old, stale, markers, granted=None, size=None,
                       granted, size, place)
 
 
+def whole_plan(skeleton, docs, spec, abbrev, templates, rendered):
+    """Each file of the plan with its bodies, under the names that a build writes. `rendered` holds the texts that the run made already."""
+    from plan_fields import version_of
+    tree = {**sp.sprint_writeback(pb.apply_bodies(skeleton, docs, templates)[0], abbrev)[0], **rendered}
+    return pb.meta_tree(tree, abbrev, version_of(spec) == 2) if pb.is_meta(spec) else tree
+
+
 def cmd_add_sessions(args):
-    from plan_fields import load, version_of
+    from plan_fields import version_of
 
     refusal = pb.build_inputs_refusal(args)
     if refusal:
         print(refusal)
         return 2
-    ready = pb.render_command(args, args.date)
+    state = {}
+    ready = pb.render_command(args, args.date, state)
     if ready is None:
         return 2
     caps, spec, core, skeleton, index = ready
@@ -381,7 +397,7 @@ def cmd_add_sessions(args):
 
     granted = pb.granted_table(path)  # the manifest read above, so a missing record means a build before it
     docs, load_errors, figures = pb.load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
-    typed = load(spec, args.bodies_dir)[0]
+    typed = state.get("typed", spec)
     lint = [line for group in (pb.PLAN_GROUP, *sessions)  # the plan bodies fill the printed rows
             for line in pb.lint_bodies(index, docs, load_errors, group, known, granted, known is None, typed)[0]]
     if lint:
@@ -415,6 +431,7 @@ def cmd_add_sessions(args):
     orchestrations, _orch_left = pb.apply_bodies({rel: text for rel, text in skeleton.items()  # with their bodies, as built
                                                   if sp.file_kind(rel) == "orchestration" and rel not in files},
                                                  docs, args.templates)
+    whole = whole_plan(skeleton, docs, spec, abbrev, args.templates, {**files, **plan_files}) if state else {}
     register = {**others, **plan_files}
     if not plan_master and (built_master := writeback_master({}, out, old)):
         register[f"{abbrev}-Master-Plan.md"] = built_master
@@ -454,6 +471,8 @@ def cmd_add_sessions(args):
               "Fix: restore their names and numbers in the spec, and give each new session an unused number.")
         return 2
 
+    if build_checks.refused(args, state, whole):
+        return 2
     leaked = {rel: names for rel, text in skeleton_new.items()
               if rel.endswith(".md") and not open_slots.of_version_2(rel, spec) and (names := sp.unmasked_braces(text))}
     # The new documents and the plan documents this run re-renders take their current counts. Every other
@@ -466,6 +485,10 @@ def cmd_add_sessions(args):
     size = pb.size_record(spec, pb.render_config(args))
     place = typed_build.place_to_keep(out, spec, sp.config_root(args.config))
     held = hold_bytes(out)
+    unrecorded = typed_build.record_changes(state, args.bodies_dir)
+    if unrecorded:
+        pb.refuse_errors(unrecorded, "record", "free the file, then re-run this command.")
+        return 2
     landed = []
     try:
         pb.write_built(files, out, landed)
@@ -507,7 +530,8 @@ def cmd_add_sessions(args):
     for rel in plan_files:
         if pb.doc_id(rel) != "MASTER" and not (out / rel).is_file():
             print(f"NOTE: {rel} does not exist under {args.out}. This command writes no Sprint Plan, so add it by hand.")
-    for line in writeback_notes + writeback_findings + drift + migrate + status_notes(report, out, old):
+    asks = [ask.line for ask in state.get("asks", ()) if ask.group in (pb.PLAN_GROUP, *sessions)]
+    for line in writeback_notes + writeback_findings + drift + migrate + asks + status_notes(report, out, old, asks):
         print(line)
     printed = [*add_row_lines(authored, row_patterns(core, pairs), out),
                *block_lines(plan_files, core, pairs, out, args.templates)]
@@ -518,6 +542,6 @@ def cmd_add_sessions(args):
         print(f"NOTE: {unfilled} printed line(s) still hold a FILL marker. Write its body in the plan bodies file.")
     print(sessions_line(core, pairs))
     findings = any(status == "finding" for _name, status, _figures, _details in report)
-    code = 1 if left or leaked or unfilled or findings or writeback_findings or drift else 0
+    code = 1 if left or leaked or unfilled or findings or writeback_findings or drift or asks else 0
     print(f"fill_remaining={left}\nexit={code}")
     return code

@@ -9,9 +9,11 @@ A build writes one fields copy, `<ABBREV>-SXX-YY-Fields.json`, into the folder o
   - the number of sessions without a copy, which are of version 1 and absent from the spec
   - a copy that lacks its plan or sprint part, and a sprint whose part no copy holds, which has its number and its sessions only
   - a key of the plan or the sprint that some copies lack: the spec has the value of the others
-  - a key, or a fact or an item with one id, that differs: the spec has the value of the first session
+  - a key, a fact or an item with one id, or an answer to one question about one thing, that differs: the spec has the value of the first session
   - two folders with one number, two copies in one folder, and a copy that holds another session than its folder names. The spec leaves it out when that session has a copy too
   It raises ValueError for a copy that cannot be parsed or has no session, and for a folder with the copies of two plan halves. An OSError goes to the caller.
+* `joined(copies, notes)`: the merged spec of parsed copies, a list of `Copy` in plan order, with the same notes. It holds the objects of the copies and no new ones.
+* `one_of(places, notes)`: which of several folders with one number counts. `places` says for each path whether a copy stands below it.
 * `copies_of(session_dir)`: the paths of the fields copies in a session folder. `read_copy` reads the first one.
 
 A key that no copy holds is absent, and nothing is guessed. A second call parses the copies again only when a session folder came or went, or when the bytes of a
@@ -34,7 +36,7 @@ import os
 import re
 from collections import namedtuple
 from itertools import pairwise
-from pathlib import Path
+from pathlib import Path, PurePath
 
 # A session folder with a copy: its two numbers, the copy that counts, and its parsed data.
 Copy = namedtuple("Copy", "sprint number path data")
@@ -50,6 +52,7 @@ def copies_of(session_dir):
 
 def spec_from_copies(plan_dir, *, notes=None):
     """The merged spec that the fields copies of a plan came from, or None without a copy."""
+    from scaffold_plan import _rows
     said = []
     folder = _half_of(Path(os.path.abspath(plan_dir)))
     sessions = _session_folders(folder, said)
@@ -59,7 +62,10 @@ def spec_from_copies(plan_dir, *, notes=None):
     held = _HELD.get(folder)
     if found and (held is None or held[0] != key):
         added = []
-        spec = _join([_parsed(numbers, place, copies[0]) for numbers, place, copies in found], added)
+        spec = joined([_parsed(numbers, place, copies[0]) for numbers, place, copies in found], added)
+        for task in [task for sprint in spec["sprints"] for session in sprint["sessions"] for task in _rows(session, "tasks")]:
+            for out in _rows(task, "outputs"):
+                out.pop("readers", None)  # only the copy holds it
         held = _HELD[folder] = (key, json.dumps(spec), added)
     if old := [_id(*numbers) for numbers, _place, copies in sessions if not copies]:
         said.append(f"{len(old)} session{'s have' if len(old) > 1 else ' has'} no fields copy, so the spec leaves out what the version 1 sessions do: {', '.join(old)}")
@@ -107,18 +113,23 @@ def _half_of(folder):
     return halves[0] if halves else folder
 
 
+def one_of(places, notes):
+    """The last path with a copy below it, else the last one."""
+    chosen = max(places, key=lambda path: (places[path], PurePath(path)))
+    if len(places) > 1:
+        notes.append(f"{', '.join(map(str, places))}: these folders have one number, and {PurePath(chosen).name} counts")
+    return chosen
+
+
 def _session_folders(folder, notes):
     """[((sprint number, session number), folder, its copies)] in the order of the numbers. Of two folders with one number the last one with a copy counts."""
     from scaffold_plan import SESSION_FOLDER_RE, SPRINT_FOLDER_RE
 
-    def one_of(paths):
-        chosen = max(paths, key=lambda path: (_holds_copies(path), path)) if len(paths) > 1 else paths[0]
-        if len(paths) > 1:
-            notes.append(f"{', '.join(path.relative_to(folder).as_posix() for path in paths)}: these folders have one number, and {chosen.name} counts")
-        return chosen
+    def chosen(paths):
+        return folder / one_of({path.relative_to(folder).as_posix(): _holds_copies(path) for path in paths}, notes) if len(paths) > 1 else paths[0]
 
     return [((sprint, number), place, copies_of(place)) for sprint, sprints in _numbered(folder, SPRINT_FOLDER_RE).items()
-            for number, places in _numbered(one_of(sprints), SESSION_FOLDER_RE).items() for place in [one_of(places)]]
+            for number, places in _numbered(chosen(sprints), SESSION_FOLDER_RE).items() for place in [chosen(places)]]
 
 
 def _parsed(numbers, place, path):
@@ -135,9 +146,8 @@ def _parsed(numbers, place, path):
 
 # ---- the join
 
-def _join(copies, notes):
+def joined(copies, notes):
     """The spec of parsed copies, which stand in plan order."""
-    from scaffold_plan import _rows
     copies = _own_sessions(copies, notes)
     spec = _part("the plan", [(_id(*own[:2]), own.data.get("plan")) for own in copies], notes)
     sprints = {}
@@ -147,10 +157,6 @@ def _join(copies, notes):
     for number, group in sprints.items():
         sprint = _part(f"the sprint S{number:02d}", [(_id(*own[:2]), own.data.get("sprint")) for own in group], notes)
         spec["sprints"].append({"number": number, **sprint, "sessions": [own.data["session"] for own in group]})
-        for own in group:
-            for task in _rows(own.data["session"], "tasks"):
-                for out in _rows(task, "outputs"):
-                    out.pop("readers", None)  # only the copy holds it
     return spec
 
 
@@ -173,16 +179,16 @@ def _part(what, held, notes):
     lacking, held = [name for name, part in held if part is None], [(name, part) for name, part in held if part is not None]
     if lacking:
         notes.append(f"{what}: {'no copy holds this part' if not held else f'the fields copy of {_names(lacking)} lacks this part'}")
-    joined = {}
+    found = {}
     for key in dict.fromkeys(key for _name, part in held for key in part):
         having = [(name, part[key]) for name, part in held if key in part]
         if without := [name for name, part in held if key not in part]:
             notes.append(f"{what}: the fields copy of {_names(without)} lacks the key '{key}'. The value of {having[0][0]} counts")
-        if key in ("facts", "items") and all(isinstance(value, list) for _name, value in having):
-            joined[key] = _joined_rows(what, key, having, notes)
+        if key in ("facts", "items", "answers") and all(isinstance(value, list) for _name, value in having):
+            found[key] = _joined_rows(what, key, having, notes)
         else:
-            joined[key] = _first(f"{what}: the key '{key}'", having, notes)
-    return joined
+            found[key] = _first(f"{what}: the key '{key}'", having, notes)
+    return found
 
 
 def _names(names):
@@ -202,12 +208,13 @@ def _first(what, having, notes):
 
 
 def _joined_rows(what, key, having, notes):
-    """The facts or the items of all copies, each one once. A copy leaves out those of another session that its own session does not use."""
+    """The facts, the items or the answers of all copies, each one once. A copy leaves out a fact or an item of another session that its own session
+    does not use. An answer has no id, so its question and what it is about stand for one."""
     rows, orders = {}, []
     for name, value in having:
         seen, order = {}, []
         for row in value:
-            mark = _text(row["id"] if isinstance(row, dict) and "id" in row else {"row": row})
+            mark = _text(row["id"] if isinstance(row, dict) and "id" in row else [row["ask"], row.get("about")] if isinstance(row, dict) and "ask" in row else {"row": row})
             seen[mark] = seen.get(mark, 0) + 1
             order.append((mark, seen[mark]))  # two rows of one copy with one id are two rows
             rows.setdefault(order[-1], []).append((name, row))

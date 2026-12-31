@@ -1096,7 +1096,8 @@ def test_an_answer_about_a_whole_object_is_read_and_stored(orchard, monkeypatch,
     first = _stored(orchard, spec)[0]
     assert first["question"] == "Which of two rows comes first?"
     spec["sprints"][0]["sessions"][0]["tasks"][0]["title"] = "Read the rows of the ledger"
-    assert _stored(orchard, spec)[0]["hash"] != first["hash"]
+    # An answer about several tasks holds until its question changes, because nearly each edit changes their text.
+    assert (_stored(orchard, spec)[0]["hash"] != first["hash"]) == (about == "task")
 
 
 def test_the_place_of_the_whole_plan_is_no_missing_place(monkeypatch):

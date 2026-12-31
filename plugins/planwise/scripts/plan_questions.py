@@ -21,6 +21,8 @@ Command (run with `python -B` from the project root):
         `check-errors`, `already-there` or `what-is-lost` answer runs when it only reads,
         and a `NOTE:` line shows its output beside the typed number. A file that the
         search of `already-there` prints and the answer does not name is a missing line.
+        A sentence with a word that has no limit, such as `several`, gives a `NOTE:` line
+        and changes no exit code.
         Exit 0 no answer is missing, 1 an answer is missing or the form is wrong,
         2 a design file or the config cannot be read, or the arguments are wrong.
 
@@ -735,7 +737,7 @@ def owed(spec: dict, moment: str, runs: list | None = None, answered: bool = Fal
     record prints `not run yet`. A question that an answer settles is left out, unless
     `answered` is true. `looked` receives the id of each question of the spec or of its tasks whose
     condition looked at the project, because without the project nobody can say whether it is owed. Raises DesignError on a wrong form, and OSError on a
-    design file or a config that cannot be read.
+    design file or a config that cannot be read. The questions of the block `plan_checks` of a given `config` follow those of the plugin.
     """
     if moment not in MOMENTS:
         raise ValueError(f"the moment `{moment}` is none of: {', '.join(MOMENTS)}")
@@ -743,7 +745,9 @@ def owed(spec: dict, moment: str, runs: list | None = None, answered: bool = Fal
     rules = _project_rules(config) if any(design.parts for design in designs) else ()
     subject = Subject(spec, designs, runs, config, rules)
     asks = []
-    for question in QUESTIONS:
+    from plan_project_checks import project_questions
+
+    for question in (*QUESTIONS, *(project_questions(config) if moment == "spec" else ())):
         if question.moment != moment:
             continue
         subject.looked.clear()
@@ -774,7 +778,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         asks = missing_answers(args.design)
-        notes = _command_notes(_read_designs(args.design))
+        from plan_project_checks import vague_notes
+
+        notes = [*_command_notes(_read_designs(args.design)), *vague_notes(args.design)]
     except DesignError as error:
         for line in error.errors:
             print(f"ERROR: {line}")

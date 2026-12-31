@@ -586,11 +586,13 @@ def m_rows(key, fields):
     """One row per object of the spec list `key`. The column `Covered By`, which no list of version 1 holds, reads `-`."""
     def fn(lines, i, env):
         items = env.spec.get(key) or []
-        if not items:
-            return None
+        if not items and (env.version == 1 or key != "dependencies"):
+            return None  # the author writes these rows
         n = table_run(lines, i)
         consume(env, lines, i, n, "metadata")
         header = header_cells(lines, i)
+        if not items:
+            return ([table_row(key.capitalize(), header, ["None", *("-" for _name in header[1:])])], n)
         rest = ["-" for name in header[len(fields):] if name == "Covered By"]
         return ([table_row(key.capitalize(), header, [*(r[f] for f in fields), *rest]) for r in items], n)
     return fn

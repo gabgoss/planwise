@@ -51,6 +51,14 @@ def test_a_fact_that_moves_gives_one_line_with_both_values_and_its_tasks(sample)
     assert [(line["old"], line["new"]) for line in _record(sample)] == [(12, 14), (14, 12)]
 
 
+def test_a_value_with_a_line_separator_is_recorded_once(sample):
+    last = _copies(sample)
+    sample.report["steps"][0]["text"] = "Write\u2028the report.\x85"
+    for _call in range(2):
+        assert sample.load(last_copy=last)[1] == []
+    assert (sample.bodies / RECORD).read_bytes().count(b"\n") == 1
+
+
 def test_a_copy_of_the_same_input_gives_no_line(sample):
     sample.task["changes"][0]["step"] = "2 because the checks make it"
     sample.task["steps"][0]["reads"][0]["path"] = "orchard-guide.md"

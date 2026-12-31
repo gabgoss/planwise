@@ -225,6 +225,7 @@ def test_lint_and_build_refuse_an_extra_heading_without_an_item(plan, title, cou
 
 def test_only_the_lint_of_the_plan_reads_the_notes(plan):
     plan.fill()
+    plan.answer()
     code, lines = plan.run("lint")
     assert code == 0 and any("QZX-PlanNotes.md is missing" in line for line in lines)
     (plan.bodies / "QZX-PlanNotes.md").write_text(

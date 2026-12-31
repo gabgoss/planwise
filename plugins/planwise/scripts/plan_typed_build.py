@@ -6,13 +6,14 @@
 * `is_typed(spec)`: whether a session of the spec is of version 2.
 * `prepare(spec, spec_path, templates_dir, *, bodies_dir, project_root=None, config=None, plan_dir=None, state=None)`: reads the fields
   files in `bodies_dir`, and runs `derive`, `resolve` and `lint_spec` before `to_core`. It returns an object with `errors` and `notes`, each
-  line once. Without an error it also holds `core`, the spec in the shape of version 1, `fields`, the merged spec behind
-  `derive`, and `more`, the arguments that `render_all` takes for version 2. `state` is a dict that `lint` and `build` give. It
-  receives `fields`, `typed` (the merged spec before `derive`), `copies` (the last fields copy of each session), `changes`, `answers` and
-  `shared`. With it an answer whose text changed is an error. Only `build` gives `plan_dir` too, which turns the test of the design parts on.
+  line once. For `keys` and `lint` a missing field is no error, by `sort_out` of `plan_owed.py`. Without an error it also holds `core`, the spec in the shape of version 1, `fields`, the merged spec behind
+  `derive`, and `more`, the arguments that `render_all` takes for version 2. `state` is a dict that `keys`, `lint` and `build` give. The first two put their
+  `command` and `session` into it. It receives `asks`, the open questions, `fields`, `typed` (the merged spec before `derive`), `copies` (the last fields copy of each session), `changes`, `answers` and
+  `shared`. For `lint` and `build` an answer whose text changed is an error. Only `build` gives `plan_dir` too, which turns the test of the design parts on.
   Every command reads the last copies: from `plan_dir`, else from the folder that the manifest names.
   Each task of version 2 in `core` has the total of `price` as its `estimate_k`, and each output in `fields` its `limit`.
-* `with_names(ready, core)`: the arguments of `render_all`, whose `fields` hold each name as the name caps cut it.
+* `with_names(ready, core)`: the arguments of `render_all`, whose `fields` hold each name as the name caps cut it, and a neutral value in each
+  missing field of `ready.lacks`. No other object gets these values.
 * `finish(ready, core, files, index, *, project_root=None, plan_dir=None)`: puts the fields copy of each session of version 2 into the tree when
   `plan_dir` is given, and the fill names `step <n>` of each task into the index, under `steps`.
 
@@ -30,7 +31,7 @@
   A file whose text is the one on the disk keeps its log and its dates.
 * `with_prices(figures, core)`: the figures of `task_figures`, with the estimate of each task of version 2.
 
-Helpers: `last_copies(plan_dir, spec, manifest, notes)` returns the last fields copy of each session of the spec that has one. After a rename
+Helpers: `field_copies(fields, core, root=None)` gives these copies as {path in the tree: text}, also to the checks of `lint`. `last_copies(plan_dir, spec, manifest, notes)` returns the last fields copy of each session of the spec that has one. After a rename
 two folders can hold a copy of one session, and the one that the manifest lists as built wins.
 `lintable(fields)` is the spec that `lint_spec` gets. `signoffs(core, pairs, tree)` gives `add-sessions` the Sprint Signoffs of its sprints.
 `hold_values(tasks, last)` serves `derive` of `plan_fields.py`: a task that has started keeps the growth, the producers and the samples of its
@@ -53,6 +54,8 @@ import tempfile
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+
+import plan_answer_rules
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
@@ -195,6 +198,7 @@ def prepare(spec, spec_path, templates_dir, *, bodies_dir, project_root=None, co
     """Read, compute and check a typed spec, and give it the shape that the renderer knows. The module docstring names the result."""
     import plan_build as pb
     import plan_fields as pf
+    import plan_owed as owed
     import scaffold_plan as sp
     root, shared, notes = Path(project_root) if project_root else Path.cwd(), {}, []
     config, builds = sp._found_config(root) if config is None else config, state is not None and bool(plan_dir)
@@ -202,26 +206,34 @@ def prepare(spec, spec_path, templates_dir, *, bodies_dir, project_root=None, co
     built = plan_dir or (root / place if manifest and (place := read_place(manifest)) else None)
     copies = last_copies(built, spec, manifest, notes) if manifest and built else []
     value, twice = pf.read_json(spec_path)
-    fields, faults = pf.load(spec, bodies_dir)
+    wanted = owed.sessions_to_read(spec, state)
+    fields, faults = pf.load(spec, bodies_dir, wanted)
     typed = copy.deepcopy(fields)
-    errors, crash = [*(twice if value is not None else ()), *faults], None
-    for check in (lambda: pf.derive(fields, root, copies, notes=notes, config=config),
-                  lambda: pf.resolve(fields, config, root, notes=notes, shared=shared),
-                  lambda: sp.lint_spec(lintable(fields), templates_dir, root, config=config, notes=notes, design_parts=builds, shared=shared)):
+    found, crash = {"load": [*(twice if value is not None else ()), *faults]}, None
+    for name, check in (("derive", lambda: pf.derive(fields, root, copies, notes=notes, config=config)),
+                        ("resolve", lambda: pf.resolve(fields, config, root, notes=notes, shared=shared)),
+                        ("lint_spec", lambda: sp.lint_spec(lintable(fields), templates_dir, root, config=config, notes=notes, design_parts=builds, shared=shared))):
         try:
-            errors.extend(check())
+            found[name] = check()
         except sp.SPEC_VALUE_ERRORS as exc:  # a value of the wrong type, which a later check names
             crash = crash or exc
-    if crash and not errors:
+    if crash and not any(found.values()):
         raise crash
-    ready = SimpleNamespace(errors=list(dict.fromkeys(errors)), notes=[line for line in dict.fromkeys(notes) if line != VERSION_1])
+    errors, rest = owed.sort_out(found, fields, state, wanted)
+    notes += rest
+    if crash and not errors:
+        notes.append(f"a check stopped at a missing field ({type(crash).__name__}: {crash})")
+    ready = SimpleNamespace(errors=errors, lacks=(state or {}).get("lacks", ()), notes=[line for line in dict.fromkeys(notes) if line != VERSION_1])
     if ready.errors:
         return ready
     folder, typed = Path(bodies_dir), _settle(typed, fields)
     if state is not None:
-        answers, ready.errors = _answers_of(fields, typed, folder, root, config, copies)
+        answers = None
+        if state.get("command") != "keys":
+            answers, ready.errors = _answers_of(fields, typed, folder, root, config, copies, only=wanted, gone=state.get("gone", ()))
         if ready.errors:
             return ready
+        state["asks"] = owed.open_questions(fields, root, config, state)
         state.update(fields=fields, typed=typed, copies=copies, shared=shared, changes=_changes(typed, fields, copies), answers=answers)
     ready.fields, ready.core = fields, pf.to_core(fields, root, shared=shared)
     _measure(fields, ready.core, copies, root, config)
@@ -271,8 +283,9 @@ def with_names(ready, core):
 
     `ready.fields` keeps the typed names, so a fields copy never shows a cut name as a changed value.
     """
+    from plan_owed import fill_neutral
     from render_rows import typed_objects
-    fields = copy.deepcopy(ready.fields)
+    fields = fill_neutral(copy.deepcopy(ready.fields), ready.lacks)
     for sprint in core["sprints"]:
         for session in sprint["sessions"]:
             for task in session["tasks"]:
@@ -284,8 +297,8 @@ def with_names(ready, core):
 
 def finish(ready, core, files, index, *, project_root=None, plan_dir=None):
     """Add the fields copies to `files` and the fill names of the steps to `index`. Both change in place."""
-    from plan_fields import session_copy, version_of
-    from render_rows import session_dir, session_id, typed_objects
+    from plan_fields import version_of
+    from render_rows import typed_objects
     from scaffold_plan import _rows
     for sprint in core["sprints"]:
         for session in sprint["sessions"]:
@@ -295,9 +308,21 @@ def finish(ready, core, files, index, *, project_root=None, plan_dir=None):
             for task in _rows(typed, "tasks"):
                 doc = "S{:02d}-{:02d}-{:02d}".format(*(obj["number"] for obj in (sprint, session, task)))
                 index[doc]["steps"] = {f"step {n}" for n in range(1, len(_rows(task, "steps")) + 1)}
-            if plan_dir:
-                name = f"{session_dir(sprint, session)}/{session_id(core, sprint, session)}-Fields.json"
-                files[name] = session_copy(ready.fields, typed, root=project_root)
+    if plan_dir:
+        files.update(field_copies(ready.fields, core, project_root))
+
+
+def field_copies(fields, core, root=None):
+    """{the path in the tree: the text} of the fields copy of each session of version 2."""
+    from plan_fields import session_copy, version_of
+    from render_rows import session_dir, session_id, typed_objects
+    found = {}
+    for sprint in core["sprints"]:
+        for session in sprint["sessions"]:
+            typed = typed_objects(fields, sprint, session)[2]
+            if version_of(fields, typed) == 2:
+                found[f"{session_dir(sprint, session)}/{session_id(core, sprint, session)}-Fields.json"] = session_copy(fields, typed, root=root)
+    return found
 
 
 def with_prices(figures, core):
@@ -396,15 +421,31 @@ def _same_then(names, spec, base, copies):
     return True
 
 
-def _answers_of(fields, typed, folder, root, config, copies=()):
+def _whole_answers(fields, gone):
+    """The merged fields without the answers of the sessions in `gone`, whose entries may lack a key. Nobody stores them in such a call."""
+    from plan_fields import _sessions
+    from scaffold_plan import _rows
+    if not gone:
+        return fields
+    fields = copy.deepcopy(fields)
+    for _at, name, session in _sessions(fields):
+        for task in _rows(session, "tasks") if name in gone else ():
+            task.pop("answers", None)
+    return fields
+
+
+def _answers_of(fields, typed, folder, root, config, copies=(), *, only=None, gone=()):
     """(the bytes of the answers file or None for no file, one error for each answer that nobody gave again since its text changed).
 
     A hash covers what the author typed, because a computed value can change without a change of the plan. The stored hash of a part of a
-    file stays while a started task of the plan writes the file.
+    file stays while a started task of the plan writes the file. The id of a hit holds its text, so its hash never changes.
+    With `only`, a list of session ids, each line of the plan and of another session stays as it is. `gone` lists the sessions that lack a field.
+    Their lines and those of the plan stay too, because the text of such an answer is not whole.
     """
     import scaffold_plan as sp
-    from plan_fields import _walk
+    from plan_fields import _sessions, _walk
     from plan_source_rules import _begun
+    fields, typed = _whole_answers(fields, gone), _whole_answers(typed, gone)
     path = Path(folder) / f"{fields['abbrev']}-answers.jsonl"
     try:
         held = path.read_bytes() if path.is_file() else None
@@ -422,23 +463,37 @@ def _answers_of(fields, typed, folder, root, config, copies=()):
         row["names"] = _names_at(typed, base)
         if _same_then(row["names"], typed, base, copies):
             there[_holder(row)] = row["names"]
-        place = sp._place_of(answer["about"], base)
+        hit = ":" in answer["ask"]
+        place = None if hit else sp._place_of(answer["about"], base)
+        if plan_answer_rules.is_wide(place):
+            continue  # `store_answers` took the hash of the evidence
         if place is not None and (field := sp._field_at(typed, place)):
             text = json.dumps(sp._without_answers(field[1] if field[0] is None else field[0]), ensure_ascii=False, sort_keys=True)
             row["hash"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        elif unit := sp.UNIT_RE.fullmatch(answer["about"].strip()):
+        elif not hit and (unit := sp.UNIT_RE.fullmatch(answer["about"].strip())):
             files[k] = unit["path"]
-    errors, former = [], {}
-    for k, line in enumerate((held or b"").decode("utf-8", errors="replace").split("\n") if rows else (), 1):
+    session_at = {tuple(map(int, re.findall(r"\d+", at))): name for at, name, _session in _sessions(typed)}
+    session_named = {tuple(_names_at(typed, sp._place_of(at, ()))): name for at, name, _session in _sessions(typed)}
+
+    def stays(name):
+        """This call neither compares nor writes the answers of a session, or of the plan for None."""
+        return name in gone or (name is None and bool(gone)) or (only is not None and name not in only)
+
+    errors, former, kept = [], {}, []
+    for k, line in enumerate((held or b"").decode("utf-8", errors="replace").split("\n") if rows or only is not None or gone else (), 1):
         try:
             old = json.loads(line) if line.strip() else None
             if old is not None and "names" not in old:  # an older build kept the place alone
                 old["names"] = there.get(_holder(old), [None])
-            if old is not None:
+            if old is not None and stays(session_named.get(tuple(old["names"][:2])) if old["names"] != [None] else session_at.get(_numbers(old)[:2])):
+                kept.append((_numbers(old), line))
+            elif old is not None:
                 former.setdefault(_known_by(old), []).append((old["answer"], old["reason"], old["hash"]))
         except (ValueError, TypeError, KeyError, RecursionError):
             errors.append(f"{path.name}:{k}: this line is no answer that the build wrote. Restore it, or delete the file, and then each answer counts as a new one")
     for k, row in enumerate(rows):
+        if stays(session_at.get(_numbers(row)[:2])):
+            continue
         same = [old for old in former.get(_known_by(row), ()) if old[:2] == (row["answer"], row["reason"])]
         if not same or row["hash"] in [old[2] for old in same]:
             continue
@@ -448,7 +503,13 @@ def _answers_of(fields, typed, folder, root, config, copies=()):
         else:
             errors.append(f"{row['at']}: the text at `{row['about']}` changed since the answer to {row['ask']}. {row['question'] or 'Is the answer still right?'} "
                           "Type a new answer, or the same one with a new reason")
-    return "".join(f"{json.dumps(row, ensure_ascii=False)}\n" for row in rows).encode("utf-8"), errors
+    kept += [(_numbers(row), json.dumps(row, ensure_ascii=False)) for row in rows if not stays(session_at.get(_numbers(row)[:2]))]
+    return "".join(f"{line}\n" for _at, line in sorted(kept, key=lambda one: (len(one[0]) > 1, one[0]))).encode("utf-8"), errors
+
+
+def _numbers(row):
+    """The numbers in the place of an answer: of its sprint, its session, its task and the answer, or of the answer alone for the plan."""
+    return tuple(map(int, re.findall(r"\d+", row["at"])))
 
 
 def _known_by(row):

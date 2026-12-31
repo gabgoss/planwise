@@ -137,7 +137,7 @@ def _keep_changes(merged, last_copy, folder, errors):
     path = folder / f"{merged.get('abbrev')}-value-changes.jsonl"
     try:
         data, former = path.read_bytes() if path.exists() else b"", {}
-        for line in data.decode("utf-8", errors="replace").splitlines():
+        for line in data.decode("utf-8", errors="replace").split("\n"):  # a value can hold a U+2028
             with contextlib.suppress(ValueError, AttributeError, TypeError):  # a cut line says nothing
                 row = json.loads(line)
                 former.setdefault(row.get("field"), []).append((row.get("old"), row.get("new")))

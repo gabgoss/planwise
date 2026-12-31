@@ -51,6 +51,7 @@ from plan_reach import (
     _started,
     reachable,
 )
+from plan_texts import sentences
 
 __all__ = ["CHECKS", "PAID_COMMANDS", "paid_commands_of", "reachable"]
 
@@ -228,10 +229,11 @@ def _writes_in(name, text, installed, flag, covered):
     # The prompts of a workflow and the text of a skill tell an agent to write, in plain words.
     language = "" if prose or name.endswith((".js", ".mjs", ".ts")) else texts._language(name, text)
     shell = language == "shell"
-    lines, held, fenced = text.split("\n"), {}, False  # `held` maps each name of a path at home to the indent of its line
+    lines, held, fenced = text.split("\n"), {}, ""  # `held` maps each name of a path at home to the indent of its line
     for k, line in enumerate(lines):
-        if prose and line.lstrip().startswith("```"):
-            fenced = not fenced
+        mark = line.lstrip()[:3] if prose else ""
+        if mark in ("```", "~~~") and fenced in ("", mark):
+            fenced = "" if fenced else mark
             continue
         if not prose and re.match(r"\s*(?:#|//|\*|/\*)", line):
             continue
@@ -417,7 +419,8 @@ def _withheld_tool(plan):
             found = [name for name in names if (re.match(rf"\s*{name}\b\s*[({{]", text) if word == "command" else _needs(text, name))]
             if found:
                 yield plan.finding(f"the {word} needs the tool {', '.join(found)}, which the task-runner lacks. Add `runs_in` to the task {own}, such as "
-                                   "`main session, because step 1 starts agents`, or do the work with a tool that it has", command=text if word == "command" else "",
+                                   "`main session, because step 1 starts agents`, or do the work with a tool that it has",
+                                   command=text if word == "command" else next((one for _at, one in sentences(text) if any(_needs(one, name) for name in names)), text),
                                    field=field, session=session, **plan.place(session, text))
 
 

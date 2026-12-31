@@ -234,7 +234,7 @@ class Reach:
         import plan_program_texts as texts
         text, folder = self.text(name), posixpath.dirname(name)
         if name.endswith(".md"):
-            for command in re.findall(r"`([^`\n]+)`", text) + re.findall(r"^```[^\n]*\n(.*?)^```", text, re.DOTALL | re.MULTILINE):
+            for command in re.findall(r"`([^`\n]+)`", text) + [found[1] for found in re.findall(r"^(```|~~~)[^\n]*\n(.*?)^\1", text, re.DOTALL | re.MULTILINE)]:
                 yield from self._named(command, folder)
             return
         language = texts._language(name, text)

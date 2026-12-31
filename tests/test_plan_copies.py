@@ -213,6 +213,15 @@ def test_a_fact_that_differs_is_one_row_with_the_first_value(built):
     assert len(notes) == 1 and all(word in notes[0] for word in ("limit", "S01-01", "S01-02"))
 
 
+def test_an_answer_that_only_one_copy_holds_is_in_the_joined_plan(built):
+    one, other = ({"ask": f"open-option:{mark * 12}", "answer": "dismiss", "reason": reason} for mark, reason in (("a", "Both ways are right."), ("b", "The user chose.")))
+    built.change(FIRST, lambda data: data["plan"].update(answers=[one]))
+    built.change(SECOND, lambda data: data["plan"].update(answers=[{**one, "reason": "A later word."}, {**one, "about": "docs/a.md"}, other]))
+    spec, notes = built.joined()
+    assert spec["answers"] == [one, {**one, "about": "docs/a.md"}, other]
+    assert len(notes) == 1 and "answers" in notes[0], "one question about one thing has two reasons, and the first one counts"
+
+
 def test_a_shared_fact_stands_before_the_facts_of_the_sessions(built):
     built.change(FIRST, lambda data: data["plan"].update(facts=[{"id": "a"}, {"id": "S01-01.x"}]))
     built.change(SECOND, lambda data: data["plan"].update(facts=[{"id": "a"}, {"id": "b"}, {"id": "S01-01.x"}, {"id": "S01-02.x"}, {"no": "id"}, "text"]))
@@ -398,3 +407,22 @@ def test_the_lint_takes_the_joined_spec(built):
     assert not [out for *_around, task in tasks_of(spec) for out in task["outputs"] if "readers" in out]
     config = built.sample.config
     assert sp.lint_spec(spec, sp.DEFAULT_TEMPLATES, built.root, config=config) == sp.lint_spec(built.spec, sp.DEFAULT_TEMPLATES, built.root, config=config)
+
+
+def test_parsed_copies_are_joined_without_a_new_object(built):
+    copies = [pc.Copy(1, number, Path(name), json.loads((built.out / name).read_text(encoding="utf-8"))) for number, name in enumerate((FIRST, SECOND), 1)]
+    notes = []
+    spec = pc.joined(copies, notes)
+    assert notes == [] and all(session is own.data["session"] for session, own in zip(spec["sprints"][0]["sessions"], copies, strict=True))
+    assert any("readers" in out for _sprint, _session, task in tasks_of(spec) for out in task["outputs"])
+    assert not any("readers" in out for _sprint, _session, task in tasks_of(built.joined()[0]) for out in task["outputs"])
+    assert pc.joined([], notes) == {"sprints": []}
+
+
+@pytest.mark.parametrize(("places", "chosen"), [
+    ({"a/Session-01-A": False, "a/Session-01-B": False}, "a/Session-01-B"), ({"a/Session-01-A": True, "a/Session-01-B": False}, "a/Session-01-A"),
+    ({"a/Session-01-B": True, "a/Session-01-A": True}, "a/Session-01-B")])
+def test_the_last_folder_with_a_copy_counts(places, chosen):
+    notes = []
+    assert pc.one_of(places, notes) == chosen and len(notes) == 1 and f"{chosen[2:]} counts" in notes[0]
+    assert pc.one_of({chosen: False}, notes) == chosen and len(notes) == 1

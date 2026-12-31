@@ -5,14 +5,17 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+import plan_answer_rules
 import plan_build as pb
 import plan_fields as pf
+import plan_questions as pq
 import plan_typed_build as tb
 import scaffold_plan as sp
 from simulated_error import simulated_errors
@@ -44,6 +47,8 @@ class Plan(Sample):
         self.capsys, self.spec_path = capsys, self.bodies / "spec.json"
         self.config_path = self.root / "planwise" / "config.yaml"
         self.config_path.write_text(CONFIG, encoding="utf-8")
+        (self.root / ".claude").mkdir(exist_ok=True)
+        (self.root / ".claude/settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(python -m pytest *)"]}}), encoding="utf-8")  # a delegated runner asks nobody
         self.out = self.root / "planwise" / "Plans" / "OrchardLedger"
         self.manifest = self.bodies / "QZX-build-manifest.json"
         self.hold_parts()
@@ -68,6 +73,23 @@ class Plan(Sample):
         for name, text in bodies_set(built[2], skip).items():
             (self.bodies / name).write_text(text, encoding="utf-8")
         self.capsys.readouterr()
+
+    def answer(self):
+        """Answer each open question of the plan: those of the planner in the spec, and the others in the fields file of their task."""
+        words = {"absent-fields": "none holds", "described-where": "none", "left-open": "none", "unknown-command": "nothing"}
+        for _round in range(3):  # an answer can open another question
+            spec, errors = self.derived()
+            assert errors == []
+            with sp._work_folder(self.root):
+                asks = [ask for moment in pq.MOMENTS for ask in pq.owed(spec, moment, config=sp.load_render_config(self.config_path))]
+            if not asks:
+                return
+            for ask in asks:
+                place = re.match(r"sprint\[0\]\.session\[(\d)\]\.task\[(\d)\]", ask.about)
+                holder = self.files[f"S01-0{int(place[1]) + 1}"]["tasks"][int(place[2])] if place and ask.who != "planner" else self.spec
+                holder.setdefault("answers", []).append({"ask": ask.id, "about": ask.about, "answer": words.get(
+                    ask.id, "one thing because the owner of the ledger reads it and `docs/orchard-guide.md` names it")})
+        raise AssertionError([(ask.id, ask.about, ask.missing) for ask in asks])
 
     def text(self, rel):
         return (self.out / rel).read_text(encoding="utf-8")
@@ -248,8 +270,9 @@ def test_a_missing_fields_file_is_named(plan, command):
     (plan.bodies / "QZX-fields-S01-02.json").unlink()
     del plan.files["S01-02"]
     code, lines = plan.run(command)
-    assert code == 2
-    assert any("QZX-fields-S01-02.json: this file is missing" in line for line in lints(lines))
+    assert code == (1 if command == "lint" else 2)  # `keys` waits for the questions of the spec
+    words = "fields=QZX-fields-S01-02.json owed=outputs[0]" if command == "keys" else "QZX-fields-S01-02.json: this file is missing"
+    assert any(words in line for line in lines) and bool(lints(lines)) == (command == "build")
 
 
 @pytest.mark.parametrize("value", [None, 5, [], [5], {"a": 1}])
@@ -265,6 +288,7 @@ def test_a_value_of_the_wrong_type_is_refused_and_raises_nothing(plan, key, valu
 
 def test_a_typed_body_text_of_a_step_is_accepted_and_one_without_a_step_is_not(plan):
     plan.fill()
+    plan.answer()
     path = plan.bodies / "QZX-bodies-S01-01.md"
     text = path.read_text(encoding="utf-8")
     head = "<!-- doc: S01-01-01 -->\n"
@@ -481,6 +505,7 @@ def test_the_manifest_names_the_plan_folder_from_the_project_root(plan, meta):
     if meta:
         make_meta(plan)
     plan.fill()
+    plan.answer()
     plan.run("build")
     manifest = plan.bodies / "QZX-META-build-manifest.json" if meta else plan.manifest
     assert tb.read_place(manifest) == "planwise/Plans/OrchardLedger" + ("/Meta-QZX" if meta else "")
@@ -488,7 +513,8 @@ def test_the_manifest_names_the_plan_folder_from_the_project_root(plan, meta):
     data = json.loads(manifest.read_text(encoding="utf-8"))
     for value in (None, 5, " ", "absent"):
         manifest.write_text(json.dumps({**data, "plan_dir": value}), encoding="utf-8")
-        assert plan.run("lint")[0] == 0
+        code, lines = plan.run("lint")
+        assert code == 0, "\n".join(lines)
 
 
 def test_a_plan_of_version_1_keeps_no_plan_folder(plan):
@@ -662,8 +688,43 @@ def test_a_command_keeps_the_answers_and_asks_again_after_a_changed_text(plan, c
     assert [row["reason"] for row in answers_of(plan)] == ["One more line changes no reader"]
 
 
+@pytest.mark.parametrize("about", ["plan", "sprints", "sprints[0]", "sprints[0].sessions[0]"])
+def test_an_answer_about_several_tasks_stays_until_its_evidence_changes(plan, monkeypatch, about):
+    def lacking(words):
+        ask = SimpleNamespace(id="no-gate", about=about, words="Which gate?", seen=words, moment="spec")
+        monkeypatch.setattr(sp, "_lint_answers", lambda *_args: None)
+        monkeypatch.setattr(plan_answer_rules, "_asked", lambda *_args: ([ask], set()))
+        return tb._answers_of(spec, spec, plan.bodies, plan.root, plan.config)
+    plan.fill()
+    spec = plan.merged()
+    spec["answers"] = [{"ask": "no-gate", "about": about, "answer": "dismiss", "reason": "The repo has no lint"}]
+    data, errors = lacking("no lint command")
+    assert errors == []
+    (plan.bodies / ANSWERS).write_bytes(data)
+    spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"][0]["adds_bytes"] = 77
+    assert lacking("no lint command") == (data, [])
+    [error] = lacking("no test command")[1]
+    assert f"`{about}`" in error and "no-gate" in error
+
+
+def test_a_question_of_the_project_is_asked_again_when_its_words_change(plan):
+    plan.fill()
+    plan.spec.setdefault("answers", []).append({"ask": "who-pays", "about": "plan", "answer": "The owner of the ledger"})
+
+    def lint(words):
+        plan.config_path.write_text(CONFIG + f"plan_checks:\n  - id: who-pays\n    kind: question\n    words: \"{words}\"\n    bad: \"TBD\"\n    good: \"The owner\"\n", encoding="utf-8")
+        return lints(plan.run("lint")[1])
+
+    assert lint("Who pays for the runs?") == []
+    plan.report["steps"][0]["text"] += " Sort it."
+    assert lint("Who pays for the runs?") == []
+    [error] = lint("Who pays for the paid runs?")
+    assert "who-pays" in error and "`plan`" in error
+
+
 def test_a_value_that_the_build_computes_asks_nothing_again(plan):
     plan.fill()
+    plan.answer()
     plan.run("lint")
     before = answers_of(plan)
     _write(plan.root, "docs/long-notes.md")
@@ -675,13 +736,14 @@ def test_a_value_that_the_build_computes_asks_nothing_again(plan):
 @pytest.mark.parametrize("line", ["{", "[1]", "7", '{"at": 5, "ask": "a", "about": "b", "answer": "c", "reason": "", "hash": ""}', '{"at": "plan.answers[0]"}', "[" * 9000])
 def test_a_line_of_the_answers_file_that_nobody_can_read_is_named(plan, line):
     plan.fill()
+    plan.answer()
     plan.run("lint")
-    path = plan.bodies / ANSWERS
+    path, count = plan.bodies / ANSWERS, len(answers_of(plan))
     path.write_text(f"{path.read_text(encoding='utf-8')}{line}\n", encoding="utf-8")
     code, lines = plan.run("lint")
-    assert code == 2 and lints(lines)[0].startswith(f"LINT: {ANSWERS}:2: this line is no answer")
+    assert code == 2 and lints(lines)[0].startswith(f"LINT: {ANSWERS}:{count + 1}: this line is no answer")
     path.unlink()
-    assert plan.run("lint")[0] == 0 and len(answers_of(plan)) == 1
+    assert plan.run("lint")[0] == 0 and len(answers_of(plan)) == count
 
 
 def two_answers(plan, monkeypatch):
@@ -690,6 +752,17 @@ def two_answers(plan, monkeypatch):
     for task in (plan.task, plan.index):
         task["answers"] = [{"ask": "who-reads", "about": "outputs[0]", "answer": "The owner of the ledger"}]
     plan.fill()
+
+
+def test_the_dismissal_of_a_hit_is_not_asked_again_after_a_changed_field(plan, monkeypatch):
+    monkeypatch.setattr(sp, "_lint_answers", lambda *_args: None)
+    plan.report["answers"] += [{"ask": ask, "about": "criteria[0]", "answer": "dismiss", "reason": "The page is short"}
+                               for ask in ("vague-word:0123456789ab", "vague-word:*")]
+    plan.fill()
+    plan.run("lint")
+    old = answers_of(plan)
+    plan.report["criteria"][0]["text"] = "The report names the format of a row."
+    assert lints(plan.run("lint")[1]) == [] and answers_of(plan) == old and old[1]["hash"] == old[2]["hash"]
 
 
 @pytest.mark.parametrize("command", ["lint", "build"])

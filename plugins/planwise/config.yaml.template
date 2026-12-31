@@ -392,6 +392,20 @@ repos: []
 #      - paths: [".claude/agents/*.md"]  # the host reads these files only at the start of a session
 #        how: "start a new session"      # the command or the act that loads them
 
+# Checks and questions that this project adds for its plans. An empty list means none.
+# A check must report the text `bad` and pass the text `good`. Otherwise the entry is an error and does not run.
+plan_checks: []
+#  - id: open-word                  # small letters, digits and hyphens; no id that the plugin has
+#    kind: check                    # check or question
+#    command: 'grep -wE "TBD|TODO" {file}'  # keep the single quotes; {file} is one plan file, and each printed line is a warning
+#    bad: "The owner is TBD."
+#    good: "The owner is the release team."
+#  - id: who-is-told
+#    kind: question                 # asked once per plan; its answer goes into `plan.answers`
+#    words: "Who is told before the change goes live?"
+#    bad: "TBD"                     # an answer that leaves it open: empty, TBD or the words of the question
+#    good: "The support team, by mail."
+
 review_tier:
   # Extra globs that scripts/review_tier.py counts as code, beside its default
   # source and config suffixes, for example "agents/**" or "handlers/**".

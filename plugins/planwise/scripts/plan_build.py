@@ -43,7 +43,8 @@ Commands (run with `python -B`):
         documents of one session, or only the plan documents when its value is `PLAN`,
         and the last line then totals only those documents.
         Exit 0 printed, 2 refused (unreadable spec, spec lint error, render failure,
-        or a --session value that is not in the spec).
+        or a --session value that is not in the spec) or an open question of version 2.
+        `plan_owed.py` describes the lines that `keys` and `lint` add for version 2.
 
     lint --spec SPEC.json --bodies-dir DIR [--session SXX-YY] [--templates DIR] [--config FILE]
         Check the bodies files in DIR against the rendered skeleton. Prints one
@@ -67,7 +68,8 @@ Commands (run with `python -B`):
         marker is new. An ADDED marker keeps its MISSING line and its place in
         `keys_missing`. When the manifest holds no marker record and a marker has no
         body, one `NOTE:` line says so instead. See Marker record below.
-        Exit 0 clean, 1 no errors but a marker has no body, 2 refused or any error.
+        Exit 0 clean, 1 no errors but a marker has no body, or version 2 lacks a field
+        or an answer or has an open warning, 2 refused or any error.
 
     build --spec SPEC.json --bodies-dir DIR --out PLAN_DIR --config FILE
           [--date YYYY-MM-DD] [--force] [--skip-index] [--templates DIR]
@@ -116,8 +118,9 @@ Commands (run with `python -B`):
         to finding, with the code in the line. The report ends with the lines
           fill_remaining=<n>
           exit=<code>
-        Exit 0 built clean, 1 built with a marker left, a placeholder surviving or a
-        gate finding, 2 refused (nothing written), 3 a write failed. A failure at or
+        A plan with a session of version 2 gets the row `checks` behind dependencies, see `plan_build_checks.py`.
+        Exit 0 built clean, 1 built with a marker left, a placeholder surviving, an open
+        question of version 2, which also sets the status PLANNING, or a gate finding, 2 refused (nothing written), 3 a write failed. A failure at or
         after the first file write prints
           FAILED: the write stopped after <k> of <n> files (<reason>). ...
         runs no gate, and leaves a manifest of the files that landed. A manifest
@@ -451,13 +454,17 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import plan_build_checks as build_checks
 import plan_item_links as item_links
 import plan_open_slots as open_slots
+import plan_owed as owed
 import plan_typed_build as typed_build
 import scaffold_plan as sp
 from atomic_replace import write_text_atomic
 from left_out_checks import finding_line, gate_dependencies, lint_findings
 from lint_plan_strategy import task_marker
+from plan_build_checks import mark_not_ready, print_gates
+from plan_owed import cmd_keys, cmd_lint
 
 BUILD_KEYS = ("meta", "omit_sections", "omit_code_sections", "output_k", "working_k")
 AUTO_ESTIMATE = "auto"
@@ -947,7 +954,7 @@ def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, pr
     `spec` skips the file read. `project_root` is where the lint and the `Role` cells look for a path (default: the working directory).
     `plan_dir` is the folder the sprint folders are written into, and the Cross-Sprint Refs line reads it.
     `bodies_dir` holds the fields files of a spec of version 2, by default beside the spec. `state` is the dict of
-    `plan_typed_build.prepare`, which only `build` gives. The tree of a command with a `plan_dir` holds the fields copies.
+    `plan_typed_build.prepare`, which `keys`, `lint` and `build` give. The tree of a command with a `plan_dir` holds the fields copies.
     `config` is the loaded project config dict, or None. The lint and the render receive it.
     """
     spec = load_or_refuse(spec_path) if spec is None else spec
@@ -961,7 +968,7 @@ def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, pr
             for line in ready.notes:
                 print(f"NOTE: {line}")
             if ready.errors:
-                return refuse_errors(ready.errors, "spec lint", "correct the spec or the fields file, then re-run this command.")
+                return owed.refuse(ready.errors, state)
             core = ready.core
         else:
             core = core_spec(spec)
@@ -990,6 +997,7 @@ def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, pr
         index = mark_cut(doc_index(files, templates_dir), rendered, plan, templates_dir)
         if ready:
             typed_build.finish(ready, core, files, index, project_root=project_root, plan_dir=plan_dir)
+            owed.mark_pairs(files, index, templates_dir)
         return core, files, index
     except DocIdError as exc:
         print(f"REFUSED: {exc}. Fix: rename the task, so its file name ends in no session or plan document suffix.")
@@ -1125,7 +1133,7 @@ def unasked_sections(body, info):
     A marker counts for its H2 and its H3. A heading absent from the doc has its own error, so it is skipped.
     """
     asked = {heading for _name, h2, h3 in info["markers"] for heading in (h2, h3) if heading}
-    exempt = UNASKED_EXEMPT | {child for child, parent in info["nested"] if parent in UNASKED_EXEMPT}
+    exempt = UNASKED_EXEMPT | {child for child, parent in info["nested"] if parent in UNASKED_EXEMPT} | info.get("paired", {}).keys()
     return [heading for heading, text in body["sections"].items()
             if text and heading in info["headings"] and heading not in asked | exempt]
 
@@ -1188,6 +1196,9 @@ def key_errors(doc, body, info, recorded=None, kept=(), ids=None):
                   if name in TURN_MARKERS and text and not TURN_MARKERS[name].fullmatch(text.strip()))
     errors.extend(f"doc={doc} key=section: {heading}: the heading is absent from this doc"
                   for heading in body["sections"] if heading not in info["headings"])
+    errors.extend(f"doc={doc} key=section: {heading}: the typed fields fill {', '.join(map(repr, info['paired'][heading]))} in this section, and the "
+                  "body would replace that. Fix: delete the body, and fill each marker of the section by its name."
+                  for heading, text in body["sections"].items() if text and heading in info.get("paired", ()))
     errors.extend(f"doc={doc} key=section: {heading}: no marker in this doc asks for this section, so the body "
                   "would replace template text. Fix: delete the body from the bodies file."
                   for heading in unasked_sections(body, info) if heading not in kept)
@@ -1230,14 +1241,14 @@ def overlap_errors(doc, body, info):
 
 
 def missing_keys(body, info):
-    """One (name, occurrence, h2, h3) per marker occurrence in this document with no body."""
+    """One (name, occurrence, h2, h3) per marker occurrence in this document with no body. A typed field owes a marker inside a pair."""
     fills = body["fills"] if body else {}
     sections = {h for h, text in body["sections"].items() if text} if body else set()
     missing, seen = [], {}
     for name, h2, h3 in info["markers"]:
         seen[name] = seen.get(name, 0) + 1
         covered = fills.get((name, seen[name])) or fills.get((name, None)) or h2 in sections or h3 in sections
-        if not covered:
+        if not covered and (name, seen[name]) not in info.get("in_pairs", ()):
             missing.append((name, seen[name], h2, h3))
     return missing
 
@@ -1672,7 +1683,7 @@ def render_command(args, date=None, state=None):
     """Read the spec once and render it. Return (caps, spec, core, files, index), or None on refusal. `state` goes to `render_core`."""
     find_config(args)
     caps = name_caps(args)
-    spec = load_or_refuse(args.spec)
+    spec = args.loaded_spec = load_or_refuse(args.spec)
     root = sp.config_root(getattr(args, "config", None))
     config = render_config(args)
     built = None
@@ -1710,79 +1721,6 @@ def planned_line(spec, config, agents):
 
     size = size_record(spec, config)
     return PLANNED_LINE.format(**size, agents=agents.get(AGENTS_KEY.get(size["route"]), 0))
-
-
-def cmd_keys(args):
-    ready = render_command(args)
-    if ready is None:
-        return 2
-    _caps, spec, _core, _files, index = ready
-    figures = task_figures(spec)
-    total = 0
-    shown = 0
-    for doc, info in index.items():
-        if args.session and session_of(doc) != args.session:
-            continue
-        shown += 1
-        filled = set(figures.get(doc, (None, {}))[1])  # the spec fills these, so no body is needed
-        markers = [m for m in info["markers"] if m[0] not in filled]
-        total += len(markers)
-        print(f"doc {doc} markers={len(markers)}")
-        counts = {}
-        for name, _h2, _h3 in markers:
-            counts[name] = counts.get(name, 0) + 1
-        for name, count in counts.items():
-            print(f"  marker {name} count={count}")
-        print(f"  headings: {' | '.join(info['headings'])}")
-    sessions, tasks = plan_size(spec)
-    agents = {"agents_delegated": sessions, "agents_workflow_max": len(spec["sprints"]) + 3 * sessions}
-    config = render_config(args)
-    if config is not None:
-        print(planned_line(spec, config, agents))
-    print(f"plan_size sessions={sessions} tasks={tasks} {' '.join(f'{key}={n}' for key, n in agents.items())}")
-    print(f"fill_markers={total} docs={shown}")
-    return 0
-
-
-def cmd_lint(args):
-    state = {}
-    ready = render_command(args, state=state)
-    if ready is None:
-        return 2
-    _caps, spec, core, _files, index = ready
-    if not Path(args.bodies_dir).is_dir():
-        print(f"REFUSED: {args.bodies_dir} is not a folder. Fix: pass the folder that holds the bodies files.")
-        return 2
-    docs, load_errors, _figures = load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
-    manifest = manifest_path(args.spec, spec)
-    known, unrecorded = marker_record(manifest)
-    granted = granted_table(manifest)
-    typed, told = state.get("typed", spec), []
-    load_errors = [*load_errors, *((PLAN_GROUP, line) for line in typed_build.keep_answers(state, args.bodies_dir))]
-    if args.session in (None, PLAN_GROUP):
-        errors, told = item_links.decision_errors(typed, args.bodies_dir)
-        load_errors = [*load_errors, *((PLAN_GROUP, line) for line in errors)]
-    lines, rows = lint_bodies(index, docs, load_errors, args.session, known, granted, unrecorded, typed)
-    for line in lines:
-        print(f"LINT: {line}")
-    for row in rows:
-        for line in row["missing"][:DETAIL_LIMIT]:
-            print(f"MISSING: {line}")
-        if len(row["missing"]) > DETAIL_LIMIT:
-            print(f"MISSING: +{len(row['missing']) - DETAIL_LIMIT} more")
-    # Both reports go before the summary lines, which stay last.
-    notes = ignored_report(docs, index, args.session) + unasked_report(docs, index, known, args.session, granted,
-                                                                       unrecorded)
-    for line in [f"NOTE: {line}" for line in told] + notes + added_report(rows, manifest, unrecorded):
-        print(line)
-    for row in rows:
-        if row["group"] == PLAN_GROUP:
-            print(f"plan missing={row['keys_missing']} errors={row['errors']}")
-        else:
-            print(f"session={row['group']} keys_missing={row['keys_missing']} errors={row['errors']}")
-    if lines:
-        return 2
-    return 1 if any(row["keys_missing"] for row in rows) else 0
 
 
 def build_inputs_refusal(args):
@@ -1910,14 +1848,6 @@ def gate_pre_edit(out, *, findings=None):
     return ("finding" if errors else "ok"), f"error={errors} warning={len(found) - errors}", details
 
 
-def mark_not_ready(out, files):
-    """Set the status of each Master Plan this run wrote to PARTIAL_STATUS. Every other byte stays."""
-    texts = {rel: (Path(out) / rel).read_bytes().decode("utf-8") for rel in files if doc_id(rel) == "MASTER"}
-    for rel, text in partial_status(texts).items():
-        if text != texts[rel]:
-            (Path(out) / rel).write_bytes(text.encode("utf-8"))
-
-
 def gate_scan(out, config):
     """The Token Saver scan. Exit 0 is ok, 1 a Warn file or worse, 2 or 3 a refusal. All but 0 are findings."""
     code, stdout, stderr = _call_scan(["--scan", "--plan", str(out), "--config", str(config)])
@@ -1967,8 +1897,8 @@ def gate_index(config, skip, abbrev, out):
 def run_chain(args, files, abbrev):
     """Run the eight gates in order after the write. No gate stops the others. Return [(name, status, figures, details)].
 
-    A dependencies finding, a crash of that gate included, sets the written Master Plan status to PARTIAL_STATUS
-    before the scan and index gates read the tree.
+    A finding of dependencies or of `checks`, which only a plan with a session of version 2 has, a crash included, sets the
+    written Master Plan status to PARTIAL_STATUS before the scan and index gates read the tree.
     """
     lint_run = []  # [(findings, None)] or [(None, the exception)]: one lint run feeds both lint gates, a failed one too
 
@@ -1984,23 +1914,24 @@ def run_chain(args, files, abbrev):
         return findings
 
     calls = {
-        "estimates": lambda: gate_estimates(args.out, args.config, files),
+        "estimates": lambda: build_checks.gate_figures(args, files),
         "headings": lambda: gate_headings(args.out, args.templates),
         "deviations": lambda: gate_deviations(args.out, args.templates),
         "aliases": lambda: gate_aliases(args.out),
         "pre-edit": lambda: gate_pre_edit(args.out, findings=found()),
         "dependencies": lambda: gate_dependencies(args.out, findings=found()),
+        "checks": lambda: build_checks.gate_checks(args),
         "scan": lambda: gate_scan(args.out, args.config),
         "index": lambda: gate_index(args.config, args.skip_index, abbrev, args.out),
     }
     report = []
-    for name in GATES:
+    for name in build_checks.gates_of(args):
         try:
             result = calls[name]()
         except Exception as exc:  # noqa: BLE001 - a gate that raises is a finding, and the next gate still runs
             reason = " ".join(f"{type(exc).__name__}: {exc}".split())
             result = ("finding", "crashed=1", [f"the gate raised {reason[:300]}"])
-        if name == "dependencies" and result[0] == "finding":
+        if name in ("dependencies", "checks") and result[0] == "finding":
             try:
                 mark_not_ready(args.out, files)
             except (OSError, UnicodeDecodeError) as exc:
@@ -2009,16 +1940,6 @@ def run_chain(args, files, abbrev):
                 result = (result[0], result[1], [stuck, *result[2]])
         report.append((name, *result))
     return report
-
-
-def print_gates(gates, count):
-    """One line per gate, then at most DETAIL_LIMIT detail lines each."""
-    for name, status, figures, details in gates:
-        print(f"gate={name} status={status} files={count} {figures}")
-        for line in details[:DETAIL_LIMIT]:
-            print(f"  {line}")
-        if len(details) > DETAIL_LIMIT:
-            print(f"  +{len(details) - DETAIL_LIMIT} more")
 
 
 def delta_lines(out, files, figures):
@@ -2086,7 +2007,8 @@ def cmd_build(args):
     if unfilled:
         refuse_errors(unfilled, "open slot", "write a body for the slot, or type the field that fills it.")
         return 2
-    if left:
+    asks = state.get("asks", ())
+    if left or asks:
         files = partial_status(files)
     if is_meta(spec):
         root = f"Meta-{core['abbrev']}"
@@ -2109,6 +2031,8 @@ def cmd_build(args):
         print("\n".join(guard))
         return 2
     files = typed_build.with_logs(files, state, args.out, args.date)
+    if build_checks.refused(args, state, files):
+        return 2
     stale = stale_files(path, skeleton, args.out)
     # A Sprint Signoff has no doc id. Only the close knows its open names.
     leaked = {rel: names for rel, t in skeleton.items() if doc_id(rel) and not open_slots.of_version_2(rel, spec)
@@ -2135,7 +2059,7 @@ def cmd_build(args):
     notes = ignored_report(docs, index) + unasked_report(docs, index, known, granted=granted, unrecorded=unrecorded)
     if version_of(spec) == 1:
         print(f"NOTE: {typed_build.VERSION_1}")
-    for line in notes + added_report(rows, path) + writeback_notes + writeback_findings:
+    for line in notes + added_report(rows, path) + writeback_notes + writeback_findings + [ask.line for ask in asks]:
         print(line)
     gates = run_chain(args, files, core["abbrev"])
     print_gates(gates, len(files))
@@ -2147,7 +2071,7 @@ def cmd_build(args):
         print(f"REFUSED: the manifest rewrite failed ({type(exc).__name__}: {exc}). Fix: free the --out folder, then re-run.")
         print(f"fill_remaining={left}\nexit=3")
         return 3
-    code = 1 if left or leaked or writeback_findings or any(status == "finding" for _n, status, _f, _d in gates) else 0
+    code = 1 if left or asks or leaked or writeback_findings or any(status == "finding" for _n, status, _f, _d in gates) else 0
     print(f"fill_remaining={left}\nexit={code}")
     return code
 
