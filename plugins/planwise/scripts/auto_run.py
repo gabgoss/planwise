@@ -39,7 +39,9 @@ single-line JSON object:
                     Refuses with
                     `work-in-other-checkout`, no marker line and no write, in a
                     checkout that does not hold the work of the run, and names
-                    the folder that does. The refusal of a loop that has not
+                    the folder that does. Refuses with `gate-not-in-ledger` in
+                    the same way while the state records a gate that stands in
+                    no copy of the ledger. The refusal of a loop that has not
                     ended writes nothing either, except a new baseline of the
                     uncommitted paths
   --admit           check the item caps before the backlog author is dispatched
@@ -51,8 +53,9 @@ single-line JSON object:
                     only held tasks remain, and it counts as neither COMPLETE
                     nor INCOMPLETE. While a task of the session can run, it is
                     refused with `parked-work-can-run`, no marker line and no
-                    write. Stops with `parked-gates` when each open session is
-                    held
+                    write. Refuses with `gate-not-in-ledger` in the same way,
+                    except on a CHECKPOINT. Stops with `parked-gates` when each
+                    open session is held
   --loop-candidate  record a candidate found during the backlog phase
   --stop            record a stop reason, print the stop summary and the marker
   --resume          put a stopped run back into a live phase and print the live
@@ -60,7 +63,8 @@ single-line JSON object:
                     ended, else phase `run`. It clears the stop and changes no
                     attempt, counter or item. Refuses, with no marker line and
                     no write, a run that is not stopped, a checkout that does
-                    not hold the work (`work-in-other-checkout`), and a run that
+                    not hold the work (`work-in-other-checkout`), a run with a
+                    lost ledger (`gate-not-in-ledger`), and a run that
                     stopped on `parked-gates` while each open session is still
                     held. With `--here`, for a person who has merged the branch
                     of the work into this checkout, it skips the check of the
@@ -68,10 +72,13 @@ single-line JSON object:
                     the run holds is copied, and a state file that lies in
                     another linked worktree moves to the same place in this
                     checkout (`State file moved to <path>`), while one in an
-                    ordinary checkout stays there. `--here` is refused when
+                    ordinary checkout stays there. Before both, the furthest
+                    copy of the decision ledger comes here when it lies in
+                    another checkout (`Decision ledger copied to <path>`), and
+                    the old copy stays. `--here` is refused when
                     this checkout lacks the Master Plan of the run, when no
-                    checkout holds that run file, or when two copies of a file
-                    differ, so that neither history is the start of the other.
+                    checkout holds that run file, or when two copies of a file,
+                    the ledger included, differ, so that neither history is the start of the other.
                     It is also refused while the checkout of the work holds an
                     uncommitted path of a gate that is not withdrawn, and the
                     path is missing here or has other bytes, because no merge
@@ -106,6 +113,14 @@ finished run, and the refusal of --resume on held work.
 The optional state key `baseline_checkout` names the project folder in which
 `git_baseline` was taken. It is absent where that is the folder of the state
 file in an ordinary checkout. A baseline of a linked worktree always names it.
+
+The optional state key `gates` holds each gate that waits, with its id, its
+question and its blocks: each open or rejected one, and each one whose answer no
+turn applied. Each stop, each --enter that enters a session and each --boundary
+bring it up to date. A ledger never deletes a record, so a recorded question
+that no copy holds as a gate means a lost ledger. The id does not decide,
+because a new ledger counts from D1 again. A state with no such key reads a
+missing ledger as empty.
 
 A run state, a chain state and a loop run file each hold a `history` that only
 grows. Of two copies in two checkouts, the one whose history goes on from the
@@ -191,15 +206,20 @@ from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from markdown_parser import normalize_id
 from plan_decisions import (
+    _ID_RE,
+    BLOCK_SESSION_END,
     GATE,
     HOLDING,
     UNREVIEWED,
     HeldState,
     Ledger,
     LedgerError,
+    _one_line,
     _read_retrying,
+    bring_ledger_here,
     find_ledgers,
     held_state,
+    is_answer_due,
     is_holding,
     pending_answers,
     summary_lines,
@@ -323,6 +343,8 @@ REFUSE_OPEN_RUN = "open-run-exists"
 REFUSE_UNCOMMITTED = "backlog-phase-uncommitted"
 REFUSE_PARKED_CAN_RUN = "parked-work-can-run"
 REFUSE_OTHER_CHECKOUT = "work-in-other-checkout"
+# The refusal of a run or a chain that waits for a gate which no copy of the ledger holds. A ledger never deletes a record.
+REFUSE_LOST_GATE = "gate-not-in-ledger"
 MANUAL_STOP_REASONS = (STOP_CRITICAL_QUESTION, STOP_PUSH_REFUSED, STOP_OTHER)
 # A --boundary run may be repeated after one of these, once the cause is fixed.
 BOUNDARY_RETRY_STOPS = (STOP_COUNT_MISMATCH, STOP_SOURCE_MISSING, STOP_UNANSWERED_QUESTION,
@@ -455,6 +477,10 @@ def load_state(path: Path) -> dict:
     # A state written before the dirty-path baseline existed has none: every dirty path then counts.
     if not isinstance(data.get("git_baseline"), dict):
         data["git_baseline"] = {}
+    gates = data.get("gates", [])
+    if not isinstance(gates, list) or not all(_is_gate_entry(gate) for gate in gates):
+        raise LoopExit(EXIT_STATE_FILE, "state file key gates needs a list of gates with the keys id, question, blocks and "
+                                        f"where: {state_text(path)}")
     return data
 
 
@@ -484,6 +510,7 @@ def base_payload(state: dict, path: Path) -> dict:
 
 def write_stop(state: dict, path: Path, subcommand: str, literal: str, detail: str, *, config: dict) -> list[str]:
     """Record a stop, save the state, and return the stop summary lines."""
+    note_gates(config, state)
     state["phase"] = "stopped"
     state["ended"] = now_iso()
     state["stop"] = {"reason": literal, "detail": detail, "subcommand": subcommand, "at": state["ended"]}
@@ -645,6 +672,92 @@ def waiting_gates(ledgers: list[Ledger]) -> list[dict]:
 def in_id_order(ids) -> list[str]:
     """Each record id once, in the order of the numbers."""
     return sorted(set(ids), key=lambda record_id: int(record_id[1:]))
+
+
+def gate_entry(record: dict) -> dict:
+    """What a run records of a gate: its id, and what tells its question from another one.
+
+    A new ledger counts from D1 again, so an id alone can name another gate. `where` is the session of the block
+    `session end`, else None.
+    """
+    where = (record["source"] or {}).get("where") if BLOCK_SESSION_END in record["blocks"] else None
+    return {"id": record["id"], "question": _one_line(record["question"]), "blocks": sorted(set(record["blocks"])), "where": where}
+
+
+def _is_gate_entry(value) -> bool:
+    return (isinstance(value, dict) and set(value) == {"id", "question", "blocks", "where"}
+            and isinstance(value["id"], str) and _ID_RE.fullmatch(value["id"]) is not None
+            and isinstance(value["question"], str) and isinstance(value["where"], (str, type(None)))
+            and isinstance(value["blocks"], list) and all(isinstance(block, str) for block in value["blocks"]))
+
+
+def gate_records(ledgers: list[Ledger]) -> list[dict]:
+    """The record of each gate, whatever its status."""
+    return [record for ledger in ledgers for record in ledger.data["records"] if record["kind"] == GATE]
+
+
+def is_kept(gate: "dict | str", records: list[dict]) -> bool:
+    """True when one of the gate records is the recorded gate: the same question for the same work, under any id.
+
+    A chain records only the id of a gate, as a text, and then the id decides."""
+    if isinstance(gate, str):
+        return any(record["id"] == gate for record in records)
+    return any(gate_entry({**record, "id": gate["id"]}) == gate for record in records)
+
+
+def check_gates_kept(config: dict, plan, gates: list, whose: str, **extra) -> None:
+    """Refuse when a gate that the state of a run or a chain recorded stands in no copy of its ledger, whatever its status.
+
+    An answered, a rejected and a withdrawn gate keep their rows, so a missing one means that the ledger is lost
+    or is another one. A decision is no such gate. A `plan` of None has no ledger. A copy that cannot be read
+    raises, with exit code 2. `extra` goes into the JSON line of the refusal.
+    """
+    if not gates:
+        return
+    records = gate_records([] if plan is None else find_ledgers(config, plan))
+    lost = [gate for gate in gates if not is_kept(gate, records)]
+    if not lost:
+        return
+    if isinstance(lost[0], str):
+        ids, names = lost, ", ".join(lost)
+        way = ("A new ledger counts from D1, so first record again, in its old order, what stood before the gate")
+    else:
+        ids = in_id_order(gate["id"] for gate in lost)
+        names = "; ".join(f"{gate['id']} (blocks {', '.join(gate['blocks'])}{' of ' + gate['where'] if gate['where'] else ''}: "
+                          f"{gate['question']})" for gate in lost)
+        way = "Give it the same question and the same blocks. Its new id can be another one"
+    raise LoopExit(EXIT_USAGE, f"{REFUSE_LOST_GATE}: no decision ledger of the {whose} holds the gate {names}, so nobody can "
+                               "tell whether the user answered. Put the ledger file back, or ask each question again with "
+                               f"plan_decisions.py park. {way}",
+                   refusal=REFUSE_LOST_GATE, gates=ids, **extra)
+
+
+def check_run_gates(config: dict, state: dict, path: Path) -> None:
+    """The same check for the gates that a run recorded. A state of an older script has no such key."""
+    check_gates_kept(config, project_path(config, state["plan"]), state.get("gates", []), "run", run=state["run_id"],
+                     state=state_text(path))
+
+
+def note_gates(config: dict, state: dict) -> None:
+    """Bring the state key `gates` up to date, in memory only: the gates that still wait for the user or for a turn.
+
+    These are the open and the rejected gates, and each one whose answer no turn applied. A gate that the ledger
+    lost stays, so the next call refuses. A ledger that cannot be read changes nothing and loses no stop.
+    """
+    try:
+        ledgers = find_ledgers(config, project_path(config, state["plan"]))
+    except (LoopExit, OSError):
+        return
+    records = gate_records(ledgers)
+    lost = [gate for gate in state.get("gates", []) if not is_kept(gate, records)]
+    gates: list[dict] = []
+    for gate in (*lost, *(gate_entry(record) for record in records if record["status"] in HOLDING or is_answer_due(record))):
+        if gate not in gates:  # two copies of a ledger that differ can hold one gate twice
+            gates.append(gate)
+    if gates:
+        state["gates"] = sorted(gates, key=lambda gate: int(gate["id"][1:]))
+    else:
+        state.pop("gates", None)
 
 
 def answer_state(record: dict) -> str:
@@ -2113,6 +2226,7 @@ def cmd_enter(args, config: dict) -> int:
              {**base_payload(state, path), "stop": (state.get("stop") or {}).get("reason"), **values})
         return EXIT_OK
     check_checkout(config, state, path, repeat=f"auto_run.py --enter --run {state['run_id']}")
+    check_run_gates(config, state, path)
     held_paths = held_paths_of(config, state)
     renewed = renew_baseline(config, state, path)
     record_checkout(config, state, path)
@@ -2240,6 +2354,7 @@ def finish_enter(state: dict, path: Path, session: str, notes: list[str], resume
     JSON line. The answers are read before the save, so a ledger that cannot be read leaves the state file as it is.
     """
     new_answers, answers = answer_blocks(config, project_path(config, state["plan"]))
+    note_gates(config, state)
     save_state(path, state)
     record = state["sessions"][session]
     current = state["current"]
@@ -2486,6 +2601,7 @@ def cmd_boundary(args, config: dict) -> int:
             master = require_master(config, state)
         except AutoRunStop as stop:
             return refuse(state, path, "boundary", stop, config=config)
+        check_run_gates(config, state, path)  # a lost gate could end the plan and land its branch
         held, plan_notes = read_held(config, master)
         open_gates = open_gate_ids(config, master)
         problem = parked_problem(master, session, held) if args.outcome == "PARKED" else None
@@ -2507,6 +2623,7 @@ def cmd_boundary(args, config: dict) -> int:
         record["attempts"] = max(0, record["attempts"] - 1)
         record["outcome"] = "CHECKPOINT"
         add_history(state, "boundary", f"{session} CHECKPOINT")
+        note_gates(config, state)
         save_state(path, state)
         emit([*lines, "Checkpoint: the same session resumes", marker(state, path)],
              {**base_payload(state, path), "session": session, "outcome": "CHECKPOINT", "filed": []})
@@ -2668,6 +2785,7 @@ def cmd_boundary(args, config: dict) -> int:
 
     add_history(state, "boundary", closing_row)
     land, land_lines = land_at_done(config, state) if state["phase"] == "done" else (None, [])
+    note_gates(config, state)
     save_state(path, state)
     payload = {**base_payload(state, path), "session": session, "outcome": args.outcome, "filed": filed,
                "retired": retired, "candidates": candidates, "loop_run": loop_id, "next": next_line,
@@ -2724,8 +2842,8 @@ def cmd_resume(args, config: dict) -> int:
     attempt of the current session is still open.
 
     Every check runs before the first change, so a refusal leaves the state and the run file of the
-    loop as they are. With `--here` the writes come in the order loop run file, state file here,
-    deletion of the old state file.
+    loop as they are. With `--here` the writes come in the order decision ledger, loop run file, state
+    file here, deletion of the old state file.
     """
     path, state = open_state(config, args.run, load_state, here=args.here)
     run = state["run_id"]
@@ -2740,6 +2858,7 @@ def cmd_resume(args, config: dict) -> int:
                                    f"{state_text(master)} does not exist")
     else:
         check_held_work(config, state, path)
+    check_run_gates(config, state, path)
     phase, loop_path, copy_to = "run", None, None
     loop_id = state["current"].get("loop_run")
     if loop_id:
@@ -2759,8 +2878,10 @@ def cmd_resume(args, config: dict) -> int:
             return print_refusal([*notes, *resolved[1:]], STOP_PARKED_GATES, head,
                                  after=[*checkout_lines(config, state, path), *waiting], run=run, state=state_text(path),
                                  gates=holding_gates(held), **values)
+    brought = None
     if args.here:
-        target = state_target_here(config, state, path) or path
+        target = state_target_here(config, state, path) or path  # the last refusal of the move, before the first write
+        brought = bring_ledger_here(config, master)
         renew_baseline(config, state, target, moved=worked_elsewhere(config, state, path))
         state["checkout"] = state_text(Path(config["_project_root"]))
     else:
@@ -2769,6 +2890,8 @@ def cmd_resume(args, config: dict) -> int:
     state["phase"], state["stop"], state["ended"] = phase, None, None
     add_history(state, "resume", f"after stop {reason}")
     lines = [f"Run {run} resumes in phase {phase} after stop {reason}"]
+    if brought is not None:
+        lines.append(f"Decision ledger copied to {state_text(brought)}")
     if copy_to is not None:
         # The state still names the other checkout until the save, so a repeat after a failure copies again.
         copy_to.parent.mkdir(parents=True, exist_ok=True)

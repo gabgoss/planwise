@@ -424,6 +424,22 @@ class DecisionTextTests(unittest.TestCase):
         self.assertIn("Checkout:", _section(part, "Without the Hooks Module"))
         self.assert_holds(_read(AUTO_RUN_SCRIPT), ("work-in-other-checkout", "Checkout:", "--here"), "auto_run.py")
 
+    def test_decisions_lost_ledger_of_a_run(self):
+        refusal, heading = "`gate-not-in-ledger`", '"A Lost Ledger"'
+        self.assertIn('REFUSE_LOST_GATE = "gate-not-in-ledger"', _read(AUTO_RUN_SCRIPT))
+        reference, part = _read(AUTO_RUN_REFERENCE), _read(AUTO_RUN_PART)
+        lost = _subsection(_section(reference, "State File"), "A Lost Ledger")
+        self.assert_holds(lost, (refusal, "end the turn", "`gates`", "the same question and the same blocks"), heading)
+        for name, text in (("auto-run.md", reference), ("run-Part-2-AutoRun.md", part)):
+            for command in ("--enter", "--resume", "--boundary"):
+                with self.subTest(file=name, command=command):
+                    (row,) = [line for line in text.splitlines() if line.startswith(f"| `{command}` |")]
+                    self.assertIn(refusal, row)
+        step = next(line for line in _section(part, "Entry").splitlines() if line.startswith("4. "))
+        (rule,) = [line for line in _section(part, "Boundary").splitlines() if line.startswith(refusal)]
+        self.assert_holds(step, (refusal, heading), "Entry item 4")
+        self.assert_holds(rule, (heading, "no marker line", "end the turn", "Never park a question"), "Boundary")
+
 
 COMMIT_WORDS = re.compile(r"\b(commit|commits|committed|push|pushes|pushed)\b|git add", re.IGNORECASE)
 HOLD_TEXTS = ("held", "Held Work Paths", "session end", "bookkeeping")

@@ -2768,6 +2768,19 @@ class HeldSetTests(_PantryBase):
         self.assertFalse(any(line.startswith(auto_run.MARKER_PREFIX) for line in lines), lines)
         self.assertEqual(p.run_files(), [])
 
+    def test_held_plan_in_a_folder_whose_name_ends_in_md_is_refused_too(self):
+        p = self.pantry()
+        folder, name = p.plans_dir / "Pantry", "Notes.md"
+        gate = self.park(p, "plan")
+        folder.rename(folder.with_name(name))
+        self.ledger(p).rename(self.ledger(p).with_name(f"{name}.json"))
+        code, _lines, payload = p.auto("--init", "--plan", PANTRY_ARG.replace("/Pantry/", f"/{name}/"))
+        self.assertEqual((code, payload["refusal"], payload["gates"]), (1, "parked-gates", [gate]))
+        config, master = self.config(p), folder.with_name(name) / "PNT-Master-Plan.md"
+        for plan in (name, master, str(master)):
+            with self.subTest(plan=str(plan)):
+                self.assertEqual([ledger.plan for ledger in plan_decisions.find_ledgers(config, plan)], [name])
+
     def test_held_plan_stops_enter_and_boundary_with_its_gates(self):
         for call in ("enter", "boundary"):
             with self.subTest(call=call):
@@ -4879,6 +4892,202 @@ class ResumeRunTests(_CheckoutBase):
         self.stop(p, run)
         self.resumed(p, run, "run")
         self.assert_stopped(p, run, p.auto("--enter", "--run", run), "parked-gates", "enter")
+
+    # A ledger that is lost -----------------------------------------------
+
+    def noted(self, p: _Project, run: str) -> list[str]:
+        """The ids of the gates that the state file records."""
+        return [gate["id"] for gate in p.state(run)["gates"]]
+
+    def assert_lost(self, p: _Project, run: str, gates: list[str], *calls: tuple[str, ...]) -> None:
+        """Each call is a refusal with no marker line that writes nothing and names the way out."""
+        for call in calls or (("--enter",), ("--resume",)):
+            with self.subTest(call=call):
+                before = p.state_path(run).read_bytes()
+                code, lines, payload = p.auto(*call, "--run", run)
+                self.assertEqual((code, payload.get("refusal"), payload.get("gates")), (1, "gate-not-in-ledger", gates),
+                                 (lines, payload))
+                self.assertEqual((payload["run"], lines), (run, [payload["error"]]))
+                for named in (*gates, "Put the ledger file back", "plan_decisions.py park"):
+                    self.assertIn(named, payload["error"])
+                self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def test_lost_ledger_refuses_a_stopped_run_until_the_file_is_back(self):
+        for call in ("enter", "boundary"):
+            with self.subTest(stopped_by=call):
+                p, run, gate = self.all_held(call)
+                self.assert_stopped(p, run, self.call(p, run, call), "parked-gates", call)
+                self.assertEqual(self.noted(p, run), [gate])
+                away = p.inputs / "away.json"
+                self.ledger(p).rename(away)
+                self.assert_lost(p, run, [gate])
+                away.rename(self.ledger(p))
+                self.answer(p, gate)
+                self.assertEqual(self.enter(p, run)[1]["session"], P2)
+
+    def test_lost_ledger_after_a_parked_close_refuses_the_live_run(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        gate = self.park(p, P1)
+        self.closed(p, run, "PARKED")
+        self.assertEqual((p.state(run)["phase"], p.state(run)["gates"]),
+                         ("run", [{"id": gate, "question": "Buy the paid tier?", "blocks": [P1], "where": None}]))
+        self.ledger(p).unlink()
+        self.assert_lost(p, run, [gate], ("--enter",))
+        self.assertEqual(self.park(p, P1), gate)
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+
+    def test_lost_ledger_refuses_a_boundary_that_could_end_the_plan(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        gate = self.park(p, "session end", where=P1)
+        self.closed(p, run, "CHECKPOINT")
+        self.enter(p, run)
+        self.finish_session(p, P1)
+        self.finish_session(p, P2)
+        self.ledger(p).unlink()
+        self.assert_lost(p, run, [gate], *(("--boundary", "--outcome", name) for name in ("COMPLETE", "INCOMPLETE", "PARKED")))
+        self.closed(p, run, "CHECKPOINT")
+        self.assertEqual(self.noted(p, run), [gate], "a checkpoint forgets no gate")
+        self.assertEqual(p.state(run)["gates"][0]["where"], P1)
+
+    def test_lost_ledger_after_any_stop_is_refused_and_a_stop_forgets_no_gate(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        gate = self.park(p, P2)
+        self.stop(p, run)
+        self.assertEqual(self.noted(p, run), [gate])
+        self.resumed(p, run, "run")
+        self.break_ledger(p)
+        self.stop(p, run)
+        for call in ("--enter", "--resume"):
+            self.assertEqual(p.auto(call, "--run", run)[0], 2)
+        self.ledger(p).unlink()
+        self.assertEqual(self.noted(p, run), [gate])
+        self.assert_lost(p, run, [gate])
+
+    def test_lost_ledger_is_known_by_the_question_and_not_by_the_id(self):
+        other = {"question": "Buy the paid\n  tier?", "gate_class": "money"}
+        for label, command, keys in (("decision", "assume", {}),
+                                     ("other question", "park", {**other, "question": "Delete the data?", "blocks": [P2]}),
+                                     ("other work", "park", {**other, "blocks": [P1]})):
+            with self.subTest(taken_by=label):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                gate = self.park(p, P2)
+                self.stop(p, run)
+                self.resumed(p, run, "run")
+                (lost,) = p.state(run)["gates"]
+                self.ledger(p).unlink()
+                taken = self.assume(p) if command == "assume" else self.add_record(p, command, **keys)
+                self.assertEqual(taken, gate, "a new ledger counts from D1 again")
+                self.assert_lost(p, run, [gate], ("--enter",), ("--boundary", "--outcome", "COMPLETE"))
+                self.stop(p, run)
+                self.assertIn(lost, p.state(run)["gates"], "a stop forgets no lost gate")
+                again = self.add_record(p, "park", **other, blocks=lost["blocks"])
+                self.assertNotEqual(again, gate)
+                self.assertNotEqual(p.auto("--enter", "--run", run)[2].get("refusal"), "gate-not-in-ledger")
+                self.assertIn({**lost, "id": again}, p.state(run)["gates"])
+                self.assertNotIn(lost, p.state(run)["gates"])
+
+    def test_lost_ledger_tells_two_session_ends_apart(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        gates = [self.park(p, "session end", where=session) for session in (P1, P2)]
+        self.stop(p, run)
+        self.assertEqual(self.noted(p, run), gates)
+        self.ledger(p).unlink()
+        self.park(p, "session end", where=P2)
+        self.assert_lost(p, run, gates[:1])
+
+    def test_lost_ledger_counts_a_gate_until_its_answer_is_applied(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        gates = [self.park(p, P2) for _ in range(3)]
+        self.stop(p, run)
+        self.answer(p, gates[0])
+        self.answer(p, gates[1], "--reject")
+        self.decide(p, "withdraw", "--plan", "Pantry", "--id", gates[2], "--reason", "no need")
+        self.enter(p, run)
+        self.assertEqual(self.noted(p, run), gates[:2])
+        self.apply(p, gates[0])
+        self.apply(p, gates[1])
+        self.enter(p, run)
+        self.assertEqual(self.noted(p, run), gates[1:2], "a rejected gate still holds")
+        self.decide(p, "withdraw", "--plan", "Pantry", "--id", gates[1], "--reason", "the plan changed")
+        self.enter(p, run)
+        self.assertNotIn("gates", p.state(run))
+        self.ledger(p).unlink()
+        self.enter(p, run)
+
+    def test_lost_ledger_of_an_older_state_reads_as_empty(self):
+        for call in ("--enter", "--resume"):
+            with self.subTest(call=call):
+                p, run, _gate = self.all_held("enter")
+                self.call(p, run, "enter")
+                self.edit_state(p.state_path(run), gates=None)
+                self.ledger(p).unlink()
+                self.done_ok(p.auto(call, "--run", run))
+
+    def test_state_with_a_bad_gate_list_exits_2(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        good = {"id": "D1", "question": "Buy it?", "blocks": [P2], "where": None}
+        self.edit_state(p.state_path(run), gates=[good])
+        self.assertEqual(p.auto("--enter", "--run", run)[0], 1)
+        for bad in ("D1", [1], ["D1"], {"D1": 1}, [{**good, "id": "x"}], [{**good, "blocks": P2}], [{"id": "D1"}]):
+            with self.subTest(gates=bad):
+                self.edit_state(p.state_path(run), gates=bad)
+                before = p.state_path(run).read_bytes()
+                self.assertEqual(p.auto("--enter", "--run", run)[0], 2)
+                self.assertEqual(p.state_path(run).read_bytes(), before)
+
+    def ledger_in_worktree(self) -> tuple[_Project, _Project, str, str]:
+        """A stopped run whose one ledger lies uncommitted in the worktree, after the merge of its branch."""
+        p = self.pantry()
+        p.git_commit_all()
+        wt = self.worktree(p)
+        run = self.start_pantry(p)
+        gate = self.park(wt, P2)
+        self.finish_session(wt, P1)
+        code, _lines, payload = self.close(wt, run, "COMPLETE")
+        self.assertEqual((code, payload["stop"]), (1, "parked-gates"), payload)
+        wt.git_commit_all(self.LOOP_FILES, self.RUN_FILES, "planwise/Plans/Plan-Decisions")
+        self.git(p.root, "merge", "-q", "--ff-only", "wt")
+        self.assertFalse(self.ledger(p).exists())
+        return p, wt, run, gate
+
+    def test_resume_run_here_brings_the_ledger_before_the_worktree_goes(self):
+        p, wt, run, gate = self.ledger_in_worktree()
+        self.answer(wt, gate)
+        lines, _payload = self.resumed(p, run, "run", "--here")
+        self.assertEqual(lines[1], f"Decision ledger copied to {self.text(self.ledger(p))}")
+        self.assertEqual(self.ledger(p).read_bytes(), self.ledger(wt).read_bytes())
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        lines, payload = self.enter(p, run)
+        self.assertEqual((payload["session"], [row["id"] for row in payload["answers"]]), (P2, [gate]))
+        self.assertFalse([line for line in lines if line.startswith("Decision ledger copied")], lines)
+
+    def test_resume_run_here_replaces_an_older_ledger_and_refuses_a_diverged_one(self):
+        p, wt, run, gate = self.ledger_in_worktree()
+        self.ledger(p).parent.mkdir()
+        older = self.ledger(wt).read_bytes()
+        self.answer(wt, gate, text="Yes.")
+        yes = self.ledger(wt).read_bytes()
+        self.ledger(wt).write_bytes(older)
+        self.answer(wt, gate, text="No, later.")
+        self.ledger(p).write_bytes(yes)
+        theirs = self.ledger(wt).read_bytes()
+        self.assertIn("have diverged", self.refused(p, run, "--here")[1]["error"])
+        self.assertEqual((self.ledger(p).read_bytes(), self.ledger(wt).read_bytes()), (yes, theirs))
+        self.ledger(p).write_bytes(older)
+        self.resumed(p, run, "run", "--here")
+        self.assertEqual(self.ledger(p).read_bytes(), theirs)
+
+    def test_resume_run_here_without_the_ledger_is_refused(self):
+        p, wt, run, gate = self.ledger_in_worktree()
+        self.git(p.root, "worktree", "remove", "--force", str(wt.root))
+        self.assert_lost(p, run, [gate], ("--resume", "--here"))
 
     def test_resume_run_refusal_names_the_checkout_and_the_assumed_answers(self):
         p = self.pantry()

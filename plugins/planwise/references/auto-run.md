@@ -132,10 +132,10 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | Subcommand | Job | Exit codes |
 |---|---|---|
 | `--init` | Create the run, resolve the first session, print the preflight warnings, the line `Decisions: <value>` with the JSON key `decisions`, and the marker | 0; 1 on an open run for the plan, a plan with no open session, a plan whose open sessions are all held (`parked-gates`) or an unscaffolded first session; 2 |
-| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, and print the lines that "What `--enter` prints" names, with the JSON keys `filing`, `decisions` and `answers` | 0, also on a finished run with phase `done`; 1 with a marker on a stop, `parked-gates` included; 1 with no marker on an error such as an unfinished loop, and on the refusal `work-in-other-checkout`; 2; 4 on uncommitted paths after a backlog phase |
-| `--resume` | The manual route that puts a stopped run back into a live phase and prints the live marker. `--enter` clears a stop itself, so no turn needs it. With `--here`, it makes this checkout the one of the run | 0; 1 on a run that is not stopped, on a run stopped on `parked-gates` while each open session is still held, and on `work-in-other-checkout`; with `--here`, 1 while this checkout lacks the Master Plan of the run, while no checkout holds the run file of its loop, or when two copies of the state file or of that run file contradict each other, so that neither history is the start of the other, or while the checkout of the work has an uncommitted held path whose file here is missing or differs; 2 |
+| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, and print the lines that "What `--enter` prints" names, with the JSON keys `filing`, `decisions` and `answers` | 0, also on a finished run with phase `done`; 1 with a marker on a stop, `parked-gates` included; 1 with no marker on an error such as an unfinished loop, and on the refusals `work-in-other-checkout` and `gate-not-in-ledger`; 2; 4 on uncommitted paths after a backlog phase |
+| `--resume` | The manual route that puts a stopped run back into a live phase and prints the live marker. `--enter` clears a stop itself, so no turn needs it. With `--here`, it makes this checkout the one of the run | 0; 1 on a run that is not stopped, on a run stopped on `parked-gates` while each open session is still held, and on `work-in-other-checkout` and `gate-not-in-ledger`; with `--here`, 1 while this checkout lacks the Master Plan of the run, while no checkout holds the run file of its loop, or when two copies of the state file, of that run file or of the decision ledger contradict each other, so that neither history is the start of the other, or while the checkout of the work has an uncommitted held path whose file here is missing or differs; 2 |
 | `--admit` | Check the item caps before the author dispatch | 0; 1 on a stop |
-| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop; 1 with no marker on `parked-work-can-run`, and when the current session has no open attempt; 2 |
+| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop; 1 with no marker on `parked-work-can-run` and `gate-not-in-ledger`, and when the current session has no open attempt; 2 |
 | `--loop-candidate` | Record a candidate found during the backlog phase, an equal untaken one only once | 0; 1 outside phase `backlog` |
 | `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
 | `--status` | Print one run, or list every run, in plain lines. One run always prints the line `Checkout: <path>`, with the JSON key `checkout`. The raw recorded value is the key `record.checkout` of that JSON line. When it is set and differs from `checkout`, the recorded folder is gone or no longer holds the Master Plan | 0; 2 |
@@ -156,7 +156,7 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE`, `PARKED` or `CHECKPOINT`. 
 - **What a resume keeps.** A re-entry after a stop keeps the attempt while no `--boundary` has closed it: the same number, backlog snapshot and admitted count. The history row reads `<session> resume attempt <n>`. A checkpoint takes back the attempt that `--enter` counted and files nothing, and the resume after it adds that attempt back.
 - **The Filing line.** `--enter` prints `Filing: done` when an `--admit` row of the session follows the attempt's opening row, and `Filing: pending` otherwise. The JSON line carries `filing`. The run handler skips its filing step on `Filing: done`.
 - **A close counted once.** A `--boundary` that stops on `loop-start-failed` has already added the close to `sessions_closed` or `incomplete`. A retry with the same outcome adds 0, also after an `--enter` that resumed the attempt. A retry with another outcome takes the earlier count back and adds 1 to its own counter. `PARKED` has no counter, so a retry takes nothing back for it. The stop row's detail ends `(counted <outcome>)`, and a row without that ending counts once and moves nothing. The script reads this from the attempt's history, not from the stop record that `--enter` clears.
-- **A finished run and an error.** `--enter` on a finished run exits 0, prints the marker with phase `done` and writes nothing. Exit 1 with a marker is a stop. Exit 1 with no marker is an error or the refusal `work-in-other-checkout`. Neither one records a stop, and the hooks module's resume line covers the hand resume.
+- **A finished run and an error.** `--enter` on a finished run exits 0, prints the marker with phase `done` and writes nothing. Exit 1 with a marker is a stop. Exit 1 with no marker is an error or one of the refusals `work-in-other-checkout` and `gate-not-in-ledger`. None of them records a stop, and the hooks module's resume line covers the hand resume.
 
 `--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
 
@@ -184,7 +184,16 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE`, `PARKED` or `CHECKPOINT`. 
 | `git_baseline` | each dirty path with the digest of its bytes, as the tree stood at `--init` or when the last backlog loop started |
 | `history` | rows of `at`, `event`, `detail`, one row per writing subcommand |
 
-Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size` and `git_baseline`. A state file without a `git_baseline` counts every dirty path as new. A run whose work lies in a linked worktree, or that `--resume --here` put into this checkout, holds one more key, `checkout`, and can hold `baseline_checkout`: see "The Checkout of a Run".
+Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size` and `git_baseline`. A state file without a `git_baseline` counts every dirty path as new. A run whose work lies in a linked worktree, or that `--resume --here` put into this checkout, holds one more key, `checkout`, and can hold `baseline_checkout`: see "The Checkout of a Run". A run with a gate that waits holds the optional key `gates`: see "A Lost Ledger".
+
+### A Lost Ledger
+
+A ledger never deletes a record. So a gate that the run recorded and that no copy of the ledger holds means that the ledger is lost, or is another one. Nobody can then tell whether the user answered.
+
+- **The record.** Each stop, each `--enter` that enters a session and each `--boundary`, one with `PARKED` or `CHECKPOINT` included, writes the gates that wait into the optional state key `gates`: each open or rejected one, and each one whose answer no turn applied. An entry holds the id, the question, the blocks and, for the block `session end`, the session. The key is absent while there is none. A gate parked after the last of these calls is not in it yet. A stop never fails on the ledger: when it cannot be read, the key stays as it is.
+- **The refusal.** `--enter`, `--resume` and each `--boundary` except a `CHECKPOINT` exit 1 with the literal `gate-not-in-ledger` while no checkout holds a gate with the recorded question and blocks. The id does not decide, because a new ledger counts from `D1` again and can give the id to another question. They name each lost gate with its question and its blocks, print no marker and write nothing, so the run stays as it was.
+- **The turn.** Print the refusal and the state path, and end the turn. Never go on without the ledger, and never edit the key by hand. Only a person can bring the file back, or ask each question again with `plan_decisions.py park`, with the same question and the same blocks. The new id can be another one. After that, `/planwise run --auto-resume <run-id>` goes on with the same attempt.
+- **An older run.** A state with no `gates` key names no gate. A missing ledger then reads as empty.
 
 ---
 
@@ -207,11 +216,12 @@ What a turn does on the refusal depends on the session:
 
 - **The state file.** One that lies in another linked worktree moves to the same place in this checkout, with the line `State file moved to <path>`. One in an ordinary checkout stays there. Every later `--run` value is the state path of the new marker line.
 - **The loop run file.** No merge brings the run file of a backlog loop. When the run holds a loop, the call copies that file from the checkout of the work, with the line `Loop run file copied to <path>`, unless the copy here went further.
+- **The decision ledger.** The furthest copy of the ledger is copied to this checkout when it lies in another one, before the state file moves, with the line `Decision ledger copied to <path>`. The old copy stays. Two copies that contradict each other are refused, and nothing is written.
 - **Its refusals.** It exits 1 and writes nothing while this checkout lacks the Master Plan of the run, because the branch is not merged then. It also refuses when no checkout holds the run file of the loop, and when two copies of a file contradict each other, so that neither history is the start of the other one. It refuses too while the checkout of the work has an uncommitted held path whose file here is missing or differs, and it names each path. The held paths of an answered gate count too while their files are uncommitted there, because an answer commits nothing. Only a withdrawn gate counts no more. An uncommitted held file of a nested repository counts too, also when the project ignores the repository, and a committed one does not. When a held path covers a whole nested repository that the project does not ignore, each of its files counts. So does each held file of a repository that git cannot read, or whose own git configuration sets a key that could start a command. A held path in an ignored folder that is no repository stays unseen, so copy it by hand. No merge brings held work, because the run never commits it. Copy each named file to the same place in this checkout, or delete it here when it was deleted there. Where this checkout has a newer version of the same file, a copy would undo the newer change. Then merge the two by hand, and put the result into both places. Run the command again after that.
 
 No turn adds `--here` by itself.
 
-A recorded folder that is gone, or that no longer holds the Master Plan of the run, refuses nothing. The run then goes on in the checkout of its state file. Before you remove a worktree, merge its branch and copy its held paths to the checkout that goes on. Without the merge, that checkout still shows finished sessions as open. Without the copy, the only copy of the held work goes with the worktree.
+A recorded folder that is gone, or that no longer holds the Master Plan of the run, refuses nothing. The run then goes on in the checkout of its state file. Before you remove a worktree, merge its branch, and copy its held paths and its decision ledger to the checkout that goes on. `--resume --here` copies the ledger, and it copies no held path. Without the merge, that checkout still shows finished sessions as open. Without the copies, the only copy of the held work and of the answers goes with the worktree.
 
 This section holds for a plan chain too: `scripts/plan_chain.py` has the same key, line and refusal, and its flags `--resume` and `--here` follow the same rules.
 
@@ -226,7 +236,7 @@ PLANWISE AUTO RUN: run=<run-id> seq=<n> phase=<run|backlog|done|stopped> state=<
 ```
 
 - `--init`, `--boundary`, `--stop`, `--resume` and `--land` print it. Every stop of a live run prints it too, and so does `--enter` on a plan-complete end or a finished run.
-- The refusals `parked-work-can-run` and `work-in-other-checkout` print none, and neither does a refusal of `--init` or of `--resume`.
+- The refusals `parked-work-can-run`, `work-in-other-checkout` and `gate-not-in-ledger` print none, and neither does a refusal of `--init` or of `--resume`.
 - `seq` is the length of `history` after this call's row.
 - `state` is the absolute path of the state file, with forward slashes.
 - `--status` never prints a marker line.
@@ -277,7 +287,7 @@ The same ledger lines, item lines and keys stand in four more messages:
 
 **The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, a last verdict of FAIL, or an open or rejected gate records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item, the verdict and each loop candidate that no session filed. A parked gate withholds the land of the branch. An assumed decision never does.
 
-The script also refuses eight cases that are not stops of the run. The row `--resume` of the table in "Script Interface" names the other refusals of that subcommand:
+The script also refuses nine cases that are not stops of the run. The row `--resume` of the table in "Script Interface" names the other refusals of that subcommand:
 
 | Refusal | Literal | Subcommand and exit |
 |---|---|---|
@@ -289,6 +299,7 @@ The script also refuses eight cases that are not stops of the run. The row `--re
 | The outcome PARKED while a task of the session can run | `parked-work-can-run` | `--boundary`, exit 1, no state written |
 | Each open session of the plan is held | `parked-gates` | `--init`, exit 1, no state written |
 | The work of the run lies in another checkout | `work-in-other-checkout` | `--enter` and `--resume`, exit 1, no state written |
+| A recorded gate stands in no copy of the ledger | `gate-not-in-ledger` | `--enter`, `--resume` and `--boundary`, exit 1, no state written |
 
 `--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. A halted loop item takes the default Skip, and the run continues.
 

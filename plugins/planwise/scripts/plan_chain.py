@@ -178,8 +178,6 @@ STOP_PARKED_GATES = "parked-gates"
 STOP_REASONS = (STOP_BUILD_FAILED, STOP_CRITICAL_QUESTION, STOP_REVIEW_NEEDS_USER, STOP_OTHER, STOP_PARKED_GATES)
 # The refusal of a gate that blocks nothing in the built plan. It writes nothing, so it is no stop literal.
 REFUSE_UNPLACED_GATE = "gate-names-no-task"
-# The refusal of a chain that waits for a gate which no copy of the ledger holds. A ledger never deletes a record.
-REFUSE_LOST_GATE = "gate-not-in-ledger"
 # The line of a stop that no config served, so nothing could find the ledger.
 LEDGER_NEEDS_CONFIG = "Decision ledger not read: the config did not load"
 # The keys of the `review` record that the fix boundary reads and writes.
@@ -448,28 +446,15 @@ def ledger_refusals(state: dict, path: Path):
         yield
     except LoopExit as exc:
         error = {"ledger_error": exc.message} if exc.code == EXIT_STATE_FILE else {}
-        raise LoopExit(exc.code, exc.message, **error, stage=state["stage"], state=state_text(path))
+        raise LoopExit(exc.code, exc.message, **exc.extra, **error, stage=state["stage"], state=state_text(path))
 
 
 def check_gates_kept(config: dict, state: dict, path: Path, ids: list[str]) -> None:
-    """Refuse when a gate that the chain recorded stands in no copy of its ledger, whatever its status.
+    """Refuse when a gate that the chain recorded stands in no copy of its ledger. The rule is the one of `auto_run.py`."""
+    from auto_run import check_gates_kept as check
 
-    An answered, a rejected and a withdrawn gate keep their rows, so a missing one means that the ledger is lost
-    or is another one. A decision under the same id is no such gate. The caller has read the ledger before.
-    """
-    from plan_decisions import GATE, find_ledgers
-
-    plan = plan_of(config, state)
-    with ledger_refusals(state, path):  # the file can break after the first reading
-        ledgers = [] if plan is None else find_ledgers(config, plan)
-    known = {record["id"] for ledger in ledgers for record in ledger.data["records"] if record["kind"] == GATE}
-    lost = [gate for gate in ids if gate not in known]
-    if lost:
-        raise LoopExit(EXIT_USAGE, f"{REFUSE_LOST_GATE}: no decision ledger of the chain holds the gate {', '.join(lost)}, so "
-                                   "nobody can tell whether the user answered. Put the ledger file back, or ask each "
-                                   "question again with plan_decisions.py park. A new ledger counts from D1, so first "
-                                   "record again, in its old order, what stood before the gate",
-                       refusal=REFUSE_LOST_GATE, gates=lost, stage=state["stage"], state=state_text(path))
+    with ledger_refusals(state, path):  # the file can break after the first reading of the caller
+        check(config, plan_of(config, state), ids, "chain")
 
 
 def bring_ledger(config: dict, state: dict, path: Path) -> list[str]:

@@ -68,7 +68,7 @@ share it. Without a main checkout (a submodule, a bare repository or no git at a
 behind is open to every user. On a network mount, a file that this user may only read cannot be locked,
 and the refusal says so.
 
-`plan_chain.py --resume --here` calls `bring_ledger_here`, which copies the furthest copy to this checkout
+`--resume --here` of a run and of a chain calls `bring_ledger_here`, which copies the furthest copy to this checkout
 under the same lock. The old worktree can then go away, and the copy there stays until it does.
 
 One case stays open, when a checkout links its plans to a place outside the repository. Two checkouts
@@ -414,7 +414,8 @@ def _newest(copies: "list[Ledger]") -> "list[Ledger]":
 def find_ledgers(config: dict, plan=None, *, unreadable: "list | None" = None) -> "list[Ledger]":
     """The ledgers of one plan, or of every plan, over every checkout of the repository.
 
-    `plan` is a plan name, or the path of a Master Plan as a `Path` or as a text that ends in `.md`.
+    `plan` is a plan name, or the path of a Master Plan as a `Path` or as a text. A text is a path only when it
+    ends in the file name of a Master Plan, because the folder of a plan can have a name such as `Notes.md`.
     A plan with no ledger gives an empty list. Two entries for one plan are diverged copies.
 
     A copy that cannot be read raises `LedgerError`, which has exit code 2, because its gates are
@@ -423,7 +424,7 @@ def find_ledgers(config: dict, plan=None, *, unreadable: "list | None" = None) -
     `_link_notes` gives the note for it."""
     wanted = None
     if plan is not None:
-        is_path = isinstance(plan, Path) or plan.lower().endswith(".md")
+        is_path = isinstance(plan, Path) or plan.endswith(_MASTER_SUFFIX)
         wanted = f"{_given_path(config, str(plan)).resolve().parent.name if is_path else _checked_name(plan)}.json"
     copies: dict[str, list[Ledger]] = {}
     for checkout in _checkouts(config):

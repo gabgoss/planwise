@@ -848,9 +848,9 @@ class ChainDecisionTests(unittest.TestCase):
                 self.assertTrue(_line_of(table, f"| `{literal}` |"))
         refusals = set(re.findall(r'(?m)^REFUSE_[A-Z_]+ = "([a-z-]+)"', _script_text()))
         self.assertIn("gate-names-no-task", refusals)
-        # The checkout refusal is a constant of auto_run.py, so its literal stands here.
+        # These refusals are constants of auto_run.py, so their literals stand here.
         self.assertIn("work-in-other-checkout", _script_text())
-        spans = [f"`{refusal}`" for refusal in sorted(refusals | {"work-in-other-checkout"})]
+        spans = [f"`{refusal}`" for refusal in sorted(refusals | {"work-in-other-checkout", "gate-not-in-ledger"})]
         self.assertEqual(_missing(reference, (*spans, "`review.parked`", "`stop.gates`", "holds: plan")), [])
         for flag in ("--parked", "--plan-name"):
             with self.subTest(flag=flag):
