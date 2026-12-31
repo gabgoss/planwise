@@ -2310,8 +2310,18 @@ def test_hold_takes_every_id_that_the_plan_holds(unbuilt, rendered, abbrev):
     assert {task, f"{session}-01", f"{session}-END"} <= set(payload["dependents"])
     assert _hold(unbuilt).warnings == [f"warning: {line}" for line in graph.warnings]
     assert task in _runnable(unbuilt, session)["held"]
+    known = f"{abbrev}-S01-01"
+    lost = gate(blocks=[known, f"{abbrev}-S09-01", f"{abbrev}-S09-01-02B"])
+    park = ("park", "--plan", "Pantry", "--lost-gate", "--record-file")
+    before = unbuilt.ledger("Pantry").read_bytes()
+    code, _, payload = unbuilt.run(*park, unbuilt.file({**lost, "blocks": [known, "the ninth session"]}))
+    assert (code, "the ninth session" in payload["error"]) == (1, True), payload
+    assert unbuilt.ledger("Pantry").read_bytes() == before
+    code, _, payload = unbuilt.run(*park, unbuilt.file(lost))
+    assert (code, payload["dependents"]) == (0, [node.id for node in graph.nodes.values() if not node.complete]), payload
+    assert unbuilt.run("withdraw", "--plan", "Pantry", "--id", "D2", "--reason", "asked again")[0] == 0
     unbuilt.assume(used_by=[task])
-    code, _, payload = unbuilt.answer("--id", "D2", "--letter", "B")
+    code, _, payload = unbuilt.answer("--id", "D3", "--letter", "B")
     assert (code, payload["notes"]) == (0, [])
     assert task in payload["affected"]["not_started"]
 

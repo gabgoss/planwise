@@ -36,6 +36,11 @@ ends of sessions (`PNT-S01-02-END`) included. An entry of `blocks` that names no
 holds the whole plan. `park` refuses such an entry when the plan is built. Before that, it takes each
 entry that has the form of a task id or a session id, and refuses any other text.
 
+`park --lost-gate` is for a person who asks a question again after the ledger was lost, while the plan no
+longer holds the work in its `blocks`. It takes such an entry of a built plan too, when it has the form of an
+id. The open gate then holds all open work of the plan, and the user's `answer` releases it. So the flag alone
+releases nothing, and the record keeps the question, the blocks and the answer.
+
 An overturned decision affects the work in its `used_by` and everything behind it. `answer` and
 `list` read that work from the plan files of every checkout, and the ledger never stores it. An
 entry of `used_by` that names nothing in any of them gets a warning, which is also in `notes`.
@@ -199,10 +204,9 @@ SOURCE_KEYS = ("run", "where", "task")
 
 _ID_RE = re.compile(r"D[1-9][0-9]*")
 _RUN_ID_RE = re.compile(r"[0-9]{8}-[0-9]{6}(?:-[0-9]+)?")
-# The form of a session id and a task id, for a plan that is not built. The plan reader takes any
+# The form of a session id, for a plan that is not built. A task id adds its step. The plan reader takes any
 # abbreviation that a file name can hold. Here a space or a list sign in it marks free text.
 _SESSION_ID_RE = re.compile(r"\w[^\s,;/\\]*-S\d+-\d+")
-_TASK_ID_RE = re.compile(_SESSION_ID_RE.pattern + r"-\d+[A-Za-z]?")
 # A character that no file name holds on Windows. A colon would name a hidden stream of a file.
 _NAME_REFUSED_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _MASTER_SUFFIX = "-Master-Plan.md"
@@ -1261,22 +1265,28 @@ def read_record_file(name: str, kind: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _check_block_forms(values: dict) -> None:
+def _check_block_forms(values: dict, graph: "PlanGraph | None" = None) -> None:
     """Refuse a block that can name no work, for a plan that is not built. A built plan needs no
-    form, because its own ids decide."""
-    for block in values["blocks"]:
+    form, because its own ids decide. With the `graph` of a built plan, check only the blocks that it does
+    not hold, and take each id that starts with the abbreviation of the plan, whatever signs that has."""
+    names = {node.session.rsplit("-S", 1)[0] for node in graph.nodes.values()} if graph is not None else set()
+    session = "|".join([_SESSION_ID_RE.pattern, *(re.escape(name) + r"-S\d+-\d+" for name in sorted(names))])
+    session_id, task_id = re.compile(session), re.compile(rf"(?:{session})-\d+[A-Za-z]?")
+    for block in unknown_blocks(graph, values) if graph is not None else values["blocks"]:
         if block == BLOCK_SESSION_END:
-            if not _SESSION_ID_RE.fullmatch(values["source"]["where"]):
+            if not session_id.fullmatch(values["source"]["where"]):
                 raise _refuse(f"blocks has `{BLOCK_SESSION_END}`, so source.where must be a session id, not "
                               f"{values['source']['where']!r}")
-        elif block != BLOCK_PLAN and not any(form.fullmatch(block) for form in (_SESSION_ID_RE, _TASK_ID_RE)):
+        elif block != BLOCK_PLAN and not any(form.fullmatch(block) for form in (session_id, task_id)):
             raise _refuse(f"blocks has the entry {block!r}, which is no task id, no session id, not "
                           f"`{BLOCK_SESSION_END}` and not `{BLOCK_PLAN}`")
 
 
-def _dependents(target: Target, values: dict) -> "list[str]":
+def _dependents(target: Target, values: dict, lost: bool) -> "list[str]":
     """What a new gate holds. Refuses a block that names nothing in the plan. A plan that is not built
-    has no work to compare with, so there every block with the form of an id is taken."""
+    has no work to compare with, so there every block with the form of an id is taken. A `lost` gate, which
+    a person asks again, may name work that the plan no longer holds. It then holds the whole plan, as `_hold`
+    reads it."""
     graph = _own_graph(target.config, target.plan)
     if graph is None:
         _check_block_forms(values)
@@ -1284,9 +1294,18 @@ def _dependents(target: Target, values: dict) -> "list[str]":
                             "checked")
         return []
     unknown = unknown_blocks(graph, values)
-    if unknown:
-        raise _refuse(f"blocks names work that the plan {target.plan} does not hold: {_unknown_text(unknown, values)}")
-    return _held_by(graph, values)
+    if unknown and lost:
+        _check_block_forms(values, graph)
+        holds = ("The gate holds the whole plan until the user answers it" if _held_by(graph, values, whole=True) else
+                 "No work of the plan is open, so the gate holds nothing. A run ends with the gate open and lands nothing")
+        target.notes.append(f"note: blocks names work that the plan {target.plan} no longer holds: "
+                            f"{_unknown_text(unknown, values)}. {holds}")
+    elif unknown:
+        raise _refuse(f"blocks names work that the plan {target.plan} does not hold: {_unknown_text(unknown, values)}. "
+                      f"Correct a wrong id. When the plan dropped that work, name the block `{BLOCK_PLAN}` instead, without "
+                      "held_paths: the gate then holds the whole plan. Only a person who asks the gate of a lost ledger "
+                      "again keeps its blocks and adds --lost-gate")
+    return _held_by(graph, values, whole=bool(unknown))
 
 
 def _fallen_bases(target: Target, ledger: dict, based_on: "list[str]") -> "list[str]":
@@ -1316,13 +1335,13 @@ def _check_decisions_key(config: dict) -> None:
                   "nothing was written. Set it to recommend to record assumed decisions and gates")
 
 
-def _add_record(args, config: dict, kind: str) -> "tuple[dict, Path, str, list[str]]":
+def _add_record(args, config: dict, kind: str, *, lost: bool = False) -> "tuple[dict, Path, str, list[str]]":
     _check_decisions_key(config)
     values = read_record_file(args.record_file, kind)
     target = resolve_plan(config, args.plan)
     notes = target.notes
     if kind == GATE:
-        values["dependents"] = _dependents(target, values)
+        values["dependents"] = _dependents(target, values, lost)
     with change_ledger(target, run=(values["source"] or {}).get("run")) as (path, ledger):
         known = {record["id"] for record in ledger["records"]}
         unknown = [entry for entry in values["based_on"] if entry not in known]
@@ -1350,7 +1369,7 @@ def cmd_assume(args, config: dict) -> int:
 
 
 def cmd_park(args, config: dict) -> int:
-    record, path, plan, notes = _add_record(args, config, GATE)
+    record, path, plan, notes = _add_record(args, config, GATE, lost=args.lost_gate)
     lines = [f"{record['id']} parked: blocks {', '.join(record['blocks']) or 'nothing'}, in {state_text(path)}"]
     if record["dependents"]:
         lines.append(f"waits: {_waiting_text(record)}")
@@ -1761,9 +1780,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     for name, handler, text in (("assume", cmd_assume, "Record a settled question as an assumed decision."),
                                 ("park", cmd_park, "Record a question that only the user can answer as a gate.")):
-        command(name, handler, text).add_argument(
-            "--record-file", required=True, dest="record_file", metavar="FILE",
-            help="A JSON file with the record, or - for standard input.")
+        sub = command(name, handler, text)
+        sub.add_argument("--record-file", required=True, dest="record_file", metavar="FILE",
+                         help="A JSON file with the record, or - for standard input.")
+        if name == "park":
+            sub.add_argument("--lost-gate", action="store_true", dest="lost_gate",
+                             help="For a person who asks the question of a lost ledger again: blocks may name work "
+                                  "that the plan no longer holds. The gate holds the whole plan until its answer.")
     sub = command("list", cmd_list, "Print the records and the answers.", plan_required=False)
     sub.add_argument("--open", action="store_true", help="Only the open gates and the unreviewed decisions.")
     sub.add_argument("--json", action="store_true", help="Print the JSON line only.")

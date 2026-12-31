@@ -783,6 +783,7 @@ class ChainDecisionTests(unittest.TestCase):
         line = _line_of(_subsection(_read(CHAIN), "Settle or Park"), "- **A gate that names nothing.**")
         self.assertIsNone(_first_out_of_order(line, (
             "`gate-names-no-task`", "first park the question again with ids of the plan",
+            "or with the block `plan` when its work left the plan",
             "then retire the old gate with `plan_decisions.py withdraw`", "run the same boundary again")))
 
     def test_decisions_review_passes_only_the_ids_that_still_wait(self):

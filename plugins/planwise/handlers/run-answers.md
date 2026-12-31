@@ -176,7 +176,7 @@ Three states of a worktree decide where you go on. Test them before any write, o
 - **Apply the old record.** Run the command of item 3 directly after it, with the new id as the place. A later command then never parks the gate twice.
 - **Ask the new gate.** Ask it by Step 2, and treat its answer by the items below. After a skip it stays open, and its work waits.
 
-When `park` refuses, print the refusal. When it says that `context.auto_run_decisions` reads `stop`, no gate can be parked: ask the user in plain text how the plan changes, and name that change in the report. The old record stays unapplied.
+When the plan no longer holds a block of the record, name the block `plan` in place of its `blocks` and leave `held_paths` out. When `park` refuses for another reason, print the refusal. When it says that `context.auto_run_decisions` reads `stop`, no gate can be parked: ask the user in plain text how the plan changes, and name that change in the report. The old record stays unapplied.
 
 A confirmed decision needs no further act. In the third state, apply each answered and each rejected gate in this order. Change the files of the checkout that holds the work:
 
@@ -262,7 +262,7 @@ Print one line per record of this command: the plan, the id, and one word of `an
 
 **An answer that stays unapplied.** Step 4 can leave an answered or rejected gate, or an overturned decision, unapplied for any of its reasons. A normal `/planwise run` can miss such an answer, and build an open task on the old choice. So for each one that no turn of an open run or chain takes, tell the user to start no session of that plan before the answer is applied. Name its open tasks: the entries of `dependents` for a gate, and the groups `not_started` and `in_progress` for a decision.
 
-**A rejected gate.** In a chain before its hand-off, the next turn changes the plan, so the resume of this step covers it. In every other case the gate keeps holding its work, also after `apply`. Name what it holds in the words of Step 2, say that the plan needs a change, and give the user the two acts. First change the task files, and the gate's row when an Orchestration declares the gate. Then run this command:
+**A rejected gate.** In a chain before its hand-off, the next turn changes the plan, so the resume of this step covers it. In every other case the gate keeps holding its work, also after `apply`. Name what it holds in the words of Step 2, say that the plan needs a change, and give the user the acts. First change the task files, and the gate's row when an Orchestration declares the gate. For a run that is not ended, check whether an entry of `record.gates` in the JSON line of `--status --run <id>` has its id, its question and its blocks. With no such entry, the run did not record the gate yet, and a `withdraw` now can lead to the refusal `gate-not-in-ledger`. A live run records the gate at its next entry or boundary, so tell the user to wait for it. For a stopped run, `/planwise run --auto-resume <run id>` must run once before the command. Last, run this command:
 
 ```bash
 python -B {plugin_root}/scripts/plan_decisions.py --config {planwise_root}/config.yaml withdraw --plan {plan} --id {id} --reason "<what changed>"

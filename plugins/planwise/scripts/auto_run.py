@@ -743,7 +743,8 @@ def check_gates_kept(config: dict, plan, gates: list, whose: str, **extra) -> No
                "that was withdrawn or whose answer was applied does not count")
     raise LoopExit(EXIT_USAGE, f"{REFUSE_LOST_GATE}: no decision ledger of the {whose} holds the gate {names}, so nobody can "
                                "tell whether the user answered. Put the ledger file back, or ask each question again with "
-                               f"plan_decisions.py park. {way}",
+                               f"plan_decisions.py park. {way}. When the plan no longer holds a block, a person adds "
+                               "--lost-gate to that call and then answers the question",
                    refusal=REFUSE_LOST_GATE, gates=ids, **extra)
 
 

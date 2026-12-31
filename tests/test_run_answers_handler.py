@@ -171,6 +171,10 @@ def test_answers_a_rejection_and_what_waits():
     report = _step(6)
     rejected = _between(report, "**A rejected gate.**", "**The resume.**")
     assert any(" withdraw --plan " in line for line in _commands(rejected))
+    assert "`record.gates`" in _sentence(rejected, "has its id, its question and its blocks")
+    assert "/planwise run --auto-resume" in _sentence(rejected, "For a stopped run")
+    assert "wait" in _sentence(rejected, "A live run records the gate")
+    _in_order(rejected, "`record.gates`", "/planwise run --auto-resume", " withdraw --plan ")
     assert "say that its work can go on" in _sentence(report, "For an answered gate")
 
 
@@ -363,6 +367,8 @@ def test_answers_a_stored_answer_that_allows_nothing():
     refusal = _sentence(part, "`context.auto_run_decisions` reads `stop`")
     assert "how the plan changes" in refusal
     assert "The old record stays unapplied" in part
+    gone = _sentence(part, "the plan no longer holds a block")
+    assert "the block `plan` in place of its `blocks`" in gone and "leave `held_paths` out" in gone
 
 
 def test_answers_a_condition_beside_the_recommendation():

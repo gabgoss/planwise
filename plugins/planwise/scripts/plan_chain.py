@@ -486,7 +486,8 @@ def check_gates_placed(config: dict, state: dict, path: Path, values: dict) -> N
     if unplaced:
         named = "; ".join(f"{gate} blocks {', '.join(blocks)}" for gate, blocks in unplaced.items())
         raise LoopExit(EXIT_USAGE, f"{REFUSE_UNPLACED_GATE}: the built plan has no such task or session: {named}. "
-                                   "Park each question again with an id of the plan, and then withdraw the old gate",
+                                   "Park each question again with an id of the plan, or with the block `plan` when its "
+                                   "work left the plan, and then withdraw the old gate",
                        refusal=REFUSE_UNPLACED_GATE, gates=list(unplaced), stage=state["stage"], state=state_text(path))
 
 
