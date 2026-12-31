@@ -164,6 +164,7 @@ ever reads it as a plan file.
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import posixpath
@@ -171,7 +172,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -190,9 +191,12 @@ from backlog_loop import (
 )
 from backlog_questions import QuestionError, answer_question, unanswered_questions
 from config_loader import (
+    CONFIG_READ_ERRORS,
+    configs_at,
     get_auto_run_decisions,
     get_auto_run_land,
     get_auto_run_questions,
+    get_auto_run_session_cap,
     get_launch_config,
     get_token_saver_extension_config,
     load_config,
@@ -243,9 +247,12 @@ EXIT_UNCOMMITTED = 4
 EXECUTABLE_BIT = 0 if os.name == "nt" else stat.S_IXUSR  # the bit that git records; Windows has none
 
 PHASES = ("run", "backlog", "done", "stopped")
+# Older versions stored this number in every run that had no --max-sessions flag.
+UNFLAGGED_MAX_SESSIONS = 10
+SESSION_FLAG = "--max-sessions"
+CONFIG_SOURCE = "config"
 OUTCOMES = ("COMPLETE", "INCOMPLETE", "PARKED", "CHECKPOINT")
 CLOSING_OUTCOMES = ("COMPLETE", "INCOMPLETE", "PARKED")  # a CHECKPOINT leaves the attempt open
-DEFAULT_MAX_SESSIONS = 10
 DEFAULT_MAX_ITEMS = 20
 MAX_ITEMS_PER_SESSION = 8
 OWNER_TOKEN_PREFIX = "auto-run:"
@@ -403,6 +410,7 @@ REQUIRED_KEYS = {
     "history": list,
 }
 
+SESSION_CAP_LINE_RE = re.compile(rb"^[ \t]+auto_run_(?:session_cap|max_sessions)[ \t]*:")
 _ORCH_NAME_RE = re.compile(r"^(?P<abbrev>.+)-S(?P<sprint>\d+)-(?P<session>\d+)-Orchestration\.md$")
 _FRONTMATTER_ID_RE = re.compile(r"^id:[ \t]*[\"']?([^\"'\s]+)", re.MULTILINE)
 _STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
@@ -504,6 +512,84 @@ def add_history(state: dict, event: str, detail: str) -> None:
 
 def marker(state: dict, path: Path) -> str:
     return MARKER_FORMAT.format(run=state["run_id"], seq=state["seq"], phase=state["phase"], state=state_text(path))
+
+
+def run_config(config: dict, path: Path) -> dict:
+    """The config of the checkout that holds the run's state file: the one source of the session cap.
+
+    A run that started in the main checkout keeps its state file there while its sessions work
+    in a linked worktree, and a worktree has a config file of its own. Reading the cap beside
+    the state file gives `--init`, each `--enter` and a resume from any folder the same answer.
+    A plans folder outside the checkouts belongs to all of them, and the main checkout's config
+    then counts. A config that is not readable is an error, never a reason to read another one.
+    """
+    folder = path.resolve().parent
+    holds = folder == runs_dir_of(config).resolve()
+    if holds and folder.is_relative_to(git_root(Path(config["_project_root"]).resolve())):
+        return config
+    own = Path(config["_config_path"])
+    main_root = main_checkout_root(own.parent)
+    twins = [] if main_root is None else [main_root / own.name]
+    if not holds:
+        # The same project in the checkout that holds the state file.
+        twins.append(git_root(folder) / own.relative_to(git_root(own.parent)))
+    unreadable = None
+    for found in itertools.chain(filter(Path.is_file, twins), [] if holds else configs_above(folder)):
+        try:
+            beside = load_config(Path(__file__), config_path=found)
+        except CONFIG_READ_ERRORS as exc:
+            unreadable = unreadable or f"config.yaml cannot be read: {state_text(found)}: {' '.join(str(exc).split())}"
+            continue
+        if folder == runs_dir_of(beside).resolve():
+            return beside
+    if holds and unreadable is None:
+        return config
+    reason = unreadable or (f"no readable planwise config.yaml names {state_text(folder)}, "
+                            "which holds the run's state file")
+    raise LoopExit(EXIT_USAGE, f"{reason}. Repair it, or add {SESSION_FLAG} <n> to set the session cap of this run")
+
+
+def configs_above(folder: Path) -> Iterator[Path]:
+    """Every planwise config of each level from `folder` up to the checkout root, nearest first.
+
+    A plan folder or a sample folder can hold a config too, so the first one need not be the project's.
+    """
+    for level in (folder, *folder.parents):
+        yield from configs_at(level)
+        if (level / ".git").exists():
+            return
+
+
+def session_cap(config: dict, state: dict, path: Path) -> tuple[int | None, str]:
+    """The session cap that applies now, None for no cap, and the setting it comes from.
+
+    A number that `--max-sessions` gave holds for this run. Without one the run follows
+    its run_config, which is read again on each call, so a changed key frees a run that
+    stopped at the cap. A state file of an older version names no
+    source: any number but its default came from the flag there.
+    """
+    caps = state["caps"]
+    fixed = caps.get("max_sessions")
+    unnamed = "source" not in caps and fixed not in (None, UNFLAGGED_MAX_SESSIONS)
+    if caps.get("source") == SESSION_FLAG or unnamed:
+        return fixed, SESSION_FLAG
+    cap = get_auto_run_session_cap(run_config(config, path))
+    return cap, "context.auto_run_session_cap" if cap is None else "context.auto_run_max_sessions"
+
+
+def session_cap_detail(config: dict, path: Path, entered: int, cap: int, source: str) -> str:
+    """The detail of a session-cap stop: the cap, its source, how to raise it, and the file read."""
+    if source == SESSION_FLAG:
+        how = f"add {SESSION_FLAG} <n> to the resume command"
+    else:
+        file = state_text(run_config(config, path)["_config_path"])
+        how = f"raise that key or set context.auto_run_session_cap to off in {file}, then resume"
+    return f"{entered} sessions entered, cap {cap} from {source}; to go on, {how}"
+
+
+def require_session_flag(args) -> None:
+    if args.max_sessions is not None and args.max_sessions < 1:
+        raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1")
 
 
 def resume_command(state: dict) -> str:
@@ -1125,14 +1211,16 @@ def worked_elsewhere(config: dict, state: dict, path: Path) -> bool:
 
 
 def take_baseline(config: dict, state: dict, path: Path) -> None:
-    """Take `git_baseline` in this checkout. Name its folder, except an ordinary checkout that holds the state file.
+    """Take `git_baseline` and `config_baseline` in this checkout, and name its folder.
 
-    When git cannot run, the baseline and its folder stay as they are.
+    An ordinary checkout that holds the state file is not named. When git cannot run, all three keys stay
+    as they are.
     """
     baseline = dirty_baseline(config)
     if baseline is None:
         return
     state["git_baseline"] = baseline
+    state["config_baseline"] = config_digest(config)
     own = Path(config["_project_root"])
     if same_folder(own, home_folder(config, path)) and main_checkout_root(own) is None:
         state.pop("baseline_checkout", None)
@@ -1152,6 +1240,7 @@ def renew_baseline(config: dict, state: dict, path: Path, *, moved: bool = False
     if not (moved or gone):
         return False
     state["git_baseline"] = {}  # without git, no path of the other folder may count here
+    state["config_baseline"] = None
     take_baseline(config, state, path)
     return True
 
@@ -1435,6 +1524,38 @@ def repository_root(config: dict) -> Path:
 def git_root(project: Path) -> Path:
     """`repository_root` for any project folder."""
     return next((folder for folder in (project, *project.parents) if (folder / ".git").exists()), project)
+
+
+def cap_free_digest(data: bytes) -> str:
+    """The digest of a config.yaml without its two session-cap lines and without its line endings."""
+    kept = [line for line in data.splitlines() if not SESSION_CAP_LINE_RE.match(line)]
+    return hashlib.sha256(b"\n".join(kept)).hexdigest()
+
+
+def config_digest(config: dict) -> str | None:
+    try:
+        return cap_free_digest(Path(config["_config_path"]).read_bytes())
+    except OSError:
+        return None
+
+
+def only_the_cap_changed(config: dict, state: dict, own: str) -> bool:
+    """True when config.yaml, `own` for git, differs in its session-cap lines only, from its commit or, when it was
+    dirty at the baseline already, from its text at that time.
+
+    A person may change the session cap while a run goes on, and the run must not commit that. Any
+    other change of the file counts, because a backlog item may have made it.
+    """
+    now = config_digest(config)
+    if now is None:
+        return False
+    if own in (state.get("git_baseline") or {}) and now == state.get("config_baseline"):
+        return True
+    try:
+        committed = run_git(repository_root(config), "show", f"HEAD:{own}", text=False)
+    except GitUnavailable:
+        return False
+    return committed.returncode == 0 and now == cap_free_digest(committed.stdout)
 
 
 def run_file_prefixes(config: dict) -> tuple[str, ...]:
@@ -2016,6 +2137,22 @@ def in_baseline(config: dict, baseline: dict, rel: str) -> bool:
     return stored == path_digest(config, rel) or (blind and stored == "absent")
 
 
+def cap_edit_path(config: dict, state: dict, path: Path, dirty: list[str]) -> str | None:
+    """The path of config.yaml in `dirty` when only the session cap changed there, else None.
+
+    Only the config that the run reads its cap from counts, because a person changes the cap there.
+    The same change in the config of another checkout is a backlog item's.
+    """
+    try:
+        if not dirty or run_config(config, path)["_config_path"] != config["_config_path"]:
+            return None
+    except LoopExit:  # no cap can be read, so nothing shows that the change is a person's
+        return None
+    # git names each path from the repository root, and a project can be a folder below it.
+    own = os.path.relpath(Path(config["_config_path"]).resolve(), repository_root(config)).replace(os.sep, "/")
+    return own if own in dirty and only_the_cap_changed(config, state, own) else None
+
+
 def require_master(config: dict, state: dict) -> Path:
     """The run's Master Plan; a missing file is a stop, never a finished plan."""
     master = project_path(config, state["plan"])
@@ -2137,8 +2274,9 @@ def cmd_init(args, config: dict) -> int:
         raise LoopExit(EXIT_USAGE, f"{STOP_PLAN_COMPLETE}: {plan} has no open session", refusal=STOP_PLAN_COMPLETE)
     if head.startswith("NEXT_UNSCAFFOLDED:"):
         raise LoopExit(EXIT_USAGE, f"{STOP_NEXT_UNSCAFFOLDED}: {head}", refusal=STOP_NEXT_UNSCAFFOLDED)
-    if args.max_sessions < 1 or args.max_items < 0:
-        raise LoopExit(EXIT_USAGE, "--max-sessions must be at least 1 and --max-items at least 0")
+    require_session_flag(args)
+    if args.max_items < 0:
+        raise LoopExit(EXIT_USAGE, "--max-items must be at least 0")
 
     warnings: list[str] = []
     notes: list[str] = []
@@ -2159,6 +2297,12 @@ def cmd_init(args, config: dict) -> int:
 
     size = built_plan_size(config, master)
     runs_dir = runs_dir_of(config)
+    # Before the run file exists: a cap that cannot be read must leave no run behind.
+    caps = {"max_sessions": args.max_sessions, "max_items": args.max_items,
+            "source": CONFIG_SOURCE if args.max_sessions is None else SESSION_FLAG}
+    cap, cap_source = session_cap(config, {"caps": caps}, runs_dir / "new.json")
+    # An older version reads this number and knows no source, so it is a number in every run.
+    caps["max_sessions"] = cap or UNFLAGGED_MAX_SESSIONS
     runs_dir.mkdir(parents=True, exist_ok=True)
     run_id, path = allocate_run_path(runs_dir)
     state = {
@@ -2170,7 +2314,7 @@ def cmd_init(args, config: dict) -> int:
         "ended": None,
         "phase": "run",
         "seq": 0,
-        "caps": {"max_sessions": args.max_sessions, "max_items": args.max_items},
+        "caps": caps,
         "counters": {"sessions_closed": 0, "items_filed": 0, "items_closed": 0},
         "current": {"session": None, "orchestration": None, "owner_token": None, "next": head},
         "sessions": {},
@@ -2178,6 +2322,7 @@ def cmd_init(args, config: dict) -> int:
         "loop_candidates": [],
         "stop": None,
         "git_baseline": {},
+        "config_baseline": None,
         "history": [],
     }
     add_history(state, "init", head)
@@ -2194,6 +2339,7 @@ def cmd_init(args, config: dict) -> int:
     questions_setting = get_auto_run_questions(config)
     decisions_setting = get_auto_run_decisions(config)
     lines = [f"Auto run {run_id} for {plan}", *resolved, *held_notes, *warnings, *notes,
+             f"Session cap: {'off' if cap is None else cap} ({cap_source})",
              f"Land at done: context.auto_run_land is {land_setting}",
              f"Unattended questions: {questions_setting}",
              f"Decisions: {decisions_setting}",
@@ -2202,7 +2348,8 @@ def cmd_init(args, config: dict) -> int:
              marker(state, path)]
     emit(lines, {**base_payload(state, path), "next": head, "warnings": warnings, "settings_read": settings_read,
                  "notes": notes, "prompts_denied": bool(args.prompts_denied), "auto_run_land": land_setting,
-                 "questions": questions_setting, "decisions": decisions_setting, "plan_size": size})
+                 "questions": questions_setting, "decisions": decisions_setting, "plan_size": size,
+                 "session_cap": cap, "session_cap_source": cap_source})
     return EXIT_OK
 
 
@@ -2233,6 +2380,7 @@ def reconcile_loop(config: dict, state: dict) -> list[str]:
 
 
 def cmd_enter(args, config: dict) -> int:
+    require_session_flag(args)
     path, state = open_state(config, args.run, load_state)
     if state["phase"] == "done":
         # A finished run is the normal end, not a stop: exit 0 on the done marker, write nothing.
@@ -2241,7 +2389,8 @@ def cmd_enter(args, config: dict) -> int:
               *waiting, marker(state, path)],
              {**base_payload(state, path), "stop": (state.get("stop") or {}).get("reason"), **values})
         return EXIT_OK
-    check_checkout(config, state, path, repeat=f"auto_run.py --enter --run {state['run_id']}")
+    flag = "" if args.max_sessions is None else f" {SESSION_FLAG} {args.max_sessions}"
+    check_checkout(config, state, path, repeat=f"auto_run.py --enter --run {state['run_id']}{flag}")
     check_run_gates(config, state, path)
     held_paths = held_paths_of(config, state)
     renewed = renew_baseline(config, state, path)
@@ -2251,6 +2400,9 @@ def cmd_enter(args, config: dict) -> int:
     # A run stopped during its backlog phase still holds the loop: reconcile it first.
     if state["phase"] == "backlog" or state["current"].get("loop_run"):
         dirty = new_dirty_paths(config, state, held=held_paths)
+        cap_edit = cap_edit_path(config, state, path, dirty)
+        if cap_edit:
+            dirty.remove(cap_edit)
         if dirty:
             lines = [f"{REFUSE_UNCOMMITTED}: commit the backlog phase's changes, then run --enter again",
                      *map(path_line, dirty),
@@ -2263,16 +2415,23 @@ def cmd_enter(args, config: dict) -> int:
             if renewed and "loop_state" in exc.extra:  # the loop has not ended, and it goes on from here
                 # Without this save, the next --enter would take a later baseline and miss what the loop leaves.
                 saved = load_state(path)
-                saved.pop("baseline_checkout", None)
-                saved.update((key, state[key]) for key in ("git_baseline", "baseline_checkout") if key in state)
+                keys = ("git_baseline", "baseline_checkout", "config_baseline")
+                for key in keys:
+                    saved.pop(key, None)
+                saved.update((key, state[key]) for key in keys if key in state)
                 save_state(path, saved)
             raise
+        if cap_edit:
+            notes.append(f"{cap_edit}: only the session cap changed, so the run leaves the change uncommitted")
     notes += held_path_lines(config, held_paths)
     if state["phase"] == "stopped":
         notes.append(f"resuming after stop {(state.get('stop') or {}).get('reason')}")
         state["stop"] = None
         state["ended"] = None
     state["phase"] = "run"
+    if args.max_sessions is not None:
+        state["caps"].update(max_sessions=args.max_sessions, source=SESSION_FLAG)
+        notes.append(f"Session cap: {args.max_sessions} (--max-sessions)")
     # An open attempt of the current session resumes before the resolver runs: the closeout
     # may already have marked the plan row COMPLETE, and the attempt's items are not yet filed.
     open_session = state["current"].get("session")
@@ -2319,9 +2478,15 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_NEXT_UNSCAFFOLDED, head)
         session = session_id_of(orchestration) or orchestration.stem
         resume = session in state["sessions"]
-        if not resume and len(state["sessions"]) >= state["caps"]["max_sessions"]:
-            raise AutoRunStop(STOP_SESSION_CAP, f"{len(state['sessions'])} sessions entered, cap "
-                                                f"{state['caps']['max_sessions']}")
+        # A session that the run already entered is no new one, so no cap applies and none is read.
+        cap, cap_source = (None, "") if resume else session_cap(config, state, path)
+        if not resume and "source" not in state["caps"] and state["caps"].get("max_sessions") != cap:
+            notes.append(f"Session cap: {'off' if cap is None else cap} ({cap_source}). This run file of an older "
+                         f"version holds {state['caps'].get('max_sessions')}, its default. "
+                         f"{SESSION_FLAG} <n> on the resume command sets another cap")
+        if cap is not None and len(state["sessions"]) >= cap:
+            raise AutoRunStop(STOP_SESSION_CAP, session_cap_detail(
+                config, path, len(state["sessions"]), cap, cap_source))
     except AutoRunStop as stop:
         stop.notes = plan_notes
         return refuse(state, path, "enter", stop, config=config)
@@ -2924,12 +3089,17 @@ def cmd_resume(args, config: dict) -> int:
     return EXIT_OK
 
 
-def status_lines(state: dict, path: Path, *, checkout: str) -> list[str]:
+def status_lines(config: dict, state: dict, path: Path, *, checkout: str) -> list[str]:
     counters = state["counters"]
+    try:
+        cap, _source = session_cap(config, state, path)
+        shown = "with no cap" if cap is None else f"of {cap}"
+    except LoopExit as exc:
+        shown = f"with an unknown cap ({exc.message})"
     lines = [
         f"Auto run {state['run_id']}: phase {state['phase']}, seq {state['seq']}, plan {state['plan']}",
         (
-            f"sessions entered {len(state['sessions'])} of {state['caps']['max_sessions']} "
+            f"sessions entered {len(state['sessions'])} {shown} "
             f"(closed {counters['sessions_closed']}), "
             f"items filed {counters['items_filed']} of {state['caps']['max_items']}, "
             f"items closed {counters['items_closed']}"
@@ -2947,7 +3117,7 @@ def cmd_status(args, config: dict) -> int:
     if args.run:
         path, state = open_state(config, args.run, load_state)
         checkout = work_checkout(config, state, path)
-        emit(status_lines(state, path, checkout=checkout),
+        emit(status_lines(config, state, path, checkout=checkout),
              {**base_payload(state, path), "checkout": checkout, "record": state})
         return EXIT_OK
     overviews, lines = [], []
@@ -3144,8 +3314,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="With --resume: the branch of the work is merged into this checkout, so the run moves "
                              "here, with its state file and its loop run file.")
     parser.add_argument("--plan", default=None, help="With --init: the Master Plan file.")
-    parser.add_argument("--max-sessions", type=int, default=DEFAULT_MAX_SESSIONS, dest="max_sessions",
-                        help=f"With --init: the session cap (default {DEFAULT_MAX_SESSIONS}).")
+    parser.add_argument("--max-sessions", type=int, default=None, dest="max_sessions",
+                        help="With --init or --enter: the session cap of this run. Without it, the run follows "
+                             "context.auto_run_session_cap and context.auto_run_max_sessions.")
     parser.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS, dest="max_items",
                         help=f"With --init: the filed-item cap (default {DEFAULT_MAX_ITEMS}).")
     parser.add_argument("--prompts-denied", action="store_true", dest="prompts_denied",

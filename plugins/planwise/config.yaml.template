@@ -133,6 +133,19 @@ context:
   # An absent key reads as recommend. An unknown or an empty value reads as
   # stop, so a typo never decides anything. /planwise doctor reports it.
   auto_run_decisions: recommend
+  # How many plan sessions one auto run may enter before it stops.
+  # auto_run_session_cap: on = the run stops at auto_run_max_sessions.
+  # off = no limit on the sessions. A value that is neither on nor off
+  # reads as on, so a typo never removes the limit.
+  # auto_run_max_sessions: a whole number, 1 or more. Any other value reads
+  # as 10.
+  # The run reads both keys again at each session, so a change also applies
+  # to a run that stopped at the cap: change the key, then resume the run.
+  # The run reads the config.yaml of the checkout it started in, also while
+  # its sessions work in a git worktree. The stop message names the file.
+  # --max-sessions <n> on the command line sets the cap of one run instead.
+  auto_run_session_cap: on
+  auto_run_max_sessions: 10
   # Whether a finished plan gets a release review. on = when the last open
   # session of a plan closes, an agent that never saw the plan compares the
   # original requirements with the diff, and gives one verdict per

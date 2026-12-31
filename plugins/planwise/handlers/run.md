@@ -92,7 +92,7 @@ The annotations are inert during ordinary interactive runs — they guide Auto M
 Parse `$ARGUMENTS` to identify the orchestration file:
 - `$1` or `@file` syntax -- path to an orchestration file, a Master Plan, or one task file (a file with a `**Task ID:**` line). A task file runs that one task, and Step 0.2 item 6 says which orchestration the other items read.
 - `--resume` -- optional flag. Recorded for Step 1.3; it changes nothing in Phase 0.
-- In an auto run (`--auto-run`, or `--auto-resume <run-id>`; with `--auto-run`, optional `--max-sessions <n>` and `--max-items <n>`): before Step 0.2, follow `handlers/run-Part-2-AutoRun.md` heading "Start Turn" for `--auto-run` or heading "Entry" for `--auto-resume`.
+- In an auto run (`--auto-run`, or `--auto-resume <run-id>`; with either, optional `--max-sessions <n>`; with `--auto-run`, optional `--max-items <n>`): before Step 0.2, follow `handlers/run-Part-2-AutoRun.md` heading "Start Turn" for `--auto-run` or heading "Entry" for `--auto-resume`.
 
 <!-- AUTO-MODE: critical -->
 If no argument provided, ask the user:

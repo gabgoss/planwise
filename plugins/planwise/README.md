@@ -243,6 +243,7 @@ A [plan chain](#plan-chain) ends by starting the [auto run](#auto-run), with no 
 
 ```
 /planwise run @path/to/Orchestration.md --auto-run [--max-sessions N] [--max-items N]
+/planwise run --auto-resume <run-id> [--max-sessions N]
 ```
 
 To run it unattended, launch it in the background. The settings file holds `{"permissions": {"denyInsteadOfPrompting": true}}`, so the host denies any prompt instead of waiting for an answer:
@@ -253,7 +254,8 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 
 The start turn prints this line with `context.launch_model` and `context.launch_effort` filled in.
 
-- **Caps.** `--max-sessions` defaults to 10 sessions. `--max-items` defaults to 20 filed items. The run stops when it reaches either cap.
+- **Caps.** The run stops after `context.auto_run_max_sessions` sessions, 10 by default. Set `context.auto_run_session_cap` to `off` to remove that limit. `--max-items` defaults to 20 filed items, and the run stops there too.
+- **Going on after the session cap.** Change either key and resume the run, because the run reads both keys again at each session. The run reads the `config.yaml` of the checkout it started in, and the stop message names the file. `--max-sessions N` sets the cap of one run, at the start or on a resume, and overrides the keys for that run.
 - **What a session files.** Each session records the bugs and deterministic errors it finds as candidates. At close it files them as backlog items. The last session of the plan also files the gaps of the release review. The backlog loop then works through the filed items before the next session starts. A transient error is retried and reported only.
 - **No questions wait.** A question with a documented default takes that default. The run settles every other question by its own recommendation, or parks it when only you can settle it. It then goes on with the work that does not depend on the answer. `/planwise run --answer` asks you what is parked, and lets you overturn a decision. Set `context.auto_run_decisions` to `stop` to stop the run at such a question instead.
 - **Stop and resume.** A stop prints the state file path and the resume command. Run `/planwise run --auto-resume <run-id>` to continue. When the stop also prints a `Checkout:` line, type the command in the folder that the line names, because the work of the run lies there. `references/auto-run.md` heading "The Checkout of a Run" says why.
@@ -719,6 +721,8 @@ After running `/planwise init`, your settings live in `planwise/config.yaml`. He
 | `context.auto_run_land` | Whether an [auto run](#auto-run) that completes its plan pushes its branch onto `origin`'s default branch. `on` pushes, as a fast-forward only. `off` pushes nothing. Any other value reads as `off` | `on` |
 | `context.auto_run_questions` | What an [auto run](#auto-run) does with a filed item that holds an unanswered question. `leave-open` files the item with the question open, and the backlog loop excludes it. `stop` ends the run at the boundary with the stop `unanswered-question`. `assume` answers each question that names a recommended option, marked `Assumed:`, and never answers an item from a refused tool call. Any other value reads as `leave-open` | `leave-open` |
 | `context.auto_run_decisions` | How an unattended [plan chain](#plan-chain) or [auto run](#auto-run) treats a question of its own. `recommend` takes the recommended option and records it as an assumed decision, and it parks a question that only you can settle. `/planwise run --answer` shows you both. `stop` stops the run or the chain at every question with no documented default. An absent key reads as `recommend`, and any other value reads as `stop` | `recommend` |
+| `context.auto_run_session_cap` | Whether an [auto run](#auto-run) has a limit on its plan sessions. `on` stops the run at `context.auto_run_max_sessions`. `off` sets no limit. Any other value reads as `on` | `on` |
+| `context.auto_run_max_sessions` | The number of plan sessions after which an [auto run](#auto-run) stops, as a whole number. A value that is no number or is below 1 reads as `10` | `10` |
 | `context.release_review` | Whether a finished plan gets a release review: an agent that never saw the plan compares the original requirements with the diff and gives one verdict per requirement. `off` skips it, and the session summary records the skip. Any other value reads as `on` | `on` |
 | `plan_names.folder_max`, `plan_names.file_max`, `plan_names.path_max` | Length caps, in characters, for the names `/planwise plan` generates: a sprint or session folder, a task file, and any generated path from the project root. The plan writer cuts an over-cap Name on a word boundary and refuses a plan whose path is still over `path_max` | `40`, `80`, `160` |
 | `upgrade.customization_handoff` | How upgrade hands off files you've customised (see [§10](#10-planwise-upgrade)) | `report+relocate` |
