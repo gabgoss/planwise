@@ -346,9 +346,12 @@ def run_config(config: dict, path: Path) -> dict:
         return config
     own = Path(config["_config_path"])
     main_root = main_checkout_root(own.parent)
-    main = None if main_root is None else main_root / own.name
+    twins = [] if main_root is None else [main_root / own.name]
+    if not holds:
+        # The same project in the checkout that holds the state file.
+        twins.append(checkout_root(folder) / own.relative_to(checkout_root(own.parent)))
     unreadable = None
-    for found in itertools.chain([main] if main and main.is_file() else [], [] if holds else configs_above(folder)):
+    for found in itertools.chain(filter(Path.is_file, twins), [] if holds else configs_above(folder)):
         try:
             beside = load_config(Path(__file__), config_path=found)
         except CONFIG_READ_ERRORS as exc:
@@ -718,8 +721,9 @@ def config_digest(config: dict) -> str | None:
         return None
 
 
-def only_the_cap_changed(config: dict, state: dict) -> bool:
-    """True when config.yaml differs in its session-cap lines only, from the baseline or from its commit.
+def only_the_cap_changed(config: dict, state: dict, dirty_then: bool) -> bool:
+    """True when config.yaml differs in its session-cap lines only, from its commit or, when it was
+    dirty at the baseline already (`dirty_then`), from its text at that time.
 
     A person may change the session cap while a run goes on, and the run must not commit that. Any
     other change of the file counts, because a backlog item may have made it.
@@ -727,7 +731,7 @@ def only_the_cap_changed(config: dict, state: dict) -> bool:
     now = config_digest(config)
     if now is None:
         return False
-    if now == state.get("config_baseline"):
+    if dirty_then and now == state.get("config_baseline"):
         return True
     committed = git_in_project(config, "show", f"HEAD:./{rel_text(config, Path(config['_config_path']))}")
     return committed.returncode == 0 and now == cap_free_digest(committed.stdout.encode("utf-8"))
@@ -763,7 +767,7 @@ def new_dirty_paths(config: dict, state: dict) -> list[str]:
         # git names each path from the repository root, and a project can be a folder below it.
         prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip()
         own_config = prefix + rel_text(config, Path(config["_config_path"]))
-        if own_config in changed and only_the_cap_changed(config, state):
+        if own_config in changed and only_the_cap_changed(config, state, own_config in baseline):
             changed.remove(own_config)
     return changed
 

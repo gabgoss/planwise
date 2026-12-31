@@ -1495,6 +1495,19 @@ class SessionCapTests(_AutoRunBase):
         found = auto_run.run_config(loaded, other / "docs" / "Plan-Runs" / "x.json")
         self.assertEqual(found["_config_path"], (other / "planwise" / "config.yaml").resolve())
 
+    def test_a_run_of_another_checkout_with_its_plans_outside_the_project_folder(self):
+        configs = []
+        for name, number in (("first", 3), ("second", 5)):
+            (self.tmp / name / ".git").mkdir(parents=True)
+            config = self.tmp / name / "app" / "planwise" / "config.yaml"
+            config.parent.mkdir(parents=True)
+            config.write_text(f"project:\n  name: App\n  plans_dir: ../../plans\ncontext:\n"
+                              f"  auto_run_max_sessions: {number}\n", encoding="utf-8")
+            configs.append(config_loader.load_config(config_path=config))
+        run_file = self.tmp / "first" / "plans" / "Plan-Runs" / "x.json"
+        found = auto_run.run_config(configs[1], run_file)
+        self.assertEqual(found["_config_path"], configs[0]["_config_path"])
+
     def test_a_run_that_started_in_a_linked_worktree_follows_the_config_there(self):
         self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
         self.p.two_session_plan()
@@ -1593,6 +1606,16 @@ class SessionCapTests(_AutoRunBase):
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n  auto_run_session_cap: off\n")
         self.assertEqual(auto_run.new_dirty_paths(config, state), [])
         self.p.write_config(LAND_KEY_OFF + "  launch_effort: low\n  auto_run_session_cap: off\n")
+        self.assertEqual(auto_run.new_dirty_paths(config, state), ["planwise/config.yaml"])
+
+    def test_a_config_put_back_to_its_text_before_a_commit_of_the_loop_is_listed(self):
+        self.p.write_config(LAND_KEY_OFF)
+        self.p.git_commit_all()
+        config = config_loader.load_config(config_path=self.p.config_path)
+        state = {"git_baseline": auto_run.dirty_baseline(config), "config_baseline": auto_run.config_digest(config)}
+        self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n")
+        self.p.git_commit_all()
+        self.p.write_config(LAND_KEY_OFF)
         self.assertEqual(auto_run.new_dirty_paths(config, state), ["planwise/config.yaml"])
 
     def test_a_flag_below_one_is_refused_with_no_write(self):
