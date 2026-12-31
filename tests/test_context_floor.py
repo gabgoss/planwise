@@ -26,8 +26,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent / "plugins" / "planwise"
 # every merge. Say why a floor moved in the commit message. `tools/repin_floor.py`
 # measures the floors and writes these three numbers.
 PLAN_FLOOR_PIN = 63682
-RUN_FLOOR_PIN = 89323
-BACKLOG_FLOOR_PIN = 55515
+RUN_FLOOR_PIN = 99307
+BACKLOG_FLOOR_PIN = 56114
 
 REPIN_HINT = "Cut the text, or re-pin from the plugin repo root: python -B tools/repin_floor.py"
 MAX_LINE_LENGTH = 200

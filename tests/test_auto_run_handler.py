@@ -1,10 +1,10 @@
 """Text-pin tests for the auto-run text of the handlers, the status-block contract and the agents.
 
-`handlers/run.md` holds eleven one-line hooks that name `handlers/run-Part-2-AutoRun.md`.
+`handlers/run.md` holds fourteen one-line hooks that name `handlers/run-Part-2-AutoRun.md`.
 Every hook must carry its flag condition, so a normal run never reads the Part. These
-tests pin the eleven hooks, the Part's site table and outcomes, the three auto-run rules of
-the backlog loop Part, the `CANDIDATE:` bullet contract and the provenance rule, so a
-later edit cannot silently drop one.
+tests pin the fourteen hooks, the Part's site table and outcomes, the hold on a commit of
+session work, the three auto-run rules of the backlog loop Part, the `CANDIDATE:` bullet
+contract and the provenance rule, so a later edit cannot silently drop one.
 
 The plugin root comes from one module-level constant. The environment variable
 PLANWISE_AUTO_RUN_HANDLER_ROOT overrides it, which lets a proof run point the tests at a
@@ -15,6 +15,8 @@ Run with:  python -m pytest tests/test_auto_run_handler.py -q
 
 import os
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -32,22 +34,33 @@ TASK_RUNNER = PLUGIN / "agents" / "task-runner.md"
 BACKLOG_AUTHOR = PLUGIN / "agents" / "backlog-author.md"
 CREATION_PROCESS = PLUGIN / "references" / "backlog-creation-process.md"
 AUTO_RUN_SCRIPT = PLUGIN / "scripts" / "auto_run.py"
+DECISIONS_SCRIPT = PLUGIN / "scripts" / "plan_decisions.py"
 AUTO_RUN_REFERENCE = PLUGIN / "references" / "auto-run.md"
 SKILL = PLUGIN / "skills" / "planwise" / "SKILL.md"
+RECOVERY_TEMPLATE = PLUGIN / "templates" / "recovery.md"
+CONFIRM_REFERENCE = PLUGIN / "references" / "read-confirm-act-protocol.md"
+CLAIM_EXPIRY_REFERENCE = PLUGIN / "references" / "dispatch-preflight-claim-expiry.md"
+EXECUTION_PROTOCOL = PLUGIN / "references" / "session-execution-protocol.md"
+PLANNING_PROTOCOL = PLUGIN / "references" / "session-planning-protocol.md"
+RELEASE_REVIEW = PLUGIN / "references" / "release-review.md"
+MODE_POLICY = PLUGIN / "references" / "auto-mode-policy.md"
 
 PART_FILE_NAME = "run-Part-2-AutoRun.md"
 
-# The eleven hook sites of handlers/run.md, in document order:
+# The fourteen hook sites of handlers/run.md, in document order:
 # (name the Part's site table holds, heading pattern that opens the site in run.md).
 # The tables are copied here once and never read from a design file at test time.
 HOOK_SITES = (
     ("Step 0.1 Parse Arguments", r"^### Step 0\.1: Parse Arguments"),
     ("Step 1.1g Live-Orchestrator Check", r"^### Step 1\.1g: LIVE-ORCHESTRATOR CHECK"),
+    ("Step 1.2a Structural Finding", r"^#### Step 1\.2a: Structural Finding"),
     ("Step 1.3 ACT", r"^### Step 1\.3: ACT"),
+    ("Step 3.1 Pre-Task Setup", r"^### Step 3\.1: Pre-Task Setup"),
     ("Step 3.2a Handle Permission Denial", r"^### Step 3\.2a: Handle Permission Denial"),
     ("Step 3.3 Post-Task Update", r"^### Step 3\.3: Post-Task Update"),
     ("Step 3.4 Handle Task Failure", r"^### Step 3\.4: Handle Task Failure"),
     ("Step 3.5 Session-Length Checkpoint", r"^### Step 3\.5: Session-Length Checkpoint"),
+    ("The session-end gate, before Step 4.0", r"^\*\*Session-end gate\.\*\*"),
     ("Step 4.2.1 Release Review", r"^### Step 4\.2\.1: Release Review"),
     (
         "The filing step, after Step 4.2 and before Step 4.3",
@@ -57,13 +70,14 @@ HOOK_SITES = (
     ("Step 4.6 Output Completion", r"^### Step 4\.6: Output Completion"),
 )
 
-OUTCOMES = ("COMPLETE", "INCOMPLETE", "CHECKPOINT")
+OUTCOMES = ("COMPLETE", "INCOMPLETE", "PARKED", "CHECKPOINT")
 STOP_REASONS = ("critical-question", "push-refused", "other")
 
-# The eight subcommands of auto_run.py. The Part names all eight.
+# The nine subcommands of auto_run.py. The Part names all nine.
 SUBCOMMANDS = (
     "--init",
     "--enter",
+    "--resume",
     "--admit",
     "--boundary",
     "--loop-candidate",
@@ -114,7 +128,7 @@ class RunHandlerHookTests(unittest.TestCase):
     def test_every_hook_line_carries_its_flag_condition(self):
         lines = _lines(RUN_HANDLER)
         hooks = _hook_line_indexes(lines)
-        self.assertEqual(len(hooks), 11, "run.md must name the Part on exactly 11 lines")
+        self.assertEqual(len(hooks), 14, "run.md must name the Part on exactly 14 lines")
         for index in hooks:
             with self.subTest(line_text=lines[index][:80]):
                 window = lines[index].lower() + " " + (lines[index - 1].lower() if index else "")
@@ -150,7 +164,7 @@ class AutoRunPartTests(unittest.TestCase):
                     f"site row {name!r} is missing from the Part",
                 )
 
-    def test_part_holds_the_three_outcomes(self):
+    def test_part_holds_the_four_outcomes(self):
         text = _read(AUTO_RUN_PART)
         for outcome in OUTCOMES:
             with self.subTest(outcome=outcome):
@@ -257,7 +271,7 @@ class AutoRunPartFlowTests(unittest.TestCase):
 
     def test_subcommand_table_has_no_semicolon(self):
         rows = [line for line in _lines(AUTO_RUN_PART) if re.match(r"^\| `--[a-z-]+` \|", line)]
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(len(rows), 8)
         for row in rows:
             with self.subTest(row=row[:20]):
                 self.assertNotIn(";", row)
@@ -294,6 +308,538 @@ class AutoRunPartTransitionTests(unittest.TestCase):
         for flag in LOOP_CANDIDATE_FLAGS:
             with self.subTest(flag=flag):
                 self.assertIn(f"`{flag}", body, f"the Capture heading does not name the --loop-candidate flag {flag}")
+
+
+# The key-dependent sites of the Part: (start of the site cell, the whole `stop` cell).
+# Each `stop` cell keeps the effect that the site had before the key existed.
+_STOP_OTHER = "Stop (`--stop --reason other`)"
+_CANDIDATE = "Candidate, then continue with independent tasks"
+DECISION_SITES = (
+    ("Step 1.2a structural finding", _STOP_OTHER),
+    ("Step 3.1 item 2, a declared gate that blocks the next task", _STOP_OTHER),
+    ("Step 3.1 item 4, `/code-review ultra` owed for a task", _STOP_OTHER),
+    ("Phase 4 session-end gate", _STOP_OTHER),
+    ("Step 4.5 Gate 2, `/code-review ultra` owed for the session's own diff", _STOP_OTHER),
+    ("Step 3.2a permission denial that stops a task", _CANDIDATE),
+    ("Step 3.4 task BLOCKED by a question", _CANDIDATE + ". The session closes INCOMPLETE"),
+    ("Any other critical question", "Stop (`--stop --reason critical-question`)"),
+)
+
+PARKED_STEPS_RUN = "Steps 4.0, 4.1, 4.2, 4.2a, 4.5 and 4.6"
+PARKED_STEPS_SKIPPED = "skips Step 4.2.1 and Step 4.3"
+ASSUMED_ITEM_LINE = "`Assumed answers of item <id>: <labels>`"
+CHECKOUT_HEADING = "The Checkout of a Run"
+
+
+def _subcommand_row(section: str, subcommand: str) -> str:
+    (row,) = [line for line in section.splitlines() if line.startswith(f"| `{subcommand}` |")]
+    return row
+
+
+class DecisionTextTests(unittest.TestCase):
+    """Pins for the text on settled questions, parked gates and the checkout of a run."""
+
+    def assert_holds(self, text: str, names, where: str):
+        for name in names:
+            with self.subTest(where=where, name=name):
+                self.assertTrue(name in text, f"{where} does not hold {name!r}")
+
+    def test_decisions_key_table_holds_the_eight_sites(self):
+        body = _section(_read(AUTO_RUN_PART), "Question and Stop Sites")
+        table = body.split("| `recommend` | `stop` |", 1)[1].split("\n\n", 1)[0]
+        rows = [[cell.strip() for cell in line.strip().strip("|").split(" | ")] for line in table.splitlines()[2:]]
+        self.assertEqual([(row[0], row[-1]) for row in rows], list(DECISION_SITES))
+        for row in rows:
+            with self.subTest(site=row[0]):
+                self.assertEqual(len(row), 3, row)
+                self.assertFalse(row[1].startswith("Stop"), row[1])
+
+    def test_decisions_are_classified_in_order(self):
+        body = _section(_read(AUTO_RUN_PART), "Question and Stop Sites")
+        names = ("do-the-hard-things.md", "Real User Gates", "plan_decisions.py assume", "plan_decisions.py park")
+        self.assert_holds(body, names, "Question and Stop Sites")
+        places = [body.find(name) for name in names]
+        self.assertEqual(places, sorted(places), "the order of classification is wrong")
+
+    def test_decisions_subcommands_exist_in_the_ledger_script(self):
+        done = subprocess.run([sys.executable, "-B", str(DECISIONS_SCRIPT), "--help"],
+                              capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        known = set(re.findall(r"(?m)^    ([a-z]+)\s", done.stdout))
+        text = _read(AUTO_RUN_PART)
+        named = set(re.findall(r"plan_decisions\.py (\w[\w-]*)", text))
+        self.assertEqual(named - known, set(), "the Part names a subcommand that the script lacks")
+        self.assertEqual({"assume", "park", "list", "apply", "withdraw", "runnable"} - named, set())
+        calls = [span for span in re.findall(r"`(plan_decisions\.py[^`\n]*)`", text) if " --" in span]
+        self.assertTrue(calls)
+        for call in calls:
+            with self.subTest(call=call):
+                self.assertIn(" --plan ", call, "the script requires --plan")
+
+    def test_decisions_reference_names_every_stop_literal_and_outcome(self):
+        script = _read(AUTO_RUN_SCRIPT)
+        literals = re.findall(r'(?m)^(?:STOP|REFUSE)_[A-Z_]+ = "([a-z-]+)"', script)
+        outcomes = re.findall(r'"([A-Z]+)"', re.search(r"(?m)^OUTCOMES = \(([^)]*)\)", script).group(1))
+        self.assertGreaterEqual(len(literals), 23)
+        self.assertEqual(len(outcomes), 4, outcomes)
+        self.assert_holds(_read(AUTO_RUN_REFERENCE), [f"`{name}`" for name in (*literals, *outcomes)], "auto-run.md")
+
+    def test_decisions_parked_close_and_held_paths(self):
+        text = _read(AUTO_RUN_PART)
+        (rule,) = [line for line in _section(text, "Boundary").splitlines() if "`parked-work-can-run`" in line]
+        self.assertIn("no marker line", rule)
+        (parked,) = [line for line in _section(text, "Outcomes").splitlines() if line.startswith("- **PARKED.**")]
+        self.assert_holds(parked, (PARKED_STEPS_RUN, PARKED_STEPS_SKIPPED), "Outcomes")
+        printed = ("Held path, not committed:", "note: the held paths were not checked")
+        self.assert_holds(_section(text, "Entry"), (*printed, "`held_paths`"), "Entry")
+        self.assert_holds(_read(AUTO_RUN_SCRIPT), printed, "auto_run.py")
+
+    def test_decisions_final_message_keys_and_lines(self):
+        script, part, reference = _read(AUTO_RUN_SCRIPT), _read(AUTO_RUN_PART), _read(AUTO_RUN_REFERENCE)
+        keys = ("parked", "assumed_decisions", "assumed_items", "ledger_error")
+        stops = _section(reference, "Stop Conditions")
+        self.assert_holds(stops, [f"`{key}`" for key in keys], "Stop Conditions")
+        self.assertIn("`answers`", _subcommand_row(_section(reference, "Script Interface"), "--enter"))
+        self.assert_holds(script, [f'"{key}"' for key in (*keys, "answers")], "auto_run.py")
+        for where, body in (("Boundary", _section(part, "Boundary")), ("Stop", _section(part, "Stop")),
+                            ("Stop Conditions", stops)):
+            self.assert_holds(body, (ASSUMED_ITEM_LINE,), where)
+        self.assertIn("Assumed answers of item", script)
+        self.assert_holds(_section(part, "Without the Hooks Module"),
+                          ("open-run-exists", "/planwise run --answer <plan name>"), "Without the Hooks Module")
+
+    def test_decisions_checkout_of_a_run(self):
+        reference, part = _read(AUTO_RUN_REFERENCE), _read(AUTO_RUN_PART)
+        self.assertEqual(reference.splitlines().count(f"## {CHECKOUT_HEADING}"), 1)
+        names = ("checkout", "Checkout: <path>", "work-in-other-checkout", "EnterWorktree", "--resume --here",
+                 "scripts/plan_chain.py")
+        self.assert_holds(_section(reference, CHECKOUT_HEADING), [f"`{name}`" for name in names], CHECKOUT_HEADING)
+        self.assert_holds(_section(reference, "State File"), ("`checkout`", f'"{CHECKOUT_HEADING}"'), "State File")
+        rows = [line for line in _section(reference, "Stop Conditions").splitlines()
+                if line.startswith("|") and "`work-in-other-checkout`" in line]
+        self.assertEqual(len(rows), 1, rows)
+        step = next(line for line in _section(part, "Entry").splitlines() if line.startswith("4. "))
+        self.assert_holds(step, ("`work-in-other-checkout`", f'`references/auto-run.md` heading "{CHECKOUT_HEADING}"'),
+                          "Entry item 4")
+        self.assertIn("Checkout:", _section(part, "Without the Hooks Module"))
+        self.assert_holds(_read(AUTO_RUN_SCRIPT), ("work-in-other-checkout", "Checkout:", "--here"), "auto_run.py")
+
+
+COMMIT_WORDS = re.compile(r"\b(commit|commits|committed|push|pushes|pushed)\b|git add", re.IGNORECASE)
+HOLD_TEXTS = ("held", "Held Work Paths", "session end", "bookkeeping")
+HELD_PARAGRAPH = "**Held work paths.**"
+GIT_BLOCK = "```bash\ngit add -- "
+
+# Lines that name a commit or a push and hold no text of HOLD_TEXTS: (start of the line, why the
+# line orders no commit of session work). Read a new line before you add it here.
+REVIEWED_PART_LINES = (
+    ("- [Backlog-Phase Commit]", "an entry of the table of contents"),
+    ("| `--stop` |", "names the stop reason push-refused"),
+    ("| `--land` |", "names a refused push as an outcome"),
+    ("- **Worktree, before the first edit.**", "says why the work stays in the worktree"),
+    ("3. **Exit 4.**", "names a heading"),
+    ("## Backlog-Phase Commit", "a heading"),
+    ("A push refusal here stops the run", "a stop, and a ban on a path that the script did not list"),
+    ("| Step 4.5 push refused |", "a stop"),
+    ("| Step 4.5 Git Commit, the include list |", "a row of the hook table"),
+    ("- **A structural finding.**", "bans a commit of the work of another session"),
+    ("1. The orchestrator appends candidate blocks", "names a refused push as a stop"),
+    ("6. Record the filed ids for Step 4.5.", "adds bookkeeping files to the include list"),
+    ("7. When the script printed phase `done`,", "reports a commit and a push that are done"),
+    ("2. **A refused push** at Step 4.5.", "a stop, and the push of a commit that Step 4.5 made under its hold"),
+)
+REVIEWED_PHASE_4_LINES = (
+    ("> A plan and a backlog item that name the same deliverables", "names how another route shipped the work"),
+    ("> Every row in the Recovery file's `Cross-Task", "puts the flags before the commit step"),
+    ("### Step 4.5: Git Commit", "a heading"),
+    ("> - `DEFERRED (user action required)`:", "names the state that a diff needs before the commit"),
+    ("git add -- {this session's whole-owned paths}", "the git block, under the held-paths paragraph"),
+    ("git diff --name-only -- {this session's paths}", "the git block, under the held-paths paragraph"),
+    ('git commit -m "{type}: {description}" -- {the same paths}', "the git block, under the held-paths paragraph"),
+    ("git push", "the git block, under the held-paths paragraph"),
+    ("**A partly staged file.**", "says how a path of the session's list is staged"),
+    ("- Stage specific files", "a rule on staging"),
+    ("- `git add` by path alone", "a rule on staging"),
+    ("- In an auto run, also include this attempt's candidates file", "adds bookkeeping files to the include list"),
+    ("- Commit types:", "a list of message prefixes"),
+    ("- Step 4.0's prior-sprint Outputs guard", "a condition before staging"),
+)
+
+# The bookkeeping paths of a session, as Step 4.5 and the Part both name them.
+BOOKKEEPING_PATHS = (
+    "Recovery file",
+    "Summary",
+    "candidates file",
+    "decision ledger",
+    "filed items",
+    "backlog index",
+    "lesson files",
+    "`Scripts/LL-*/`",
+    "lessons index files",
+    "lessons changelog",
+    "requirements copy",
+)
+
+PREVIOUS_SESSION = "the session directly before this one in plan order"
+FLAG_SOURCE = "**Every immediately-upstream session's Recovery `Cross-Task Coordination Flags` table**"
+DECISIONS_VALUE = "by the value of `Decisions:`"
+PARK_OR_STOP = "parked or stops the run"
+
+
+def _subsection(text: str, heading: str) -> str:
+    """The body of one `### ` heading that starts with `heading`, up to the next `## ` or `### ` heading."""
+    match = re.search(rf"(?ms)^### {re.escape(heading)}[^\n]*\n(.*?)(?=^###? |\Z)", text)
+    if match is None:
+        raise AssertionError(f"heading {heading!r} is missing")
+    return match.group(1)
+
+
+def _phase_4(text: str) -> str:
+    return _section(text, "Phase 4: Post-Session Integration")
+
+
+def _commit_line_problems(text: str, reviewed) -> tuple:
+    """(number of lines that name a commit or a push, one message for each line or entry at fault)."""
+    lines = [line.strip() for line in text.splitlines() if COMMIT_WORDS.search(line)]
+    unheld = [line for line in lines if not any(hold in line for hold in HOLD_TEXTS)]
+    starts = tuple(start for start, _ in reviewed)
+    problems = [f"no hold and not reviewed: {line}" for line in unheld if not line.startswith(starts)]
+    for start in starts:
+        found = sum(line.startswith(start) for line in unheld)
+        if found != 1:
+            problems.append(f"the reviewed entry {start!r} matches {found} lines")
+    return len(lines), problems
+
+
+def _held_paragraph_stands_before_the_git_block(phase_4: str) -> bool:
+    step = _subsection(phase_4, "Step 4.5:")
+    return 0 <= step.find(HELD_PARAGRAPH) < step.find(GIT_BLOCK)
+
+
+def _site_hook(name: str) -> str:
+    """The one line of a hook site of run.md that names the Part."""
+    lines = _lines(RUN_HANDLER)
+    names = [site for site, _ in HOOK_SITES]
+    anchors = [next(i for i, line in enumerate(lines) if re.match(pattern, line)) for _, pattern in HOOK_SITES]
+    anchors.append(len(lines))
+    position = names.index(name)
+    (hook,) = [line for line in lines[anchors[position]:anchors[position + 1]] if PART_FILE_NAME in line]
+    return hook
+
+
+class HeldWorkTests(unittest.TestCase):
+    """Pins for the hold on session work and for the answer to a parked gate."""
+
+    def assert_order(self, text: str, first: str, second: str):
+        self.assertIn(first, text)
+        self.assertIn(second, text)
+        self.assertLess(text.find(first), text.find(second), f"{first!r} stands after {second!r}")
+
+    def test_hold_covers_every_line_that_names_a_commit_or_a_push(self):
+        phase_4 = _phase_4(_read(RUN_HANDLER))
+        part_count, part_problems = _commit_line_problems(_read(AUTO_RUN_PART), REVIEWED_PART_LINES)
+        phase_count, phase_problems = _commit_line_problems(phase_4, REVIEWED_PHASE_4_LINES)
+        self.assertGreaterEqual(part_count + phase_count, 20, "the search did not see the lines")
+        self.assertEqual(part_problems + phase_problems, [])
+        self.assertTrue(_held_paragraph_stands_before_the_git_block(phase_4),
+                        "Step 4.5 does not hold the work paths before its git block")
+
+    def test_hold_checks_can_fail(self):
+        phase_4 = _phase_4(_read(RUN_HANDLER))
+        start = phase_4.index(HELD_PARAGRAPH)
+        without = phase_4[:start] + phase_4[phase_4.index(GIT_BLOCK, start):]
+        self.assertFalse(_held_paragraph_stands_before_the_git_block(without))
+        order = "Commit the work of the session."
+        _, problems = _commit_line_problems(phase_4 + order + "\n", REVIEWED_PHASE_4_LINES)
+        self.assertEqual(problems, [f"no hold and not reviewed: {order}"])
+
+    def test_hold_flag_sources_name_the_previous_session(self):
+        expiry = _subsection(_read(CLAIM_EXPIRY_REFERENCE), "13.3 ")
+        rules = (
+            ("the flag sources of Step 1.1a", _read(RUN_HANDLER), FLAG_SOURCE),
+            ("the flag sources of the read-confirm-act reference", _read(CONFIRM_REFERENCE), FLAG_SOURCE),
+            ("the commit pin rule of Step 1.1f", _read(RUN_HANDLER), "**Upstream commit pin.**"),
+            ("the commit pin rule of heading 13.3", expiry, "read its Recovery `Session Commit Pin`"),
+        )
+        for where, text, marker in rules:
+            with self.subTest(where=where):
+                (line,) = [line for line in text.splitlines() if marker in line]
+                self.assertIn(PREVIOUS_SESSION, line)
+                self.assertIn("`None`", line)
+
+    def test_hold_step_3_1_stores_the_answer_before_it_applies_it(self):
+        step = _subsection(_read(RUN_HANDLER), "Step 3.1:")
+        for name in ("`--reject`", "--text-file"):
+            with self.subTest(name=name):
+                self.assertIn(name, step)
+        self.assert_order(step, " answer --plan ", "`apply --plan ")
+
+    def test_hold_gate_status_is_set_before_apply(self):
+        self.assert_order(_subsection(_read(RUN_HANDLER), "Step 3.1:"), "`RATIFIED`", "`apply --plan ")
+        part = _read(AUTO_RUN_PART)
+        answer = _subsection(part, "After an Answer")
+        for status in ("`RATIFIED`", "`REJECTED`"):
+            with self.subTest(status=status):
+                self.assert_order(answer, status, "plan_decisions.py apply")
+        self.assertIn("`REJECTED`", _section(part, "Outcomes"))
+
+    def test_hold_hook_lines_name_both_values_of_the_setting(self):
+        both = ("Step 3.1 Pre-Task Setup", "The session-end gate, before Step 4.0")
+        for name in (*both, "Step 3.2a Handle Permission Denial", "Step 3.4 Handle Task Failure"):
+            with self.subTest(site=name):
+                hook = _site_hook(name)
+                self.assertIn(DECISIONS_VALUE, hook)
+                if name in both:
+                    self.assertIn(PARK_OR_STOP, hook)
+
+    def test_hold_bookkeeping_lists_name_the_same_paths(self):
+        step = _subsection(_read(RUN_HANDLER), "Step 4.5:")
+        held = _subsection(_read(AUTO_RUN_PART), "Held Work Paths")
+        lists = {
+            "Step 4.5": step[step.index(HELD_PARAGRAPH):step.index(GIT_BLOCK)],
+            "the Part": held[held.index("\n1. "):held.index("\n2. ")],
+        }
+        for where, text in lists.items():
+            for path in BOOKKEEPING_PATHS:
+                with self.subTest(where=where, path=path):
+                    self.assertIn(path, text)
+
+    def test_hold_parked_close_skips_the_review_and_leaves_the_sprint_open(self):
+        text = _read(RUN_HANDLER)
+        self.assertIn("not when it closes PARKED", _subsection(text, "Step 4.2.1:"))
+        first = next(line for line in _subsection(text, "Step 4.3:").splitlines() if line.startswith("1. "))
+        self.assertIn("every other session of the sprint reads COMPLETE", first)
+        self.assertNotIn("the sprint's last session", first)
+
+    def test_hold_template_and_references_state_the_same_rules(self):
+        template = _read(RECOVERY_TEMPLATE)
+        self.assertIn("`GATE_PENDING: D3`", template)
+        (parked,) = [line for line in template.splitlines() if "`pending, parked as D3`" in line]
+        self.assertIn("`RATIFIED`", parked)
+        self.assertIn("`REJECTED`", parked)
+        push = next(line for line in _lines(EXECUTION_PROTOCOL) if line.startswith("> - **Push** automatically"))
+        self.assertIn("bookkeeping paths", push)
+        checklist = _read(PLANNING_PROTOCOL).split("> [!checklist] Post-Session Validation", 1)[1]
+        self.assertIn("bookkeeping paths", checklist.split("\n>\n", 1)[0])
+        rows = [line for line in _section(_read(RELEASE_REVIEW), "When the Review Runs").splitlines()
+                if line.startswith("|")]
+        before = next(i for i, row in enumerate(rows)
+                      if row.startswith("| An auto run closes the session INCOMPLETE or CHECKPOINT |"))
+        self.assertTrue(rows[before + 1].startswith("| An auto run closes the session PARKED |"), rows[before + 1])
+        self.assertIn("No review and no Summary line", rows[before + 1])
+
+
+class UnattendedCloseTests(unittest.TestCase):
+    """Pins for the closes, answers and refusals that a run meets with no person present."""
+
+    def assert_holds(self, text: str, names, where: str):
+        for name in names:
+            with self.subTest(where=where, name=name):
+                self.assertTrue(name in text, f"{where} does not hold {name!r}")
+
+    def line(self, text: str, start: str) -> str:
+        found = [line for line in text.splitlines() if line.strip().startswith(start)]
+        self.assertEqual(len(found), 1, f"{start!r} starts {len(found)} lines")
+        return found[0]
+
+    def outcome(self, name: str) -> str:
+        return self.line(_section(_read(AUTO_RUN_PART), "Outcomes"), f"- **{name}.**")
+
+    def include_line(self) -> str:
+        return self.line(_subsection(_read(RUN_HANDLER), "Step 4.5:"), "- In an auto run, also include")
+
+    def test_close_writer_never_runs_on_an_incomplete_or_parked_close(self):
+        step = _subsection(_read(RUN_HANDLER), "Step 4.5:")
+        route = self.line(step[step.index("Route a DEFERRED state"):], "2. ")
+        self.assert_holds(route, ("In an auto run", "INCOMPLETE", "PARKED", "never runs", "by hand", "Step 4.4"),
+                          "Step 4.5, item 2")
+        for name in ("INCOMPLETE", "PARKED"):
+            self.assert_holds(self.outcome(name), ("`closeout_session.py` never runs", "by hand"), name)
+
+    def test_close_a_blocked_task_is_not_dispatched_again(self):
+        part = _read(AUTO_RUN_PART)
+        self.assert_holds(_subsection(part, "Before Each Dispatch"),
+                          ("this attempt marked BLOCKED", "INCOMPLETE", "later attempt"), "Before Each Dispatch")
+        self.assert_holds(self.parked_refusal(), ("this attempt did not mark BLOCKED", "INCOMPLETE",
+                                                  "`runnable` tasks only", "`waiting` task"), "parked-work-can-run")
+
+    def parked_refusal(self) -> str:
+        boundary = _section(_read(AUTO_RUN_PART), "Boundary")
+        return boundary[boundary.index("`parked-work-can-run` is a refusal"):]
+
+    def test_close_runs_phase_4_again_after_the_parked_refusal(self):
+        rule = self.parked_refusal()
+        steps = ("run Phase 4 again", "from the session-end gate to Step 4.5", "Steps 4.2.1 and 4.3", "`--boundary` again")
+        self.assert_holds(rule, steps, "parked-work-can-run")
+        self.assertEqual(sorted(steps, key=rule.find), list(steps))
+
+    def test_close_reads_an_answer_that_arrives_during_the_turn(self):
+        part = _read(AUTO_RUN_PART)
+        self.assert_holds(_subsection(part, "Before Each Dispatch"),
+                          ("plan_decisions.py list --plan <plan name>", "`not applied:`", '"After an Answer"',
+                           "session end", "`runnable` again"), "Before Each Dispatch")
+        for where, text in (("Held Work Paths", _subsection(part, "Held Work Paths")),
+                            ("Filing", _section(part, "Filing"))):
+            self.assert_holds(text, ('"Before Each Dispatch"',), where)
+        self.assertIn('", not applied"', _read(DECISIONS_SCRIPT))
+
+    def released_nothing(self) -> str:
+        """The rule for a reply that releases nothing: its paragraph and the list below it."""
+        answer = _subsection(_read(AUTO_RUN_PART), "After an Answer")
+        start = self.line(answer, "**A reply that postpones a gate or refuses it.**")
+        return answer[answer.index(start):answer.index("For every other answer, take these steps:")]
+
+    def test_close_a_reply_that_postpones_is_no_answer(self):
+        step = self.line(_subsection(_read(RUN_HANDLER), "Step 3.1:"), "**A gate with a decision id.**")
+        self.assert_holds(step, ("postpones", "is no answer", "Never store it"), "Step 3.1")
+        rule = self.released_nothing()
+        self.assert_holds(rule, ("is no answer", "new record", "`context`", "before the next `runnable` call",
+                                 "`held_paths`", "`apply`", "new id", "`OPEN`"), "After an Answer")
+        self.assertLess(rule.index("new record"), rule.index("Run `apply`"), "the work is not held at every moment")
+
+    def test_close_a_refusal_by_letter_releases_no_work(self):
+        part = _read(AUTO_RUN_PART)
+        self.assert_holds(self.released_nothing(), ("refuses the act while the ledger reads `answered`", "how the plan changes",
+                                                    "`REJECTED`", "Change Log row", "Allowed Answers"),
+                          "After an Answer")
+        declared = self.line(_section(part, "Question and Stop Sites"), "- **A gate that the Orchestration declares.**")
+        self.assert_holds(declared, ("postpones the gate or refuses it", "no answer waits for its steps"),
+                          "a declared gate")
+        # The cause: the script gives a gate the status `answered` for every letter.
+        self.assertIn('return "rejected" if reject else "answered"', _read(DECISIONS_SCRIPT))
+
+    def test_close_paths_of_another_session_stay_held_after_the_answer(self):
+        part = _read(AUTO_RUN_PART)
+        rule = self.line(_subsection(part, "Held Work Paths"), "**Held paths of another session.**")
+        self.assert_holds(rule, ("until that session has committed them", "`open` or `rejected`", "`answered`",
+                                 "`git status`", "`ledger`", "`held_paths`", "`source.where`", "Never edit"),
+                          "Held Work Paths")
+        entry = self.line(_section(part, "Entry"), "- **Held paths.**")
+        step = _subsection(_read(RUN_HANDLER), "Step 4.5:")
+        after_list = step[step.index("A held path never enters"):step.index(GIT_BLOCK)]
+        for where, text in (("Entry", entry), ("Step 4.5", after_list)):
+            self.assert_holds(text, ('"Held Work Paths"', "after the answer"), where)
+        skip = self.line(_subsection(part, "Before Each Dispatch"), "- The list also names")
+        self.assert_holds(skip, ('"Held Work Paths"', "another session", "INCOMPLETE", "first open session"),
+                          "Before Each Dispatch")
+        self.assertIn("another session", self.outcome("INCOMPLETE"))
+        for where, text in (("Filing", _section(part, "Filing")), ("parked-work-can-run", self.parked_refusal())):
+            self.assert_holds(text, ('"Before Each Dispatch" does not skip',), where)
+
+    def test_close_a_normal_run_reads_the_ledger_before_it_asks(self):
+        text = _read(RUN_HANDLER)
+        gate = self.line(_subsection(text, "Step 3.1:"), "**A gate with a decision id.**")
+        steps = ('`plan_decisions.py list --plan "{plan name}"`', "`not applied:`", "ask nothing",
+                 "call no `answer`", "ask the user before the dispatch")
+        self.assert_holds(gate, (*steps, "releases nothing"), "Step 3.1")
+        self.assertEqual(sorted(steps, key=gate.find), list(steps))
+        end = self.line(_phase_4(text), "A `session end` gate that has a decision id")
+        self.assert_holds(end, ("Step 3.1", "before the question"), "the session-end gate")
+
+    def test_close_a_second_phase_4_parks_no_approved_work(self):
+        held = _subsection(_read(AUTO_RUN_PART), "Held Work Paths")
+        rule = self.line(held, "4. ")
+        self.assert_holds(rule, ("uncommitted work path", "Leave out", "code review of Step 4.5", "answered",
+                                 "park nothing"), "Held Work Paths, item 4")
+        push = self.line(_section(_read(AUTO_RUN_PART), "Stop"), "2. **A refused push**")
+        self.assertIn("pushes the commit that stands", push)
+
+    def test_close_held_work_paths_win_over_the_checklist(self):
+        rule = self.line(_subsection(_read(AUTO_RUN_PART), "Held Work Paths"), "**The Post-Session Checklist.**")
+        self.assert_holds(rule, ("Orchestration", "this section wins", "bookkeeping paths", "while the gate is open"),
+                          "Held Work Paths")
+
+    def test_close_held_paths_cover_work_after_an_answer_or_a_rejection(self):
+        part = _read(AUTO_RUN_PART)
+        held = _subsection(part, "Held Work Paths")
+        rule = held[held.index("\n4. "):held.index("**The Post-Session Checklist.**")]
+        steps = ("Park a new record for the same gate", "plan_decisions.py withdraw --plan <plan name>",
+                 "back to `OPEN`")
+        self.assert_holds(rule, (*steps, "every uncommitted work path", "`context`", "open or rejected",
+                                 "An answered record stays"), "item 4")
+        self.assertEqual(sorted(steps, key=rule.find), list(steps), "the work is not held at every moment")
+        self.assertNotIn("two cases", part)
+        self.assertIn("while other tasks are open", held)
+        self.assertIn("open or rejected", self.outcome("INCOMPLETE"))
+        sites = _section(part, "Question and Stop Sites")
+        for start in ("- **A gate that the Orchestration declares.**", "**A rejected gate.**"):
+            with self.subTest(exception=start):
+                self.assertIn('"Held Work Paths"', self.line(sites, start))
+
+    def test_close_here_refuses_held_work_of_another_checkout(self):
+        part, reference = _read(AUTO_RUN_PART), _read(AUTO_RUN_REFERENCE)
+        section = _section(reference, CHECKOUT_HEADING)
+        self.assert_holds(self.line(section, "- **Its refusals.**"),
+                          ("held path", "missing", "differs", "Copy each named file to the same place",
+                           "answered gate", "withdrawn gate", "newer version", "merge the two", "both places"),
+                          "Its refusals")
+        advice = self.line(section, "A recorded folder that is gone")
+        self.assertIn("held paths", advice)
+        rows = {"the Part": _section(part, "Purpose"), "the reference": _section(reference, "Script Interface")}
+        for where, text in rows.items():
+            with self.subTest(where=where):
+                self.assertIn("held path", _subcommand_row(text, "--resume"))
+
+    def test_close_commits_each_plan_file_that_took_an_answer(self):
+        filing = self.line(_section(_read(AUTO_RUN_PART), "Filing"), "6. ")
+        for where, text in (("Step 4.5", self.include_line()), ("Filing, item 6", filing)):
+            self.assert_holds(text, ("each plan file, of any session,", "an answer or a decision"), where)
+
+    def test_close_a_refused_record_stops_the_run(self):
+        part = _read(AUTO_RUN_PART)
+        purpose = self.line(_section(part, "Purpose"), "Call the ledger script")
+        self.assert_holds(purpose, ("exits 1", "once more", "second refusal", "--stop --reason other --detail"),
+                          "Purpose")
+        stale = self.line(_subsection(part, "After an Answer"), "3. ")
+        self.assert_holds(stale, ("`Decisions: stop`", "--stop --reason critical-question"), "After an Answer, item 3")
+        exits = self.line(_section(_read(AUTO_RUN_REFERENCE), "Decision Records"), "Exit 1 is a refusal")
+        self.assert_holds(exits, ("once more", "second refusal", "stop the run"), "Decision Records")
+
+    def test_close_loop_leaves_an_item_open_that_needs_a_held_path(self):
+        contract = _section(_read(LOOP_PART), "Per-iteration contract")
+        rule = contract[contract.index("   5b. In an auto run"):contract.index("\n6. Phase 3")]
+        self.assert_holds(rule, ("before the first edit", "plan_decisions.py list --plan", "`ledger`", "`held_paths`",
+                                 "`answered`", "`halted-mid-item`", "stays open", "this iteration", "in each prompt",
+                                 "must not edit", "Before the item closes"), "the loop Part")
+        self.assert_holds(rule, ("undo every edit that this iteration made for the item, in each file",
+                                 "nothing else in those files", "Never use a git command"), "the undo of a late Skip")
+        self.assertNotIn("own edit of the held path", rule)
+        self.assertIn("held path", _section(_read(AUTO_RUN_PART), "Backlog-Phase Commit").split("3. ", 1)[1])
+        ledger = _read(DECISIONS_SCRIPT)
+        self.assert_holds(ledger, ('"ledger"', '"held_paths"'), "plan_decisions.py")
+
+    def test_close_files_the_new_candidates_after_the_parked_refusal(self):
+        filing = _section(_read(AUTO_RUN_PART), "Filing")
+        self.assertNotIn("runs once only", filing)
+        self.assert_holds(filing, ("plan_decisions.py runnable", "Phase 3", "`parked-work-can-run`",
+                                   "only the new blocks", "same fact sheet"), "Filing")
+
+    def test_close_files_each_block_that_no_admit_counted(self):
+        filing = _section(_read(AUTO_RUN_PART), "Filing")
+        rule = self.line(filing, "**A second filing.**")
+        self.assert_holds(rule, ("no `--admit` of this attempt counted", "also when `--enter` printed `Filing: done`",
+                                 "after a stop", "whose label the fact sheet of the first filing does not hold"),
+                          "a second filing")
+        self.assertNotIn("It also skips when `--enter` printed", filing)
+
+    def test_close_policy_row_separates_a_failure_from_a_question(self):
+        row = self.line(_read(MODE_POLICY), "| BLOCKED task (run.md Step 3.4, auto run) |")
+        self.assert_holds(row, ("failure", "question", "`stop`", "`recommend`", "Real User Gates"), "the policy row")
+
+    def test_close_an_undeclared_gate_takes_its_answer_in_the_change_log(self):
+        first = self.line(_subsection(_read(AUTO_RUN_PART), "After an Answer"), "1. ")
+        self.assert_holds(first, ("no declared row", "`person-act`", "Change Log row"), "After an Answer, item 1")
+        gate = self.line(_subsection(_read(RUN_HANDLER), "Step 4.5:"), "> - `SATISFIED`:")
+        self.assert_holds(gate, ("Change Log row", "its findings are fixed", "regression tests"), "Gate 2")
+
+    def test_close_commits_the_ledger_only_from_its_own_checkout(self):
+        filing = self.line(_section(_read(AUTO_RUN_PART), "Filing"), "6. ")
+        for where, text in (("Step 4.5", self.include_line()), ("Filing, item 6", filing)):
+            self.assert_holds(text, ("when it lies in this checkout",), where)
+
+    def test_close_a_ledger_gate_adds_no_awaiting_note(self):
+        status = self.line(_subsection(_read(RUN_HANDLER), "Step 4.3:"), "4. Decide the Master Plan status")
+        self.assert_holds(status, ("decision ledger holds never adds", "no note"), "Step 4.3, item 4")
 
 
 class LoopPartTests(unittest.TestCase):

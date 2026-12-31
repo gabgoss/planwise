@@ -18,6 +18,7 @@ Read the Recovery `## Step Completion Status` table and the resolver output of S
 | State | Action |
 |---|---|
 | An auto run closes the session INCOMPLETE or CHECKPOINT | No review and no Summary line. The run enters this session again, and its COMPLETE close comes back here |
+| An auto run closes the session PARKED | No review and no Summary line. The run enters this session again after the answer, and its COMPLETE close comes back here |
 | The first resolver line is `NEXT:` with a command, or `NEXT_UNSCAFFOLDED:` | No review and no Summary line |
 | `NEXT: none`, and a `Coverage:` line ends `nothing resolved.` | The path was wrong. Run the resolver again with the right `--orchestration` path |
 | `NEXT: none`, and an `Unfinished earlier:` line | No review yet. The Summary line reads `waits for {the labels}`. The resolver prints no such line when the last of those sessions closes, and that session runs the review |

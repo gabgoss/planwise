@@ -16,7 +16,9 @@ A normal `/planwise run` does not change. Read this file on demand, when a sessi
 - **Bug:** wrong behavior in the project's code that the session found or caused. Examples are a failing test, wrong output and a crash.
 - **Error:** a failure of the session's own process. Examples are a script or gate that exits non-zero, a refused tool call, an environment fault and a task that returns BLOCKED.
 - **Lesson:** a reusable insight about how to work. A bug or an error is never a lesson. A bug may also produce a lesson, but the backlog item carries the fix.
-- **Auto run:** Auto Mode plus session chaining. Every convenience default of [auto-mode-policy.md](auto-mode-policy.md) applies, including its auto-run rows in the Inference Defaults table. A critical question stops the run.
+- **Auto run:** Auto Mode plus session chaining. Every convenience default of [auto-mode-policy.md](auto-mode-policy.md) applies, including its auto-run rows in the Inference Defaults table. While `context.auto_run_decisions` reads `recommend`, a critical question is settled or parked, by the heading "Real User Gates" of the same file. While the key reads `stop`, it stops the run.
+- **Assumed decision:** a question that the run settled by its own recommendation, and that the user can overturn.
+- **Parked gate:** a question that only the user can settle, recorded with the work that waits for it.
 
 ---
 
@@ -30,13 +32,16 @@ Each class of finding has one disposition.
 | Deterministic error | script exit non-zero after one retry, import error, BLOCKED task | File a candidate |
 | Transient error | network failure, timeout, file lock, stalled runner | Retry by the existing rules, then report only |
 | Transient error that survives its retry | second timeout on the same call | Treat as a deterministic error |
-| Refused tool call | permission denial on a write | File a candidate that carries an open question |
-| Session cannot start | unfilled session, structural finding, foreign owner token | Stop the run and report only |
-| User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Stop the run and report only |
+| Refused tool call | permission denial on a write | Park it when it stops a task, else file a candidate that carries an open question. With `stop`, always file that candidate |
+| Session cannot start | unfilled session, foreign owner token | Stop the run and report only |
+| Question | structural finding, task BLOCKED by a question | Settle it, or park it with the work that waits for it. With `stop`, stop the run. A task BLOCKED by a question then files a candidate instead, and the session closes INCOMPLETE |
+| User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Park it with the work it blocks. With `stop`, stop the run and report only |
 | Release review that its script skips | the Master Plan names no requirements file | Write the reason into the Summary and report only |
 | Advisory question | lessons prompt, session-script classification | Take the documented default |
 
-A candidate with an open question is filed with `refined: false`. By default the backlog loop excludes such an item. With `context.auto_run_questions` set to `assume`, the script answers each question that names a recommended option, except for the ids that `--boundary --refused` names. A refused tool call is never assumed, so no loop item ever grants itself a permission.
+In this table, `stop` is the value of `context.auto_run_decisions`. The three rows that name it show the disposition for `recommend` first.
+
+A candidate with an open question is filed with `refined: false`. By default the backlog loop excludes such an item. With `context.auto_run_questions` set to `assume`, the script answers each question that names a recommended option, except for the ids that `--boundary --refused` names. A refused tool call is never assumed, so no loop item ever grants itself a permission. That sentence also binds each record of the decision ledger: a refused tool call is parked there, and no run records it as an assumed decision.
 
 ---
 
@@ -86,30 +91,72 @@ The script does not read the `blocks-session:` line from the candidates file. Th
 
 ---
 
+## Decision Records
+
+A plan has one decision ledger, `{plans_dir}/Plan-Decisions/<plan name>.json`. `scripts/plan_decisions.py` is its only writer, and only the turn that drives the run calls it. The order of classification is in `handlers/run-Part-2-AutoRun.md` heading "Settle or Park", and the closed list of gates is in [auto-mode-policy.md](auto-mode-policy.md) heading "Real User Gates".
+
+`assume` and `park` read one JSON object from `--record-file <file>`, or from standard input with `--record-file -`. Write the file outside the plan folder. An unknown key is refused:
+
+```json
+{
+  "question": "{the question, in one sentence}",
+  "choices": [{"letter": "A", "text": "{option}"}, {"letter": "B", "text": "{option}"}],
+  "recommended": "A",
+  "reason": "{why this option, in one sentence}",
+  "evidence": "{the file, command or reading behind the reason}",
+  "context": "{what the user must know to decide}",
+  "effect": "{one line: what the decision changes}",
+  "source": {"run": "<run-id>", "where": "{Abbrev}-S{XX}-{YY}", "task": "{Abbrev}-S{XX}-{YY}-{##}"},
+  "used_by": ["{Abbrev}-S{XX}-{YY}-{##}"],
+  "based_on": []
+}
+```
+
+`park` takes four more keys. It needs `gate_class` and `blocks`:
+
+| Key | Value |
+|---|---|
+| `gate_class` | one class of the closed list |
+| `blocks` | a list of task ids, session ids, `session end` or `plan`. Name the direct ones only, because the script adds the work that depends on them. An empty list holds nothing |
+| `held_paths` | the work paths of the session, with the block `session end` only |
+| `refused_tool_call` | `true` for a refused tool call. `assume` refuses such a record |
+
+Exit 1 is a refusal, and nothing was written. When the message names a fault of the record, repair it and run the command once more. On a second refusal, or on any other message, stop the run. While `context.auto_run_decisions` reads `stop`, `assume` and `park` refuse every record. Exit 2 means that the ledger cannot be read, so its gates are unknown: stop the run.
+
+---
+
 ## Script Interface
 
 Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] <one subcommand> [flags]`. Each call prints short lines, then one final single-line JSON object.
 
 | Subcommand | Job | Exit codes |
 |---|---|---|
-| `--init` | Create the run, resolve the first session, print the preflight warnings and the marker | 0; 1 on an open run for the plan, a plan with no open session or an unscaffolded first session |
-| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, print `Filing: done` or `Filing: pending`, and with `pending` the loop candidates that no session filed | 0, also on a finished run with phase `done`; 1 with a marker on a stop; 1 with no marker on an error such as an unfinished loop; 2; 4 on uncommitted paths after a backlog phase |
+| `--init` | Create the run, resolve the first session, print the preflight warnings, the line `Decisions: <value>` with the JSON key `decisions`, and the marker | 0; 1 on an open run for the plan, a plan with no open session, a plan whose open sessions are all held (`parked-gates`) or an unscaffolded first session; 2 |
+| `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, and print the lines that "What `--enter` prints" names, with the JSON keys `filing`, `decisions` and `answers` | 0, also on a finished run with phase `done`; 1 with a marker on a stop, `parked-gates` included; 1 with no marker on an error such as an unfinished loop, and on the refusal `work-in-other-checkout`; 2; 4 on uncommitted paths after a backlog phase |
+| `--resume` | The manual route that puts a stopped run back into a live phase and prints the live marker. `--enter` clears a stop itself, so no turn needs it. With `--here`, it makes this checkout the one of the run | 0; 1 on a run that is not stopped, on a run stopped on `parked-gates` while each open session is still held, and on `work-in-other-checkout`; with `--here`, 1 while this checkout lacks the Master Plan of the run, while no checkout holds the run file of its loop, or when two copies of the state file or of that run file contradict each other, so that neither history is the start of the other, or while the checkout of the work has an uncommitted held path whose file here is missing or differs; 2 |
 | `--admit` | Check the item caps before the author dispatch | 0; 1 on a stop |
-| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop |
+| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop; 1 with no marker on `parked-work-can-run`, and when the current session has no open attempt; 2 |
 | `--loop-candidate` | Record a candidate found during the backlog phase, an equal untaken one only once | 0; 1 outside phase `backlog` |
 | `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
-| `--status` | Print one run, or list every run, in plain lines | 0; 2 |
+| `--status` | Print one run, or list every run, in plain lines. One run always prints the line `Checkout: <path>`, with the JSON key `checkout`. The raw recorded value is the key `record.checkout` of that JSON line. When it is set and differs from `checkout`, the recorded folder is gone or no longer holds the Master Plan | 0; 2 |
 | `--land` | The manual route. At phase `done`, push the working directory's branch onto the default branch of `origin`, fast-forward only, and print the marker. It ignores `context.auto_run_land` | 0 on every outcome; 1 before phase `done`, with nothing written; 2 |
 
-Exit 2 means the state file is missing, cannot be read, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. The script writes nothing on exit 2. A refused write, or an unreadable file other than the state file, exits 1 with an `error` line. A refused save leaves the state file's bytes as they were.
+**What `--enter` prints.** On exit 0 with phase `run`, it prints these lines beside the session, the owner token and the attempt:
 
-The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt of a session is open when the history holds an `--enter` row of the session after the last `--boundary` row that closed it with `COMPLETE` or `INCOMPLETE`. A stop and a checkpoint never close it.
+- `Filing: done` or `Filing: pending`, and with `pending` the loop candidates that no session filed.
+- `Decisions: <value>`, the value of `context.auto_run_decisions`.
+- One block for each answer of the user that no turn has applied yet, those of a rejected gate included. It opens with a line such as `New answer: D3 (gate, answered)`, and an answer that the user gave by letter reads `New answer: D3 (gate, answered, choice B)`. The JSON key `answers` lists the same answers, each with `id`, `kind`, `status`, `answer`, `effect` and `used_by`.
+- `Held path, not committed: <path>`, one line for each held path of an open or rejected gate that git status lists, also a path that did not change since the baseline. Exit 4 prints these lines too. When git fails, the one line `note: the held paths were not checked: <reason>` stands in their place, and the exit code stays.
+
+Exit 2 means the state file is missing, cannot be read, is not valid JSON, has the wrong `schema_version`, lacks a required key or holds an unknown phase. It also means that a copy of the state file in another checkout stays unreadable, or that the decision ledger of the plan cannot be read. The script writes nothing on exit 2. A refused write, or an unreadable file other than the state file and the ledger, exits 1 with an `error` line. A refused save leaves the state file's bytes as they were.
+
+The outcome of a session is `COMPLETE`, `INCOMPLETE`, `PARKED` or `CHECKPOINT`. `PARKED` closes the attempt as `COMPLETE` and `INCOMPLETE` do, and it adds to no counter. An attempt of a session is open when the history holds an `--enter` row of the session after the last `--boundary` row that closed it with `COMPLETE`, `INCOMPLETE` or `PARKED`. A stop and a checkpoint never close it. `--boundary` needs an open attempt of the current session. Without one it refuses, with no marker line and no write, so a closed session is never counted twice.
 
 - **The open attempt before the resolver.** `--enter` checks the open attempt of the current session before it resolves a next session. An open attempt resumes with no resolver call and no plan-complete check, so a closeout that marked the plan row COMPLETE before a refused push still files the attempt's items.
 - **What a resume keeps.** A re-entry after a stop keeps the attempt while no `--boundary` has closed it: the same number, backlog snapshot and admitted count. The history row reads `<session> resume attempt <n>`. A checkpoint takes back the attempt that `--enter` counted and files nothing, and the resume after it adds that attempt back.
 - **The Filing line.** `--enter` prints `Filing: done` when an `--admit` row of the session follows the attempt's opening row, and `Filing: pending` otherwise. The JSON line carries `filing`. The run handler skips its filing step on `Filing: done`.
-- **A close counted once.** A `--boundary` that stops on `loop-start-failed` has already added the close to `sessions_closed` or `incomplete`. A retry with the same outcome adds 0, also after an `--enter` that resumed the attempt. A retry with the other outcome takes the earlier count back and adds 1 to its own counter. The stop row's detail ends `(counted <outcome>)`, and a row without that ending counts once and moves nothing. The script reads this from the attempt's history, not from the stop record that `--enter` clears.
-- **A finished run and an error.** `--enter` on a finished run exits 0, prints the marker with phase `done` and writes nothing. Exit 1 with a marker is a stop. Exit 1 with no marker is an error that recorded no stop, and the hooks module's resume line covers the hand resume.
+- **A close counted once.** A `--boundary` that stops on `loop-start-failed` has already added the close to `sessions_closed` or `incomplete`. A retry with the same outcome adds 0, also after an `--enter` that resumed the attempt. A retry with another outcome takes the earlier count back and adds 1 to its own counter. `PARKED` has no counter, so a retry takes nothing back for it. The stop row's detail ends `(counted <outcome>)`, and a row without that ending counts once and moves nothing. The script reads this from the attempt's history, not from the stop record that `--enter` clears.
+- **A finished run and an error.** `--enter` on a finished run exits 0, prints the marker with phase `done` and writes nothing. Exit 1 with a marker is a stop. Exit 1 with no marker is an error or the refusal `work-in-other-checkout`. Neither one records a stop, and the hooks module's resume line covers the hand resume.
 
 `--enter` issues the owner token `auto-run:<run-id>` for the Recovery `**Orchestrator:**` line.
 
@@ -131,13 +178,42 @@ The outcome of a session is `COMPLETE`, `INCOMPLETE` or `CHECKPOINT`. An attempt
 | `sessions` by id | `attempts`, `incomplete`, `outcome`, `candidates`, `admitted`, `filed`, `retired`, `loop_run`, and `verdict` once a `--boundary --verdict` gave one |
 | `items` by id | `session`, `blocks_session`, `loop_outcome`, `loop_run`, `closed`, `repeats`, and `assumed` (the labels of the answers the script assumed) when it assumed any |
 | `loop_candidates` | rows of `at`, `label`, `class`, `claim`, `source`, `loop_run`, and `taken_by` (the session id) once a `--boundary` found the label in the candidates file |
-| `stop` | null, or `reason`, `detail`, `subcommand`, `at`. A plan-complete end adds `open_items` and `last_verdict` |
+| `stop` | null, or `reason`, `detail`, `subcommand`, `at`. A plan-complete end adds `open_items` and `last_verdict`, and `open_gates` (the gate ids) when a gate is still open or rejected |
 | `last_verdict` | `PASS` or `FAIL`, the last verdict a `--boundary` recorded. Absent before the first one |
 | `plan_size` | null, or the plan size record of the build manifest, such as `sessions`, `tasks` and `route` |
 | `git_baseline` | each dirty path with the digest of its bytes, as the tree stood at `--init` or when the last backlog loop started |
 | `history` | rows of `at`, `event`, `detail`, one row per writing subcommand |
 
-Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size` and `git_baseline`. A state file without a `git_baseline` counts every dirty path as new.
+Every key is required with its type, except `ended`, `stop`, `last_verdict`, `plan_size` and `git_baseline`. A state file without a `git_baseline` counts every dirty path as new. A run whose work lies in a linked worktree, or that `--resume --here` put into this checkout, holds one more key, `checkout`, and can hold `baseline_checkout`: see "The Checkout of a Run".
+
+---
+
+## The Checkout of a Run
+
+The state file stays in the checkout where `--init` created it, until `--resume --here` moves it out of a linked worktree. The work can lie elsewhere. Under `claude --bg` the session enters a linked worktree, and it commits the plan rows there. The Master Plan of the main checkout then shows a finished session as open. So the script records the project folder that holds the work, and `--enter` and `--resume` refuse in every other one.
+
+- **The record.** The state key `checkout` holds the absolute path of that project folder, with forward slashes. A linked worktree is always named, also when the run was created in it. After `--resume --here` the key names the checkout of that call. A run whose work lies in an ordinary checkout, beside its state file, has no such key.
+- **The baseline.** The state key `baseline_checkout` names the project folder in which `git_baseline` was taken. It is absent where that is an ordinary checkout that holds the state file.
+- **The copy that counts.** A commit and a merge can leave copies of the state file in several checkouts. Its `history` only grows, so of two copies the one whose history goes on from the other one is the further copy. Each subcommand with `--run` opens the furthest copy, also when the value names an older one. A copy that stays unreadable ends the call with exit code 2, because it may be the furthest one.
+- **The printed line.** `--status --run <run-id>` always prints `Checkout: <path>`. A final message prints it only when the work lies in another checkout than the state file, and that folder still holds the Master Plan of the run.
+- **The refusal.** It exits 1 with the literal `work-in-other-checkout`, names the folder that holds the work and prints no marker. With no key in the state, that folder is the linked worktree in which the state file lies. The state file does not change. A finished run is not refused.
+
+What a turn does on the refusal depends on the session:
+
+- **It offers `EnterWorktree` and stands in no linked worktree.** Call `EnterWorktree` with `path` set to the named folder. For a project in a subfolder of its repository, set `path` to the worktree that holds the folder. Then repeat the command once there, with the `config.yaml` of the named folder.
+- **Every other case, a second refusal included.** Print the refusal and the named folder, and end the turn. The person types the command again in that folder.
+
+`--resume --here` is for a person who has merged the branch of the worktree into this checkout. It resumes a stopped run here:
+
+- **The state file.** One that lies in another linked worktree moves to the same place in this checkout, with the line `State file moved to <path>`. One in an ordinary checkout stays there. Every later `--run` value is the state path of the new marker line.
+- **The loop run file.** No merge brings the run file of a backlog loop. When the run holds a loop, the call copies that file from the checkout of the work, with the line `Loop run file copied to <path>`, unless the copy here went further.
+- **Its refusals.** It exits 1 and writes nothing while this checkout lacks the Master Plan of the run, because the branch is not merged then. It also refuses when no checkout holds the run file of the loop, and when two copies of a file contradict each other, so that neither history is the start of the other one. It refuses too while the checkout of the work has an uncommitted held path whose file here is missing or differs, and it names each path. The held paths of an answered gate count too while their files are uncommitted there, because an answer commits nothing. Only a withdrawn gate counts no more. No merge brings held work, because the run never commits it. Copy each named file to the same place in this checkout, or delete it here when it was deleted there. Where this checkout has a newer version of the same file, a copy would undo the newer change. Then merge the two by hand, and put the result into both places. Run the command again after that.
+
+No turn adds `--here` by itself.
+
+A recorded folder that is gone, or that no longer holds the Master Plan of the run, refuses nothing. The run then goes on in the checkout of its state file. Before you remove a worktree, merge its branch and copy its held paths to the checkout that goes on. Without the merge, that checkout still shows finished sessions as open. Without the copy, the only copy of the held work goes with the worktree.
+
+This section holds for a plan chain too: `scripts/plan_chain.py` has the same key, line and refusal, and its flags `--resume` and `--here` follow the same rules.
 
 ---
 
@@ -149,7 +225,8 @@ Only the script prints the marker. It is the last text line before the JSON line
 PLANWISE AUTO RUN: run=<run-id> seq=<n> phase=<run|backlog|done|stopped> state=<absolute path>
 ```
 
-- `--init`, `--boundary`, `--stop` and `--land` print it. Every refusal on a live run prints it too, and so does `--enter` on a plan-complete end or a finished run.
+- `--init`, `--boundary`, `--stop`, `--resume` and `--land` print it. Every stop of a live run prints it too, and so does `--enter` on a plan-complete end or a finished run.
+- The refusals `parked-work-can-run` and `work-in-other-checkout` print none, and neither does a refusal of `--init` or of `--resume`.
 - `seq` is the length of `history` after this call's row.
 - `state` is the absolute path of the state file, with forward slashes.
 - `--status` never prints a marker line.
@@ -160,14 +237,32 @@ The hooks module reads the marker from the final line of a turn only. Phase `run
 
 ## Stop Conditions
 
-Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planwise run --auto-resume <run-id>` and the marker. The JSON line carries `stop`, `error` and `resume`.
+Each stop in phase `stopped` prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planwise run --auto-resume <run-id>` and the marker. The end of a finished plan prints the same summary with no `Resume:` line. The line `Checkout: <path>` follows `Resume:`, or the state file line where no `Resume:` is printed. It appears only when the recorded folder is not the one of the state file and still holds the Master Plan of the run.
+
+The JSON line of a stop in phase `stopped` carries `stop`, `error` and `resume`, except that `--stop` itself carries no `error`. The JSON line of a finished plan carries neither `error` nor `resume`. Each final message also carries these keys, and each list or map is empty when it has nothing to name:
+
+- `parked`: the records of the open and the rejected gates.
+- `assumed_decisions`: the records of the settled decisions that the user has not reviewed.
+- `assumed_items`: a map of filed item id to the labels of the answers that the run assumed.
+- `ledger_error`: the reason, only when the ledger could not be read. The stop then stands, and the empty lists do not mean that no gate is open.
+
+After the stop summary come the ledger lines. They name each parked gate and each unreviewed decision, and one line such as `Answer not applied: D3 (answered, choice B): <first line>` names each answer that no turn applied. The letter stands there only when the user answered by letter. Then comes one line `Assumed answers of item <id>: <labels>` for each item of `assumed_items`.
+
+The same ledger lines, item lines and keys stand in four more messages:
+
+- the end of a finished plan
+- `--enter` on a finished run
+- the refusal of `--init` when each open session is held. It has no run, so its `assumed_items` is empty
+- the refusal of `--resume` on a run stopped on `parked-gates` while each open session is still held
 
 | Stop | Literal | Enforced by |
 |---|---|---|
 | Plan COMPLETE | `plan-complete` | `--boundary` and `--enter`, exit 0 with phase `done` |
-| Plan COMPLETE with open items or a FAIL verdict | `plan-complete-open-items` | `--boundary` and `--enter`, exit 0 with phase `done` |
-| Plan awaiting a user action | `plan-awaiting-user-action` | `--boundary`, exit 1 |
-| Next session not scaffolded | `next-session-unscaffolded` | `--boundary`, exit 1 |
+| Plan COMPLETE with open items, a FAIL verdict, or an open or rejected gate that holds nothing | `plan-complete-open-items` | `--boundary` and `--enter`, exit 0 with phase `done` |
+| Each open session waits for a gate | `parked-gates` | `--boundary` and `--enter`, exit 1 |
+| Master Plan file is gone | `master-plan-missing` | `--enter` and `--boundary`, exit 1 |
+| Plan awaiting a user action | `plan-awaiting-user-action` | `--boundary` and `--enter`, exit 1 |
+| Next session not scaffolded | `next-session-unscaffolded` | `--boundary` and `--enter`, exit 1 |
 | Session cap reached | `session-cap-reached` | `--enter`, exit 1 |
 | Item cap reached | `item-cap-reached` | `--enter` and `--admit`, exit 1 |
 | More than 8 items in one session | `session-item-cap-reached` | `--admit`, exit 1 |
@@ -175,13 +270,14 @@ Each stop prints `STOPPED: <literal>: <detail>`, the state file, `Resume: /planw
 | Same item failing twice: a DUPLICATE of an open item this run filed, except a gap with a `release-review-` label or a `loop-candidate-` label | `item-failed-twice` | `--boundary`, exit 1 |
 | Blocking item left open by the loop | `blocking-item-open` | `--enter`, exit 1 |
 | Filed item holds an unanswered question, with `context.auto_run_questions` set to `stop` | `unanswered-question` | `--boundary`, exit 1 |
-| Critical question | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |
+| Critical question, while `context.auto_run_decisions` reads `stop` | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |
 | Push refused | `push-refused` | `--stop` from Step 4.5, exit 0 |
+| Any other stop site of the run handler | `other` | `--stop`, exit 0 |
 | Turn ends without a marker | none | the hooks module's resume line |
 
-**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, or a last verdict of FAIL, records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item, the verdict and each loop candidate that no session filed.
+**The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, a last verdict of FAIL, or an open or rejected gate records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item, the verdict and each loop candidate that no session filed. A parked gate withholds the land of the branch. An assumed decision never does.
 
-The script also refuses five cases that are not stops of the run:
+The script also refuses eight cases that are not stops of the run. The row `--resume` of the table in "Script Interface" names the other refusals of that subcommand:
 
 | Refusal | Literal | Subcommand and exit |
 |---|---|---|
@@ -190,6 +286,9 @@ The script also refuses five cases that are not stops of the run:
 | The loop child failed for another reason | `loop-start-failed` | `--boundary`, exit 1 |
 | An open run exists for the plan | `open-run-exists` | `--init`, exit 1, no state written |
 | Uncommitted paths after a backlog phase | `backlog-phase-uncommitted` | `--enter`, exit 4, no state written |
+| The outcome PARKED while a task of the session can run | `parked-work-can-run` | `--boundary`, exit 1, no state written |
+| Each open session of the plan is held | `parked-gates` | `--init`, exit 1, no state written |
+| The work of the run lies in another checkout | `work-in-other-checkout` | `--enter` and `--resume`, exit 1, no state written |
 
 `--boundary` may run again after `candidate-count-mismatch`, `filed-item-names-no-session` or `loop-start-failed`. A halted loop item takes the default Skip, and the run continues.
 
@@ -204,10 +303,11 @@ claude --bg --permission-mode auto --model <launch_model> --effort <launch_effor
 - **Model and effort** come from the config keys `context.launch_model` (default `opus`) and `context.launch_effort` (default `high`). The effort is one of `low`, `medium`, `high`, `xhigh` or `max`. `--init` prints this line with both values filled in, and `/planwise doctor` reports a value the line cannot use.
 - **Landing** is set by the config key `context.auto_run_land` (default `on`). With the key on, starting the run is the authorization to land. The script lands the branch when the run reaches phase `done`. With the key off, or with a value that is neither `on` nor `off`, it pushes nothing. `--init` prints the key's value.
 - **Unattended questions** are set by the config key `context.auto_run_questions` (default `leave-open`). The value `leave-open` files the item with its question open, and the loop excludes it. The value `stop` ends the run at `--boundary` with the stop `unanswered-question`, and names each item. The value `assume` writes the recommended option of each question that names one as an answer that starts with `Assumed:`. It leaves any other question open and prints a `Not assumed:` line. Any other value reads as `leave-open`. `--init` prints the key's value.
+- **Unattended decisions** are set by the config key `context.auto_run_decisions`, with the values `recommend` and `stop`. With `recommend`, the run settles a critical question or parks it, by [auto-mode-policy.md](auto-mode-policy.md) heading "Real User Gates". With `stop`, a critical question stops the run. Any other value reads as `stop`. `--init` and `--enter` print the value.
 
 - **Auto mode** approves the work, the calls of a workflow's agents included. It also decides a workflow launch. The hooks module answers only the launch of the plugin's own plan-bodies workflow, and that answer does not count where the built-in guard `cc-plugin-sec-default` loads. Pass `--permission-mode auto` where the project's settings set another default mode. Without auto mode, the allow rule `Workflow(planwise:plan-bodies)` in `permissions.allow` lets that launch through there. The rule needs the plugin-qualified name.
 - **The key `permissions.denyInsteadOfPrompting`** makes the host deny whatever would still open a prompt, so no call waits for an answer. Only user settings, managed settings and `--settings` can set it. A project settings file cannot.
-- **With the key on**, the host offers no question tool and no plan-mode tools. A step that would ask takes its documented default.
+- **With the key on**, the host offers no question tool and no plan-mode tools. A step that would ask takes its documented default, or its question is settled, is parked or stops the run, as `context.auto_run_decisions` says.
 - **Under `claude --bg`**, the host makes the session work in a git worktree. The run calls `EnterWorktree` before its first edit, because the host refuses an edit in the shared checkout. The run commits and pushes that worktree's branch, not the default branch. When the run moves to phase `done`, the script lands the branch with `context.auto_run_land` on: it pushes the branch onto the default branch of `origin` when that is a fast-forward. It pushes nothing when the key is off, when the run ended for another reason than a complete plan, when the working directory's `origin` differs from the project's, or when an earlier land of the run landed. It never forces a push and never touches the local default-branch checkout. A refused push leaves the default branch where it was, and the script prints the branch and the `git merge <branch>` command to run next. Every outcome, `disabled` included, is a `land` row in the state file's history. The person runs `--land` to land by hand.
 
 Measured once on Claude Code 2.1.340: with this line, no prompt waited, from the main loop or from a background subagent that outlived its turn. A full two-session run with one backlog phase then ran to its end with every tool call answered.
@@ -234,8 +334,8 @@ So where the guard loads, the agent guard does not check a task-runner that stop
 These guard branches are live under `claude --bg`, and the hooks module uses each one:
 
 - **Session boundary.** The loop boundary compacts and starts the next turn under `claude --bg`, as it does in the terminal.
-- **Question deny.** In an auto-run turn, the hook on the question tool returns a deny with the gate text. The model receives it as an error, and the critical question stops the run through `--stop`.
-- **Permission deny.** In an auto-run turn, the permission-request hook denies a tool call that the plan did not allow. The denial reaches the session as a refused tool call, which files a candidate. The hook's deny holds only inside that turn. The key on the launch line covers a subagent that outlives the turn. Where the guard `cc-plugin-sec-default` loads, the host skips this hook, and only the key denies a prompt.
+- **Question deny.** In an auto-run turn, the hook on the question tool returns a deny with the gate text. The model receives the deny as an error. It then takes the documented default, settles the question or parks it, by [auto-mode-policy.md](auto-mode-policy.md) heading "Real User Gates". While `context.auto_run_decisions` reads `stop`, a critical question stops the run through `--stop`.
+- **Permission deny.** In an auto-run turn, the permission-request hook denies a tool call that the plan did not allow. The denial reaches the session as a refused tool call, which is parked or files a candidate, as "Dispositions" says. The hook's deny holds only inside that turn. The key on the launch line covers a subagent that outlives the turn. Where the guard `cc-plugin-sec-default` loads, the host skips this hook, and only the key denies a prompt.
 - **Typed takeover.** A message the person types, or sends by Remote Control, in an auto-run turn takes that turn over. Its question, permission prompts and plan dialogs then reach the person, and the module logs the resume line.
 - **Unmatched permission hook.** The plugin validator accepts the permission-request hook with no matcher.
 

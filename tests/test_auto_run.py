@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -41,7 +42,7 @@ import plan_decisions
 import scaffold_plan
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
-from simulated_error import simulated_errors
+from simulated_error import locked_folder, simulated_errors
 from temp_tree import remove_tree
 
 CONFIG_YAML_FIXTURE = """project:
@@ -5240,6 +5241,407 @@ class ResumeRunTests(_CheckoutBase):
         self.resumed(p, run, "backlog", "--here")
         name = f"{loop_id}.json"
         self.assertEqual((p.loop_runs_dir / name).read_bytes(), (wt.loop_runs_dir / name).read_bytes())
+
+    HELD_FILE = "src/count.py"
+
+    def held_work(self, *held: str, prefix: str = "", files: tuple[str, ...] = (HELD_FILE,)) -> tuple[
+            _Project, _Project, str, str]:
+        """A stopped run whose work lies in the worktree, and an open gate: (main checkout, worktree, run id, gate id).
+
+        Each of `files` is committed with the text `one`. A `prefix` puts the project into that folder of its repository.
+        """
+        p, root = self.subfolder_project() if prefix else (self.new_project(), None)
+        root = root or p.root
+        self.pantry(p)
+        for rel in files:
+            self.put(p, rel, b"one\n")
+        self.commit(root)
+        folder = self.tmp / f"{root.name}-wt"
+        self.git(root, "worktree", "add", "-q", "-b", "wt", str(folder))
+        wt = self.view(p, folder / prefix)
+        run = self.start_pantry(p)
+        self.closed(wt, run, "CHECKPOINT")
+        self.assertEqual(p.state(run)["checkout"], self.text(wt.root))
+        gate = self.park(p, "session end", where=P1, held_paths=held or (self.HELD_FILE,))
+        self.stop(wt, run)
+        return p, wt, run, gate
+
+    def put(self, p: _Project, rel: str, data: bytes) -> None:
+        (p.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (p.root / rel).write_bytes(data)
+
+    def held_back(self, p: _Project, wt: _Project, run: str, *paths: str) -> str:
+        """`--resume --here` names exactly `paths` and the worktree, and writes no file. Returns the message."""
+        def files() -> dict[Path, bytes]:
+            return {path: path.read_bytes() for place in (p, wt) for path in place.planwise_dir.rglob("*") if path.is_file()}
+
+        before = files()
+        _lines, payload = self.refused(p, run, "--here")
+        self.assertEqual(payload["held_paths"], list(paths))
+        for part in (*paths, self.text(wt.root), "copy each one to the same place in this checkout",
+                     "run the command again"):
+            self.assertIn(part, payload["error"])
+        self.assertEqual(files(), before)
+        return payload["error"]
+
+    def test_resume_run_here_waits_for_a_held_file_that_is_missing_here(self):
+        p, wt, run, _gate = self.held_work("src/new.py")
+        self.put(wt, "src/new.py", b"two\n")
+        self.put(wt, "src/free.py", b"no gate holds this file\n")
+        self.held_back(p, wt, run, "src/new.py")
+        self.put(p, "src/new.py", b"two\n")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_a_held_file_that_differs_here(self):
+        for reject in (False, True):
+            with self.subTest(rejected=reject):
+                p, wt, run, gate = self.held_work()
+                if reject:
+                    self.answer(p, gate, "--reject")
+                self.put(wt, self.HELD_FILE, b"two\n")
+                self.held_back(p, wt, run, self.HELD_FILE)
+                self.put(p, self.HELD_FILE, b"two\n")
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_a_held_file_that_was_deleted_there(self):
+        p, wt, run, _gate = self.held_work()
+        (wt.root / self.HELD_FILE).unlink()
+        self.assertIn("delete", self.held_back(p, wt, run, self.HELD_FILE))
+        (p.root / self.HELD_FILE).unlink()
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_both_names_of_a_renamed_held_file(self):
+        p, wt, run, _gate = self.held_work()
+        self.git(wt.root, "mv", self.HELD_FILE, "src/total.py")
+        self.held_back(p, wt, run, self.HELD_FILE, "src/total.py")
+        (p.root / self.HELD_FILE).rename(p.root / "src/total.py")
+        self.put(p, "src/total.py", (wt.root / "src/total.py").read_bytes())
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_each_file_of_a_held_folder(self):
+        p, wt, run, _gate = self.held_work("src/", files=(self.HELD_FILE, "src/same.py"))
+        for rel in (self.HELD_FILE, "src/deep/new.py"):
+            self.put(wt, rel, b"two\n")
+        self.held_back(p, wt, run, self.HELD_FILE, "src/deep/new.py")
+        self.put(p, self.HELD_FILE, b"two\n")
+        self.held_back(p, wt, run, "src/deep/new.py")
+        self.put(p, "src/deep/new.py", b"two\n")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_names_held_work_of_a_project_in_a_subfolder(self):
+        p, wt, run, _gate = self.held_work(prefix="app")
+        self.put(wt, self.HELD_FILE, b"two\n")
+        before = p.state_path(run).read_bytes()
+        _lines, payload = self.refused(p, run, "--here")
+        self.assertEqual(payload["held_paths"], [f"app/{self.HELD_FILE}"])
+        self.assertIn(f"{self.text(wt.root.parent)} ", payload["error"])  # the folder that the path starts from
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+        self.put(p, self.HELD_FILE, b"two\n")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_reads_an_absolute_held_path_of_either_checkout(self):
+        for side in (0, 1):
+            with self.subTest(side=side):
+                name = f"project{self._count + 1}"
+                root = self.tmp / (name if side == 0 else f"{name}-wt")
+                p, wt, run, _gate = self.held_work((root / self.HELD_FILE).as_posix())
+                self.put(wt, self.HELD_FILE, b"two\n")
+                self.held_back(p, wt, run, self.HELD_FILE)
+
+    def test_resume_run_here_with_the_same_held_bytes_goes_on(self):
+        p, wt, run, _gate = self.held_work()
+        for place in (p, wt):
+            self.put(place, self.HELD_FILE, b"two\n")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_a_committed_held_file_to_the_merge(self):
+        p, wt, run, _gate = self.held_work()
+        self.put(wt, self.HELD_FILE, b"two\n")
+        self.commit(wt.root)
+        self.resumed(p, run, "run", "--here")
+        self.assertNotEqual((p.root / self.HELD_FILE).read_bytes(), (wt.root / self.HELD_FILE).read_bytes())
+
+    def test_resume_run_here_asks_nothing_for_a_withdrawn_gate(self):
+        p, wt, run, gate = self.held_work()
+        self.put(wt, self.HELD_FILE, b"two\n")
+        self.held_back(p, wt, run, self.HELD_FILE)
+        self.decide(p, "withdraw", "--plan", "Pantry", "--id", gate, "--reason", "no longer needed")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_the_work_of_an_answered_gate(self):
+        for applied in (False, True):
+            with self.subTest(applied=applied):
+                p, wt, run, gate = self.held_work()
+                self.put(wt, self.HELD_FILE, b"two\n")
+                self.answer(p, gate)
+                if applied:
+                    self.apply(p, gate)
+                self.held_back(p, wt, run, self.HELD_FILE)
+                self.put(p, self.HELD_FILE, b"two\n")
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_goes_on_after_a_merge_into_both_places(self):
+        p, wt, run, _gate = self.held_work()
+        self.put(wt, self.HELD_FILE, b"two\n")
+        self.put(p, self.HELD_FILE, b"newer\n")
+        self.assertIn("newer version of a file, merge the two and put the result into both places",
+                      self.held_back(p, wt, run, self.HELD_FILE))
+        for place in (p, wt):
+            self.put(place, self.HELD_FILE, b"two\nnewer\n")
+        self.resumed(p, run, "run", "--here")
+
+    def nested(self, p: _Project, rel: str, **files: bytes) -> None:
+        """A repository of its own in the folder `rel`, with the committed file `old.py` and the uncommitted `files`."""
+        self.put(p, f"{rel}/old.py", b"one\n")
+        self.commit(p.root / rel)
+        for name, data in files.items():
+            self.put(p, f"{rel}/{name}.py", data)
+
+    def without_git(self, off: bool = True):
+        """While it is active, `git status` fails when `off` is true."""
+        error = auto_run.LoopExit(1, "git status could not start")
+        return mock.patch.object(auto_run, "uncommitted_paths", side_effect=error) if off else contextlib.nullcontext()
+
+    def test_resume_run_here_waits_for_each_file_of_a_nested_repository(self):
+        for off in (False, True):
+            for held in ("vendor/lib/", "vendor/*"):  # the star covers the folder, and so all of it
+                with self.subTest(without_git=off, held=held), self.without_git(off):
+                    p, wt, run, _gate = self.held_work(held)
+                    self.nested(wt, "vendor/lib", new=b"two\n")
+                    self.held_back(p, wt, run, "vendor/lib/new.py", "vendor/lib/old.py")
+                    self.nested(p, "vendor/lib", new=b"other\n", more=b"only here\n")
+                    self.held_back(p, wt, run, "vendor/lib/more.py", "vendor/lib/new.py")
+                    self.put(p, "vendor/lib/new.py", b"two\n")
+                    (p.root / "vendor/lib/more.py").unlink()
+                    self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_compares_only_the_held_files_of_a_nested_repository(self):
+        for off in (False, True):
+            with self.subTest(without_git=off), self.without_git(off):
+                p, wt, run, _gate = self.held_work("vendor/lib/new.py", "vendor/lib/old.py")
+                self.nested(p, "vendor/lib")
+                self.nested(wt, "vendor/lib", new=b"two\n", free=b"no gate holds this file\n")
+                (wt.root / "vendor/lib/old.py").unlink()
+                self.held_back(p, wt, run, "vendor/lib/new.py", "vendor/lib/old.py")
+                self.put(p, "vendor/lib/new.py", b"two\n")
+                (p.root / "vendor/lib/old.py").unlink()
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_a_nested_repository_without_a_file(self):
+        p, wt, run, _gate = self.held_work("vendor/")
+        self.nested(wt, "vendor/lib")
+        (wt.root / "vendor/lib/old.py").unlink()
+        self.held_back(p, wt, run, "vendor/lib")
+        (p.root / "vendor/lib").mkdir(parents=True)
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_the_ignored_files_of_a_nested_repository_out(self):
+        for off in (False, True):
+            with self.subTest(without_git=off), self.without_git(off):
+                p, wt, run, _gate = self.held_work("vendor/")
+                for place, cache in ((wt, "there"), (p, "here")):
+                    for repository in ("vendor/lib/deep", "vendor/lib"):
+                        self.put(place, f"{repository}/.gitignore", b"cache/\n")
+                        self.nested(place, repository)
+                        self.put(place, f"{repository}/cache/{cache}.pyc", b"build output\n")
+                self.put(wt, "vendor/lib/deep/caf\u00e9.py", b"two\n")
+                self.held_back(p, wt, run, "vendor/lib/deep/caf\u00e9.py")
+                self.put(p, "vendor/lib/deep/caf\u00e9.py", b"two\n")
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_counts_a_file_that_one_nested_repository_no_longer_has(self):
+        for side in (0, 1):
+            with self.subTest(side=side):
+                p, wt, run, _gate = self.held_work("vendor/")
+                for place in (p, wt):
+                    self.nested(place, "vendor/lib")
+                ((p, wt)[side].root / "vendor/lib/old.py").unlink()
+                self.commit((p, wt)[side].root / "vendor/lib")
+                self.held_back(p, wt, run, "vendor/lib/old.py")
+
+    def test_resume_run_here_walks_a_nested_repository_that_git_cannot_read(self):
+        for empty in (False, True):  # with an empty `.git`, git would answer for the repository around it
+            with self.subTest(empty=empty):
+                p, wt, run, _gate = self.held_work("vendor/")
+                for place in (p, wt):
+                    self.put(place, "vendor/lib/.gitignore", b"cache/\n")
+                    self.nested(place, "vendor/lib")
+                self.put(wt, "vendor/lib/cache/there.pyc", b"build output\n")
+                self.put(p, "vendor/lib/cache/here.pyc", b"build output\n")
+                (p.root / "vendor/lib/.git").rename(self.tmp / f"away-{empty}.git")
+                if empty:
+                    (p.root / "vendor/lib/.git").mkdir()
+                else:
+                    self.put(p, "vendor/lib/.git", b"gitdir: gone\n")
+                self.held_back(p, wt, run, "vendor/lib/cache/here.pyc")
+
+    def unlisted(self, p: _Project, run: str, folder: Path) -> None:
+        """`--resume --here` is refused, and the message names the folder that cannot be listed."""
+        _lines, payload = self.refused(p, run, "--here")
+        self.assertIn(f"cannot list the folder {self.text(folder)}", payload["error"])
+
+    def test_resume_run_here_refuses_a_folder_that_it_cannot_list(self):
+        for held, rel, side, off in (("vendor/", "vendor/lib/sub", 1, False),  # in a nested repository there
+                                     ("vendor/", "vendor/lib/sub", 0, False),  # and in the one here
+                                     ("docs/", "docs/sub", 1, False),  # `git status` prints no name below it
+                                     ("docs/", "docs/sub", 1, True)):
+            with self.subTest(folder=rel, side=side, without_git=off), self.without_git(off):
+                p, wt, run, _gate = self.held_work(held)
+                for place in (p, wt):
+                    self.nested(place, "vendor/lib")
+                self.put((p, wt)[side], f"{rel}/new.py", b"two\n")
+                folder = (p, wt)[side].root / rel
+                with locked_folder(folder) as holds:
+                    if not holds:
+                        self.skipTest("this user can list every folder")
+                    self.unlisted(p, run, folder)
+                self.held_back(p, wt, run, f"{rel}/new.py")
+
+    def test_resume_run_here_refuses_after_a_listing_error(self):
+        p, wt, run, _gate = self.held_work("docs/")
+        self.put(wt, "docs/new.md", b"two\n")
+        real = os.scandir
+        with simulated_errors() as sim:
+            def scandir(place="."):
+                if Path(place) == wt.root / "docs":
+                    raise sim.error(PermissionError(13, "denied", str(place)))
+                return real(place)
+
+            with self.without_git(), mock.patch.object(os, "scandir", scandir):
+                self.unlisted(p, run, wt.root / "docs")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no executable bit")
+    def test_resume_run_here_waits_for_a_held_file_with_another_executable_bit(self):
+        p, wt, run, _gate = self.held_work()
+        (wt.root / self.HELD_FILE).chmod(0o755)
+        self.held_back(p, wt, run, self.HELD_FILE)
+        (p.root / self.HELD_FILE).chmod(0o744)  # git records the bit of the owner only
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_compares_the_executable_bit_where_the_platform_has_one(self):
+        p, wt, run, _gate = self.held_work()
+        for place in (p, wt):
+            self.put(place, self.HELD_FILE, b"two\n")
+        real = os.lstat
+
+        def lstat(path, **options):
+            found = real(path, **options)
+            if Path(path) != wt.root / self.HELD_FILE:
+                return found
+            windows = {name: getattr(found, name) for name in ("st_file_attributes", "st_reparse_tag")
+                       if hasattr(found, name)}  # other platforms refuse these names
+            return os.stat_result((found.st_mode | stat.S_IXUSR, *tuple(found)[1:]), windows)
+
+        with mock.patch.object(os, "lstat", lstat):
+            with mock.patch.object(auto_run, "EXECUTABLE_BIT", stat.S_IXUSR):
+                self.held_back(p, wt, run, self.HELD_FILE)
+            with mock.patch.object(auto_run, "EXECUTABLE_BIT", 0):  # as on Windows
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_a_held_file_of_a_submodule(self):
+        for renamed in (False, True):
+            with self.subTest(renamed=renamed):
+                p, wt, run, _gate = self.held_work("lib/old.py")
+                self.nested(wt, "lib")
+                self.git(wt.root, "submodule", "add", "-q", "./lib", "lib")
+                self.commit(wt.root)
+                self.put(wt, "lib/old.py", b"two\n")
+                self.put(wt, "lib/free.py", b"no gate holds this file\n")
+                name = "lib"
+                if renamed:
+                    name = "moved"
+                    self.git(wt.root, "mv", "lib", name)
+                self.held_back(p, wt, run, f"{name}/old.py")
+                self.put(p, f"{name}/old.py", b"two\n")
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_the_run_files_of_a_nested_repository_out(self):
+        p, wt, run, _gate = self.held_work("planwise/note.txt", f"{self.RUN_FILES}/")
+        self.put(wt, f"{self.RUN_FILES}/note.txt", b"only there\n")
+        self.put(wt, "planwise/note.txt", b"held\n")
+        with mock.patch.object(auto_run, "uncommitted_paths", return_value={"planwise/": "planwise/"}):
+            self.held_back(p, wt, run, "planwise/note.txt")
+
+    def test_resume_run_here_leaves_another_checkout_in_the_worktree_out(self):
+        for off in (False, True):
+            with self.subTest(without_git=off):
+                p, wt, run, _gate = self.held_work("**/note.py")
+                peer = wt.root / "trees" / "peer"
+                self.git(p.root, "worktree", "add", "-q", "-b", "peer", str(peer))
+                (peer / "note.py").write_bytes(b"work of another session\n")
+                with self.without_git(off):
+                    self.resumed(p, run, "run", "--here")
+
+    def link(self, p: _Project, rel: str, target: str, folder: bool = True) -> None:
+        """A symbolic link, or a junction where Windows refuses one and the target may be a folder. Else a skip."""
+        place = p.root / rel
+        place.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            place.symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            if os.name != "nt" or not folder:
+                self.skipTest(f"cannot create a symlink here: {exc}")
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(place), str(self.tmp / target)], check=True,
+                           capture_output=True)
+
+    def test_resume_run_here_compares_a_held_link_by_its_target(self):
+        for rel in ("src/link", "vendor/lib/link"):  # the second one lies in a nested repository
+            with self.subTest(link=rel):
+                p, wt, run, _gate = self.held_work(rel)
+                if rel.startswith("vendor"):
+                    self.nested(wt, "vendor/lib")
+                folder = rel != "src/link"  # git prints no junction whose target is missing
+                self.link(wt, rel, "gone", folder)
+                self.held_back(p, wt, run, rel)
+                self.link(p, rel, "elsewhere", folder)
+                self.held_back(p, wt, run, rel)
+                (p.root / rel).unlink()
+                self.link(p, rel, "gone", folder)
+                self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_tells_a_held_link_from_a_file_with_the_same_bytes(self):
+        p, wt, run, _gate = self.held_work("src/link")
+        self.link(wt, "src/link", "count.py", folder=False)
+        self.put(p, "src/link", b"one\n")
+        self.assertEqual((wt.root / "src/link").read_bytes(), b"one\n")
+        self.held_back(p, wt, run, "src/link")
+
+    def test_resume_run_here_tells_a_link_to_a_folder_from_the_folder(self):
+        p, wt, run, _gate = self.held_work("vendor/")
+        for place in (p, wt):
+            self.nested(place, "vendor/lib")
+        (self.tmp / "away").mkdir()
+        (self.tmp / "away/new.py").write_bytes(b"two\n")
+        self.link(wt, "vendor/lib/sub", str(self.tmp / "away"))
+        self.put(p, "vendor/lib/sub/new.py", b"two\n")
+        self.held_back(p, wt, run, "vendor/lib/sub")
+
+    def test_resume_run_here_leaves_the_run_files_of_a_held_folder_out(self):
+        p, wt, run, _gate = self.held_work("planwise/")
+        for folder in (self.LOOP_FILES, self.RUN_FILES, "planwise/Plans/Plan-Decisions"):
+            self.put(wt, f"{folder}/note.txt", b"only there\n")
+        self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_checks_no_held_work_of_this_checkout(self):
+        _p, wt, run, _gate = self.held_work()
+        self.put(wt, self.HELD_FILE, b"two\n")
+        self.resumed(wt, run, "run", "--here")
+
+    def test_resume_run_here_without_git_counts_each_held_path_as_uncommitted(self):
+        p, wt, run, _gate = self.held_work("src/*.py", "docs/", "gone.md", files=(self.HELD_FILE, "gone.md"))
+        self.put(wt, self.HELD_FILE, b"two\n")
+        self.put(wt, "docs/note.md", b"new\n")
+        self.commit(wt.root)
+        (wt.root / "gone.md").unlink()
+        self.put(p, "src/ours.py", b"only here\n")  # nobody can tell that the work deleted it
+        refusal = auto_run.LoopExit(1, "git status could not start")
+        with mock.patch.object(auto_run, "uncommitted_paths", side_effect=refusal):
+            self.held_back(p, wt, run, "docs/note.md", "gone.md", self.HELD_FILE)
+        self.put(p, self.HELD_FILE, b"two\n")
+        self.put(p, "docs/note.md", b"new\n")
+        (p.root / "gone.md").unlink()
+        with mock.patch.object(auto_run, "uncommitted_paths", side_effect=refusal):
+            self.resumed(p, run, "run", "--here")
 
 
 # A commit of `main` from before a gate could hold a session. The scripts of that commit know no

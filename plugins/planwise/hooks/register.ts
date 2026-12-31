@@ -255,7 +255,9 @@ const planDialogDenied = (tool: string): string =>
 /** The refusal a question gets in an unattended turn. The model reads it as the tool's error. */
 const QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended auto run: no one is present to answer. ' +
-  'Take the default the handler names for this question, or stop the run and give the question as the stop reason.'
+  'Take the default the handler names for this question. With no default, settle the question by your recommendation or park it, ' +
+  'as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. ' +
+  'Where context.auto_run_decisions reads stop, stop the run and give the question as the stop reason.'
 
 /** The deny message a non-plan permission prompt gets in an unattended plan chain turn. */
 const chainPermissionDenied = (tool: string): string =>
@@ -270,12 +272,16 @@ const chainPlanDialogDenied = (tool: string): string =>
 /** The refusal a question gets in an unattended plan chain turn. */
 const CHAIN_QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended plan chain: no one is present to answer. ' +
-  'Take the default the handler names for this question, or stop the chain and give the question as the stop reason.'
+  'Take the default the handler names for this question. With no default, settle the question by your recommendation or park it, ' +
+  'as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. ' +
+  'Where context.auto_run_decisions reads stop, stop the chain and give the question as the stop reason.'
 
 /** The refusal a question gets in the start turn of a background chain. No chain exists yet, so none can stop. */
 const CHAIN_START_QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended plan chain: no one is present to answer, and the start turn asks nothing. ' +
-  'Start the chain. A later turn takes the default for this question, or stops the chain with it.'
+  'Start the chain. A later turn takes the default for this question, settles it or parks it, ' +
+  'as the heading "Real User Gates" of references/auto-mode-policy.md says. ' +
+  'Where context.auto_run_decisions reads stop, that turn stops the chain with it.'
 
 /**
  * One boundary: the latch key, the run id, the steer text and the two checks around compaction.

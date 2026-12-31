@@ -67,7 +67,17 @@ single-line JSON object:
                     ordinary checkout stays there. `--here` is refused when
                     this checkout lacks the Master Plan of the run, when no
                     checkout holds that run file, or when two copies of a file
-                    differ, so that neither history is the start of the other
+                    differ, so that neither history is the start of the other.
+                    It is also refused while the checkout of the work holds an
+                    uncommitted path of a gate that is not withdrawn, and the
+                    path is missing here or has other bytes, because no merge
+                    brings it. Outside Windows, another executable bit counts
+                    as a difference. An answer commits nothing, so an answered
+                    gate counts too. The files of a nested repository or a
+                    submodule are compared one by one, without those that it
+                    ignores, and a link by its target. The message and the JSON
+                    key `held_paths` name each path. A folder that cannot be
+                    listed refuses too, and the message names it
   --status          print one run, or list every run, in plain lines; never
                     prints a marker line. With `--run` it also prints
                     `Checkout: <path>`, the folder that holds the work
@@ -134,10 +144,11 @@ import json
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 # Import shared helpers from the sibling scripts
@@ -188,6 +199,7 @@ from plan_decisions import (
     summary_lines,
 )
 from plan_dependencies import covers, load_graph, runnable_tasks
+from recovery_surfaces import is_link
 from resolve_next_session import first_open_session, is_complete
 
 MARKER_FORMAT = "PLANWISE AUTO RUN: run={run} seq={seq} phase={phase} state={state}"
@@ -199,6 +211,7 @@ EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_STATE_FILE = 2
 EXIT_UNCOMMITTED = 4
+EXECUTABLE_BIT = 0 if os.name == "nt" else stat.S_IXUSR  # the bit that git records; Windows has none
 
 PHASES = ("run", "backlog", "done", "stopped")
 OUTCOMES = ("COMPLETE", "INCOMPLETE", "PARKED", "CHECKPOINT")
@@ -1198,10 +1211,11 @@ def cites_item(token: str, item_id: str) -> bool:
     return token == item_id or (_BACKLOG_ID_TOKEN_RE.match(token) is not None and same_id(token, item_id))
 
 
-def uncommitted_paths(config: dict) -> dict[str, str]:
+def uncommitted_paths(config: dict, warned: Callable[[], object] | None = None) -> dict[str, str]:
     """Every path `git status` reports, from the root of the repository, each with its name before a rename.
 
-    A path that was not renamed stands with its own name. Raises on a git failure.
+    A path that was not renamed stands with its own name. Raises on a git failure. `warned` is called when
+    git succeeds with a message, because git only warns about a folder that it cannot list.
     """
     root = Path(config["_project_root"])
     try:
@@ -1215,6 +1229,8 @@ def uncommitted_paths(config: dict) -> dict[str, str]:
     if done.returncode != 0:
         raise LoopExit(EXIT_USAGE, f"git status failed in {root.as_posix()}: "
                                    f"{done.stderr.decode('utf-8', 'replace').strip()}")
+    if done.stderr and warned:
+        warned()
     paths = {}
     fields = iter(done.stdout.decode("utf-8", "replace").split("\0"))
     for field in fields:
@@ -1254,15 +1270,15 @@ def run_file_prefixes(config: dict) -> tuple[str, ...]:
                  for folder in folders)
 
 
-def held_paths_of(config: dict, state: dict) -> list[str]:
+def held_paths_of(config: dict, state: dict, counts: Callable[[dict], bool] = is_holding) -> list[str]:
     """The held paths of the open and the rejected gates of this plan, relative to the project folder.
 
-    A ledger that cannot be read raises, with exit code 2.
+    `counts` picks other records. A ledger that cannot be read raises, with exit code 2.
     """
     found: list[str] = []
     for ledger in find_ledgers(config, project_path(config, state["plan"])):
         for record in ledger.data["records"]:
-            if is_holding(record):
+            if counts(record):
                 found += [text.strip().replace("\\", "/") for text in record["held_paths"]]
     return found
 
@@ -1323,6 +1339,175 @@ def held_path_lines(config: dict, held: list[str]) -> list[str]:
         return [f"note: the held paths were not checked: {one_line(exc.message)}"]
     return [f"Held path, not committed: {path_line(names[0])}" for names in dirty.items()
             if is_held_path(config, names, held)]
+
+
+def checkout_view(config: dict, folder: Path) -> dict:
+    """The configuration of this project as a call in its other checkout `folder` reads it."""
+    own, view = Path(config["_project_root"]).resolve(), {**config, "_project_root": str(folder)}
+    for key in ("_plans_dir", "_backlog_dir"):
+        place = Path(config[key]).resolve()
+        if place.is_relative_to(own):
+            view[key] = str(folder / place.relative_to(own))
+    return view
+
+
+def is_missing(path: Path) -> bool:
+    """Whether nothing stands at a path. A path that may not be looked at is not missing."""
+    try:
+        os.lstat(path)
+    except PermissionError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def same_content(first: Path, second: Path) -> bool:
+    """Whether two paths hold the same bytes, are links to the same target, or are both missing or both folders.
+
+    Two files with a different executable bit differ. An unreadable file is a no. No byte is read through
+    a link. The files of a folder are not compared here: `files_below` names them.
+    """
+    if is_missing(first) or is_missing(second):
+        return is_missing(first) and is_missing(second)
+    try:
+        if is_link(first) or is_link(second):
+            return is_link(first) and is_link(second) and os.readlink(first) == os.readlink(second)
+        if first.is_dir() or second.is_dir():
+            return first.is_dir() and second.is_dir()
+        if (os.lstat(first).st_mode ^ os.lstat(second).st_mode) & EXECUTABLE_BIT:
+            return False
+        return first.read_bytes() == second.read_bytes()
+    except OSError:
+        return False
+
+
+def files_below(place: Path) -> set[str]:
+    """Each file and each link below a folder, relative to it, without what lies in a `.git`.
+
+    A file or a link gives `.` for itself, and a missing path nothing. A nested repository gives the files
+    that its git knows, also a deleted one, and not the ignored ones. All else is walked.
+    """
+    if not os.path.lexists(place):
+        return set()
+    if is_link(place) or not place.is_dir():
+        return {"."}
+    names = files_of_git(place) if os.path.exists(place / ".git") else None
+    found = set()
+    for name in walked_files(place) if names is None else names:
+        if os.path.isdir(place / name) and not is_link(place / name):  # a repository of its own
+            found |= {f"{name}/{tail}" for tail in files_below(place / name)}
+        else:
+            found.add(name)
+    return found
+
+
+def files_of_git(place: Path) -> set[str] | None:
+    """The tracked files of the repository `place` and the untracked ones that it does not ignore, or None.
+
+    None stands for a git failure, and also for a message of git, which only warns about a folder that it
+    cannot list. The folder of git is named, so that git never answers for a repository further up. A name
+    that leads through a link gives the link: on Windows, git lists the files behind a junction.
+    """
+    try:
+        done = run_git(place, "--git-dir=.git", "--work-tree=.", "ls-files", "-z", "--cached", "--others",
+                       "--exclude-standard", text=False)
+    except GitUnavailable:
+        return None
+    if done.returncode != 0 or done.stderr:
+        return None
+    names = {os.fsdecode(name).rstrip("/") for name in done.stdout.split(b"\0") if name}
+    try:
+        links = sorted(folder for folder in {above.as_posix() for name in names for above in PurePosixPath(name).parents}
+                       if is_link(place / folder))
+    except OSError:
+        return None
+    return {next((link for link in links if name.startswith(f"{link}/")), name) for name in names}
+
+
+def walked_files(place: Path) -> set[str]:
+    """Each file and each link below a folder. A folder below with its own `.git` is one name, as for `git status`.
+
+    A folder that cannot be listed is a refusal of `--here`, because held work may lie in it.
+    """
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    found = set()
+    try:
+        for folder, below, files in os.walk(place, onerror=unreadable):
+            single = {name for name in below if name != ".git" and (
+                is_link(Path(folder) / name) or os.path.exists(Path(folder) / name / ".git"))}
+            below[:] = [name for name in below if name != ".git" and name not in single]
+            found.update((Path(folder) / name).relative_to(place).as_posix() for name in {*files, *single} - {".git"})
+    except OSError as exc:
+        raise LoopExit(EXIT_USAGE, f"--here cannot list the folder {state_text(Path(exc.filename or place))}, and held "
+                                   f"work may lie in it: {one_line(exc.strerror)}. Make the folder readable, "
+                                   "then run the command again")
+    return found
+
+
+def names_without_git(there: dict, held: list[str]) -> dict[str, str]:
+    """What stands for `uncommitted_paths` of the checkout `there` when git fails: each file, and each missing held path.
+
+    A held path that is missing there may be a file that the work deleted.
+    """
+    root = repository_root(there)
+    project = Path(there["_project_root"]).resolve()
+    names = {os.path.relpath(project / entry, root).replace(os.sep, "/")
+             for entry in (held_entry(there, text) for text in held) if entry is not None}
+    names = {name for name in names if not name.startswith("..") and not os.path.lexists(root / name)}
+    names |= walked_files(root)
+    return {name: name for name in names}
+
+
+def check_held_work(config: dict, state: dict, path: Path) -> None:
+    """Refuse `--here` while the checkout of the work holds uncommitted held work that this checkout lacks.
+
+    The run never commits held work, so no merge brings it, and neither does an answer: only a withdrawn
+    gate counts no more. A file that is missing here or has other bytes counts, and so does one that was
+    deleted there and stands here. When git fails there, each held path counts as uncommitted. The run
+    files, the decision ledgers and the other checkouts of the repository never count. A folder that
+    cannot be listed is a refusal too.
+
+    Git prints a nested repository or a submodule as one name, so each file below it is compared, without
+    the ignored ones. When a held path covers only a part of it, only that part counts.
+    """
+    work = Path(work_checkout(config, state, path))
+    if same_folder(work, Path(config["_project_root"])):
+        return
+    held = held_paths_of(config, state, lambda record: record["kind"] == GATE and record["status"] != "withdrawn")
+    if not held:
+        return
+    # An absolute held path may name this checkout. Its place in the project is the same there.
+    held = [*held, *(entry for entry in (held_entry(config, text) for text in held) if entry is not None)]
+    there = checkout_view(config, work)
+    try:
+        names = uncommitted_paths(there, lambda: walked_files(repository_root(there)))
+    except LoopExit:
+        names = names_without_git(there, held)
+    root, here, prefixes = repository_root(there), repository_root(config), run_file_prefixes(there)
+    main = main_checkout_root(root) or root
+    checkouts = {folder.resolve() for folder in (main, *linked_worktrees(main))}
+    left = set()
+    for names_of_one in names.items():
+        if root / names_of_one[0] in checkouts:
+            continue
+        whole = is_held_path(there, names_of_one, held)
+        places = [place / name for place in (root, here) for name in set(names_of_one)]
+        tails = {tail for tail in set().union(*map(files_below, places))
+                 if not all(is_missing(place / tail) for place in places)}
+        for tail in tails or {"."}:
+            pair = tuple(posixpath.normpath(posixpath.join(name, tail)) for name in names_of_one)
+            if not pair[0].startswith(prefixes) and (whole or is_held_path(there, pair, held)):
+                left |= {name for name in pair if not same_content(root / name, here / name)}
+    if left:
+        raise LoopExit(EXIT_USAGE, f"--here would leave held work behind. {state_text(root)} holds these paths "
+                                   f"uncommitted, and here they are missing or differ: {', '.join(map(path_line, sorted(left)))}. "
+                                   "No merge brings them: copy each one to the same place in this checkout, or delete it "
+                                   "here when it was deleted there. Where this checkout has a newer version of a file, "
+                                   "merge the two and put the result into both places. Then run the command again",
+                       held_paths=sorted(left))
 
 
 def path_line(rel: str) -> str:
@@ -2221,6 +2406,8 @@ def cmd_resume(args, config: dict) -> int:
     elif not master.is_file():
         raise LoopExit(EXIT_USAGE, "--here needs the Master Plan of the run in this checkout: "
                                    f"{state_text(master)} does not exist")
+    else:
+        check_held_work(config, state, path)
     phase, loop_path, copy_to = "run", None, None
     loop_id = state["current"].get("loop_run")
     if loop_id:
@@ -2310,16 +2497,16 @@ class GitUnavailable(Exception):
     """A git call that could not start or did not finish in time."""
 
 
-def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    """One git call in `repo`, with no credential prompt and a timeout.
+def run_git(repo: Path, *args: str, text: bool = True) -> subprocess.CompletedProcess:
+    """One git call in `repo`, with no credential prompt and a timeout. Without `text`, its output is bytes.
 
     Raises GitUnavailable when git cannot start or outlives GIT_TIMEOUT_SECONDS.
     """
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
     try:
-        return subprocess.run([*GIT_COMMAND, "-C", str(repo), *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", check=False, env=env,
-                              timeout=GIT_TIMEOUT_SECONDS)
+        return subprocess.run([*GIT_COMMAND, "-C", str(repo), *args], capture_output=True,
+                              encoding="utf-8" if text else None, errors="replace" if text else None, check=False,
+                              env=env, timeout=GIT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         raise GitUnavailable(f"git {args[0]} timed out after {GIT_TIMEOUT_SECONDS} s")
     except OSError as exc:

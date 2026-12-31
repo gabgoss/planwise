@@ -1072,6 +1072,12 @@ const askQuestion = async (h: Harness, extra: Record<string, unknown> = {}) => {
   return { answer, nexts }
 }
 
+/** Every refusal of a question names the rule that settles or parks it, and the key that decides. */
+const assertSettleOrPark = (deny: unknown, label: string) => {
+  for (const part of ['Real User Gates', 'references/auto-mode-policy.md', 'context.auto_run_decisions'])
+    assert.ok(String(deny).includes(part), `${label}: the deny names ${part}`)
+}
+
 test('auto guard 1: with no auto run the question hook and the permission hook call next', async () => {
   const h = harness()
   await h.run('session.start', { isInteractive: true })
@@ -1089,6 +1095,7 @@ test('auto guard 2: in an auto-run turn the question hook denies and calls no ne
   assert.equal(nexts, 0)
   const deny = (answer as { deny?: unknown }).deny
   assert.ok(typeof deny === 'string' && deny.includes('AskUserQuestion'), 'the answer is a deny that names the tool')
+  assertSettleOrPark(deny, 'auto run turn')
   assert.ok(h.logs.includes('auto run: refused AskUserQuestion in an unattended turn of run A1'))
   // A subagent's question in the same turn is not refused.
   assert.deepEqual(await askQuestion(h, { agentId: 'a1' }), { answer: 'NEXT', nexts: 1 })
@@ -1480,6 +1487,7 @@ test('chain 9: an unattended chain keeps its flag across a turn end with no mark
   const question = await askQuestion(h)
   assert.equal(question.nexts, 0)
   assert.ok(String((question.answer as { deny?: unknown }).deny).includes('unattended plan chain'))
+  assertSettleOrPark((question.answer as { deny?: unknown }).deny, 'chain turn')
   const prompt = await h.ask('Bash')
   assert.deepEqual(prompt.answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended plan chain asks no one. Add an allow rule for Bash to run it without a prompt, or stop the chain and give this as the stop reason.' } })
   assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of chain C1'))
@@ -2085,6 +2093,7 @@ const denyText = async (h: Harness) => String(((await askQuestion(h)).answer as 
 test('chain 41: from the first tool call of a background launch, a question, a permission prompt and a plan dialog are refused', async () => {
   const h = await launch()
   assert.ok((await denyText(h)).includes('the start turn asks nothing'), 'the first call waits for the launch check')
+  assertSettleOrPark(await denyText(h), 'start turn')
   await assertChainDenies(h, 'start turn')
   assert.equal(((await h.ask('ExitPlanMode')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
   assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of a chain this session launched'))
