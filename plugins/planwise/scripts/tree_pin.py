@@ -9,6 +9,7 @@ moved during the read, so the read is redone rather than adjudicated
 Usage:
     tree_pin.py stamp --repo <path> [--subtree <path>]... --out <file>
     tree_pin.py compare <file> --repo <path>
+    tree_pin.py digest --repo <dir> -- <path>...
 
 `stamp` records the HEAD sha, the current branch, and the
 `git status --porcelain -- <subtree>` output of each subtree (the whole tree
@@ -21,14 +22,34 @@ can never change the status it records.
 
 `compare` re-takes the same stamps and prints each differing field.
 
-Exit codes: 0 stamps written, or stamps equal; 1 the stamps differ;
-2 usage error, git error, or an `--out` path inside the repository.
+`digest` prints one line per path and writes no file. The same files give the
+same line, whoever committed them and on whatever branch:
+
+    <sha256> files=<n> <path>
+    absent <path>
+
+The hash covers the name and the bytes of each file that git lists at or below
+the path, tracked or untracked, in the order of their names. The files of
+another repository below the path, or around it, count too, also when git
+ignores that repository. A second worktree of the same repository does not
+count, and neither does a leftover of a worktree that is gone. `digest` leaves out the other files that git ignores. A path that git ignores itself is an error,
+because its line would never change. A link counts by its target. A relative
+path starts at `--repo`.
+
+What `digest` cannot see: the mode of a file, an empty folder, and an ignored
+file beside the listed ones. It reads the bytes on the disk, so a checkout
+with other line ends has another hash.
+
+Exit codes: 0 stamps written, stamps equal, or every digest printed; 1 the
+stamps differ; 2 usage error, git error, an `--out` path inside the
+repository, or a path of `digest` that is empty, ignored or outside it.
 Stdout is LF-only text.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -48,20 +69,21 @@ def _emit(lines: list[str]) -> None:
     """Write lines to stdout with LF endings on every platform."""
     if not lines:
         return
-    sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8"))
+    sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8", "surrogateescape"))
     sys.stdout.flush()
+
+
+def _run_git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    """Run one git command in `repo`, whatever its exit code."""
+    try:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False, env=env)
+    except OSError as exc:
+        raise PinError(f"git could not start: {exc}") from exc
 
 
 def _git(repo: Path, *args: str) -> str:
     """Run one git command in `repo` and return its stdout with LF endings."""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True,
-            check=False,
-        )
-    except OSError as exc:
-        raise PinError(f"git could not start: {exc}") from exc
+    proc = _run_git(repo, *args)
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()
         raise PinError(f"git {' '.join(args)} failed: {err}")
@@ -114,6 +136,112 @@ def dirty_hashes(repo: Path, top: Path, sub: str) -> dict[str, str]:
         except OSError:
             out[rel] = MISSING
     return out
+
+
+def _digest_git(repo: Path, *args: str, codes: tuple = (0,)) -> subprocess.CompletedProcess:
+    """Run one git command for `digest`: no glob in a path, and no repository from the environment."""
+    from check_identifier_leaks import git_env
+    literal = () if args[0] == "check-ignore" else ("--literal-pathspecs",)  # `check-ignore` refuses it, and reads no glob
+    proc = _run_git(repo, *literal, *args, env=git_env())
+    if proc.returncode not in codes:
+        raise PinError(f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    return proc
+
+
+def _owner(folder: Path) -> Path:
+    """The top folder of the repository that holds `folder`."""
+    raw = _digest_git(folder, "rev-parse", "--show-toplevel").stdout.decode("utf-8", "surrogateescape")
+    return Path(raw.rstrip("\r\n")).resolve()
+
+
+def _on_disk(repo: Path, path: str) -> Path:
+    """The full path behind a typed one. The folders above it are resolved, and the entry itself is not followed when it is a link."""
+    if not path.strip():
+        raise PinError("a path is empty")
+    base = os.path.abspath(repo)
+    if "\\" in path and (os.name == "nt" or not os.path.lexists(os.path.join(base, path))):
+        path = path.replace("\\", "/")
+    full = os.path.normpath(os.path.join(base, path))
+    if os.path.lexists(full) and not os.path.islink(full):
+        return Path(os.path.realpath(full))  # on Windows this is also the spelling that git knows
+    return Path(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+
+
+def _files_below(owner: Path, target: Path) -> set[Path]:
+    """The files on the disk that the repository `owner` lists at or below `target`, and those of each repository below it."""
+    rel = os.path.relpath(target, owner).replace(os.sep, "/")
+    raw = _digest_git(owner, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel).stdout
+    found: set[Path] = set()
+    for name in raw.decode("utf-8", "surrogateescape").split("\0"):
+        full = owner / name
+        if not name:
+            continue
+        if full.is_symlink() or full.is_file():
+            found.add(full)
+        elif full != owner and os.path.lexists(full / ".git") and _is_other(full, owner):  # git lists another repository as one entry
+            found |= _files_below(full, full)
+    for inner in _ignored_repositories(owner, target) if target.is_dir() and not target.is_symlink() else ():
+        found |= _files_below(inner, inner)
+    return found
+
+
+def _shared_folder(repo: Path) -> Path:
+    """The git folder that all worktrees of a repository share."""
+    raw = _digest_git(repo, "rev-parse", "--git-common-dir").stdout.decode("utf-8", "surrogateescape")
+    return Path(os.path.realpath(repo / raw.rstrip("\r\n")))
+
+
+def _is_other(repo: Path, owner: Path) -> bool:
+    """`repo` is a repository of its own: no second worktree of `owner`, and no leftover whose `.git` file names no folder that stands."""
+    link = repo / ".git"
+    if link.is_file():
+        named = link.read_text(encoding="utf-8", errors="surrogateescape").partition("gitdir:")[2].strip()
+        if not named or not (repo / named).exists():
+            return False
+    return _shared_folder(repo) != _shared_folder(owner)
+
+
+def _ignored_repositories(owner: Path, target: Path) -> list[Path]:
+    """The top folder of each other repository in the folders at or below `target` that `owner` ignores. A worktree of `owner` itself is none."""
+    rel = os.path.relpath(target, owner).replace(os.sep, "/")
+    raw = _digest_git(owner, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--", rel).stdout
+    found = []
+    for name in raw.decode("utf-8", "surrogateescape").split("\0"):
+        if not name.endswith("/"):
+            continue
+        # For a path inside an ignored folder git names that folder, and what stands beside the path does not count.
+        start = target if (owner / name) in target.parents else owner / name
+        for base, folders, names in os.walk(start) if start == target or target in start.parents else ():
+            if ".git" in folders or ".git" in names:
+                folders.clear()
+                if _is_other(Path(base), owner):
+                    found.append(Path(base))
+    return found
+
+
+def digest_line(repo: Path, top: Path, path: str) -> str:
+    """Return the line of one path: `<sha256> files=<n> <path>`, or `absent <path>`. `top` is the top folder of `repo`."""
+    target = _on_disk(repo, path)
+    if target != top and top not in target.parents:
+        raise PinError(f"{path} is outside the repository {top.as_posix()}")
+    if not os.path.lexists(target):
+        return f"absent {path}"
+    folder = target.is_dir() and not target.is_symlink()
+    owner = _owner(target if folder else target.parent)
+    files = _files_below(owner, target)
+    if not files and (not folder or (target != owner and _digest_git(
+            owner, "check-ignore", "-q", "--", "./" + os.path.relpath(target, owner).replace(os.sep, "/"), codes=(0, 1)).returncode == 0)):
+        raise PinError(f"git lists no file for {path}, because it ignores the path or keeps its own data there. A digest cannot watch it")
+    names = {os.path.relpath(full, top).replace(os.sep, "/").encode("utf-8", "surrogateescape"): full for full in files}
+    whole = hashlib.sha256()
+    for name in sorted(names):
+        try:
+            data = (os.readlink(names[name]).replace(os.sep, "/").encode("utf-8", "surrogateescape") if names[name].is_symlink()
+                    else names[name].read_bytes())
+        except OSError as exc:
+            raise PinError(f"cannot read {names[name].as_posix()}: {exc}") from exc
+        whole.update(name + b"\0" + hashlib.sha256(data).digest())
+    return f"{whole.hexdigest()} files={len(names)} {path}"
 
 
 def is_inside(path: Path, root: Path) -> bool:
@@ -187,8 +315,16 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_digest(args: argparse.Namespace) -> int:
+    """Print the digest line of each path."""
+    repo = Path(args.repo)
+    top = _owner(repo)
+    _emit([digest_line(repo, top, path) for path in args.paths])
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    """Build the two-mode argument parser."""
+    """Build the three-mode argument parser."""
     parser = argparse.ArgumentParser(description="Pin and compare a git tree's state.")
     modes = parser.add_subparsers(dest="mode", required=True)
     stamp = modes.add_parser("stamp", help="write the stamps to a file outside the repository")
@@ -200,6 +336,10 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("stamp_file", help="a file written by `stamp`")
     compare.add_argument("--repo", required=True, help="the repository to re-stamp")
     compare.set_defaults(func=cmd_compare)
+    digest = modes.add_parser("digest", help="print one hash per path over the files below it")
+    digest.add_argument("--repo", required=True, help="the repository, or a folder of it where relative paths start")
+    digest.add_argument("paths", nargs="+", metavar="path", help="a file or a folder; write `--` in front of the first one")
+    digest.set_defaults(func=cmd_digest)
     return parser
 
 

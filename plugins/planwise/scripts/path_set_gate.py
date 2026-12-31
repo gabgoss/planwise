@@ -26,6 +26,9 @@ run refuses a PATH that git cannot see into, because it is ignored or belongs
 to another repository. It prints a `Warning:` line for a PATH that matches no
 file.
 
+`-h` or `--help` prints this text to stdout and exits 0. `list -h` prints the options
+of `list`.
+
 Exit codes of the compare form: 0 no unexpected path, 1 unexpected paths (printed),
 2 usage or an unreadable list. Exit codes of `list`: 0 the list is written,
 2 usage, a bad SHA, a blind PATH, a git failure or an unwritable FILE. Every exit 2 on a
@@ -191,8 +194,11 @@ def unexpected(changed, allowed, expected):
 
 
 def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
     # An option marks the subcommand, so a compare-form input file named `list` still reads.
-    if argv[:1] == ["list"] and any(arg.startswith("--") for arg in argv[1:]):
+    if argv[:1] == ["list"] and (argv[1:] == ["-h"] or any(arg.startswith("--") for arg in argv[1:])):
         return run_list(argv[1:])
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)

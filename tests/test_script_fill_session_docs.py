@@ -331,7 +331,7 @@ def test_session_outputs_dir_count(built):
     """Kind: {session_outputs_dir_count}"""
     spec, docs, rec = built
     first = spec["sprints"][0]["sessions"][0]
-    assert f"`count` with `--outputs {outputs_dir(spec, first)} --tasks" in coverage(docs, "orch1")
+    assert f"outputs_coverage.py\" count --outputs {outputs_dir(spec, first)} --tasks" in coverage(docs, "orch1")
     assert "session_outputs_dir" not in coverage(docs, "orch1")
     assert_derived(rec, "orchestration", "session_outputs_dir_count")
 
@@ -1498,7 +1498,7 @@ def depends_places(folder, tid):
     sprint = next(task.parent.parent.glob("*-Sprint-Plan.md"))
     head = next(line for line in sprint.read_text(encoding="utf-8").split("\n")
                 if line.startswith("### ") and f"({session})" in line)
-    return task, task.parent / f"{session}-Orchestration.md", sprint, head.strip()
+    return task, task.parent / f"{session}-Orchestration.md", sprint, head.split("<!--")[0].strip()
 
 
 def depends_layers(folder, tid):

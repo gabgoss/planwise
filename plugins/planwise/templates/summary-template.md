@@ -13,7 +13,7 @@ Use this template when generating the session summary at session closeout, writt
 
 ---
 
-## Tasks Completed
+## Tasks Completed <!-- REQUIRED when: spec version is 2 -->
 
 | # | Task | Agent | Status | Notes |
 |---|------|-------|--------|-------|
@@ -22,7 +22,7 @@ Use this template when generating the session summary at session closeout, writt
 
 ---
 
-## Key Deliverables
+## Key Deliverables <!-- REQUIRED when: spec version is 2 -->
 
 | Type | File Path | Description |
 |------|-----------|-------------|
@@ -30,7 +30,7 @@ Use this template when generating the session summary at session closeout, writt
 
 ---
 
-## Issues Encountered
+## Issues Encountered <!-- REQUIRED when: spec version is 2 -->
 
 | Issue | Severity | Resolution |
 |-------|----------|------------|
@@ -39,7 +39,7 @@ Use this template when generating the session summary at session closeout, writt
 
 ---
 
-## Verification Results
+## Verification Results <!-- REQUIRED when: spec version is 2 -->
 
 | Check | Result | Notes |
 |-------|--------|-------|
@@ -50,7 +50,7 @@ Use this template when generating the session summary at session closeout, writt
 
 ---
 
-## Success Criteria Status
+## Success Criteria Status <!-- REQUIRED when: spec version is 2 -->
 
 | Criterion | Status |
 |-----------|--------|
@@ -62,13 +62,13 @@ Use this template when generating the session summary at session closeout, writt
 
 ---
 
-## Context Notes
+## Context Notes <!-- REQUIRED when: spec version is 2 -->
 
 - {Any important context that should carry forward}
 - {Dependencies or blockers for next session}
 - {Decisions made that affect future work}
 
-### Scope-Expansion Decisions
+### Scope-Expansion Decisions <!-- OPTIONAL -->
 
 *Mirror every row from the Recovery file's `Scope-Expansion Decisions` section here, with a link back to the Phase-1 approval reference. Omit this subsection entirely if no expansions occurred. See `references/read-confirm-act-protocol.md` §1.2.*
 
@@ -78,7 +78,7 @@ Use this template when generating the session summary at session closeout, writt
 
 Each row MUST link to the corresponding Recovery row (same Step number) so later reviewers can reconcile the post-session diff against the user-approved scope without re-deriving the rationale.
 
-### Cross-Task Coordination Flags
+### Cross-Task Coordination Flags <!-- OPTIONAL -->
 
 *Mirror every row from the Recovery file's `Cross-Task Coordination Flags` section here, alongside the file path where the flag was propagated at closeout. Omit this subsection entirely if no flags were surfaced. See `references/read-confirm-act-protocol.md` §1.3.*
 
@@ -90,7 +90,7 @@ The `Propagated To` column MUST name the destination file (task / orchestration 
 
 ---
 
-## Consumption Record
+## Consumption Record <!-- REQUIRED when: spec version is 2 -->
 
 <!-- Field semantics defined ONCE here; every citing surface (the Recovery template's per-task rows,
      session-execution-protocol.md's post-session checklist, agents/plan-reviewer.md's Task Reviewer
@@ -114,7 +114,7 @@ The `Propagated To` column MUST name the destination file (task / orchestration 
 
 ---
 
-## Next Session
+## Next Session <!-- REQUIRED when: spec version is 2 -->
 
 **Next run:** `/planwise:planwise run @{path}` / none (no later session open) / {Sprint} {Session} not scaffolded
 **Unfinished earlier:** {the resolver's labels; delete this row when it printed none}
@@ -123,7 +123,7 @@ The `Propagated To` column MUST name the destination file (task / orchestration 
 
 ---
 
-## Lessons Learned
+## Lessons Learned <!-- REQUIRED when: spec version is 2 -->
 
 {Bullet list of LL-{NNN} entries created this session, OR the literal text "No lessons captured this session." if none captured.}
 
@@ -133,7 +133,7 @@ The `Propagated To` column MUST name the destination file (task / orchestration 
 
 Write any section that no heading above covers here, as an `###` H3. Never add it as a new `##` H2 elsewhere in this file, and draft one `idea` feedback draft for each new H3 heading (see `references/feedback-drafting.md`).
 
-### {Section Heading}
+### {Section Heading} <!-- OPTIONAL -->
 
 {content}
 ```

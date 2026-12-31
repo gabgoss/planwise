@@ -11,15 +11,16 @@ Commands (run with `python -B`):
 
     Name caps. Every command renders the spec after cutting each sprint, session and task
     Name that would pass its cap on a PascalCase word boundary, and prints one `NOTE:` line
-    per cut. The caps come from the `plan_names` block of --config (`build` requires it, and
-    `keys` and `lint` take it as an option), or from the shipped defaults when `keys` or
-    `lint` get no --config. `scaffold_plan.py` documents the three caps. Pass the same
-    --config to `keys`, `lint` and `build`, so each one cuts the same names. `build` also
+    per cut. The caps come from the `plan_names` block of --config. `build` requires it.
+    Without it, `keys` and `lint` search the project config upward from the spec file, and
+    their first line reads `config: <path>`, or `config: none, shipped defaults` when none
+    is found. `scaffold_plan.py` documents the three caps. So each command cuts the same
+    names and knows the same repositories. `build` also
     refuses with exit 2, before it writes a file, when a generated path is over `path_max`
     from the working directory, and prints one `PATH-CAP:` line per path.
 
     Project root. The spec lint and the `Role` cells resolve a path against the project
-    root that --config names. Without --config, or when it cannot be read, the root is the
+    root that the config names. Without a config, or when it cannot be read, the root is the
     working directory. The render also receives the same config, or None in those two cases.
 
     keys --spec SPEC.json [--session SXX-YY] [--templates DIR] [--config FILE]
@@ -141,7 +142,8 @@ Commands (run with `python -B`):
           BLOCK: <path>: <line>       each named session's `## Session Details` block,
                                       or the whole Sprint Plan of a new sprint
           SESSIONS: sprint=<n> plan=<n>
-        `sprint=` holds one count for each sprint with a named session, in sprint order.
+        A sprint of version 2 that gets its second session also gets its Sprint Signoff. One
+        that stands on the disk stays, and its new lines print as ADD-ROW. `sprint=` holds one count for each sprint with a named session, in sprint order.
         The Master Plan totals, such as its Write-Sets rows, are not printed. A printed
         line that still holds a FILL marker adds one `NOTE:` line and exit 1. The new task
         files, their Orchestrations and the printed blocks take the derived `Depends On`
@@ -332,21 +334,59 @@ the configured route, so a fallback at run time does not show in it. `build` and
 `add-sessions` write it, and a write that stops part-way keeps the last finished one.
 `auto_run.py --init` copies it into the run state.
 
+The manifest of a plan with a session of version 2 has the key `plan_dir`, the plan folder relative
+to the project root. `keys` and `lint` read the last fields copies there. Without the key they read none.
+
 Build spec format. The spec is the JSON that `scaffold_plan.py` documents under its
-"Spec format" section, with its required keys and its lint rules. The build adds
-five keys that `scaffold_plan.py` does not know: `meta`, `omit_sections`,
+"Spec format" section, with its required keys and its lint rules.
+
+Version. `spec_version` of the plan is 1 or 2, and that of a session wins for the session. A
+spec without one reads as version 1, and `build` then prints one `NOTE:` line behind the `built`
+line. With REFUSE_MISSING_VERSION on, `build` refuses a new plan without a version, and a new
+session without one in a plan that has a manifest. `add-sessions` refuses such a session too.
+
+Version 2. The spec holds what the planner types. The author of a session types the file
+`<ABBREV>-fields-SXX-YY.json`, and `plan_fields.py` documents its keys. `lint`, `build` and
+`add-sessions` read it from --bodies-dir, and `keys` from the folder of the spec. Every command
+merges the files, computes the values that nobody types, and tests the merged spec. Without
+--config, `keys` and `lint` take the config that they find upward from the spec file (see Name
+caps). Each render writes every plan file. The tree and the manifest also hold
+`<ABBREV>-SXX-YY-Fields.json` in each session folder, the copy of the fields that the next build
+compares with, and a Sprint Signoff for a sprint with two or more sessions. A task that has
+started keeps the growth, the producers, the samples and the limits of its copy. The change
+log and the dates move only with a changed text. A body `<!-- fill: step <n> -->` gives the long
+text of step <n>, and `keys` does not list it. The estimate is computed, so the keys below
+marked "version 1" have no place in a session of version 2.
+
+These things refuse a plan of version 2 with exit 2, before a file is written:
+  - a fields file that is missing or no JSON, a key that stands twice, and a key of another owner
+  - an error of the rules that compute and test the values, and a spec lint error
+  - an extra heading in a body that names no item, and in `lint` of the whole plan or of `PLAN`
+    a decision of `<ABBREV>-PlanNotes.md` without an item
+  - in `build` and `add-sessions`, a template slot that no field, body or run-time name fills
+  - in `lint` and `build`, an answer whose text changed while the answer and its reason stayed, unless a
+    started task of the plan writes the file that the answer is about
+
+Two files in the bodies folder keep what a person decided. `<ABBREV>-answers.jsonl` has one line
+for each answer, with a hash of the typed text that it is about. `lint` writes it when the spec
+has no error, and `build` when nothing refuses the build. A line that nobody can read is an
+error. Delete the file, and each answer counts as a new one. `build` also appends each changed
+value to `<ABBREV>-value-changes.jsonl`.
+
+The build adds five keys that `scaffold_plan.py` does not know: `meta`, `omit_sections`,
 `omit_code_sections`, `output_k` and `working_k`. `core_spec` removes them at every
 level before it renders, so the core lint never sees them. `scaffold_plan.py` knows
 `estimate_k` only as a number, so `core_spec` computes an "auto" estimate first (see
 below).
 
     meta           plan level. true or false. See Meta plan below.
-    omit_sections  task or session. Names of template sections to cut (Omission).
-    omit_code_sections  plan, sprint, session or task. true or false. See Code-only
-                   sections below.
-    estimate_k     task. A number as in `scaffold_plan.py`, or the string "auto".
-    output_k       task. A number, in thousands of tokens.
-    working_k      task. A number, in thousands of tokens.
+    omit_sections  task or session. Names of template sections to cut (Omission). In
+                   version 2 an entry is an object with a name and a reason.
+    omit_code_sections  version 1. Plan, sprint, session or task. true or false. See
+                   Code-only sections below.
+    estimate_k     version 1. Task. A number as in `scaffold_plan.py`, or the string "auto".
+    output_k       version 1. Task. A number, in thousands of tokens.
+    working_k      version 1. Task. A number, in thousands of tokens.
 
 Auto estimate. A task with `estimate_k: "auto"` gets the sum of its required_context
 `tokens_k`, `output_k` and `working_k`, rounded half up as the write-back rounds, so
@@ -370,6 +410,7 @@ neither true nor false is a lint error. A session or task `meta` key has no effe
 `--out` that already ends in `Meta-<ABBREV>` is refused with exit 2. The Master Plan
 becomes `<ABBREV>-META-Master-Plan.md`, each Sprint Plan becomes
 `<ABBREV>-META-S<XX>-Sprint-Plan.md`, and the plan-level `Outputs/.gitkeep` is added.
+A Sprint Signoff of version 2 becomes `<ABBREV>-META-S<XX>-Sprint-Signoff.md`.
 The same renames apply to every link and text, bodies included. A path under
 `Exec-<ABBREV>/` keeps the plain name, because it names the Exec plan of the same
 abbreviation. A longer name such as `<ABBREV>-Master-Plan-Notes.md` stays too. The
@@ -388,7 +429,7 @@ lines, any ADDED lines with their `added_since_build=<n>` line, the eight gate l
 with their detail lines, one delta line per task file, then `fill_remaining=<n>`
 and `exit=<code>`. The ADDED lines are the ones `lint` prints. The delta line reads
   delta task=<doc id> spec=<n> measured=<n>
-`spec` is the computed auto figure, or the numeric `estimate_k`. `measured` is the
+`spec` is the computed auto figure, the numeric `estimate_k` or the price of version 2. `measured` is the
 `**Estimated Tokens:**` header read from the built file after the estimates gate,
 and `none` stands for a missing value. A pair that differs is the signal to read.
 A delta line never changes the exit code.
@@ -408,7 +449,11 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # a direct run must not grow scripts/__pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import plan_item_links as item_links
+import plan_open_slots as open_slots
+import plan_typed_build as typed_build
 import scaffold_plan as sp
+from atomic_replace import write_text_atomic
 from lint_plan_strategy import task_marker
 
 BUILD_KEYS = ("meta", "omit_sections", "omit_code_sections", "output_k", "working_k")
@@ -420,6 +465,7 @@ ESTIMATE_MARKERS = ("O", "W")  # the `{O}` and `{W}` placeholders of the Context
 TURN_MARKERS = {"turn extra calls": re.compile(r"[0-9]+"), "turn dispatches": re.compile(r"[1-9][0-9]*")}
 HEADER_RE = re.compile(r"^\*\*Estimated Tokens:\*\*\s*~(\d+(?:\.\d+)?)K", re.MULTILINE)
 PLAN_GROUP = "PLAN"
+REFUSE_MISSING_VERSION = False  # true: `build` refuses a new plan, and a new session of an old plan, that gives no `spec_version`
 PARTIAL_STATUS = "PLANNING"
 READY_STATUS_RE = re.compile(r"^(\*\*Status:\*\* )READY_TO_EXECUTE\b", re.MULTILINE)  # the Master Plan template's status line
 
@@ -731,7 +777,10 @@ def omit_plan(spec, allowed):
     """Return ({doc id: [heading name, ...]}, errors) for the spec's `omit_sections` and `omit_code_sections` keys.
 
     A true `omit_code_sections` at plan, sprint, session or task level adds CODE_ONLY_SECTIONS to each task file below it.
+    A session of version 2 is skipped, because the render omits its blocks itself.
     """
+    from plan_fields import version_of
+
     plan, errors = {}, []
     if "omit_sections" in spec:
         errors.append("plan level: omit_sections belongs on a session or a task")
@@ -741,6 +790,8 @@ def omit_plan(spec, allowed):
             errors.append(f"sprint {sprint['number']:02d} level: omit_sections belongs on a session or a task")
         sprint_code = _code_switch(sprint, f"sprint {sprint['number']:02d}", errors) or plan_code
         for session in _dicts(sprint, "sessions"):
+            if version_of(spec, session) == 2:
+                continue
             sid = f"S{sprint['number']:02d}-{session['number']:02d}"
             shared = _omit_names(session, f"session {sid}", {*allowed["orchestration"], *allowed["task"]}, errors)
             plan[f"{sid}-ORCH"] = shared
@@ -815,6 +866,8 @@ def in_session_outputs(path, abbrev):
 def meta_errors(spec):
     """The errors of the plan-level `meta` key: a value that is no boolean, then under `true` one error
     per session that is not DELEGATED and per session output without the META prefix."""
+    from render_rows import output_entries
+
     value = spec.get("meta", False)
     if not isinstance(value, bool):
         return [f"plan level: meta must be true or false, got {json.dumps(value)}"]
@@ -827,28 +880,29 @@ def meta_errors(spec):
                 errors.append(f"session {sid}: mode is {session['mode']}, and a meta plan session must be {META_MODE}")
             for task in _dicts(session, "tasks"):
                 errors.extend(f'task {sid}-{task["number"]:02d}: output "{path}" must start with {prefix}'
-                              for path in task["outputs"] if in_session_outputs(path, abbrev)
+                              for path in (entry["path"] for entry in output_entries(task)) if in_session_outputs(path, abbrev)
                               and not path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].startswith(prefix))
     return errors
 
 
-def meta_tree(files, abbrev):
+def meta_tree(files, abbrev, signoff=False):
     """The tree of a Meta plan: the two plan file kinds renamed, their tokens rewritten, and the plan `Outputs/` folder.
 
     One pattern serves the paths and the texts, so a link and the file it names cannot
     part. It also takes the `{Abbrev}-S{XX}-Sprint-Plan` form, because the task template
     prints that form as a literal example. The doc ids read the plain names, so this
     runs after the bodies go in. A path under `Exec-<ABBREV>/` matches first and stays
-    whole, because the Exec plan keeps the plain names.
+    whole, because the Exec plan keeps the plain names. A fields copy keeps its text, because the next build compares its values.
+    With `signoff`, which a plan of version 2 gives, the Sprint Signoff gets the name of its siblings too.
     """
     name = re.escape(abbrev)
     token = re.compile(rf"(?<![\w-])Exec-{name}[/\\][^\s()\[\]<>`'\",]*|(?<![\w-])({name}|\{{Abbrev\}})-"
-                       r"(?=(?:Master-Plan|S(?:\d{2,}|\{XX\})-Sprint-Plan)(?![\w-]))")
+                       rf"(?=(?:Master-Plan|S(?:\d{{2,}}|\{{XX\}})-Sprint-{'(?:Plan|Signoff)' if signoff else 'Plan'})(?![\w-]))")
 
     def rewrite(text):
         return token.sub(lambda m: f"{m.group(1)}-META-" if m.group(1) else m.group(0), text)
 
-    tree = {rewrite(rel): rewrite(text) for rel, text in files.items()}
+    tree = {rewrite(rel): rewrite(text) if rel.endswith(".md") else text for rel, text in files.items()}
     tree[f"{OUTPUTS_DIR}/.gitkeep"] = ""
     return tree
 
@@ -862,7 +916,7 @@ def name_caps(args):
 
 
 def render_config(args):
-    """The loaded `--config` dict, or None. `name_caps` already prints the one NOTE for a config that cannot be read."""
+    """The loaded dict of the config that `render_command` settled, or None. `name_caps` already prints the one NOTE for a config that cannot be read."""
     return sp.load_render_config(getattr(args, "config", None))
 
 
@@ -883,22 +937,34 @@ def refuse_errors(errors, label, fix):
 
 
 def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, project_root=None, plan_dir=None,
-                config=None):
+                bodies_dir=None, state=None, config=None):
     """Lint the core spec, cut its over-cap names, render it and cut its omissions. Print the refusal and return None on failure.
 
     `caps` is the `plan_names` caps dict, and the shipped defaults apply when it is None. Each cut prints a NOTE line.
     `spec` skips the file read. `project_root` is where the lint and the `Role` cells look for a path (default: the working directory).
     `plan_dir` is the folder the sprint folders are written into, and the Cross-Sprint Refs line reads it.
-    `config` is the loaded project config dict, or None, and the render receives it.
+    `bodies_dir` holds the fields files of a spec of version 2, by default beside the spec. `state` is the dict of
+    `plan_typed_build.prepare`, which only `build` gives. The tree of a command with a `plan_dir` holds the fields copies.
+    `config` is the loaded project config dict, or None. The lint and the render receive it.
     """
     spec = load_or_refuse(spec_path) if spec is None else spec
     if spec is None:
         return None
-    core = core_spec(spec)
+    ready = None
     try:
-        errors = sp.lint_spec(core, templates_dir, project_root)
-        if errors:
-            return refuse_errors(errors, "spec lint", "correct the spec, then re-run this command.")
+        if typed_build.is_typed(spec):
+            ready = typed_build.prepare(spec, spec_path, templates_dir, bodies_dir=bodies_dir or Path(spec_path).parent,
+                                        project_root=project_root, config=config, plan_dir=plan_dir, state=state)
+            for line in ready.notes:
+                print(f"NOTE: {line}")
+            if ready.errors:
+                return refuse_errors(ready.errors, "spec lint", "correct the spec or the fields file, then re-run this command.")
+            core = ready.core
+        else:
+            core = core_spec(spec)
+            errors = sp.lint_spec(core, templates_dir, project_root, config=config)
+            if errors:
+                return refuse_errors(errors, "spec lint", "correct the spec, then re-run this command.")
         core, notes, errors = sp.cap_spec_names(core, caps or sp.DEFAULT_NAME_CAPS)
         for line in notes:
             print(f"NOTE: {line}")
@@ -907,7 +973,7 @@ def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, pr
         plan, errors = omit_plan(spec, omittable_names(templates_dir))
         if errors:
             return refuse_errors(errors, "omit_sections", "name only an omittable heading.")
-        errors = meta_errors(spec)
+        errors = meta_errors({**core, "meta": spec.get("meta", False)} if ready else spec)
         if errors:
             return refuse_errors(errors, "meta plan", "correct the meta value, the session mode or the output name.")
         errors = estimate_errors(spec)
@@ -915,9 +981,13 @@ def render_core(spec_path, templates_dir, *, date=None, caps=None, spec=None, pr
             return refuse_errors(errors, "estimate", "give the task both output_k and working_k as numbers, "
                                  "and each tokens_k a finite figure that is not negative.")
         rendered, _rec = sp.render_all(
-            core, templates_dir, date=date, project_root=project_root, plan_dir=plan_dir, config=config)
+            core, templates_dir, date=date, project_root=project_root, plan_dir=plan_dir, config=config,
+            **(typed_build.with_names(ready, core) if ready else {}))
         files = omit_files(rendered, plan, templates_dir)
-        return core, files, mark_cut(doc_index(files, templates_dir), rendered, plan, templates_dir)
+        index = mark_cut(doc_index(files, templates_dir), rendered, plan, templates_dir)
+        if ready:
+            typed_build.finish(ready, core, files, index, project_root=project_root, plan_dir=plan_dir)
+        return core, files, index
     except DocIdError as exc:
         print(f"REFUSED: {exc}. Fix: rename the task, so its file name ends in no session or plan document suffix.")
         return None
@@ -1087,7 +1157,7 @@ def unasked_report(docs, index, known, session=None, granted=None, unrecorded=Fa
             for heading in grandfathered(doc, body, index[doc], known, granted, unrecorded)]
 
 
-def key_errors(doc, body, info, recorded=None, kept=()):
+def key_errors(doc, body, info, recorded=None, kept=(), ids=None):
     """The lint errors of one parsed document against its rendered index entry.
 
     `recorded` is the document's {name: count} at the last build, or None when the record holds names only.
@@ -1099,6 +1169,8 @@ def key_errors(doc, body, info, recorded=None, kept=()):
     errors = []
     for name, k in body["fills"]:
         label = _key_label(name, k)
+        if k is None and name in info.get("steps", ()):
+            continue  # the long text of a typed step, which the render placed
         if name not in counts:
             # An older render marked the run-time and the now-derived names, so an older bodies file may fill one.
             if not sp.RUNTIME_NAME_RE.fullmatch(name) and name not in retired_names(info):
@@ -1116,7 +1188,7 @@ def key_errors(doc, body, info, recorded=None, kept=()):
     errors.extend(f"doc={doc} key=section: {heading}: no marker in this doc asks for this section, so the body "
                   "would replace template text. Fix: delete the body from the bodies file."
                   for heading in unasked_sections(body, info) if heading not in kept)
-    return errors + overlap_errors(doc, body, info) + footer_errors(doc, body, info)
+    return errors + overlap_errors(doc, body, info) + footer_errors(doc, body, info) + item_links.heading_errors(doc, body, ids, info)
 
 
 def footer_errors(doc, body, info):
@@ -1200,13 +1272,13 @@ def load_all_bodies(spec_path, bodies_dir, core, index, spec=None):
     """Return (docs, load errors, figures): the bodies files with the spec's `{O}` and `{W}` fills merged in."""
     docs, load_errors = load_bodies(bodies_dir, core["abbrev"])
     figures = task_figures(sp.load_spec(spec_path)[0] if spec is None else spec)
-    return docs, [*load_errors, *fill_estimates(docs, figures, index)], figures
+    return docs, [*load_errors, *fill_estimates(docs, figures, index)], typed_build.with_prices(figures, core)
 
 
 ADDED_REASON = "(new since the last build: the template or the spec added it)"
 
 
-def lint_bodies(index, docs, load_errors=(), session=None, known=None, granted=None, unrecorded=False):
+def lint_bodies(index, docs, load_errors=(), session=None, known=None, granted=None, unrecorded=False, spec=None):
     """Return (error lines, summary rows {group, keys_missing, errors, missing, added}) in report order.
 
     `missing` holds one line per marker occurrence with no body, and `keys_missing` is its length.
@@ -1225,7 +1297,8 @@ def lint_bodies(index, docs, load_errors=(), session=None, known=None, granted=N
             recorded = None if known is None else known.get(doc)  # a names-only record skips the shift check
             recorded = recorded if isinstance(recorded, dict) else None
             kept = grandfathered(doc, body, index[doc], known, granted, unrecorded)
-            errors.extend((session_of(doc), msg) for msg in key_errors(doc, body, index[doc], recorded, kept))
+            errors.extend((session_of(doc), msg) for msg in key_errors(
+                doc, body, index[doc], recorded, kept, item_links.item_ids(spec, session_of(doc))))
         else:
             errors.append((session_of(doc), f"doc={doc} key=doc: the doc is not in the rendered tree"))
     for doc, info in index.items():
@@ -1463,12 +1536,13 @@ def file_hash(path):
     return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def store_manifest(path, hashes, stale, markers=None, granted=None, size=None):
+def store_manifest(path, hashes, stale, markers=None, granted=None, size=None, place=None):
     """Write the manifest tables, each sorted by key. `markers` of None writes no marker record.
 
     `granted` is the grandfathered table, written beside the record when it holds a document.
-    `size` is the plan size record, and None writes none.
+    `size` is the plan size record, and None writes none. `place` is the plan folder, and None keeps the one on the disk.
     """
+    place = typed_build.read_place(path) if place is None else place
     data = {"files": dict(sorted(hashes.items())), "stale": dict(sorted(stale.items()))}
     if markers is not None:
         data["markers"] = {doc: dict(sorted(names.items())) if isinstance(names, dict) else sorted(names)
@@ -1477,14 +1551,16 @@ def store_manifest(path, hashes, stale, markers=None, granted=None, size=None):
             data["grandfathered"] = {doc: sorted(headings) for doc, headings in sorted(granted.items())}
     if size is not None:
         data["plan_size"] = size
-    path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
+    if place is not None:
+        data["plan_dir"] = place
+    write_text_atomic(path, json.dumps(data, indent=2) + "\n")
 
 
-def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None, granted=None, size=None):
+def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None, granted=None, size=None, place=None):
     """Hash the built files under `out` into the manifest beside `spec`. Return its path.
 
     `rels` names the files, `stale` holds the dropped paths with their hashes, `markers`
-    holds the marker record, `granted` the grandfathered table and `size` the plan size record.
+    holds the marker record, `granted` the grandfathered table, `size` the plan size record and `place` the plan folder.
     Each defaults to what the manifest already lists. A step that rewrites built files calls
     this with `out` and `spec` alone.
     """
@@ -1494,7 +1570,7 @@ def write_manifest(out, spec, rels=None, stale=None, path=None, markers=None, gr
     known = marker_record(path)[0] if markers is None else markers
     granted = granted_table(path) if granted is None else granted
     size = read_plan_size(path) if size is None else size
-    store_manifest(path, {rel: file_hash(Path(out) / rel) for rel in names}, kept, known, granted, size)
+    store_manifest(path, {rel: file_hash(Path(out) / rel) for rel in names}, kept, known, granted, size, place)
     return path
 
 
@@ -1579,8 +1655,19 @@ def sprint_folder_root(args, spec):
     return out / meta if meta and out.name != meta else out
 
 
-def render_command(args, date=None):
-    """Read the spec once and render it. Return (caps, spec, core, files, index), or None on refusal."""
+def find_config(args):
+    """Give a command without `--config` the project config above its spec file, and print which one."""
+    from config_loader import find_config_upward
+
+    if not getattr(args, "config", None):
+        found = find_config_upward(Path(args.spec).resolve().parent)
+        print(f"config: {found or 'none, shipped defaults'}")
+        args.config = str(found) if found else None
+
+
+def render_command(args, date=None, state=None):
+    """Read the spec once and render it. Return (caps, spec, core, files, index), or None on refusal. `state` goes to `render_core`."""
+    find_config(args)
     caps = name_caps(args)
     spec = load_or_refuse(args.spec)
     root = sp.config_root(getattr(args, "config", None))
@@ -1590,7 +1677,7 @@ def render_command(args, date=None):
         # A spec with no `abbrev` is refused by the lint inside render_core.
         plan_dir = sprint_folder_root(args, spec) if isinstance(spec, dict) and "abbrev" in spec else None
         built = render_core(args.spec, args.templates, date=date, caps=caps, spec=spec, project_root=root,
-                            plan_dir=plan_dir, config=config)
+                            plan_dir=plan_dir, bodies_dir=getattr(args, "bodies_dir", None), state=state, config=config)
     session = getattr(args, "session", None)
     if built and session and session != PLAN_GROUP and session not in {session_of(d) for d in built[2]}:
         print(f"REFUSED: session {session} is not in the spec. Fix: pass a session such as S01-01.")
@@ -1655,7 +1742,8 @@ def cmd_keys(args):
 
 
 def cmd_lint(args):
-    ready = render_command(args)
+    state = {}
+    ready = render_command(args, state=state)
     if ready is None:
         return 2
     _caps, spec, core, _files, index = ready
@@ -1666,7 +1754,12 @@ def cmd_lint(args):
     manifest = manifest_path(args.spec, spec)
     known, unrecorded = marker_record(manifest)
     granted = granted_table(manifest)
-    lines, rows = lint_bodies(index, docs, load_errors, args.session, known, granted, unrecorded)
+    typed, told = state.get("typed", spec), []
+    load_errors = [*load_errors, *((PLAN_GROUP, line) for line in typed_build.keep_answers(state, args.bodies_dir))]
+    if args.session in (None, PLAN_GROUP):
+        errors, told = item_links.decision_errors(typed, args.bodies_dir)
+        load_errors = [*load_errors, *((PLAN_GROUP, line) for line in errors)]
+    lines, rows = lint_bodies(index, docs, load_errors, args.session, known, granted, unrecorded, typed)
     for line in lines:
         print(f"LINT: {line}")
     for row in rows:
@@ -1677,7 +1770,7 @@ def cmd_lint(args):
     # Both reports go before the summary lines, which stay last.
     notes = ignored_report(docs, index, args.session) + unasked_report(docs, index, known, args.session, granted,
                                                                        unrecorded)
-    for line in notes + added_report(rows, manifest, unrecorded):
+    for line in [f"NOTE: {line}" for line in told] + notes + added_report(rows, manifest, unrecorded):
         print(line)
     for row in rows:
         if row["group"] == PLAN_GROUP:
@@ -1989,23 +2082,35 @@ def write_failure(args, exc, landed, total, stale, left, path):
 
 
 def cmd_build(args):
+    from plan_fields import version_of
+
     refusal = build_inputs_refusal(args)
     if refusal:
         print(refusal)
         return 2
-    ready = render_command(args, args.date)
+    state = {}
+    ready = render_command(args, args.date, state)
     if ready is None:
         return 2
     caps, spec, core, skeleton, index = ready
-    docs, load_errors, figures = load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
     path = manifest_path(args.spec, spec)
+    missing = typed_build.version_errors(spec, path) if REFUSE_MISSING_VERSION else []
+    if missing:
+        refuse_errors(missing, "version", typed_build.VERSION_FIX)
+        return 2
+    docs, load_errors, figures = load_all_bodies(args.spec, args.bodies_dir, core, index, spec)
     (known, unrecorded), granted = marker_record(path), granted_table(path)
-    lines, rows = lint_bodies(index, docs, load_errors, known=known, granted=granted, unrecorded=unrecorded)
+    lines, rows = lint_bodies(index, docs, load_errors, known=known, granted=granted, unrecorded=unrecorded,
+                              spec=state.get("typed", spec))
     if lines:
         refuse_errors(lines, "bodies lint", "correct the bodies files, then re-run this command.")
         return 2
     files, left = apply_bodies(skeleton, docs, args.templates)
     files, writeback_notes, writeback_findings = sp.sprint_writeback(files, core["abbrev"])
+    unfilled = open_slots.slot_errors(open_slots.open_slots(skeleton, files, args.templates, spec))
+    if unfilled:
+        refuse_errors(unfilled, "open slot", "write a body for the slot, or type the field that fills it.")
+        return 2
     if left:
         files = partial_status(files)
     if is_meta(spec):
@@ -2019,7 +2124,7 @@ def cmd_build(args):
         if refusal:
             print(refusal)
             return 2
-        skeleton, files = meta_tree(skeleton, core["abbrev"]), meta_tree(files, core["abbrev"])
+        skeleton, files = (meta_tree(tree, core["abbrev"], version_of(spec) == 2) for tree in (skeleton, files))
     over = sp.path_cap_lines(list(files), args.out, caps)
     if over:
         print("\n".join(over))
@@ -2028,14 +2133,22 @@ def cmd_build(args):
     if guard:
         print("\n".join(guard))
         return 2
+    files = typed_build.with_logs(files, state, args.out, args.date)
     stale = stale_files(path, skeleton, args.out)
-    leaked = {rel: names for rel, t in skeleton.items() if rel.endswith(".md") and (names := sp.unmasked_braces(t))}
+    # A Sprint Signoff has no doc id. Only the close knows its open names.
+    leaked = {rel: names for rel, t in skeleton.items() if doc_id(rel) and not open_slots.of_version_2(rel, spec)
+              and (names := sp.unmasked_braces(t))}
     size = size_record(spec, render_config(args))
+    unrecorded_values = typed_build.record_changes(state, args.bodies_dir)
+    if unrecorded_values:
+        refuse_errors(unrecorded_values, "record", "free the file, then re-run this command.")
+        return 2
     landed = []
     try:
         write_built(files, args.out, landed)
         write_manifest(args.out, args.spec, files, stale, path, known_markers(known, index, docs),
-                       grandfather_record(known, granted, index, docs, unrecorded), size)
+                       grandfather_record(known, granted, index, docs, unrecorded), size,
+                       typed_build.place_to_keep(args.out, spec, sp.config_root(args.config)))
     except OSError as exc:
         return write_failure(args, exc, landed, len(files), stale, left, path)
     print(f"built {len(files)} files to {args.out}; fill_remaining={left}; surviving_placeholders="
@@ -2045,6 +2158,8 @@ def cmd_build(args):
     for rel in stale:
         print(f"STALE: {rel}")
     notes = ignored_report(docs, index) + unasked_report(docs, index, known, granted=granted, unrecorded=unrecorded)
+    if version_of(spec) == 1:
+        print(f"NOTE: {typed_build.VERSION_1}")
     for line in notes + added_report(rows, path) + writeback_notes + writeback_findings:
         print(line)
     gates = run_chain(args, files, core["abbrev"])
@@ -2070,14 +2185,14 @@ def main(argv=None):
     k.add_argument("--session", help="print only one session's documents, such as S01-01, or PLAN for the plan documents")
     k.add_argument("--templates", default=str(sp.DEFAULT_TEMPLATES))
     k.add_argument("--config", help="the project config: its plan_names block sets the name caps and its project is the root "
-                   "(default: the shipped caps and the working directory)")
+                   "(default: the config found upward from the spec file)")
     s = sub.add_parser("lint", help="check the bodies files against the rendered skeleton")
     s.add_argument("--spec", required=True)
     s.add_argument("--bodies-dir", required=True)
     s.add_argument("--session", help="limit the check to one session, such as S01-01")
     s.add_argument("--templates", default=str(sp.DEFAULT_TEMPLATES))
     s.add_argument("--config", help="the project config: its plan_names block sets the name caps and its project is the root "
-                   "(default: the shipped caps and the working directory)")
+                   "(default: the config found upward from the spec file)")
     b = sub.add_parser("build", help="write the tree with its bodies, and the sha256 manifest")
     b.add_argument("--spec", required=True)
     b.add_argument("--bodies-dir", required=True)

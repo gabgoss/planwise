@@ -86,7 +86,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from markdown_parser import split_row_cells_code_aware
+from markdown_parser import CLOSING_TASK, split_row_cells_code_aware
 
 DEVIATION_LIMIT = 0.10
 SECTION_NEAR = 0.05
@@ -752,7 +752,8 @@ def _write_set(doc: Any) -> list[tuple[int, str, list[str]]]:
     A path written with an alias the section's own legend defines ("`S` =
     `plugins/planwise/scripts/`") is expanded to the full path. A plan that uses
     an alias and states no legend keeps the alias, and its rows match only paths
-    written the same way.
+    written the same way. A row of a file that only closing a session changes is no
+    output of a task, so it is left out.
     """
     entries = []
     for span in core.ranges_titled(doc.lines, WRITE_SET_TITLE_RE):
@@ -761,7 +762,7 @@ def _write_set(doc: Any) -> list[tuple[int, str, list[str]]]:
         path_at = _column_index(header, r"path|file") or 0
         task_at = _column_index(header, r"task")
         for index, cells in rows:
-            if path_at >= len(cells):
+            if path_at >= len(cells) or (task_at is not None and task_at < len(cells) and cells[task_at].strip().startswith(CLOSING_TASK)):
                 continue
             tasks = TASK_ID_RE.findall(cells[task_at]) if task_at is not None and task_at < len(cells) else []
             entries += [(index, _expand_alias(path, legend), tasks) for path in _paths(cells[path_at], first_word=True)]

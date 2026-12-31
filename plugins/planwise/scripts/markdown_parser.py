@@ -18,6 +18,8 @@ from typing import NamedTuple
 
 # The Role cell flag of a Required Context row whose figure is a plan-time estimate.
 PLAN_TIME_FLAG = "(plan-time estimate)"
+# The Task cell of a Write-Set row whose file only the close of a session changes opens with this word.
+CLOSING_TASK = "closeout "
 # A row that carries the flag, or the word "projected". That word is the spelling
 # plans used before the flag, and a reader still accepts it. Plans wrote it in any
 # cell, so a reader searches the whole row. The word joined to a path or a

@@ -142,10 +142,12 @@ def test_chain_clean_build_exits_0_and_prints_the_eight_gates_in_order(big):
 
 
 def test_chain_report_is_under_30000_characters(big):
-    _plan, _code, report, _count = big
+    plan, _code, report, _count = big
     assert len(report) < REPORT_CAP, len(report)
-    # measured 2026-12-24 on this clean 1/9/35 build: 2005 characters with eight gate lines, 35 delta lines of 41 characters each and a first line that holds the tmp path
-    assert len(report) < 2_100, len(report)
+    own = report.replace(str(plan.out), "OUT")  # the path of the temporary folder has another length on each machine
+    assert own != report
+    # measured 2026-12-30 on this clean 1/9/35 build: 1991 characters with the note on the version of the spec, eight gate lines and 35 delta lines of 41 characters each
+    assert len(own) < 2_050, len(own)
 
 
 def test_chain_estimates_runs_once_per_session(big):

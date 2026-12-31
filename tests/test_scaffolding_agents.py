@@ -203,14 +203,20 @@ def _h2_set(text: str) -> set:
     return found
 
 
+# The task-template headings under these conditions hold only for spec version 2, and the scaffolder writes version 1.
+VERSION_2_H3_CONDITIONS = ("claims has any", "rules has any")
+
+
 def _h3_set(text: str) -> set:
     """Return every `### ` heading line of `text` that is outside a fence and holds no `{`
-    placeholder, with its marker comment stripped. A template nests an info-string fence in a
+    placeholder, with its marker comment stripped. A heading under one of
+    VERSION_2_H3_CONDITIONS is left out. A template nests an info-string fence in a
     bare one, so the plugin's stack-based fence reader decides what is fenced."""
     lines = text.splitlines()
     fenced = markdown_parser.fenced_lines(lines)
     headings = {scaffold_render.norm_heading(line) for i, line in enumerate(lines)
-                if i not in fenced and line.startswith("### ")}
+                if i not in fenced and line.startswith("### ")
+                and not any(f"<!-- REQUIRED when: {c} -->" in line for c in VERSION_2_H3_CONDITIONS)}
     return {heading for heading in headings if "{" not in heading}
 
 
@@ -307,12 +313,17 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
         carried = set(map(scaffold_render.norm_heading, _heading_list(_read(SCAFFOLDER), "task-file.md").splitlines()))
         self.assertEqual(_h3_set(planted) - carried, {"### Planted Heading"})
 
+    def test_h3_parity_leaves_out_the_two_version_2_headings_only(self):
+        body = scaffold_render.extract_body(TEMPLATES / "task-file.md")
+        unmarked = re.sub(r"<!-- REQUIRED when: (?:claims|rules) has any -->", "", body)
+        self.assertEqual(_h3_set(unmarked) - _h3_set(body), {"### Claims", "### Rules of the Repositories"})
+
     def test_scaffolder_checklist_matches_template(self):
         """The scaffolder says it carries the Post-Session Checklist verbatim. Its items equal the
-        template's items, in order."""
+        items that the template keeps for spec version 1, in order and without the mark at the end."""
 
         def items(text: str) -> list:
-            return [line for line in text.splitlines() if line.startswith("- [ ] **")]
+            return [scaffold_render.norm_heading(line) for line in text.splitlines() if line.startswith("- [ ] **")]
 
         fence = _read(SCAFFOLDER).split("carries these six items verbatim", 1)[1].split("```")[1]
         section = _section(_read(TEMPLATES / "orchestration.md"), "## Post-Session Checklist <!-- REQUIRED -->")

@@ -219,6 +219,10 @@ def test_a_folder_of_the_task_owns_only_the_files_with_its_endings(sample):
     assert _run(sample, rules.tree_checks) == []
     _planned(sample, 1)["outputs"].append({"path": "docs/all/rows/a.csv", "action": "create"})
     _one(_run(sample, rules.tree_checks), "docs/all/rows/a.csv")
+    _planned(sample, 1)["outputs"].pop()
+    _planned(sample)["outputs"][-1]["endings"] = [".d.ts"]
+    _planned(sample, 1)["outputs"][-1]["path"] = "docs/all/rows/a.d.ts"
+    assert _run(sample, rules.tree_checks) == []
 
 
 def test_a_tree_check_reads_each_file_of_a_list_fact(sample):

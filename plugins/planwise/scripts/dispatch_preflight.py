@@ -171,6 +171,7 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 
+from file_checks import exists, is_dir, is_file
 from markdown_parser import fenced_lines, split_row_cells
 from parse_plans import normalize_status
 
@@ -188,6 +189,11 @@ _OUTPUT_LINE_RE = re.compile(r"^\s*\*\*Output:\*\*")
 _EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]+\Z")
 # A later word of a span is a file only when its extension holds a letter: ``2.1`` is not one.
 _FILE_WORD_RE = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*\Z")
+# One entry of a list of allowed reads: a path without a glob, a quote or a blank, and the lines or the heading behind it.
+_READ_ENTRY_RE = re.compile(
+    r"(?P<path>(?:[A-Za-z]:(?=[\\/])|\{(?:plugin|project|planwise)_root\})?[^\x00-\x20*?\[\]{}<>()|\"'`\u2018-\u201f\u00a7:;#]+)"
+    r"(?::\d+(?:-\d+)?|#(?P<heading>[\w.-]+))?")
+_READ_MARK_RE = re.compile(r"[ ()\[\]']")
 _ABBREVIATIONS = frozenset({"e.g", "i.e"})
 # An Output value that declares no write at all: it opens with ``none`` or ``n/a``.
 _NO_OUTPUT_RE = re.compile(r"(?:none|n/a)(?=\s*(?:$|[(.,;:–—]|-\s))", re.IGNORECASE)
@@ -864,11 +870,9 @@ def classify_output(row: str, task_dir: Path, index: dict[str, list[str]]) -> tu
     The verdict is ``resolved``, ``drift``, ``missing``, ``ambiguous`` or ``unresolved``.
     The detail is the live path (drift) or the comma-joined candidates (ambiguous).
     """
-    if (task_dir / row).is_file():
+    if is_file(task_dir / row):
         return "resolved", ""
-    if row.split("/", 1)[0] not in ("Outputs", "..") and any(
-        (base / row).is_file() for base in _project_folders(task_dir)
-    ):
+    if row.split("/", 1)[0] not in ("Outputs", "..") and any(is_file(base / row) for base in _project_folders(task_dir)):
         return "resolved", ""
     name = row.rsplit("/", 1)[-1]
     same = index.get(name, [])
@@ -1296,7 +1300,9 @@ def _cmd_prompt(args: argparse.Namespace) -> int:
     opening = _SPACE_RE.sub(" ", _SHELL_VARIABLE_RE.sub(" ", drop_inline_code([pinned_line])))
     pinned_tokens = set(brace_tokens(drop_inline_code([split_pinned(fence)[0]])))
     survivors = [t for t in tokens if t in scanned or (t in pinned_tokens and t in opening)]
-    survivors += [t for t in added if t not in tokens and t in scanned]
+    # The template's numbered items may stand over an older skeleton's.
+    slots = [t for t in brace_tokens(drop_inline_code(template or [])) if t.startswith("{prompt:")]
+    survivors += [t for t in [*added, *slots] if t not in tokens and t in scanned]
     flat = _SPACE_RE.sub(" ", "\n".join(rest))
     missing = [(number, text) for number, text in items if text not in flat]
     print(f"skeleton: {source.as_posix()}")
@@ -1360,6 +1366,10 @@ _CONSTRAINT_SIX = "6. Permitted per Execution Step (no constraint above forbids 
 _PERMITTED_RE = re.compile(r"Step\s+(\d+)[A-Za-z]?:\s*launches\s+(.+?),\s*writes\s+(.+?),\s*fetches\s+(.+)")
 # The words a permitted-step slot may hold although the task file does not.
 _SLOT_WORDS = frozenset({"none", "nothing", "only", "file", "files", "command", "commands"})
+# The words a SCOPE BOUNDARY fill may hold although the task file does not.
+_SCOPE_WORDS = frozenset({
+    "adjacent", "branch", "branches", "condition", "decision", "entry", "escalate", "files", "modifies", "modules",
+    "must", "operates", "permitted", "rule", "scope", "stop", "task", "this", "touch", "within", "write"})
 _IMPORT_LINE_RE = re.compile(
     r"(?:from\s+[\w.]+\s+import\s|import\s+[\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+)*$|import\s*[{*'\"]"
     r"|#include\s*[<\"]|using\s+[\w.]+\s*;)")
@@ -1369,6 +1379,18 @@ _WITHHELD_TOKEN = "{the withheld paths the blind check prints, or none}"
 _ENV_SOURCE_TOKEN = "{the file the ENVIRONMENT DISCIPLINE paths came from, or none}"
 _SCHEMA_TOKEN = "{status-block schema — see the Status Block Return Contract section below}"
 _OUTPUT_LIST_TOKEN = "{explicit list from the task file's Output}"
+# The slots of the skeleton, each beside the placeholder of an older skeleton whose rule it takes.
+_SLOT_RULES = {
+    "{prompt:task_id}": "{task-id}", "{prompt:next_task}": "{n+1}", "{prompt:task_file}": "{task-file-absolute-path}",
+    "{prompt:output_dir}": "{output-dir-absolute-path}", "{prompt:plugin_root}": "{value of config.yaml plugin_root}",
+    "{prompt:project_root}": "{project root}", "{prompt:write_list}": _OUTPUT_LIST_TOKEN,
+    "{prompt:base}": "{resolved SHA literal}", "{prompt:write_by}": "{W}",
+}
+# One line of the slot `ceiling`.
+_CEILING_RE = re.compile(
+    r"- \*\*(?:Edit ceiling:\*\* ~\d+ file edits expected \(ceiling: 25 per dispatch\)"
+    r"|Context ceiling:\*\* ~\d+K expected context load"
+    r"|Turn ceiling:\*\* ~\d+ tool calls expected \(\d+ per dispatch\); harness limit (\d+) turns)")
 _ENV_PATH_TOKENS = frozenset({"{env-interpreter-path}", "{env-linter-path}", "{env-runner-path}"})
 
 
@@ -1567,9 +1589,10 @@ def _row_paths(cell: str) -> list[str]:
     if not found:
         text = plain_path(_clean_file_cell(cell))
         while m := _QUALIFIER_RE.search(text):
-            text = text[: m.start()].rstrip("/")
-        if looks_like_path(text) or looks_like_path(text.split(" ", 1)[0]):
-            found = [text if looks_like_path(text) else text.split(" ", 1)[0]]
+            text = text[: m.start()]
+        # The slash of a one-level folder is all that makes it a path, so `Outputs/` keeps it.
+        words = (text.rstrip("/"), text, text.split(" ", 1)[0])
+        found = [word for word in words if looks_like_path(word)][:1]
     return list(dict.fromkeys(normalise_path(path) for path in found))
 
 
@@ -1584,10 +1607,9 @@ class _Tree(NamedTuple):
         path = os.path.expanduser(substitute_roots(path, self.root))
         if Path(path).is_absolute():
             return Path(path)
-        bases = [self.task_dir, self.root, *_project_folders(self.task_dir)]
-        hit = next((base / path for base in bases if (base / path).exists()), None)
-        if hit is not None:
-            return hit
+        for base in (self.task_dir, self.root, *_project_folders(self.task_dir)):
+            if exists(base / path):
+                return base / path
         return (self.task_dir if path.startswith(("Outputs/", "../")) else self.root) / path
 
     def show(self, path: Path) -> str:
@@ -1646,7 +1668,7 @@ def _expand_outputs(tree: _Tree, targets: list[str]) -> tuple[list[Path], bool, 
             continue
         path = tree.locate(target)
         paths.append(path)
-        if path.suffix and path.parent.is_dir():
+        if path.suffix and is_dir(path.parent):
             paths += sorted(path.parent.glob(f"{glob.escape(path.stem)}-Part-*{path.suffix}"))
     beside = tree.task_dir / "Outputs"
     return paths, shared and not any(path.is_relative_to(beside) for path in paths), unmatched
@@ -1668,9 +1690,9 @@ def _output_lines(paths: list[Path]) -> list[str]:
                    for template in _TEMPLATES.glob("*.md")
                    for line in template.read_text(encoding="utf-8-sig").splitlines()}
     found = []
-    files = [f for path in paths for f in ([path] if path.is_file() else sorted(path.rglob("*")))]
+    files = [f for path in paths for f in (sorted(path.rglob("*")) if is_dir(path) else [path])]
     for path in files:
-        if not path.is_file():
+        if not is_file(path):
             continue
         for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             flat = _needle(raw)
@@ -1683,7 +1705,7 @@ def _output_lines(paths: list[Path]) -> list[str]:
 def _withheld_reason(path: Path, tree: _Tree, session: str, named: bool,
                      outputs: dict[str, list[Path]]) -> str | None:
     """Why a blind runner may not read ``path``."""
-    if path.name.endswith("-Recovery.md"):
+    if path.name.casefold().endswith("-recovery.md"):  # a file system may ignore the case
         return "Recovery file"
     if named and path.name.endswith("-Orchestration.md") and (
             path.name == f"{session}-Orchestration.md" or _same_path(path.parent, tree.task_dir)):
@@ -1691,7 +1713,7 @@ def _withheld_reason(path: Path, tree: _Tree, session: str, named: bool,
     shown = tree.show(path)
     for label, targets in outputs.items():
         for target in targets:
-            if _same_path(path, target) or folder_covers(tree.show(target) + "/", shown) and target.is_dir():
+            if _same_path(path, target) or folder_covers(tree.show(target) + "/", shown) and is_dir(target):
                 return f"Output of task {label}"
     return None
 
@@ -1823,7 +1845,7 @@ class _PromptCheck:
 
         self.candidate, self.task, self.tree, self.task_id = candidate, task, tree, task_id
         self.entries, self.withheld, self.values, self.listed = entries, withheld, values, listed
-        self.env_source, self.plugin_root = env_source, plugin_root
+        self.env_source, self.plugin_root, self.context = env_source, plugin_root, context
         self.ids = _TASK_NUMBER_RE.match(task_id)
         self.lines = prompt.lstrip("\ufeff").splitlines()
         self.limit = turn_limit(Path(__file__).resolve().parent.parent) or 0
@@ -1849,10 +1871,10 @@ class _PromptCheck:
         opens = next((i for i, line in enumerate(template) if line.startswith("## HARD CONSTRAINTS")), len(template))
         closes = next((i for i in range(opens + 1, len(template)) if template[i].startswith("## ")), len(template))
         constraints = template[:closes]
-        # The template's own words may stand in a SCOPE BOUNDARY fill, such as "STOP and escalate".
-        start = next((i for i, line in enumerate(template) if line.startswith("## SCOPE BOUNDARY")), len(template))
-        stop = next((i for i in range(start + 1, len(template)) if template[i].startswith("## ")), len(template))
-        self.scope_words = frozenset(w.casefold() for line in template[start:stop] for w in _WORD_RE.findall(line))
+        # The words of the skeleton's scope section may stand in a SCOPE BOUNDARY fill, beside the fixed ones.
+        start = next((i for i, line in enumerate(skeleton) if line.startswith("## SCOPE BOUNDARY")), len(skeleton))
+        stop = next((i for i in range(start + 1, len(skeleton)) if skeleton[i].startswith("## ")), len(skeleton))
+        self.scope_words = _SCOPE_WORDS | {w.casefold() for line in skeleton[start:stop] for w in _WORD_RE.findall(line)}
         self.notes = {m.group(0).strip() for line in (*skeleton, *template) if (m := _NOTE_TAIL_RE.search(line))}
         self.steps = _task_steps(tree.task_dir, task_id.rsplit("-", 1)[0])
         cut = next((i for i, line in enumerate(skeleton) if line.startswith("Resume clause")), len(skeleton))
@@ -1916,7 +1938,7 @@ class _PromptCheck:
         for value in self.listed:
             if not _whole_token(value, _SPACE_RE.sub(" ", fill)):
                 continue
-            if token == "{W}" and fill == str(4 * self.limit // 5):
+            if token in ("{W}", "{prompt:write_by}") and fill == str(4 * self.limit // 5):
                 continue
             if not _short_number(value):
                 return True
@@ -1950,6 +1972,7 @@ class _PromptCheck:
     def _rule(self, token: str, fill: str) -> bool:
         """Whether ``fill`` may stand where ``token`` stood, by the source of the fill."""
         ids = self.ids
+        token = _SLOT_RULES.get(token, token)
         if token == "{task-id}":
             return fill == self.task_id
         if token == "{Abbrev}":
@@ -2012,7 +2035,62 @@ class _PromptCheck:
         if token == _WITHHELD_TOKEN:
             got = [normalise_path(p.strip().strip("`")) for p in fill.split(",") if p.strip()]
             return fill == "none" if not self.withheld else sorted(got) == sorted(self.withheld)
+        if token == "{prompt:ceiling}":
+            m = _CEILING_RE.fullmatch(fill)
+            return m is not None and m.group(1) in (None, str(self.limit))
+        if token == "{prompt:dispatched_with}":
+            return fill == "none" or all(_FULL_ID_RE.match(part.strip()) for part in fill.split(","))
+        if token == "{prompt:read_list}":
+            return all(self._open_read(entry.strip()) for entry in fill.split(","))
+        if token.startswith("{prompt:") and token not in ("{prompt:out_of_scope}", "{prompt:branches}"):
+            return False  # a whole block: each of its lines is matched to its own source
         return self._task_text(fill)
+
+    def _open_read(self, entry: str) -> bool:
+        """Whether one entry of the list of allowed reads is a plain path of the task file that opens no closed file."""
+        span = _CODE_SPAN_RE.fullmatch(entry)
+        text = span.group(1) if span else entry
+        # A blank, a bracket or an apostrophe belongs to a path only inside a code span, and only when the project holds the file.
+        m = _READ_ENTRY_RE.fullmatch(_READ_MARK_RE.sub("_", text) if span else text)
+        if not m:
+            return False
+        name = text[:m.end("path")]
+        parts = [part for part in re.split(r"[\\/]", name) if part not in (".", "..")]
+        if any(part != part.rstrip(" .") for part in parts):  # Windows opens the file without these characters
+            return False
+        path = self.tree.locate(name)
+        inside = exists(path) and path.resolve().is_relative_to(self.tree.root.resolve())
+        if not inside and (_READ_MARK_RE.search(name) or not looks_like_path(name)):
+            return False
+        if m["heading"]:
+            heading, told = (f"-{re.sub(r'[^0-9a-z]+', '-', words).strip('-')}-" for words in (m["heading"].casefold(), self.task_fold))
+            if heading not in told:
+                return False
+        return self._task_text(f"`{name}`") and not self._opens_closed(path)
+
+    def _opens_closed(self, path: Path) -> bool:
+        """Whether ``path`` is a closed file in any spelling, stands in a withheld folder, or is a folder that holds a closed file."""
+        real = path.resolve()
+        shown = self.tree.show(path).casefold()
+        above = "" if shown == "." else shown.rstrip("/") + "/"
+        for name in map(str.casefold, self.withheld):
+            if shown == name or name.startswith(above) or folder_covers(f"{name.rstrip('/')}/", shown):
+                return True
+            if (self.tree.root / name).resolve().as_posix().casefold().startswith(f"{real.as_posix().casefold().rstrip('/')}/"):
+                return True
+        if self._closed(path) or self._closed(real):
+            return True
+        # The loop above covers the withheld paths, so only a Recovery file is left to find.
+        return is_dir(path) and any(
+            self._closed(Path(folder, file)) for folder, _folders, files in os.walk(path) for file in files
+            if file.casefold().endswith("-recovery.md"))
+
+    def _closed(self, path: Path) -> bool:
+        """Whether the runner may not read ``path``: a withheld path, or a Recovery file that no accepted row opens."""
+        if self.tree.show(path) in self.withheld:
+            return True
+        return (_withheld_reason(path, self.tree, "", False, {}) is not None
+                and not any(_same_path(path, opened) for opened in self.context))
 
     def _environment_path(self, fill: str) -> bool:
         """One path that names a file under the project root, or that the environment source declares."""
@@ -2245,10 +2323,10 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
                 else:
                     withheld.append(tree.show(path))
                     continue
-            if not path.is_file():
+            if not is_file(path):
                 made = "Outputs" in name.split("/") or any(
                     paths_meet(name, target) or folder_covers(target, name) for target in planned)
-                if prompt is None and made and not path.exists():
+                if prompt is None and made and not exists(path):
                     report.append(f"pending: {shown_row}")
                 else:
                     refuse(f"unresolved: {shown_row}", *keys)

@@ -665,6 +665,39 @@ def test_a_sprint_or_a_session_of_the_plan_receives_work_until_its_tasks_are_com
     assert len(errors) == 2 and "S01-02, and each of its tasks is complete" in errors[0] and "QZX-S01-02, and" in errors[1]
 
 
+def test_the_recovery_files_that_a_renamed_sprint_left_behind_do_not_count(sample):
+    _defer(sample, "S01-02")
+    _recovery(sample, "OrchardLedger", "Session-02-WriteReport", "COMPLETE", sprint="Sprint-01-OldName")
+    _one(sample.errors(), "S01-02, and each of its tasks is complete")
+    _recovery(sample, "OrchardLedger", "Session-02-WriteReport", "PENDING")  # the folder with the name of today
+    assert sample.errors() == []
+
+
+def test_the_outputs_of_a_renamed_session_must_move_with_it(sample):
+    plan = sample.config["_plans_dir"] / "OrchardLedger"
+    old, new = (plan / sprint / "Session-01-ReadPath" / "Outputs" for sprint in ("Sprint-01-OldName", "Sprint-01-LedgerCore"))
+    for folder in (old, new):
+        folder.mkdir(parents=True)
+        (folder / ".gitkeep").write_text("", encoding="utf-8")
+    assert sample.errors() == []
+    (old / "rows").mkdir()
+    (old / "rows" / "a.md").write_text("a\n", encoding="utf-8")
+    _one(sample.errors(), "sprint[0].session[0]: 1 output(s) of this session, such as rows/a.md", "Sprint-01-OldName/Session-01-ReadPath/Outputs/", "Sprint-01-LedgerCore/Session-01-ReadPath/ now")
+    (new / "rows").mkdir()
+    (new / "rows" / "a.md").write_text("a, and more\n", encoding="utf-8")
+    assert sample.errors() == []
+
+
+@pytest.mark.parametrize(("status", "changed"), [("PENDING", False), ("IN_PROGRESS", True), ("COMPLETE", True)])
+def test_an_answer_about_a_text_that_the_plan_took_away_stays(sample, status, changed):
+    """Task 2 edits the notes, so the section of an answer can be gone once the task has started."""
+    _recovery(sample, "OrchardLedger", "Session-01-ReadPath", "COMPLETE", status)
+    spec, _errors = sample.derived()
+    assert sp._plan_changed("docs/index-notes.md ## Gone", spec, sample.config, sample.root) is changed
+    assert not sp._plan_changed("docs/orchard-guide.md ## Gone", spec, sample.config, sample.root)
+    assert not sp._plan_changed("steps[4]", spec, sample.config, sample.root)
+
+
 def test_an_outcome_sends_no_work_to_a_missing_or_a_completed_task(judged):
     judged.verdict["recompute"] = "python tools/count.py"
     judged.marks["outcomes"][1]["then"] = "QZX-S01-01-04: repair it"

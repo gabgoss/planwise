@@ -112,7 +112,11 @@ def add_keys(bodies, doc, text):
     return out
 
 
+NO_CONFIG = "config: none, shipped defaults"  # the first line of `keys` and `lint` below `_write_spec`
+
+
 def _write_spec(tmp_path, spec=None):
+    (tmp_path / ".git").touch()  # the config search stops here, so it finds no config of another test
     path = tmp_path / "spec.json"
     path.write_text(json.dumps(spec or make_spec()), encoding="utf-8")
     return path
@@ -190,7 +194,7 @@ def _task_named(name):
 def test_doc_id_a_task_named_like_a_session_doc_is_refused(tmp_path, name, kind):
     result = run_script("keys", "--spec", str(_write_spec(tmp_path, _task_named(name))))
     assert result.returncode == 2, result.stdout + result.stderr
-    assert result.stdout.startswith(f"REFUSED: doc id S01-01-{kind} belongs to two files: ")
+    assert result.stdout.startswith(f"{NO_CONFIG}\nREFUSED: doc id S01-01-{kind} belongs to two files: ")
     assert f"QZX-S01-01-{name}.md" in result.stdout and f"QZX-S01-01-02-Opus-{name}.md" in result.stdout
 
 
@@ -386,7 +390,7 @@ def test_keys_prints_no_planned_line_when_no_config_names_the_route(tmp_path):
 def test_keys_unknown_session_exits_2_with_a_refused_line(tmp_path):
     result = run_script("keys", "--spec", str(_write_spec(tmp_path)), "--session", "S09-09")
     assert result.returncode == 2
-    assert result.stdout.startswith("REFUSED: session S09-09 is not in the spec. Fix: pass a session such as S01-01.")
+    assert result.stdout.startswith(f"{NO_CONFIG}\nREFUSED: session S09-09 is not in the spec. Fix: pass a session such as S01-01.")
     assert not any(ln.startswith("doc ") for ln in result.stdout.splitlines())
 
 
@@ -442,7 +446,7 @@ def test_lint_summary_known_good_prints_keys_missing_zero(tmp_path, capsys, inde
     assert code == 0, out
     assert "session=S01-01 keys_missing=0 errors=0" in out.splitlines()
     assert summary(out) == {"S01-01": (0, 0), "S01-02": (0, 0)}
-    assert out.splitlines()[0] == "plan missing=0 errors=0"
+    assert out.splitlines()[:2] == [NO_CONFIG, "plan missing=0 errors=0"]
     assert out.count("keys_missing=0") == 2  # one per session: the plan line adds nothing to this count
     assert out.count("session=") == 2
 
@@ -458,7 +462,8 @@ def test_lint_counts_a_plan_document_marker_in_the_plan_group(tmp_path, capsys, 
     marker = index["MASTER"]["markers"][0][0]
     code, out = run_lint(tmp_path, capsys, bodies_set(index, skip={("MASTER", marker)}))
     assert code == 1
-    lines = out.splitlines()
+    first, *lines = out.splitlines()
+    assert first == NO_CONFIG
     assert lines[0].startswith(f"MISSING: doc=MASTER marker={marker} [1] under ")
     assert next(ln for ln in lines if not ln.startswith("MISSING: ")) == "plan missing=1 errors=0"
     assert summary(out) == {"S01-01": (0, 0), "S01-02": (0, 0)}
@@ -994,7 +999,7 @@ def test_lint_session_limits_the_check_to_that_session(tmp_path, capsys, index):
     bodies = bodies_set(index, skip={("S01-02-01", OBJECTIVE)})
     code, out = run_lint(tmp_path, capsys, bodies, "--session", "S01-01")
     assert code == 0, out
-    assert out.splitlines() == ["session=S01-01 keys_missing=0 errors=0"]
+    assert out.splitlines() == [NO_CONFIG, "session=S01-01 keys_missing=0 errors=0"]
 
 
 def test_lint_session_still_reports_its_own_missing_marker(tmp_path, capsys, index):
@@ -1003,6 +1008,7 @@ def test_lint_session_still_reports_its_own_missing_marker(tmp_path, capsys, ind
     assert code == 1
     _name, h2, h3 = next(m for m in index["S01-02-01"]["markers"] if m[0] == OBJECTIVE)
     assert out.splitlines() == [
+        NO_CONFIG,
         f"MISSING: doc=S01-02-01 marker={OBJECTIVE} [1] under {h2 or 'none'}/{h3 or 'none'}",
         "session=S01-02 keys_missing=1 errors=0",
     ]

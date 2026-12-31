@@ -446,7 +446,7 @@ def test_every_run_is_recorded_from_the_workflow_result():
     ):
         assert rule in record, rule
     template = PLAN_NOTES.read_text(encoding="utf-8")
-    assert "\n## Authoring Runs\n\nnone\n" in template
+    assert "\n## Authoring Runs <!-- REQUIRED when: spec version is 2 -->\n\nnone\n" in template
     for line in ("- route {route}", "- workflow {run id}: ", "- dispatch S{XX}-{YY}"):
         assert "`" + line in record, line
         assert "`" + line in template, line

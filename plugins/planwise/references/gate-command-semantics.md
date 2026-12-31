@@ -29,7 +29,7 @@ Check all four before a gate ships:
 | 1 | `grep -c` counts matches | One count per occurrence | Counts matching **lines**. Use `grep -o … \| wc -l` when occurrences are the subject. |
 | 2 | `-B1` / `-A1` / `-C1` emit context only | The output holds only surrounding lines | The output holds the match line **as well**, so a count over it includes every match. |
 | 3 | Set membership hardened into count equality | `expected ⊆ actual` and `count(actual) == count(expected)` agree | They disagree on every correct superset. Assert the membership the criterion actually claims, one member per assertion, per `gate-heuristic-verifier-patterns.md` §2. |
-| 4 | A path resolves from wherever the runner stands | The anchor, or a task's Verification Commands block, runs from the plan folder or the repo root | It runs from the cwd the anchor's **own table header** declares, or from the base the block's `**Working directory:**` line declares. A plan-relative path under a repo-root base fails unconditionally, and the criterion FAILs work that passed. |
+| 4 | A path resolves from wherever the runner stands | The anchor, or a task's Verification Commands block, runs from the plan folder or the repo root | It runs from the folder in the `Folder` cell of its **own row**. A table without that column declares the cwd in its header or in a sentence above it. A Verification Commands block runs from the base the block's `**Working directory:**` line declares. A plan-relative path under a repo-root base fails unconditionally, and the criterion FAILs work that passed. |
 
 > [!constraint] Resolve every path in an anchor against the cwd its own table declares
 > WRONG — the table header declares the plugin repo as cwd, and the row runs a path relative to the session folder. It cannot resolve, so the anchor fails on every execution:
@@ -37,7 +37,7 @@ Check all four before a gate ships:
 > Run all anchors from `{repo}/`.
 > | 2 | {criterion} | `test -f Outputs/{Report}.md` | PASS / FAIL |
 > ```
-> CORRECT — the path is written from the declared cwd, or the header carries a stated exception for the row:
+> CORRECT — the path is written from the declared cwd, or the `Folder` cell of the row names another folder:
 > ```markdown
 > | 2 | {criterion} | `test -f {plan_path}/{Session}/Outputs/{Report}.md` | PASS / FAIL |
 > ```
@@ -47,7 +47,7 @@ Check all four before a gate ships:
 >
 > Trap 4 is the cheapest of the four to catch and the easiest to miss, because the anchor reads correctly in the task file it was drafted beside.
 
-Traps 1 and 2 are enforced by `scripts/lint_verification_gates.py`: Check 3 (`_check3_bre_ere_and_line_count_absorption`) flags a `grep -c` count measured as occurrences, and Check 14 (`_check14_context_window_counted`) flags a `-B`/`-A`/`-C` window piped into a count. Trap 4 is enforced by `scripts/lint_gate_checks_plan.py`. Check 27 flags a Signoff anchor path that does not resolve from the declared cwd. Check 34 flags a Verification Commands path that does not resolve from the declared `**Working directory:**`, and a block that mixes a repo-root path with a bare `Outputs/` or `../` path and declares no base. Check 87 in `scripts/lint_gate_checks_aliases.py` flags a path that starts with an alias no shell expands. Trap 3 has no linter coverage — run it by hand at scaffold close.
+Traps 1 and 2 are enforced by `scripts/lint_verification_gates.py`: Check 3 (`_check3_bre_ere_and_line_count_absorption`) flags a `grep -c` count measured as occurrences, and Check 14 (`_check14_context_window_counted`) flags a `-B`/`-A`/`-C` window piped into a count. Trap 4 is enforced by `scripts/lint_gate_checks_plan.py`. Check 27 flags a Signoff anchor path that does not resolve from the `Folder` cell of its row, or from the declared cwd where the row names no folder. Check 34 flags a Verification Commands path that does not resolve from the declared `**Working directory:**`, and a block that mixes a repo-root path with a bare `Outputs/` or `../` path and declares no base. Check 87 in `scripts/lint_gate_checks_aliases.py` flags a path that starts with an alias no shell expands. Trap 3 has no linter coverage — run it by hand at scaffold close.
 
 ### 10.9 Read the command as a program — four more mismatches between mechanism and claim
 

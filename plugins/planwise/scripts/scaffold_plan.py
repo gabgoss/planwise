@@ -382,6 +382,7 @@ from scaffold_render import (
     FIELD_RE,
     FILL,
     KEEP_COMMENT,
+    KIND_HANDLERS,
     MASTER,
     ORCH,
     PLUGIN_ROOT,
@@ -467,6 +468,7 @@ from scaffold_render import (
     session_dir,
     session_id,
     session_total,
+    signoff_path,
     sized_row,
     skel_line,
     split_sections,
@@ -510,6 +512,7 @@ __all__ = [
     "FIELD_RE",
     "FILL",
     "KEEP_COMMENT",
+    "KIND_HANDLERS",
     "MASTER",
     "ORCH",
     "PLUGIN_ROOT",
@@ -599,6 +602,7 @@ __all__ = [
     "session_dir",
     "session_id",
     "session_total",
+    "signoff_path",
     "sized_row",
     "skel_line",
     "split_row_cells",
@@ -1471,7 +1475,7 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
     _lint_empty(spec, errors, version)
     numbers = {s["number"] for s in spec["sprints"] if isinstance(s, dict) and is_int(s.get("number"))}
     _pairs(spec, numbers, errors)
-    sprint_numbers, sprint_folders = set(), _on_disk(site and site.folder, SPRINT_FOLDER_RE)
+    sprint_numbers, sprint_folders = set(), _on_disk(site and site.folder, SPRINT_FOLDER_RE, _folder_names("Sprint", spec["sprints"], config))
     for si, sp in enumerate(spec["sprints"]):
         sw = f"sprint[{si}]"
         if not _keys(sp, "sprint", sw, errors, version, up):
@@ -1482,7 +1486,7 @@ def lint_spec(spec, templates_dir=DEFAULT_TEMPLATES, project_root=None, config=N
         if not _list_of(sp, "sessions", sw, errors, "a list of sessions"):
             continue
         session_numbers = set()
-        session_folders = _on_disk(sprint_folders.get(sp["number"]) if is_int(sp["number"]) else None, SESSION_FOLDER_RE)
+        session_folders = _on_disk(sprint_folders.get(sp["number"]) if is_int(sp["number"]) else None, SESSION_FOLDER_RE, _folder_names("Session", sp["sessions"], config))
         for ei, se in enumerate(sp["sessions"]):
             ew = f"{sw}.session[{ei}]"
             own = _version(se, version, ew, errors)
@@ -1651,11 +1655,25 @@ def _other_plan(spec, config):
     return None
 
 
-def _on_disk(folder, pattern):
-    """{number: path} of the entries of a folder whose name matches; no folder gives none."""
+def _on_disk(folder, pattern, wanted=()):
+    """{number: path} of the entries of a folder whose name matches; no folder gives none.
+
+    A renamed sprint leaves its old folder behind. Of two entries with one number the one whose name is in `wanted` counts, else the last one.
+    """
     if not folder or not folder.is_dir():
         return {}
-    return {int(m[1]): path for path in sorted(folder.iterdir()) if (m := pattern.match(path.name))}
+    return {int(m[1]): path for path in sorted(folder.iterdir(), key=lambda path: (path.name in wanted, path)) if (m := pattern.match(path.name))}
+
+
+def _folder_name(word, obj, config):
+    """The folder that a build gives a sprint or a session, with the name as the caps of the config cut it."""
+    from config_loader import get_plan_names_config
+    head = f"{word}-{obj['number']:02d}-"
+    return head + fit_name(str(obj.get("name")), max(get_plan_names_config(config or {})["folder_max"] - len(head), 1))
+
+
+def _folder_names(word, objects, config):
+    return {_folder_name(word, obj, config) for obj in objects if isinstance(obj, dict) and is_int(obj.get("number"))} if isinstance(objects, list) else set()
 
 
 def _recovery_statuses(folder):
@@ -1678,9 +1696,10 @@ def _file_key(path, up):
     """One spelling for each file: relative to the project root, with a session's own `Outputs/` below its folder."""
     root, plan, text = up["site"].root, up["site"].folder, path.replace("\\", "/")
     if is_outputs_path(posixpath.normpath(text)):
-        named = "/".join(f"{word}-{obj.get('number'):02d}-{obj.get('name')}" if is_int(obj.get("number")) else word
+        # The folder that the build writes into. After a rename the disk still holds the old one.
+        named = "/".join(_folder_name(word, obj, up.get("config")) if is_int(obj.get("number")) else word
                          for word, obj in (("Sprint", up["sprint"]), ("Session", up["session"])))
-        text = f"{(up['folder'] or (plan or Path()) / named).as_posix()}/{text}"
+        text = f"{((plan or Path()) / named).as_posix()}/{text}"
     if re.match(r"~(?:/|$)", text):  # the home folder of another user stays as typed, because nobody can look it up
         text = os.path.expanduser("~").replace("\\", "/") + text[1:]
     if root and Path(text).is_absolute() and Path(text).is_relative_to(os.path.abspath(root)):
@@ -1785,10 +1804,15 @@ def _lint_outputs(task, where, errors, up):
                 errors.append(f"{at}: 'freed_in' must name a step of the task, 1 to {steps}, got "
                               f"{json.dumps(row['freed_in'], ensure_ascii=False)}")
     files = [r.get("path") for r in _rows(task, "outputs") + [r for s in _rows(task, "steps") for r in _rows(s, "reads")]]
-    files += [r for c in _rows(task, "criteria") for check in _rows(c, "checks") for r in _spec_strings(check.get("reads"))]
+    checks = [check for c in _rows(task, "criteria") for check in _rows(c, "checks")]
+    files += [r for check in checks for r in _spec_strings(check.get("reads"))]
+    files += [claim["source"].get("path") for claim in _rows(task, "claims") if isinstance(claim.get("source"), dict)]
+    sources = [*checks, *(r for s in _rows(task, "steps") for r in _rows(s, "runs")), *(r for name in ("criteria", "verdicts", "changes") for r in _rows(task, name))]
+    sources = [row[key].replace("\\", "/") for row in sources for key in ("expect_from", "items_from", "keeps_from", "recompute") if _is_text(row.get(key))]
     for at, row in _located(task, "over_limit", where):
         what, choice = row.get("what"), row.get("choice")
-        if _is_text(what) and what != "task" and not any(_same_file(f, what, up) for f in files if _is_text(f)):
+        if _is_text(what) and what != "task" and not any(_same_file(f, what, up) for f in files if _is_text(f)) \
+                and not any(what.replace("\\", "/").strip() in text for text in sources):
             errors.append(f"{at}: 'what' must be `task` or a file that the task writes or reads, got "
                           f"{json.dumps(what, ensure_ascii=False)}")
         if _is_text(choice) and not re.fullmatch(r"1M|paged read|split|[A-Za-z]+-\d+", choice):
@@ -5075,12 +5099,23 @@ def _lint_answers(spec, errors, site, config):
         same, asked = _asks_for(asks, name, about, base)
         place = _place_of(about, base)
         if not asked and not (place is not None and _field_at(spec, place)) and _unit_text(about, site.root) is None:
+            if _plan_changed(about, spec, config, site.root):
+                continue  # the text went with the work of the plan, and the question about it went too
             errors.append(f"{where}: 'about' must be the path of a field, such as `steps[0].reads`, or a part of a file, such as "
                           f"`docs/guide.md ## Rows`, and `{about}` names nothing")
         elif name in judged and not same:
             errors.append(f"{where}: 'ask' answers {name}, which nobody asked, because its condition does not hold in this spec. Remove the answer")
         elif name in judged and not asked:
             errors.append(f"{where}: 'about' is {about}, and {name} is asked about {', '.join(dict.fromkeys(ask.about for ask in same))}")
+
+
+def _plan_changed(about, spec, config, root):
+    """A task of the plan that has started writes the file that an answer is about."""
+    from plan_fields import _walk
+    from plan_source_rules import _begun
+    form = UNIT_RE.fullmatch(about.strip())
+    tasks = list(_walk(spec, config, root)) if form and root else []
+    return bool(tasks) and _begun(form["path"], tasks)
 
 
 def _without_answers(value):
@@ -5121,10 +5156,11 @@ def store_answers(spec, folder, project_root=None, config=None):
 
 
 def _task_on_disk(folder, numbers):
-    """The plan folder holds the file of a task that this spec leaves out."""
-    for pattern, number in zip((SPRINT_FOLDER_RE, SESSION_FOLDER_RE, NUMBERED_TASK_RE), numbers, strict=True):
-        folder = _on_disk(folder, pattern).get(number)
-    return folder is not None
+    """The plan folder holds the sprint, the session or the task with these numbers. A renamed sprint can have two folders, and each one counts."""
+    found = [folder]
+    for pattern, number in zip((SPRINT_FOLDER_RE, SESSION_FOLDER_RE, NUMBERED_TASK_RE), numbers, strict=False):
+        found = [path for one in found if one and one.is_dir() for path in one.iterdir() if (m := pattern.match(path.name)) and int(m[1]) == number]
+    return bool(found)
 
 
 def _lint_cross_sprint_refs(task, where, errors):
@@ -5664,8 +5700,10 @@ def cmd_writeback(args):
         master = min(p for p in found if p.parent == half and PLAN_MASTER_RE.match(p.name))
         register = sorted((p for p in found if p.parent == half and "-Master-Plan" in p.name),
                           key=lambda p, m=master: (p != m, p.name))
+        # A fields copy tells `sprint_writeback` that the session is of version 2, whose lines come from its fields.
+        copies = sorted({copy for p in sessions for copy in p.parent.glob("*-Fields.json")})
         files = {p.relative_to(root).as_posix(): p.read_bytes().decode("utf-8")
-                 for p in [*register, *own, *sessions]}
+                 for p in [*register, *own, *sessions, *copies]}
         new, half_notes, half_findings = sprint_writeback(files, re.sub(r"^Meta-|(?:-META)?-Master-Plan\.md$", "", master.name))
         changed.update({rel: text for rel, text in new.items() if text != files[rel]})
         notes, findings, sprints = notes + half_notes, findings + half_findings, sprints + len(own)

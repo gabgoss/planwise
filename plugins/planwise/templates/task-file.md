@@ -8,15 +8,27 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 # Task: {Agent}-{TaskName}
 
 **Task ID:** {Abbrev}-S{XX}-{YY}-{##}
+<!-- from: links -->
+**Orchestration:** [{Abbrev}-S{XX}-{YY}-Orchestration.md]({Abbrev}-S{XX}-{YY}-Orchestration.md)
+<!-- /from: links -->
+**Review:** not reviewed
 **Agent:** {Haiku|Sonnet|Opus}
 **Estimated Tokens:** ~{X}K
-**Turn estimate:** derived count + about {turn extra calls} tool calls, in {turn dispatches} dispatch(es)  <!-- scripts/turn_estimate.py counts the derived count from this file: (Output paths × 2) + Required Context rows + verification commands, the countable terms of the formula in references/agent-orchestration-delegated.md §1.12. Extra calls are the tool calls the file cannot show: 2 for each edit past one per Output path, rereads, proof runs and fixed overhead. Dispatches is 1, or the number of dispatches a task that cannot be split is planned across. Write each as a plain number. -->
-**Runs In:** main session, because step {n} {cause}  <!-- OPTIONAL — Add only when step {n} needs the main session: it starts agents, runs a skill, or asks the user. The causes read exactly "starts agents", "runs a skill" or "asks the user". The scaffolder writes this line from the spec's `runs_in` value and drops it when the spec gives none. The Opus, size and output-chaining triggers do not count a marked task (references/session-plan-requirements.md § Execution Strategy (Set by Planner)). -->
-**Token Budget:** ~{X}K (exception: {none | 1M (cost) | paged-read (read) | refactor-pending})  <!-- OPTIONAL — Token Saver only. Add only when the warning engine flags this task. `1M (cost)` raises the dispatch to Opus/1M (cost-reason Critical, oversized indivisible file); `paged-read (read)` means a Required Context file trips a Read gate and the runner pages it (read-reason Critical — NOT 1M-resolvable); `refactor-pending` means a core/edited file must be split before this task is safe. -->
-**Depends On:** {task numbers for same-session producers; "cross-session: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier session of the SAME sprint; "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier sprint; or "-"}  <!-- Every Required Context row that cites another task's output is mirrored here with that producer's full Task ID and the prefix its class requires (task-file-and-tracking-requirements.md §9 mirroring table). A same-sprint prior-session read is `cross-session:`, never `cross-sprint:` — the reviewer's Check 038 matches on the literal prefix. Listing the file in Cross-Sprint Refs below does not replace the mirror. -->
-**Cross-Sprint Refs:** {list of cross-sprint files in Required Context, or "None"}  <!-- Add only when Required Context cites cross-sprint files (per task-file-and-tracking-requirements.md cross-sprint dependency convention). This field names the FILES; the producer Task IDs still go in Depends On. -->
-**Blind To:** {each same-session task number, and each census:<name> or consumes:<name>, whose value or findings this task must not see; or "-"}  <!-- OPTIONAL — a blind judging, spot-check or second-labeller task. Absent or "-" means not blind. The run handler runs a blind task in a fresh task-runner with no Recovery file line and no relayed finding, in every execution mode (handlers/run.md Step 3.2). -->
-**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`  <!-- Write each path in its own code span: the runner-return check reads only code-span paths as the declared set, and lint Check 59 reports a path written outside one. This line names every file the task edits plus its report, matching the task's rows in the Sprint Plan Write-Set and the task's part of the Orchestration "Member write-targets" cell; lint Check 59 reconciles the three surfaces, paths and the text attached to each path, because the overlap check reads this line as the task's write set. When the Change-Surface Census section below applies, this line is the union of the census paths the task edits, not the files the design says change. Put each new definition in its home module and name that module here. Never place a definition in another file because its home is off this line (references/verify-caller-before-complete.md §6.2). -->
+<!-- from: stops -->
+**Turn estimate:** derived count + about {turn extra calls} tool calls, in {turn dispatches} dispatch(es)
+<!-- /from: stops -->
+**Runs In:** main session, because step {n} {cause}
+**Token Budget:** ~{X}K (exception: {none | 1M (cost) | paged-read (read) | refactor-pending})
+<!-- from: depends_on -->
+**Depends On:** {task numbers for same-session producers; "cross-session: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier session of the SAME sprint; "cross-sprint: {Abbrev}-S{XX}-{YY}-{##}" for a file from an earlier sprint; or "-"}
+<!-- /from: depends_on -->
+**Cross-Sprint Refs:** {list of cross-sprint files in Required Context, or "None"}
+**Blind To:** {each same-session task number, and each census:<name> or consumes:<name>, whose value or findings this task must not see; or "-"}
+<!-- from: outputs -->
+**Output:** `{path where deliverable should be saved, e.g., Outputs/{Abbrev}-{description}.md}`
+<!-- /from: outputs -->
+<!-- from: effects -->
+<!-- /from: effects -->
 
 ---
 
@@ -28,6 +40,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 
 ## Required Context <!-- REQUIRED -->
 
+<!-- from: reads -->
 | Priority | File | KiB | ~Tokens | Role | Purpose |
 |----------|------|----:|--------:|------|---------|
 | 1 | {file path} | {K} | ~{X}K | {Role} | {why needed} {⚠ PAGED ≥25K {model}-tok / ⚠ REFACTOR ≥256 KiB — OPTIONAL read-handling annotation, Token Saver only} |
@@ -35,49 +48,21 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 | 3 | {file path} §{X}–§{Y} ({§Y} runs to EOF) | {K} | ~{X}K | {Role} | {why needed} — span row, see the resolution comment below |
 | 4 | Grep {family} over {scope} — {N} lines / {B} bytes returned | {K} | ~{X}K | {Role} | {why needed} — command-corpus row, priced from the dry-run below |
 | 5 | {this task file's name} | {K} | ~{X}K | {Role} | this task file — self row, measured by the write-back after the last edit |
+<!-- /from: reads -->
 
 **Measured:** {writeback:measured_date} by {writeback:measured_command} · {writeback:measured_model} · {writeback:measured_ratio} B/tok
 
-<!-- The footer above names when, how and at what bytes-per-token ratio the rows were priced, so any row can be re-checked. The build write-back (`token_saver.py --scan --write-estimates`) writes it directly under the table and moves its date only when a row cell or the ratio changes. A hand measurement fills it from the `measure_files.py --model {Agent}` output, which prints the ratio. Keep exactly one footer, directly under the table. The footer dates every whole-file and span row the write-back prices. A command row takes its date from its `Dry-run` record. Any other row carries its own date and command. A row whose file does not exist yet carries `(plan-time estimate)` after its role. -->
+<!-- Below the table, each of these rows has one record line:
+     - Span row (`§X`–`§Y`):
+       Span resolved {YYYY-MM-DD}: §{X} at :{start} → §{Y} runs to EOF = {N} lines / {B} bytes
+     - Command-corpus row:
+       Dry-run {YYYY-MM-DD}: {family} over {scope} → {N} matched lines / {B} bytes -->
 
-<!-- Every row needs numbers, not only the Context subtotal (references/task-content-fidelity.md §9.A.2). An em-dash,
-     `~?` or blank in a row's KiB or ~Tokens cell fails review, even when the subtotal below is correct.
-     The only exception is §9.A.6: a file that only a generator walks gets no row. The generator and its output
-     take the rows instead. Measure every file the task itself reads, at any count. -->
-<!-- Row-grain measurement (per references/task-content-fidelity.md §9.A.14) — every row's figure is measured
-     against the span THAT ROW cites, in a sweep at scaffold close, after all task files exist:
-     - Span row (`§X`–`§Y`): resolve BOTH headings in the live file and measure the range they bound. Where the
-       last cited section runs to EOF, the span runs to EOF — not to an assumed next heading. Record the
-       resolution:   Span resolved {YYYY-MM-DD}: §{X} at :{start} → §{Y} runs to EOF = {N} lines / {B} bytes
-       A span covering most of its file is a full read: say `full read` and budget it as one.
-       A section row cites `§X–§Y` headings, never a bare `lines N-M` span. The runner locates `§X` with Grep and
-       Reads a window bounded by the next heading. The `:{start}` in the record is a cost hint, never an address
-       (`references/scaffolding-hygiene.md` §12.1).
-     - Command-corpus row: a command's OUTPUT is not a file and no file measurement prices it. Dry-run it once
-       at its declared scope and price the returned volume; price each command family as its own row. Record it:
-       Dry-run {YYYY-MM-DD}: {family} over {scope} → {N} matched lines / {B} bytes
-     - No unmeasured size adjective: `small`, `full (small)`, `read in full`, `scoped`, `brief`, `large` may not
-       stand in place of a number in a size cell, a Purpose column, or a Notes for Agent line. The adjective is
-       fine beside its measured figure; the adjective without it is a scaffold-close failure. -->
-<!-- Every file the Execution Steps or Notes for Agent read, Grep or Edit gets a measured row above, including a prior task's or prior sprint's Recovery.md read for a prerequisite check.
-     A block the session Orchestration names for the `Pinned blocks:` line needs no row
-     (references/task-content-fidelity.md §9.A.17). A DELEGATED
-     later task takes its base from the spawn prompt's `Base commit:` line and never reads Recovery for it
-     (references/gate-diff-baseline-pinning.md §8.1). -->
-<!-- Delete rows 3 and 4 above when the task cites no span and no command corpus. Keep the self row (row 5): the task file is read in full, so its own size is a read like any other.
-     The self row names this task file by its bare file name. The build write-back (`token_saver.py --scan --write-estimates`) prices it from the file's in-memory text and repeats until the byte count stops moving,
-     because each rewrite of the row, the subtotal and the header changes the file's own size. A figure written by hand before that run is a placeholder. -->
-
-
-
-<!-- OPTIONAL read-handling annotation (Token Saver only): append to a row's Purpose for any file the doctor read-gate scan flagged.
-     `⚠ PAGED ≥25K {model}-tok` — over one default Read page (~25K tokens): read with `allow_large` (CLI v2.1.296 or later), pages, or Grep. It does not mean "must be paged". The 2,000-line window is a defensive limit, not a measured harness stop, and `allow_large` is not shown to lift it.
-     `⚠ REFACTOR ≥256 KiB` — file is at/over the 256 KiB byte gate; read with `allow_large` (CLI v2.1.296 or later), pages, or Grep, and consider a split or refactor + backlog if it is a core/edited dependency. That is advice, not a gate.
-     Both are read-reason flags — NOT resolved by the 1M-exception (the Claude 5 tokenizer trips the page cap on fewer bytes than Haiku 4.5's). -->
-
+<!-- from: subtotal -->
 **Context subtotal:** ~{R}K (reads — the sum of the ~Tokens column) + ~{O}K (output) + ~{W}K (working) = **~{T}K total**
+<!-- /from: subtotal -->
 
-> [!constraint] The Context subtotal is a strict identity, not a prose estimate
+> [!constraint] The Context subtotal is a strict identity, not a prose estimate <!-- REQUIRED when: spec version is 1 -->
 > `sum(Required Context ~Tokens) + output + working` **equals** the header's `**Estimated Tokens:**`, with the addends shown as above. No qualifier may close a gap between the two. When the sum moves, the **header follows** — and the session Orchestration total and the Sprint Plan figure re-roll with it.
 >
 > A genuine discount — a targeted read, a re-read allowance — is **its own addend carrying a value**, never prose attached to the total. A cohort uplift for a high-divergence cohort (`references/scaffolding-hygiene.md` §10) is an addend in the same way: `+ ~{U}K (cohort uplift: {cohort})`. Reviewer Check 050 searches the subtotal for that label. Proof runs the brief demands are an addend in the same way: `+ ~{P}K (proof runs: {n} {kind} x ~{price}K)`. `references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.23.1 says how to count and price them. "Rounding" covers the ±0.5K a rounded header actually implies. It does not cover a 5% shortfall.
@@ -115,12 +100,13 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md`
 |---------|-------------|
 | `EI.md (Sections 2-5)` | **NO** — agent doesn't know which section provides what |
 | `EI.md — Section 2 (event types), Section 3 (patterns)` | **YES** — each section annotated with purpose |
+| `EI.md, whole file, for <what the task takes from it>` | **YES** — when the task needs more than half of the sections |
 
-### Comparison-Task Coverage Row (Required when the task's deliverable is a comparison or reconciliation)
+### Comparison-Task Coverage Row (Required when the task's deliverable is a comparison or reconciliation) <!-- REQUIRED when: criteria has full list -->
 
 Where the task's deliverable is a comparison or reconciliation (enumerate discrepancies, reconcile A against B, find drift between a spec and an implementation), the Required Context table MUST carry the reference source's **measured coverage** as its own row — the sample size, the coverage fraction, and the date measured. The brief's framing follows the measurement (per `references/task-content-fidelity.md` §9.A.12 — Size comparison tasks by reference coverage): high coverage → a reconciliation; near-zero coverage → a census with an actionable tail, budgeted for listing volume.
 
-### Change-Surface Census (Required when the task adds a parameter, flag or field, or changes a shared function's side effect)
+### Change-Surface Census (Required when the task adds a parameter, flag or field, or changes a shared function's side effect) <!-- REQUIRED when: changes has any -->
 
 Run the four searches against the live tree before writing the `**Output:**` line, and record each search with its hits. The Output line is the union of the paths the change edits. A census path left off the line carries a one-line reason. Pin tests also go into Required Context and the test gate, and the task records a base-commit run of them before the first edit. See `references/verify-caller-before-complete.md` §6. When a new option's default differs from its no-op value, also fill the Default blast radius row. See `references/verify-caller-before-complete.md` §7.
 
@@ -141,7 +127,7 @@ Write each search below the table as a native `Grep` call on its own list line. 
 - S5: `Grep pattern='{type name}\(' path='{tests and production path}' output_mode='content'`
 - C1: `Grep pattern='{pattern of the zero-hit row}' path='{one file known to match}' output_mode='count'`
 
-### Schema Pin <!-- CONDITIONAL — required when the task touches DB writes -->
+### Schema Pin <!-- REQUIRED when: outputs has sql --> <!-- CONDITIONAL — required when the task touches DB writes -->
 
 When this task emits SQL touching `{table_name}`, include a Schema Pin block per `references/schema-pin-requirement.md` §3:
 
@@ -153,21 +139,39 @@ Live as of: {YYYY-MM-DD}
 
 Missing Schema Pin for SQL-emitting tasks = BLOCKER at `/planwise review`.
 
-> [!constraint] No `~?` Placeholders in Token Estimates
+> [!constraint] No `~?` Placeholders in Token Estimates <!-- REQUIRED when: spec version is 1 -->
 > WRONG: `**Estimated Tokens:** ~?K` or `Est. Tokens: ~?`
 > CORRECT: Compute bottom-up estimate per `references/task-content-fidelity.md` §9.A.2 + §9.A.3 token rate band. Final estimate MUST be a concrete integer.
 
 > **In DELEGATED sessions:** These files are read by the **subagent**, not the orchestrator. The orchestrator reads only plan files and passes this task's content to the subagent prompt. See the Orchestration's Execution Strategy for the declared mode.
 
+### Claims <!-- REQUIRED when: claims has any -->
+
+The table holds each measured figure that this task relies on. One fence below the table holds the commands by id, because a pipe in a command would break a row.
+
+<!-- from: claims -->
+| Id | Claim | Value | What was counted | Tool | Commit | Date |
+|----|-------|-------|------------------|------|--------|------|
+<!-- /from: claims -->
+
+### Rules of the Repositories <!-- REQUIRED when: rules has any -->
+
+Each rule in this section binds an output of this task, or a text of the task names it. Each item is quoted from the plan, so do not open another plan file for it.
+
+<!-- from: rules -->
+<!-- /from: rules -->
+
 ---
 
 ## Execution Steps <!-- REQUIRED -->
 
+<!-- from: steps -->
 1. {Step 1 - specific action}
 2. {Step 2 - specific action}
 3. {Step 3 - specific action}
+<!-- /from: steps -->
 
-> [!constraint] A Brief That Prescribes a Deferred Tool States the Invariant and a Scoped Fallback
+> [!constraint] A Brief That Prescribes a Deferred Tool States the Invariant and a Scoped Fallback <!-- REQUIRED -->
 > A deferred tool may not load in the dispatched runner. A step that names such a tool, for example `NotebookEdit`, states the invariant the tool protects: this literal, in this location, nothing else changes. The step names the tool as preferred. It permits a scoped fallback script that asserts one occurrence before the edit and exactly one changed unit after it. A runner that takes the fallback returns the deviation as a `KEY_FINDINGS` bullet. A sequential runner also writes it in Recovery `## Key Findings`. In a parallel layer, the orchestrator copies it there. The run handler's closeout carries Key Findings into the session Summary's `Context Notes`. When the sprint has a Sprint Signoff, its author copies each such deviation into `## Sign-off Notes`. A Success Criterion quotes the invariant, never "N tool calls".
 >
 > WRONG — the brief names the tool and gives no sanctioned path when it does not load:
@@ -186,7 +190,7 @@ Missing Schema Pin for SQL-emitting tasks = BLOCKER at `/planwise review`.
 > Criterion: cell a1b2 reads 0.80 where it read 0.75, and no other cell changed.
 > ```
 
-### Cross-Sprint Prerequisite Grep Gate (Required when this task edits a file already edited by a prior sprint)
+### Cross-Sprint Prerequisite Grep Gate (Required when this task edits a file already edited by a prior sprint) <!-- REQUIRED when: spec version is 1 -->
 
 When this task edits a file that an earlier sprint of the same plan also edited (per the Sprint Plan's `## Cross-Sprint File Touches` section), Step 1 MUST be a grep gate that verifies the prior sprint's delta marker is present in the file. The gate makes the cross-sprint dependency mechanical: the executor cannot proceed against an outdated baseline.
 
@@ -236,7 +240,7 @@ Never leave many-to-many mappings for the agent to infer.
 |-------------|----------|
 | {field_name} | {how it is used in this task} |
 
-### Field Mapping (Required for MERGE/upsert tasks)
+### Field Mapping (Required for MERGE/upsert tasks) <!-- REQUIRED when: outputs has sql -->
 
 When this task emits MERGE or upsert SQL, include a Field Mapping subsection with Row↔DDL alignment per `references/verify-before-cite.md` §9.B.8:
 
@@ -246,16 +250,18 @@ When this task emits MERGE or upsert SQL, include a Field Mapping subsection wit
 
 Missing Field Mapping for MERGE/upsert tasks = BLOCKER at `/planwise review`.
 
-### USED-Helper Enumeration <!-- CONDITIONAL — required when copying helpers from reference modules -->
+### USED-Helper Enumeration <!-- REQUIRED when: changes has copy --> <!-- CONDITIONAL — required when copying helpers from reference modules -->
 
 When this task copies helpers from a reference module, explicitly enumerate USED helpers and NOT-USED helpers per `references/verify-before-cite.md` §9.B.7:
 
+<!-- from: helpers -->
 **USED helpers** (will be invoked in this task):
 - `{helper_name_1}` — {1-line purpose}
 - `{helper_name_2}` — {1-line purpose}
 
 **NOT-USED helpers** (in the reference module but NOT invoked):
 - `{helper_name_3}` — {why not used}
+<!-- /from: helpers -->
 
 Ambiguous copy-paste of helpers without enumeration = BLOCKER at `/planwise review`.
 
@@ -264,6 +270,13 @@ Ambiguous copy-paste of helpers without enumeration = BLOCKER at `/planwise revi
 ## Expected Output <!-- REQUIRED -->
 
 {What the subagent should produce - be specific about format and content}
+
+The table gives the literal name of each part of an output. Where a part takes fixed words, it also lists those words.
+
+<!-- from: parts -->
+| Output | Part | Kind | Comes from | Criterion | Read by |
+|--------|------|------|------------|-----------|---------|
+<!-- /from: parts -->
 
 **Field Source Rule:** Every declared Expected Output field names the Required Context row that supplies it. A field with no such row needs one of two repairs. Either the task carries a Permitted Commands line with the full derivation invocation, or the Required Context is corrected. See references/agent-orchestration-delegated.md §1.8.2 for the mechanism.
 
@@ -283,7 +296,7 @@ Ambiguous copy-paste of helpers without enumeration = BLOCKER at `/planwise revi
 **Sweep counts:** <!-- sweep tasks only: a task that finds and corrects every occurrence of a pattern -->
 found {run:sweep_found} · corrected {run:sweep_corrected} · left {run:sweep_left}, each left occurrence as `{run:sweep_location} — {run:sweep_reason}`
 
-### References Moved That May Now Be False (Required when the task moves or splits text)
+### References Moved That May Now Be False (Required when the task moves or splits text) <!-- REQUIRED when: changes has move -->
 
 Where the task moves, splits or relocates text (a module split, a file move, a section relocation), the output MUST carry a short slot named "references I moved that may now be false". List each comment, docstring or prose pointer the task moved but did not fix, in the form `{symbol or location} — "{quoted text}" — {why it may now be false}`. Write `none` when there are none. A blank slot reads as work not done.
 
@@ -291,13 +304,14 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 
 ---
 
-## Verification Commands <!-- CONDITIONAL — required if task touches code, tests, or schemas -->
+## Verification Commands <!-- REQUIRED when: spec version is 2 --> <!-- CONDITIONAL — required if task touches code, tests, or schemas -->
 
+<!-- from: checks -->
 **Working directory:** `.` (repo root; the default)
 
 **Paste-ready blocks.** When a step gives the runner a fenced block to paste into a file as written, put the marker `<!-- paste-ready: <target path> -->` on its own line directly above that fence, with the file's path in the slot. A marker and its fence inside one callout level also count. The gate linter then runs every gate on that target against the block (Check 67). It pairs the block with each After and exit-criterion gate in the same task file whose first stage is `grep` and reads the path. A gate with no parseable expectation, a gate whose note carries WRONG, and a gate that starts with `rg` get no finding. A gate that the block alone already fails is an ERROR, because correct work then fails it. Before gates are not paired, because they describe the tree before the block lands. When the step inserts the block, a gate whose `pre-edit:` value plus the block fails its expectation is a WARNING. When the step writes the target whole, mark each gate on it with a non-integer `pre-edit:` value, such as `pre-edit: replaced`, and the WARNING is skipped.
 
-> [!verify] Before / After Commands
+> [!verify] Before / After Commands <!-- REQUIRED -->
 > **Before:**
 > ```
 > {cmd_before_1}   # e.g., {lint-cmd} on changed files
@@ -335,8 +349,9 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 > A gate that could not run is `[UNCERTAIN]` with the exact command and error.
 > The reported Actual comes from a run after the last edit to any Output.
 > See `references/gate-verdict-contract-and-adjudication.md` §5, §5.1 and §5.2.
+<!-- /from: checks -->
 
-### Per-File-Type Commands
+### Per-File-Type Commands <!-- REQUIRED when: spec version is 1 -->
 
 | File Type | Verification Command (example) |
 |-----------|--------------------------------|
@@ -347,10 +362,10 @@ The later stale-reference sweep task lists this slot in its `## Required Context
 
 Run a lint command that takes no file path, such as a build, without the path on the `.py` row.
 
-> [!practice] Connectivity Precheck Placement
+> [!practice] Connectivity Precheck Placement <!-- REQUIRED when: effects has any -->
 > When the task requires network/DB connectivity, the connectivity precheck command MUST appear in the **Before** block (not inline in Execution Steps).
 
-> [!practice] A Command Over the Foreground Ceiling Carries a Poll and a Stall Rule
+> [!practice] A Command Over the Foreground Ceiling Carries a Poll and a Stall Rule <!-- REQUIRED when: runs has long -->
 > A command expected to run longer than the 600000 ms foreground ceiling carries two comment lines beneath it:
 > ```
 > {long_cmd}   # runs in the background
@@ -359,10 +374,10 @@ Run a lint command that takes no file path, such as a build, without the path on
 > ```
 > The progress probe MUST NOT depend on the job. A row count and a latest timestamp over an audit table qualify, and a line in the job's own log does not. See `references/agent-orchestration-delegated-Part-3-CrossCuttingDispatchDiscipline.md` §1.27.2.
 
-> [!constraint] Every Verification Command Names Its Owner
+> [!constraint] Every Verification Command Names Its Owner <!-- REQUIRED when: spec version is 1 -->
 > Each command in the Before/After blocks MUST name its owner — **runner** or **orchestrator** — the one who runs it. An unattributed command that mutates the artifact it checks is the specific shape that invites a double execution: both the runner and the orchestrator may run it, and a mutating check run against a file the runner still owns produces a two-writer measurement that is indistinguishable from a settled one.
 
-> [!constraint] Every Verification Commands Block Declares Its Working Directory
+> [!constraint] Every Verification Commands Block Declares Its Working Directory <!-- REQUIRED when: spec version is 1 -->
 > The `**Working directory:**` line above the block names the one directory every command runs from. It defaults to `.`, the repo root. Write every plan-internal path from that base, as `{plan_path}/{Session}/Outputs/{Report}.md`. A block that mixes a repo-root tool path with a bare `Outputs/` or `../` path has no base that satisfies both. Part of it fails on every run, and the failure reads as the work failing. Check 34 of the gate linter flags that mixed shape. It also flags a path that does not resolve from the declared base, which catches a `../../X` written for `../../../X`.
 >
 > WRONG — one block, two bases, and no declared directory:
@@ -379,7 +394,7 @@ Run a lint command that takes no file path, such as a build, without the path on
 > test -f {plan_path}/{Abbrev}-S{XX}-Sprint-Plan.md
 > ```
 
-> [!checklist] Every Verification Command, Before It Ships
+> [!checklist] Every Verification Command, Before It Ships <!-- REQUIRED when: spec version is 1 -->
 > - [ ] 1. The command quotes or references the criterion it implements.
 > - [ ] 2. The command states its population scope whenever that scope is narrower than the file it reads.
 > - [ ] 3. The command carries a concrete expected value or an explicit formula.
@@ -388,7 +403,7 @@ Run a lint command that takes no file path, such as a build, without the path on
 >
 > Point 5 is the one that fails silently. A comment that says "nine URLs" beside a pattern with a `{type}` placeholder can expand to 13 URLs, and the runner then reports N/N against the wrong N. Expand every placeholder, count the members the expansion reaches, and compare that count with the number the comment names. See `references/gate-input-set-and-compared-window.md` §16 and Reviewer Check 110.
 
-> [!constraint] Diff-Derived Verification Commands Are Baseline-Scoped
+> [!constraint] Diff-Derived Verification Commands Are Baseline-Scoped <!-- REQUIRED when: spec version is 1 -->
 > Any command in the Before/After blocks whose input is `git diff` MUST be scoped to a
 > recorded `{ABBREV}_S{NN}_BASE` — never a bare `git diff`, `git diff HEAD`, or
 > `git diff --name-only` with no operand. Path-scope with `-- <paths>`, never
@@ -420,7 +435,7 @@ Run a lint command that takes no file path, such as a build, without the path on
 >
 > See `references/gate-diff-baseline-pinning.md` §8.5 for the canonical diff-gate block.
 
-> [!constraint] Anchors and Rewrites Name the Write-Set
+> [!constraint] Anchors and Rewrites Name the Write-Set <!-- REQUIRED when: spec version is 1 -->
 > Other sessions and the user may write to the same repository. A whole-directory anchor then fails on files this plan never touched.
 >
 > - Name the plan's own files in every count anchor and diff gate. Never write `pytest {dir}` or `git diff $BASE -- {dir}` when the plan owns only some files in `{dir}`.
@@ -439,7 +454,7 @@ Run a lint command that takes no file path, such as a build, without the path on
 > pytest tests/adapters/test_<owned>.py -q   # expect the owned file's measured count
 > ```
 
-> [!constraint] A Live-Tree Figure Is a Census Placeholder
+> [!constraint] A Live-Tree Figure Is a Census Placeholder <!-- REQUIRED when: spec version is 1 -->
 > A figure a gate or step asserts about the live tree (a file count, a split boundary, a scan-set size, a line number, a line-ending tally) MUST be a `{census:<name>}` placeholder that names a row of the session orchestration file's Session Start Census. A bare literal is a claim about one tree at one moment, and the tree can move between the scaffold and the dispatch. The `# pre-edit:` annotation keeps the scaffold reading with its artifact, commit and date. The runner substitutes the value from its spawn prompt's `Census:` line and never reads it from Recovery. Put the placeholder in the trailing annotation where possible: a `{...}` token inside the command text makes `scripts/lint_verification_gates.py` treat the line as a placeholder and skip its checks. The dirty-path count of a "writes no path under X" gate is not a live-tree figure for this rule, because another session moves it on a shared tree. Write that After item as an orchestrator return check that names X and the task's possible write set, and point it at `references/verify-before-cite.md` §9.B.24 item 4.
 >
 > WRONG — the scaffold-time count is a literal the gate asserts at dispatch:
@@ -451,7 +466,7 @@ Run a lint command that takes no file path, such as a build, without the path on
 > <count command over references/*.md>   # pre-edit: 104 (references/*.md at <sha>, <date>) -> expect {census:ref_count}
 > ```
 
-> [!constraint] Every Before/After Gate Records Its Measured Pre-Edit Value
+> [!constraint] Every Before/After Gate Records Its Measured Pre-Edit Value <!-- REQUIRED when: spec version is 1 -->
 > Each command in the Before/After blocks MUST carry an inline annotation recording the value
 > it measured **against the live pre-edit tree**, immediately beside the expectation it is meant
 > to contradict — never inferred from intent, memory, or a sibling gate. A gate whose recorded
@@ -483,11 +498,13 @@ Run a lint command that takes no file path, such as a build, without the path on
 
 ## Success Criteria <!-- REQUIRED -->
 
+<!-- from: criteria -->
 - [ ] {Measurable criterion 1}
 - [ ] {Measurable criterion 2}
 - [ ] Discharges sprint criterion {n}: "{verbatim quote}" -- measured by {gate} <!-- OPTIONAL: add this line only when the task discharges a sprint criterion. The named gate measures the criterion's own comparand, population and operator. See references/gate-anchor-outcome-set.md §10.11 -->
+<!-- /from: criteria -->
 
-### Verbatim-Copy Line-Count Range (Required when task copies verbatim content from an EI section)
+### Verbatim-Copy Line-Count Range (Required when task copies verbatim content from an EI section) <!-- REQUIRED when: changes has move -->
 
 When the task instruction is "copy verbatim from EI §X" (or equivalent), the `wc -l` smoke-check range MUST be computed against the EI's marked verbatim body block only — NOT the surrounding EI section, which typically embeds scaffolding metadata (Substitution Log, EI-only headers, EI-only Notes) the task instructions strip from the written file. Tolerance band ±3-5 lines for renderer differences; a 10%+ delta is NOT a smoke pass. See `references/ei-citation-and-token-reconciliation.md` §8.2.
 
@@ -497,13 +514,13 @@ Example success-criteria phrasing:
 
 EI-section-length estimates for verbatim-copy tasks (instead of body-block estimates) = BLOCKER at `/planwise review`.
 
-### Measured Output-Size Gate (Required when the Output line names a markdown file)
+### Measured Output-Size Gate (Required when the Output line names a markdown file) <!-- REQUIRED when: spec version is 1 -->
 
 - [ ] Each markdown file this task writes lands OK on all three Read gates: `python "{plugin_root}/scripts/measure_files.py" {size_gate_files}` exits 0 and prints `0 WARN, 0 OVER`. Measure an existing file before the first edit: one that already reads `WARN` or `OVER` passes when its level does not get worse. Leave a file the task deletes or renames away off the command. <!-- lint Check 32, references/verify-before-cite.md §9.B.8. The render writes the paths, and drops this section for a task that writes no markdown file. -->
 
 ---
 
-## Notes for Agent
+## Notes for Agent <!-- REQUIRED when: spec version is 2 -->
 
 {Special instructions, edge cases, or context the agent needs}
 
@@ -513,7 +530,7 @@ EI-section-length estimates for verbatim-copy tasks (instead of body-block estim
      here explicitly. A brief that anticipates the breach routes it; a brief that is silent
      leaves the runner to decide. -->
 
-**DELEGATED retry-limited error recovery:** When this task runs as a delegated task-runner subagent, retry a failed step up to 3 times before reporting BLOCKED in the Recovery file (per `handlers/run.md` Self-Correction Pattern — never loop indefinitely).
+**DELEGATED retry-limited error recovery:** When this task runs as a delegated task-runner subagent, repeat a failed step as often as its `If it fails:` line or the line in front of step 1 says. When the file has no such line, repeat it up to 3 times. Then report the status that the line names, or BLOCKED without one, in the Recovery file (per `handlers/run.md` Self-Correction Pattern — never loop indefinitely).
 
 ---
 
@@ -534,7 +551,7 @@ EI-section-length estimates for verbatim-copy tasks (instead of body-block estim
 
 Write any section that no heading above covers here, as an `###` H3. Never add it as a new `##` H2 elsewhere in this file, and draft one `idea` feedback draft for each new H3 heading (see `references/feedback-drafting.md`).
 
-### {Section Heading}
+### {Section Heading} <!-- OPTIONAL -->
 
 {content}
 ```
@@ -565,3 +582,4 @@ Write any section that no heading above covers here, as an `###` H3. Never add i
 | **Haiku** | Lookups, counts, file search |
 | **Sonnet** | Code generation, implementation, refactoring |
 | **Opus** | Architecture decisions, trade-offs, complex analysis, grading work against its requirements |
+| **Opus** for prose | Edits inside existing rule or prose text, where one changed clause changes the meaning and no command can show it |

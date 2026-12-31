@@ -27,6 +27,7 @@ import re
 from fnmatch import fnmatch
 from itertools import combinations
 
+from file_checks import has_ending
 from plan_edges import (
     SOURCES,
     Use,
@@ -291,8 +292,11 @@ def _scopes(command, row, up, sweeps, root, is_known):
 def _holds(own, out):
     """An output of the task covers all that another output writes."""
     from scaffold_plan import _below
-    endings = out.endings or (posixpath.splitext(out.write.key)[1],)
-    return _below(out.write.key, own.write.key) is not None and (not own.endings or set(endings) <= set(own.endings))
+    if _below(out.write.key, own.write.key) is None:
+        return False
+    if not own.endings or not out.endings:
+        return not own.endings or has_ending(out.write.key, own.endings)
+    return all(any(ending == mine or ("none" not in (ending, mine) and ending.endswith(mine)) for mine in own.endings) for ending in out.endings)
 
 
 def tree_checks(_spec, config, root, tasks, errors, _notes):

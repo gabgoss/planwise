@@ -69,6 +69,7 @@ a scan exists to catch. Bytes predict the gate; lines do not.
 """
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -89,6 +90,7 @@ from config_loader import (
     load_config,
 )
 from context_calibration import derive_thresholds
+from file_checks import is_dir, is_file
 from markdown_parser import split_row_cells
 from read_limits import (
     READ_FILE_BYTE_CAP,
@@ -252,9 +254,19 @@ def parse_one_m_flag(text: str) -> bool:
     return False
 
 
+# A closed bracket group with the groups inside it, up to nine levels in all.
+_BRACKETED = r"\([^()]*\)"
+for _ in range(8):
+    _BRACKETED = rf"\([^()]*(?:{_BRACKETED}[^()]*)*\)"
+_BRACKETED_RE = re.compile(_BRACKETED)
+# What may stand behind a group that is no part of the file name: a line number, more groups, then a mark.
+_BEHIND_GROUP_RE = re.compile(
+    rf"(?::\d+(?:[-–]\d+)?|\s+{_BRACKETED})*(?:$|\s+(?:—\s|--\s|§|lines?\s+\d))")
+
+
 def _clean_file_cell(cell: str) -> str:
     """Strip markdown decoration and any trailing section-span suffix."""
-    raw = cell.replace("`", "").replace("**", "").strip()
+    raw = whole = cell.replace("`", "").replace("**", "").strip()
     # A dash ends the path. It runs first: the section split below would
     # strip the space after `path — §X` and leave the dash on the path.
     raw = re.split(r"\s+—\s|\s+--\s", raw)[0]
@@ -262,13 +274,51 @@ def _clean_file_cell(cell: str) -> str:
     raw = re.split(r"\s+§", raw)[0]
     # A line-span row cites `path lines a-b`; the path ends before `lines`.
     raw = re.split(r"\s+lines?\s+\d[\d,]*\s*[-–]\s*\d", raw)[0]
+    # A mark inside `(...)` cuts that text too. The brackets close again, so a reader can drop the group.
+    # A group that the file name goes on behind, as in `notes (v1 — draft).md`, stays cut.
+    for group in _BRACKETED_RE.finditer(whole):
+        if group.start() < len(raw) < group.end():
+            if _BEHIND_GROUP_RE.match(whole, group.end()):
+                kept = raw[group.start():]
+                # A period left in front of the new bracket would read as a file extension.
+                raw = raw.rstrip(".") + ")" * (kept.count("(") - kept.count(")"))
+            break
     return raw.strip().strip("<>").strip()
+
+
+# A trailing `:line`, `:line-line` or parenthetical, spaced or glued to the name. A drive colon is not
+# a qualifier, and neither is text that fills a whole path component, as `(shop)` in `app/(shop)`.
+_QUALIFIER_RE = re.compile(
+    r"(?:(?<!^[A-Za-z])(?<=[^/]):\d+(?:[-–]\d+)?|(?:(?<=\S)\s+|(?<=[^/\s]))" + _BRACKETED + ")$")
+
+
+def path_spellings(text: str) -> list[str]:
+    """`text`, then each shorter spelling without a trailing qualifier. The last one is the bare path.
+
+    The target of a markdown link, as in `[a.md](docs/a.md)`, is no qualifier.
+    """
+    spellings = [text]
+    while m := _QUALIFIER_RE.search(spellings[-1]):
+        front = spellings[-1][:m.start()]
+        if m.group().startswith("(") and re.fullmatch(r"\[[^\[\]]*\]", front):
+            break
+        spellings.append(front)
+    return spellings
 
 
 def is_command_corpus(cell: str) -> bool:
     """True when the row prices a command's output rather than a file."""
     low = _clean_file_cell(cell).lower()
     return low.startswith(_CORPUS_PREFIXES)
+
+
+# How a step uses a file that the runner does not read: the last words of the cell in the pair `reads` of a task file, also behind a part and its lines.
+_USE_ONLY_RE = re.compile(r"`\s*\u2014\s*(?:[^\r\n]*,\s+)?(?:search|run|copy)(?:,\s*(?:search|run|copy))*\s*$")
+
+
+def is_used_unread(cell: str) -> bool:
+    """True for a file that a command searches, runs or copies, as in "`tools/load.py` \u2014 run". Its text never enters the context."""
+    return bool(_USE_ONLY_RE.search(cell))
 
 
 def parse_projected_bytes(purpose: str, path: str | None) -> int:
@@ -310,6 +360,21 @@ def substitute_roots(raw: str, project_root: Path) -> str:
 _PLACEHOLDER_CELLS = frozenset({"n/a", "none", "-", "—", "tbd"})
 
 
+def _reads_as_path(bare: str) -> bool:
+    """True when `bare`, a cell without its trailing notes, reads as one path or as a placeholder."""
+    first, *more = bare.split() or [""]
+    if more and (not re.search(r"[/\\]", first) or Path(first).suffix
+                 or any(re.search(r"[/\\]|^--?\w", word) for word in more)):
+        # Several words may name a command or a list of files, as in `node build.js (output)`. Only the
+        # form `docs/My Plan.md` reads as one path.
+        return False
+    if "://" in bare:
+        return False
+    # One word may be an alias of the task, as in `DRIVER (Session Start)`, or a slash command. A path
+    # has an extension or a slash behind its first character.
+    return bool(re.search(r"[/\\]", bare[1:]) or Path(bare).suffix or bare.lower() in _PLACEHOLDER_CELLS)
+
+
 def unresolved_reason(cell: str, project_root: Path) -> str:
     """Say WHY a row did not resolve, so the list is triageable.
 
@@ -318,6 +383,10 @@ def unresolved_reason(cell: str, project_root: Path) -> str:
     a file. Only `missing` is a finding.
     """
     authored = _clean_file_cell(cell)
+    bare = path_spellings(authored)[-1]
+    # A note behind the path is no part of its name. Text that is no path keeps its note.
+    if _reads_as_path(bare):
+        authored = bare
     raw = substitute_roots(authored, project_root)
     if "*" in raw or "?" in raw:
         return "pattern"
@@ -343,6 +412,16 @@ def unresolved_reason(cell: str, project_root: Path) -> str:
     return "missing"
 
 
+def _context_roots(task_path: Path, plan_root: Path, project_root: Path) -> list[Path]:
+    """The folders a relative File cell is read from, in order."""
+    roots = [project_root, task_path.parent, plan_root]
+    parent = plan_root
+    while parent != project_root and parent.parent != parent:
+        parent = parent.parent
+        roots.append(parent)
+    return roots
+
+
 def resolve_context_path(
     cell: str, task_path: Path, plan_root: Path, project_root: Path
 ) -> Path | None:
@@ -360,16 +439,11 @@ def resolve_context_path(
         return None
     candidate = Path(raw)
     if candidate.is_absolute():
-        return candidate if candidate.is_file() else None
+        return candidate if is_file(candidate) else None
 
-    roots = [project_root, task_path.parent, plan_root]
-    parent = plan_root
-    while parent != project_root and parent.parent != parent:
-        parent = parent.parent
-        roots.append(parent)
-    for root in roots:
+    for root in _context_roots(task_path, plan_root, project_root):
         resolved = root / candidate
-        if resolved.is_file():
+        if is_file(resolved):
             return resolved
 
     # Last resort: a sibling-session citation gives a bare filename that no
@@ -377,10 +451,33 @@ def resolve_context_path(
     # of that name — an ambiguous basename would silently measure the wrong
     # file, which is worse than reporting the row unresolved.
     if len(candidate.parts) == 1 and candidate.suffix:
-        matches = list(plan_root.rglob(candidate.name))
+        try:
+            matches = list(plan_root.rglob(candidate.name))
+        except OSError as exc:  # Python 3.11 and earlier raise here on a name that is too long.
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            return None
         if len(matches) == 1:
             return matches[0]
     return None
+
+
+def resolve_noted_path(
+    cell: str, task_path: Path, plan_root: Path, project_root: Path
+) -> Path | None:
+    """`resolve_context_path` of the cell, else of the path in front of its trailing notes."""
+    found = (resolve_context_path(text, task_path, plan_root, project_root)
+             for text in path_spellings(_clean_file_cell(cell)))
+    return next((path for path in found if path is not None), None)
+
+
+def names_folder(cell: str, task_path: Path, plan_root: Path, project_root: Path) -> bool:
+    """True when the cell, with or without its trailing notes, names a folder that is on disk."""
+    return any(
+        is_dir(root / substitute_roots(text, project_root))
+        for text in path_spellings(_clean_file_cell(cell)) if text
+        for root in _context_roots(task_path, plan_root, project_root)
+    )
 
 
 def content_class_for(path: Path) -> tuple[str, str | None]:
@@ -557,7 +654,7 @@ def scan_plan(
     for task_path in find_task_files(plan_root):
         text = task_path.read_text(encoding="utf-8", errors="replace")
         model = parse_agent(text)
-        rows = parse_required_context(text)
+        rows, typed = parse_required_context(text), "<!-- from: reads -->" in text  # only a build writes this comment
         task_paged_exception = parse_paged_read_exception(text)
         task_rel = str(task_path.relative_to(project_root)) \
             if _is_relative(task_path, project_root) else str(task_path)
@@ -590,9 +687,9 @@ def scan_plan(
                 result["summary"]["over_ceiling_unflagged"] += 1
 
         for row in rows:
-            if is_command_corpus(row["file_cell"]):
+            if is_command_corpus(row["file_cell"]) or (typed and is_used_unread(row["file_cell"])):
                 continue
-            resolved = resolve_context_path(
+            resolved = resolve_noted_path(
                 row["file_cell"], task_path, plan_root, project_root
             )
             if resolved is None:
