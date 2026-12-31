@@ -56,6 +56,7 @@ import hashlib
 import itertools
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -240,6 +241,7 @@ REQUIRED_KEYS = {
     "history": list,
 }
 
+SESSION_CAP_LINE_RE = re.compile(rb"^[ \t]+auto_run_(?:session_cap|max_sessions)[ \t]*:")
 _ORCH_NAME_RE = re.compile(r"^(?P<abbrev>.+)-S(?P<sprint>\d+)-(?P<session>\d+)-Orchestration\.md$")
 _FRONTMATTER_ID_RE = re.compile(r"^id:[ \t]*[\"']?([^\"'\s]+)", re.MULTILINE)
 _STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
@@ -673,32 +675,51 @@ def cites_item(token: str, item_id: str) -> bool:
     return token == item_id or (_BACKLOG_ID_TOKEN_RE.match(token) is not None and same_id(token, item_id))
 
 
-def uncommitted_paths(config: dict) -> list[str]:
-    """Every path `git status` reports in the project; raises on a git failure."""
+def git_in_project(config: dict, *args: str) -> subprocess.CompletedProcess:
     root = Path(config["_project_root"])
     try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-        )
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", check=False)
     except OSError as exc:
-        raise LoopExit(EXIT_USAGE, f"git status could not start: {exc}")
+        raise LoopExit(EXIT_USAGE, f"git {args[0]} could not start: {exc}")
+
+
+def uncommitted_paths(config: dict) -> list[str]:
+    """Every path `git status` reports, relative to the project root; raises on a git failure."""
+    done = git_in_project(config, "status", "--porcelain", "--untracked-files=all")
     if done.returncode != 0:
-        raise LoopExit(EXIT_USAGE, f"git status failed in {root.as_posix()}: {done.stderr.strip()}")
-    paths = []
-    for line in done.stdout.splitlines():
-        if line.strip():
-            entry = line[3:]
-            paths.append(entry.split(" -> ", 1)[-1].strip('"'))
-    return paths
+        raise LoopExit(EXIT_USAGE, f"git status failed in {Path(config['_project_root']).as_posix()}: "
+                                   f"{done.stderr.strip()}")
+    entries = [line[3:].split(" -> ", 1)[-1].strip('"') for line in done.stdout.splitlines() if line.strip()]
+    # git names each path from the repository root, and a project can be a folder below it.
+    prefix = git_in_project(config, "rev-parse", "--show-prefix").stdout.strip() if entries else ""
+    return [posixpath.relpath(entry, prefix) for entry in entries] if prefix else entries
 
 
 def path_digest(config: dict, rel: str) -> str:
-    """The sha256 of a project file's bytes, or `absent` for a deleted path."""
+    """The sha256 of a project file's bytes, or `absent` for a deleted path.
+
+    The digest of the project's config.yaml leaves the session-cap keys out: see cap_free_digest.
+    """
     try:
-        return hashlib.sha256((Path(config["_project_root"]) / rel).read_bytes()).hexdigest()
+        data = (Path(config["_project_root"]) / rel).read_bytes()
     except OSError:
         return "absent"
+    return cap_free_digest(data) if rel == config_rel(config) else hashlib.sha256(data).hexdigest()
+
+
+def config_rel(config: dict) -> str:
+    return rel_text(config, Path(config["_config_path"]))
+
+
+def cap_free_digest(data: bytes) -> str:
+    """The digest of a config.yaml without its two session-cap lines and without its line endings.
+
+    A person may change the session cap while a run goes on, and the run must not commit that. Any
+    other change of the file counts, because a backlog item may have made it.
+    """
+    kept = [line for line in data.splitlines() if not SESSION_CAP_LINE_RE.match(line)]
+    return hashlib.sha256(b"\n".join(kept)).hexdigest()
 
 
 def run_file_prefixes(config: dict) -> tuple[str, ...]:
@@ -720,15 +741,20 @@ def dirty_baseline(config: dict) -> dict[str, str] | None:
 def new_dirty_paths(config: dict, state: dict) -> list[str]:
     """Dirty paths that are new since the baseline, or whose bytes changed since it.
 
-    The run state files and the loop run files never count. Neither does config.yaml: a person
-    may raise the session cap there while the run goes on, and the run must not commit that.
-    Raises on a git failure.
+    The run state files and the loop run files never count, and neither does a config.yaml in
+    which only the session cap changed. Raises on a git failure.
     """
     baseline = state.get("git_baseline") or {}
     prefixes = run_file_prefixes(config)
-    own_config = rel_text(config, Path(config["_config_path"]))
-    return [rel for rel in uncommitted_paths(config)
-            if not rel.startswith(prefixes) and rel != own_config and baseline.get(rel) != path_digest(config, rel)]
+    dirty = uncommitted_paths(config)
+    own_config = config_rel(config)
+    if own_config in dirty and own_config not in baseline:
+        # Clean when the baseline was taken, so the committed file is what it held then.
+        committed = git_in_project(config, "show", f"HEAD:./{own_config}")
+        if committed.returncode == 0:
+            baseline = {**baseline, own_config: cap_free_digest(committed.stdout.encode("utf-8"))}
+    return [rel for rel in dirty
+            if not rel.startswith(prefixes) and baseline.get(rel) != path_digest(config, rel)]
 
 
 def require_master(config: dict, state: dict) -> Path:
@@ -923,11 +949,6 @@ def cmd_enter(args, config: dict) -> int:
             emit(lines, {**base_payload(state, path), "error": REFUSE_UNCOMMITTED, "paths": dirty})
             return EXIT_UNCOMMITTED
         notes = reconcile_loop(config, state)
-        own_config = rel_text(config, Path(config["_config_path"]))
-        if own_config in uncommitted_paths(config) and (
-                state["git_baseline"].get(own_config) != path_digest(config, own_config)):
-            notes.append(f"{own_config} changed during the backlog phase and stays uncommitted: a person's edit is "
-                         "theirs to commit")
     if state["phase"] == "stopped":
         notes.append(f"resuming after stop {(state.get('stop') or {}).get('reason')}")
         state["stop"] = None

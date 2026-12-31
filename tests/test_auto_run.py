@@ -1538,35 +1538,55 @@ class SessionCapTests(_AutoRunBase):
         code, _lines, payload = other.auto("--enter", "--run", str(path), "--max-sessions", "2")
         self.assertEqual((code, payload.get("session")), (0, S2), payload)
 
-    def test_a_config_edit_that_raised_the_cap_is_never_listed_for_the_run_to_commit(self):
-        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 1\n")
-        self.p.master([("Sprint-01", "Session-01-Work1", OPEN), ("Sprint-01", "Session-02-Work2", NOT_STARTED),
-                       ("Sprint-01", "Session-03-Work3", NOT_STARTED)])
-        for session in (1, 2, 3):
-            self.p.orch(1, session)
-        self.p.git_commit_all()
-        run = self.start(self.p)
-        self.p.set_row(0, DONE)
-        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE")[0], 0)
-        self.assertEqual(self.p.auto("--enter", "--run", run)[2]["stop"], "session-cap-reached")
-        self.p.write_config(LAND_KEY_OFF + "  auto_run_max_sessions: 5\n")
-        self.assert_entered(run)
-        self.p.file_item("003", S2)
-        self.p.set_row(1, DONE)
-        code, _lines, payload = self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
-                                            "--candidates-file", str(self.p.candidates("one")))
+    def test_the_run_never_lists_a_changed_cap_for_its_commit_and_lists_any_other_config_change(self):
+        for folder in ("", "app"):
+            with self.subTest(project="the repository root" if not folder else "a subfolder"):
+                self.check_the_listed_config_changes(folder)
+
+    def check_the_listed_config_changes(self, folder: str) -> None:
+        repo = self.tmp / f"repo-{folder or 'root'}"
+        repo.mkdir()
+        self.p = p = _Project(repo / folder) if folder else _Project(repo)
+
+        def commit(*keep_dirty: str) -> None:
+            for args in (("init", "-q"), ("add", "-A", "--", ".", *(f":(exclude)*{name}" for name in keep_dirty)),
+                         ("-c", "user.name=f", "-c", "user.email=f@example.invalid", "-c", "commit.gpgsign=false",
+                          "commit", "-q", "--allow-empty", "-m", "fixture")):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+        cap = "  auto_run_max_sessions: 1\n"
+        p.write_config(LAND_KEY_OFF + cap)
+        p.two_session_plan()
+        commit()
+        run = self.start(p)
+        p.file_item("003", S1)
+        p.set_row(0, DONE)
+        code, _lines, payload = p.auto("--boundary", "--run", run, "--outcome", "COMPLETE",
+                                       "--candidates-file", str(p.candidates("one")))
         self.assertEqual((code, payload["phase"]), (0, "backlog"), payload)
-        self.p.finish_loop(self.p.state(run)["current"]["loop_run"], {"003": "COMPLETE"})
-        # The person changes the config again while the loop works, beside one path the loop left.
-        self.p.write_config(LAND_KEY_OFF + "  auto_run_session_cap: off\n")
-        self.p.git_commit_all("planwise/config.yaml", "left.txt")
-        (self.p.root / "left.txt").write_text("the loop's own work\n", encoding="utf-8")
-        code, _lines, payload = self.p.auto("--enter", "--run", run)
-        self.assertEqual((code, payload.get("paths")), (4, ["left.txt"]), payload)
-        self.p.git_commit_all("planwise/config.yaml")
-        code, lines, payload = self.p.auto("--enter", "--run", run)
-        self.assertEqual(code, 0, payload)
-        self.assertTrue(any(line.startswith("planwise/config.yaml changed during") for line in lines), lines)
+        p.finish_loop(p.state(run)["current"]["loop_run"], {"003": "COMPLETE"})
+        commit("config.yaml")
+        off = LAND_KEY_OFF + "  auto_run_session_cap: off\n" + cap
+        # The person switches the cap off, and an item changed another key of the same file.
+        p.write_config(off + "  launch_effort: max\n")
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload.get("paths")), (4, ["planwise/config.yaml"]), payload)
+        # Only the cap differs from the commit.
+        p.write_config(off)
+        code, _lines, payload = p.auto("--enter", "--run", run)
+        self.assertEqual((code, payload.get("session")), (0, S2), payload)
+
+    def test_a_config_that_was_dirty_before_the_loop_compares_with_its_state_then(self):
+        self.p.write_config(LAND_KEY_OFF)
+        self.p.git_commit_all()
+        self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n")
+        config = config_loader.load_config(config_path=self.p.config_path)
+        state = {"git_baseline": auto_run.dirty_baseline(config)}
+        self.assertEqual(auto_run.new_dirty_paths(config, state), [])
+        self.p.write_config(LAND_KEY_OFF + "  launch_effort: max\n  auto_run_session_cap: off\n")
+        self.assertEqual(auto_run.new_dirty_paths(config, state), [])
+        self.p.write_config(LAND_KEY_OFF + "  launch_effort: low\n  auto_run_session_cap: off\n")
+        self.assertEqual(auto_run.new_dirty_paths(config, state), ["planwise/config.yaml"])
 
     def test_a_flag_below_one_is_refused_with_no_write(self):
         self.p.two_session_plan()
