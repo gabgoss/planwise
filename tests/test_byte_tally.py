@@ -1,8 +1,11 @@
 """Tests for scripts/byte_tally.py: exit contract 0 / 1 / 2."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = (
     Path(__file__).resolve().parent.parent
@@ -69,9 +72,43 @@ def test_unchanged_snapshot_exits_zero(tmp_path):
 
 
 def test_usage_exits_two(tmp_path):
-    assert run().returncode == 2
-    assert run("--before", tmp_path).returncode == 2
+    for args in ((), ("--before", tmp_path), ("--unknown",)):
+        result = run(*args)
+        assert (result.returncode, result.stdout) == (2, "")
+        assert result.stderr.startswith("usage: byte_tally.py ")
     assert run(tmp_path / "absent.md").returncode == 2
+
+
+# ---- a file name that the encoding of stdout lacks
+
+def run_bytes(encoding, cwd, *args):
+    env = {**os.environ, "PYTHONIOENCODING": encoding}
+    done = subprocess.run([sys.executable, "-B", str(SCRIPT), *args], cwd=cwd, env=env, capture_output=True, check=False)
+    return done.returncode, done.stdout.replace(os.linesep.encode(), b"\n"), done.stderr
+
+
+# The last three rows printed before the escape existed, so their bytes must not change.
+@pytest.mark.parametrize(("encoding", "name", "printed"), [
+    ("cp1252", "\u0436.md", b"\\u0436.md"),
+    ("cp1252:surrogateescape", "\u0436.md", b"\\u0436.md"),
+    ("ascii", "caf\u00e9.md", b"caf\\xe9.md"),
+    ("cp1252", "caf\u00e9.md", b"caf\xe9.md"),
+    ("cp1252:surrogateescape", "\udc81.md", b"\x81.md"),
+    ("utf-8", "\u0436.md", b"\xd0\xb6.md"),
+])
+def test_both_row_modes_print_a_name_in_the_encoding_of_stdout(tmp_path, encoding, name, printed):
+    for folder in ("before", "after"):
+        write(tmp_path / folder / name, b"a\n")
+    counts = b"lf crlf=0 lf=1 cr=0 " + printed
+    assert run_bytes(encoding, tmp_path / "after", name) == (0, counts + b"\nfiles=1 mixed=0\n", b"")
+    snapshots = run_bytes(encoding, tmp_path, "--before", "before", "--after", "after")
+    assert snapshots == (0, b"same lf->lf " + counts + b"\nfiles=1 mixed=0 changed=0\n", b"")
+
+
+def test_a_mixed_file_with_such_a_name_still_exits_one(tmp_path):
+    write(tmp_path / "\u0436.md", b"a\r\nb\n")
+    code, out, err = run_bytes("cp1252", tmp_path, "\u0436.md")
+    assert (code, out.splitlines()[-1], err) == (1, b"files=1 mixed=1", b"")
 
 
 # ---- --class-only

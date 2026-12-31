@@ -17,6 +17,9 @@ Snapshot mode matches files by relative path, prints one row per file,
 then `files=<n> mixed=<n> changed=<n>`. A file whose class differs
 between the snapshots, or that exists in only one, counts as changed.
 A wholesale crlf to lf conversion has mixed=0 and still counts.
+Both modes print in the encoding of stdout. A character of a file name that
+this encoding lacks prints as a backslash escape, and the exit code stays the
+one of the tally.
 With --class-only the script prints `<path> <class>` for each file and
 nothing else, in UTF-8. The output from before an edit and the output from
 after it are equal text while no class changes. It reads paths, so it does
@@ -67,12 +70,22 @@ def row(label, result):
     return f"{kind} crlf={crlf} lf={lf} cr={cr} {label}"
 
 
+def print_row(text):
+    """Print one row. When stdout cannot encode it, print the characters it lacks as backslash escapes."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        # Set only now, so a row that stdout can encode keeps its bytes.
+        sys.stdout.reconfigure(errors="backslashreplace")
+        print(text)
+
+
 def run_paths(paths):
     mixed = 0
     for path in paths:
         result = tally(path)
         mixed += result[0] == "mixed"
-        print(row(path, result))
+        print_row(row(path, result))
     print(f"files={len(paths)} mixed={mixed}")
     return 1 if mixed else 0
 
@@ -99,7 +112,7 @@ def run_snapshots(before_dir, after_dir):
         flag = "CHANGED" if old != new else "same"
         changed += old != new
         counts = row(name, new_result) if new_result else f"absent {name}"
-        print(f"{flag} {old}->{new} {counts}")
+        print_row(f"{flag} {old}->{new} {counts}")
     print(f"files={len(names)} mixed={mixed} changed={changed}")
     return 1 if (mixed or changed) else 0
 
