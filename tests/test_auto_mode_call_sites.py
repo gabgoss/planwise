@@ -22,6 +22,7 @@ hides the marker from the two-line check.
 Run with:  python -m pytest tests/test_auto_mode_call_sites.py -q
 """
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -29,8 +30,15 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 HANDLERS = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "handlers"
+# The answer step of `/planwise run` reads its root on its own, so a proof run can point it at a copy.
+PLUGIN = Path(
+    os.environ.get("PLANWISE_RUN_ANSWERS_ROOT")
+    or Path(__file__).resolve().parent.parent / "plugins" / "planwise"
+)
+RUN_ANSWERS = PLUGIN / "handlers" / "run-answers.md"
 CALL = "AskUserQuestion"
 MARKER = "AUTO-MODE:"
+CRITICAL = "<!-- AUTO-MODE: critical -->"
 WINDOW = 2
 
 NON_CALL = "non-call"
@@ -111,6 +119,13 @@ def problems(texts: dict[str, str], classified=CLASSIFIED) -> list[str]:
     return found
 
 
+def calls_without_critical(text: str) -> tuple[int, list[str]]:
+    """Return the number of call lines, and each one with no critical marker on the two lines above."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    calls = [i for i, line in enumerate(lines) if CALL in line]
+    return len(calls), [lines[i] for i in calls if CRITICAL not in lines[max(0, i - WINDOW) : i]]
+
+
 def _live() -> dict[str, str]:
     return {p.name: p.read_text(encoding="utf-8") for p in sorted(HANDLERS.glob("*.md"))}
 
@@ -152,6 +167,14 @@ class TestAutoModeCallSites(unittest.TestCase):
         found = problems(_live(), extra)
         self.assertEqual(len(found), 1)
         self.assertIn("stale list entry", found[0])
+
+    def test_the_run_answer_step_marks_each_dialog_critical(self):
+        text = RUN_ANSWERS.read_text(encoding="utf-8")
+        count, missing = calls_without_critical(text)
+        self.assertGreaterEqual(count, 2)
+        self.assertEqual(missing, [])
+        broken = text.replace(CRITICAL, CRITICAL.replace("critical", "convenience"), 1)
+        self.assertEqual(len(calls_without_critical(broken)[1]), 1)
 
     def test_every_entry_has_a_known_class(self):
         for _, _, kind in CLASSIFIED:

@@ -29,13 +29,8 @@ The list reads only. For each item with an unanswered block it prints one header
 | `items[id].title`, `.priority`, `.abbrev`, `.file` | the item's frontmatter and its file path, relative to the backlog folder |
 | `items[id].summary`, `.problem` | the first paragraph of `## Summary` and of `## Problem` |
 | `items[id].preamble` | the text between `## Open Questions` and its first `### Q` block, where the item records decisions already made |
-| `questions[].q`, `.question` | the block number and the question text |
-| `questions[].choices` | the `Options:` line split per letter: `[{"letter": "A", "text": "..."}, ...]` |
-| `questions[].recommended`, `.reason` | the planner's letter and its one-sentence reason |
-| `questions[].context`, `.evidence` | the block's other body lines, and its `Evidence:` line |
+| `questions[]` | one entry per unanswered block: the item `id` and the keys of `references/question-dialog.md` heading "The Question Payload" |
 | `unshaped_items` | the ids whose `## Open Questions` holds text and no `### Q` block |
-
-A missing value is `null`, or `[]` for `choices`. Never hand-read an item file to recover a field the payload carries.
 
 An id under `unshaped_items` has no block to ask. The loop's shape check reads that item as unanswered. Tell the user to move the text into a `### Q` block or into `## Proposed Solution`, then list again. Text above answered blocks is decided context and needs no move.
 
@@ -53,50 +48,37 @@ Then list again. On no, continue with the blocks already listed. When nothing is
 
 <!-- AUTO-MODE: critical -->
 
-The user answers from what the dialog shows. Give them the same context triage gives before a route decision: what the item is, what is already decided, and what the planner recommends. Both parts below are built from the `--json` payload of Step 1.
+Read `references/question-dialog.md`. It holds the rules of the briefing, the dialog, the options and the stored text. This step states only its own values. They come from the `--json` payload of Step 1.
 
-**2a. Print one Question Briefing Block per item**, before that item's first question:
+**2a. Print one Question Briefing Block per item**, before that item's first question, with these values:
 
-> [!template] Question Briefing Block
+> [!template] Briefing Values
 > ```
-> ITEM: {id} — {items[id].title}
-> Priority: {items[id].priority} | Domain: {items[id].abbrev} | File: {items[id].file}
->
-> ## What This Is About
->
-> {2-4 sentences from items[id].summary, or from items[id].problem when summary is null}
->
-> ## Already Decided
->
-> {items[id].preamble, or "Nothing recorded."}
->
-> ## Open Questions
->
-> - Q{n}: {question} — recommended: {recommended, or "none"}
+> first line:         ITEM: {id} — {items[id].title}
+> facts:              Priority: {items[id].priority} | Domain: {items[id].abbrev} | File: {items[id].file}
+> What This Is About: from items[id].summary, or from items[id].problem when summary is null
+> Already Decided:    {items[id].preamble}
+> question id:        Q{n}
 > ```
 >
 > When `summary` and `problem` are both `null`, `Read` the item file once and write the 2-4 sentences from it. Otherwise do not open the item file.
 
-**2b. Ask one `AskUserQuestion` per unanswered block, one question per call.** The user may see only the dialog while it is open, so each question carries its own context:
+**2b. Ask one `AskUserQuestion` per unanswered block**, with these values:
 
 | `AskUserQuestion` field | Value |
 |---|---|
-| `header` | `Q{n} {id}`, 12 characters at most. Shorten the id, never the Q number |
-| `question` | `{id} — {title}.` Then one sentence from `summary`. Then the question text. Then `Why: {context or evidence}`, or `Why: {the first sentence of problem}` when both are null. Four sentences at most |
-| option `label` | `({letter}) {choice text}`. The dialog shows a label on one line, so when the choice text runs past eight words, shorten it and open that option's `description` with the full choice text |
-| option order | the recommended choice first with ` (Recommended)` appended to its label, then the other choices in letter order, then `Skip this question` |
-| recommended option `description` | `reason`, after the full choice text when its label was shortened |
-| other option `description` | the full choice text when its label was shortened. Otherwise `Not the planner's choice.`, or `No recommendation recorded.` when `recommended` is null |
+| `header` | `Q{n} {id}` |
+| context sentences of `question` | `{id} — {title}.` Then one sentence from `summary`. `Why:` takes the first sentence of `problem` when `context` and `evidence` are both null |
+| other option `description` | `Not the planner's choice.` in place of `Not the recommended choice.` |
 | `Skip this question` `description` | `Leaves Answer: empty. The item stays excluded from the loop.` |
-| `preview` | none. The context sits in the question and the descriptions |
 
-When `choices` is empty, offer `Skip this question` alone and put the question text and its context in `question`. The user types a free answer through the dialog's own "Other" entry. A skipped block stays unanswered and is not written.
+A skipped block stays unanswered and is not written.
 
 Auto Mode cannot infer an answer. It lists the unanswered questions and asks nothing, per the "Answer open questions" row of `references/auto-mode-policy.md`.
 
 ### Step 3: Record each answer
 
-Write the answer text to a scratch file, then record it:
+Store the text that `references/question-dialog.md` heading "What an Answer Stores" gives:
 
 ```bash
 python {plugin_root}/scripts/backlog_questions.py --config {planwise_root}/config.yaml --answer --id {item-id} --q {K} --text-file {scratch_file}
@@ -104,16 +86,7 @@ python {plugin_root}/scripts/backlog_questions.py --config {planwise_root}/confi
 
 The script fills the empty `Answer:` line of `### Q{K}.` with `Answer: {YYYY-MM-DD}: {text}`. A multi-line text keeps its later lines indented by two spaces.
 
-The script refuses with exit 1 and writes nothing when:
-
-- the text file is empty
-- the text holds a heading line
-- the text holds an unclosed fence
-- the text holds a thematic-break line
-- the block is already answered
-- `Q{K}` is absent from the item
-
-On a refusal, show the message, fix the text with the user and run the call again. Never edit the item file to get around a refusal.
+It refuses the texts that heading "What a Script Refuses" of the same reference lists. It also refuses a block that is already answered and a `Q{K}` that the item does not hold. That heading says what to do then.
 
 ### Step 4: Report the new state
 

@@ -841,7 +841,7 @@ def _bad_chain_keys(parsed) -> list[tuple[str, object]]:
 def _bad_decision_keys(parsed) -> list[tuple[str, object]]:
     """The `context` decisions key, when it is set to a value the loader does not know.
 
-    An absent key is fine: the loader reads stop. A string is compared without
+    An absent key is fine: the loader reads recommend. A string is compared without
     case or padding, as the loader compares it.
     """
     context = parsed.get("context") if isinstance(parsed, dict) else None

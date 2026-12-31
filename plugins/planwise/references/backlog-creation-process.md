@@ -126,7 +126,7 @@ Then ask one `AskUserQuestion` per question, one question per call. This table m
 
 A skipped question goes into the `SendMessage` answers as `skipped`. The planner does not ask it again on a second `QUESTIONS` return, and it reaches the author as an unanswered block.
 
-The `--answer` mode keeps its own field table in `handlers/backlog-Part-3-Answers.md` Step 2b, because it maps a `--json` payload and its Skip leaves `Answer:` empty. Its option-order row and its recommended-label suffix match the table above, so change the two tables together.
+The answer commands take their field table from [question-dialog.md](question-dialog.md) heading "The Dialog", because they map the JSON payload of a script, and their skip leaves the question open. Its option-label row, its option-order row and its recommended suffix match the table above, so change the two tables together. Heading "The Number of Options" of that file holds for these questions too.
 
 ---
 

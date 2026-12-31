@@ -328,6 +328,9 @@ STOP_ITEM_FAILED_TWICE = "item-failed-twice"
 # How `release_review.py check` starts the label of each gap. An open item can cover such a gap
 # already, and that is no fix that failed.
 RELEASE_REVIEW_LABEL = "release-review-"
+# The label of the candidate for a decision that the user overturned after work on it was complete.
+# An open item can cover that work already, and the user changed the decision, so no fix failed.
+DECISION_OVERTURNED_LABEL = "decision-overturned-"
 LOOP_CANDIDATE_LABEL = "loop-candidate-"
 LOOP_SLUG_LENGTH = 30
 STOP_BLOCKING_ITEM_OPEN = "blocking-item-open"
@@ -2659,7 +2662,8 @@ def cmd_boundary(args, config: dict) -> int:
             if block.get("DISPOSITION", "").split()[:1] != ["DUPLICATE"]:
                 continue
             # The loop saw the fault beside the open item: no fix of that item failed.
-            if block["LABEL"].startswith(RELEASE_REVIEW_LABEL) or loop_candidate_of(state, block["LABEL"]):
+            exempt = (RELEASE_REVIEW_LABEL, DECISION_OVERTURNED_LABEL)
+            if block["LABEL"].startswith(exempt) or loop_candidate_of(state, block["LABEL"]):
                 continue
             for token in _ID_TOKEN_RE.findall(block.get("EVIDENCE", "")):
                 for item_id, item in state["items"].items():

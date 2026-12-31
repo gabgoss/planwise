@@ -158,7 +158,7 @@ MIGRATABLE_CONTEXT_SUBKEYS: list[tuple[str, str]] = [
     ("launch_effort", "high"),
     ("auto_run_land", "on"),
     ("auto_run_questions", "leave-open"),
-    ("auto_run_decisions", "stop"),
+    ("auto_run_decisions", "recommend"),
     ("release_review", "on"),
     # Last CLI build planwise confirmed this project's harness against. This
     # is consumer-side, mutable state -- NOT a version pin baked into shipped

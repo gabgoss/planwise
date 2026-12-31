@@ -3,14 +3,16 @@
 
 `context.auto_run_decisions` is `recommend` or `stop`. These tests pin:
 
-  * the accessor reads every value it does not know as `stop`;
+  * the accessor reads an absent key as `recommend` and every value it does not
+    know as `stop`;
   * the shipped template, the generator, the accessor and the README row name
     one default;
+  * that default is `recommend` only in a tree that has the answer command;
   * `--migrate` adds the key to a config that lacks it and keeps a value the
     person set;
   * doctor reports a value the loader does not know;
-  * `assume` and `park` write only with `recommend`, and otherwise leave no
-    ledger folder behind.
+  * `assume` and `park` write with `recommend` or an absent key, and otherwise
+    leave no ledger folder behind.
 
 Run with:  python -m pytest tests/test_auto_run_decisions_key.py -q
 """
@@ -47,10 +49,10 @@ def _load(text: str) -> dict:
 
 @unittest.skipIf(yaml is None, "PyYAML required")
 class AccessorTests(unittest.TestCase):
-    def test_an_absent_key_or_block_reads_stop(self):
-        for text in ("project:\n  name: X\n", "context:\n  plan_tier: pro\n", "context:\n", "context: 5\n"):
+    def test_an_absent_key_or_block_reads_recommend(self):
+        for text in ("project:\n  name: X\n", "context:\n  plan_tier: pro\n", "context:\n"):
             with self.subTest(text=text):
-                self.assertEqual(config_loader.get_auto_run_decisions(_load(text)), "stop")
+                self.assertEqual(config_loader.get_auto_run_decisions(_load(text)), "recommend")
 
     def test_a_known_word_reads_without_case_or_padding(self):
         for value, word in (("recommend", "recommend"), (" Recommend ", "recommend"),
@@ -59,9 +61,14 @@ class AccessorTests(unittest.TestCase):
                 self.assertEqual(config_loader.get_auto_run_decisions({"context": {KEY: value}}), word)
 
     def test_every_other_value_reads_stop(self):
-        for value in ("reccomend", "", True, False, 1, None, ["recommend"]):
+        for value in ("reccomend", "", "   ", True, False, 1, None, ["recommend"]):
             with self.subTest(value=value):
                 self.assertEqual(config_loader.get_auto_run_decisions({"context": {KEY: value}}), "stop")
+
+    def test_a_context_that_is_no_mapping_reads_stop(self):
+        for text in ("context: 5\n", "context: on\n", "context: []\n"):
+            with self.subTest(text=text):
+                self.assertEqual(config_loader.get_auto_run_decisions(_load(text)), "stop")
 
 
 @unittest.skipIf(yaml is None, "PyYAML required")
@@ -74,7 +81,51 @@ class OneDefaultTests(unittest.TestCase):
                 if line.startswith(f"| `context.{KEY}` |")]
         self.assertEqual(len(rows), 1)
         cell = rows[0].rstrip().rstrip("|").rsplit("|", 1)[1].strip()
+        self.assertEqual(default, "recommend")
         self.assertEqual([template, generator, cell], [default, default, f"`{default}`"])
+
+
+def _default_without_answer_command(plugin_root: Path) -> "list[str]":
+    """What a tree lacks when its default is `recommend`: a person must have a way to answer."""
+    template = _load((plugin_root / "config.yaml.template").read_text(encoding="utf-8"))
+    if template["context"][KEY] != "recommend":
+        return []
+    missing = []
+    if not (plugin_root / "handlers" / "run-answers.md").is_file():
+        missing.append("handler")
+    skill = (plugin_root / "skills" / "planwise" / "SKILL.md").read_text(encoding="utf-8")
+    rows = [line for line in skill.splitlines() if line.startswith("| `run` |")]
+    if len(rows) != 1 or "handlers/run-answers.md" not in rows[0]:
+        missing.append("routing row")
+    return missing
+
+
+@unittest.skipIf(yaml is None, "PyYAML required")
+class GuardrailTests(unittest.TestCase):
+    NEEDED = ("config.yaml.template", "handlers/run-answers.md", "skills/planwise/SKILL.md")
+
+    def _copy(self) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="decisions_tree_"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for name in self.NEEDED:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(PLUGIN / name, root / name)
+        return root
+
+    def test_the_default_needs_the_answer_command(self):
+        self.assertEqual(_default_without_answer_command(PLUGIN), [])
+
+        without_handler = self._copy()
+        (without_handler / "handlers" / "run-answers.md").unlink()
+        self.assertEqual(_default_without_answer_command(without_handler), ["handler"])
+
+        old_row = self._copy()
+        skill = old_row / "skills" / "planwise" / "SKILL.md"
+        lines = skill.read_text(encoding="utf-8").splitlines()
+        lines = ["| `run` | Read [handlers/run.md](../../handlers/run.md) |" if line.startswith("| `run` |") else line
+                 for line in lines]
+        skill.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertEqual(_default_without_answer_command(old_row), ["routing row"])
 
 
 @unittest.skipIf(yaml is None, "PyYAML required")
@@ -101,26 +152,26 @@ class MigrateTests(_Base):
 
     def test_migrate_adds_the_key_once_and_changes_no_other_line(self):
         before = "".join(line for line in self._generated_config().splitlines(keepends=True)
-                         if line.strip() != f"{KEY}: stop")
+                         if line.strip() != f"{KEY}: recommend")
         self.assertNotIn(f"  {KEY}:", before)
         self.config_path().write_text(before, encoding="utf-8")
         ip.migrate_config(self.cfg)
         after = self.config_path().read_text(encoding="utf-8")
         keyed = [line for line in after.splitlines() if line.startswith(f"  {KEY}:")]
-        self.assertEqual(keyed, [f"  {KEY}: stop"])
+        self.assertEqual(keyed, [f"  {KEY}: recommend"])
         remaining = after.splitlines()
-        remaining.remove(f"  {KEY}: stop")
+        remaining.remove(f"  {KEY}: recommend")
         self.assertEqual(remaining, before.splitlines())
 
     def test_migrate_keeps_a_value_the_person_set(self):
         generated = self._generated_config()
-        self.assertIn(f"  {KEY}: stop\n", generated)
+        self.assertIn(f"  {KEY}: recommend\n", generated)
         self.config_path().write_text(
-            generated.replace(f"  {KEY}: stop\n", f"  {KEY}: recommend\n"), encoding="utf-8")
+            generated.replace(f"  {KEY}: recommend\n", f"  {KEY}: stop\n"), encoding="utf-8")
         ip.migrate_config(self.cfg)
         text = self.config_path().read_text(encoding="utf-8")
         self.assertEqual([line for line in text.splitlines() if line.startswith(f"  {KEY}:")],
-                         [f"  {KEY}: recommend"])
+                         [f"  {KEY}: stop"])
 
 
 class DoctorTests(_Base):
@@ -183,9 +234,16 @@ class CommandTests(_Base):
                 printed.append(done.stdout)
         return printed
 
-    def test_an_absent_key_refuses_both_commands(self):
-        for output in self._refused("  plan_tier: pro\n"):
-            self.assertNotIn("unknown", output)
+    def _accepted(self, context_lines: str):
+        """Both commands succeed and write their record to the ledger."""
+        for command in self.RECORDS:
+            done = self._run(command, context_lines)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        ledger = json.loads((self.ledger_dir() / "Demo.json").read_text(encoding="utf-8"))
+        self.assertEqual([record["kind"] for record in ledger["records"]], ["assumed", "gate"])
+
+    def test_an_absent_key_accepts_both_commands(self):
+        self._accepted("  plan_tier: pro\n")
 
     def test_stop_refuses_both_commands(self):
         for output in self._refused(f"  {KEY}: stop\n"):
@@ -196,11 +254,7 @@ class CommandTests(_Base):
             self.assertIn("'reccomend'", output)
 
     def test_recommend_accepts_the_same_two_records(self):
-        for command in self.RECORDS:
-            done = self._run(command, f"  {KEY}: recommend\n")
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        ledger = json.loads((self.ledger_dir() / "Demo.json").read_text(encoding="utf-8"))
-        self.assertEqual([record["kind"] for record in ledger["records"]], ["assumed", "gate"])
+        self._accepted(f"  {KEY}: recommend\n")
 
 
 if __name__ == "__main__":

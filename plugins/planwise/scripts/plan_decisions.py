@@ -50,9 +50,10 @@ overturned decision makes the decisions that rest on it `stale`, through every l
 applied decision and a decision that is overturned itself keep their status, and `answer` names them
 under `keeps_status`. The user's answer to an overturned one thus stays due until `apply`.
 
-`assume` and `park` write only while `context.auto_run_decisions` in config.yaml is `recommend`. With
-`stop`, an absent key or an unknown value they refuse, and the run stops at a critical question. The
-other subcommands never read the key, so a gate that was parked before still holds its work.
+`assume` and `park` write only while `context.auto_run_decisions` in config.yaml reads `recommend`,
+as an absent key does. With `stop` or an unknown value they refuse, and the run stops at a critical
+question. The other subcommands never read the key, so a gate that was parked before still holds its
+work.
 
 `assume` refuses a record with a gate class and a record of a refused tool call. Such a question
 belongs to the user, so it goes to `park`. A new record may rest on an overturned or a withdrawn one,

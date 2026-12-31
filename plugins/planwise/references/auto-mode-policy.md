@@ -249,6 +249,7 @@ Two rules follow, and a handler must satisfy both:
 | Follow-up candidate filing (backlog-Part-5-CloseAndFollowUp.md Phase 7, loop mode) | File none. Print each candidate in the iteration summary. |
 | Held-item notice (backlog.md Phase 2, loop mode) | Not reached. The loop queue never holds a `BLOCKED` item. |
 | Answer open questions (`backlog.md --answer`, Part 3) | Critical. Auto Mode lists the unanswered questions and asks nothing. No answer is inferred. |
+| Answer decisions and gates (`run --answer`, run-answers.md) | Critical. Auto Mode lists the parked gates and the assumed decisions and asks nothing. No answer is inferred, no record changes and no run is resumed. |
 | Refine mode question round-trip (backlog-Part-4-Refine.md, `--refine`) | Ask nothing. A `QUESTIONS` design is written into the item per the unattended branch of `references/backlog-creation-process.md` § 5, and the item stays `refined: false`. |
 | Refine mode ALREADY_MET close (backlog-Part-4-Refine.md, `--refine`) | Close without asking, as the loop's unattended close does: run `update_backlog.py --status=COMPLETE` and regenerate the index. |
 | Phase 3 refine offer (backlog.md Phase 3 step 2) | Route on the current text. Ask nothing and refine nothing. The user runs `/planwise backlog --refine {id}` to refine the item. |

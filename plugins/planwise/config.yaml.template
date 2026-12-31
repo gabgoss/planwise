@@ -125,12 +125,14 @@ context:
   # How an unattended plan chain or auto run treats a question of its own.
   # recommend = the run takes the recommended option and records it as an
   # assumed decision, and it parks a question that only the user can settle.
-  # stop = a critical question stops the run, and plan_decisions.py refuses
-  # to record an assumed decision or a gate. auto_run_questions above is
-  # another key: it covers the questions of filed backlog items.
-  # An absent key and an unknown value read as stop, so a typo never decides
-  # anything. /planwise doctor reports an unknown value.
-  auto_run_decisions: stop
+  # /planwise run --answer reviews the decisions and answers the questions.
+  # stop = a question with no documented default stops the run or the chain,
+  # and plan_decisions.py refuses to record an assumed decision or a gate.
+  # auto_run_questions above is another key: it covers the questions of
+  # filed backlog items.
+  # An absent key reads as recommend. An unknown or an empty value reads as
+  # stop, so a typo never decides anything. /planwise doctor reports it.
+  auto_run_decisions: recommend
   # Whether a finished plan gets a release review. on = when the last open
   # session of a plan closes, an agent that never saw the plan compares the
   # original requirements with the diff, and gives one verdict per

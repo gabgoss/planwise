@@ -904,13 +904,14 @@ class BoundaryTests(_AutoRunBase):
         self.assertEqual(state["items"]["003"]["repeats"], 1)
 
     def test_boundary_gap_of_the_release_review_that_an_open_item_covers(self):
-        """The review names what an open item will do. No fix of that item failed."""
+        """The review, or the user who overturns a decision, names what an open item will do. No fix of that item failed."""
         import release_review
 
         row = release_review._Row(["3", "need", "MISSING", "-", "-", "a gap"], 3)
         text = "\n".join(release_review._candidate_lines([row], ["", "", "need"], release_review._Places({}, {}), 8, S1))
         label = text.split("- label: ")[1].splitlines()[0]
-        for name, expected in ((label, 0), ("the-release-review-gap", 1)):
+        for name, expected in ((label, 0), ("the-release-review-gap", 1), ("decision-overturned-D3", 0),
+                               ("the-decision-overturned-D3", 1)):
             with self.subTest(name):
                 p = self.new_project()
                 p.two_session_plan()
@@ -3837,7 +3838,7 @@ class HeldPathTests(_PantryBase):
 
     def test_decisions_setting_is_printed_at_init_and_enter(self):
         cases = ((RECOMMEND, "recommend"), ("  auto_run_decisions: stop\n", "stop"),
-                 ("  auto_run_decisions: recomend\n", "stop"), ("", "stop"))
+                 ("  auto_run_decisions: recomend\n", "stop"), ("", "recommend"))
         for context, word in cases:
             with self.subTest(context=context):
                 p = self.pantry(self.new_project())

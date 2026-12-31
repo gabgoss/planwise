@@ -461,6 +461,7 @@ REVIEWED_PART_LINES = (
     ("- **A structural finding.**", "bans a commit of the work of another session"),
     ("1. The orchestrator appends candidate blocks", "names a refused push as a stop"),
     ("6. Record the filed ids for Step 4.5.", "adds bookkeeping files to the include list"),
+    ("7. Then run `plan_decisions.py apply` for each overturned decision", "names a commit of the fact sheet as a place"),
     ("7. When the script printed phase `done`,", "reports a commit and a push that are done"),
     ("2. **A refused push** at Step 4.5.", "a stop, and the push of a commit that Step 4.5 made under its hold"),
 )
@@ -774,7 +775,7 @@ class UnattendedCloseTests(unittest.TestCase):
         self.assert_holds(rule, (*steps, "every uncommitted work path", "`context`", "open or rejected",
                                  "An answered record stays"), "item 4")
         self.assertEqual(sorted(steps, key=rule.find), list(steps), "the work is not held at every moment")
-        self.assertNotIn("two cases", part)
+        self.assertNotIn("two cases", part.replace(_section(part, "Capture"), ""))
         self.assertIn("while other tasks are open", held)
         self.assertIn("open or rejected", self.outcome("INCOMPLETE"))
         sites = _section(part, "Question and Stop Sites")
@@ -856,6 +857,122 @@ class UnattendedCloseTests(unittest.TestCase):
     def test_close_a_ledger_gate_adds_no_awaiting_note(self):
         status = self.line(_subsection(_read(RUN_HANDLER), "Step 4.3:"), "4. Decide the Master Plan status")
         self.assert_holds(status, ("decision ledger holds never adds", "no note"), "Step 4.3, item 4")
+
+    def overturn_item(self) -> str:
+        """Item 4 of "After an Answer": the affected work of an overturned decision."""
+        answer = _subsection(_read(AUTO_RUN_PART), "After an Answer")
+        self.assertIn("\n4. ", answer)
+        return answer[answer.index("\n4. "):answer.index("**A rejected gate.**")]
+
+    def test_decisions_overturn_treats_the_three_groups(self):
+        part, item = _read(AUTO_RUN_PART), self.overturn_item()
+        rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                for line in item.splitlines() if line.startswith("   |")][2:]
+        keys = re.findall(r'(?m)^(?:NOT_STARTED|IN_PROGRESS|COMPLETE) = "(\w+)"', _read(DECISIONS_SCRIPT))
+        self.assertEqual([row[0] for row in rows], [key.replace("_", " ") for key in keys])
+        self.assertEqual(len(rows), 3, rows)
+        self.assert_holds(rows[1][1], ("dispatch the task again", "output is on disk", "another session", "`PENDING`"),
+                          "the row in progress")
+        self.assert_holds(rows[2][1], ("Revert nothing", "one candidate", '"Capture"'), "the row complete")
+        answer = _subsection(part, "After an Answer")
+        self.assert_holds(self.line(answer, "1. "), ("For an overturned decision, read item 4 first",), "item 1")
+        self.assert_holds(self.line(answer, "2. "), ("For an overturned decision, do not run it here: item 4",), "item 2")
+        # The list marks the decision as not applied until the filing, so a second look must not treat it again.
+        self.assert_holds(self.line(_subsection(part, "Before Each Dispatch"), "**An answer that arrives"),
+                          ("Treat an overturned decision once in a turn",), "Before Each Dispatch")
+
+    def test_decisions_overturn_stops_only_on_a_folder_that_cannot_be_read(self):
+        item, script = self.overturn_item(), _read(DECISIONS_SCRIPT)
+        folder = self.line(item, "- `a plan folder cannot be read`")
+        unknown = self.line(item, "- `used_by of D3 names work that no plan folder holds`")
+        self.assert_holds(folder, ("leave it unapplied", "--stop --reason other", "`affected work: unknown`"), "the folder")
+        self.assert_holds(unknown, ("add each one to its group", "add one candidate"), "the lost entries")
+        self.assertNotIn("stop", unknown.lower())
+        self.assert_holds(script, ("warning: a plan folder cannot be read", "names work that no plan folder holds",
+                                   "affected work: unknown"), "plan_decisions.py")
+        for sentence in ("With no candidate for the decision, run `apply` after the texts",
+                         "With a candidate, run it after the filing"):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, item)
+                self.assertLess(item.index(unknown), item.index(sentence))
+
+    def test_decisions_overturn_adds_one_candidate_for_each_attempt(self):
+        capture = _section(_read(AUTO_RUN_PART), "Capture")
+        self.assert_holds(self.line(capture, "3. "), ("only in two cases", "stops a task of this session", "an overturned decision"),
+                          "Capture, item 3")
+        self.assertIn("see item 6", self.line(capture, "1. "))
+        rule = capture[capture.index("\n6. "):]
+        new = self.line(rule, "- It holds no block with that label")
+        self.assert_holds(new, ("add the block, also when `--enter` printed `Filing: done`", "second filing"), "a new block")
+        filed = self.line(rule, "- It holds the label, and the filing of the block ended")
+        self.assert_holds(filed, ("the filed item stands in the backlog", "`RESOLVED`", "`DUPLICATE`", "Add nothing",
+                                  "run the `apply`"), "a filed block")
+        self.assertIn("add nothing", self.line(rule, "- It holds the label, and no fact sheet and no filed item"))
+
+    def test_decisions_overturn_a_filing_that_did_not_end(self):
+        # The preflight writes the fact sheet before the author files the item, so the sheet alone proves no item.
+        part = _read(AUTO_RUN_PART)
+        capture, filing = _section(part, "Capture"), _section(part, "Filing")
+        open_block = self.line(capture, "- It holds the label, and the fact sheet holds it too")
+        self.assert_holds(open_block, ("no such item and no such disposition", "the filing did not end",
+                                       '"A filing that did not end"', "`apply` waits"), "Capture, item 6")
+        rule = self.line(filing, "**A filing that did not end.**")
+        self.assert_holds(rule, ("between the preflight and the author", "still waits for filing", "no new `--admit`",
+                                 "it is no new block", "a new hand-over directory", "replace the old block"), "Filing")
+
+    def test_close_a_stop_between_the_admit_and_the_fact_sheet_admits_nothing_twice(self):
+        filing, script = _section(_read(AUTO_RUN_PART), "Filing"), _read(AUTO_RUN_SCRIPT)
+        rule = self.line(filing, "A stop can also fall between `--admit` and the fact sheet.")
+        self.assert_holds(rule, ("`Filing: done`", "no fact sheet of this attempt exists", "without a filed item",
+                                 "all of these blocks", "item 1"), "the stop after --admit")
+        count = self.line(filing, "1. ")
+        self.assert_holds(count, ("take off the blocks that this attempt admitted already", "`auto_run.py --status --run <run-id>`",
+                                  "`record.history`", "`<session id> count <number>`", "`<session id> attempt `",
+                                  "With a rest of 0, run no `--admit`"), "Filing, item 1")
+        self.assertIn("run `--admit` by item 1", self.line(filing, "**A second filing.**"))
+        self.assertNotIn("their count alone", filing)
+        # The rows that item 1 adds up.
+        self.assert_holds(script, ('"admit", f"{session} count {args.count}"',
+                                   '"enter", f"{session} attempt {record[\'attempts\']}"'), "auto_run.py")
+        path = self.line(filing, "2. ")
+        self.assert_holds(path, ("Before the path starts", "`{handover_dir}/preflight.md`", "the attempt number",
+                                 "Change Log row"), "Filing, item 2")
+        self.assertIn("the first one that exists on disk is the fact sheet of the attempt", self.line(filing, "5. "))
+
+    def test_decisions_overturn_an_open_covering_item_stops_before_the_boundary(self):
+        rule = self.line(_section(_read(AUTO_RUN_PART), "Boundary"), "3. ")
+        steps = ("retired as `DUPLICATE`", "while such a covering item is open", "run no `--boundary`",
+                 "`--stop --reason other`", "`--detail`", "The attempt stays open", "same candidates file and fact sheet")
+        self.assert_holds(rule, (*steps, "When this session filed the covering item"), "Boundary, item 3")
+        self.assertEqual(sorted(steps, key=rule.find), list(steps))
+        self.assertIn("id(s) this session did not file", _read(AUTO_RUN_SCRIPT))
+
+    def test_decisions_overturn_a_duplicate_keeps_the_answer(self):
+        last = self.line(_section(_read(AUTO_RUN_PART), "Filing"), "7. ")
+        self.assert_holds(last, ("read the covering item before `apply`", "does not state the answer", "`## Notes`",
+                                 "the decision id and the words of the user", "include list of the Step 4.5 commit"),
+                          "Filing, item 7")
+
+    def test_decisions_overturn_is_applied_after_the_filing(self):
+        filing = _section(_read(AUTO_RUN_PART), "Filing")
+        items = re.findall(r"(?m)^(\d)\. ", filing)
+        self.assertEqual(items, [str(number) for number in range(1, len(items) + 1)])
+        last = self.line(filing, f"{items[-1]}. ")
+        self.assert_holds(last, ("`plan_decisions.py apply`", "also after a second filing", "Never run `apply` before the filing"),
+                          "the last item of Filing")
+        self.assertEqual(filing.count("plan_decisions.py apply"), 1)
+        self.assertLess(filing.index('heading "Filing path"'), filing.index("plan_decisions.py apply"))
+
+    def test_decisions_overturn_label_stands_in_the_reference(self):
+        reference = _read(AUTO_RUN_REFERENCE)
+        rule = self.line(_section(reference, "Candidate Block"), "**Overturned decision.**")
+        self.assert_holds(rule, ("`decision-overturned-<D id>`", "no work is reverted", "on one line", "`blocks-session`",
+                                 "only after the filing"), "Candidate Block")
+        row = self.line(_section(reference, "Dispositions"), "| Overturned decision that finished work rests on |")
+        self.assert_holds(row, ("one candidate", "revert nothing"), "Dispositions")
+        # A block that joins after a filing is filed too, so no text may skip the step on `Filing: done`.
+        for old in ("The step skips when `--enter`", "skips its filing step"):
+            self.assertNotIn(old, reference)
 
 
 class LoopPartTests(unittest.TestCase):
