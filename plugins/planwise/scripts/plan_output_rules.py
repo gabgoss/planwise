@@ -48,7 +48,7 @@ OTHER_VALUES = {"truncate": {"-s", "--size", "-r", "--reference"}, "shred": {"-n
                 "cp": {"-S", "--suffix"}, "mv": {"-S", "--suffix"}, "scp": {"-P", "-i", "-o", "-F", "-l", "-c", "-J", "-S"}}
 OTHER_VALUES_PS = {"-filter", "-include", "-exclude", "-erroraction", "-encoding", "-value", "-width", "-inputobject"}
 GLOB_RE = re.compile(r"[*?\[]|\{[^{}]*(?:,|\.\.)[^{}]*\}")
-# Programs beside `READERS` of `scaffold_plan.py` that only look a program up, install it or name it.
+# Programs beside `READERS` of `plan_measured_rules.py` that only look a program up, install it or name it.
 NAMES_ONLY = {"which", "where", "whereis", "type", "man", "whatis", "command", "get-command", "gcm", "get-help", "hash", "pip", "pipx", "apt", "apt-get",
               "choco", "winget", "scoop", "chmod", "icacls", "tar", "gzip", "zip", "unzip", "write-output", "write-host", "echo", "printf"}
 # Package managers that also start programs, and their verbs that only name a package.

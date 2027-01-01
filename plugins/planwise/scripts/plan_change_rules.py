@@ -757,7 +757,7 @@ def _note_twins(names, task, up):
 
 
 # The rules in their order. Each one takes the task, its place in the spec, the list of errors and `up`, which holds the plan, the
-# site, the config, the notes and the task, as every `_lint_` function of `scaffold_plan.py` gets it.
+# site, the config, the notes and the task, as every `_lint_` function of the spec lint gets it.
 CHANGE_RULES = (
     ("places", _places),
     ("cases", _cases),

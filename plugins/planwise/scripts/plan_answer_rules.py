@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test and store the entries of `plan.answers` and `task.answers` of version 2. `scaffold_plan.py` offers these functions again.
+"""Test and store the entries of `plan.answers` and `task.answers` of version 2, and test the design files. `scaffold_plan.py` offers these functions again.
 
 An entry answers a question or dismisses the hit of a check. Its `ask` is one of these:
 
@@ -19,6 +19,8 @@ Functions:
 * `store_answers(spec, folder, project_root=None, config=None)`: writes the answers file and returns its path, or None.
 * `_without_answers(value)`: a value of the spec without each key `answers`.
 * `_plan_changed(about, spec, config, root)`: a task that has started writes the file that an answer is about.
+* `_lint_design(...)`: the design files of the plan, by the rules under "Design" in the docstring of `plan_schema_2.py`. `_lint_empty` tests a sprint and a session without work.
+* `_place_of(text, base)`, `_field_at(spec, place)`, `_unit_text(...)`: the place, the value and the text that an answer is about.
 
 What it cannot see: whether a check still reports the hit of an id. `settle` of `plan_settle.py` names an entry that closes nothing.
 """
@@ -29,12 +31,26 @@ import sys
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
 import plan_questions
+from markdown_parser import fenced_lines, split_row_cells
+from plan_schema_2 import SCHEMA_2
+from plan_spec_base import (
+    TEXT_ENDINGS,
+    _is_text,
+    _is_texts,
+    _path_fault,
+    _plan_tasks,
+    _quoted,
+    _rows,
+)
+from scaffold_render import is_int
 
 ELSEWHERE = ("ledger-pin",)  # the checks whose hits an entry can dismiss and which stand outside `CHECKS`
 IN_SESSION_RE = re.compile(r"(S\d{2,}-\d{2,})(?:\s+(\S.*))?", re.DOTALL)
@@ -233,3 +249,234 @@ def store_answers(spec, folder, project_root=None, config=None):
         }, ensure_ascii=False) + "\n")
     path.write_bytes("".join(lines).encode("utf-8"))
     return path
+
+
+def _lint_empty(spec, errors, version):
+    """A sprint without a session and a session without a task, unless a deferral names it in `owed_to`."""
+    owed = {item.get("owed_to") for item in _rows(spec, "items") if item.get("kind") == "deferral" and _is_text(item.get("owed_to"))}
+
+    def test(obj, key, at, *numbers):
+        if obj.get(key) != [] or not all(is_int(n) for n in numbers):
+            return
+        name = "S" + "-".join(f"{n:02d}" for n in numbers)
+        if not owed & {name, f"{spec.get('abbrev')}-{name}", f"{spec.get('abbrev')}-META-{name}"}:
+            errors.append(f"{at}: '{key}' is empty, and no deferral names {name} in `owed_to`")
+
+    for si, sprint in enumerate(spec["sprints"]):
+        if not isinstance(sprint, dict):
+            continue
+        if version == 2:
+            test(sprint, "sessions", f"sprint[{si}]", sprint.get("number"))
+        for ei, session in enumerate(sprint["sessions"] if isinstance(sprint.get("sessions"), list) else []):
+            if isinstance(session, dict) and session.get("spec_version", version) == 2:
+                test(session, "tasks", f"sprint[{si}].session[{ei}]", sprint.get("number"), session.get("number"))
+
+
+# ---- the design of version 2, and the answers to its questions
+
+NO_DESIGN_RE = re.compile(r"none because [^\s{<].*", re.DOTALL)
+# The text behind `wins:` says that no rule wins over another one.
+_BOTH_RULES = r"(?:them|these|those|(?:the|these|those)\s+(?:(?:two|three)\s+)?rules?|(?:the\s+)?(?:two|both))"
+_CLASHES = r"(?:wins?|clash(?:es)?|conflicts?|appl(?:y|ies)|stands?)"
+NO_WINNER_RE = re.compile(
+    rf"\W*(?:(?:there\s+(?:is|are)\s+)?(?:none|nobody|nothing|neither|n/?a|not\s+applicable|no\s+(?:rules?|one|winners?|conflicts?|clash(?:es)?|need))"
+    rf"(?:\s+(?:of|between|among)\s+{_BOTH_RULES})?(?:\s+(?:rule\s+)?{_CLASHES}(?:\s+(?:over\s+)?(?:another|the\s+others?|any\s+other|each\s+other)(?:\s+(?:one|rule))?)?)?"
+    rf"|(?:they|{_BOTH_RULES})\s+(?:do\s+not|don't|never|cannot)\s+(?:clash|conflict))"
+    r"(?:\W*|\W*(?:[,.;:]|\sbecause\b).*)", re.IGNORECASE | re.DOTALL)
+WINS_RE = re.compile(r"\s*(?:[-*+]\s+)?(?:\*\*)?wins(?:\*\*)?\s*:(?:\*\*)?\s*(.*)", re.IGNORECASE)
+
+
+@contextlib.contextmanager
+def _work_folder(folder):
+    """Work in this folder for a while, because `plan_questions` reads each path from the working folder."""
+    before = os.getcwd()
+    os.chdir(folder)
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _heading_words(text):
+    return text.strip().strip("#").strip().strip("`*").strip()
+
+
+def _lint_design(spec, errors, site, design_parts, config=None):
+    """The design files of the plan: each open question, each line that no item cites, and on demand each part that
+    nothing names. Without a project root no file is read. `_keys` tested the form of the value."""
+    design, root = spec.get("design"), site.root or Path.cwd()
+    if _is_text(design) and re.match(r"\s*none\b", design, re.IGNORECASE):
+        if not NO_DESIGN_RE.fullmatch(design.strip()):
+            errors.append(f"plan.design: name the design files, or write `none because <reason>`, got {_quoted(design)}")
+        return
+    files = [design] if _is_text(design) else design if _is_texts(design) else []
+    faults = [f"plan.design: {fault}: {_quoted(path)}. Name one design file per entry, or write `none because <reason>`"
+              for path in files if (fault := _path_fault(path, root))]
+    if site.root:
+        faults = faults or [f"plan.design: {path} is no file" for path in files if not (root / path).is_file()]
+    errors += faults
+    if faults or not files or not site.root:
+        return
+    try:
+        with _work_folder(root):
+            asks = plan_questions.missing_answers(files, config)
+            designs = [plan_questions.read_design(path) for path in files]
+    except plan_questions.DesignError as error:
+        errors += [f"plan.design: {fault}" for fault in error.errors]
+        return
+    except (OSError, UnicodeDecodeError) as error:
+        errors.append(f"plan.design: a design file or the config cannot be read: {_flat(str(error))}")
+        return
+    errors += [f"plan.design: {ask.line()}" for ask in asks]
+    sources = [(item["source"]["path"], item["source"]["part"]) for item in _rows(spec, "items") if isinstance(item.get("source"), dict)
+               and _is_text(item["source"].get("path")) and _is_text(item["source"].get("part"))]
+    # A change names a part by its heading alone, or behind the path of the design file.
+    named_by = [name for task in _plan_tasks(spec) for change in _rows(task, "changes") if _is_text(change.get("design"))
+                for file, _mark, heading in [change["design"].strip().partition("#")]
+                for name in (("", _heading_words(change["design"])), (file.strip(), _heading_words(heading)))]
+    names = [part.name for one in designs for part in one.parts]
+    for one in designs:
+        text = _flat((root / one.path).read_text(encoding="utf-8-sig"))
+        parts = [part for path, part in sources if _on_disk_same(root, path, one.path)]
+        # Words that stand in more than one place of the file do not say which line they cite.
+        quotes = [words for part in parts if not part.lstrip().startswith("#")
+                  and text.count(words := _flat(part).removeprefix('"').removesuffix('"')) == 1]
+        for name in ("binding-rules", "open-choice"):
+            errors += [f"plan.design: {one.path}: no item cites this line of `{name}`: {line}. Add an item whose `source.path` is the file "
+                       "and whose `source.part` quotes words that stand in this line only"
+                       + (". When no rule wins, write `none because <reason>` behind `wins:`" if WINS_RE.fullmatch(line) else "")
+                       for line in _answer_lines(one.answers.get(name, "")) if not any(words in line for words in quotes)]
+        if design_parts:
+            named = {_heading_words(part) for path, part in sources if part.lstrip().startswith("#") and _is_design(root, one, path)}
+            # A name that two parts bear says of neither one that a task builds it.
+            named |= {heading for path, heading in named_by if (_is_design(root, one, path) if path else names.count(heading) == 1)}
+            errors += [f"plan.design: {one.path}#{part.name}: no item names this part in `source.part` and no change names it in `design`, "
+                       "so no task builds it. Name it by its path and its heading" for part in one.parts
+                       if part.name not in named and not any(words in _flat(part.text) for words in quotes)]
+
+
+def _is_design(root, design, path):
+    """A path names a design file, or the design to which this file holds the answers."""
+    return _on_disk_same(root, path, design.path) or bool(design.answers_for) and any(
+        _on_disk_same(folder, path, design.answers_for, root) for folder in (root, (root / design.path).parent))
+
+
+def _on_disk_same(folder, path, other, root=None):
+    """True when `path`, from the project root, and `other`, from `folder`, name one file."""
+    return os.path.normcase(os.path.abspath(Path(root or folder) / path)) == os.path.normcase(os.path.abspath(Path(folder) / other))
+
+
+def _answer_lines(answer):
+    """The lines of an answer that hold a rule, a winner or an open choice, each on one line."""
+    lines = re.sub(r"<!--.*?-->", "", answer, flags=re.DOTALL).splitlines()
+    found, table, wins, fenced = [], [], None, fenced_lines(lines)
+    for k, line in enumerate(lines):
+        starts = WINS_RE.fullmatch(line) if k not in fenced else None
+        # A bar alone makes no table: its first row has the line of dashes below it.
+        opens = "|" in line and k + 1 < len(lines) and re.fullmatch(r"[\s|:-]*-[\s|:-]*", lines[k + 1])
+        table = [*table, line] if "|" in line and k not in fenced and not starts and (table or opens) else []
+        if starts:
+            wins = None
+            if not NO_WINNER_RE.fullmatch(starts[1]):
+                found.append(_flat(line))
+                wins = len(found) - 1
+        elif table or not line.strip() or k in fenced:
+            wins = None
+        elif wins is not None:
+            found[wins] = _flat(f"{found[wins]} {line}")
+        if len(table) > 2 and {_heading_words(cell).lower() for cell in split_row_cells(table[0])} & {"limits", "choice"}:
+            found.append(_flat(line))
+    return found
+
+
+# The first word of a field path that names the object around an answer: the length of the place of that object.
+AROUND = {"plan": 0, "sprint": 2, "session": 4, "task": 6}
+LISTS = {"sprint": "sprints", "session": "sessions", "task": "tasks"}
+UNIT_RE = re.compile(r'(?P<path>[^\s#"\[\]]+)(?:\s*#+\s*(?P<heading>\S.*)|\s+"(?P<words>.*\S.*)")?', re.DOTALL)
+
+
+def _place_of(about, base):
+    """The place of a field path in the spec, as a tuple of keys and indexes, or None when the text is no path. The place of the
+    plan itself is the empty tuple.
+
+    A path starts at the object that holds the answer, whose place is `base`, or at the plan as in an error of the lint.
+    """
+    if not re.fullmatch(r"\w+(?:\[\d+\])?(?:\.\w+(?:\[\d+\])?)*", about):
+        return None
+    steps = [int(number) if number else word for word, number in re.findall(r"([A-Za-z_]\w*)|\[(\d+)\]", about)]
+    if not steps:
+        return None
+    indexed = steps[1:] and isinstance(steps[1], int)
+    if steps[0] in AROUND and not indexed:
+        size = AROUND[steps.pop(0)]
+        if size > len(base):
+            return None
+        base = base[:size]
+        if not steps:
+            return base
+    elif steps[0] in ("sprint", "sprints"):
+        base = ()
+    if len(base) < 6:
+        steps = [LISTS.get(step, step) if isinstance(below, int) else step for step, below in zip(steps, [*steps[1:], None], strict=True)]
+    return (*base, *steps)
+
+
+def _field_at(spec, place):
+    """(value, the nearest object around it) of a place in a version 2 spec, or None when the place names no field.
+
+    The value of a field that is absent is None, and its key must stand in the schema.
+    """
+    kind, value, holder = "plan", spec, spec
+    for step in place:
+        if isinstance(step, int):
+            if not isinstance(value, list) or step >= len(value):
+                return None
+            value = value[step]
+        else:
+            form = SCHEMA_2.get(kind, {}).get(step, (None,))[0]
+            if value is None and kind:  # an absent object still has the fields of its kind
+                value = {}
+            if not isinstance(value, dict) or (step not in value and step not in SCHEMA_2.get(kind, {})):
+                return None
+            value = value.get(step)
+            below = re.search(r"([\[{])(.+)[\]}]", form) if isinstance(form, str) else None
+            kind = below[2] if below else {"sprints": "sprint", "sessions": "session", "tasks": "task"}.get(step) if form is None else None
+            if value is None and below and below[1] == "[":
+                kind = None
+        holder = value if isinstance(value, dict) else holder
+    return value, holder
+
+
+def _unit_text(about, root):
+    """The text of a file, of one of its sections or of the paragraph around quoted words, or None when `about` names none.
+
+    Without a project root nobody can look, so each text that has the form of a unit gives an empty text.
+    """
+    form = UNIT_RE.fullmatch(about.strip())
+    if not form:
+        return None
+    path, heading, words = form["path"], form["heading"], form["words"]
+    if not root:
+        return "" if heading or words or "/" in path or Path(path).suffix.lower() in TEXT_ENDINGS else None
+    if not (root / path).is_file():
+        return None
+    text = (root / path).read_text(encoding="utf-8-sig", errors="replace")
+    if words:
+        return next((part for part in re.split(r"\n\s*\n", text) if _flat(words) in _flat(part)), None)
+    if not heading:
+        return text
+    lines, level, found = text.splitlines(), 0, []
+    fenced = fenced_lines(lines)
+    for k, line in enumerate(lines):
+        title = re.match(r"(#{1,6})\s+(.*)", line) if k not in fenced else None
+        if title and level and len(title[1]) <= level:
+            break
+        if title and not level and _heading_words(title[2].split("<!--")[0]) == _heading_words(heading):
+            level = len(title[1])
+        if level:
+            found.append(line)
+    return "\n".join(found) if found else None

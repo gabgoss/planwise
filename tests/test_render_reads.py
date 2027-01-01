@@ -415,12 +415,12 @@ def test_the_price_counts_each_source_of_the_reading_list(sample, source):
         check_of(sample).update(method="Read the list", reads=[path])
     elif source == "plugin":
         add_read(sample, "{plugin_root}/scripts/scaffold_plan.py")
-        least = 100_000
+        least = 10_000
     else:
         sample.task["steps"][0]["runs"] = [{"command": f"grep -c word {path}", "expect": ["exit 0"]}]
         least = 0
     shown, priced, count = sums(sample)
-    assert shown == pytest.approx(priced, abs=50 * count) and least <= priced < max(2 * least, 500_000 if source == "plugin" else 1_000)
+    assert shown == pytest.approx(priced, abs=50 * count) and least <= priced < max(2 * least, 100_000 if source == "plugin" else 1_000)
 
 
 @pytest.mark.parametrize("path", ["docs/many/", "docs/{fact:dir}/"])
