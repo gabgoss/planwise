@@ -2101,8 +2101,10 @@ def depths(request, own_repo, tmp_path, monkeypatch):
         _git(main.root, "commit", "-q", "-m", "link")
     else:
         _link(main.plans, shared)
+    # `Project` looks for the plans folder. It stands before the checkout, because git on Windows
+    # makes a link to a file when the target is missing, and nothing can enter a folder through that.
+    dead.mkdir(parents=True)
     _git(main.root, "worktree", "add", "-q", root)
-    dead.mkdir()   # `Project` looks for the plans folder
     if request.param != "real link":
         shutil.rmtree(root / "planwise" / "Plans")
         _link(root / "planwise" / "Plans", dead)

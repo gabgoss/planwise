@@ -7290,8 +7290,9 @@ class ResumeRunTests(_CheckoutBase):
     def test_resume_run_here_tells_a_held_link_from_a_file_with_the_same_bytes(self):
         p, wt, run, _gate = self.held_work("src/link")
         self.link(wt, "src/link", "count.py", folder=False)
-        self.put(p, "src/link", b"one\n")
-        self.assertEqual((wt.root / "src/link").read_bytes(), b"one\n")
+        data = (wt.root / "src/count.py").read_bytes()  # git can check it out with other line ends
+        self.put(p, "src/link", data)
+        self.assertEqual((wt.root / "src/link").read_bytes(), data)
         self.held_back(p, wt, run, "src/link")
 
     def test_resume_run_here_tells_a_link_to_a_folder_from_the_folder(self):
