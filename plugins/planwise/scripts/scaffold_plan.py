@@ -63,6 +63,7 @@ a name on this module reaches only the code that looks the name up here, so each
 
   `plan_names.py`           the caps on names and paths, and the names that a build writes
   `plan_spec_base.py`       the readers, the conditions and the files of a spec
+  `plan_files.py`           the search for the files of a plan
   `plan_headings.py`        `check-headings` and `check-scope-line`
   `plan_schema_1.py`        the spec format, version 1 and the lint rules of both versions
   `plan_schema_2.py`        version 2 and its lint rules

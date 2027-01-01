@@ -30,7 +30,12 @@ def files_below(folder, pattern="*.md", outputs=False):
 
     Without `outputs`, nothing below `Outputs/` and no plan nested in another plan's folder. With `outputs=True`, see `_without_second_plans`.
     """
-    found = sorted({f for one in {"*.md", pattern} for f in folder.rglob(one)})
+    found = set(folder.rglob(pattern))
+    if pattern != "*.md":
+        if not found or outputs and not any(_can_be_of_second_plan(f, folder) for f in found):
+            return sorted(found)  # the search for one name needs no walk over the whole plan
+        found.update(folder.rglob("*.md"))  # the Master Plans among them tell the plans apart
+    found = sorted(found)
     if outputs:
         kept = _without_second_plans(found, folder)
     else:
@@ -71,6 +76,17 @@ def _outside_nested_plans(files):
     """`files` without the trees of nested plans, by the rule of `_nested_plans`."""
     nested = _nested_plans(files)
     return [f for f in files if nested.isdisjoint(f.parents)]
+
+
+def _can_be_of_second_plan(file, folder):
+    """Whether a folder between `folder` and the file holds what makes a second plan: a Master Plan, or below an `Outputs/` a session folder in a sprint folder."""
+    parts = file.relative_to(folder).parts[:-1]
+    for k in range(1, len(parts) + 1):
+        above, is_own_half = folder.joinpath(*parts[:k]), k == 1 and parts[0].startswith(_HALVES)
+        forms = [*([] if is_own_half else ["*-Master-Plan.md"]), *(f"{half}Sprint-*/Session-*" for half in ("", "Exec-*/", "Meta-*/") if "Outputs" in parts[:k])]
+        if any(next(above.glob(form), None) for form in forms):
+            return True
+    return False
 
 
 def _without_second_plans(files, folder):

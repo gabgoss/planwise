@@ -308,6 +308,7 @@ def test_a_plan_path_in_another_letter_case_gives_the_same_findings(root, spell,
     found = run(files, root)
     assert sorted(row["check"] for row in found if row["check"] in NAMES) == ["dead-link", "dead-link", "leftover"]
     assert run(Path(spell(str(files))) if whole else root / spell(PLAN), root) == found
+    assert run(files, Path(spell(str(root)))) == found
 
 
 def test_a_plan_file_with_crlf_gives_the_same_lines(root):

@@ -558,6 +558,26 @@ class TestCheck66MeasuredValues(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual(self._severities("01", {"TST-S01-02-01": ("-", output)}), expected)
 
+    def test_the_producer_in_a_saved_plan_is_found_with_and_without_its_master_plan(self):
+        """A path into a saved plan reads that plan, also where the plan around it has a task of the same number."""
+        gate = ["grep -c 'X' notes.md   # pre-edit: 9 → expect 4"]
+        for has_master in (True, False):
+            for output, expected in (("`notes.md`", ["WARNING"]), ("`other.md`", ["ERROR"])):
+                with self.subTest(has_master=has_master, output=output), tempfile.TemporaryDirectory() as tmp:
+                    outer = Path(tmp)
+                    _write(outer, "# Master Plan\n", name="TST-Master-Plan.md")
+                    _write(outer, "# Task: Other\n\n" + _header("TST-S01-02-01", "-", "`other.md`" if "notes" in output else "`notes.md`"),
+                           name=f"{self.SESSION}TST-S01-02-01-Sonnet-Writer.md")
+                    saved = outer / self.SESSION / "Outputs" / "saved"
+                    self._plan(saved, _task_text(after=gate, preamble=_header("TST-S01-02-03", "01, cross-session: TST-S01-01-01", "`Outputs/report.md`")),
+                               task_name=f"{self.SESSION}TST-S01-02-03-Sonnet-Reader.md")
+                    _write(saved, "# Task: Producer\n\n" + _header("TST-S01-02-01", "-", output), name=f"{self.SESSION}TST-S01-02-01-Sonnet-Writer.md")
+                    _write(saved, "# Task: Early\n\n" + _header("TST-S01-01-01", "-", "`other.md`"), name="Sprint-01-Alpha/Session-01-Beta/TST-S01-01-01-Sonnet-Early.md")
+                    if has_master:
+                        _write(saved, "# Master Plan\n", name="TST-Master-Plan.md")
+                    self.assertEqual([f["severity"] for f in _of(lint_plan(saved), 66)], expected)
+                    self.assertEqual(_of(lint_plan(outer), 66), [])
+
     def test_a_comment_on_the_output_line_writes_nothing(self):
         producers = {"TST-S01-02-01": ("-", "`other.md`  <!-- not `notes.md` -->")}
         self.assertEqual(self._severities("01", producers), ["ERROR"])

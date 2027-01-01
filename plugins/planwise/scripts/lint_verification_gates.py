@@ -2643,17 +2643,29 @@ def _output_roots(context: LintContext, command: ExtractedCommand, base: Path) -
     return [root for root in roots if root is not None]
 
 
+def _plan_folder_of(context: LintContext, task: Path) -> Path:
+    """The folder whose task files a ``**Depends On:**`` entry of ``task`` can
+    name: the one of its Master Plan. A saved plan without a Master Plan is no
+    part of the plan above it, so its own folder counts, which holds the sprint
+    folder of the task."""
+    from token_saver_scan import find_master_plan
+
+    master_plan = find_master_plan(task)
+    folder = master_plan.parent if master_plan else context.plan_root
+    if not task.is_relative_to(folder) or task in files_below(folder, outputs=True):
+        return folder
+    sprint = next((above for above in task.parents if _SPRINT_FOLDER_RE.match(above.name)), None)
+    return sprint.parent if sprint else context.plan_root
+
+
 def _producer_may_write(context: LintContext, command: ExtractedCommand, cache: dict) -> bool:
     """True when a producer up the task's ``**Depends On:**`` chain writes a
     file the gate reads, or an entry on that chain resolves to no task file.
     A task that names no producer, or whose producers write none of the files
     the gate reads, gives False."""
-    from token_saver_scan import find_master_plan
-
     base = context.base_of(command)
     reads = _gate_read_paths(command, base)
-    master_plan = find_master_plan(command.path)
-    plan_folder = master_plan.parent if master_plan else context.plan_root
+    plan_folder = _plan_folder_of(context, command.path)
     roots = _output_roots(context, command, base)
 
     queue, seen = [command.path], {command.path}

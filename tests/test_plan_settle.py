@@ -1,6 +1,7 @@
 """Tests for scripts/plan_settle.py: the ids of the warnings, the dismissals, the outcomes file and the count of right and wrong hits."""
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -139,6 +140,13 @@ def test_one_entry_closes_each_hit_of_a_check_in_a_file_a_folder_or_a_field(abou
     left = settle([*rows, beside], [dismiss("loose-command:*", about=about)], notes=notes)
     assert len(left) == 6 - closed and beside["check"] in {row["check"] for row in left}
     assert any((f"closes {closed} hit" in note if closed else "no hit of this call" in note) and about in note for note in notes)
+
+
+@pytest.mark.parametrize("about", ["docs/plan/a.md", "docs/plan", "Docs/Plan/A.md", "DOCS\\plan", "Docs/Pla"])
+def test_an_entry_names_a_file_as_the_system_reads_it(about):
+    """Windows reads two letter cases of a path as one file. Elsewhere they are two files."""
+    same = about in ("docs/plan/a.md", "docs/plan") or (os.path.normcase("A") == "a" and about != "Docs/Pla")
+    assert (settle([hit()], [dismiss("loose-command:*", about=about)]) == []) == same
 
 
 @pytest.mark.parametrize("about", [None, "", ".", "./", 3])

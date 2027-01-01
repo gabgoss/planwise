@@ -116,6 +116,7 @@ def _placed(found, files, args, fields):
     """The findings with the path of each plan file from the project root, as a build prints it and as an entry of `answers` names it."""
     import plan_build as pb
     from plan_checks import Tree
+    from plan_copies import _spelled
     from plan_typed_build import read_place
     from scaffold_plan import _found_config, _plan_folder
     root = Path(os.path.abspath(_root(args)))
@@ -123,7 +124,7 @@ def _placed(found, files, args, fields):
     if folder is None:
         return found
     tree = Tree({}, root)
-    tree.folder = Path(os.path.abspath(root / folder))
+    tree.folder = _spelled(root / folder)
     return [{**row, "file": tree.shown(row["file"])} if row["file"] in files else row for row in found]
 
 

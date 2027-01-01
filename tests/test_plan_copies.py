@@ -719,15 +719,22 @@ def test_with_outputs_only_a_second_plan_is_left_out(tmp_path, half):
         ("paired/XYZ-Master-Plan.md", False), ("paired/Meta-XYZ/XYZ-META-Master-Plan.md", False), ("paired/Meta-XYZ/Sprint-01-A/XYZ-META-S01-Sprint-Plan.md", False)]
     if half:
         rows.append((f"{half}ABC-Master-Plan.md", True))
+    rows += [(f"{Path(rel).parent.as_posix()}/{k}.json", counts) for k, (rel, counts) in enumerate(rows) if Path(rel).parent != Path("Outputs")]  # one name in each folder
     for rel, counts in rows:
         path = plan / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# Text\n", encoding="utf-8")
         kept += [path] if counts else []
-    assert sp.files_below(plan, outputs=True) == sorted(kept)
+    assert sp.files_below(plan, "*.json", outputs=True) == sorted(path for path in kept if path.suffix == ".json")
+    kept_md = [path for path in kept if path.suffix == ".md"]
+    assert sp.files_below(plan, outputs=True) == sorted(kept_md)
     assert sp.files_below(plan, "*Master-Plan*.md", outputs=True) == sorted(path for path in kept if "Master-Plan" in path.name)
+    for rel, counts in rows:  # the search for one name goes a shorter way and gives the same answer
+        name = Path(rel).name
+        assert sp.files_below(plan, name, outputs=True) == sorted(path for path in kept if path.name == name), name
+    assert sp.files_below(plan, "none.md", outputs=True) == []
     for inside in (own, f"{own}/Outputs/saved", f"{own}/Outputs/bare", f"{own}/Outputs/halved", "Outputs/Sprint-01-A", "nested", "paired"):
-        below = [plan / rel for rel, counts in rows if rel.startswith(f"{inside}/") and (counts or inside != own)]
+        below = [plan / rel for rel, counts in rows if rel.startswith(f"{inside}/") and rel.endswith(".md") and (counts or inside != own)]
         assert sp.files_below(plan / inside, outputs=True) == sorted(below), inside
 
 
@@ -739,10 +746,10 @@ def test_a_half_in_outputs_itself_is_left_out_with_its_master_plan(tmp_path):
 
 
 PLAN_COMMANDS = {
-    # {the command: (the call with a plan folder, what it prints about `BROKEN_TASK`)}
-    "token_saver_scan": (lambda path: token_saver_scan.main(["--plan", str(path)]), "docs/none-at-all.md"),
-    "lint_task_file_structure": (lambda path: lint_task_file_structure.main([str(path)]), "has no '> [!verify]' callout"),
-    "lint_verification_gates": (lambda path: gate_lint(path), "git diff --name-only | wc -l"),
+    # {the command: (the call with a plan folder and the config, what it prints about `BROKEN_TASK`)}
+    "token_saver_scan": (lambda path, config: token_saver_scan.main(["--plan", str(path), "--config", str(config)]), "docs/none-at-all.md"),
+    "lint_task_file_structure": (lambda path, config: lint_task_file_structure.main([str(path), "--config", str(config)]), "has no '> [!verify]' callout"),
+    "lint_verification_gates": (lambda path, _config: gate_lint(path), "git diff --name-only | wc -l"),
 }
 
 
@@ -784,6 +791,7 @@ git diff --name-only | wc -l
 @pytest.mark.parametrize(("place", "has_master", "has_copies"), [("fixture", True, True), (".", True, True), ("fixture", False, True), ("fixture", False, False)])
 def test_a_saved_plan_changes_no_answer(tmp_path, capsys, name, place, has_master, has_copies):
     plan = Plan(tmp_path, capsys)
+    plan.config_path.write_text(plan.config_path.read_text(encoding="utf-8") + "context:\n  token_saver: true\n", encoding="utf-8")
     plan.fill()
     assert built_line(plan.run("build")[1]).startswith("built ")
     session = (plan.out / FIRST).parent
@@ -795,7 +803,7 @@ def test_a_saved_plan_changes_no_answer(tmp_path, capsys, name, place, has_maste
         found = []
         for path in paths:
             capsys.readouterr()
-            found.append((PLAN_COMMANDS[name][0](path), *capsys.readouterr()))
+            found.append((PLAN_COMMANDS[name][0](path, plan.config_path), *capsys.readouterr()))
         return found
 
     before = answers(plan.out, session)

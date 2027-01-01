@@ -290,7 +290,7 @@ def _holds_plan(folder):
 def _copies_below(folder):
     """The fields copies of the plans below a folder, by the rule of `files_below` of `plan_files.py`: none below `Outputs/`, and none of a nested plan."""
     if next(folder.rglob("*-S*-*-Fields.json"), None) is None:
-        return []  # one search for a name is cheaper than that of `files_below`, and most folders end here
+        return []  # no plan here needs the further module
     from plan_files import files_below
     return files_below(folder, "*-S*-*-Fields.json")
 

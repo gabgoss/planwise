@@ -1,10 +1,12 @@
 """Tests for scripts/plan_build_checks.py: the checks that `lint` and `build` of plan_build.py run, and the warnings that they hold open."""
 
 import json
+import os
 import re
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -578,3 +580,12 @@ def test_add_sessions_prints_the_row_and_opens_nothing_in_an_old_session(tmp_pat
     assert "probe" in {one.partition(":")[0] for one in ids(lines)} and "old" not in {one.partition(":")[0] for one in ids(lines)}
     assert {session for _check, session, _state in states(plan)} <= {"S01-03", ""}
     assert (plan.out / MASTER).read_bytes() == before
+
+
+@pytest.mark.skipif(os.path.normcase("A") == "A", reason="this system tells two spellings of one name apart")
+@pytest.mark.parametrize("place", ["planwise/Plans/OrchardLedger", "planwise/plans/orchardledger"])
+def test_lint_names_a_plan_file_as_the_disk_spells_it(tmp_path, place):
+    """The build names it so, and an entry of `answers` copies the name from the one or the other."""
+    write(tmp_path, {"planwise/config.yaml": "project:\n  name: \"Orchard\"\n", "planwise/Plans/OrchardLedger/a.md": "# A\n", "bodies/QZX-build-manifest.json": json.dumps({"plan_dir": place, "files": {}})})
+    args = SimpleNamespace(config=str(tmp_path / "planwise" / "config.yaml"), spec=str(tmp_path / "bodies" / "spec.json"))
+    assert bc._placed([{"file": "a.md"}], {"a.md": ""}, args, make_spec()) == [{"file": "planwise/Plans/OrchardLedger/a.md"}]
