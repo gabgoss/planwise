@@ -760,16 +760,43 @@ class ChainDecisionTests(unittest.TestCase):
         self.assertEqual(_missing(once[0], ("rejected", "`withdrawn`")), [])
         refused = _line_of(settle, "- **A refused tool call.**")
         self.assertEqual(_missing(refused, ("never settles it", "park", "class `permission`", "`refused_tool_call`")), [])
-        self.assertEqual(_missing(refused, ("current stage cannot go on", "the block `plan`")), [])
+        self.assertEqual(_missing(refused, ("the current stage itself needs", "is a stop")), [])
+
+    def test_decisions_the_design_turn_never_works_without_the_typed_request(self):
+        # After a refused save and a refused stop, the hooks module still starts the design turn from the state file.
+        design = _section(_read(CHAIN), "Design Turn")
+        rule = _split_at(design, "**The typed request.**")[1].split("**Branch 1:")[0]
+        self.assertEqual(_missing(rule.splitlines()[0], ("`registration: not run` or `unknown`", "first line that applies")), [])
+        cases = [line for line in rule.splitlines() if re.match(r"[0-9]\. ", line)]
+        wanted = (("review file of this chain waits", "say so in the final message"),
+                  ("`{chain id}-request.md`", "in the checkout that holds the chain state"),
+                  ("word for word", "Save it there now", "`--request-file -`"),
+                  ("In every other case", "stop the chain with reason `other`", "start a new chain with the same request"))
+        self.assertEqual(len(cases), len(wanted))
+        for case, parts in zip(cases, wanted, strict=True):
+            with self.subTest(case=case[:40]):
+                self.assertEqual(_missing(case, parts), [])
+        # The design turn can follow a compaction with the release review off too, so the save never depends on it.
+        save = _line_of(_section(_read(CHAIN), "Start Turn"), "6. **Save the request.**")
+        self.assertEqual(_missing(save, ("Never skip this item.", "`design-file`", "with the path")), [])
+        self.assertIn("unless it holds only the path of a `design-file`", _line_of(design, "| The request file that the Start Turn saved"))
 
     def test_decisions_a_refused_call_in_the_start_turn_stops_the_chain(self):
         start = _line_of(_section(_read(CHAIN), "Start Turn"), "**A refused tool call.**")
-        wanted = ("Park nothing", "Before `--init`", "`plan_chain.py --stop --run <chain id> --reason other", "marker")
+        wanted = ("Park nothing", "Before `--init`", "`plan_chain.py --stop --run <chain id> --reason other", "marker",
+                  "is refused too", "start the chain again with the same request", 'heading "Design Turn"')
         self.assertEqual(_missing(start, wanted), [])
-        stops = _line_of(_section(_read(CHAIN), "Stops"), "| A refused tool call with no other route")
-        self.assertEqual(_missing(stops, ("Settle or Park", "`Decisions: stop`", "--reason other")), [])
-        row = _line_of(_section(_read(CHAIN_REFERENCE), "Dispositions"), "| A refused tool call with no other route")
-        self.assertEqual(_missing(row, ("the block `plan`", "start turn", "`other`", "reads `stop`")), [])
+
+    def test_decisions_a_refused_call_stops_the_stage_or_parks_the_task(self):
+        needs_stage = "| A refused tool call with no other route, which the current stage needs |"
+        needs_task = "| A refused tool call with no other route, which only a task of the plan needs |"
+        stops = _section(_read(CHAIN), "Stops")
+        self.assertEqual(_missing(_line_of(stops, needs_stage), (
+            "| critical |", "--reason other", "the allow rule", "do not try it again", "with no marker")), [])
+        self.assertEqual(_missing(_line_of(stops, needs_task), ("| decision |", "Settle or Park", "`Decisions: stop`")), [])
+        table = _section(_read(CHAIN_REFERENCE), "Dispositions")
+        self.assertEqual(_missing(_line_of(table, needs_stage), ("`other`", "the allow rule", "Before `--init`")), [])
+        self.assertEqual(_missing(_line_of(table, needs_task), ("Park it", "reads `stop`", "`other`")), [])
 
     def test_decisions_ledger_lines_stand_above_the_marker(self):
         before, after = _split_at(_line_of(_read(CHAIN), "2. **The marker"), "Above it")

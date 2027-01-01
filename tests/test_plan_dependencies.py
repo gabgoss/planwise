@@ -214,6 +214,69 @@ def test_depends_remote_entries(plan, value):
     assert graph.warnings == []
 
 
+S01_01 = {"PNT-S01-01-01", "PNT-S01-01-02", "PNT-S01-01-END"}
+
+
+@pytest.mark.parametrize("value", ["cross-session: PNT-S01-01", "cross-sprint: `PNT-S01-01`", "PNT-S01-01"])
+def test_depends_on_a_whole_session(plan, value):
+    """The write-back of a typed plan names each session of a sprint in this form."""
+    plan.depends("PNT-S02-01-01", value)
+    graph = plan.load()
+    assert set(graph.nodes["PNT-S02-01-01"].needs) == S01_01
+    assert graph.warnings == []
+    held = pd.held_closure(graph, ["PNT-S01-02-01"])
+    assert "PNT-S02-01-01" not in held
+    assert "PNT-S02-01-01" in pd.held_closure(graph, ["PNT-S01-01-01"])
+
+
+def test_depends_on_a_whole_session_beside_other_full_ids(plan):
+    plan.depends("PNT-S02-02-01", "cross-sprint: PNT-S01-01, cross-session: PNT-S02-01-02 and cross-sprint: PNT-S01-02")
+    graph = plan.load()
+    assert set(graph.nodes["PNT-S02-02-01"].needs) == {
+        *S01_01, "PNT-S02-01-02", "PNT-S01-02-01", "PNT-S01-02-02", "PNT-S01-02-END"}
+    assert graph.warnings == []
+
+
+def test_depends_on_a_complete_session_with_a_gate_on_an_open_step(plan):
+    """The row of the session reads complete, and nobody answered the gate on its second step."""
+    plan.status("PNT-S01-01-01", "COMPLETE")
+    plan.tracking("PNT-S01-01", "✅ COMPLETE")
+    plan.depends("PNT-S02-01-01", "cross-sprint: PNT-S01-01")
+    graph = plan.load()
+    held = pd.held_closure(graph, ["PNT-S01-01-02"])
+    assert "PNT-S02-01-01" in pd.runnable_tasks(graph, "PNT-S02-01", held).held
+    assert "PNT-S02-01-01" in pd.runnable_tasks(graph, "PNT-S02-01", set()).runnable
+
+
+def test_query_own_tasks_of_a_complete_session_keep_their_order(plan):
+    plan.tracking("PNT-S01-01", "✅ COMPLETE")
+    plan.depends("PNT-S01-01-02", "01")
+    lists = pd.runnable_tasks(plan.load(), "PNT-S01-01", set())
+    assert (lists.runnable, lists.waiting) == (["PNT-S01-01-01"], ["PNT-S01-01-02"])
+
+
+@pytest.mark.parametrize("value", ["- (cross-sprint: PNT-S01-01)", "cross-sprint: PNT-S01-01 (and PNT-S01-02)",
+                                   "cross-sprint: PNT-S01-01 (to PNT-S01-02)", "cross-sprint: PNT-S01-01 (also Session-02)",
+                                   "cross-sprint: PNT-S01-01, 02", "cross-sprint: PNT-S01-01 and 02",
+                                   "cross-sprint: PNT-S01-01, the audit",
+                                   "- (cross-sprint: PNT-S01-01 and PNT-S01-02)", "- (cross-sprint: PNT-S01-01 to PNT-S01-02)",
+                                   "- (cross-sprint: PNT-S01-01, PNT-S01-02)", "- (cross-sprint: PNT-S01-01 and 02)",
+                                   "cross-sprint: PNT-S01-01 (cross-sprint: PNT-S01-01 to PNT-S01-02)"])
+def test_unread_whole_session_beside_other_text(plan, value):
+    """Other text can name a second session, so a whole session is read only beside other full ids."""
+    plan.depends("PNT-S02-01-02", value)
+    graph = plan.load()
+    assert set(graph.nodes["PNT-S02-01-02"].needs) >= before("PNT-S02-01-02")
+    assert [text for text in graph.warnings if "cannot read the **Depends On:** header" in text]
+
+
+@pytest.mark.parametrize("value", ["cross-session: PNT-S01-09", "cross-session: JAR-S01-01", "PNT-S02-01",
+                                   "cross-session: PNT-S02-02", "cross-sprint: PNT-S03-01"])
+def test_unread_session_that_is_not_an_earlier_one_of_the_plan(plan, value):
+    plan.depends("PNT-S02-01-02", value)
+    held_everything(plan, "PNT-S02-01-02", value)
+
+
 @pytest.mark.parametrize("value", ["- (cross-sprint: PNT-S01-01-02 -- the index)", "- (see (also PNT-S01-01-02))",
                                    "(reads PNT-S01-01-02)"])
 def test_depends_id_inside_an_annotation(plan, value):
@@ -431,6 +494,20 @@ def test_unread_open_task_in_a_complete_session(plan):
     assert graph.nodes["PNT-S01-01-END"].complete
     assert len(graph.warnings) == 1
     assert "PNT-S01-01-02" in graph.warnings[0]
+
+
+@pytest.mark.parametrize("status", ["SKIPPED", None])
+def test_query_need_on_an_odd_step_of_a_complete_session(plan, status):
+    """The row of the session decides, so a task does not wait for good on one step of it."""
+    plan.finish("PNT-S01-01")
+    plan.rewrite(plan.recovery("PNT-S01-01"), r"(?m)^\| 2 \|[^\n]*\n", f"| 2 | Read | Opus | {status} | - | - | - |\n" if status else "")
+    plan.depends("PNT-S01-02-01", "cross-session: PNT-S01-01-02")
+    graph = plan.load()
+    assert pd.runnable_tasks(graph, "PNT-S01-02", set()).runnable == ["PNT-S01-02-01", "PNT-S01-02-02"]
+    # A gate on the step itself still holds it and what needs it, because nobody answered the gate yet.
+    held = pd.held_closure(graph, ["PNT-S01-01-02"])
+    assert {"PNT-S01-01-02", "PNT-S01-02-01"} <= held
+    assert "PNT-S01-02-01" in pd.runnable_tasks(graph, "PNT-S01-02", held).held
 
 
 @pytest.mark.parametrize("producer", ["the reader tasks of the first sprint", "", "PNT-S01-01-01, the audit",

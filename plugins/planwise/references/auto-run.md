@@ -74,15 +74,19 @@ The orchestrator appends candidate blocks to `Outputs/{Abbrev}-S{XX}-{YY}-Candid
 >   class: bug
 > ```
 
-The script reads three input shapes at the session boundary, exactly as follows:
+The script reads five input shapes at the session boundary, exactly as follows:
 
 | Input | Flag | Shape the script reads |
 |---|---|---|
 | Candidates file | `--candidates-file` | The count of lines that open with `label:`. It must equal the filed ids plus the retired labels |
 | Preflight fact sheet | `--factsheet` | Blocks of `KEY: value` lines, each opened by a `### {label}` heading, the form the preflight agent writes, or by a `LABEL:` line. The script reads `DISPOSITION:` and `EVIDENCE:` from each block. A `RESOLVED` or `DUPLICATE` disposition retires the label |
 | Blocking ids | `--blocking` | Comma-separated filed ids whose candidate carried `blocks-session: yes` |
+| Refused ids | `--refused` | Comma-separated filed ids whose candidate is a refused tool call |
+| Claim of a refused tool call | `--candidates-file` | A `claim:` line whose text starts `Refused tool call:`. Case does not matter |
 
 The script does not read the `blocks-session:` line from the candidates file. The run handler maps each `yes` candidate to its filed id and passes the ids with `--boundary --blocking <ids>`.
+
+**Refused tool call.** With `context.auto_run_questions` set to `assume`, `--boundary` counts the claims of refused tool calls before it assumes an answer. A loop candidate also counts by the claim that the loop recorded, and a retired label does not count. When `--refused` names fewer filed ids than that, the script exits 1 with no marker line, names the labels and writes nothing. It cannot map a label to its filed id, so it does not see a wrong id in the right number.
 
 **Filing.** One closeout step files every candidate once, after Step 4.2 and before Step 4.3 of the run handler. It runs the filing path of [backlog-creation-process.md](backlog-creation-process.md), heading "Filing path", with the unattended branch of its heading "The QUESTIONS round-trip". `auto_run.py --admit --count <n>` checks the item caps before the author dispatch. After `Filing: done`, the step files only two kinds of blocks: one that no `--admit` of the attempt counted, and one whose filing a stop cut off before its item existed. So a resume after a stop never files a candidate twice. Each filed item names the session id that found it, and `--boundary` refuses a filed item that does not.
 
@@ -140,7 +144,7 @@ Call the script as `python -B {plugin_root}/scripts/auto_run.py [--config PATH] 
 | `--enter` | Reconcile a finished loop, check the caps, resume the current session's open attempt or open a new attempt with a backlog snapshot, issue the owner token, and print the lines that "What `--enter` prints" names, with the JSON keys `filing`, `decisions` and `answers` | 0, also on a finished run with phase `done`; 1 with a marker on a stop, `parked-gates` included; 1 with no marker on an error such as an unfinished loop, and on the refusals `work-in-other-checkout` and `gate-not-in-ledger`; 2; 4 on uncommitted paths after a backlog phase |
 | `--resume` | The manual route that puts a stopped run back into a live phase and prints the live marker. `--enter` clears a stop itself, so no turn needs it. With `--here`, it makes this checkout the one of the run | 0; 1 on a run that is not stopped, on a run stopped on `parked-gates` while each open session is still held, and on `work-in-other-checkout` and `gate-not-in-ledger`; with `--here`, 1 while this checkout lacks the Master Plan of the run, while no checkout holds the run file of its loop, or when two copies of the state file, of that run file or of the decision ledger contradict each other, so that neither history is the start of the other, or while the checkout of the work has an uncommitted held path whose file here is missing or differs; 2 |
 | `--admit` | Check the item caps before the author dispatch | 0; 1 on a stop |
-| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop; 1 with no marker on `parked-work-can-run` and `gate-not-in-ledger`, and when the current session has no open attempt; 2 |
+| `--boundary` | Close a session with `--outcome <outcome>`, check counts and provenance, start the loop, print the marker | 0 with phase `run`, `backlog` or `done`; 1 on a stop; 1 with no marker on `parked-work-can-run` and `gate-not-in-ledger`, when `--refused` leaves out a refused tool call, and when the current session has no open attempt; 2 |
 | `--loop-candidate` | Record a candidate found during the backlog phase, an equal untaken one only once | 0; 1 outside phase `backlog` |
 | `--stop` | Record a stop reason and print the stop summary and the marker | 0; 1 on an ended run |
 | `--status` | Print one run, or list every run, in plain lines. One run always prints the line `Checkout: <path>`, with the JSON key `checkout`. The raw recorded value is the key `record.checkout` of that JSON line. When it is set and differs from `checkout`, the recorded folder is gone or no longer holds the Master Plan | 0; 2 |

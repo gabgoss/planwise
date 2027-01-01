@@ -350,6 +350,9 @@ class StepTextTest(unittest.TestCase):
         for phrase in ("Filing: done", "--free-slots", "release-review-not-run", "exit 4", "blocks-session:"):
             with self.subTest(phrase):
                 self.assertIn(phrase, rules)
+        # `--boundary` knows a refused tool call by the start of its claim.
+        denied = next(line for line in rules.splitlines() if line.strip().startswith("| The host denied the dispatch"))
+        self.assertIn("Its claim starts `Refused tool call:`", denied)
         self.assertNotIn("--stop --reason", rules)
 
     def test_template_holds_the_line_once(self):

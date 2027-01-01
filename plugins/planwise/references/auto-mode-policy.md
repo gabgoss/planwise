@@ -55,7 +55,7 @@ Three rules complete the list:
 
 - **A declared gate.** A row of a `## User-Action Gate` table in an Orchestration is always a gate, because the author of the plan declared it. Its record takes the class that fits the act, or `person-act` when no other class fits.
 - **Scope, architecture and invariants.** A question on one of these is no gate by itself. The run settles it, unless a class of the table fits.
-- **A refused tool call.** Its class is always `permission`. A run never assumes an answer to it and never grants itself a permission.
+- **A refused tool call.** Its class is always `permission`. A run never assumes an answer to it and never grants itself a permission. The question names the allow rule that the user must add, because an answer grants no permission.
 
 Classify each question in this order:
 

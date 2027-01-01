@@ -250,7 +250,8 @@ const permissionDenied = (tool: string): string =>
   'In the main turn, park it with the class permission when it stops a task, as the heading "Real User Gates" of references/auto-mode-policy.md says. Else record it as a candidate. ' +
   'Where context.auto_run_decisions reads stop, record the candidate in both cases. ' +
   'A call that the run itself needs, such as the push or a run script, is no candidate: stop the run, as the heading "Stop" of handlers/run-Part-2-AutoRun.md says. ' +
-  'In a backlog loop, park nothing: record the call with auto_run.py --loop-candidate.'
+  'In a backlog loop, park nothing: record the call with auto_run.py --loop-candidate. ' +
+  'When a state script itself is refused, do not try it again: name the call in your final message and end the turn.'
 
 /** The deny message a plan dialog the module cannot answer gets in an unattended turn. */
 const planDialogDenied = (tool: string): string =>
@@ -268,18 +269,19 @@ const QUESTION_DENIED =
 const chainPermissionDenied = (tool: string): string =>
   `${tool} needs a permission prompt, and an unattended plan chain asks no one. ` +
   'Never grant the permission yourself. In a subagent, return the refused call to the turn that started you. ' +
-  'In the main turn, take the other route that the handler names for this call. With no such route, ' +
-  'park the call with the class permission when a task of the plan needs it, or with the block plan when the current stage cannot go on without it, ' +
-  'as the heading "Real User Gates" of references/auto-mode-policy.md says. Else go on without it. ' +
-  'The heading "Stops" of handlers/plan-chaining.md says how a stage ends when a parked gate leaves nothing of it to do. ' +
-  'Where context.auto_run_decisions reads stop and the handler names no such route, stop the chain and give this as the stop reason.'
+  'In the main turn, take the other route that the handler names for this call. The heading "Stops" of handlers/plan-chaining.md names the route of a call that the current stage itself needs. ' +
+  'With no such route, park the call with the class permission when a task of the plan needs it, as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. ' +
+  'Where context.auto_run_decisions reads stop and the handler names no such route, stop the chain and give this as the stop reason in place of parking it. ' +
+  'With either value, go on without a call that nothing needs. ' +
+  'When a state script itself is refused, do not try it again: name the call in your final message and end the turn.'
 
 /** The deny message a non-plan permission prompt gets in the start turn of a background chain. No ledger exists yet, so nothing can be parked. */
 const chainStartPermissionDenied = (tool: string): string =>
   `${tool} needs a permission prompt, and an unattended plan chain asks no one. ` +
   'Never grant the permission yourself, and park nothing in the start turn. ' +
   'Go on when the start does not need this call. Otherwise name the call in your final message and end the turn. ' +
-  'When plan_chain.py --init already ran, first stop the chain with plan_chain.py --stop --reason other, and end the turn on the marker that it prints.'
+  'When plan_chain.py --init already ran, first stop the chain with plan_chain.py --stop --reason other, and end the turn on the marker that it prints. ' +
+  'When that call is refused too, do not try it again, and end the turn.'
 
 /** The deny message a plan dialog the module cannot answer gets in an unattended plan chain turn. */
 const chainPlanDialogDenied = (tool: string): string =>

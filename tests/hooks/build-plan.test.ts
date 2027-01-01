@@ -269,11 +269,12 @@ test('buildplan an ask verdict puts the question to the user and runs only on Al
   assert.equal(refused.runs.length, 0)
 })
 
-test('buildplan an ask with no one to ask (a headless run) refuses the call', async () => {
+// A dismissed question takes the same path, so the text names no other route to the build that the person declined.
+test('buildplan an ask with no answer (a headless run, or a dismissed question) refuses the call', async () => {
   const w = world(GOOD_FILES, { exitCode: 0, stdout: KNOWN_REPORT, stderr: '' }, { verdict: { decision: 'ask' }, answer: new Error('no one to ask') })
   await onSessionStart(w.host)
   const out = (await dispatch(capture(), w.engine, REGISTERED, KEYS_INPUT)) as { deny: string }
-  assert.equal(out.deny, 'build_plan: this call needs permission, no allow rule for mcp__planwise__build_plan covers it, and no one could be asked. Never grant the permission yourself. Take the other route that the handler names for this call')
+  assert.equal(out.deny, 'build_plan: this call needs permission, no allow rule for mcp__planwise__build_plan covers it, and no one answered the question. Never grant the permission yourself')
   assert.equal(w.writes.length, 0)
   assert.equal(w.runs.length, 0)
 })

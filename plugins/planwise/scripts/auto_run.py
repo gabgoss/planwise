@@ -49,7 +49,10 @@ single-line JSON object:
                     item's source line, apply `context.auto_run_questions` to
                     an item whose questions nobody answered, start the backlog
                     loop over the filed ids, resolve the next session, print
-                    the marker. The outcome `PARKED` closes a session in which
+                    the marker. Before it assumes an answer, it refuses a call
+                    whose `--refused` names fewer ids than the candidates hold
+                    refused tool calls, with no marker line and no write. The
+                    outcome `PARKED` closes a session in which
                     only held tasks remain, and it counts as neither COMPLETE
                     nor INCOMPLETE. While a task of the session can run, it is
                     refused with `parked-work-can-run`, no marker line and no
@@ -235,7 +238,14 @@ from plan_decisions import (
     pending_answers,
     summary_lines,
 )
-from plan_dependencies import covers, fixed_folder, load_graph, reaches, runnable_tasks
+from plan_dependencies import (
+    covers,
+    fixed_folder,
+    load_graph,
+    reaches,
+    real_name_starts,
+    runnable_tasks,
+)
 from recovery_surfaces import is_link
 from resolve_next_session import first_open_session, is_complete
 
@@ -419,6 +429,8 @@ _ORCH_NAME_RE = re.compile(r"^(?P<abbrev>.+)-S(?P<sprint>\d+)-(?P<session>\d+)-O
 _FRONTMATTER_ID_RE = re.compile(r"^id:[ \t]*[\"']?([^\"'\s]+)", re.MULTILINE)
 _STATUS_LINE_RE = re.compile(r"^\*\*Status:\*\*[ \t]*([^\r\n]*)", re.MULTILINE)
 _CANDIDATE_LINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?label(?:\*\*)?[ \t]*:(?:\*\*)?", re.IGNORECASE | re.MULTILINE)
+_CLAIM_LINE_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?claim(?:\*\*)?[ \t]*:(?:\*\*)?", re.IGNORECASE | re.MULTILINE)
+_REFUSED_CLAIM_RE = re.compile(r"\W*refused tool call\b", re.IGNORECASE)
 _LOOP_LABEL_RE = re.compile(rf"{LOOP_CANDIDATE_LABEL}([0-9]+)(?:-|\Z)")
 _FACT_FIELD_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?([A-Z_]+):[ \t]*([^\r\n]*)")
 _ID_TOKEN_RE = re.compile(r"[A-Za-z0-9-]+")
@@ -1388,6 +1400,36 @@ def count_candidates(path: Path | None) -> int:
     return len(candidate_labels(path))
 
 
+def refused_candidates(path: Path | None, state: dict, retired: list[str]) -> list[str]:
+    """The label of each candidate that a refused tool call gave, without the retired ones.
+
+    The claim of such a candidate starts `Refused tool call:`. A loop candidate also counts by the claim that the
+    loop recorded, because a session can reword the printed block. The fact sheet can spell a retired label with
+    other marks or another case, and a loop candidate is the same one by its number.
+    """
+    if path is None or not path.is_file():
+        return []
+
+    def plain(label: str) -> str:
+        return one_line(label).strip("`*\"' ").casefold()
+
+    gone = {plain(label) for label in retired}
+    gone_rows = [row for label in gone if (row := loop_candidate_of(state, label)) is not None]
+    text = path.read_text(encoding="utf-8", errors="replace")
+    starts = list(_CANDIDATE_LINE_RE.finditer(text))
+    found = []
+    for start, end in zip(starts, [*(match.start() for match in starts[1:]), len(text)], strict=True):
+        label, _, block = text[start.end():end].partition("\n")
+        row = loop_candidate_of(state, plain(label))
+        claims = [block[match.end():].split("\n", 1)[0] for match in _CLAIM_LINE_RE.finditer(block)]
+        if row is not None:
+            claims.append(loop_candidate_claim(row))
+        is_gone = plain(label) in gone or any(row is other for other in gone_rows)
+        if not is_gone and any(_REFUSED_CLAIM_RE.match(claim) for claim in claims):
+            found.append(one_line(label))
+    return found
+
+
 def read_factsheet(path: Path | None) -> list[dict[str, str]]:
     """Blocks of `KEY: value` lines, each opened by a `### {label}` heading or a `LABEL:` line.
 
@@ -1656,16 +1698,49 @@ def held_entry(config: dict, text: str) -> str | None:
     return None if absolute else posixpath.relpath(f"/{full}", f"/{project}") + end
 
 
+def is_real_name(config: dict, name: str) -> bool:
+    """Whether a file or folder has this name, which is relative to the project folder.
+
+    It counts when it stands on the disk, in the index or in the last commit of the repository that holds it, so a
+    deleted one counts too. A repository that could start a command of its own is not asked.
+    The answer stays in `config`, because each uncommitted path asks for it again.
+    """
+    place = Path(os.path.normpath(Path(config["_project_root"]).resolve() / name))
+    known = config.setdefault("_real_names", {})
+    if place not in known:
+        known[place] = os.path.lexists(place)
+        home = next((folder for folder in place.parents if is_repository(folder)), None)
+        if not known[place] and home is not None:
+            listing = ("ls-files", "-z", "--with-tree=HEAD", "--", f":(literal){place.relative_to(home).as_posix()}")
+            try:
+                if home == repository_root(config):
+                    listed = run_git(home, *listing, text=False)
+                    known[place] = listed.returncode == 0 and bool(listed.stdout)
+                elif not own_command(home):
+                    listed = nested_git(home, *listing)
+                    known[place] = listed.returncode == 0 and bool(listed.stdout)
+            except GitUnavailable:
+                pass  # the name then reads as a pattern, which holds more and never less
+    return known[place]
+
+
 def is_held_path(config: dict, names: tuple[str, str], held: list[str]) -> bool:
     """Whether a held path covers one of `names`, a pair of `uncommitted_paths`: a renamed file stays held.
 
     A held path is relative to the project folder, and `git status` prints from the root of the
-    repository. Both are compared in the project folder, so its own path never reads as a pattern.
+    repository. Both are compared in the project folder, so its own path never reads as a pattern. The name of a
+    real file or folder is no pattern either: a web framework names files such as `app/[id]/page.tsx` or
+    `routes/$user.tsx`. As far as such names go, the entry covers only what lies there.
     """
     project = "/" + Path(config["_project_root"]).resolve().as_posix()
     paths = [posixpath.relpath("/" + (repository_root(config) / name).as_posix(), project) for name in set(names)]
     entries = (held_entry(config, text) for text in held)
-    return any(entry is not None and covers(entry, path) for entry in entries for path in paths)
+    for entry in (entry for entry in entries if entry is not None):
+        covered = [path for path in paths if covers(entry, path)]
+        real = next((start for start in real_name_starts(entry) if is_real_name(config, start)), None) if covered else None
+        if any(real is None or covers(real, path, literal=True) for path in covered):
+            return True
+    return False
 
 
 def project_checkouts(config: dict) -> set[Path]:
@@ -2208,8 +2283,12 @@ def cap_edit_path(config: dict, state: dict, path: Path, dirty: list[str]) -> st
             return None
     except LoopExit:  # no cap can be read, so nothing shows that the change is a person's
         return None
-    # git names each path from the repository root, and a project can be a folder below it.
-    own = os.path.relpath(Path(config["_config_path"]).resolve(), repository_root(config)).replace(os.sep, "/")
+    # git names each path from the repository root, and a project can be a folder below it. The planwise folder
+    # can be a link that leads out of it, also to another drive.
+    place, root = Path(config["_config_path"]).resolve(), repository_root(config)
+    if not place.is_relative_to(root):
+        return None
+    own = place.relative_to(root).as_posix()
     return own if own in dirty and only_the_cap_changed(config, state, own) else None
 
 
@@ -2927,6 +3006,15 @@ def cmd_boundary(args, config: dict) -> int:
             raise AutoRunStop(STOP_UNANSWERED_QUESTION,
                               f"filed item(s) {', '.join(unanswered)} hold unanswered questions; "
                               f"answer them, then resume", items=unanswered)
+        named = [item for item in filed if any(same_id(item, r) for r in refused)]
+        if questions_setting == "assume" and any(item not in named for item in unanswered):
+            # No script can map a label to its filed id, so the count decides. Nothing is written yet.
+            refusals = refused_candidates(args.candidates_file, state, retired)
+            if len(refusals) > len(named):
+                raise LoopExit(EXIT_USAGE, f"--refused names {len(named)} filed id(s), and {len(refusals)} candidate(s) are "
+                                           f"refused tool calls: {', '.join(refusals)}. Run --boundary again, and name "
+                                           f"the filed id of each one in --refused. A retired candidate does not "
+                                           f"count when it has the same label in the fact sheet")
         # A retry that names the outcome the earlier boundary counted adds 0. A retry that
         # names another outcome takes the earlier count back and counts its own. PARKED counts nothing.
         moved = earlier is not None and earlier != args.outcome

@@ -1039,19 +1039,29 @@ class _GateBase(_ChainBase):
         with contextlib.redirect_stdout(out):
             code = plan_decisions.main(["--config", str(self.config_path), *argv])
         self.assertEqual(code, 0, out.getvalue())
-        return json.loads(out.getvalue().strip().splitlines()[-1])
+        written = json.loads(out.getvalue().strip().splitlines()[-1])
+        if argv[0] == "park":
+            ledger = json.loads(Path(written["ledger"]).read_text(encoding="utf-8"))
+            self.park_times = {**getattr(self, "park_times", {}), written["id"]: ledger["records"][-1]["at"]}
+        return written
 
     def record(self, command: str, plan: str, record: dict) -> str:
         source = self.tmp / "record.json"
         source.write_text(json.dumps(record), encoding="utf-8")
         return self.decide(command, "--plan", plan, "--record-file", str(source))["id"]
 
+    def park_at(self, hour: int, *blocks: str) -> str:
+        """A gate that was parked at a full hour of one day in the past."""
+        with mock.patch.object(plan_decisions, "now_iso", return_value=f"2025-01-15T{hour:02}:00:00+00:00"):
+            return self.park(*blocks)
+
     def park(self, *blocks: str, plan: str = "Demo") -> str:
         return self.record("park", plan, {**SAMPLE_GATE, "blocks": list(blocks)})
 
     def entry(self, gate: str, *blocks: str) -> dict:
-        """What a chain state records of a gate that `park` wrote."""
-        return {"id": gate, "question": SAMPLE_GATE["question"], "blocks": sorted(blocks), "where": None}
+        """What a chain state records of the gate that `park` wrote last under this id."""
+        return {"id": gate, "question": SAMPLE_GATE["question"], "blocks": sorted(blocks), "where": None,
+                "at": self.park_times[gate]}
 
     def park_other(self, *blocks: str) -> str:
         """A gate with another question for the same work."""
@@ -1906,6 +1916,58 @@ class TestParkedResume(_GateBase):
         code, lines, payload = self.boundary(run, "fix")
         self.assertEqual(code, 0, payload)
         self.assert_handed_off(run, lines)
+
+    def close_gate(self, gate: str, close: str) -> None:
+        if close == "withdrawn":
+            self.withdraw(gate)
+        else:
+            self.answer(gate)
+            self.decide("apply", "--plan", "Demo", "--id", gate, "--where", "fix")
+
+    def test_lost_ledger_gate_that_was_closed_before_a_call_recorded_it_counts_when_it_is_later(self):
+        for close in ("applied", "withdrawn"):
+            for hour, kept in ((11, True), (10, False), (9, False)):
+                with self.subTest(close=close, parked_again_at=hour):
+                    self.ledger_path().unlink(missing_ok=True)
+                    gate = self.park_at(10, "DEM-S01-02")
+                    stopped, live = self.parked_stop(gate), self.to_review()
+                    self.assertEqual(self.boundary(live, "review", "--verdict", "findings", "--parked", gate)[0], 0)
+                    self.ledger_path().unlink()
+                    self.assume()
+                    again = self.park_at(hour, "DEM-S01-02")
+                    self.assertNotEqual(again, gate)
+                    self.close_gate(again, close)
+                    if not kept:
+                        self.assert_lost(stopped, [gate], lambda run=stopped: self.resume(run))
+                        self.assert_lost(live, [gate], lambda run=live: self.boundary(run, "fix"))
+                        continue
+                    self.assert_resumes(stopped, "author")
+                    code, lines, payload = self.boundary(live, "fix")
+                    self.assertEqual(code, 0, payload)
+                    self.assertEqual(self.state(live)["review"]["parked"], [self.entry(again, "DEM-S01-02")])
+                    self.assert_handed_off(live, lines)
+                    shutil.rmtree(self.plans_dir / "Plan-Runs")
+
+    def test_lost_ledger_gate_with_a_new_id_takes_its_new_time_too(self):
+        gate = self.park_at(8, "plan")
+        run = self.parked_stop(gate)
+        self.ledger_path().unlink()
+        self.assume()
+        self.close_gate(self.park_at(9, "plan"), "withdrawn")
+        older = self.ledger_path().read_bytes()
+        again = self.park_at(10, "plan")
+        self.assert_waits(run, [again])
+        self.assertEqual(self.state(run)["stop"]["gates"], [self.entry(again, "plan")])
+        self.ledger_path().write_bytes(older)  # its closed gate is later than the first one and earlier than the lost one
+        self.assert_lost(run, [again], lambda: self.resume(run))
+
+    def test_lost_ledger_with_an_open_and_a_later_closed_gate_follows_the_open_one(self):
+        run = self.parked_stop(self.park_at(8, "plan"))
+        self.ledger_path().unlink()
+        self.assume()
+        still_open = self.park_at(9, "plan")
+        self.close_gate(self.park_at(10, "plan"), "applied")
+        self.assert_waits(run, [still_open])
 
     def test_lost_ledger_gate_with_a_new_id_is_recorded_by_the_fix_boundary_and_by_a_stop(self):
         for name, call in (("fix boundary", lambda run: self.boundary(run, "fix")[0] - 1),

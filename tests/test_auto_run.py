@@ -1250,6 +1250,58 @@ class UnansweredQuestionTests(_AutoRunBase):
         self.assertEqual(len([line for line in text.splitlines() if line.startswith("Answer: ")]), 1, text)
         self.assertEqual(compute_item_shape(read_item_frontmatter(item))["open_questions"], "unanswered")
 
+    def refused_candidate(self, claim: str = "Refused tool call: Write to settings.json") -> str:
+        path = self.p.inputs / "candidates.md"
+        path.write_text(CANDIDATE_BLOCK.format(label="one", claim=claim), encoding="utf-8")
+        return str(path)
+
+    def close_with(self, run: str, candidates: str, *extra: str) -> tuple[int, list[str], dict]:
+        return self.p.auto("--boundary", "--run", run, "--outcome", "COMPLETE", "--candidates-file", candidates, *extra)
+
+    def test_assume_refuses_a_boundary_that_leaves_out_a_refused_tool_call(self):
+        for claim in ("Refused tool call: Write to settings.json", "refused tool call - Bash git push",
+                      "**Refused tool call:** Write to settings.json"):
+            with self.subTest(claim=claim):
+                self.p = self.new_project()
+                run, item = self.prepare("  auto_run_questions: assume\n")
+                candidates = self.refused_candidate(claim)
+                before = (item.read_bytes(), self.p.state_path(run).read_bytes())
+                code, lines, payload = self.close_with(run, candidates)
+                self.assertEqual(code, 1, payload)
+                self.assertIn("--refused names 0 filed id(s), and 1 candidate(s) are refused tool calls: one", payload["error"])
+                self.assertFalse(any(line.startswith("PLANWISE AUTO RUN:") for line in lines), lines)
+                self.assertEqual((item.read_bytes(), self.p.state_path(run).read_bytes()), before)
+                code, _lines, payload = self.close_with(run, candidates, "--refused", "003")
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(payload["assumed"], {})
+                self.assertEqual(item.read_bytes(), before[0])
+
+    def test_a_left_out_refused_tool_call_stops_nothing_when_no_answer_is_assumed(self):
+        for context, questions in (("  auto_run_questions: leave-open\n", ("B. the change is smaller",)),
+                                   ("  auto_run_questions: assume\n", None)):
+            with self.subTest(context=context, questions=questions):
+                self.p = self.new_project()
+                run, item = self.prepare(context, questions=questions, needs_plan=questions is None)
+                before = item.read_bytes()
+                code, _lines, payload = self.close_with(run, self.refused_candidate())
+                self.assertEqual(code, 0, payload)
+                self.assertEqual(item.read_bytes(), before)
+
+    def test_assume_counts_no_retired_refused_tool_call(self):
+        run, _item = self.prepare("  auto_run_questions: assume\n")
+        path = self.p.inputs / "candidates.md"
+        path.write_text(CANDIDATE_BLOCK.format(label="one", claim="a defect")
+                        + CANDIDATE_BLOCK.format(label="gone", claim="Refused tool call: Write to x"), encoding="utf-8")
+        sheet = self.p.factsheet(("gone", "RESOLVED", "the rule exists now"))
+        text = path.read_text(encoding="utf-8")
+        for label in ("`gone`", "**gone**", "Gone", "gone"):  # only the counts are compared, so a label can be typed otherwise
+            with self.subTest(label=label):
+                path.write_text(text.replace("label: gone", f"label: {label}"), encoding="utf-8")
+                self.assertEqual(auto_run.refused_candidates(path, self.p.state(run), ["gone"]), [])
+        code, _lines, payload = self.close_with(run, str(path), "--factsheet", str(sheet))
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["assumed"], {"003": ["Q1"]})
+
     def test_refused_names_an_id_this_session_did_not_file(self):
         run, item = self.prepare("  auto_run_questions: assume\n")
         before = (item.read_bytes(), self.p.state_path(run).read_bytes())
@@ -1639,6 +1691,17 @@ class SessionCapTests(_AutoRunBase):
         self.assertIsNone(auto_run.cap_edit_path(config, state, elsewhere, dirty))
         self.assertEqual(self.listed(config, state), [])
 
+    def test_a_config_outside_the_repository_is_no_path_of_the_commit(self):
+        # The planwise folder can be a link to another drive, and no relative path leads there.
+        self.p.write_config(LAND_KEY_OFF)
+        self.p.git_commit_all()
+        config = config_loader.load_config(config_path=self.p.config_path)
+        config["_config_path"] = str(self.tmp / "elsewhere" / "config.yaml")
+        other_drive = ValueError("path is on mount 'D:', start on mount 'C:'")
+        with (mock.patch.object(auto_run, "run_config", return_value=config),
+              mock.patch.object(auto_run.os.path, "relpath", side_effect=other_drive)):
+            self.assertIsNone(auto_run.cap_edit_path(config, {}, self.p.runs_dir / "run.json", ["src/a.py"]))
+
     def test_a_config_that_was_dirty_before_the_loop_compares_with_its_state_then(self):
         self.p.write_config(LAND_KEY_OFF)
         self.p.git_commit_all()
@@ -1886,6 +1949,31 @@ class BacklogPhaseTests(_AutoRunBase):
             with self.subTest(name):
                 self.assertIn(start, text)
         self.assertRegex(filing, rf"{start}[^.]*`--refused`")
+
+    def test_a_refused_tool_call_of_the_loop_counts_by_its_row_when_the_block_is_reworded(self):
+        self.p.write_config(LAND_KEY_OFF + "  auto_run_questions: assume\n")
+        run, loop_id = self.file_and_start_loop()
+        self.assertEqual(self.p.auto("--loop-candidate", "--run", run, "--label", "write", "--class", "error",
+                                     "--claim", "Refused tool call: Write to settings.json")[0], 0)
+        self.p.finish_loop(loop_id, {"003": "COMPLETE"})
+        self.p.git_commit_all()
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        item = self.p.file_item("004", S2, questions=("B. the change is smaller",))
+        self.p.set_row(1, DONE)
+        before = (item.read_bytes(), self.p.state_path(run).read_bytes())
+        # `candidates` writes the claim "a defect", so only the row of the loop names the refusal.
+        args = ("--boundary", "--run", run, "--outcome", "COMPLETE",
+                "--candidates-file", str(self.p.candidates("loop-candidate-1-write")))
+        code, _lines, payload = self.p.auto(*args)
+        self.assertEqual(code, 1, payload)
+        self.assertIn("loop-candidate-1-write", payload["error"])
+        self.assertIn("same label in the fact sheet", payload["error"])
+        block = self.p.candidates("loop-candidate-1-write")
+        self.assertEqual(auto_run.refused_candidates(block, self.p.state(run), ["loop-candidate-1"]), [])
+        self.assertEqual((item.read_bytes(), self.p.state_path(run).read_bytes()), before)
+        code, _lines, payload = self.p.auto(*args, "--refused", "004")
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload["assumed"], {})
 
     def test_a_loop_candidate_that_an_open_item_covers_is_retired_and_stops_nothing(self):
         run, _loop_id = self.record_loop_candidates("stray")
@@ -3674,7 +3762,8 @@ class HeldPathTests(_PantryBase):
 
     def test_path_that_a_gate_holds_in_another_spelling_is_not_uncommitted(self):
         # The dependency reader holds the work behind each of these entries, so the commit check does too.
-        for held in ("src", "src/*.py", "./SRC/{count,label}.py"):
+        for held in ("src", "src/*.py", "./SRC/{count,label}.py", f"{self.HELD}:42", f"{self.HELD}#main",
+                     f"{self.HELD}::test_one"):
             with self.subTest(held=held):
                 p = self.pantry(self.new_project())
                 run = self.after_the_loop(p)
@@ -3685,6 +3774,25 @@ class HeldPathTests(_PantryBase):
                 self.assertEqual(self.held_lines(lines), [f"Held path, not committed: {self.HELD}"])
                 (p.root / "other/src/count.py").unlink()
                 self.assertEqual(self.held_lines(self.enter(p, run)[0]), [f"Held path, not committed: {self.HELD}"])
+
+    def test_path_with_pattern_characters_in_its_real_name_holds_itself_alone(self):
+        page, settings = "app/[id]/page.tsx", "app/settings/page.tsx"
+        for held, real, other in ((page, page, settings), (f"{page}:42", page, settings), (f"{page}#main", page, settings),
+                                  ("app/[id]/*.tsx", page, settings), ("routes/$user.tsx",) * 2 + ("routes/index.tsx",),
+                                  ("app/{id}", "app/{id}/page.tsx", "app/other/page.tsx")):
+            for removed in (False, True):
+                with self.subTest(held=held, removed=removed):
+                    p = self.pantry(self.new_project())
+                    self.write(p, real, "one\n")
+                    run = self.after_the_loop(p)
+                    self.gate_on(p, held)
+                    if removed:
+                        shutil.rmtree((p.root / real).parent)
+                    else:
+                        self.write(p, real, "two\n")
+                    self.write(p, other, "finished work that no gate holds\n")
+                    lines = self.assert_uncommitted(p, run, other)
+                    self.assertEqual(self.held_lines(lines), [f"Held path, not committed: {real}"])
 
     def test_path_that_a_gate_holds_in_an_absolute_spelling_is_not_uncommitted(self):
         outside = self.tmp / "outside"
@@ -3838,6 +3946,24 @@ class HeldPathTests(_PantryBase):
                     lines = self.held_lines(self.enter(p, run)[0])
                     self.assertCountEqual(lines, [f"Held path, not committed: {name}"
                                                   for name in (when_ignored if ignore else when_not)])
+
+    def test_path_with_pattern_characters_that_a_nested_repository_deleted_holds_itself_alone(self):
+        p = self.pantry()
+        self.put(p, "vendor/lib/app/[id]/page.py", b"one\n")
+        self.nested(p, "vendor/lib")
+        self.put(p, "vendor/lib/app/settings/page.py", b"finished work\n")
+        shutil.rmtree(p.root / "vendor/lib/app/[id]")
+        config = config_loader.load_config(config_path=p.config_path)
+        for held in ("vendor/lib/app/[id]/page.py", "vendor/lib/app/[id]/*.py"):
+            for name, is_held in (("vendor/lib/app/[id]/page.py", True), ("vendor/lib/app/settings/page.py", False)):
+                with self.subTest(held=held, name=name):
+                    self.assertIs(auto_run.is_held_path(config, (name, name), [held]), is_held)
+        # A repository that could start a command of its own is not asked, and the name then holds more.
+        self.command_in(p.root / "vendor/lib", "filter", self.tmp / "marker")
+        config = config_loader.load_config(config_path=p.config_path)
+        (self.tmp / "marker").unlink(missing_ok=True)
+        self.assertTrue(auto_run.is_held_path(config, ("vendor/lib/app/settings/page.py",) * 2, ["vendor/lib/app/[id]/page.py"]))
+        self.assertFalse((self.tmp / "marker").exists())
 
     def test_path_of_a_nested_repository_without_git_leaves_the_other_lines(self):
         p = self.pantry()

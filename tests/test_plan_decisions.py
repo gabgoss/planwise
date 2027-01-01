@@ -253,6 +253,20 @@ def test_record_each_form_of_plan_gives_one_ledger(tmp_path):
     assert [path.name for path in project.ledger().parent.iterdir()] == ["Pantry.json"]
 
 
+def test_record_chain_id_of_a_chain_that_recorded_its_master_plan_alone(tmp_path):
+    project = Project(tmp_path / "project", tmp_path, plan=False)
+    chain = project.start_chain()
+    project.add_plan()
+    design = project.file("# Design\n")
+    code, _, payload = call(plan_chain, "--config", project.config, "--boundary", "--run", chain, "--stage", "design",
+                            "--plan", MASTER_REL, "--design", design)
+    assert code == 0, payload
+    state = json.loads((project.plans / "Plan-Chains" / f"{chain}.json").read_text(encoding="utf-8"))
+    assert (state["plan"], state["plan_name"]) == (MASTER_REL, None)
+    project.assume()
+    assert project.entries("--plan", chain) == project.entries("--plan", "Pantry")
+
+
 def _same_second(tmp_path, chain_plan: "str | None") -> "tuple[Project, str]":
     """A run of the plan Pantry and a chain of `chain_plan` that share one id."""
     project = Project(tmp_path / "project", tmp_path, plan=False)
@@ -1483,6 +1497,35 @@ def unbuilt(tmp_path):
 def built(unbuilt, rendered):
     _build(unbuilt, rendered)
     return unbuilt
+
+
+@pytest.mark.parametrize("folder", ["Meta-PNT", "Exec-PNT"])
+def test_hold_of_a_plan_inside_the_folder_of_another_plan(unbuilt, rendered, folder):
+    """A scaffolded plan stands in `{PlanName}/Exec-{Abbrev}/`, and its Meta plan beside it."""
+    master = unbuilt.plans / "Orchard" / folder / "PNT-Master-Plan.md"
+    sp.write_tree(rendered, master.parent)
+    for plan in (folder, str(master)):
+        code, _, payload = unbuilt.run("runnable", "--plan", plan, "--session", "PNT-S01-01")
+        assert code == 0, payload
+        assert payload["runnable"] == ["PNT-S01-01-01", "PNT-S01-01-02"]
+    code, _, payload = unbuilt.add("park", gate(blocks=["PNT-S09-09-09"]), folder)
+    assert code == 1
+    assert "PNT-S09-09-09" in payload["error"]
+    unbuilt.park(folder, blocks=["PNT-S01-01-02"])
+    assert unbuilt.record("D1", folder)["dependents"]
+    _, _, payload = unbuilt.run("runnable", "--plan", folder, "--session", "PNT-S01-01")
+    assert (payload["runnable"], payload["held"]) == (["PNT-S01-01-01"], ["PNT-S01-01-02"])
+
+
+@pytest.mark.parametrize("folder", ["Meta-PNT", "Exec-PNT"])
+def test_hold_refuses_two_plan_folders_of_one_name(unbuilt, rendered, folder):
+    """A ledger has the name of the folder alone, so its gates could belong to either plan."""
+    for plan in ("Orchard", "Orchard-old"):
+        sp.write_tree(rendered, unbuilt.plans / plan / folder)
+    code, _, payload = unbuilt.run("runnable", "--plan", folder, "--session", "PNT-S01-01")
+    assert code == 1
+    for part in ("two plan folders have the name", f"Orchard/{folder}", f"Orchard-old/{folder}"):
+        assert part in payload["error"]
 
 
 def _config(project) -> dict:

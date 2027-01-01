@@ -676,6 +676,10 @@ class UnattendedCloseTests(unittest.TestCase):
         self.assert_holds(candidate, ("stops neither a task nor the run itself",), "the candidate paragraph")
         reference = self.line(_section(_read(AUTO_RUN_REFERENCE), "Dispositions"), "| Refused tool call |")
         self.assert_holds(reference, ("the run itself needs stops the run",), "Dispositions")
+        fallback = self.line(_section(_read(AUTO_RUN_PART), "Stop"), "When the call of `auto_run.py` itself is refused")
+        self.assert_holds(fallback, ("do not try it again", "with no marker"), "Stop")
+        rule = self.line(_read(MODE_POLICY), "- **A refused tool call.**")
+        self.assert_holds(rule, ("names the allow rule", "grants no permission"), "Real User Gates")
 
     def test_close_writer_never_runs_on_an_incomplete_or_parked_close(self):
         step = _subsection(_read(RUN_HANDLER), "Step 4.5:")

@@ -451,6 +451,19 @@ def test_answers_a_request_holds_the_question_before_the_answer():
         _in_order(form, "the `question` of the", "the words of the user")
 
 
+def test_answers_takes_the_requirements_copy_from_the_master_plan():
+    # The copy of `{PlanName}/Exec-{Abbrev}` lies under the name of the top folder, not under the name of its ledger.
+    text = _handler()
+    (command,) = [line for line in text.splitlines() if "release_review.py add-request" in line]
+    assert '--copy "{copy}"' in command
+    assert "Plan-Build/{plan}/" not in text
+    source = _sentence(text, "`**Requirements:**` line of the Master Plan")
+    assert "`{copy}`" in source and "the folder of that file" in source
+    other = _sentence(text, "whose line reads `none`")
+    assert "`{planwise_root}/{plans_dir}/Plan-Build/{PlanName}/{Abbrev}-Requirements.md`" in other
+    assert "first folder below `{plans_dir}`" in other
+
+
 def test_answers_a_refused_request_beside_a_finished_review():
     step = _step(4)
     second = _items(step[step.index("A confirmed decision needs no further act.") :])[1]

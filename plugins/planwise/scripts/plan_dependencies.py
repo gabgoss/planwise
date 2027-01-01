@@ -14,6 +14,10 @@ The rule for text that cannot be read: it holds work and never releases it. A ta
 line to `PlanGraph.warnings`. The readings of the headers, the registers and the paths come from
 the scripts that check a dispatch, so the graph and those checks agree.
 
+An entry of the Depends On header can also name a whole earlier session, such as `cross-session: PNT-S01-02`.
+The task then needs each task of that session and its end. Such an entry is read only in a header that
+holds full ids alone, with no note and no short number, because other text can name a second session.
+
 Such a need is a fallback, and it never closes a circle. The needs that the plan states stand first.
 Then each fallback is added in plan order, unless its target already waits for the node, and a
 warning names each one that was left out. A circle of stated needs stays, because no reader can tell
@@ -78,7 +82,7 @@ Cannot see:
 - a Markdown file of a session folder that has no task id in its name and no Task ID header;
 - the state of a session beyond its Status line, when the plan has no tracking table;
 - that a task of a session is open when the tracking row of the session reads complete: the row
-  decides, and a warning names the tasks.
+  decides, so no later task waits for that task, and a warning names it. A gate on the task still holds.
 """
 
 import os
@@ -100,6 +104,7 @@ from check_prior_sprint_outputs import (
     read_plan_tracking_rows,
 )
 from dispatch_preflight import (
+    _REMOTE_PREFIX_RE,
     BLIND_PROMPT_SUFFIX,
     declares_no_output,
     depends_entries,
@@ -608,6 +613,7 @@ class _Loader:
         value, following = header_field(text, "Depends On")
         unread = []
         entries = depends_entries(value)
+        full_ids_only = "(" not in value and all(_split_session_id(entry) or _full_task_id(entry) for entry in entries)
         if not value:
             unread.append(f"no value, and the next line reads: {following}" if following else "no line or no value")
         elif not entries and not _outside_brackets(value).strip(" ,;&"):
@@ -616,7 +622,12 @@ class _Loader:
             unread.append(f"the value runs onto the next line: {value} / {following.strip()}")
         for entry in entries:
             producers = named_producers(entry, session.tasks)
-            if not producers:
+            whole = None if producers else self.session_of(_split_session_id(_REMOTE_PREFIX_RE.sub("", entry)))
+            if whole and whole.numbers < session.numbers and full_ids_only:
+                # Its tasks too: a gate on an open step holds, also when the session already reads complete.
+                for needed in (*whole.tasks.values(), whole.end):
+                    self.need(tid, needed, f"the Depends On header names it: {entry}")
+            elif not producers:
                 unread.append(f"names no task: {entry}")
             for label, other, step in producers:
                 needed = self.task_id(_split_session_id(other), step) if other else session.tasks.get(step)
@@ -628,8 +639,8 @@ class _Loader:
             self.warn(f"{tid}: cannot read the **Depends On:** header: {'; '.join(unread)}")
             self.force(tid, "its Depends On header cannot be read")
 
-    def session_of(self, key: tuple[str, int, int]) -> _Session | None:
-        session = self.sessions.get(key[1:])
+    def session_of(self, key: tuple[str, int, int] | None) -> _Session | None:
+        session = self.sessions.get(key[1:]) if key else None
         return session if session and _split_session_id(session.id) == key else None
 
     def task_id(self, key: tuple[str, int, int], step: tuple[int, str]) -> str | None:
@@ -1050,8 +1061,21 @@ def _climb_and_rest(path: str) -> tuple[int, str]:
     return climb, "" if path == "." else path[climb:].casefold()
 
 
-def covers(entry: str, path: str) -> bool:
+def real_name_starts(entry: str) -> list[str]:
+    """The starts of a held path that hold the characters of a wildcard, the longest one first.
+
+    Each one can be the name of a real file or folder, such as `app/[id]/page.tsx` and `app/[id]` of the entry
+    `app/[id]/page.tsx:42`.
+    """
+    parts = _ANCHOR_RE.sub(r"\1", entry).rstrip("/").split("/")
+    starts = ["/".join(parts[:count]) for count in range(len(parts), 0, -1)]
+    return [start for start in starts if _WILD_RE.search(start)]
+
+
+def covers(entry: str, path: str, literal: bool = False) -> bool:
     """Whether the held path ``entry`` covers the concrete file ``path``. Both are relative to one root.
+
+    With ``literal``, the entry is the name of a real file or folder, and no part of it is a wildcard.
 
     An entry covers itself and everything below it. A wildcard, a choice in braces and the case of a
     letter mean what they mean in ``_meet``. The difference is the anchor: ``_meet`` lets a path leave
@@ -1067,6 +1091,8 @@ def covers(entry: str, path: str) -> bool:
         return False
     if f"{rests[1]}/".startswith(f"{rests[0]}/"):
         return True
+    if literal:
+        return False
     if rests[0].startswith("~/"):  # the home folder of the user, which `_spellings` would cut off
         return False
     for form in _spellings(rests[0] + ("/" if entry.endswith("/") else "")):
@@ -1182,9 +1208,18 @@ def held_closure(graph: PlanGraph, starts, *, paths=(), through_complete=False) 
 
 
 def runnable_tasks(graph: PlanGraph, session: str, held) -> TaskLists:
-    """The tasks of ``session`` in four lists. A path edge is no reason to wait."""
+    """The tasks of ``session`` in four lists. A path edge is no reason to wait.
+
+    A needed task of another session that reads complete is no reason either, also when its own step row
+    reads otherwise. The session row decides, or the later task would wait for that step for good.
+    """
     if f"{session}-END" not in graph.nodes:
         raise KeyError(session)
+
+    def is_done(nid: str) -> bool:
+        node = graph.nodes[nid]
+        return node.complete or (node.session != session and graph.nodes[f"{node.session}-END"].complete)
+
     lists = TaskLists([], [], [], [])
     for node in graph.nodes.values():
         if node.session != session or node.kind != "task":
@@ -1193,7 +1228,7 @@ def runnable_tasks(graph: PlanGraph, session: str, held) -> TaskLists:
             lists.complete.append(node.id)
         elif node.id in held:
             lists.held.append(node.id)
-        elif all(graph.nodes[needed].complete for needed in node.needs):
+        elif all(map(is_done, node.needs)):
             lists.runnable.append(node.id)
         else:
             lists.waiting.append(node.id)

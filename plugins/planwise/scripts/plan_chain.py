@@ -57,13 +57,15 @@ is the recorded `plan`, else the recorded `plan_name`, and a chain with neither 
                   or is another one. --resume checks stop.gates, and the fix
                   boundary checks review.parked. The question and the blocks
                   decide, and a gate that was asked again counts under its new
-                  id while it waits. The state file keeps its bytes. The next
+                  id while it waits, and with any status when it was parked after
+                  the recorded one. The state file keeps its bytes. The next
                   --stop writes the new id into the state. So does the next
                   --resume or fix boundary that misses no gate, also when it
                   then refuses an open gate or one that names no task
   review.parked   the optional state key with the gates of --parked at the review.
-                  Each gate holds its id, its question and its blocks. A list of
-                  ids, as an older script wrote it, still loads. Then the id decides
+                  Each gate holds its id, its question, its blocks and the time
+                  at which it was parked. A list of ids, as an older script wrote
+                  it, still loads. Then the id decides
   stop.gates      the optional state key with the gates of a parked-gates stop,
                   in the same two forms.
                   --resume is refused while each of them is still open
@@ -262,7 +264,7 @@ def resolve_state_path(config: dict | None, run: str | None) -> Path:
 
 
 def is_gate_list(value) -> bool:
-    """A list of gate entries, as `gate_entry` of `auto_run.py` makes them, or of ids only, as an older script wrote it."""
+    """A list of gate entries, as `timed_gate_entry` of `auto_run.py` makes them, or of ids only, as an older script wrote it."""
     if not isinstance(value, list):
         return False
     if all(isinstance(gate, str) for gate in value):
@@ -468,17 +470,17 @@ def ledger_refusals(state: dict, path: Path):
 
 
 def gate_entries(values: dict, ids: list[str]) -> list[dict]:
-    """What the state records of the waiting gates `ids`: each entry holds the question and the blocks beside the id.
+    """What the state records of the waiting gates `ids`: each entry holds the question, the blocks and the park time.
 
     Two copies of a ledger that differ can give one id to two gates. The first record counts, and that is the one of
     this checkout. An entry of the other copy would refuse the chain once a person moved that copy away.
     """
-    from auto_run import gate_entry
+    from auto_run import timed_gate_entry
 
     first: dict[str, dict] = {}
     for record in values["parked"]:
         first.setdefault(record["id"], record)
-    return [gate_entry(first[gate]) for gate in ids if gate in first]
+    return [timed_gate_entry(first[gate]) for gate in ids if gate in first]
 
 
 def gate_copies_of(config: dict, state: dict) -> list[list[dict]]:
@@ -496,22 +498,26 @@ def gate_copies_of(config: dict, state: dict) -> list[list[dict]]:
 def records_of(gate: dict | str, copies: list[list[dict]]) -> list[dict]:
     """The records that are the recorded gate: the ones under its own id, else each one that asks it again.
 
-    The first one is the one to follow: the newest of the first copy that holds one.
+    Of the ones that ask it again, those that still wait go before the closed ones, so an open question is never left
+    for a closed one. The first one is the one to follow: the newest of the first copy that holds one.
     """
-    from auto_run import is_kept
+    from auto_run import is_kept, still_waits
 
     own_id = gate if isinstance(gate, str) else gate["id"]
     kept = [record for copy in copies for record in reversed(copy) if is_kept(gate, [record])]
-    return [record for record in kept if record["id"] == own_id] or kept
+    return ([record for record in kept if record["id"] == own_id]
+            or [record for record in kept if still_waits(record)] or kept)
 
 
 def follow_gates(config: dict, state: dict) -> str:
-    """Give each gate of `review.parked` and `stop.gates` the id under which its question stands now, in memory only.
+    """Give each gate of `review.parked` and `stop.gates` the id and the park time under which its question stands now.
 
-    A gate that was asked again counts under its new id only while it waits. A turn or a person can apply its
-    answer or withdraw it later, so each call that finds the new id records it. A lost gate stays as it is, and
-    the check refuses it. A ledger that cannot be read changes nothing. Returns what changed, as one line, or "".
+    This changes the memory only. The time goes with the id: with the old time, a closed gate between the two could
+    count for the new one. A lost gate stays as it is, and the check refuses it. A ledger that cannot be read changes
+    nothing. Returns each id that changed, as one line, or "".
     """
+    from auto_run import timed_gate_entry
+
     lists = [(record, key) for record, key in ((state["review"], "parked"), (state["stop"], "gates")) if (record or {}).get(key)]
     if not lists:
         return ""
@@ -524,8 +530,8 @@ def follow_gates(config: dict, state: dict) -> str:
         followed: list = []
         for gate in record[key]:
             found = [] if isinstance(gate, str) else records_of(gate, copies)
-            entry = {**gate, "id": found[0]["id"]} if found else gate
-            if entry != gate:
+            entry = timed_gate_entry(found[0]) if found else gate
+            if found and entry["id"] != gate["id"]:
                 changes.append(f"{gate['id']} asked again as {entry['id']}")
             if entry not in followed:
                 followed.append(entry)

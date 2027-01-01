@@ -187,7 +187,7 @@ The review stands before the filing step, so that the session files its own cand
 
    | Case | Candidate |
    |---|---|
-   | The host denied the dispatch, or the reviewer's read or write of the packet | One candidate of class `error` with the label `release-review-not-run`. Its claim names the denied tool and its target. It is a refused tool call, so it carries an open question, and `--boundary` gets its id with `--refused` |
+   | The host denied the dispatch, or the reviewer's read or write of the packet | One candidate of class `error` with the label `release-review-not-run`. Its claim starts `Refused tool call:` and names the denied tool and its target. It is a refused tool call, so it carries an open question, and `--boundary` gets its id with `--refused` |
    | `check` ended the review with a second exit 1 or with an exit 4, or `packet` or `check` failed twice | One candidate of class `error` with the same label. Its claim quotes the first `refused:` or `error:` line |
    | `packet` printed `skipped:`, or item 3 built no packet | None. The Summary line gives the reason |
 

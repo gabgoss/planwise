@@ -120,6 +120,7 @@ from config_loader import get_auto_run_decisions, load_config
 from constants import PLAN_BUILD_DIRNAME, PLAN_DECISIONS_DIRNAME
 from file_lock import NO_LOCKS, try_lock
 from install_check import linked_worktrees, main_checkout_root
+from parse_plans import EXEC_DIR_PREFIX, META_DIR_PREFIX
 from plan_dependencies import (
     PlanGraph,
     held_closure,
@@ -210,7 +211,7 @@ _SESSION_ID_RE = re.compile(r"\w[^\s,;/\\]*-S\d+-\d+")
 # A character that no file name holds on Windows. A colon would name a hidden stream of a file.
 _NAME_REFUSED_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _MASTER_SUFFIX = "-Master-Plan.md"
-_META_PREFIX = "Meta-"
+_NESTED_PREFIXES = (META_DIR_PREFIX, EXEC_DIR_PREFIX)
 _TASK_NUMBERS_RE = re.compile(r"-S([0-9]+)-([0-9]+)-([0-9]+)([A-Za-z]?)\Z")
 _NOT_STARTED_RE = re.compile(r"[^A-Z0-9]*(?:PENDING|NOT[\s_-]*STARTED)\b")
 
@@ -484,15 +485,15 @@ def _run_files(config: dict, run: str) -> "list[tuple[str, Path]]":
 
 
 def _named_plan(kind: str, path: Path) -> "str | None":
-    """The plan that a state file names. A run names its Master Plan, and the folder gives the name."""
+    """The plan that a state file names. The folder of its Master Plan gives the name. A chain that has
+    recorded no Master Plan yet can hold the name alone."""
     try:
         data = parse_object(_read_retrying(Path.read_bytes, path))
     except (OSError, ValueError) as exc:
         raise _refuse(f"the state file of the {kind} {path.stem} cannot be read: {_one_line(exc)}") from exc
-    if kind == "chain":
+    name = "".join(str(data.get("plan") or "").replace("\\", "/").split("/")[-2:-1])
+    if kind == "chain" and not name:
         name = data.get("plan_name")
-    else:
-        name = "".join(str(data.get("plan") or "").replace("\\", "/").split("/")[-2:-1])
     return name if isinstance(name, str) and name else None
 
 
@@ -633,10 +634,10 @@ class PlanReading(NamedTuple):
 
 
 def _plan_folders(plans: Path, plan: str) -> "list[Path]":
-    """Each entry that has the name of the plan. A Meta plan stands inside the folder of its plan,
-    so two plans can each hold a Meta plan of one name."""
+    """Each entry that has the name of the plan. A Meta plan and the plan that it scaffolds stand inside
+    the folder of their plan, so two plans can each hold one of the same name."""
     places = [plans / plan]
-    if plan.lower().startswith(_META_PREFIX.lower()):
+    if plan.lower().startswith(tuple(prefix.lower() for prefix in _NESTED_PREFIXES)):
         with contextlib.suppress(FileNotFoundError, NotADirectoryError):
             places += [plans / name / plan for name in sorted(os.listdir(plans)) if name != PLAN_BUILD_DIRNAME]
     return [place for place in places if os.path.lexists(place)]

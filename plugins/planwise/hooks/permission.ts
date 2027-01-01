@@ -24,7 +24,8 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  *
  * With `unattended` set, an ask refuses the call at once, because no one watches the session to
  * answer. Unset, it is the attended behaviour above. Both refusals with no answer name the missing
- * allow rule and forbid a self-grant. Only the user adds a rule.
+ * allow rule and forbid a self-grant. Only the unattended one names another route, because the
+ * attended one also covers a question that the person dismissed.
  *
  * It never throws. A failed check refuses the call, because nothing has run yet.
  *
@@ -45,7 +46,7 @@ export async function permit(gate: Gate, tool: string, input: unknown, summary: 
   try {
     answer = await gate.ask(`Allow ${summary}?`, [ALLOW_LABEL, DENY_LABEL])
   } catch {
-    return `this call needs permission, no allow rule for ${tool} covers it, and no one could be asked. Never grant the permission yourself. Take the other route that the handler names for this call`
+    return `this call needs permission, no allow rule for ${tool} covers it, and no one answered the question. Never grant the permission yourself`
   }
   return answer === ALLOW_LABEL ? null : 'the user did not allow this call'
 }
