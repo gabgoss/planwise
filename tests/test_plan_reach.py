@@ -143,3 +143,8 @@ def test_python_code_on_the_command_line_brings_what_it_imports(root, text, want
 def test_a_module_brings_the_packages_above_it(root, text, wanted):
     write(root, {"pkg/__init__.py": "import seen\n", "pkg/__main__.py": "", "pkg/deep/__init__.py": "", "pkg/deep/a.py": "", "bare/a.py": "", "seen.py": ""})
     assert set(pr.reachable(text, root=root)) == wanted
+
+
+def test_a_command_in_a_fence_with_tildes_counts_too(root):
+    write(root, {".claude/agents/one.md": "Run:\n\n~~~bash\npython tools/a.py\n~~~\n\n```bash\npython tools/b.py\n```\n", "tools/a.py": "", "tools/b.py": ""})
+    assert set(pr.Reach(root).behind(".claude/agents/one.md")) == {"tools/a.py", "tools/b.py"}

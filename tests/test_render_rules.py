@@ -269,9 +269,11 @@ def test_a_root_behind_a_link_changes_no_link_of_a_rule(sample, tmp_path):
 
 
 def test_the_binding_source_row_and_the_sentence_of_step_1_satisfy_the_lint_of_a_task_file(press):
-    _spec, files = render_2(press)
+    spec, files = render_2(press)
     file = press.root / PLAN / PARSE
     file.parent.mkdir(parents=True)
+    copy = pf.session_copy(spec, spec["sprints"][0]["sessions"][0], root=press.root)
+    (file.parent / "QZX-S01-01-Fields.json").write_text(copy, encoding="utf-8")
 
     def findings(text):
         file.write_text(text, encoding="utf-8")

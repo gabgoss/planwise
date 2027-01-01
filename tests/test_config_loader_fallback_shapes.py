@@ -271,7 +271,7 @@ def test_a_whole_config_reads_as_pyyaml_reads_it(tmp_path, source, eol):
         text = path.read_text(encoding="utf-8")
     text = text.replace("\r\n", "\n").replace("\n", eol)
     expected = yaml.safe_load(text)
-    assert set(expected) >= {"project", "context", "statuses", "categorization", "build_commands"}
+    assert set(expected) >= {"project", "context", "statuses", "categorization", "build_commands", "repos", "plan_checks"} - ({"repos", "plan_checks"} if source == "project" else set())
     assert yaml_fallback.safe_load(text) == expected
 
 

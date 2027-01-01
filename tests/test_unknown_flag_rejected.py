@@ -45,6 +45,9 @@ MAIN_PARSE_SCRIPTS = [
     ("reconcile_lessons", []),
     ("score_backlog", []),
     ("update_backlog", ["--id", "1"]),
+    ("scaffold_plan", ["fields", "--spec", "spec.json", "--bodies-dir", ".", "--session", "S01-01", "--out", "Plan"]),
+    ("scaffold_plan", ["lint-spec", "--spec", "spec.json", "--bodies-dir", "."]),
+    ("scaffold_plan", ["render", "--spec", "spec.json", "--bodies-dir", ".", "--out", "Plan"]),
     ("session_scripts", []),
     ("lesson_scripts", ["--config", "config.yaml", "--check"]),
 ]

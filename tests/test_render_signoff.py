@@ -238,11 +238,21 @@ def test_each_check_has_a_row_of_its_own(sample):
     assert {row["Branches"] for row in rows} == {"2/2"} and {row["Exit Criterion (verbatim)"] for row in rows} == {"E1: All tests pass | on each system."}
     assert [row["Mechanical Anchor"] for row in rows[1:]] == [
         f"`ls | wc -l`, in the shell `powershell` (report: {TASK_1} C1, check C1.2)",
-        f"the command of check C1.3 in {TASK_1}, with the base commit of QZX-S01-01 (report: {TASK_1} C1, check C1.3)",
+        f"the command of check C1.3 in {TASK_1}, which stands below, with the base commit of QZX-S01-01 (report: {TASK_1} C1, check C1.3)",
         f"Read each row (report: {TASK_1} C1, check C1.4)"]
     assert [row["Folder"] for row in rows] == ["`.`", "`docs`", "`.`", "-"]
     assert [row["Expect"] for row in rows] == ["exit 0", ">= 1", "exit 0", 'seen "a | b"']
     assert [row["Pre-Change"] for row in rows] == ["{measured}", "invariant: {measured}", "{measured}", "{measured}"]
+
+
+def test_a_command_of_several_lines_stands_once_below_the_table(sample):
+    promise(sample)
+    sample.spec["items"].append({**EXIT, "id": "E2"})
+    sample.task["criteria"][0]["covers"] = ["E1", "E2"]
+    sample.task["criteria"][0]["checks"] = [{"command": "ls\necho ```", "expect": ["exit 0"], "fails_on": "today"}]
+    text = render_2(sample)[1][SIGNOFF]
+    assert text.count("the command of check C1.1 in") == 2
+    assert f" | not run |\n\n````\n# id: {TASK_1} C1, check C1.1\nls\necho ```\n````\n<!-- /from: anchors -->" in text
 
 
 def test_a_criterion_that_nobody_proves_keeps_its_row(sample):

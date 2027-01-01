@@ -27,7 +27,8 @@ Input: a task file and its Output files (--output takes one or more).
     one. A second --snapshot keeps each entry it already holds, so a re-dispatch
     or a resume still compares with the state before the first dispatch. It
     takes an entry again when HEAD now holds another version of that file, or
-    with --reset. For an Output
+    with --reset. It refuses a folder and then saves nothing, so name the files
+    that the folder held before the first dispatch and run it again. For an Output
     the snapshot does not name, when "git rev-parse HEAD:<file>" finds it in the
     repository that holds it, or git cannot answer for that repository, nothing
     is compared.
@@ -38,9 +39,9 @@ OVER, as measure_files.py reads them without --config), then one verdict line.
 Exit: 0 when the deviation is at most --tolerance percent (default 20), and
 after --snapshot; 1 above it, printing the summed tokens, the budget and the
 deviation; 2 when nothing was compared: a usage error, an unreadable file, a
-task file with no "(output)" figure, an Output outside the snapshot that HEAD
-already holds, or a repository git cannot read. The file lines still print in
-the last two cases. A Read-gate level never changes the exit code.
+folder, a task file with no "(output)" figure, an Output outside the snapshot
+that HEAD already holds, or a repository git cannot read. The file lines still
+print in the last two cases. A Read-gate level never changes the exit code.
 
 What it cannot see: a budget declared anywhere but the Context subtotal field,
 an output file the caller leaves out, and a line a task deletes or moves. With no
@@ -69,7 +70,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from measure_files import measure_file
+from measure_files import measure_file, refuse_folder
 
 _SUBTOTAL_RE = re.compile(r"^\s*\*\*Context subtotal:\*\*")
 # A blank line, or the next field, heading, quote, table row or comment.
@@ -169,11 +170,13 @@ def _lines(path) -> list[str]:
 def save_snapshot(task: Path, outputs: list[str], reset: bool = False) -> tuple[Path, int, int]:
     """Save each Output's lines, or ``None`` for one not there yet, with the blob ``HEAD`` holds for it. An
     entry an earlier snapshot holds is kept, unless ``reset`` or git reports another blob, which means this
-    file was committed since. Returns the path, the count kept and the count taken again. Raises ``OSError``."""
+    file was committed since. Returns the path, the count kept and the count taken again. Raises ``OSError``,
+    also for a folder, and saves nothing then."""
     old = None if reset else load_snapshot(task)
     files = dict(old["files"]) if old else {}
     kept = again = 0
     for output in outputs:
+        refuse_folder(output)
         key, blob = _key(output), _committed(output)
         if key in files:
             if blob is None or files[key]["blob"] == blob:
@@ -245,7 +248,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             target, kept, again = save_snapshot(task, args.output, args.reset)
         except OSError as exc:
-            print(f"check_expected_output: cannot save the snapshot: {exc}", file=sys.stderr)
+            print(f"check_expected_output: cannot save the snapshot: {exc}. Nothing was saved, so run it again "
+                  "before the dispatch, without a file whose name is not known yet", file=sys.stderr)
             return 2
         present = sum(Path(output).is_file() for output in args.output)
         held = f", {kept} kept from the earlier snapshot" if kept else ""

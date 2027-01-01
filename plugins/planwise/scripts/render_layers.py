@@ -5,15 +5,15 @@
 * `o_intersection` gives the rows of a session of version 1. It compares whole paths and leaves two columns to the author.
 * `o_collisions` writes the pair `collisions` of a session of version 2, with one row for each layer and a text in each cell. It asks the functions
   of `plan_edges.py` which files a task uses and writes, so the table and the order of the tasks follow one rule. Two outputs collide when one
-  holds the other, or when both are one file and not each of them has a section of its own. It returns None for version 1.
+  holds the other, or when both are one file and not each of them has a section of its own. `collides` of `typed_targets.py` says when two tasks
+  take one thing, as it does for the overlap of two tasks at dispatch. It returns None for version 1.
 
 What `o_collisions` cannot see: that one of two sections stands inside the other, and a file that only the text of a step names.
 """
 
 import copy
-import posixpath
 import sys
-from itertools import combinations
+from itertools import combinations, product
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
@@ -42,6 +42,7 @@ from token_saver_derived import (
     _write_set_keys,
     joined_outputs,
 )
+from typed_targets import collides, thing_of
 
 
 def o_intersection(lines, i, env):
@@ -121,9 +122,9 @@ def _both_write(mine, theirs, root):
 
 def _read_from(up, own, theirs, root):
     """The paths of another task that a task reads, runs or searches, also with a run over the whole tree. A file that it writes too is no read."""
-    from plan_edges import Use, _shares, _takes, _trees, _uses, _whole
+    from plan_edges import _runs_over, _shares, _takes, _uses
     keys = {out.write.key for out, _section in own}
-    uses = [*_uses(up), *(Use(_whole(posixpath.normpath(tree)), tree) for tree in _trees(_takes(up)))]
+    uses = [*_uses(up), *_runs_over(_takes(up))]
     return {out.write.key: out.path for out, _section in theirs if out.write.key not in keys and any(_shares(use, out, root) for use in uses)}
 
 
@@ -145,7 +146,7 @@ def o_collisions(lines, i, env):
     writes = {number: _writes_of(up, str(number)) for number, up in ups.items()}
     # The line `Declared layers` counts the same producers.
     for layer, members in layers([{**task, "depends_on": depends_of(env, task)} for task in env.session["tasks"]]).items():
-        shared, apart, reads, waits, takers, names = {}, {}, [], {}, {}, {}
+        shared, apart, reads, waits, takers, names, held = {}, {}, [], {}, {}, {}, {}
         for one, two in combinations(members, 2):
             both, own = _both_write(writes[one], writes[two], root)
             shared.update(both)
@@ -158,14 +159,18 @@ def o_collisions(lines, i, env):
                 for path in found.values():
                     reads.append(f"{reader} reads {code(path)} (Task {writer}'s Output)")
                     waits.setdefault((min(reader, writer), max(reader, writer)), {})[code(path)] = None
-            for (kind, key), name in _takes(ups[reader]).items():
-                if kind != "whole tree run":  # it takes nothing for itself, and it reads what the others write
+            held[reader] = _takes(ups[reader])
+            for take, name in held[reader].items():
+                if thing := thing_of(take):  # a run over the whole tree is none, and `_read_from` shows what it reads
                     told = plan_text(name, env.typed_plan, f"task {reader}, `takes`", env.project_root, task=ups[reader]["task"])
-                    names.setdefault((kind, key), f"{code(told)} ({kind}")
-                    takers.setdefault((kind, key), []).append(reader)
-        for key, numbers in takers.items():
-            for pair in combinations(numbers, 2):
-                waits.setdefault(pair, {})[f"the {key[0]} {names[key].rpartition(' (')[0]}"] = None
+                    names.setdefault(thing, (take.kind, code(told)))
+                    if reader not in takers.setdefault(thing, []):  # one task can spell a thing in two ways
+                        takers[thing].append(reader)
+        for pair in combinations(members, 2):
+            for one, two in product(*(held[number] for number in pair)):
+                if collides(one, two):
+                    both = dict.fromkeys(f"the {kind} {name}" for kind, name in (names[thing_of(one)], names[thing_of(two)]))
+                    waits.setdefault(pair, {})[" and ".join(both)] = None
         if waits:
             order = "; ".join(f"{two} after {one} on {', '.join(things)}" for (one, two), things in sorted(waits.items()))
             verdict = f"❌ NOT {'disjoint' if shared else 'parallel'} — serialized: {order}"
@@ -178,7 +183,7 @@ def o_collisions(lines, i, env):
             "member write-targets": " / ".join(", ".join(map(output_text, output_entries(plain[number]))) for number in members),
             "intersection": ", ".join(map(code, shared.values())) or "∅",
             "reads from a layer-mate's output": "n/a" if len(members) == 1 else "; ".join(reads) or "∅",
-            "allocates from": "; ".join(f"{names[key]}, task{'s' if len(numbers) > 1 else ''} {_joined(numbers)})" for key, numbers in takers.items()) or "∅",
+            "allocates from": "; ".join(f"{names[key][1]} ({names[key][0]}, task{'s' if len(numbers) > 1 else ''} {_joined(numbers)})" for key, numbers in takers.items()) or "∅",
             "verdict": verdict})
     return filled_pair("Layers", lines, i, env, rows)
 

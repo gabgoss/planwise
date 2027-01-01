@@ -219,6 +219,7 @@ from install_check import (
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from markdown_parser import normalize_id
+from plan_copies import DoubleFolder
 from plan_decisions import (
     _ID_RE,
     BLOCK_SESSION_END,
@@ -2300,12 +2301,37 @@ def require_master(config: dict, state: dict) -> Path:
     return master
 
 
+@contextlib.contextmanager
+def double_folder_stop():
+    """A plan with two folders or two files for one number is a stop: only a person knows which one counts."""
+    try:
+        yield
+    except DoubleFolder as exc:
+        raise AutoRunStop(STOP_PLAN_AWAITING_USER, str(exc)) from exc
+
+
+@contextlib.contextmanager
+def stop_as_refusal(**extra):
+    """A stop as a refusal, for a call that writes nothing: --init has no run yet, and --resume only checks."""
+    try:
+        yield
+    except AutoRunStop as stop:
+        raise LoopExit(EXIT_USAGE, f"{stop.literal}: {stop.detail}", refusal=stop.literal, **extra) from stop
+
+
+def open_session_lines(config: dict, master: Path, held: HeldState | None = None) -> list[str]:
+    """`first_open_session` past the held sessions, with the stop for a double folder."""
+    with double_folder_stop():
+        return first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions if held else ()))
+
+
 def read_held(config: dict, master: Path) -> tuple[HeldState, list[str]]:
     """What the gates of the plan hold, and one line to print for each warning of that reading.
 
     A ledger that cannot be read raises, with exit code 2: it may hold a gate, so no caller goes on.
     """
-    held = held_state(master.parent, config)
+    with double_folder_stop():
+        held = held_state(master.parent, config)
     return held, list(held.warnings)
 
 
@@ -2328,8 +2354,10 @@ def parked_problem(master: Path, session: str, held: HeldState) -> tuple[str, li
     It can when no task can run or waits for one that can, and a gate holds an open task or the end
     of the session. `held.nodes` never holds a complete node.
     """
+    with double_folder_stop():
+        graph = load_graph(master.parent)
     try:
-        tasks = runnable_tasks(load_graph(master.parent), session, set(held.nodes))
+        tasks = runnable_tasks(graph, session, set(held.nodes))
     except KeyError:
         return f"the plan files hold no session {session}", [], []
     if tasks.runnable or tasks.waiting:
@@ -2401,8 +2429,9 @@ def cmd_init(args, config: dict) -> int:
                    f"(phase {state['phase']}); resume it with {resume_command(state)}")
         raise LoopExit(EXIT_USAGE, message, refusal=REFUSE_OPEN_RUN, run=state["run_id"],
                        state=state_text(path), resume=resume_command(state))
-    held, held_notes = read_held(config, master)
-    resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
+    with stop_as_refusal():
+        held, held_notes = read_held(config, master)
+        resolved = open_session_lines(config, master, held)
     head = first_line(resolved)
     if head.startswith("NEXT_HELD:"):
         report = ledger_report(config, master)
@@ -2586,11 +2615,12 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_ITEM_CAP, f"{state['counters']['items_filed']} items filed, cap "
                                              f"{state['caps']['max_items']}")
         if resuming:
+            open_session_lines(config, project_path(config, state["plan"]))  # two folders stop a resume too
             return resume_attempt(state, path, open_session, notes, decisions=decisions, config=config)
         master = require_master(config, state)
         held, plan_notes = read_held(config, master)
         open_gates = open_gate_ids(config, master)
-        resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
+        resolved = open_session_lines(config, master, held)
         head = first_line(resolved)
         plan_notes += resolved[1:]
         notes += plan_notes
@@ -2919,12 +2949,13 @@ def cmd_boundary(args, config: dict) -> int:
         # written or the loop was started would leave no record of them.
         try:
             master = require_master(config, state)
+            check_run_gates(config, state, path)  # a lost gate could end the plan and land its branch
+            held, plan_notes = read_held(config, master)
+            open_gates = open_gate_ids(config, master)
+            problem = parked_problem(master, session, held) if args.outcome == "PARKED" else None
         except AutoRunStop as stop:
+            stop.notes = plan_notes
             return refuse(state, path, "boundary", stop, config=config)
-        check_run_gates(config, state, path)  # a lost gate could end the plan and land its branch
-        held, plan_notes = read_held(config, master)
-        open_gates = open_gate_ids(config, master)
-        problem = parked_problem(master, session, held) if args.outcome == "PARKED" else None
         if problem is not None:
             message, runnable, waiting = problem
             return print_refusal(plan_notes, REFUSE_PARKED_CAN_RUN, message, runnable=runnable, waiting=waiting)
@@ -3091,7 +3122,7 @@ def cmd_boundary(args, config: dict) -> int:
             settled = True
             require_master(config, state)  # a file that vanished since the look above is no finished plan
             status = master_status(master)
-            resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
+            resolved = open_session_lines(config, master, held)
             next_line = first_line(resolved)
             plan_notes += resolved[1:]
             # Before every other reading: a plan with held work is never a finished one.
@@ -3200,8 +3231,9 @@ def cmd_resume(args, config: dict) -> int:
     reason = (state.get("stop") or {}).get("reason")
     # A plan file that is gone is no reason to refuse: the next --enter stops on it.
     if reason == STOP_PARKED_GATES and master.is_file():
-        held, notes = read_held(config, master)
-        resolved = first_open_session(master, Path(config["_project_root"]), held=frozenset(held.sessions))
+        with stop_as_refusal(run=run, state=state_text(path)):
+            held, notes = read_held(config, master)
+            resolved = open_session_lines(config, master, held)
         head = first_line(resolved)
         if head.startswith("NEXT_HELD:"):
             waiting, values = waiting_report(config, state)

@@ -87,6 +87,10 @@ KEEP: dict[tuple[str, str], str] = {
         "The text is a heading that the render still writes: the template gives its form, and the sprint gives its number.",
     ("tests/test_refusal_contract.py", ".question"):
         "The text is the attribute `question` of a refusal object, not the payload key that the answer step named.",
+    ("tests/test_plan_project_checks.py", ".question"):
+        "The text is the start of the attribute `questions` of a loaded check file, not the payload key that the answer step named.",
+    ("tests/test_plan_sample_runs.py", ".question"):
+        "The text is the start of the function name `question_failures`, not the payload key that the answer step named.",
     ("tests/test_upgrade_preflight.py", ".question"):
         "The text is the start of the function name `question_steps`, not the payload key that the answer step named.",
 }

@@ -304,8 +304,9 @@ def estimate_file_tokens(
     only when the blend priced at least one table byte, else None.
 
     `extra_bytes` is a projected addition. It prices at the fallback, because
-    the caller knows its size and not its shape. An unreadable file prices
-    `extra_bytes` alone.
+    the caller knows its size and not its shape. A negative value is a projected
+    cut, which takes table rows and other bytes by their shares of the file. An
+    unreadable file prices `extra_bytes` alone.
     """
     if content is None:
         content = content_class_for_path(path)
@@ -313,7 +314,7 @@ def estimate_file_tokens(
         size = os.path.getsize(path)
     except OSError:
         size = 0
-    total = size + max(0, extra_bytes)
+    total = max(0, size + extra_bytes)
     if content is not None:
         return estimate_tokens(total, model, content), content
     try:
@@ -321,6 +322,8 @@ def estimate_file_tokens(
             table = numeric_table_bytes(handle.read())
     except OSError:
         table = 0
+    if extra_bytes < 0 and size:
+        table = round(table * total / size)
     if table <= 0:
         return estimate_tokens(total, model, None), None
     table_tokens = math.ceil(table / bytes_per_token(model, "table-md"))
@@ -572,6 +575,9 @@ def classify_file(
     The token estimate includes `projected_added_bytes` so a currently-safe
     file that an edit will push past a gate is flagged pre-emptively
     (estimate the delta as added lines x that file's observed bytes/line).
+    A negative value is a cut that lands before the read. It lowers the tokens,
+    the bytes and, by the same share, the lines that the gates see. The fields
+    `bytes` and `lines` of the result stay the figures on disk.
 
     `cli_version` is the consuming project's verified Claude Code build
     (`read_verified_cli_version`); the classifier never discovers it. At or
@@ -607,14 +613,16 @@ def classify_file(
     except OSError:
         num_bytes = 0
     line_count = _count_lines(path)
-    gated_bytes = num_bytes + max(0, projected_added_bytes)
+    gated_bytes = max(0, num_bytes + projected_added_bytes)
+    gated_lines = (math.ceil(line_count * gated_bytes / num_bytes)
+                   if projected_added_bytes < 0 and num_bytes else line_count)
     tokens, content = estimate_file_tokens(
         path, model, content, extra_bytes=projected_added_bytes
     )
 
     cost = _cost_level(tokens, thresholds)
-    read = _read_level(gated_bytes, tokens, line_count, cli_version=cli_version)
-    gates = fired_read_gates(gated_bytes, tokens, line_count)
+    read = _read_level(gated_bytes, tokens, gated_lines, cli_version=cli_version)
+    gates = fired_read_gates(gated_bytes, tokens, gated_lines)
 
     level = _max_level(cost, read)
     # reason names whichever gate drove the final level; ties go to read because

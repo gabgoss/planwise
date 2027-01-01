@@ -7,6 +7,7 @@ second session of the sample spec, with its bodies file from the same bodies pro
 import copy
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -18,6 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 
 import plan_add_sessions
 import plan_build as pb
+import plan_checks
+import plan_owed
+import plan_typed_build as typed_build
 import scaffold_depends as sd
 import scaffold_plan as sp
 from test_plan_build import (
@@ -33,7 +37,16 @@ from test_plan_build import (
 from test_plan_fields import _git
 from test_render_rows import make_meta
 from test_script_fill_session_docs import KEYS_HEAD, plan_bodies, two_sprint_spec
-from test_typed_build import COPIES, SIGNOFF, Plan, built_line, lints
+from test_typed_build import (
+    ANSWERS,
+    COPIES,
+    RECORD,
+    SIGNOFF,
+    Plan,
+    built_line,
+    late_session,
+    lints,
+)
 
 MASTER = "QZX-Master-Plan.md"
 SPRINT = "Sprint-01-LedgerCore/QZX-S01-Sprint-Plan.md"
@@ -404,6 +417,14 @@ def test_add_sessions_keeps_the_dependencies_error_on_a_built_task_that_reads_an
     assert code == 1, out
 
 
+@pytest.mark.parametrize("found, named", [({"checks"}, "checks"), ({"dependencies", "checks"}, "dependencies and checks"), ({"estimates"}, None)])
+def test_a_finding_of_the_checks_names_the_status_to_change_too(tmp_path, found, named):
+    (tmp_path / MASTER).write_text("**Status:** READY_TO_EXECUTE\n", encoding="utf-8")
+    report = [(name, "finding" if name in found else "ok", "", []) for name in ("dependencies", "checks", "estimates")]
+    told = plan_add_sessions.status_notes(report, tmp_path, [MASTER])
+    assert len(told) == bool(named) and all(f"until the {named} finding is fixed." in line for line in told)
+
+
 def test_a_second_run_refuses_with_exists_and_writes_nothing(grown):
     grown.run("S01-02")
     before, manifest = grown.tree(), grown.build.manifest.read_bytes()
@@ -627,8 +648,8 @@ def test_each_command_accepts_a_plan_whose_task_has_started(tmp_path, capsys):
     notes = plan.root / "docs/index-notes.md"
     notes.write_text("# Notes\n\n## Keys\n\nKeys keep the file order.\n", encoding="utf-8")
     for run in (lambda: plan.run("keys"), lambda: plan.run("lint"), plan.add, lambda: plan.run("build", "--force")):
-        code, lines = run()
-        assert code in (0, 1) and lints(lines) == [], "\n".join(lines)
+        _code, lines = run()
+        assert not [line for line in lines if line.startswith("REFUSED")] and lints(lines) == [], "\n".join(lines)
         assert not (plan.bodies / "QZX-value-changes.jsonl").exists()
 
 
@@ -660,7 +681,176 @@ def test_an_added_session_of_version_2_owes_an_item_for_each_extra_heading(tmp_p
     assert plan.below() == before
 
 
+def of_mode(mode):
+    def change(plan):
+        for session in plan.spec["sprints"][0]["sessions"]:
+            session.update({"mode": mode, "mode_reason": "The owner of the ledger asked for it"} if mode == "DELEGATED" else {"mode": mode})
+    return change
+
+
+def checks_row(lines):
+    [row] = [line for line in lines if line.startswith("gate=checks ")]
+    return row
+
+
+def with_check(monkeypatch, moment, run, severity="ERROR"):
+    one = {"id": "probe", "versions": (1, 2), "moments": (moment,), "severity": severity, "run": run, "bad": {}, "good": {}}
+    monkeypatch.setattr(plan_checks, "CHECKS", (*plan_checks.CHECKS, one))
+
+
+def old_plan(tmp_path, capsys, *late):
+    """A built plan of version 1, and a spec and bodies with one more session of version 2 for each number of `late`."""
+    plan = Plan(tmp_path, capsys)
+    late_session(plan)
+    session, fields = plan.spec["sprints"][0]["sessions"].pop(), plan.files.pop("S01-03")
+    fields["tasks"][0].setdefault("answers", []).extend({"ask": ask, "about": "sprint[0].session[2].task[0]", "answer": answer}
+                                                        for ask, answer in (("left-open", "none"), ("absent-fields", "none holds")))
+    grown, plan.spec = plan.spec, make_spec()
+    plan.fill()
+    assert built_line(plan.run("build")[1]).startswith("built ")
+    plan.spec = grown
+    for number in late:
+        text = json.dumps(fields).replace("S01-03", f"S01-0{number}").replace("session[2]", f"session[{number - 1}]")
+        plan.files[f"S01-0{number}"] = json.loads(text)
+        plan.spec["sprints"][0]["sessions"].append({**session, "number": number, "name": f"WriteReport{number}"})
+    plan.fill({("S01-01-01", name) for name in "OW"})
+    return plan
+
+
+def add_to_old(plan, *names):
+    plan.store()
+    plan.capsys.readouterr()
+    flags = [part for name in names for part in ("--session", name)]
+    code = pb.main(["add-sessions", "--spec", str(plan.spec_path), "--bodies-dir", str(plan.bodies), "--out", str(plan.out),
+                    "--config", str(plan.config_path), "--skip-index", *flags])
+    return code, plan.capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize("kind", ["DIRECT", "DELEGATED", "meta"])
+def test_the_gate_reads_the_plan_documents_with_the_printed_rows(tmp_path, capsys, monkeypatch, kind):
+    plan = Typed(tmp_path, capsys, kind == "meta", None if kind == "meta" else of_mode(kind))
+    plan.answer()
+    before = plan.below()
+    code, lines = plan.add()
+    after = plan.below()
+    assert " status=ok " in checks_row(lines) and code == 1, "\n".join(lines)  # the total of the Sprint Plan on the disk is old
+    assert {rel: after[rel] for rel in before} == before
+    assert not [line for line in lines if "PLANNING" in line]
+
+
+def test_an_old_plan_takes_a_session_of_version_2_without_a_finding(tmp_path, capsys):
+    plan = old_plan(tmp_path, capsys, 3)
+    code, lines = add_to_old(plan, "S01-03")
+    assert code == 0 and checks_row(lines).endswith("error=0 warning=0 left_out=2"), "\n".join(lines)
+    [answer] = [json.loads(line)["answer"] for line in (plan.bodies / ANSWERS).read_text(encoding="utf-8").splitlines() if "left-open" in line]
+    assert answer == "none"
+
+
+def test_a_session_that_the_call_does_not_name_opens_nothing(tmp_path, capsys):
+    plan = old_plan(tmp_path, capsys, 3, 4)
+    del plan.files["S01-04"]["tasks"][0]["answers"][-2:]
+    (plan.bodies / "QZX-bodies-S01-04.md").unlink()
+    code, lines = add_to_old(plan, "S01-03")
+    assert code == 0 and not [line for line in lines if line.startswith("ASK: ")], "\n".join(lines)
+    assert checks_row(lines).endswith("error=0 warning=0 left_out=2")
+    assert not list(plan.out.glob("*/Session-04-*"))
+
+
+def test_an_open_question_of_a_named_session_is_printed_and_holds_the_exit_code(tmp_path, capsys):
+    plan = old_plan(tmp_path, capsys, 3)
+    plan.files["S01-03"]["tasks"][0]["answers"].pop()
+    code, lines = add_to_old(plan, "S01-03")
+    [ask] = [line for line in lines if line.startswith("ASK: ")]
+    assert code == 1 and ask.startswith("ASK: QZX-S01-03-01 absent-fields: ") and " status=ok " in checks_row(lines)
+    [note] = [line for line in lines if "the status reads READY_TO_EXECUTE" in line]
+    assert note.endswith("Fix: set it to PLANNING until each question of an ASK line has its answer.")
+
+
+def test_an_open_question_of_the_plan_is_printed_and_is_no_error(tmp_path, capsys, monkeypatch):
+    plan = old_plan(tmp_path, capsys, 3)
+    real = plan_owed.open_questions
+    monkeypatch.setattr(plan_owed, "open_questions", lambda *args: [plan_owed.Open("PLAN", "PLAN", "ASK: PLAN probe: Why?", True), *real(*args)])
+    code, lines = add_to_old(plan, "S01-03")
+    assert code == 1 and "ASK: PLAN probe: Why?" in lines and lints(lines) == []
+
+
+def test_an_error_of_the_new_session_shows_at_its_place(tmp_path, capsys, monkeypatch):
+    def run(own):
+        for one in own.sessions:
+            yield own.finding(f"broken {one.id}", session=one.id, file=own.tree.shown(one.copy), line=1)
+
+    with_check(monkeypatch, "build", run)
+    plan = Typed(tmp_path, capsys)
+    _code, lines = plan.add()
+    [error] = [line for line in lines if line.startswith("  ERROR ")]
+    assert error.startswith(f"  ERROR probe S01-02 planwise/Plans/OrchardLedger/{COPIES[1]}:1") and error.endswith("broken S01-02")
+    assert any("until the checks finding is fixed" in line for line in lines) == ("**Status:** READY_TO_EXECUTE" in plan.text(MASTER))
+
+
+@pytest.mark.parametrize("name, refused", [("S01-02", True), ("", True), ("S01-01", False)])
+def test_an_error_at_lint_stops_the_command_before_a_write(tmp_path, capsys, monkeypatch, name, refused):
+    plan = Typed(tmp_path, capsys)
+    plan.answer()
+    plan.store()
+    with_check(monkeypatch, "lint", lambda own: iter([own.finding("broken", session=name)]))
+    before = plan.tree()
+    code, lines = plan.add()
+    if refused:
+        assert code == 2 and len(lints(lines)) == 1 and lines[-1].startswith("REFUSED: 1 check error(s)") and plan.tree() == before
+    else:
+        assert lints(lines) == [] and any(line.startswith("added ") for line in lines), "\n".join(lines)
+
+
+def test_an_answer_whose_text_changed_stops_the_command(tmp_path, capsys):
+    plan = Typed(tmp_path, capsys)
+    plan.answer()
+    assert plan.run("lint")[0] == 0
+    plan.files["S01-02"]["tasks"][0]["steps"][0]["text"] += " Keep it short."
+    plan.store()
+    before = plan.tree()
+    code, lines = plan.add()
+    assert code == 2 and any("changed since the answer to" in line for line in lints(lines)) and plan.tree() == before, "\n".join(lines)
+
+
+def test_a_changed_value_of_a_built_session_is_recorded_once(tmp_path, capsys):
+    plan = Typed(tmp_path, capsys)
+    plan.spec["sprints"][0]["sessions"][0]["objective"] = "Read each row of the ledger"
+    _code, lines = plan.add()
+    assert any(line.startswith("added ") for line in lines), "\n".join(lines)
+    rows = (plan.bodies / RECORD).read_text(encoding="utf-8").splitlines()
+    assert ["S01-01.objective"] == [json.loads(row)["field"] for row in rows]
+    plan.run("build", "--force")
+    assert (plan.bodies / RECORD).read_text(encoding="utf-8").splitlines() == rows
+
+
+def test_a_record_that_cannot_be_written_stops_the_command(tmp_path, capsys, monkeypatch):
+    plan = Typed(tmp_path, capsys)
+    monkeypatch.setattr(typed_build, "record_changes", lambda *_args: ["no record"])
+    before = plan.below()
+    code, lines = plan.add()
+    assert code == 2 and lints(lines) == ["LINT: no record"] and plan.below() == before
+
+
 def test_an_added_session_without_a_version_is_refused_once_the_refusal_is_on(grown, monkeypatch):
     monkeypatch.setattr(pb, "REFUSE_MISSING_VERSION", True)
     code, out = grown.run("S01-02")
     assert code == 2 and "the session S01-02 is new in this plan" in out
+
+
+@pytest.mark.parametrize("meta", [False, True])
+@pytest.mark.parametrize("kind", ["session", "task"])
+def test_add_sessions_beside_an_old_folder_or_task_file_writes_nothing(tmp_path, capsys, kind, meta):
+    plan = Typed(tmp_path, capsys, meta)
+    session = (plan.top / COPIES[0]).parent
+    first = session if kind == "session" else next(session.glob("QZX-S01-01-01-*.md"))
+    old = first.with_name("Session-01-Zebra" if kind == "session" else first.name.replace("-Sonnet-", "-Opus-"))
+    shutil.copytree(first, old) if kind == "session" else shutil.copy2(first, old)
+    before = plan.below()
+    code, lines = plan.add()
+    assert code == 2 and lines[-1].startswith("REFUSED: ") and str(first) in lines[-1] and str(old) in lines[-1], "\n".join(lines)
+    assert f"{old} is not in the manifest" in lines[-1]
+    assert plan.below() == before and not (plan.bodies / RECORD).exists()
+    old.rename(tmp_path / "taken")
+    code, lines = plan.add()
+    assert any(line.startswith("added ") for line in lines), "\n".join(lines)
+    assert not [path for path in plan.top.rglob("*.md") if "{writeback:" in path.read_text(encoding="utf-8")]

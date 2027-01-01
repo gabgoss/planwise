@@ -16,6 +16,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -30,6 +32,10 @@ from test_plan_build import make_spec
 from test_plan_fields import Sample
 from test_plan_fields import _git as git
 from test_render_rows import render_2
+from test_spawn_prompt import (  # noqa: F401  -- pytest takes the fixtures `built` and `run` from here
+    built_fixture,
+    run_fixture,
+)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "templates"
 TODAY = "2026-11-23"
@@ -729,6 +735,171 @@ class TestFlagPathsRebased(CloseoutFixture):
         self.assertIn("changed: 0 file(s)", out)
 
 
+class TestAFlagIsOneRowWhateverFileExists(CloseoutFixture):
+    """The file that a flag names can come and go between two runs of the close."""
+
+    flags = (flag_row(1, "ALP-S01-01-02", "follow-up plan Beta", "see ../Missing.md and [b](../Other.md#x)."),
+             flag_row(2, "ALP-S01-01-02", "ALP-S02-01", "run `./tool.sh \\| ../Missing.md:4`"))
+
+    def rows(self):
+        texts = [self.text(path) for path in (self.master, self.sprint_plan2)]
+        return [line for text in texts for line in text.split("\n") if "ALP-S01-01-02" in line and "Missing.md" in line]
+
+    def run_twice(self, change):
+        code, out = self.apply()
+        self.assertEqual((code, len(self.rows())), (0, 2), out)
+        change()
+        code, out = self.apply()
+        self.assertEqual((code, len(self.rows())), (0, 2), "\n".join(self.rows()))
+
+    def test_a_file_that_comes_later_adds_no_row(self):
+        self.run_twice(lambda: (self.sprint1 / "Missing.md").write_text("x\n", encoding="utf-8"))
+        self.assertIn("(as written in ", self.rows()[0])
+        self.assertIn("../Missing.md", self.rows()[0])
+
+    def test_a_file_that_goes_adds_no_row(self):
+        path = self.sprint1 / "Missing.md"
+        path.write_text("x\n", encoding="utf-8")
+        self.run_twice(path.unlink)
+
+    def without_lists(self):
+        """The rows as a close of an older version wrote them."""
+        import re
+        for path in (self.master, self.sprint_plan2):
+            path.write_text(re.sub(r" \(as written in [^)]*\)", "", self.text(path)), encoding="utf-8")
+
+    def test_an_old_row_beside_a_new_one_is_told(self):
+        self.apply()
+        self.without_lists()
+        code, out = self.apply()
+        self.assertEqual((code, len(self.rows())), (0, 4), out)
+        self.assertEqual(out.count("with the same words, whose path names no folder"), 2)
+        again, out = self.apply()
+        self.assertEqual((again, len(self.rows())), (0, 4))
+        self.assertNotIn("with the same words", out)
+
+    def test_two_flags_whose_rows_read_alike_both_stay(self):
+        """One flag names the file of its own folder, which is absent. The row of the other one reads the same after the re-basing."""
+        (self.sprint1 / "x.md").write_text("x\n", encoding="utf-8")
+        there, _notes = closeout_session.rebase_paths("see ../Sprint-01-Build/x.md", self.sprint2, self.sprint1)
+        self.assertEqual(there, "see ./x.md")
+        here, _notes = closeout_session.rebase_paths("see ./x.md", self.sprint2, self.sprint1)
+        self.assertFalse(here.same(there, generated=False))
+        self.assertTrue(here.same(here, generated=False))
+        self.assertTrue(here.same("see ./x.md", generated=True))
+        self.assertFalse(here.same("see ./y.md", generated=True))
+        self.assertFalse(there.same(here, generated=False))
+
+
+class TestAnOldRowWithAPathThatNoRebasingWrites(TestAFlagIsOneRowWhateverFileExists):
+    """The path goes a way around. So an old row without a list is still the row of this flag."""
+
+    flags = (flag_row(1, "ALP-S01-01-02", "follow-up plan Beta", "see ./../Missing.md and [b](./x/../Other.md#x)."),
+             flag_row(2, "ALP-S01-01-02", "ALP-S02-01", "run `./../Missing.md:4`"))
+
+    def test_an_old_row_beside_a_new_one_is_told(self):
+        self.apply()
+        self.without_lists()
+        code, out = self.apply()
+        self.assertEqual((code, len(self.rows())), (0, 2), "\n".join([out, *self.rows()]))
+        self.assertNotIn("with the same words", out)
+
+
+class TestEachFormOfAFlagTextArrivesOnce(CloseoutFixture):
+    """The words of a flag can look like the words that the close writes, and the files that they name come and go."""
+
+    flags = ()
+
+    def forms(self):
+        own, other = self.session1.name, self.session2.name
+        below, beside = f"./{self.sprint1.name}/{own}/x.md", f"../{self.sprint1.name}/{own}/x.md"
+        return [
+            "no path at all",
+            "see ./x.md",
+            "see ../x.md",
+            "see ./x.md.",
+            "./x.md",
+            "see ./x.md and ./x.md",
+            "see ./x.md and ../x.md, then ./x.md",
+            "see ./x.md and ./y.md",
+            "see ./x.md:4 and ./x.md#part",
+            "see [x](./x.md#part).",
+            "see `./x.md`",
+            "see ./sub/",
+            "see ./../x.md",
+            "see ./sub/../x.md",
+            "see ../../x.md",
+            f"see {below}",
+            f"see {beside}",
+            f"see ./x.md (as written in {own}: ./x.md)",
+            f"see {below} (as written in {own}: {below})",
+            f"see {beside} (as written in {own}: {beside})",
+            f"see ./x.md (as written in {own}: none)",
+            f"see ./x.md (as written in {own}: ./x.md) (as written in {own}: ./x.md)",
+            f"see ./x.md (as written in {other}: ./x.md)",
+            f"see ./x.md (as written in {other}: ./x.md, ../y.md)",
+            f"see ./x.md (as written in {other}: ./x.md) and more",
+            f"see it (as written in {own}: ./x.md)",
+            f"see it (as written in {own}: none)",
+            f"see x.md (as written in {own}: x.md)",
+            "(as written in",
+            "see ./x.md (as written by Rowan)",
+            "run `./x.md | ../x.md`",
+            "run `a | b` on ./x.md | now",
+            "a path with a mark ./x+y(1).md and \\d+ $1 {x}",
+            "see ./x.md, ./x.md.bak; ./x",
+        ]
+
+    def files(self):
+        """The files that the forms name, as they count from the closing session."""
+        found = {Path(closeout_session.os.path.normpath(self.session1 / match.group(0).rstrip(".,;:").partition("#")[0].partition(":")[0]))
+                 for form in self.forms() for match in closeout_session._RELATIVE_PATH_RE.finditer(form)}
+        return sorted(found)
+
+    def put(self, here):
+        """Leave the files for whose number `here` is true, and no other one."""
+        for k, path in enumerate(self.files()):
+            is_folder = path.name == "sub"
+            if here(k) and not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.mkdir() if is_folder else path.write_text("x\n", encoding="utf-8", newline="\n")
+            elif not here(k) and path.exists():
+                path.rmdir() if is_folder else path.unlink()
+
+    def test_four_closes_give_one_row_for_each_form(self):
+        forms = self.forms()
+        self.assertGreaterEqual(len(forms), 25)
+        for consumer, target in (("follow-up plan Beta", self.master), ("ALP-S02-01", self.sprint_plan2), ("ALP-S01-02-01", self.orch2)):
+            self.write_recovery([flag_row(n, "ALP-S01-01-02", consumer, form.replace("|", "\\|")) for n, form in enumerate(forms, 1)])
+            for start in (True, False):
+                before = target.read_bytes()
+                for close, here in enumerate((start, not start, not start, start), 1):
+                    self.put(lambda _k, here=here: here)
+                    code, out = self.apply()
+                    self.assertEqual(code, 0, out)
+                    rows = [split_row_cells(line)[0] for line in self.text(target).split("\n") if "| ALP-S01-01-02 |" in line]
+                    self.assertEqual(rows, [str(n) for n in range(1, len(forms) + 1)], (consumer, start, close))
+                    self.assertNotIn("with the same words", out)
+                target.write_bytes(before)
+
+    def test_two_different_flags_under_one_number_give_two_rows(self):
+        """The number is the same, so only the words tell the flags apart. Two spellings of one path say the same, such as `./x.md` and `./sub/../x.md`."""
+        def meaning(form):
+            return closeout_session._RELATIVE_PATH_RE.sub(lambda m: closeout_session.os.path.normpath(m.group(0)).replace("\\", "/"), form)
+
+        cells = {}
+        for name, here in (("none", lambda _k: False), ("all", lambda _k: True), ("even", lambda k: k % 2 == 0), ("odd", lambda k: k % 2 == 1)):
+            self.put(here)
+            for target in (self.master, self.sprint_plan2, self.orch2):
+                for form in self.forms():
+                    cells.setdefault(target, []).append((form, closeout_session.rebase_paths(form, self.session1, target.parent)[0], name))
+        for target, written in cells.items():
+            for form, cell, state in written:
+                for other, held, before in written:
+                    if form == other or meaning(form) != meaning(other):
+                        self.assertEqual(cell.same(str(held), generated=False), form == other, (target.name, form, state, other, before, str(held)))
+
+
 class TestFlagBlockKeepsTheFileFooter(unittest.TestCase):
     """A rendered file ends with its footer. A flag section or row never lands below it."""
 
@@ -768,6 +939,63 @@ class TestFlagBlockKeepsTheFileFooter(unittest.TestCase):
         first, _ = self.add(self.text, SESSION, 1)
         self.assertEqual(self.add(first, SESSION, 1), (first, 0))
 
+    def generated(self, number, observation, routed=f"\u2705 ROUTED {TODAY} into `ALP-S01-02-01-Opus-Rows.md`", **other):
+        """The text with a generated block of the same source session, as the build writes it from the fields."""
+        cells = {"source": "ALP-S01-01-02", "consumer": "ALP-S01-02-01", "action": "Route it first.", **other}
+        columns = closeout_session._BLOCK_SHAPES["orchestration"][1]
+        rows = [closeout_session._row_text([str(number), cells["source"], cells["consumer"], observation, cells["action"], routed])]
+        block = "\n".join(["<!-- from: flags -->", f"### From {SESSION} \u2014 recorded {TODAY}", "", *closeout_session._table_lines(columns), *rows,
+                           "<!-- /from: flags -->"])
+        return self.text.replace(self.FOOTER, f"---\n\n## Pre-Known Cross-Task Coordination Flags\n\n{block}\n\n{self.FOOTER}")
+
+    def test_a_row_goes_below_a_generated_block_of_the_same_session(self):
+        text = self.generated(1, "The build wrote this.")
+        first, added = self.add(text, SESSION, 1)  # the build counts its rows by itself, so one number can stand for two flags
+        self.assertEqual(added, 1)
+        end = text.index("<!-- /from: flags -->") + len("<!-- /from: flags -->")
+        self.assertEqual(first[:end], text[:end])
+        self.assertIn(f"### From {SESSION} ", first[end:])
+        second, added = self.add(first, SESSION, 2)
+        self.assertEqual((added, second[:end], second.count(f"### From {SESSION} ")), (1, text[:end], 2))
+        self.assertTrue(second.endswith("| pending |\n\n" + self.FOOTER), second[-300:])
+        self.assertEqual(self.add(second, SESSION, 2), (second, 0))
+
+    def test_a_flag_that_the_generated_block_holds_already_is_not_added(self):
+        text = self.generated(1, "Keep the order.")
+        self.assertEqual(self.add(text, SESSION, 1), (text, 0))
+
+    def test_a_generated_row_of_another_flag_with_the_same_number_and_words_is_no_delivery(self):
+        for other in ({"source": "ALP-S01-02-01"}, {"consumer": "ALP-S01-02-02"}, {"action": "Use 41 and not the old count."}):
+            with self.subTest(other=other):
+                text = self.generated(1, "Keep the order.", **other)
+                out, added = self.add(text, SESSION, 1)
+                self.assertEqual(added, 1)
+                self.assertIn("| Route it first. | pending |", out[out.index("<!-- /from: flags -->"):])
+
+    def test_a_row_that_no_render_wrote_between_the_comments_is_no_delivery(self):
+        """The next render drops such a row, so the flag gets a row of its own below the block."""
+        text = self.generated(1, "Keep the order.", routed="pending")
+        out, added = self.add(text, SESSION, 1)
+        self.assertEqual(added, 1)
+        self.assertEqual(out[out.index("<!-- /from: flags -->"):].count("| Keep the order. |"), 1)
+        self.assertEqual(self.add(out, SESSION, 1), (out, 0))
+
+    def test_a_flag_with_other_words_under_a_number_of_the_block_is_added(self):
+        first, _ = self.add(self.text, SESSION, 1)
+        text = first.replace("| Keep the order. |", "| The count is 40. |").replace("| pending |", "| routed by hand |")
+        out, added = self.add(text, SESSION, 1)
+        self.assertEqual((added, out.count("| The count is 40. |"), out.count("| Keep the order. |")), (1, 1, 1))
+        self.assertEqual(self.add(out, SESSION, 1), (out, 0))
+
+    def test_a_pipe_in_a_cell_does_not_hide_a_flag(self):
+        heading, columns, before, intro = closeout_session._BLOCK_SHAPES["orchestration"]
+        row = ["1", "ALP-S01-01-02", "ALP-S01-02-01", "Keep `a | b`.", "Route it.", "pending"]
+
+        def add(text):
+            return closeout_session.upsert_flag_block(text, heading, columns, SESSION, TODAY, [row], before=before, intro=intro)
+        first, added = add(self.text)
+        self.assertEqual((added, add(first)), (1, (first, 0)))
+
     def _without_footer_and_divided(self, before_block):
         """The flagged text with its footer gone and `before_block` written above the session's block."""
         first, _ = self.add(self.text, SESSION, 1)
@@ -805,6 +1033,75 @@ def test_a_session_in_two_repositories_has_a_commit_row_for_each(tmp_path):
     lines, rows = closeout_session._section_table(text, "Session Commit Pin")
     assert [split_row_cells(line) for line in lines[rows[0]:rows[1]] if "---" not in line][-2:] == [
         ["the repository of this plan", "-", "not pushed", "-"], ["`vendor/press`", "-", "not pushed", "-"]]
+
+
+# ---- two folders or two task files for one number
+
+def second_place(run, kind):
+    """(the place of the plan, the old one that a new name left beside it)."""
+    session = run.task.parent
+    first = {"sprint": session.parent, "session": session, "other session": next(session.parent.glob("Session-02-*")), "task": run.task}[kind]
+    old = first.with_name(f"{first.name[:10]}-Zebra" if kind != "task" else first.name.replace("-Sonnet-", "-Haiku-"))
+    shutil.copy2(first, old) if kind == "task" else shutil.copytree(first, old)
+    return first, old
+
+
+def close(run, *words):
+    """(exit code, text) of a close-out of session 01."""
+    config = run.root / "planwise" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    if "plan_statuses" not in text:
+        config.write_text("plan_statuses:\n- NOT_STARTED\n- IN_PROGRESS\n- COMPLETE\n" + text, encoding="utf-8")
+    run.patch.setattr(sys, "argv", ["closeout_session.py", "--config", str(config), "--date", TODAY, *map(str, words)])
+    run.capsys.readouterr()
+    code = main()
+    return code, run.capsys.readouterr().out
+
+
+def plan_bytes(run):
+    return {path: path.read_bytes() for path in run.plan.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("apply", [(), ("--apply",)])
+@pytest.mark.parametrize("by_path", [False, True])
+@pytest.mark.parametrize("kind", ["sprint", "session", "other session", "task"])
+def test_a_close_beside_an_old_folder_or_task_file_writes_nothing(run, tmp_path, kind, by_path, apply):
+    first, old = second_place(run, kind)
+    places = [run.task.parent]
+    if by_path and kind in ("sprint", "session"):
+        places.append(old if kind == "session" else old / run.task.parent.name)
+    before = plan_bytes(run)
+    for place in places:
+        words = ("--orchestration", place / "QZX-S01-01-Orchestration.md") if by_path else ("--session", "QZX-S01-01")
+        code, out = close(run, *words, *apply)
+        assert code == 1 and out.startswith("REFUSED: ") and str(first) in out and str(old) in out and "take it out of the plan folder" in out
+        assert plan_bytes(run) == before
+    old.rename(tmp_path / "taken")
+    words = ("--orchestration", run.task.parent / "QZX-S01-01-Orchestration.md") if by_path else ("--session", "QZX-S01-01")
+    code, out = close(run, *words, *apply)
+    assert code == 0 and ("dry run: nothing written" in out) == (not apply), out
+    assert "**Session Status:** COMPLETE" in run.recovery.read_text(encoding="utf-8") or not apply
+
+
+@pytest.mark.parametrize("by_path", [False, True])
+@pytest.mark.parametrize("kept", ["none", "another session"])
+@pytest.mark.parametrize("number", [1, 2])
+def test_two_folders_of_version_1_close_as_they_did_before_the_check(run, by_path, kept, number):
+    """`kept` says which fields copy the plan still has. The session with the two folders has none."""
+    import closeout_session as script
+    folder = next(run.task.parent.parent.glob(f"Session-{number:02d}-*"))
+    for path in [*(run.plan.rglob("*-Fields.json") if kept == "none" else folder.glob("*-Fields.json"))]:
+        path.unlink()
+    shutil.copytree(folder, folder.with_name(f"Session-{number:02d}-Zebra"))
+    words = ("--orchestration", run.task.parent / "QZX-S01-01-Orchestration.md") if by_path else ("--session", "QZX-S01-01")
+    before, seen = plan_bytes(run), []
+    for check in (script.check_folders, lambda _plan_dir: None):
+        run.patch.setattr(script, "check_folders", check)
+        seen.append((*close(run, *words, "--apply"), plan_bytes(run)))
+        for path, data in before.items():
+            path.write_bytes(data)
+    assert seen[0] == seen[1] and "has 2 folders" not in seen[0][1]
+    assert (seen[0][0], "2 files named QZX-S01-01-Recovery.md" in seen[0][1]) == ((1, True) if number == 1 and not by_path else (0, False))
 
 
 if __name__ == "__main__":

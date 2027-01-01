@@ -15,6 +15,22 @@ is reported under its family name:
                   segment.
   review-finding  a review-finding citation, matched across line breaks.
 
+Two private families find what a public repository must not hold. They run only
+when ``--family`` names them, so a call without them reports the four above:
+
+  home-path       a user folder below ``<drive>:/Users``, ``/home`` or
+                  ``/Users``, with forward, backward or doubled backward
+                  slashes, or below ``/c/Users`` as Git Bash writes it.
+  user-name       the ``user.name`` and the local part of ``user.email`` that
+                  git gives in the folder of the first path, and the name of
+                  the system user. Each counts as a whole word in any letter
+                  case. The run reads them from the machine once. A name under
+                  4 characters is skipped, and a ``NOTE:`` line says so.
+
+A placeholder of ``PLACEHOLDER_NAMES`` never counts in either family. No output
+line holds a found name: a home-path hit prints the folder above the name, and
+a found name prints as ``<user>``, also inside a printed path or error.
+
 Generic placeholders never match: a brace-wrapped abbreviation, a
 brace-wrapped sprint number and an identifier prefix followed by a brace
 placeholder all hold a brace where every family needs a numeral or a capital.
@@ -43,8 +59,8 @@ is good when it is on disk or in the diff, so a deleted or renamed file
 counts. The file text is scanned, never the patch text, and a match is
 reported when any line it spans is an added line. ``--extra <regex>`` adds a
 pattern of the caller's own, reported under the family name ``extra``.
-``--family <name>`` limits the four built-in families. Both repeat and also
-work without ``--diff``. ``--expect-files <n>`` needs ``--diff`` and fails on
+``--family <name>`` limits the built-in families to the named ones, and is the
+only way to run a private family. Both repeat and also work without ``--diff``. ``--expect-files <n>`` needs ``--diff`` and fails on
 another count of changed files, a deleted, exempt, binary or non-file path
 (a gitlink or a folder) included. An ``--exempt`` zone may name the ``extra``
 family too, and an ``--extra`` pattern that matches whitespace alone is refused.
@@ -63,7 +79,11 @@ against a repository, so families other than plan-abbrev stay unclassified.
 Without ``--diff`` it reads files on disk, not a diff, so it reports
 pre-existing hits too. It sees no test-run tag unless an ``--extra`` pattern
 names it, and an expected zone count does not say which hit changed. It
-skips files that hold a NUL byte, and counts them in the summary.
+skips files that hold a NUL byte, and counts them in the summary. home-path
+sees no relative path, no folder behind a host name in a URL and no folder
+whose name starts with a sign, such as ``<name>`` or ``*``. It cannot tell a
+web address below ``/home/`` from a folder. user-name knows only the
+person at this machine, and no single word of a git name that has two.
 
 Rule enforced: ``references/artifact-self-containment.md`` §4 (the identifier
 families) and §4.3 (plan-structure names and the plans-index lookup).
@@ -76,9 +96,11 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import getpass
 import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
@@ -90,7 +112,77 @@ FAMILIES = (
     ("plan-abbrev", re.compile(r"\b[A-Z]{2,5}-(META-S[0-9]|Consolidated-Context|S[0-9]{2}-[0-9]{2}-)")),
     ("review-finding", re.compile(r"Finding[\s#-]*F?[0-9]|\b(closeout|pre-commit)\s+review\b")),
 )
-FAMILY_NAMES = tuple(name for name, _ in FAMILIES)
+# Names that stand for any user. They are compared with their letter case folded.
+PLACEHOLDER_NAMES = frozenset({
+    "<user>", "{user}", "$user", "%username%", "user", "username", "you", "me", "name", "runner", "root", "admin",
+    "administrator", "ubuntu", "public", "default", "shared",
+})
+HIDDEN_NAME = "<user>"
+MIN_NAME_LENGTH = 4
+# A root starts a path: "docs/home/x" and "example.com/home/x" are no user folder, and "file:///home/<name>" is one.
+_PATH_START = r"(?<![\w.~}%*)\]/\\])"
+_SEPARATOR = r"(?:\\*/+|\\+)"
+# Behind a forward slash only a forward slash separates, so the "\n" of the source text "/home/\n" starts no name.
+HOME_ROOT = (
+    rf"(?:(?:(?<![A-Za-z0-9])[A-Za-z]:|{_PATH_START}(?:/mnt|/cygdrive)?/[A-Za-z]){_SEPARATOR}(?i:users){_SEPARATOR}"
+    rf"|(?:(?<=://)|{_PATH_START})\\*/(?:home|Users)\\*/+"
+    rf"|{_PATH_START}\\{{1,2}}(?:home|Users){_SEPARATOR}"
+    rf"|{_PATH_START}(?:\\{{2,4}}|//)(?i:wsl(?:\$|\.localhost)){_SEPARATOR}[^/\\\r\n]+{_SEPARATOR}home{_SEPARATOR})"  # a Linux folder as Windows sees it
+)
+_PLACEHOLDER_WORDS = "|".join(sorted(name for name in PLACEHOLDER_NAMES if name.isalpha()))
+# The match ends before the name, so a hit never carries it.
+HOME_PATTERN = re.compile(rf"{HOME_ROOT}(?=\w)(?!(?i:{_PLACEHOLDER_WORDS})(?![.+\-]*\w))")
+HOME_FOLDER = re.compile(rf"({HOME_ROOT})[^/\\\r\n]+")
+
+
+class MachineNames:
+    """The names of the git user and the system user, in the place of a compiled pattern.
+
+    ``finditer`` reads the names on its first call. ``load`` reads them again for a given folder.
+    """
+
+    def __init__(self):
+        self._counted: re.Pattern | None = None
+        self._hidden: re.Pattern | None = None
+        self._loaded = False
+        self.note = ""
+
+    def load(self, folder: Path) -> None:
+        """Read the names once, with git started in ``folder``, and set ``note`` for a short or missing name."""
+        local, _at, domain = git_value(folder, "user.email").partition("@")
+        # The private address of GitHub is `<number>+<handle>`. Elsewhere the text behind the plus is a tag.
+        handle = local.partition("+")[2 if domain == "users.noreply.github.com" and "+" in local else 0]
+        found = {git_value(folder, "user.name"), local, handle, system_user()}
+        names = {unicodedata.normalize("NFC", " ".join(name.split())) for name in found}
+        names = {name for name in names if re.search(r"\w", name) and name.casefold() not in PLACEHOLDER_NAMES}
+        counted = {name for name in names if len(name) >= MIN_NAME_LENGTH}
+        self._counted = name_pattern(counted)
+        # A single letter identifies nobody, and hiding it would garble the printed paths.
+        self._hidden = name_pattern({name for name in names if len(name) > 1})
+        self.note = ""
+        if counted != names:
+            self.note = f"NOTE: user-name skips a name of this machine under {MIN_NAME_LENGTH} characters"
+        elif not names:
+            self.note = "NOTE: user-name has no name to search for: git and the system give none or a placeholder"
+        self._loaded = True
+
+    def finditer(self, text: str):
+        """Return an iterator over the matches of the names in ``text``."""
+        if not self._loaded:
+            self.load(Path.cwd())
+        return self._counted.finditer(text) if self._counted else iter(())
+
+    def hide(self, text: str) -> str:
+        """Return ``text`` with each name of the machine replaced, the short ones included."""
+        return self._hidden.sub(HIDDEN_NAME, text) if self._hidden else text
+
+
+MACHINE_NAMES = MachineNames()
+HOME_FAMILY = "home-path"
+USER_FAMILY = "user-name"
+# The families that run only when a caller names them. scan_text takes this constant as its ``families``.
+PRIVATE_FAMILIES = ((HOME_FAMILY, HOME_PATTERN), (USER_FAMILY, MACHINE_NAMES))
+FAMILY_NAMES = tuple(name for name, _ in (*FAMILIES, *PRIVATE_FAMILIES))
 EXTRA_FAMILY = "extra"
 WHITESPACE_SAMPLE = " \t\r\n" * 8
 CLASSES = ("leak", "sample", "candidate")
@@ -143,7 +235,8 @@ def scan_text(text: str, families=FAMILIES, extras=()) -> list[tuple[int, str, s
     """Return sorted, de-duplicated ``(line, family, token, last_line)`` hits for one file's text.
 
     The span of a match is measured without its leading and trailing whitespace, so a pattern that
-    takes the line break before its name never moves the hit to the line above.
+    takes the line break before its name never moves the hit to the line above. ``PRIVATE_FAMILIES``
+    is a valid ``families`` too, and the token of its hits never holds the found name.
     """
     seen: set[tuple[int, str, str, int]] = set()
     patterns = [*families, *((EXTRA_FAMILY, pattern) for pattern in extras)]
@@ -158,7 +251,7 @@ def scan_text(text: str, families=FAMILIES, extras=()) -> list[tuple[int, str, s
                 continue
             line = text.count("\n", 0, start) + 1
             last = text.count("\n", 0, end - 1) + 1
-            token = " ".join(match.group(0).split())
+            token = HIDDEN_NAME if family == USER_FAMILY else " ".join(match.group(0).split())
             seen.add((line, family, token, last))
     return sorted(seen)
 
@@ -218,6 +311,32 @@ def run_git(root: Path, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(command, cwd=root, capture_output=True, env=git_env(), check=False)
     except OSError as exc:
         raise UsageError(f"cannot run git: {exc}") from exc
+
+
+def git_value(folder: Path, key: str) -> str:
+    """Return the value that git gives for ``key`` in ``folder``, or an empty text without git or a value."""
+    try:
+        done = run_git(folder, "config", "--get", key)
+    except UsageError:
+        return ""
+    return done.stdout.decode("utf-8", errors="replace").strip() if done.returncode == 0 else ""
+
+
+def system_user() -> str:
+    """Return the name of the system user, or an empty text when the system gives none."""
+    try:
+        return getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        return ""
+
+
+def name_pattern(names: set[str]) -> re.Pattern | None:
+    """Return a pattern that finds each name as a whole word in any letter case, or None without a name."""
+    forms = {form for name in names for form in (name, unicodedata.normalize("NFD", name))}
+    if not forms:
+        return None
+    words = (r"\s+".join(map(re.escape, form.split())) for form in sorted(forms, key=lambda form: (-len(form), form)))
+    return re.compile(rf"(?<!\w)(?:{'|'.join(words)})(?!\w)", re.IGNORECASE)
 
 
 def nearest_folder(path: Path) -> Path:
@@ -355,7 +474,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--diff", metavar="BASE", help="read only the lines added since the merge base of BASE and HEAD")
     parser.add_argument("--extra", action="append", default=[], help="extra pattern, reported as the extra family; repeatable")
-    parser.add_argument("--family", action="append", default=[], help="limit the built-in families to this one; repeatable")
+    parser.add_argument(
+        "--family",
+        action="append",
+        default=[],
+        help="limit the built-in families to this one; repeatable. "
+        "home-path and user-name run only when named here",
+    )
     parser.add_argument("--expect-files", type=int, metavar="N", help="with --diff, fail unless N files changed")
     return parser
 
@@ -371,6 +496,7 @@ def prepare(args: argparse.Namespace):
         if name not in FAMILY_NAMES:
             raise UsageError(f"unknown family: {name}")
     families = tuple(entry for entry in FAMILIES if not args.family or entry[0] in args.family)
+    families += tuple(entry for entry in PRIVATE_FAMILIES if entry[0] in args.family)
     extras = []
     for raw in args.extra:
         try:
@@ -392,9 +518,20 @@ def prepare(args: argparse.Namespace):
     return zones, families, tuple(extras), abbrevs
 
 
+def hider(named: list[str], targets: list[Path]):
+    """Return the function that takes a user's name out of a printed text. Without a private family it changes nothing."""
+    if HOME_FAMILY not in named and USER_FAMILY not in named:
+        return str
+    if USER_FAMILY not in named:
+        return lambda text: HOME_FOLDER.sub(rf"\g<1>{HIDDEN_NAME}", text)
+    MACHINE_NAMES.load(nearest_folder(targets[0]))
+    return lambda text: MACHINE_NAMES.hide(HOME_FOLDER.sub(rf"\g<1>{HIDDEN_NAME}", text))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     targets = [Path(raw) for raw in args.paths]
+    hide = hider(args.family, targets)
     try:
         zones, families, extras, abbrevs = prepare(args)
         if args.diff is None:
@@ -407,8 +544,10 @@ def main(argv: list[str] | None = None) -> int:
             plan = plan_diff(args.diff, targets)
             work = plan.reads
     except UsageError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(hide(f"error: {exc}"), file=sys.stderr)
         return 2
+    if USER_FAMILY in args.family and MACHINE_NAMES.note:
+        print(MACHINE_NAMES.note)
     names = tuple(name for name, _ in families) + ((EXTRA_FAMILY,) if extras else ())
     zone_seen = [{name: set() for name in ((zone.family,) if zone.family else names)} for zone in zones]
     outside_seen: dict[str, set[tuple[Path, int]]] = {name: set() for name in names}
@@ -416,12 +555,12 @@ def main(argv: list[str] | None = None) -> int:
     scanned = skipped = 0
     if plan is not None:
         short = plan.merge_base[:12]
-        print(f"diff {args.diff} (merge base {short}): {len(plan.changed)} files changed, {plan.added_lines} added lines read")
+        print(f"diff {hide(args.diff)} (merge base {short}): {len(plan.changed)} files changed, {plan.added_lines} added lines read")
     for path, added in work:
         try:
             data = path.read_bytes()
         except OSError as exc:
-            print(f"error: unreadable path: {exc}", file=sys.stderr)
+            print(hide(f"error: unreadable path: {exc}"), file=sys.stderr)
             return 2
         if b"\0" in data:
             skipped += 1
@@ -439,10 +578,10 @@ def main(argv: list[str] | None = None) -> int:
             outside_seen[family].add((resolved, line))
             verdict = classify(family, token, abbrevs)
             class_counts[verdict] += 1
-            print(f"{shown(path)}:{line}: [{family}] {verdict}: {token}")
+            print(f"{hide(shown(path))}:{line}: [{family}] {verdict}: {hide(token)}")
     wrong_zone = False
     for position, zone in enumerate(zones):
-        label = zone.label
+        label = hide(zone.label)
         counts = {name: len(seen) for name, seen in zone_seen[position].items()}
         detail = " ".join(f"{name}={counts[name]}" for name in counts)
         print(f"zone {label}: {detail} total={sum(counts.values())}")

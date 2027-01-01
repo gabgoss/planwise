@@ -94,6 +94,15 @@ def test_the_answer_none_holds_opens_again_when_the_list_has_grown(project):
     assert asked(spec(), "absent-fields", CONFIG) == {}, "a shorter list opens nothing"
 
 
+def test_a_stored_answer_with_a_line_separator_is_still_read(project):
+    add_file("plans/Plan-Build/Ledger/none.txt", "")
+    task = answered(THREE_RUNS, "absent-fields", "task", "none holds")
+    path = sp.store_answers(plan(tasks=[task], **PLACES), "plans/Plan-Build/Ledger", project_root=".", config=CONFIG)
+    path.write_bytes(json.dumps({**json.loads(path.read_bytes()), "reason": "a\u2028b"}, ensure_ascii=False).encode() + b"\n")
+    missing = asked(plan(tasks=[{**task, **output("docs/rows.md", "edit")}], **PLACES), "absent-fields", CONFIG)[FIRST].missing[0]
+    assert "outputs[0].section" in missing and "times" not in missing
+
+
 def test_a_task_at_another_place_keeps_the_list_of_its_own_answer(project):
     """The first line belongs to a task with another list, which stood where the second task stands today."""
     folder = "plans/Plan-Build/Ledger"
@@ -358,6 +367,21 @@ def test_a_decision_that_settles_a_point_which_the_plan_still_calls_open_owes_fa
     assert "yes" in asked(spec(dict(question, answer="yes")), "fact-moved", CONFIG)[about].seen
 
 
+def test_a_generated_pair_of_a_plan_file_is_no_paragraph(project, tmp_path):
+    pair = "<!-- from: criteria -->\n- [ ] D12: Keep the old rows.\n\n- [ ] D12: Twice.\n<!-- /from: criteria -->"
+
+    def spec(statement):
+        return plan(item("D12", statement, kind="decision"), tasks=[step()], **PLACES)
+
+    built(spec("Keep the old rows."), tmp_path)
+    for end in ("\n", "\r\n"):
+        add_file("plans/Ledger/LDG-Master-Plan.md", f"# Plan\n\n{pair}\n".replace("\n", end))
+        assert asked(spec("Drop the old rows."), "fact-moved", CONFIG) == {}
+    add_file("plans/Ledger/LDG-Master-Plan.md", f"# Plan\n\nD12 ends it.\n\n{pair}\n")
+    (about,) = asked(spec("Drop the old rows."), "fact-moved", CONFIG)
+    assert "D12 ends it." in about
+
+
 def test_a_paragraph_shares_a_path_or_a_name_with_a_moved_item(project, tmp_path):
     add_file("plans/Plan-Build/Ledger/LDG-notes.md", "Look at `load_rows` first.\n\nThe file docs/rows.md is old.\n\nD120 is far.\n\nNothing here.\n")
     built(plan(tasks=[step()], **PLACES), tmp_path)
@@ -565,6 +589,19 @@ def test_the_records_of_the_project_are_no_roster(project):
     add_file("plans/Old/OLD-Master-Plan.md", "tools/one.py and tools/two.py\n")
     assert owes("roster", output("tools/three.py"))
     assert owes("roster", output("tools/three.py"), config=CONFIG) == {}
+
+
+@pytest.mark.parametrize("name", ["fields-S01-01.json", "build-spec.json", "bodies-S01-01.md", "answers.jsonl"])
+def test_the_input_files_of_the_plan_itself_are_no_roster(project, name):
+    for tool in ("one", "two"):
+        add_file(f"tools/{tool}.py", "x = 1\n")
+    abbrev = plan()["abbrev"]
+    add_file(f"work/{abbrev}-{name}", "tools/one.py and tools/two.py\n")
+    add_file("work/spec.json", "tools/one.py and tools/two.py\n")
+    assert owes("roster", output("tools/three.py")) == {}
+    add_file(f"{abbrev}-{name}", "tools/one.py and tools/two.py\n")
+    add_file("README.md", "tools/one.py and tools/two.py\n")
+    assert "of tools/: README.md." in next(iter(owes("roster", output("tools/three.py")).values())).words, "the folder of the project holds more than the plan"
 
 
 # --- The registry ---

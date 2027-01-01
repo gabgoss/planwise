@@ -185,6 +185,24 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`. A file writte
      Omit the section otherwise. The Gate cell holds the gate id from the Orchestration table.
      Record the user's answer verbatim in the Answer cell. -->
 
+<!-- In a plan of version 2, `scripts/spawn_approval.py` reads the cells Answer, Rationale and Approved Caps whole.
+     Each word that it cannot read stops the task, and its message gives the words to write.
+     Answer: one allowed answer, and behind it only caps such as `yes, at most 3 USD per launch and 5 USD in total`.
+     When the user says more, ask again until one allowed answer says it.
+     Approved Caps: each step behind the gate, of every task, as the user saw it at the gate. An example is
+     `ABC-S01-01-01 step 2, paid, the press service [check 4f2a9c]: 3 USD per launch, 5 USD in total`, with `; ` between two
+     steps and `no cost` for a step that costs nothing. While the gate is open, `spawn_prompt.py` prints the whole cell.
+     Copy it, and compute nothing by hand. It shows `_` for a character that a table cannot hold.
+     The word behind `check` stands for the whole task file, the fields of the task and its recorded values. Only the marks of
+     the boxes, the size figures of the write-back and the costs stay out of it. So each other change of the task file needs a
+     new approval, and so does a new recorded value. A target without a recorded value cannot be approved.
+     A `-` is refused while a step waits for the gate. A step or a target that the cell does not name has no approval.
+     A typed cost above the cell stops the task, and so does a total of all tasks above the approved one.
+     A new answer gets a new row below the last one, in the same table, and the last row of a gate decides.
+     This section holds only this text and the rows of the two tables. Any other line stops the task: a comment, a note,
+     a heading, a fence, a row whose cell Gate is no gate of the session, and a date with other words.
+     No other table of this file names the gate. A row that only notes the wait holds `GATE_PENDING: {gate}` and no other word. -->
+
 <!-- from: gates -->
 | Gate | Status | Date Asked | Answer | Approved Caps |
 |------|--------|------------|--------|---------------|
@@ -198,6 +216,8 @@ One row per question the gate asks. Write each row to this file as soon as the u
 | {run:gate_question_id} | {run:gate_question} | {the user's answer, verbatim, or `DEFERRED` or `no answer`} | {run:gate_answerer} | {run:gate_answered_date} | {run:gate_reason} |
 
 The gate row's Answer reads `pending` until the user answers, or "see the question rows below" when the gate asks several questions. Answered By names the person who answered, never the agent, and reads `n/a` for a `no answer` row. Rationale reads "none given" when the user gave no reason. A gate that an auto run parked stays `OPEN`, and its Answer reads `pending, parked as D3` until the user answers. Whoever writes the answer then sets the Status, before the record is marked as applied. The Status is `RATIFIED` when the answer allows the work, and `REJECTED` when it refuses the gate. The Allowed Answers cell of the Orchestration row says which answers refuse it. A gate that the ledger holds as `rejected` always gives `REJECTED`.
+
+- <!-- REQUIRED when: spec version is 2 --> Write `the user` in the cell Answered By, and no name. A script reads this cell, and each other word stops the task.
 
 *Status is `OPEN` from the time the gate is asked until every question row holds a substantive answer from the user, so `OPEN` is also the status of a gate in progress. It then becomes `RATIFIED` or `REJECTED`. `DEFERRED` and `no answer` are not answers. A gate with a question that reads either one stays `OPEN` and never reads `RATIFIED`.*
 

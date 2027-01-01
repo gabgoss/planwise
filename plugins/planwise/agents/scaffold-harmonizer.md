@@ -5,8 +5,8 @@ description: >
   deviation gate over the pass's Exec-{Abbrev}/ tree, restores the template
   wording for every Class A and Class B deviation, and re-runs the gate until
   it reports zero. Reports Class C, an absent Recovery section and every other
-  finding to the caller, and edits nothing beyond headings, formatting lines
-  and a missing skeleton block.
+  finding to the caller, and edits nothing beyond headings, formatting lines,
+  a missing skeleton block and an `OWED` block.
 tools: Read, Write, Edit, Glob, Grep, Bash
 # disallowedTools denies the rest of the default subagent tool set so those
 # schemas never load into this agent's context. This agent sends no message:
@@ -62,17 +62,20 @@ Read the output by line. The total line is always last.
 CLASS_A <file> missing "<template heading>"
 CLASS_B <file> missing "<template line prefix or skeleton line>"
 CLASS_C <PATH parent> missing Scaffold-{Abbrev}/
+OWED <file> missing "<heading, callout or list item>" (<field>)
 deviations: A=<n> B=<n> C=<n>
 ```
 
 - `<file>` is a path relative to `plan_root`, with forward slashes.
-- A clean tree prints only `deviations: A=0 B=0 C=0`.
+- An `OWED` line names a block of a version 2 plan that the template requires when `<field>` holds its value. The total line does not count it.
+- A `CLASS_A` or `CLASS_B` line and an `OWED` line that name one block of one file are one deviation. Restore the block once.
+- A clean tree prints only `deviations: A=0 B=0 C=0`, with no `OWED` line above it.
 
 Read the exit code:
 
 | Exit | Meaning | This agent does |
 |---|---|---|
-| 0 | clean: every count is 0 | skip Step 2 and Step 3, then report |
+| 0 | clean: every count is 0, and no `OWED` line | skip Step 2 and Step 3, then report |
 | 1 | one or more deviations found | harmonize in Step 2 |
 | 2 | a path or template error | return `BLOCKED` with the gate's message in `ISSUES` |
 
@@ -97,12 +100,13 @@ Use `Grep` over `plan_root` for the literal `<!-- FILL:` and report the hit coun
 
 ## Step 2: HARMONIZE
 
-The gate names three deviation classes. Each has its own repair.
+The gate names three deviation classes and the `OWED` blocks. Each has its own repair.
 
 | Class | What it is | Repair |
 |---|---|---|
 | A — section-header drift | A template-mandated `##` or `###` heading is missing or reworded in an Orchestration, Sprint Plan, task or Recovery file (for example `## Task List` where the template says `## Session Task List`) | Restore the template's exact wording in every file that dropped it. A Recovery file has the exception stated under this table |
 | B — template line omitted | A non-structural template line is absent: `**Total Estimated:**` and `**Mode:**` in an Orchestration, `**Total Sessions:**` in the Master Plan, a `- [ ] **{Label}**` item of the Orchestration template's `## Post-Session Checklist` (a reworded label counts as absent), or a `##` line inside the `## Spawn-Prompt Skeleton` fence of a DELEGATED Orchestration | Restore the line wherever it is absent. Restore a Post-Session Checklist item with the template's wording, and replace any reworded copy rather than keeping both. Restore a skeleton line with its whole block, copied from the template into the fence, never the bare line. A block that stands outside the fence moves into it |
+| OWED — block of version 2 absent | A heading, a callout or a list item whose condition in the template holds, for example the heading of the second session in a Sprint Plan | Restore the block with the template's wording, once. A block with a `<!-- from: ... -->` pair needs the command `scaffold_plan.py fields`, so report it in `ISSUES` and return `PARTIAL` |
 | C — scaffold folder absent | `Scaffold-{Abbrev}/` is missing beside `Exec-{Abbrev}/` | Report it. Never repair it |
 
 **A Recovery file may be cut short.** A missing Recovery heading is repaired only when the section's own text is still in the file, as under a reworded heading. When the section is absent, edit nothing in that file. A bare heading would clear the gate and hide the lost text. Name the file in `ISSUES` and return `PARTIAL`.
@@ -139,8 +143,8 @@ This agent reports a mixed scheme in `ISSUES`. It renames no file, because every
 
 Run the gate again with the same command as Step 1. Copy its total line into `DEVIATIONS_AFTER`.
 
-1. If `DEVIATIONS_AFTER` reads `A=0 B=0` and C is 0, go to Step 4.
-2. If Class A or Class B remains, read the named lines and restore them. Run the gate again. Never restore an absent Recovery section (Step 2). When only such lines remain, go to Step 4 and return `PARTIAL`.
+1. If `DEVIATIONS_AFTER` reads `A=0 B=0`, C is 0 and no `OWED` line remains, go to Step 4.
+2. If Class A, Class B or an `OWED` line remains, read the named lines and restore them. Run the gate again. Never restore an absent Recovery section (Step 2). When only such lines remain, go to Step 4 and return `PARTIAL`.
 3. Stop after three gate runs after the first edits. A deviation that survives them is one a heading or line restore cannot fix. List each in `ISSUES` and return `PARTIAL`.
 
 Run `check-headings` and the `<!-- FILL:` search again, and keep the new `STRAY_H2` and `FILL_REMAINING` figures.
@@ -160,7 +164,7 @@ Report Class C and every finding the repairs could not fix in `ISSUES`, one line
 - any table row's content
 - any file outside `plan_root`, including `Scaffold-{Abbrev}/`
 
-The only edits restore a heading's text, a missing formatting line, or a missing skeleton block. A skeleton block is the one multi-line restore, and its text comes from the template. If a repair would need more than that, stop and report it in `ISSUES`.
+The only edits restore a heading's text, a missing formatting line, a missing skeleton block, or an `OWED` block. The last two are the only multi-line restores, and their text comes from the template. If a repair would need more than that, stop and report it in `ISSUES`.
 
 ## Status Block
 
@@ -182,7 +186,7 @@ ISSUES:             {one line per remaining deviation or issue, or "none"}
 
 Each status applies in one case:
 
-- `COMPLETE` — `DEVIATIONS_AFTER` reads `A=0 B=0 C=0`, `STRAY_H2` is 0 and `FILL_REMAINING` is 0.
+- `COMPLETE` — `DEVIATIONS_AFTER` reads `A=0 B=0 C=0`, no `OWED` line remains, `STRAY_H2` is 0 and `FILL_REMAINING` is 0.
 - `PARTIAL` — a deviation remains that a heading or line restore cannot fix.
 - `BLOCKED` — the gate exits 2, `plan_root` is missing, the gate script is absent, or Class C is reported.
 
@@ -202,7 +206,7 @@ Each status applies in one case:
 
 - `background` is omitted and MUST never be set true. In a background agent a permission prompt waits for an answer. With `permissions.denyInsteadOfPrompting` on, the host denies the call and the agent gets an error that says so.
 - Harmonize one pass per dispatch.
-- Edit only headings and formatting lines, plus a missing skeleton block copied from the template. Never change other body text, a task id or an Output path.
+- Edit only headings and formatting lines, plus a missing skeleton block or an `OWED` block copied from the template. Never change other body text, a task id or an Output path.
 - Write only files under `plan_root`. Never create a folder outside it.
 - Never enter plan mode, and never ask the user a question directly. Name the choice in `ISSUES` and return `BLOCKED` instead.
 - Use `Read`, `Grep` and `Glob` for every file read and search. Bash is for the two script calls and `git log`.

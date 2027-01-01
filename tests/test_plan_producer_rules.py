@@ -611,6 +611,22 @@ def test_each_form_of_growth_becomes_a_number(sample, adds, number, source):
     assert found["adds_bytes"] == number and (found.get("size_from", "").startswith(source) if source else "size_from" not in found)
 
 
+@pytest.mark.parametrize(("typed", "marked"), [
+    ({"adds_bytes": "20 lines"}, True), ({"adds_bytes": "20 lines like docs/orchard-guide.md"}, True), ({"adds_bytes": "0.5 x reads"}, True), ({"adds_bytes": "20 lines", "size_from": "docs/orchard-guide.md"}, True),
+    ({"adds_bytes": 0}, False), ({"adds_bytes": 1000, "size_from": "docs/orchard-guide.md"}, False), ({"adds_bytes": 1000, "size_from": f"20 lines x 50 bytes, the mean line of {NOTES}"}, False)])
+def test_a_computed_size_carries_what_the_author_typed(sample, typed, marked):
+    """The mark says that the build wrote the number. The wording of `size_from` says nothing, because an author can type the same words."""
+    for name in (NOTES, "docs/orchard-guide.md"):
+        (sample.root / name).write_bytes((b"x" * 49 + b"\n") * 20)
+    out = sample.index["outputs"][0]
+    del out["size_from"]
+    out.update(typed)
+    found = sample.tasks()[1]["outputs"][0]
+    assert isinstance(found["adds_bytes"], int) and found.get("typed_growth") == (typed if marked else None)
+    out["typed_growth"] = {"adds_bytes": "20 lines"}
+    assert any("outputs[0]" in error and "the build computes the key 'typed_growth'. Remove it" in error for error in sample.load()[1])
+
+
 def test_the_lines_of_a_file_that_an_earlier_task_creates_have_the_mean_of_its_source(sample):
     (sample.root / "docs" / "orchard-guide.md").write_bytes((b"y" * 24 + b"\n") * 20)
     sample.task["outputs"][1].update(adds_bytes=5000, size_from="docs/orchard-guide.md")

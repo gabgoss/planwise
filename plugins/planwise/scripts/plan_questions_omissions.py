@@ -258,7 +258,7 @@ def _stored_fields(subject: Subject, about: str, answer: str) -> set[str] | None
     """The fields that this answer was given for, or None when no build stored it. `store_answers` writes the evidence of each answer."""
     folder = _build_folder(subject)
     found, own = None, _task_names(subject.spec, about)
-    for line in (subject.text(f"{folder}/{subject.spec.get('abbrev')}-answers.jsonl") or "").splitlines() if folder else ():
+    for line in (subject.text(f"{folder}/{subject.spec.get('abbrev')}-answers.jsonl") or "").split("\n") if folder else ():
         try:
             row = json.loads(line)
         except ValueError:
@@ -494,6 +494,9 @@ def _moved_items(subject: Subject, copies: dict[str, dict]) -> list[tuple[dict, 
     return found
 
 
+_PAIR = re.compile(r"^<!-- from: (\S+) -->\r?\n.*?^<!-- /from: \1 -->\r?$", re.DOTALL | re.MULTILINE)  # the build writes this block again
+
+
 def _paragraphs(subject: Subject) -> list[tuple[str, str]]:
     """(the path of a file and the first words of a paragraph, the paragraph) for each hand-written one in the plan, the design and the notes."""
     from scaffold_plan import _plan_folder
@@ -504,7 +507,8 @@ def _paragraphs(subject: Subject) -> list[tuple[str, str]]:
         files += [(f"{_from_here(built)}/{name}", True) for name in _entries(subject, _from_here(built)) if name.endswith(".md")]
     found = {}
     for path, tables in files:
-        for text in re.split(r"\n\s*\n", subject.text(path) or ""):
+        whole = subject.text(path) or ""
+        for text in re.split(r"\n\s*\n", _PAIR.sub("", whole) if tables else whole):
             lines = [line.strip() for line in text.splitlines() if line.strip() and not re.match(r"\s*(?:#{1,6}\s|<!--.*-->\s*$)", line)]
             if lines and not (tables and all(line.startswith("|") for line in lines)):
                 flat = " ".join(lines)
@@ -769,7 +773,7 @@ def _described_where(subject: Subject) -> list[Hit]:
 def _documents(subject: Subject, folders: list[str]) -> tuple[dict[str, str], Callable[[str], str]]:
     """({a text file: its text} of the repositories of these folders, the pattern that finds the name of a file).
 
-    The plans, the backlog and the lessons are records of past work, so they list no files of today.
+    The plans, the backlog and the lessons are records of past work, so they list no files of today, and the build files of this plan name its own work.
     """
     from impact_search import _Index
     from scaffold_plan import path_kind
@@ -783,7 +787,10 @@ def _documents(subject: Subject, folders: list[str]) -> tuple[dict[str, str], Ca
     for repository in dict.fromkeys(index.repository(folder) for folder in ("", *folders)):
         listed = index.files(repository) if repository else None
         names.update(dict.fromkeys(listed if listed is not None else index.walked(repository or index.root)))
-    wanted = [name for name in names if path_kind(name) == "text" and not _covers(records, name)]
+    own = re.compile(rf"{re.escape(str(subject.spec.get('abbrev')))}-(?:build-spec\.json|(?:fields|bodies)-[^/]+|(?:answers|outcomes|value-changes)\.jsonl|build-manifest\.json)")
+    mine = {name for name in names if own.fullmatch(name.rpartition("/")[2])}
+    beside = {name.rpartition("/")[0] for name in mine} - {""}  # the bodies folder, where the spec can have any name
+    wanted = [name for name in names if path_kind(name) == "text" and not _covers(records, name) and name not in mine and name.rpartition("/")[0] not in beside]
     index.listed["walked"] = list(names)  # `form` tells the files of these lists apart, and a folder without git has no list of its own
     return dict(index.texts_of(wanted)), index.form
 

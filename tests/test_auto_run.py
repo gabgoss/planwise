@@ -7502,5 +7502,296 @@ class OldStateTests(_PantryBase):
         self.assertEqual(self.enter(p, run)[1]["session"], P2)
 
 
+# What the handler text asks for when the boundary of session one stops after its close was counted:
+# {its outcome: (the session and the attempt that the next --enter opens, sessions_closed, incomplete of session one)}.
+# The close stands. A COMPLETE session stays closed, and the run opens an INCOMPLETE one again, as a PARKED one whose gate has its answer.
+BEHIND_A_STOP = {"COMPLETE": (P2, 1, 1, 0), "INCOMPLETE": (P1, 2, 0, 1), "PARKED": (P1, 2, 0, 0)}
+# What the close of that next session adds: {the outcome: (sessions_closed, its incomplete)}. A PARKED close and a checkpoint add nothing.
+ADDS = {"COMPLETE": (1, 0), "INCOMPLETE": (0, 1), "PARKED": (0, 0), "CHECKPOINT": (0, 0)}
+# A failed loop start leaves the attempt open and allows the retry itself. The same outcome adds nothing more,
+# another one takes the first count back, and a checkpoint is no close:
+# {(the first outcome, the one of the retry): (sessions_closed, incomplete)}.
+BEHIND_A_LOOP_START = {
+    ("COMPLETE", "COMPLETE"): (1, 0), ("COMPLETE", "INCOMPLETE"): (0, 1), ("COMPLETE", "PARKED"): (0, 0), ("COMPLETE", "CHECKPOINT"): (1, 0),
+    ("INCOMPLETE", "COMPLETE"): (1, 0), ("INCOMPLETE", "INCOMPLETE"): (0, 1), ("INCOMPLETE", "PARKED"): (0, 0), ("INCOMPLETE", "CHECKPOINT"): (0, 1),
+    ("PARKED", "COMPLETE"): (1, 0), ("PARKED", "INCOMPLETE"): (0, 1), ("PARKED", "PARKED"): (0, 0), ("PARKED", "CHECKPOINT"): (0, 0),
+}
+
+
+class DoubleFolderTests(_PantryBase):
+    """A renamed session leaves its old folder behind. A person has to clear this state, so the run stops."""
+
+    def old_folder(self, number: int = 1, typed: bool = True) -> tuple[Path, Path]:
+        """The folder of a session, and the old one, which stands last by name."""
+        first = self.p.orch(1, number).parent
+        if typed:
+            (first / f"DEM-S01-{number:02d}-Fields.json").write_text("{}", encoding="utf-8")
+        return first, Path(shutil.copytree(first, first.with_name(f"Session-{number:02d}-Zebra")))
+
+    def assert_names(self, text: str, places: tuple[Path, Path]):
+        for place in places:
+            self.assertIn(str(place.resolve()), text)
+
+    def test_init_creates_no_run(self):
+        self.p.two_session_plan()
+        places = self.old_folder()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual((code, payload["refusal"], self.p.run_files()), (1, auto_run.STOP_PLAN_AWAITING_USER, []))
+        self.assert_names(lines[0], places)
+        shutil.rmtree(places[1])
+        self.assertIn(self.p.next_line(1, 1), self.p.auto("--init", "--plan", PLAN_ARG)[1])
+
+    def test_enter_stops_and_goes_on_without_the_old_folder(self):
+        for number in (1, 2):  # the next session, and a later one
+            with self.subTest(number=number):
+                self.p = self.new_project()
+                self.p.two_session_plan()
+                run = self.init(self.p)
+                places = self.old_folder(number)
+                result = self.p.auto("--enter", "--run", run)
+                self.assert_stopped(self.p, run, result, auto_run.STOP_PLAN_AWAITING_USER, "enter")
+                self.assert_names(result[1][0], places)
+                shutil.rmtree(places[1])
+                code, lines, _payload = self.p.auto("--enter", "--run", run)
+                self.assertEqual(code, 0)
+                self.assertTrue(any("Session-01-Work1" in line for line in lines), lines)
+
+    def test_a_resume_of_an_open_attempt_stops_too(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", auto_run.STOP_OTHER, "--detail", "x")[0], 0)
+        places = self.old_folder()
+        result = self.p.auto("--enter", "--run", run)
+        self.assert_stopped(self.p, run, result, auto_run.STOP_PLAN_AWAITING_USER, "enter")
+        shutil.rmtree(places[1])
+        self.assertEqual(self.p.auto("--enter", "--run", run)[2]["attempt"], 1)
+
+    def pantry_double(self, p: _Project, session: str) -> Path:
+        """An old folder beside the one of a session of the plan `Pantry`."""
+        folder = self.pantry_file(p, f"{session}-Orchestration.md").parent
+        (folder / f"{session}-Fields.json").write_text("{}", encoding="utf-8")
+        return Path(shutil.copytree(folder, folder.with_name(f"Session-{session[-2:]}-Zebra")))
+
+    def counters(self, p: _Project, run: str, session: str = P1) -> tuple[int, int]:
+        state = p.state(run)
+        return state["counters"]["sessions_closed"], state["sessions"][session]["incomplete"]
+
+    def block(self, p: _Project, how: str, first: str):
+        """Block the boundary of session one behind its counters: (the stop, a call that clears the cause)."""
+        following = P1 if first == "INCOMPLETE" else P2
+        if how == "double":
+            old = self.pantry_double(p, P2)
+            return auto_run.STOP_PLAN_AWAITING_USER, lambda: shutil.rmtree(old)
+        if how == "awaiting":
+            self.plan_status(p, "AWAITING_USER_REVIEW")
+            return auto_run.STOP_PLAN_AWAITING_USER, lambda: self.plan_status(p, "READY_TO_EXECUTE", "AWAITING_USER_REVIEW")
+        if how == "unscaffolded":
+            orchestration, aside = self.pantry_file(p, f"{following}-Orchestration.md"), p.inputs / "aside.md"
+            orchestration.replace(aside)
+            # A session with no Orchestration stands after every earlier one, so the gate of a PARKED close holds it too.
+            return auto_run.STOP_PARKED_GATES if first == "PARKED" else auto_run.STOP_NEXT_UNSCAFFOLDED, lambda: aside.replace(orchestration)
+        gates = [self.park(p, session) for session in ((P2,) if first != "INCOMPLETE" else (P1, P2))]
+        return auto_run.STOP_PARKED_GATES, lambda: [self.answer(p, gate) for gate in gates]
+
+    def behind_a_stop(self, how: str, first: str, second: str, with_checkpoint: bool) -> None:
+        p = self.pantry(self.new_project())
+        run = self.start_pantry(p)
+        gate = self.park(p, P1) if first == "PARKED" else None
+        if first == "COMPLETE":
+            self.finish_session(p, P1)
+        literal, clear = self.block(p, how, first)
+        state = self.assert_stopped(p, run, self.close(p, run, first), literal, "boundary")
+        self.assertEqual([row["event"] for row in state["history"][-2:]], ["boundary", "stop:boundary"])
+        session, attempt, closed, incomplete = BEHIND_A_STOP[first]
+        self.assertEqual(self.counters(p, run), (closed, incomplete))
+        before = p.state_path(run).read_bytes()
+        code, lines, _payload = self.close(p, run, second)  # the attempt is closed, so nothing counts it again
+        self.assertEqual((code, lines), (1, ["--boundary needs an entered session in phase run: run --enter first"]))
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+        clear()
+        if gate:
+            self.answer(p, gate)
+        _lines, payload = self.enter(p, run)
+        self.assertEqual((payload["session"], payload["attempt"]), (session, attempt))
+        if with_checkpoint:
+            self.closed(p, run, "CHECKPOINT")
+            _lines, payload = self.enter(p, run)
+            self.assertEqual((payload["session"], payload["attempt"]), (session, attempt))
+        self.assertEqual(self.counters(p, run), (closed, incomplete))
+        if second == "PARKED":
+            self.park(p, session)
+        elif second == "COMPLETE":
+            self.finish_session(p, session)
+        adds_closed, adds_incomplete = ADDS[second]
+        found = self.close(p, run, second)
+        count = (incomplete if session == P1 else 0) + adds_incomplete
+        self.assertEqual(self.counters(p, run, session), (closed + adds_closed, count))
+        stop = {(P1, "INCOMPLETE", 2): auto_run.STOP_INCOMPLETE_TWICE, (P2, "PARKED", 0): auto_run.STOP_PARKED_GATES}.get((session, second, count))
+        if stop:
+            self.assert_stopped(p, run, found, stop, "boundary")
+        else:
+            self.assertEqual(found[0], 0, found[1])
+
+    def test_each_pair_of_outcomes_behind_a_stop_counts_as_the_handler_says(self):
+        for how in ("double", "awaiting", "unscaffolded", "parked"):
+            for first in BEHIND_A_STOP:
+                if (how, first) == ("double", "PARKED"):
+                    continue  # a plan with a ledger is asked before the close is counted: see the next test
+                for second in ADDS:
+                    with self.subTest(how=how, first=first, second=second):
+                        self.behind_a_stop(how, first, second, with_checkpoint=False)
+
+    def test_a_checkpoint_between_two_closes_keeps_the_count(self):
+        for first in BEHIND_A_STOP:
+            for second in ADDS:
+                with self.subTest(first=first, second=second):
+                    self.behind_a_stop("awaiting", first, second, with_checkpoint=True)
+
+    def test_a_double_folder_beside_a_gate_stops_the_boundary_before_it_counts(self):
+        """Nobody can tell what the gates hold, so nothing is counted, filed or written. The attempt stays open."""
+        for outcome in ("COMPLETE", "INCOMPLETE", "PARKED"):
+            with self.subTest(outcome=outcome):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                self.park(p, P1 if outcome == "PARKED" else P2)
+                if outcome == "COMPLETE":
+                    self.finish_session(p, P1)
+                old = self.pantry_double(p, P2)
+                state = self.assert_stopped(p, run, self.close(p, run, outcome), auto_run.STOP_PLAN_AWAITING_USER, "boundary")
+                self.assertNotIn("boundary", [row["event"] for row in state["history"]])
+                self.assertEqual(self.counters(p, run), (0, 0))
+                self.assert_stopped(p, run, p.auto("--enter", "--run", run), auto_run.STOP_PLAN_AWAITING_USER, "enter")
+                shutil.rmtree(old)
+                self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+                code, _lines, payload = self.close(p, run, outcome)
+                self.assertEqual((code, payload.get("stop")), (1, auto_run.STOP_PARKED_GATES) if outcome == "COMPLETE" else (0, None))
+                self.assertEqual(self.counters(p, run), ADDS[outcome])
+
+    def test_a_parked_close_without_a_ledger_stops_too(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        old = self.pantry_double(p, P2)
+        self.assert_stopped(p, run, self.close(p, run, "PARKED"), auto_run.STOP_PLAN_AWAITING_USER, "boundary")
+        self.assertEqual(self.counters(p, run), (0, 0))
+        shutil.rmtree(old)
+        self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+        self.assertEqual(self.close(p, run, "PARKED")[2]["refusal"], "parked-work-can-run")
+
+    def test_init_and_resume_refuse_beside_a_gate_and_write_nothing(self):
+        p = self.pantry()
+        gate = self.park(p, P1)
+        old = self.pantry_double(p, P2)
+        code, lines, payload = p.auto("--init", "--plan", PANTRY_ARG)
+        self.assertEqual((code, payload["refusal"], p.run_files()), (1, auto_run.STOP_PLAN_AWAITING_USER, []), lines)
+        shutil.rmtree(old)
+        run = self.init_pantry(p)
+        other = self.park(p, P2)
+        self.assert_stopped(p, run, p.auto("--enter", "--run", run), auto_run.STOP_PARKED_GATES, "enter")
+        shutil.copytree(old.with_name(self.pantry_file(p, f"{P2}-Orchestration.md").parent.name), old)
+        before = p.state_path(run).read_bytes()
+        code, lines, payload = p.auto("--resume", "--run", run)
+        self.assertEqual((code, payload["refusal"], payload["run"]), (1, auto_run.STOP_PLAN_AWAITING_USER, run), lines)
+        self.assertEqual(p.state_path(run).read_bytes(), before)
+        shutil.rmtree(old)
+        for one in (gate, other):
+            self.answer(p, one)
+        self.assertEqual(p.auto("--resume", "--run", run)[0], 0)
+        self.assertEqual(self.enter(p, run)[1]["session"], P1)
+
+    def test_the_ledger_writer_names_both_folders_and_keeps_the_ledger(self):
+        p = self.pantry()
+        gate = self.park(p, P1)
+        old, record = self.pantry_double(p, P2), p.inputs / "gate.json"
+        before = self.ledger(p).read_bytes()
+        for argv in (("park", "--plan", "Pantry", "--record-file", str(record)), ("runnable", "--plan", "Pantry", "--session", P1)):
+            code, lines, payload = _run_main(plan_decisions, ["--config", str(p.config_path), *argv])
+            self.assertEqual((code, len(lines), lines[0]), (1, 1, payload["error"]), argv)
+            self.assertTrue(str(old.resolve()) in lines[0] and "no command works beside both" in lines[0], lines)
+            self.assertEqual(self.ledger(p).read_bytes(), before)
+        self.answer(p, gate)  # an answer needs no plan
+        shutil.rmtree(old)
+        self.assertEqual(self.decide(p, "runnable", "--plan", "Pantry", "--session", P1)["runnable"], ["PNT-S01-01-01"])
+
+    def test_an_overturned_decision_is_listed_beside_a_double_folder(self):
+        p = self.pantry()
+        decision = self.assume(p, used_by=["PNT-S01-02-01"])
+        old = self.pantry_double(p, P2)
+        self.answer(p, decision, "--letter", "A")
+        for folder_stands in (True, False):
+            [entry] = self.decide(p, "list", "--plan", "Pantry")["questions"]
+            self.assertEqual(any("no command works beside both" in row["reason"] for row in entry["affected_unread"]), folder_stands, entry)
+            shutil.rmtree(old, ignore_errors=True)
+
+    def test_each_pair_of_outcomes_behind_a_stop_that_keeps_the_attempt(self):
+        """A failed loop start has counted the close. A count that does not match and a Master Plan that is gone have not."""
+        stops = {"loop": auto_run.STOP_LOOP_START_FAILED, "count": auto_run.STOP_COUNT_MISMATCH, "no master": auto_run.STOP_MASTER_PLAN_MISSING}
+        for how, literal in stops.items():
+            for (first, second), behind in BEHIND_A_LOOP_START.items():
+                for with_enter in (True, False) if literal in auto_run.BOUNDARY_RETRY_STOPS else (True,):
+                    with self.subTest(how=how, first=first, second=second, with_enter=with_enter):
+                        p = self.pantry(self.new_project())
+                        run = self.start_pantry(p)
+                        self.park(p, P1)  # so that PARKED is allowed
+                        p.file_item("003", P1)
+                        right = ("--candidates-file", str(p.candidates("one")))
+                        master, aside = self.pantry_file(p, "PNT-Master-Plan.md"), p.inputs / "aside.md"
+                        if how == "loop":
+                            p.index_path.unlink()
+                        elif how == "no master":
+                            master.replace(aside)
+                        self.assert_stopped(p, run, self.close(p, run, first, *(() if how == "count" else right)), literal, "boundary")
+                        self.assertEqual(self.counters(p, run), ADDS[first] if how == "loop" else (0, 0))
+                        p.write_index()
+                        if how == "no master":
+                            aside.replace(master)
+                        if with_enter:
+                            self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+                        self.closed(p, run, second, *right)
+                        self.assertEqual(self.counters(p, run), behind if how == "loop" else ADDS[second])
+
+    def test_a_complete_close_counts_once_while_the_cause_stands(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.finish_session(p, P1)
+        literal, clear = self.block(p, "double", "COMPLETE")
+        self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), literal, "boundary")
+        for _time in range(2):
+            self.assert_stopped(p, run, p.auto("--enter", "--run", run), literal, "enter")
+            self.assertEqual(self.counters(p, run), (1, 0))
+        clear()
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+        self.assertEqual(self.counters(p, run), (1, 0))
+
+    def test_each_further_incomplete_attempt_stops_and_counts(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        self.closed(p, run, "INCOMPLETE")
+        self.enter(p, run)
+        for count in (2, 3):
+            self.assert_stopped(p, run, self.close(p, run, "INCOMPLETE"), auto_run.STOP_INCOMPLETE_TWICE, "boundary")
+            self.assertEqual(self.counters(p, run), (0, count))
+            self.assertEqual(self.enter(p, run)[1]["attempt"], 2)
+        self.closed(p, run, "COMPLETE")
+        self.assertEqual(self.counters(p, run), (1, 3))
+
+    def test_an_older_stop_row_of_the_master_status_keeps_its_meaning(self):
+        """An older script wrote no closing row in front of this stop. Its attempt is open, and the next boundary counts the close again."""
+        p = self.pantry()
+        run = self.start_pantry(p)
+        literal, clear = self.block(p, "awaiting", "INCOMPLETE")
+        state = self.assert_stopped(p, run, self.close(p, run, "INCOMPLETE"), literal, "boundary")
+        clear()
+        del state["history"][-2]
+        p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+        self.assert_stopped(p, run, self.close(p, run, "INCOMPLETE"), auto_run.STOP_INCOMPLETE_TWICE, "boundary")
+
+    def test_a_plan_without_a_fields_copy_runs_as_before(self):
+        self.p.two_session_plan()
+        self.old_folder(typed=False)
+        run = self.start(self.p)
+        self.assertIn("Session-01-Zebra", self.p.state(run)["current"]["orchestration"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,7 @@ are three backticks toggles the fence. The callout-fence rule, for citation
 scanning only: a line that, after leading whitespace and every leading ``>``
 marker are stripped, starts with three backticks toggles a fence inside a
 callout. That state resets on the first line not starting with ``>``. Heading
-extraction keeps the literal rule alone.
+extraction keeps the literal rule alone, except in a template (see below).
 
 A cited file name is first tried in the citing file's own directory (a bare
 name or a ``./sub/x.md`` path). Candidate files are tried with exact tokens
@@ -33,7 +33,12 @@ A heading-words citation (``§ Heading Words``) is ``ok`` when the line text
 after ``§ `` starts with the full title of a heading in the target, compared
 case-insensitively with whitespace collapsed; a title may hold commas,
 colons, dashes and backticks. Only when no full title matches does the
-clause-bounded words prefix decide.
+clause-bounded words prefix decide. Last comes a heading that goes on with a
+bracket: ``§ Read Limits here`` names ``## Read Limits (tokens)``. A cited
+title with another bracket (``§ Limits (lines)``) does not match by this rule.
+A heading inside a markdown or bare fence of a file below a ``templates``
+folder counts as a heading of that template. ``citation_titles.py`` holds
+these rules.
 
 A stage or step citation (``§ Step 2``, ``§ Stage 8b``) matches the
 ``Step N`` / ``Stage N`` index key first. When the key is absent, it is
@@ -105,11 +110,12 @@ Exit codes:
   names the reason on stderr.
 
 ``check_tree(plugin_root, extra_roots=(), exclude=(), strict_parts=False,
-scan_roots=None)`` is the importable API. It returns every finding, ``ok``
+scan_roots=None, project_root=None)`` is the importable API. It returns every finding, ``ok``
 rows included, and raises ``CitationCheckError`` for the exit-2 conditions.
 ``scan_roots`` names the roots whose citations are scanned; every root is
-still indexed for resolution, and None scans every root. The command line
-has no matching flag. ``read_ledger``,
+still indexed for resolution, and None scans every root. ``project_root``
+adds the project's ``.claude/rules/`` as the last root, indexed and not
+scanned. The command line has no flag for either in this scan. ``read_ledger``,
 ``resolve_ledger`` and ``ledger_bases`` load and resolve a ledger.
 
 Report modes (opt-in; heuristic). Names in a brief are free prose, and no
@@ -190,11 +196,14 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from citation_titles import Headings as _Headings
+from citation_titles import decode as _decode
+from citation_titles import norm as _norm
+from citation_titles import rules_folder
 from markdown_parser import (
     ESTIMATE_MARKER_RE,
     Heading,
     extract_headings,
-    numbered_heading_index,
     split_row_cells,
 )
 
@@ -332,7 +341,6 @@ _CONTINUE_RE = re.compile(r"[ \t]*(?:/|,|&|\band\b|\bor\b|\bto\b)[ \t]*(?=§)")
 # A placeholder segment (§N.x, §8.n, §1.N) is skipped, never resolved.
 _PLACEHOLDER_SEGMENTS = frozenset({"x", "y", "z", "n", "N", "M", "X"})
 _PART_RE = re.compile(r"^(?P<stem>.+?)-Part-[0-9]+-.*\.md$")
-_LETTER_SUFFIX_RE = re.compile(r"^([0-9]+)[a-z]$")
 _LINE_START_SIGN_RE = re.compile(r"^[ \t>*-]*§")
 _CALLOUT_PREFIX_RE = re.compile(r"^\s*(?:>\s*)+")
 _TRAILING_FILE_RE = re.compile(rf"(?<![A-Za-z0-9_.{{}}/~<>*-])({_NAME})[`*\]]*(?:\([^)\s]*\))?[`*]*[ \t]*$")
@@ -382,13 +390,6 @@ class _Cite(NamedTuple):
     section: str
     skip: bool
     tail: str = ""  # heading-words form: the whole line text after "§ "
-
-
-def _norm(text: str) -> str:
-    text = text.replace("`", "").replace("*", "")
-    text = re.sub(r"\s+", " ", text).strip().rstrip(".:").strip()
-    # A heading may carry its own sign ("### § Inference Defaults").
-    return text.lstrip("§ ").lower()
 
 
 class _Roots:
@@ -524,87 +525,11 @@ class _Roots:
         return found
 
 
-class _Headings:
-    """Cached headings per file."""
-
-    def __init__(self):
-        self._cache: dict[Path, tuple[list[Heading], dict[str, list[Heading]]]] = {}
-
-    def get(self, path: Path) -> tuple[list[Heading], dict[str, list[Heading]]]:
-        if path not in self._cache:
-            # An unreadable file holds no headings; the scan reports it once.
-            text, _, _ = _decode(path)
-            heads = extract_headings(text or "")
-            self._cache[path] = (heads, numbered_heading_index(heads))
-        return self._cache[path]
-
-    def holds(self, path: Path, cite: _Cite, prefix_fallback: bool = False) -> tuple[bool, str]:
-        """True when ``path`` holds the cited section.
-
-        ``prefix_fallback`` allows a one-letter-suffix token (``3k``) to match
-        its bare number (``3``). Callers pass it only on a second pass, after
-        no candidate file held the exact token, and never for siblings.
-        """
-        heads, index = self.get(path)
-        if cite.kind in ("number", "stage"):
-            if cite.section in index:
-                return True, ""
-            m = _LETTER_SUFFIX_RE.match(cite.section)
-            if prefix_fallback and cite.kind == "number" and m and m.group(1) in index:
-                return True, f"number-prefix fallback to {m.group(1)}"
-            if cite.kind == "stage":
-                # Stage/step title rule: the index keys "Step N" only before a
-                # colon, so a heading "Step N — Title" (dash, period, space or
-                # end) also holds the citation when no letter or digit follows.
-                n = len(cite.section)
-                for h in heads:
-                    body = h.raw.lstrip("#").strip().lstrip("§ ")
-                    if body.startswith(cite.section) and not body[n:n + 1].isalnum():
-                        return True, "stage/step title match"
-            return False, ""
-        # Full-title rule first: the line text after "§ " starts with the
-        # whole title of a heading, which may hold commas, colons, dashes or
-        # backticks. The clause-bounded words below are the fallback.
-        tail = _norm(cite.tail)
-        for h in heads:
-            for text in (_norm(h.title), _norm(h.raw.lstrip("#"))):
-                if text and tail.startswith(text) and not tail[len(text):len(text) + 1].isalnum():
-                    return True, ""
-        words = _norm(cite.section)
-        for h in heads:
-            body = _norm(h.raw.lstrip("#"))
-            for text in {body, _norm(h.title)}:
-                if not text:
-                    continue
-                if words == text or words.startswith(text + " "):
-                    return True, ""
-                if len(words.split()) >= 2 and text.startswith(words + " "):
-                    return True, ""
-        return False, ""
-
-
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise CitationCheckError(f"cannot read {path}: {exc}") from exc
-
-
-def _decode(path: Path) -> tuple[str | None, int, str]:
-    """Return ``(text, 0, "")``, or ``(None, line, reason)`` for an unreadable file.
-
-    ``line`` is the line that holds the first byte that is not UTF-8, or 0
-    when the file cannot be opened.
-    """
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        return None, 0, f"cannot read: {exc}"
-    try:
-        return data.decode("utf-8"), 0, ""
-    except UnicodeDecodeError as exc:
-        line = data.count(b"\n", 0, exc.start) + 1
-        return None, line, f"not UTF-8: byte 0x{data[exc.start]:02x} at offset {exc.start}"
 
 
 def _parse_one(line: str, pos: int) -> list[_Cite]:
@@ -709,7 +634,7 @@ def _scan_lines(content: str) -> Iterable[tuple[int, str, str | None]]:
     toggles a callout fence. Lines inside a callout fence are not scanned,
     and the state resets on the first line that does not start with ``>``.
     Callout prose outside such a block is still scanned. Heading extraction
-    keeps the literal rule only.
+    keeps the literal rule only, except in a template.
     """
     in_fence = False
     in_callout_fence = False
@@ -791,6 +716,7 @@ def check_tree(
     exclude: Iterable = (),
     strict_parts: bool = False,
     scan_roots: Iterable | None = None,
+    project_root=None,
 ) -> list[Finding]:
     """Check every ``§`` citation under ``plugin_root`` and each extra root.
 
@@ -803,6 +729,11 @@ def check_tree(
     failing. Raises ``CitationCheckError`` when a root is missing, a scan
     root is not one of the roots, or the plugin root's scan directories hold
     no markdown.
+
+    ``project_root`` adds the folder ``.claude/rules/`` below it as the last
+    root. That folder resolves citations and is not scanned, unless
+    ``extra_roots`` already names it. None, or a project without the folder,
+    changes nothing.
     """
     root = Path(plugin_root).resolve()
     if not root.is_dir():
@@ -819,8 +750,14 @@ def check_tree(
         stray = sorted(str(s) for s in scan - {root, *extras})
         if stray:
             raise CitationCheckError(f"scan root is not --root or an extra root: {', '.join(stray)}")
+    rules = rules_folder(project_root)
+    if rules is not None and rules not in extras:
+        scan = {root, *extras} if scan is None else scan
+        extras.append(rules)
     roots = _Roots(root, extras, [Path(e).resolve() for e in exclude], scan)
-    heads = _Headings()
+    if rules is not None:
+        roots.bases.append(rules.parent.parent)  # a cited `.claude/rules/x.md` names the project's file
+    heads = _Headings(root, extras)
     findings: list[Finding] = []
     for path in roots.scan:
         shown = roots.display(path)
@@ -883,7 +820,7 @@ def check_tree(
                     # Siblings match exact tokens only: the fallback never
                     # crosses files.
                     for t in tries:
-                        sib = next((s for s in roots.siblings(t) if heads.holds(s, cite)[0]), None)
+                        sib = next((s for held in (heads.holds, heads.holds_cut) for s in roots.siblings(t) if held(s, cite)[0]), None)
                         if sib is not None:
                             verdict, where, note = "redirected", sib, f"cited in {roots.display(t)}"
                             break

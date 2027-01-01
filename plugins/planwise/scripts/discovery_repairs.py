@@ -93,6 +93,7 @@ from dispatch_preflight import (
 )
 from markdown_parser import split_row_cells, split_row_raw
 from parse_plans import normalize_status
+from plan_copies import double_at
 from release_review import _open_locked, _release
 from scoped_rules import fence_flags
 
@@ -844,6 +845,9 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", newline="\n")  # the text of a row leaves with its own line breaks
+    if said := double_at(args.meta_dir):
+        print(f"error: {said}", file=sys.stderr)
+        return 2
     try:
         args.piped = _read_piped(args)  # before the lock, so a slow pipe holds no other command back
         with open_plan(args.meta_dir, args.closing, writes=args.command != "status") as plan:

@@ -6,19 +6,24 @@ boundaries. The text pins hold run.md Step 4.6 and the summary template to
 the same contract.
 """
 
+import contextlib
+import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = REPO_ROOT / "plugins" / "planwise"
 SCRIPT = PLUGIN_ROOT / "scripts" / "resolve_next_session.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
+import resolve_next_session
 from resolve_next_session import first_open_session, is_complete, resolve
 
 TABLE_HEAD = (
@@ -492,6 +497,43 @@ class CloseoutTextPins(unittest.TestCase):
         self.assertIn("**Unfinished earlier:**", section)
         self.assertNotIn("plan sessions all complete", section)
         self.assertNotIn("Session-{YY+1}", text)
+
+
+class DoubleFolderTests(unittest.TestCase):
+    """Two folders of one number: nobody can say which one the next session is."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tree = _PlanTree(Path(tmp.name))
+        self.tree.master([("Sprint-01", "Session-01-Work1", "IN PROGRESS"), ("Sprint-01", "Session-02-Work2", "NOT STARTED")])
+        self.current, self.next = self.tree.orch(1, 1), self.tree.orch(1, 2)
+        self.old = self.next.parent.with_name("Session-02-Zebra")
+        shutil.copytree(self.next.parent, self.old)
+
+    def run_main(self):
+        argv = ["resolve_next_session.py", "--config", "unused", "--orchestration", str(self.current)]
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(resolve_next_session, "load_config", return_value={"_project_root": self.tree.root}), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            resolve_next_session.main()
+        return stop.exception.code, out.getvalue()
+
+    def test_a_plan_with_a_fields_copy_gets_no_next_line(self):
+        (self.current.parent / "DEM-S01-01-Fields.json").write_text("{}", encoding="utf-8")
+        (self.next.parent / "DEM-S01-02-Fields.json").write_text("{}", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertTrue(out.startswith("REFUSED: session S01-02 has 2 folders") and "NEXT" not in out, out)
+        self.assertTrue(str(self.old.resolve()) in out and str(self.next.parent.resolve()) in out, out)
+        shutil.rmtree(self.old)
+        code, out = self.run_main()
+        self.assertEqual((code, out.strip()), (0, f"NEXT: /planwise:planwise run @{self.tree.rel(self.next)}"))
+
+    def test_a_plan_without_one_resolves_as_before(self):
+        code, out = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("Session-02-Zebra", out)
 
 
 if __name__ == "__main__":

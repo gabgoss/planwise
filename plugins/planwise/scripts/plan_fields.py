@@ -13,13 +13,13 @@ Functions:
 * `version_of(spec, session=None)`: 1 or 2. The number of the session wins over the number of the plan.
 * `read_json(path)`: the value of a JSON file and its errors. A key that stands twice in one object is an error.
 * `load(spec, bodies_dir, sessions=None, last_copy=None)`: `(merged spec, errors)`. The given spec stays as it is, and a spec without a
-  session of version 2 comes back itself. `sessions` limits the files to read to ids such as `S01-02`. The id of each
+  session of version 2 comes back itself. A missing fields file is a `MissingField` of `plan_owed.py`. `sessions` limits the files to read to ids such as `S01-02`. The id of each
   fact and item of a fields file gets its session in front, as in `S01-02.row_size`. The fields of the session cite the
   short id, and the merged spec holds the full one there too. With `last_copy`, a list of what `read_copy` gave, it adds each entry of
   `changed` to `<ABBREV>-value-changes.jsonl` in the bodies folder, once.
 * `changed(old_copy, spec)`: a list with `field`, `old`, `new`, `date` and `tasks`, the ids of the tasks that use it, for each field of a merged
   spec that differs from a fields copy or that the copy lacks. A field that only the copy holds is no change, because `derive` wrote it.
-* `resolve(spec, config, root, notes=None, shared=None)`: every error that the rules of `plan_resolve_rules.py` find in a merged spec.
+* `resolve(spec, config, root, notes=None, shared=None)`: every error that the rules of `plan_resolve_rules.py` and `plan_write_rules.py` find in a merged spec.
   `notes` is a list that receives each line that refuses nothing: the title behind each cited number, and what nobody could look up.
 * `derive(spec, root, last_copy=None, notes=None, config=None)`: writes the values that nobody types into a merged spec, by the
   rules of `plan_derive_rules.py`, and returns the errors. `last_copy` is a list of what `read_copy` gave for the sessions. Without `config`
@@ -45,11 +45,12 @@ Functions:
 * `session_copy(spec, session, root=None)`: the text of the fields copy of one session of the merged spec. Each output has `readers`, the
   tests and scripts below `root` that `readers` of `impact_search.py` finds. `sizes` lists each place of `{size:}`, when there is one.
 * `read_copy(session_dir)`: the parsed fields copy of a session folder, or None.
+* `spec_from_copies(plan_dir, notes=None)`: the merged spec that the fields copies of a plan came from, or None without a copy. `plan_copies.py` holds it.
 
 A build makes one empty dict and gives it as `shared` to `lint_spec` of `scaffold_plan.py`, `resolve`, `edges` and `to_core`. The first search for the readers of an edited file
 writes its index and its results into the dict, and the later calls read them there. Take a new dict when a file of the project has changed.
 
-The rules of `derive` stand in `plan_derive_rules.py`, `plan_cover_rules.py`, `plan_moving_rules.py`, `plan_source_rules.py`, `plan_take_rules.py`, `plan_producer_rules.py`, `plan_program_texts.py` and `plan_mode_rules.py`, and those of `resolve` in `plan_resolve_rules.py`, `plan_part_rules.py`, `plan_source_rules.py`, `plan_cover_rules.py`, `plan_output_rules.py`, `plan_named_files.py`, `plan_limit_rules.py`, `plan_mode_rules.py`, `plan_order_rules.py`, `plan_conflict_rules.py` and `plan_review_rules.py`. `DERIVE` and `RULES` give their order.
+The rules of `derive` stand in `plan_derive_rules.py`, `plan_cover_rules.py`, `plan_moving_rules.py`, `plan_source_rules.py`, `plan_take_rules.py`, `plan_producer_rules.py`, `plan_program_texts.py` and `plan_mode_rules.py`, and those of `resolve` in `plan_resolve_rules.py`, `plan_part_rules.py`, `plan_source_rules.py`, `plan_cover_rules.py`, `plan_output_rules.py`, `plan_named_files.py`, `plan_limit_rules.py`, `plan_mode_rules.py`, `plan_order_rules.py`, `plan_conflict_rules.py`, `plan_review_rules.py` and `plan_write_rules.py`. `DERIVE` and `RULES` give their order.
 `plan_sizes.py` measures the files and what a task adds to them. `plan_search_words.py` reads a search command: its pattern, its files and what it expects. `plan_record_rules.py` compares the values for `changed` and writes the record of `load`.
 These modules import this one, so its functions import them when they run. A helper that several of them need stands here.
 
@@ -72,6 +73,10 @@ from pathlib import Path
 
 from plan_conditions import (
     conditions,  # noqa: F401  -- offered to the callers of this module
+)
+from plan_copies import (
+    copies_of,
+    spec_from_copies,  # noqa: F401  -- offered to the callers of this module
 )
 
 # The keys that the author of a session types, by the kind of object. Every other key of a task or an output is the planner's.
@@ -283,6 +288,7 @@ def _scope_ids(data, name, held, file, errors):
 
 def load(spec, bodies_dir, sessions=None, *, last_copy=None):
     """(the spec merged with the fields file of each session of version 2, errors)."""
+    from plan_owed import MissingField
     from scaffold_plan import COMPUTED, _located, _rows
     if not isinstance(spec, dict):
         return spec, []
@@ -314,7 +320,8 @@ def load(spec, bodies_dir, sessions=None, *, last_copy=None):
         if wanted is not None and name not in wanted:
             continue
         if not path.is_file():
-            errors.append(f"{path.name}: this file is missing from {folder}. It holds the typed fields of the session {name}")
+            need = f"this file is missing from {folder}. It holds the typed fields of the session {name}"
+            errors.append(MissingField(f"{path.name}: {need}", name, path.name, need))
             continue
         data, faults = read_json(path)
         errors.extend(faults)
@@ -418,8 +425,7 @@ def session_copy(spec, session, *, root=None):
 
 def read_copy(session_dir):
     """The parsed fields copy of a session folder, or None. A copy that is no JSON raises ValueError."""
-    folder = Path(session_dir)
-    found = sorted(folder.glob("*-S*-*-Fields.json")) if folder.is_dir() else []
+    found = copies_of(session_dir)
     return json.loads(found[0].read_bytes().decode("utf-8")) if found else None
 
 
@@ -432,15 +438,16 @@ def repository_of(path):
 
 
 def resolve(spec, config, root, notes=None, *, shared=None):
-    """Every error that the rules of `RULES` find in a merged spec. A spec without a session of version 2 has none."""
+    """Every error that the rules of `RULES` and `shared_writes` find in a merged spec. A spec without a session of version 2 has none."""
     if not isinstance(spec, dict) or not _has_version_2(spec):
         return []
     from plan_resolve_rules import RULES
     from plan_sizes import keep_sizes
+    from plan_write_rules import shared_writes
     errors, root = [], Path(os.path.abspath(root)) if root else None
     tasks = list(_walk(spec, config, root, shared))
     keep_sizes(tasks)
-    for rule in RULES:
+    for rule in (*RULES, shared_writes):
         rule(spec, config, root, tasks, errors, [] if notes is None else notes)
     return errors
 

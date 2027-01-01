@@ -18,11 +18,12 @@ from test_scaffold_plan import make_spec
 
 sample = base.sample
 LIMIT = turn_estimate.turn_limit(rules.PLUGIN)
+SAMPLE_CALLS = 11  # the first task of the sample, with the commands that the build adds
 
 
 def _turns(sample, mode="DELEGATED", notes=None):
-    """The errors of this rule alone, for a plan whose first session has this mode."""
-    spec = sample.merged()
+    """The errors of this rule alone behind `derive`, which gives each check its id, for a plan whose first session has this mode."""
+    spec = sample.derived()[0]
     spec["sprints"][0]["sessions"][0]["mode"] = mode
     errors = []
     rules.turns(spec, sample.config, sample.root, list(pf._walk(spec, sample.config, sample.root)), errors, [] if notes is None else notes)
@@ -33,11 +34,17 @@ def _outputs(sample, count):
     sample.spec["sprints"][0]["sessions"][0]["tasks"][0]["outputs"] += [{"path": f"docs/rows-{k}.md", "action": "create"} for k in range(count)]
 
 
+def _reads(sample, count):
+    """More parts that the first step reads. Each one is one call, and the build adds no command for it."""
+    reads = sample.task["steps"][0]["reads"]
+    reads += [{"path": "docs/orchard-guide.md", "part": f"## P{len(reads) + k}", "for": "x"} for k in range(count)]
+
+
 def test_a_delegated_task_with_70_outputs_and_no_stops_is_refused(sample):
     _outputs(sample, 70)
     sample.spec["sprints"][0]["sessions"][0]["mode"] = "DELEGATED"
     found = [error for error in sample.errors() if "tool calls" in error]
-    _one(found, f"{AT}: the task needs about 77 tool calls (1 reads + 72 edits", "in 1 dispatch,", f"limit {LIMIT}, 80 percent {4 * LIMIT // 5}", "`stops`")
+    _one(found, f"{AT}: the task needs about 151 tool calls (1 reads + 72 edits + 0 runs + 78 checks)", "in 1 dispatch,", f"limit {LIMIT}, 80 percent {4 * LIMIT // 5}", "`stops`")
 
 
 def test_the_same_task_in_the_main_session_passes(sample):
@@ -48,18 +55,33 @@ def test_the_same_task_in_the_main_session_passes(sample):
 
 
 def test_exactly_80_percent_passes_and_one_call_more_does_not(sample):
-    count = 4 * LIMIT // 5 - turn_estimate.estimate([], sample.merged()["sprints"][0]["sessions"][0]["tasks"][0]).total
-    _outputs(sample, count)
+    _reads(sample, 4 * LIMIT // 5 - SAMPLE_CALLS)
     assert _turns(sample) == []
-    _outputs(sample, 1)
+    _reads(sample, 1)
     _one(_turns(sample), f"about {4 * LIMIT // 5 + 1} tool calls")
 
 
-def test_stops_bring_each_dispatch_under_the_limit(sample):
+def test_the_commands_that_the_build_adds_count(sample):
+    _reads(sample, 4 * LIMIT // 5 - SAMPLE_CALLS)
+    typed = turn_estimate.estimate([], sample.merged()["sprints"][0]["sessions"][0]["tasks"][0]).total
+    assert typed < 4 * LIMIT // 5 and _turns(sample) == []
+    _outputs(sample, 1)  # one edit, and one check of its size
+    _one(_turns(sample), f"about {4 * LIMIT // 5 + 2} tool calls")
+
+
+def test_fields_that_give_no_command_yet_leave_a_note_and_the_typed_count(sample):
     _outputs(sample, 70)
+    del sample.task["criteria"][0]["checks"][0]["command"]
+    notes = []
+    _one(_turns(sample, notes=notes), "+ 72 edits + 0 runs + 4 checks)")
+    _one(notes, "the turns of QZX-S01-01-01 leaves out the commands that the build adds", "nothing settles the check")
+
+
+def test_stops_bring_each_dispatch_under_the_limit(sample):
+    _reads(sample, 2 * (4 * LIMIT // 5) - SAMPLE_CALLS)
     sample.task["stops"] = [{"after_step": 1, "leaves": "The first files"}]
     assert _turns(sample) == []
-    _outputs(sample, 10)
+    _reads(sample, 7)
     _one(_turns(sample), "in 2 dispatches, which is 44 for each one")
     sample.task["stops"] = [{"after_step": 2, "leaves": "All files"}]  # behind the last step no second dispatch starts
     _one(_turns(sample), "in 1 dispatch,")

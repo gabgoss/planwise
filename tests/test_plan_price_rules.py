@@ -16,7 +16,7 @@ import scaffold_plan as sp
 import test_plan_fields as base
 from read_limits import bytes_per_token, estimate_tokens
 from test_plan_fields import _read, _write
-from test_render_rows import render_2
+from test_render_rows import PARSE, make_meta, render_2
 from test_scaffold_plan import make_spec
 
 
@@ -212,6 +212,20 @@ def _paste_a_rule(sample):
     rows = "".join(f"## Rule {n}\n\nWrite each line with one line end, and name the reason beside it.\n\n" for n in range(120))
     (sample.root / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
     (sample.root / ".claude" / "rules" / "parser.md").write_text(f'---\npaths:\n  - "src/**"\n---\n\n# Parser Rules\n\n{rows}', encoding="utf-8")
+
+
+@pytest.mark.parametrize("meta", [False, True])
+def test_the_file_of_a_task_counts_with_its_real_size_in_each_kind_of_plan(sample, meta):
+    if meta:
+        make_meta(sample)
+    text = render_2(sample)[1][PARSE] + "A long text of the author.\n" * 3_000
+    path = sp._plan_folder(sample.spec, sample.config) / PARSE
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    spec, errors = sample.derived()
+    assert errors == []
+    up = next(up for kind, _at, up in pf._walk(spec, sample.config, sample.root) if kind == "task")
+    assert up["folder"] == path.parent and prices._task_file_bytes(spec, up, up["task"]) == len(text.encode("utf-8"))
 
 
 def test_the_estimate_counts_a_claim_a_pasted_rule_and_the_blocks_of_an_sql_output(sample):

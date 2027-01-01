@@ -40,6 +40,7 @@ import config_loader
 from lint_gate_checks_commands import (
     _grep_pattern_and_target,
     _is_task_file,
+    _norm,
     _pipelines,
     _short_flags,
     _tokens,
@@ -82,9 +83,20 @@ _HEADING_LINE_RE = re.compile(r"^(#{1,6})\s")
 _SUCCESS_CRITERIA_RE = re.compile(r"^(#{1,6})\s+Success Criteria\b", re.IGNORECASE)
 _OUTPUT_FIELD_RE = re.compile(r"^\*\*Output:\*\*\s*(.+)$")
 _EXPECTED_OUTPUT_RE = re.compile(r"^#{1,6}\s+Expected Output\b", re.IGNORECASE)
-_PLAN_ARTIFACT_RE = re.compile(r"[\w./{}-]+\.md\b")
 # The size gate a file-producing task's Success Criteria carries.
 _SIZE_GATE_RE = re.compile(r"measure_files|token.*(?:gate|budget|measure)", re.IGNORECASE)
+_SIZE_COMMAND_RE = re.compile(
+    r"""(?<![\w-])(?:(?P<wc>wc)(?=[^|;&)\n]*\s-(?:\w*[cl]|-bytes|-lines))|measure_files(?:\.py)?["']?(?=[\s`]|$))"""
+    r"""(?P<args>(?:"[^"]*"|'[^']*'|[^|;&)`"'#\n])*)"""
+)
+# Digits that are no size: a date, an old value, an exit code.
+_NO_FIGURE_RE = re.compile(
+    r"\d{4}-\d\d-\d\d|\bpre-edit:.*?(?=\u2192|->|;|\bexpect|$)|\bexit(?: code)?\s+\d+|\S*\.[A-Za-z]\S*|\u00a7\s*[\d.]+",
+    re.IGNORECASE,
+)
+_FIGURE_RE = re.compile(r"(?<![\w$-])\d[\d,_.]*(?![\da-jl-z>])")
+_CITED_RE = re.compile(r"\b(?:per|see)\s+`?[\w./{}-]+\.md`?|[\w./{}-]+\.md`?\s*(?:\u00a7|section\b)", re.IGNORECASE)
+_MARKDOWN_RE = re.compile(r"`([^`\n]+\.md)`|([\w./{}-]+\.md)\b")
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 
 # Flags that make a command write: a fixer, an applier, an upgrade.
@@ -473,14 +485,73 @@ def _success_criteria_text(lines) -> str | None:
     return None if level is None else "\n".join(body)
 
 
+def _plain(path) -> str:
+    """A path without a slot in front."""
+    return re.sub(r"^(?:\$\{?\w+\}?|\{[^{}]*\})/", "", _norm(path))
+
+
+def _size_readings(text) -> list:
+    """``(is a wc, its paths)`` per size command. Behind a pipe a ``wc`` counts only after ``cat``."""
+    found = []
+    for match in _SIZE_COMMAND_RE.finditer(text):
+        before = text[:match.start()].rstrip()
+        stage = re.split(r"[|;&(`]", before.removesuffix("|"))[-1].split() or [""]
+        words = _tokens(match["args"].replace("\\", "/")) or []
+        paths = [word.lstrip("<") for word in words if not re.match(r"-|<$|\d?>", word)]
+        if match["wc"] and before.endswith("|") and not paths:
+            paths = stage[1:] if stage[0] == "cat" else None
+        if paths is not None and (match["wc"] or stage[0] not in ("grep", "rg", "ls", "cat")):
+            found.append((bool(match["wc"]), [path for path in map(_plain, paths) if re.search(r"/|\.[A-Za-z]\w*$", path)]))
+    return found
+
+
+def _markdown_named(text) -> list:
+    """The markdown files a text names, less a rule that it cites."""
+    return [_plain(span or path) for span, path in _MARKDOWN_RE.findall(_CITED_RE.sub(" ", text.replace("\\", "/")))]
+
+
+def _size_gates(context, rel, lines) -> list:
+    """The paths of each size gate of a task, none for one without a path."""
+    def has_figure(text):
+        return _FIGURE_RE.search(_NO_FIGURE_RE.sub(" ", text))
+
+    gates = []
+    for item in re.split(r"\n(?=\s*(?:[-*+|>`]|\d+[.)]|\n))", _success_criteria_text(lines) or ""):
+        fenced = item.lstrip().startswith("```")
+        for text in item.split("\n") if fenced else [item]:
+            readings = _size_readings(text)
+            if _SIZE_GATE_RE.search(text) or (readings and has_figure(text) and (fenced or re.match(r"\s*[-*+|>\d]", text))):
+                gates.append([path for _wc, own in readings for path in own] or _markdown_named(text))
+    for number in [c.line for c in context.commands if c.block == "After" and c.file == rel]:
+        text, *rest = (line.lstrip("> ") for line in lines[number - 1:])
+        while text.endswith("\\") and rest:
+            text = text[:-1] + rest.pop(0)
+        note = rest[0] if rest and re.match("#.*expect", rest[0]) else ""
+        gates += [paths for wc, paths in _size_readings(text.partition(" #")[0]) if not wc or has_figure(f"{text} {note}")]
+    return gates
+
+
+def _measures(gate, output) -> bool:
+    """Whether a gate's path is an output, its end, or a folder around it."""
+    if not re.search(r"\.\w+$", gate):
+        folder = gate.strip("/")
+        return folder in ("", ".") or f"/{folder}/" in f"/{output}" or f"/{folder}/".endswith(f"/{output.rpartition('/')[0]}/")
+    named, slotted = re.escape(gate).replace(r"\*", "[^/]*"), re.sub(r"\\\{.*?\\\}", ".+", re.escape(output))
+    return bool(re.fullmatch(f"(?:.+/)?{named}", output) or re.fullmatch(f"(?:.+/)?{slotted}", gate))
+
+
+def _output_markdown(text) -> list:
+    """The markdown files of an ``**Output:**`` value, less deleted ones and notes."""
+    return list(dict.fromkeys(_markdown_named(re.sub(r"(?i)`[^`\n]+`\s*\((?:delete|remove)[^()]*\)|(?<!\])\([^()]*\)", " ", text))))
+
+
 def _check32_file_producing_task_without_size_gate(context) -> list:
-    """Check 32 -- a file-producing task has no measured size gate in its
-    Success Criteria (verify-before-cite.md §9.B.8, Reviewer Check 029). Each
-    produced file must land under the Read gates, and only a ``measure_files``
-    run shows that. A file-producing task here has an ``Expected Output``
-    section and an ``**Output:**`` field naming a markdown file. The detection
-    is the source check's: Success Criteria matching ``measure_files`` or a
-    token gate, budget or measure. ERROR, the source check's BLOCKER.
+    """Check 32 -- a markdown output of a task with an ``Expected Output`` section has no
+    measured size gate (verify-before-cite.md §9.B.8, Reviewer Check 029). A gate is a
+    ``measure_files`` run, or a ``wc -c`` or ``wc -l`` over a file with a figure beside it,
+    in the Success Criteria or the After block. The criteria may also name a token gate,
+    budget or measure. A gate with no path counts for each output. ERROR. It
+    cannot see whether a figure is a ceiling.
     """
     findings = []
     for rel, lines in _task_files(context):
@@ -492,18 +563,19 @@ def _check32_file_producing_task_without_size_gate(context) -> list:
              if (m := _OUTPUT_FIELD_RE.match(line.strip()))),
             None,
         )
-        if output is None or not _PLAN_ARTIFACT_RE.search(output[1]):
+        if output is None:
             continue
-        criteria = _success_criteria_text(lines)
-        if criteria is not None and _SIZE_GATE_RE.search(criteria):
+        left = _output_markdown(output[1])
+        for gate in _size_gates(context, rel, lines) if left else ():
+            left = [out for out in left if gate and out not in gate and not any(_measures(p, out) for p in gate if p not in left)]
+        if not left:
             continue
         findings.append(_finding(
             check=32, severity=SEVERITY_ERROR, file=rel, line=output[0],
             command=output[1].strip(),
             message=(
-                "This task produces a markdown file, and its Success Criteria carry no "
-                "measured size gate. Add a measure_files.py gate on each produced file "
-                "so it lands under the Read gates before COMPLETE"
+                f"This task produces markdown with no measured size gate: {', '.join(f'`{path}`' for path in left)}. "
+                "Run measure_files.py over each one, or `wc -c` with a figure"
             ),
         ))
     return findings

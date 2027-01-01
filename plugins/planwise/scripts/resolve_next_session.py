@@ -36,7 +36,9 @@ table, or when a file's table starts but does not parse, a `Coverage:` line
 comes last and names the fallback used. Session order then comes from the
 orchestration file names, and status from each orchestration's `Status:`.
 
-Exit code: always 0. The first line carries the result.
+Exit code: 0, and the first line carries the result. A plan with a fields copy
+that has two folders or two files for one number gives no result: one
+`REFUSED:` line names both paths, and the exit code is 2.
 """
 
 import argparse
@@ -57,6 +59,7 @@ from check_prior_sprint_outputs import (
     read_plan_tracking_rows,
 )
 from config_loader import load_config
+from plan_copies import DoubleFolder, check_folders
 
 _ORCH_RE = re.compile(r"-S(\d+)-(\d+)-Orchestration\.md$")
 _SPRINT_CELL_RE = re.compile(r"Sprint[-\s](\d+)|\bS(\d+)\b")
@@ -94,7 +97,8 @@ def find_master_plan(orchestration: Path) -> Path | None:
 
 
 def scan_orchestrations(plan_dir: Path) -> dict[tuple[int, int], Path]:
-    """Map (sprint, session) to each orchestration file under plan_dir."""
+    """Map (sprint, session) to each orchestration file under plan_dir. Two folders or files of one number raise `DoubleFolder`."""
+    check_folders(plan_dir)
     found: dict[tuple[int, int], Path] = {}
     for path in sorted(plan_dir.glob("Sprint-*/Session-*/*-Orchestration.md")):
         match = _ORCH_RE.search(path.name)
@@ -297,7 +301,12 @@ def main() -> None:
     orchestration = Path(args.orchestration)
     if not orchestration.is_absolute() and not orchestration.exists():
         orchestration = project_root / orchestration
-    for line in resolve(orchestration.resolve(), project_root):
+    try:
+        lines = resolve(orchestration.resolve(), project_root)
+    except DoubleFolder as exc:
+        print(f"REFUSED: {exc}")
+        sys.exit(2)
+    for line in lines:
         print(line)
     sys.exit(0)
 

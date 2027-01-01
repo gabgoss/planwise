@@ -193,6 +193,11 @@ def test_a_step_that_needs_a_tool_which_the_runner_lacks_is_reported(root, text,
     assert run(tree([task], mode="DIRECT"), root, "withheld-tool") == [], "the main session runs the task itself"
 
 
+def test_a_tool_in_a_step_is_reported_with_its_sentence(root):
+    found = run(tree([{"steps": [step(text="Read the page. Start the reviewer with the Agent tool. Write the row.")]}]), root, "withheld-tool")
+    assert one(found, "WARNING", "the tool Agent")["command"] == "Start the reviewer with the Agent tool."
+
+
 def test_a_rule_of_the_task_and_a_typed_call_are_read_too(root):
     files = tree([{}, {"steps": [step("Agent(prompt: 'x')")]}])
     name = next(name for name in files if name.endswith("Fields.json"))
@@ -364,3 +369,9 @@ def test_the_settings_judge_the_files_of_a_list_and_the_message_shows_the_typed_
     write(root, {".claude/settings.json": json.dumps({"permissions": {"allow": ["Bash(rm *)"], "deny": ["Bash(rm 'my rows.md' docs/old.md)"]}})})
     one(_with_list(root, "denied-command", "rm 'my rows.md' {fact:listed}", "docs/old.md", mode="DELEGATED"), "WARNING", "refuses the command")
     one(_with_list(root, "denied-command", "mv {fact:listed}", "docs/a.md", "docs/b.md", mode="DELEGATED"), "WARNING", "matches `mv {fact:listed}`")
+
+
+@pytest.mark.parametrize("mark", ["```", "~~~"])
+def test_a_command_of_a_skill_that_writes_to_the_home_folder_is_found_in_each_fence(mark):
+    text = f"Text.\n{mark}bash\ncp page.md ~/notes/page.md\n{mark}\n"
+    assert psc._writes_in("skill/SKILL.md", text, False, "", set()) == (3, "cp page.md ~/notes/page.md")

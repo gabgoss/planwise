@@ -104,8 +104,8 @@ def criteria(lines, i, env):
     return _written(lines, i, env, _or_none(closing_rows(env), "this sprint"))
 
 
-def _anchor(env, cover, criterion, number, check):
-    """The cells of one check: what a reader runs or does, where, and what it must give."""
+def _anchor(env, cover, criterion, number, check, below):
+    """The cells of one check: what a reader runs or does, where, and what it must give. A command of several lines goes into `below`, by its name."""
     from scaffold_plan import _rows, _spec_strings
     name, around = _name(env, cover.up), _around(env, cover.up)
     place, (label, row) = f"{name}, check {number}", criterion
@@ -119,7 +119,9 @@ def _anchor(env, cover, criterion, number, check):
         method = " ".join(_told(env, cover.up, f"{place}, `method`", check.get("method") or "").split()).removesuffix(".")
         return {**cells, "mechanical anchor": f"{method} {source}", "folder": "-", "expect": ", ".join(expect)}
     text = printed_ids(_told(env, cover.up, f"{place}, `command`", rooted(command, own, around), True), env.typed_plan).strip()
-    shown = f"the command of check {number} in {name}" if "\n" in text else code(text)
+    shown = code(text)
+    if "\n" in text:
+        shown, below[f"{name} {label}, check {number}"] = f"the command of check {number} in {name}, which stands below", text
     if "shell" in placed:
         shown += f", in the shell {code(placed['shell'])}"
     if BASE_RE.search(command):
@@ -130,10 +132,11 @@ def _anchor(env, cover, criterion, number, check):
 def anchors(lines, i, env):
     """One row for each check of each exit criterion, and one for a criterion that no check proves."""
     from plan_output_rules import _check_ids
+    from render_claims import command_fence
     from scaffold_plan import _rows
-    rows, empty = [], dict.fromkeys(("folder", "expect", "phase", "pre-change", "branches"), "-")
+    below, rows, empty = {}, [], dict.fromkeys(("folder", "expect", "phase", "pre-change", "branches"), "-")
     for item in _closing_items(env):
-        found = [_anchor(env, cover, criterion, number, check) for cover in _covers_by_item(env).get(str(item["id"]).strip(), ())
+        found = [_anchor(env, cover, criterion, number, check, below) for cover in _covers_by_item(env).get(str(item["id"]).strip(), ())
                  for criterion in cover.criteria
                  for number, check in zip(_check_ids(criterion[1], cover.up["task"]), _rows(criterion[1], "checks"), strict=True)]
         text = f"{item['id']}: {item_text(item['id'], env.typed_plan, env.project_root)}"
@@ -141,7 +144,8 @@ def anchors(lines, i, env):
             rows.append({"#": len(rows) + 1, "exit criterion (verbatim)": text, "result": "not run", **cells})
     if not rows:
         rows.append({**empty, "#": "-", "exit criterion (verbatim)": _or_none([], "this sprint")[0], "mechanical anchor": "-", "result": "-"})
-    return filled_pair("Mechanical Anchor Checks", lines, i, env, rows)
+    (*pair, close), count = filled_pair("Mechanical Anchor Checks", lines, i, env, rows)
+    return [*pair, *command_fence((name, text, ()) for name, text in below.items()), close], count
 
 
 # The handlers, each with the opening comment of its pair.

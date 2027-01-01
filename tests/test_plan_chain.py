@@ -1009,6 +1009,23 @@ class TestSecondReviewFixes(_ChainBase):
                 self.assertEqual(path.read_bytes(), before)
 
 
+class TestDoubleFolder(_ChainBase):
+    def test_the_last_sprint_stops_the_chain_and_goes_on_without_the_old_folder(self):
+        run = self.to_author()
+        folder = self.plan_dir / "Sprint-01-Phase1" / "Session-01-Work1"
+        (folder / "DEM-S01-01-Fields.json").write_text("{}", encoding="utf-8")
+        old = folder.with_name("Session-01-Zebra")
+        shutil.copytree(folder, old)
+        code, lines, payload = self.last_sprint(run)
+        self.assertEqual((code, payload["stop"], len(payload["failures"])), (1, plan_chain.STOP_BUILD_FAILED, 1))
+        self.assertIn("the first session does not resolve: session S01-01 has 2 folders", payload["failures"][0])
+        self.assertTrue(str(folder) in payload["failures"][0] and str(old) in payload["failures"][0], payload)
+        self.assertEqual(self.state(run)["stop"]["reason"], plan_chain.STOP_BUILD_FAILED)
+        self.assertRegex(lines[-1], MARKER_RE)
+        shutil.rmtree(old)
+        self.assertEqual(plan_chain.last_sprint_failures(plan_chain.load_config(Path(plan_chain.__file__), config_path=self.config_path), self.state(run), 0), [])
+
+
 SAMPLE_GATE = {"question": "Buy the paid tier?", "gate_class": "money"}
 BROKEN_LEDGER = "this is no JSON"
 
@@ -2945,6 +2962,30 @@ class CheckoutTests(_GateBase):
             here.write_bytes(rejected)
             there.write_bytes(rejected)
             self.assertEqual(self.ok(self.tree, "--resume", "--run", run)[1]["stage"], "author")
+
+
+class TestDoubleFolderBesideAGate(_GateBase):
+    def test_a_boundary_that_places_the_gates_refuses_and_writes_nothing(self):
+        for stage, extra in (("review", ("--verdict", "clean")), ("author", ("--sprint", "1", "--last-sprint", "--lint-exit", "0"))):
+            with self.subTest(stage=stage):
+                run = self.to_review() if stage == "review" else self.to_author()
+                gate = self.park("DEM-S01-02")
+                folder = self.plan_dir / "Sprint-01-Phase1" / "Session-02-Work2"
+                (folder / "DEM-S01-02-Fields.json").write_text("{}", encoding="utf-8")
+                old = Path(shutil.copytree(folder, folder.with_name("Session-02-Zebra")))
+                before = self.path_of(run).read_bytes()
+                code, lines, payload = self.boundary(run, stage, *extra)
+                self.assertEqual(code, 1, payload)
+                text = payload["error"] if stage == "review" else payload["failures"][0]
+                self.assertTrue(str(folder) in text and str(old) in text, payload)
+                if stage == "review":
+                    self.assertEqual((lines, self.path_of(run).read_bytes()), ([payload["error"]], before))
+                else:  # the first session does not resolve, which the boundary checks before the gates
+                    self.assertEqual(self.state(run)["stop"]["reason"], plan_chain.STOP_BUILD_FAILED)
+                    self.assertEqual(self.resume(run)[0], 0)
+                shutil.rmtree(old)
+                self.assertEqual(self.boundary(run, stage, *extra)[0], 0)
+                self.withdraw(gate)
 
 
 if __name__ == "__main__":

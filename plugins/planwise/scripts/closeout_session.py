@@ -34,7 +34,12 @@ The script reads the session's Recovery file and writes four kinds of change:
       - a follow-up plan not yet written (a consumer naming a plan and no id):
         this Master Plan, under `## Carried-Forward Coordination Flags`.
     Each flag becomes a row of one `### From {session} — recorded {date}`
-    block, created when missing. A row already in the block is not added again.
+    block, created when missing. A flag is known by its number, source task,
+    consumer, observation and action. A row with these five in the block is not
+    added again, and one with other words is another flag.
+    A block between two `from` comments is generated text, and the next render
+    writes it anew. So the row then goes into a block of its own below it, also
+    when a row between the comments holds the flag and no render wrote it.
     An existing block for the session with no table (an older list shape) is
     refused, never duplicated. A `./` or `../` path in a flag's Observation or
     Recommended Action is relative to the Recovery folder. A path that resolves
@@ -46,6 +51,7 @@ writes nothing even with `--apply`, when:
 
   * the session id names no Recovery file or several, or `--orchestration`
     names no session orchestration file of the plans folder;
+  * the plan has a fields copy, and two folders or two task files for one number;
   * a status is outside `plan_statuses`, or a Status line cannot be located;
   * no tracking row, or more than one, matches the session's sprint and
     session numbers;
@@ -76,6 +82,7 @@ from constants import PLAN_BUILD_DIRNAME
 from flip_plan_status import locate_status_span, stale_note_span
 from markdown_parser import split_row_cells
 from parse_plans import META_MASTER_PLAN_SUFFIX
+from plan_copies import DoubleFolder, check_folders
 from reconcile_common import write_text_preserving_newlines
 from resolve_next_session import is_complete, session_key
 from scaffold_render import fence_step, footer_separator
@@ -100,7 +107,9 @@ _LINE_SUFFIX_RE = re.compile(r"(?::L?\d+(?:-L?\d+)?)+$")
 _TRACKING_HEADING = "Session Completion Tracking"
 _OVERVIEW_HEADING = "Sprint Overview"
 _FLAGS_HEADING = "Cross-Task Coordination Flags"
+_PAIR_RE = re.compile(r"^<!-- from: (\S+) -->$.*?^<!-- /from: \1 -->$", re.MULTILINE | re.DOTALL)
 _PRE_KNOWN_HEADING = "Pre-Known Cross-Task Coordination Flags"
+_RENDERED_ROUTE = "\u2705 ROUTED "  # how the render opens the cell `Routed` of each row it writes
 _CARRIED_HEADING = "Carried-Forward Coordination Flags"
 _FOOTER_LABEL_RE = re.compile(r"\*{1,2}(?:Next Step|Last Updated)\b")  # the footers the templates ship
 
@@ -188,12 +197,22 @@ def _consumer_bases(plans_dir: Path, plan_dir: Path, abbrev: str, sprint: str) -
     return (plan_dir,) if own else (plan_dir, plans_dir)
 
 
+def _refuse_double(plan_dir: Path) -> None:
+    """Refuse a plan with a fields copy that has two folders or two task files for one number."""
+    try:
+        check_folders(plan_dir)
+    except DoubleFolder as exc:
+        raise CloseoutRefusal(str(exc)) from None
+
+
 def _find_recovery(plans_dir: Path, session_id: str) -> Path:
     """The one Recovery file of `session_id` under the plans folder."""
     name = f"{session_id}-Recovery.md"
     hits = _plan_hits(plans_dir, (plans_dir,), name)
     if len(hits) == 1:
         return hits[0]
+    for plan_dir in dict.fromkeys(path.parent.parent.parent for path in hits):
+        _refuse_double(plan_dir)  # a renamed session leaves a second file with this name
     if hits:
         raise CloseoutRefusal(f"{len(hits)} files named {name} -- pass --orchestration to name the session's plan")
     raise CloseoutRefusal(f"no file named {name} under {plans_dir}")
@@ -387,11 +406,55 @@ def set_overview_count(ws: Workspace, master: Path, sprint: int) -> str:
     return f"no row for Sprint-{sprint:02d} -- count not updated" if counted else "unchanged"
 
 
+class _FlagCell(str):
+    """A cell of a flag with its paths re-based. `same` finds the cell again, also when a file that it names came or went since."""
+
+    source: str = ""  # the name of the folder that the paths of the flag count from
+    parts: tuple[str, ...] = ()
+    paths: tuple[tuple[str, str], ...] = ()  # each path as the flag has it, and as it reads from the other folder
+    foreign: frozenset[str] = frozenset()  # each path as the flag has it that no re-basing writes, because it is not in its short form
+
+    def same(self, cell: str, *, generated: bool) -> bool:
+        """Whether `cell` is what `rebase_paths` writes for this flag, for any set of files that exist.
+
+        The words of the flag come first, with each path re-based or as written. What stands behind them must equal the list that `_as_written` gives for
+        exactly these paths. So words of the flag that look like such a list stay words. The render copies the words of the flag, so its rows need no
+        list, and neither does a path of `foreign`. `reads_alike` finds the rows that stay in doubt.
+        """
+        form = re.escape(self.parts[0]) + "".join(
+            f"({re.escape(moved)}|{re.escape(written)}){re.escape(part)}" for (written, moved), part in zip(self.paths, self.parts[1:], strict=True))
+        found = re.fullmatch(f"{form}(.*)", cell, re.DOTALL)
+        if found is None:
+            return False
+        *texts, rest = found.groups()
+        chosen: dict[str, str] = {}
+        if any(chosen.setdefault(written, text) != text for (written, _moved), text in zip(self.paths, texts, strict=True)):
+            return False  # one close finds one file or none, so a path that stands there twice reads the same twice
+        kept = [written for written, moved in dict(self.paths).items() if chosen[written] != moved]
+        return rest == _as_written(cell[: len(cell) - len(rest)], self.source, kept) or (not rest and (generated or bool(kept) and self.foreign.issuperset(kept)))
+
+
+def _as_written(text: str, source: str, kept: list[str]) -> str:
+    """What stands behind the words `text` of a cell: the list of the paths that stay as written.
+
+    Words of the flag can end like a list of this folder. An empty list behind them then says that they are words.
+    """
+    opening = f" (as written in {source}: "
+    if kept or (text.endswith(")") and opening in text):
+        return f"{opening}{', '.join(kept) or 'none'})"
+    return ""
+
+
 def rebase_paths(cell: str, source_dir: Path, dest_dir: Path) -> tuple[str, list[str]]:
-    """Re-base each `./` or `../` path of `cell` from `source_dir` to `dest_dir`. Returns `(cell, report notes)`."""
+    """Re-base each `./` or `../` path of `cell` from `source_dir` to `dest_dir`. Returns `(cell, report notes)`.
+
+    A path without a file stays as written, because it can count from another folder. The cell then lists it at its end, so `_FlagCell.same` can tell it from a re-based one.
+    """
     notes: list[str] = []
+    parts, paths, kept, foreign, at = [], [], [], set(), 0
 
     def rebase(match: re.Match) -> str:
+        nonlocal at
         token = match.group(0).rstrip(".,;:")
         tail = match.group(0)[len(token):]
         path, anchor, fragment = token.partition("#")
@@ -399,19 +462,31 @@ def rebase_paths(cell: str, source_dir: Path, dest_dir: Path) -> tuple[str, list
         suffix = line.group(0) if line else ""
         path = path.removesuffix(suffix)
         target = Path(os.path.normpath(source_dir / path))
+
+        def seen(place: Path) -> str:
+            """The path of a file as a re-basing writes it into the other folder."""
+            text = Path(os.path.relpath(place, dest_dir)).as_posix()
+            return ("" if text.startswith(".") else "./") + text + ("/" if path.endswith("/") else "") + suffix + anchor + fragment
+
+        moved = seen(target)
+        if seen(Path(os.path.normpath(dest_dir / path))) != token:
+            foreign.add(token)
+        parts.append(cell[at : match.start()])
+        paths.append((token, moved))
+        at = match.start() + len(token)
         if not target.exists():
             notes.append(f"{token} does not resolve from {source_dir.name} -- left as written")
+            if moved != token and token not in kept:
+                kept.append(token)
             return match.group(0)
-        moved = Path(os.path.relpath(target, dest_dir)).as_posix()
-        if not moved.startswith("."):
-            moved = f"./{moved}"
-        moved += "/" if path.endswith("/") else ""
-        moved += suffix + anchor + fragment
         if moved != token:
             notes.append(f"rebased {token} -> {moved}")
         return moved + tail
 
-    return _RELATIVE_PATH_RE.sub(rebase, cell), notes
+    text = _RELATIVE_PATH_RE.sub(rebase, cell)
+    out = _FlagCell(text + _as_written(text, source_dir.name, kept))
+    out.source, out.parts, out.paths, out.foreign = source_dir.name, (*parts, cell[at:]), tuple(paths), frozenset(foreign)
+    return out, notes
 
 
 def read_flags(text: str) -> list[dict[str, str]]:
@@ -513,7 +588,7 @@ def upsert_flag_block(
 ) -> tuple[str, int]:
     """Add the flag rows to the `### From {source}` block of `## heading`. Returns `(text, rows added)`.
 
-    The section and the block are created when missing. A row whose Flag # is already in the block is skipped.
+    The section and the block are created when missing. A flag that is already in the block is skipped.
     The file footer stays last."""
     cut = _footer_start(text)
     body, added = _upsert_above_footer(text[:cut], heading, columns, source, date, rows, before=before, intro=intro)
@@ -522,6 +597,34 @@ def upsert_flag_block(
     if cut == len(text):
         return body, added
     return body.rstrip("\n") + "\n\n" + text[cut:], added
+
+
+def _generated_spans(section: str) -> list[tuple[int, int]]:
+    """The offsets of each text between a `from` comment and its closing one."""
+    return [match.span() for match in _PAIR_RE.finditer(section)]
+
+
+def _is_flag(row: list[str], line: str, *, generated: bool = False) -> bool:
+    """Whether a row of the file holds this flag: the same number, source task, consumer, observation and action. Whether a file exists that the flag names does not count."""
+    own, held = split_row_cells(_row_text(row))[:5], split_row_cells(line)[:5]
+    return len(own) == len(held) and all(
+        given.same(cell, generated=generated) if isinstance(given, _FlagCell) else words == cell for given, words, cell in zip(row, own, held, strict=False))
+
+
+def reads_alike(text: str, heading: str, row: list[str]) -> bool:
+    """Whether a row of the section has the words of this flag and is not known to be it.
+
+    A close of an older version wrote a path without a file as it stood, and listed it nowhere. The path of another file reads the same after its re-basing.
+    """
+    span = _heading_span(text, heading)
+    lines = [line for line in text[slice(*span)].split("\n") if line.startswith("|")] if span else []
+    return any(_is_flag(row, line, generated=True) and not _is_flag(row, line) for line in lines)
+
+
+def _generated_rows(section: str) -> list[str]:
+    """Each flag row that the render wrote. A row that another writer put between the comments has no such `Routed` cell."""
+    lines = [line for start, end in _generated_spans(section) for line in section[start:end].split("\n") if line.startswith("|")]
+    return [line for line in lines if any(cell.startswith(_RENDERED_ROUTE) for cell in split_row_cells(line)[5:])]
 
 
 def _upsert_above_footer(
@@ -540,7 +643,13 @@ def _upsert_above_footer(
         return text[: anchor.start()] + body + "\n---\n\n" + text[anchor.start() :], len(rows)
     start, end = span
     section = text[start:end]
-    block = re.search(rf"^### From {re.escape(source)}(?![A-Za-z0-9-])[^\n]*$", section, re.MULTILINE)
+    told = _generated_rows(section)
+    rows = [row for row in rows if not any(_is_flag(row, line, generated=True) for line in told)]
+    if not rows:
+        return text, 0
+    generated = _generated_spans(section)
+    block = next((match for match in re.finditer(rf"^### From {re.escape(source)}(?![A-Za-z0-9-])[^\n]*$", section, re.MULTILINE)
+                  if not any(first <= match.start() < last for first, last in generated)), None)
     if block is None:
         rule = re.search(r"\n---[ \t]*\n+\Z", section)
         cut = start + (rule.start() if rule else len(section.rstrip("\n")))
@@ -554,8 +663,7 @@ def _upsert_above_footer(
     table = _table_rows(lines, 0)
     if table is None:
         raise CloseoutRefusal(f"the existing '### From {source}' block has no table to append to -- add the flag by hand")
-    present = {split_row_cells(lines[i])[0] for i in range(*table) if split_row_cells(lines[i])}
-    fresh = [r for r in rows if r[0] not in present]
+    fresh = [r for r in rows if not any(_is_flag(r, lines[i]) for i in range(*table))]
     if not fresh:
         return text, 0
     lines[table[1] : table[1]] = [_row_text(r) for r in fresh]
@@ -622,6 +730,7 @@ def main() -> int:
         recovery = recovery or _find_recovery(plans_dir, session_id)
         session_dir = recovery.parent
         master_dir = session_dir.parent.parent
+        _refuse_double(master_dir)
         masters = sorted(master_dir.glob("*-Master-Plan.md"))
         if len(masters) != 1:
             raise CloseoutRefusal(f"{len(masters)} Master Plans in {master_dir} -- expected exactly one")
@@ -675,11 +784,15 @@ def main() -> int:
 
         row, path_notes = _flag_row(destination, flag, session_dir)
 
-        def write_flag(row=row, destination=destination, heading=heading, columns=columns, before=before, intro=intro):
+        def write_flag(row=row, destination=destination, heading=heading, columns=columns, before=before, intro=intro, number=flag["number"], notes=path_notes):
+            alike = reads_alike(ws.load(destination.path), heading, row)
             text, added = upsert_flag_block(
                 ws.load(destination.path), heading, columns, session_id, date, [row], before=before, intro=intro,
             )
             ws.text[destination.path] = text
+            if added and alike:
+                notes.append(f"{destination.path.name} holds a row of flag {number} with the same words, whose path names no folder. "
+                             "Compare the two rows, and delete the old one when both name one file")
             return "changed" if added else "unchanged"
 
         attempt(f"flag {flag['number']} -> {destination.path.name}", write_flag)

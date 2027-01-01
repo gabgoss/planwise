@@ -13,6 +13,7 @@
    Of the `-e` patterns of one search for a present text, one is enough. An `old` that stands more than once in its file gives a note.
 2. samples: `passes_on` is the line of today with `new` in place of `old`. A sample that does not hold the searched text is an error.
 3. growth: `adds_bytes` becomes a number of bytes with its source in `size_from`, and a `cap` below the size after the task is an error.
+   Such an output gets the key `typed_growth`: an object with what the author typed in these two keys.
 
 A check that wants a text to be absent needs no producer when `fails_on` or `fails_with` shows the text.
 
@@ -714,12 +715,13 @@ def samples(_spec, config, root, tasks, _last, errors, _notes):
                 check["passes_on"] = "\n".join(dict.fromkeys(made.values()))
 
 
-def growth(_spec, config, root, tasks, _last, errors, _notes):
+def growth(_spec, config, root, tasks, last, errors, _notes):
     """`adds_bytes` as a number of bytes with its source, and each `cap` beside the size after the task.
 
     A task at work wrote an unknown part of its growth, so a `cap` is tested only when no writer of the file up to its task is at work.
     """
     import scaffold_plan as sp
+    from plan_derive_rules import _last_task
     started = {sp._numbered_id(up, task) for _where, up, task in _tasks_of(tasks) if not up["pending"]}
     for where, up, task in _tasks_of(tasks) if root else ():
         for at, out in sp._located(task, "outputs", where):
@@ -730,9 +732,14 @@ def growth(_spec, config, root, tasks, _last, errors, _notes):
             if sp._is_text(out.get("adds_bytes")) and not shared:
                 grown = _growth(out, up, task, tasks, root, config)
                 if grown:
+                    out["typed_growth"] = {key: out[key] for key in ("adds_bytes", "size_from") if sp._has(out, key)}
                     out["adds_bytes"] = round(grown[0])
                     if not sp._has(out, "size_from") and out["adds_bytes"]:
                         out["size_from"] = grown[2]
+            elif last and not up["pending"] and "typed_growth" not in out:  # a started task keeps the number of its last copy, so it keeps the mark too
+                old = next((row for row in sp._rows(_last_task(last, up), "outputs") if row.get("path") == out["path"]), {})
+                if "typed_growth" in old and all(old.get(name) == out.get(name) for name in ("adds_bytes", "size_from")):
+                    out["typed_growth"] = old["typed_growth"]
             cap = re.fullmatch(r"(\d+)\s+(bytes|lines)", _plain(str(out.get("cap")), up).strip())
             key = sp._file_key(_plain(out["path"], up), up)
             known = up["pending"] and not any(act.key == key and act.task in started and not act.done for act in up["site"].acts)

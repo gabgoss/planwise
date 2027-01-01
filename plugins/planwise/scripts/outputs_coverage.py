@@ -44,6 +44,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 from dispatch_preflight import BLIND_PROMPT_SUFFIX
 from markdown_parser import split_row_cells
+from plan_copies import double_at
 
 _NUMBER_WORDS = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
@@ -179,6 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     if glued:
         for t in glued:
             print(f"error: --tasks path holds a comma: {t}. Separate task files with spaces, not commas.")
+        return 2
+    if said := double_at(os.path.dirname(os.path.abspath(args.outputs)), *args.tasks):
+        print(f"error: {said}")
         return 2
     try:
         return args.func(args)

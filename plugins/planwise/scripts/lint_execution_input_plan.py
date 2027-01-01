@@ -87,6 +87,8 @@ from types import ModuleType
 from typing import Any
 
 from markdown_parser import CLOSING_TASK, split_row_cells_code_aware
+from path_words import CODE_SPAN_RE
+from path_words import paths as _paths
 
 DEVIATION_LIMIT = 0.10
 SECTION_NEAR = 0.05
@@ -127,8 +129,6 @@ UNFILLED_LITERAL = "{exact name}"  # the Literal cell of the plan templates' reg
 FILL_MARKER = "<!-- FILL:"
 EXTERNAL_CONSUMER = "external"  # a Consuming Tasks cell for a name that only code outside the plan consumes
 FIRST_STEP_RE = re.compile(r"[ \t]*1\.[ \t]")
-PATH_TOKEN_RE = re.compile(r"`(?P<path>[^`\s*{}<>]+)`")
-FILE_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]+")
 PATH_PREFIXES = ("cloned-repos/planwise/", "plugins/planwise/", "./")
 ALIAS_LEGEND_RE = re.compile(r"`(?P<alias>[A-Za-z][A-Za-z0-9]{0,3})`[ \t]*=[ \t]*`(?P<prefix>[^`\s]+/)`")
 UNORDERED_RE = re.compile(r"unordered|concurren|\bnone\b", re.IGNORECASE)
@@ -168,7 +168,6 @@ CONSOLIDATED_RE = re.compile(r"Consolidated-Context", re.IGNORECASE)
 SCOPE_LABEL = "**Scope:**"
 DRIVING_RE = re.compile(r"[*_ \t]*Driving Findings:[*_ \t]*(?P<rest>[^\r\n]*)", re.IGNORECASE)
 DEFERRED_MARKER_RE = re.compile(r"\[(?:source-doc-only|deferred)", re.IGNORECASE)
-CODE_SPAN_RE = re.compile(r"`(?P<inner>[^`\r\n]+)`")
 SOURCE_FILENAME_RE = re.compile(r"[A-Za-z0-9_./\\-]*[A-Za-z0-9_-]\.(?:md|py)\b")
 IDENTIFIER_CUT_RE = re.compile(r"[ \t]*(?:§|\(|\[|—|:)")
 
@@ -204,25 +203,6 @@ def _k_figure(text: str) -> float | None:
 def _column_index(header: list[str], pattern: str) -> int | None:
     test = re.compile(pattern, re.IGNORECASE)
     return next((i for i, cell in enumerate(header) if test.search(cell)), None)
-
-
-def _paths(text: str, first_word: bool = False) -> list[str]:
-    """Backticked file paths in `text`, without wildcards or placeholders.
-
-    With `first_word` set, a code span names a path when its first word does, so a span that
-    holds text after the path (the plan writer's form for a spec output) still yields it.
-    """
-    if first_word:
-        words = (match["inner"].split(None, 1) for match in CODE_SPAN_RE.finditer(text))
-        tokens = [word[0] for word in words if word and not set(word[0]) & set("*{}<>")]
-    else:
-        tokens = [match["path"] for match in PATH_TOKEN_RE.finditer(text)]
-    paths = []
-    for token in tokens:
-        token = token.rstrip(",.;")
-        if "/" in token or FILE_EXTENSION_RE.fullmatch(Path(token).suffix or "-"):
-            paths.append(token)
-    return paths
 
 
 def _titled(lines: list[str], title_re: re.Pattern[str]) -> list[tuple[str, int, int]]:

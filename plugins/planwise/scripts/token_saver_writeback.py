@@ -11,6 +11,9 @@ session Orchestration's task-list cell and `**Total Estimated:**`,
 and in the Sprint Plan the session row, the `**Estimated Tokens:**` header
 re-summed from the Sessions table, and the task's cell and session total
 under `## Session Details`. Each file is re-rolled whole or left as authored.
+For a task whose session folder holds a fields copy, `plan_writeback` gives the
+subtotal line and its total from `price` of `plan_fields`, not from the text. It
+also writes the places of `{size:}` that the copies list and the lines of a part.
 It also rewrites the Orchestration's `## Session Surface` block: the rows and
 the total line, derived from every task file of the session folder. An
 Orchestration without that heading gets no block. The line of its pair
@@ -46,7 +49,8 @@ Every change is computed in memory first and written at the end. A dry run
 reports exactly what a real run would write, and a second run over the same
 tree writes nothing. The write is all-or-nothing: an error before the write
 phase replaces no file, and a failed replace restores every file already
-replaced from a byte backup kept beside it.
+replaced from a byte backup beside it. A file that another writer changed
+since the read starts the run again.
 
 A `§X–§Y` span resolves through `markdown_parser.extract_headings` and
 `numbered_heading_index`, the same resolver the plugin's section-citation
@@ -66,6 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+import plan_writeback
 from atomic_replace import discard_temp, replace_retrying
 from markdown_parser import (
     PLAN_TIME_FLAG,
@@ -86,6 +91,7 @@ from token_saver_scan import (
     resolve_noted_path,
     unresolved_reason,
 )
+from token_saver_typed import TypedSizes
 
 # ---------------------------------------------------------------------------
 # Write-back (--write-estimates)
@@ -268,11 +274,14 @@ class _FileCache(dict):
     stand in for the disk copy, which predates the run's edits. `sized`
     collects every resolved path whose size a price read. `spans` maps each span
     read, as (reader, path, its other arguments), to what it returned.
+    `typed` is the `TypedSizes` of the run, and `generated_only` its option.
     """
 
-    def __init__(self, held: dict[Path, bytes] | None = None):
+    def __init__(self, held: dict[Path, bytes] | None = None, typed=None, generated_only: bool = False):
         super().__init__()
+        self.generated_only = generated_only
         self.held = held or {}
+        self.typed = typed and typed.hold(self.held)
         self.sized: set[Path] = set()
         self.spans: dict[tuple, object] = {}
 
@@ -459,8 +468,11 @@ def price_row(
     `own_bytes` is the encoded size of the task file's in-memory text. A
     whole-file row that resolves to the task file itself takes that size, not
     the size on disk, because the disk copy predates this run's edits.
+    In a session with a fields copy `TypedSizes` prices the row first: a part, and a
+    file that an earlier task still writes at its planned size. No copy: no such price.
     """
     cache = cache if cache is not None else _FileCache()
+    cache.typed = cache.typed or TypedSizes(project_root).hold(cache.held)
     raw = cell.replace("`", "").replace("**", "").strip().strip("<>").strip()
     if not raw:
         return {"priced": False, "reason": "empty File cell"}
@@ -484,6 +496,12 @@ def price_row(
     span = None
     m = _LINES_SPAN_RE.match(raw)
     s = _SECTION_SPAN_RE.match(raw) if not m else None
+    try:
+        price = cache.typed.price(cell, task_path, model, cache)
+    except ValueError as exc:
+        return {"priced": False, "reason": str(exc)}
+    if price and (price["priced"] or not (m or s)):
+        return price
     if (m or s) and (reason := _path_group_reason((m or s).group("path"))):
         return {"priced": False, "reason": reason}
     if m:
@@ -607,6 +625,10 @@ class _Undecodable(Exception):
     """A file the run must rewrite is not valid UTF-8."""
 
 
+class _Moved(OSError):
+    """Another writer changed a file after the run read it."""
+
+
 class _Buffers:
     """In-memory copies of every file a run touches, written once at the end.
 
@@ -632,8 +654,8 @@ class _Buffers:
     def changed(self) -> list[Path]:
         return [p for p, ls in self.lines.items() if "\n".join(ls) != self.original[p]]
 
-    def commit(self, report: dict) -> None:
-        """Write every changed file, or none.
+    def commit(self, report: dict) -> Path | None:
+        """Write every changed file, or none. Returns the file that another writer changed since `get`, or None.
 
         Each new body and a byte backup of each original go to temp files in
         the target's own directory first. Then each target is replaced. A
@@ -641,7 +663,7 @@ class _Buffers:
         still fails, every file already replaced is restored from its backup,
         the failing file is named, and `written` stays empty. An interrupt
         restores and cleans up the same way, prints what `report` holds, and
-        goes on up.
+        goes on up. A restore leaves what another writer changed since the replace.
         """
         staged: list[tuple[str, str, Path]] = []  # (new body, backup, target)
 
@@ -662,12 +684,15 @@ class _Buffers:
                 discard_temp(new)
                 discard_temp(bak)
 
+        def data(path: Path) -> bytes:
+            return "\n".join(self.lines[path]).encode("utf-8")
+
         path = None
         try:
             for path in self.changed():
-                new = temp(path, "\n".join(self.lines[path]).encode("utf-8"))
+                new = temp(path, data(path))
                 try:
-                    bak = temp(path, path.read_bytes())
+                    bak = temp(path, self.original[path].encode("utf-8"))
                 except BaseException:
                     discard_temp(new)
                     raise
@@ -677,19 +702,23 @@ class _Buffers:
             if not isinstance(exc, OSError):
                 raise
             report["errors"].append({"file": str(path), "error": str(exc)})
-            return
+            return None
         try:
             for new, _bak, path in staged:
+                if path.read_bytes() != self.original[path].encode("utf-8"):
+                    raise _Moved
                 replace_retrying(new, path)
         except (OSError, KeyboardInterrupt, SystemExit) as exc:
             interrupt = None if isinstance(exc, OSError) else exc
-            if interrupt is None:
+            moved = path if isinstance(exc, _Moved) else None
+            if interrupt is None and moved is None:
                 report["errors"].append({"file": str(path), "error": f"replace failed: {exc}"})
             for new, b, p in staged[::-1]:
                 if os.path.exists(new):  # still staged, so this file was never replaced
                     continue
                 try:
-                    replace_retrying(b, p)
+                    if p.read_bytes() == data(p):
+                        replace_retrying(b, p)
                 except (OSError, KeyboardInterrupt, SystemExit) as rexc:  # a second interrupt must not stop the other files
                     if not isinstance(rexc, OSError):
                         interrupt = rexc
@@ -701,9 +730,10 @@ class _Buffers:
                 for error in report["errors"]:  # no caller gets to print the report
                     print(f"ERROR: {error['file']}: {error['error']}", file=sys.stderr)
                 raise interrupt
-            return
+            return moved
         cleanup()
         report["written"].extend(str(p) for _, _, p in staged)
+        return None
 
 
 def _set_cell(buf: _Buffers, report: dict, path: Path, line_idx: int,
@@ -749,6 +779,7 @@ def _task_id(lines: list[str], task_path: Path) -> str:
     return task_path.stem
 
 
+_COMMIT_TRIES = 3  # after this many runs, a file that another writer changes each time is an error
 _SELF_ROW_PASSES = 8  # a pass that still moves the byte count after this many is not converging
 _PASS_LISTS = ("left", "spans", "unreadable")
 
@@ -765,7 +796,7 @@ def _write_measured_footer(lines: list[str], report: dict, where: str, header_id
     The footer names the date, the command, the model and the ratio(s) the
     rows were priced with. An existing footer keeps its date unless a row
     cell changed in this pass or the footer's text after the date differs.
-    An absent footer is inserted after the table, with a blank line between,
+    An absent footer is inserted after the table and its pair, with a blank line between,
     so a renderer does not read it as one more table row. A footer that does
     not match the shape is replaced.
     """
@@ -782,6 +813,7 @@ def _write_measured_footer(lines: list[str], report: dict, where: str, header_id
             found = i
             break
     if found is None:
+        last_row = plan_writeback.behind_pair(lines, last_row)
         eol = _split_eol(lines[header_idx])[1]
         new = f"{_FOOTER_LABEL} {today}{rest}"
         block = [eol, new + eol]
@@ -859,6 +891,7 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
                      today: str) -> str | None:
     """One pass of `_write_task`: row cells, footer, subtotal and header, priced at `own_bytes`.
 
+    With a fields copy the subtotal line and the total come from the fields.
     The row cells and the `**Measured:**` footer are kept only with a
     re-rolled subtotal: when the subtotal cannot be re-rolled, the whole
     task file stays as authored. `today` is the footer's date for a pass
@@ -890,6 +923,7 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
                                          "(table left untouched)"})
         return None
 
+    plan_writeback.move_lines(buf, report, cache, task_path, header_idx, header, file_idx)
     reads = Decimal(0)
     row_k: list[Decimal] = []
     reads_known = True
@@ -913,8 +947,8 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
                       _fmt_kib(price["bytes"]), f"row {n} KiB")
             _set_cell(buf, report, task_path, row_idx, tok_idx, cells,
                       _fmt_k(price["tokens"]), f"row {n} ~Tokens")
-            # A measured row is no estimate, wherever the resolver found its file.
-            if role_idx is not None and " ".join(cells[role_idx].split()) == f"READ {PLAN_TIME_FLAG}":
+            # A measured row is no estimate, wherever the resolver found its file. A planned size stays one.
+            if role_idx is not None and not price.get("planned") and " ".join(cells[role_idx].split()) == f"READ {PLAN_TIME_FLAG}":
                 _set_cell(buf, report, task_path, row_idx, role_idx, cells, "READ", f"row {n} Role")
             if price["span"]:
                 report["spans"].append({"file": where, "row": n,
@@ -944,11 +978,19 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
     for i, line in enumerate(lines):
         if not line.startswith("**Context subtotal:**"):
             continue
-        rerolled = _reroll_subtotal(line, reads, row_k)
-        if isinstance(rerolled, str):
-            fail("Context subtotal", f"{rerolled} (task file left as authored)", line=i + 1)
-            return None
-        new_line, _reads_text, total_text = rerolled
+        if priced := plan_writeback.subtotal(cache, task_path, line, own_bytes):
+            new_line, total_text = priced
+            if differ := plan_writeback.rows_differ(cache, task_path, row_k, own_bytes):
+                report["unreadable"].append({"file": where, "what": "Required Context", "reason": differ})
+            old = next(ln for ln in buf.original[task_path].split("\n") if ln.startswith("**Context subtotal:**"))
+            if lost := plan_writeback.lost_addends(old, new_line):
+                report["unreadable"].append({"file": where, "what": "Context subtotal", "reason": lost})
+        else:
+            rerolled = _reroll_subtotal(line, reads, row_k)
+            if isinstance(rerolled, str):
+                fail("Context subtotal", f"{rerolled} (task file left as authored)", line=i + 1)
+                return None
+            new_line, _reads_text, total_text = rerolled
         if new_line != line:
             lines[i] = new_line
             report["changes"].append({"file": where, "line": i + 1,
@@ -965,6 +1007,7 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
         budget = r"^\*\*Token Budget:\*\*(?=\s*~)"
         if lines[i - 1].strip() == "<!-- from: subtotal -->" and any(re.match(budget, text) for text in lines[:head]):
             _set_k_after_label(buf, report, task_path, budget, total_text, "Token Budget")
+        plan_writeback.write_own_sizes(buf, report, cache, task_path, own_bytes)
         return total_text
     # No subtotal line: no identity ties the row cells to a total, so they stay.
     report["unreadable"].append({"file": where, "what": "Context subtotal",
@@ -974,14 +1017,15 @@ def _write_task_pass(buf: _Buffers, report: dict, task_path: Path, plan_root: Pa
 
 def write_estimates(
     task_paths: list[Path], plan_root: Path, project_root: Path,
-    dry_run: bool = False, today: date | None = None,
+    dry_run: bool = False, today: date | None = None, generated_only: bool = False,
 ) -> dict:
     """Write measured cells and re-rolled totals for the named task files.
 
     Everything is computed in memory first and written at the end, so a dry
     run reports exactly what a real run would write. A second run over the
     same tree writes nothing. `today` dates the `**Measured:**` footer and
-    defaults to the current date, so a test can pin it.
+    defaults to the current date, so a test can pin it. With `generated_only` a plan
+    file that a person fills stays.
 
     A row may price a file that the same run rewrites after it. So the whole
     pass repeats over the authored text, and prices each such file at the text
@@ -991,13 +1035,26 @@ def write_estimates(
     reported as unreadable, because a later run may move the rows that cite it.
     """
     stamp = (today or datetime.now().astimezone().date()).isoformat()
+    for _ in range(_COMMIT_TRIES):
+        buf, report = _settled(task_paths, plan_root, project_root, dry_run, stamp, generated_only)
+        # All-or-nothing: an error before the write phase replaces no file.
+        if dry_run or report["errors"] or (moved := buf.commit(report)) is None or report["errors"]:
+            return report
+    report["errors"].append({"file": str(moved), "error": f"another writer changed this file {_COMMIT_TRIES} times during the run. Run the command again"})
+    return report
+
+
+def _settled(task_paths: list[Path], plan_root: Path, project_root: Path, dry_run: bool,
+             stamp: str, generated_only: bool) -> tuple[_Buffers, dict]:
+    """The passes of `write_estimates` over the files of now: (the texts to write, the report)."""
+    typed = TypedSizes(project_root)
     held: dict[Path, bytes] = {}
     original: dict[Path, bytes] = {}
     for _ in range(_SELF_ROW_PASSES):
         report = {"plan": str(plan_root), "dry_run": dry_run, "tasks": [str(p) for p in task_paths],
                   "changes": [], "left": [], "spans": [], "shares": [], "unreadable": [], "roles": [],
                   "written": [], "errors": []}
-        buf, cache = _Buffers(), _FileCache(held)
+        buf, cache = _Buffers(), _FileCache(held, typed, generated_only)
         _write_pass(buf, report, task_paths, plan_root, project_root, cache, stamp)
         new = {p.resolve(): "\n".join(buf.lines[p]).encode("utf-8") for p in buf.changed()}
         original.update((p.resolve(), text.encode("utf-8")) for p, text in buf.original.items())
@@ -1011,11 +1068,7 @@ def write_estimates(
              "reason": f"its size or cited span still moved after {_SELF_ROW_PASSES} passes, "
                        "so a later run may move the rows that cite it"}
             for p in moved)
-
-    # All-or-nothing: an error before the write phase replaces no file.
-    if not dry_run and not report["errors"]:
-        buf.commit(report)
-    return report
+    return buf, report
 
 
 def _report_unknown_roles(buf: _Buffers, report: dict, task_paths: list[Path]) -> None:
@@ -1061,20 +1114,28 @@ def _write_pass(buf: _Buffers, report: dict, task_paths: list[Path], plan_root: 
     by_session: dict[Path, list[tuple[str, str, str]]] = {}
     try:
         for task_path in task_paths:
-            total = _write_task(buf, report, task_path, plan_root, project_root, cache,
-                                stamp)
+            try:
+                cache.typed.check(task_path)
+                total = _write_task(buf, report, task_path, plan_root, project_root, cache,
+                                    stamp)
+            except ValueError as exc:
+                raise _Undecodable(str(task_path.parent), str(exc)) from None
             if total is not None:
                 task_id = _task_id(buf.get(task_path), task_path)
                 name = task_path.stem.rsplit("-", 1)[-1]
                 by_session.setdefault(task_path.parent, []).append((task_id, name, total))
 
+        try:  # before the sessions, because their tables show the sizes of these files
+            plan_writeback.write_shared_sizes(buf, report, cache, task_paths)
+        except ValueError as exc:
+            raise _Undecodable(str(plan_root), str(exc)) from None
         for session_dir, totals in by_session.items():
             orch = _session_orchestration(session_dir, report)
             if orch is None:
                 continue
             total_text = _write_orchestration(buf, report, orch, totals)
             roll_window(buf, report, orch,
-                        lambda orch=orch: _write_session_surface(buf, report, orch, plan_root, project_root, cache))
+                        lambda orch=orch: _write_session_surface(buf, report, orch, plan_root, project_root, cache), cache)
             if total_text is None:
                 continue
             sprint_plan = _one_file(session_dir.parent, "*Sprint-Plan*.md", report,
@@ -1086,6 +1147,8 @@ def _write_pass(buf: _Buffers, report: dict, task_paths: list[Path], plan_root: 
         # After every session, because a Write-Set row may name a file of any session.
         _write_write_sets(buf, report, list(dict.fromkeys(folder.parent for folder in by_session)),
                           plan_root, project_root, cache)
+        if cache.generated_only:
+            plan_writeback.leave_filled_files(buf, report)
     except _Undecodable as exc:
         report["errors"].append({"file": exc.args[0], "error": exc.args[1]})
     except OSError as exc:  # a file the run must rewrite could not be read

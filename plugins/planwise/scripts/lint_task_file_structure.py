@@ -4,9 +4,23 @@
 A task file that produces code, tests, a schema, a migration or a notebook must
 say how its output is verified. The plan reviewer checks this by reading the
 file. This script makes the structural part of those reviewer checks
-mechanical. It reads a task file's ``**Output:**`` line, its
-``## Expected Output`` section and its ``## Verification Commands`` section, and
-reports what is missing.
+mechanical. It reads the files that a task writes and its
+``## Verification Commands`` section, and reports what is missing.
+
+The files that a task writes are the typed ``outputs`` of its fields copy, except
+those it deletes. A task without a copy names them on its ``**Output:**`` line,
+or in the list right below an empty one. The prose of ``## Expected Output``
+never counts, because it may mention a file that the task only reads.
+
+``lint_text(text, name)`` and ``lint_paths(paths)`` give a ``Finding`` for each
+hit of every rule. ``run(plan_dir)`` gives the hits of ``verify-callout`` and
+``per-type-commands`` over a whole plan, as findings of ``plan_checks.py``. The
+check ``verify-callout`` of that script calls it.
+
+What the script cannot see: the kind of an output folder without typed endings,
+the kind of a file whose name has no ending, and an output that only
+``## Expected Output`` names. ``run`` sees a task file only in the folder of a
+session.
 
 Rules, each named after the reviewer check it mechanises (the checks live in
 ``references/gate-exit-verdict-and-smoke-reports.md``):
@@ -69,12 +83,14 @@ research, decision and triage tasks, which write an in-repo report) never fire.
 
 ``cross-repo-binding-source`` (§7.2, BLOCKER)
     A Priority 1 Required Context row names the target and carries
-    ``BINDING SOURCE — full read required``. When the task file has no
+    ``BINDING SOURCE — full read required``. A target that a row names as a
+    whole file needs no label, except in a session with a fields copy. When the task file has no
     repository root to resolve against, the rule cannot decide and reports a
     WARNING naming the path, never a BLOCKER.
 
 ``cross-repo-step1-read`` (§7.3, BLOCKER; Reviewer Check 066 (a))
-    Execution Step 1 matches ``Read .* in full before any fix reasoning``.
+    Execution Step 1 matches ``Read .* in full before any fix reasoning``. The
+    same exception for a whole file holds.
 
 ``cross-repo-parser-gate`` (§7.3d, WARNING; Reviewer Check 066 (c))
     An ``**Output:**`` line that names a ``.yaml``, ``.yml``, ``.json`` or
@@ -133,9 +149,10 @@ for heading purposes.
 """
 
 import argparse
-import os
+import posixpath
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -143,8 +160,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 import scaffold_render
 from config_loader import find_config_upward, load_config
-from file_checks import exists
+from cross_repo_rules import (
+    _OUTPUT_FIELD_RE,
+    _PATH_TOKEN_RE,
+    RULE_CROSS_REPO_BINDING,  # noqa: F401 -- offered to the callers of this module
+    RULE_CROSS_REPO_LINE_REF,  # noqa: F401 -- offered to the callers of this module
+    RULE_CROSS_REPO_PARSER,  # noqa: F401 -- offered to the callers of this module
+    RULE_CROSS_REPO_STEP_ONE,  # noqa: F401 -- offered to the callers of this module
+    _cross_repo_findings,
+    _resolve,  # noqa: F401 -- offered to the callers of this module
+    fields_of,
+)
 from markdown_parser import extract_headings, split_row_cells_code_aware
+from plan_copies import double_at
 
 EXIT_CLEAN = 0
 EXIT_FINDING = 1
@@ -160,17 +188,13 @@ RULE_CALLOUT = "verify-callout"
 RULE_USED_HELPER = "used-helper"
 RULE_FIELD_MAPPING = "field-mapping"
 RULE_SCHEMA_PIN = "schema-pin"
-RULE_CROSS_REPO_BINDING = "cross-repo-binding-source"
-RULE_CROSS_REPO_STEP_ONE = "cross-repo-step1-read"
-RULE_CROSS_REPO_PARSER = "cross-repo-parser-gate"
-RULE_CROSS_REPO_LINE_REF = "cross-repo-naked-line-ref"
 
 # {Abbrev}-S{XX}-{YY}-{##}-{Agent}-{TaskName}.md, per templates/task-file.md.
 _TASK_FILE_NAME_RE = re.compile(
     r"^[A-Za-z0-9]+-S\d{2}-\d{2}-\d{2}-(?:Haiku|Sonnet|Opus)-[^/\\]+\.md$"
 )
 _TASK_ID_RE = re.compile(r"^\*\*Task ID:\*\*", re.MULTILINE)
-_OUTPUT_FIELD_RE = re.compile(r"^\*\*Output:\*\*(.*)$")
+_TASK_NUMBER_RE = re.compile(r"^\*\*Task ID:\*\*[ \t]*`?[^\s`]*-(\d+)\b", re.MULTILINE)
 _EXEMPTION_RE = re.compile(
     r"<!--\s*VERIFICATION:\s*not-applicable\s*\(\s*([^)]*?)\s*\)\s*-->", re.IGNORECASE
 )
@@ -190,9 +214,6 @@ _FORMAT_PLACEHOLDER = "{format-cmd}"
 _UNFILLED_SLOT_RE = re.compile(r"\{cmd_(?:before|after)_[A-Za-z0-9]+\}")
 _NEEDS_COMMAND_RE = re.compile(r"<!--\s*NEEDS-COMMAND\s*-->")
 _ONLY_PLACEHOLDER_RE = re.compile(r"^(?:\{[^{}]*\}\s*)+(?:#.*)?$")
-
-# A file path token with an extension: backticked spans and bare words both.
-_PATH_TOKEN_RE = re.compile(r"[\w./\\{}*-]+\.([A-Za-z0-9]+)\b")
 
 _CODE_EXTENSIONS = frozenset(
     {
@@ -266,25 +287,6 @@ _STRUCTURE_SUBSECTION_RE = re.compile(
     r"^#{3,4}[ \t]+(?:Schema Pin|Field Mapping|USED-Helper Enumeration)\b"
 )
 _PRE_SQL_TEXT ="Pre-SQL Schema Verification"
-
-# Cross-repo fix-task rules (references/verify-cross-repo-fix-discipline.md §7).
-_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
-_PATH_SUFFIX_RE = re.compile(r"(?:#[\w-]*|:\d+(?:-\d+)?)$")
-_BINDING_ROW_RE = re.compile(r"BINDING SOURCE\s*[—–-]{1,2}\s*full read required")
-_PRIORITY_ONE_ROW_RE = re.compile(r"^\|\s*1\s*\|")
-_STEP1_READ_RE = re.compile(r"\bRead .* in full before any fix reasoning")
-_TOP_STEP_RE = re.compile(r"^(\d+)\.\s")
-_STRUCTURED_EXT_RE = re.compile(r"\.(?:ya?ml|json|toml)\b", re.IGNORECASE)
-_PARSER_GATE_RE = re.compile(r"safe_load|json\.loads?\b|tomllib")
-_NAKED_LINE_REF_RE = re.compile(r"\blines? \d+|\bStep \d+\.\d+|\bL\d+\b", re.IGNORECASE)
-_QUOTED_ANCHOR_RE = re.compile(r"\"[^\"\n]{3,}\"|“[^”\n]{3,}”")
-_PATH_LIKE_SPAN_RE = re.compile(
-    r"^[\w.~-]*(?:[/\\][\w.~-]+)*\.[A-Za-z0-9]+(?::\d+(?:-\d+)?)?$|^[\w.~-]*(?:[/\\][\w.~-]*)+$"
-)
-_LINE_NUMBER_SPAN_RE = re.compile(r"^(?:L?\d+|lines? \d+|Step \d+(?:\.\d+)?)$", re.IGNORECASE)
-_SECTION_ANCHOR_RE = re.compile(r"§\s?\d")
-_XREF = "verify-cross-repo-fix-discipline.md"
-
 
 @dataclass
 class Finding:
@@ -390,33 +392,42 @@ def _kinds_of(text: str) -> OutputKinds:
     return kinds
 
 
-def _output_text(lines: list, sections: dict) -> tuple:
-    """Return the text that names the task's output, and the Output line number."""
-    parts = []
-    output_line = 1
-    for number, line in _unfenced_lines(lines):
-        match = _OUTPUT_FIELD_RE.match(line.strip())
-        if match:
-            parts.append(match.group(1))
-            output_line = number
-            break
-    expected = _section_starting(sections, "expected output")
-    if expected is not None:
-        body = []
-        in_fence = False
-        for line in expected.lines:
-            if line.lstrip().startswith("```"):
-                in_fence = not in_fence
-                continue
-            if in_fence:
-                continue
-            # A ### subsection of Expected Output is template guidance (the
-            # moved-references slot), not a statement of what is produced.
-            if line.startswith("### "):
-                break
-            body.append(line)
-        parts.append(_HTML_COMMENT_RE.sub("", "\n".join(body)))
-    return "\n".join(parts), output_line
+def _output_text(lines: list, outputs=None) -> tuple:
+    """Return the text that names the files a task writes, and the Output line number.
+
+    ``outputs`` holds the typed files of the task, or None for a task without them.
+    """
+    from typed_targets import _output_value
+    unfenced = [(number, _HTML_COMMENT_RE.sub("", line)) for number, line in _unfenced_lines(lines)]
+    for index, (number, line) in enumerate(unfenced):
+        if _OUTPUT_FIELD_RE.match(line.strip()):
+            values = outputs if outputs is not None else _output_value("\n".join(line for _number, line in unfenced[index:]))
+            return "\n".join(values or []), number
+    return "\n".join(outputs or []), 1
+
+
+def _typed_outputs(data, text: str):
+    """Return the files that the fields copy ``data`` says a task writes, or None when it does not tell.
+
+    ``text`` is the task file, whose Task ID holds the number of the task. A
+    folder with typed endings gives a sample file for each ending.
+    """
+    from plan_fields import version_of
+    if not isinstance(data, dict) or version_of(data.get("plan"), data.get("session")) != 2:
+        return None
+    found = _TASK_NUMBER_RE.search(text)
+    tasks = data["session"].get("tasks") if isinstance(data.get("session"), dict) else None
+    task = next((row for row in tasks if isinstance(row, dict) and found and row.get("number") == int(found[1])),
+                None) if isinstance(tasks, list) else None
+    if task is None or not isinstance(task.get("outputs"), list):
+        return None
+    names: list = []
+    for row in task["outputs"]:
+        if not isinstance(row, dict) or not isinstance(row.get("path"), str) or row.get("action") == "delete":
+            continue
+        endings = row.get("endings")
+        names += [row["path"], *(f"{row['path']}/file{end}" for end in (endings if isinstance(endings, list) else ()))]
+    return names
 
 
 def _fenced_command_lines(section: Section) -> list:
@@ -607,250 +618,6 @@ def _schema_pin_findings(name: str, lines: list, sections: dict) -> list:
                     f"{missing}); Execution Steps emit SQL")]
 
 
-def _repo_root(path: Path):
-    """Return the nearest ancestor of ``path`` (itself included) holding ``.git``, or None."""
-    for candidate in (path, *path.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return None
-
-
-def _plan_root(path: Path) -> tuple:
-    """Return ``(root, has_git)`` for the plan whose task folder is ``path``.
-
-    The root is the nearest ancestor holding ``.git``. With none, it is the
-    nearest ancestor holding ``planwise/config.yaml``, the project root of a
-    plan not under git. ``(None, False)`` when neither exists.
-    """
-    root = _repo_root(path)
-    if root is not None:
-        return root, True
-    for candidate in (path, *path.parents):
-        if (candidate / "planwise" / "config.yaml").is_file():
-            return candidate, False
-    return None, False
-
-
-def _inside(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
-def _path_tokens(text: str) -> list:
-    """Return the file paths written as inline code in ``text``.
-
-    A span with a space, a placeholder brace or a glob star is not a path. A
-    trailing ``#anchor`` or ``:line`` is cut off.
-    """
-    tokens = []
-    for span in _CODE_SPAN_RE.findall(text):
-        span = span.strip()
-        if not span or any(c in span for c in " {}*<>|"):
-            continue
-        span = _PATH_SUFFIX_RE.sub("", span)
-        if "/" in span or "\\" in span or _PATH_TOKEN_RE.fullmatch(span):
-            tokens.append(span)
-    return tokens
-
-
-def _resolve(token: str, task_dir: Path, plan_root: Path) -> Path:
-    """Resolve a written path: absolute as given, relative against the task's folder
-    when it exists there, else against the plan's repository root."""
-    path = Path(token).expanduser()
-    if path.is_absolute():
-        return Path(os.path.normpath(path))
-    local = Path(os.path.normpath(task_dir / path))
-    if exists(local):
-        return local
-    return Path(os.path.normpath(plan_root / path))
-
-
-def _is_cross_repo(path: Path, plan_root: Path) -> bool:
-    """True when ``path`` lives outside the plan's repository (§7, §7.7).
-
-    Outside the plan's root is cross-repo. Inside it, a nested repository (an
-    ancestor below the root that holds ``.git``) is cross-repo too.
-    """
-    try:
-        path.relative_to(plan_root)
-    except ValueError:
-        return True
-    existing = path
-    while not exists(existing) and existing != plan_root:
-        existing = existing.parent
-    root = _repo_root(existing)
-    return root is not None and root != plan_root
-
-
-def _canonical_targets(name: str, lines: list, sections: dict) -> tuple:
-    """Return (cross-repo targets, undecided targets) for a task file.
-
-    A target is a path the ``**Output:**`` line names that a Required Context
-    row names too: the existing file the task fixes (§7.2). A Required Context
-    path the task only reads is no target, so audit, research, decision and
-    triage tasks (the §7.6 exempt types, which write an in-repo report) never
-    trigger. A target is undecided when the task file has no repository root to
-    resolve against. Each list holds (path text, Required Context line).
-    """
-    _line, output_tokens = _output_paths(lines)
-    context =[(n, t) for n, t, f in _section_items(_section_starting(sections, "required context"))
-               if not f and t.lstrip().startswith("|")]
-    if not output_tokens or not context:
-        return [], []
-    location = Path(name)
-    plan_root, has_git = _plan_root(location.resolve().parent) if location.is_file() else (None, False)
-    if plan_root is None:
-        names = {Path(t).as_posix() for t in output_tokens}
-        undecided = []
-        for number, text in context:
-            undecided.extend((t, number) for t in _path_tokens(text) if Path(t).as_posix() in names)
-        return [], _first_per_path(undecided)
-    task_dir = location.resolve().parent
-    outputs = {_resolve(t, task_dir, plan_root) for t in output_tokens}
-    targets = []
-    undecided = []
-    for number, text in context:
-        for token in _path_tokens(text):
-            resolved = _resolve(token, task_dir, plan_root)
-            if resolved not in outputs:
-                continue
-            # With no git, a path outside the project root cannot be decided:
-            # it may sit in another repository or in a plain folder.
-            if not has_git and not _inside(resolved, plan_root):
-                undecided.append((token, number))
-            elif _is_cross_repo(resolved, plan_root):
-                targets.append((token, number, resolved))
-    return _first_per_path(targets), _first_per_path(undecided)
-
-
-def _output_paths(lines: list) -> tuple:
-    """Return (Output line number, paths written as inline code on the Output line)."""
-    for number, line in _unfenced_lines(lines):
-        match = _OUTPUT_FIELD_RE.match(line.strip())
-        if match:
-            return number, _path_tokens(match.group(1))
-    return 1, []
-
-
-def _first_per_path(items: list) -> list:
-    seen: set = set()
-    kept = []
-    for item in items:
-        key = item[-1] if len(item) == 3 else item[0]
-        if key not in seen:
-            seen.add(key)
-            kept.append(item)
-    return kept
-
-
-def _binding_row_names(text: str, target, task_dir, plan_root) -> bool:
-    """True when a Required Context row is a Priority 1 BINDING SOURCE row for ``target``."""
-    plain = text.replace("*", "")
-    if not _PRIORITY_ONE_ROW_RE.match(plain.lstrip()) or not _BINDING_ROW_RE.search(plain):
-        return False
-    tokens = _path_tokens(text)
-    if plan_root is None:
-        return target in tokens
-    return any(_resolve(t, task_dir, plan_root) == target for t in tokens)
-
-
-def _steps(sections: dict) -> tuple:
-    """Return (Execution Steps section, step 1 items, later items) as (line, text) pairs.
-
-    A step starts at a line opening with ``N.``. Fenced lines belong to the step
-    they sit in.
-    """
-    section = _section_starting(sections, "execution steps")
-    first: list = []
-    later: list = []
-    current = 0
-    for number, text, _in_fence in _section_items(section):
-        match = _TOP_STEP_RE.match(text)
-        if match and not _in_fence:
-            current = int(match.group(1))
-        if current == 1:
-            first.append((number, text))
-        elif current > 1:
-            later.append((number, text))
-    return section, first, later
-
-
-def _has_content_anchor(text: str) -> bool:
-    """True when a line names its edit target by content: a quoted string or a
-    code span that is neither a bare path nor a line or step number. A section
-    citation (``§6``) names a heading, so it is an anchor too."""
-    if _QUOTED_ANCHOR_RE.search(text) or _SECTION_ANCHOR_RE.search(text):
-        return True
-    for span in _CODE_SPAN_RE.findall(text):
-        span = span.strip()
-        if span and not _LINE_NUMBER_SPAN_RE.match(span) and not _PATH_LIKE_SPAN_RE.match(span):
-            return True
-    return False
-
-
-def _cross_repo_findings(name: str, lines: list, sections: dict) -> list:
-    """Rules 34 to 37 of the cross-repo fix-task discipline (§7.2, §7.3, §7.3d, §7.3a).
-
-    They run on every task type that is not exempt, documentation tasks included,
-    because a cross-repo fix may edit markdown. The verification exemption
-    comment does not silence them: it exempts verification, not the fix.
-    """
-    targets, undecided = _canonical_targets(name, lines, sections)
-    findings: list = []
-    context = _section_items(_section_starting(sections, "required context"))
-    for token, number in undecided:
-        if any(_binding_row_names(t, token, None, None) for _n, t, f in context if not f):
-            continue
-        findings.append(Finding(
-            name, number, SEVERITY_WARNING, RULE_CROSS_REPO_BINDING,
-            f"{_XREF} §7.2: cannot decide whether '{token}' lives in another repository "
-            "(no repository root above the task file); if it does, its Priority 1 row "
-            "needs 'BINDING SOURCE — full read required'"))
-    if not targets:
-        return findings
-    location = Path(name).resolve()
-    task_dir, plan_root = location.parent, _plan_root(location.parent)[0]
-    for token, number, resolved in targets:
-        if not any(_binding_row_names(t, resolved, task_dir, plan_root)
-                   for _n, t, f in context if not f):
-            findings.append(Finding(
-                name, number, SEVERITY_BLOCKER, RULE_CROSS_REPO_BINDING,
-                f"{_XREF} §7.2: '{token}' lives in another repository and the task edits it, "
-                "but no Priority 1 Required Context row names it with 'BINDING SOURCE — "
-                "full read required'"))
-    section, first, later = _steps(sections)
-    step1 = " ".join(t.replace("*", "") for _n, t in first)
-    if not _STEP1_READ_RE.search(step1):
-        anchor = first[0][0] if first else (section.heading_line if section else 1)
-        findings.append(Finding(
-            name, anchor, SEVERITY_BLOCKER, RULE_CROSS_REPO_STEP_ONE,
-            f"{_XREF} §7.3: Execution Step 1 of a cross-repo fix task does not match "
-            "'Read .* in full before any fix reasoning'"))
-    # Only a path the Output line declares is a file the task writes. A
-    # structured file Expected Output merely mentions (re-read, a report
-    # heading) is not an edit.
-    output_line, written = _output_paths(lines)
-    if any(_STRUCTURED_EXT_RE.search(token) for token in written):
-        criteria = _section_starting(sections, "success criteria")
-        body = "\n".join(criteria.lines) if criteria else ""
-        if not _PARSER_GATE_RE.search(body):
-            anchor = criteria.heading_line if criteria else output_line
-            findings.append(Finding(
-                name, anchor, SEVERITY_WARNING, RULE_CROSS_REPO_PARSER,
-                f"{_XREF} §7.3d: the output touches a YAML, JSON or TOML file but Success "
-                "Criteria holds no parser-load gate (safe_load, json.load or tomllib)"))
-    for number, text in later:
-        if _NAKED_LINE_REF_RE.search(text) and not _has_content_anchor(text):
-            findings.append(Finding(
-                name, number, SEVERITY_WARNING, RULE_CROSS_REPO_LINE_REF,
-                f"{_XREF} §7.3a: a later step names a line or step number with no content "
-                "anchor (heading text, function name or quoted string); a heuristic signal"))
-    return findings
-
-
 # Content rules, in report order. Each takes (name, lines, sections) and returns
 # a list of Finding. A new rule is one function plus one entry here.
 _CONTENT_RULES = (_used_helper_findings, _field_mapping_findings, _schema_pin_findings)
@@ -878,12 +645,26 @@ def lint_text(text: str, name: str, lint_command=None) -> list:
     findings: list = _cross_repo_findings(name, lines, sections)
     if _exemption(lines):
         return findings
-    output_text, output_line = _output_text(lines, sections)
+    kinds, found = _verification_findings(
+        name, lines, sections, _typed_outputs(fields_of(name)[1], text), lint_command)
+    findings.extend(found)
+    if kinds.needs_verification:
+        findings.extend(_content_findings(name, lines, sections))
+    return findings
+
+
+def _verification_findings(name: str, lines: list, sections: dict, outputs=None, lint_command=None) -> tuple:
+    """Return (kinds of the output, findings) of the three rules on verification.
+
+    ``outputs`` holds the typed files of the task, or None to read its Output line.
+    """
+    findings: list = []
+    output_text, output_line = _output_text(lines, outputs)
     kinds = _kinds_of(output_text)
     if any(_SCHEMA_PIN_RE.match(line) for _n, line in _unfenced_lines(lines)):
         kinds.db_write = True
     if not kinds.needs_verification:
-        return findings
+        return kinds, findings
 
     verification = _section_starting(sections, "verification commands")
     if verification is None:
@@ -923,8 +704,7 @@ def lint_text(text: str, name: str, lint_command=None) -> list:
                 Finding(name, anchor, SEVERITY_BLOCKER, RULE_CALLOUT,
                         f"Reviewer Check 015: task with a runnable output {detail}")
             )
-    findings.extend(_content_findings(name, lines, sections))
-    return findings
+    return kinds, findings
 
 
 @dataclass
@@ -1147,6 +927,56 @@ def lint_paths(paths: list, lint_command=None) -> tuple:
     return findings, files, None
 
 
+def run(plan_dir, *, project_root=None) -> list:
+    """Return the callout findings of a plan: a missing callout, block or command per file type.
+
+    ``plan_dir`` is a folder, or a mapping from the path of a plan file to its
+    text. Each finding is a warning with the eight keys of
+    ``plan_checks.finding``, and ``check`` names the rule. The project above
+    ``project_root``, or above the folder without it, gives the lint command. A
+    file that cannot be read gives a finding that says so. A folder that does
+    not exist raises ``PlanError``.
+    """
+    import plan_checks as pc
+    in_memory = isinstance(plan_dir, Mapping)
+    start = project_root or (None if in_memory else plan_dir)
+    root = Path(project_root).absolute() if project_root else Path.cwd() if in_memory else pc._root_of(plan_dir)
+    tree = pc.Tree(plan_dir, root)
+    lint_command = discovered_lint_command([start]) if start else None
+    sessions: dict = {}
+    for name in tree.names:
+        found = pc.SESSION_FILE_RE.fullmatch(name)
+        if found and "/" not in found[4]:
+            sessions.setdefault((found[1], pc._id((int(found[2]), int(found[3])))), []).append(name)
+    findings: list = []
+    for (_folder, session), names in sessions.items():
+        def report(rule, message, name, line=1, session=session):
+            findings.append(pc.finding(check=rule, severity=SEVERITY_WARNING, message=message,
+                                       file=tree.shown(name), line=line, session=session))
+        try:
+            data = next((pc._read_copy(tree, name) for name in names if pc.COPY_RE.fullmatch(posixpath.basename(name))), None)
+        except pc.PlanError:
+            data = None  # the Output line still names the files
+        for name in names:
+            if not _TASK_FILE_NAME_RE.match(posixpath.basename(name)):
+                continue
+            try:
+                text = tree.text(name)
+            except pc.PlanError as exc:
+                report(RULE_CALLOUT, str(exc), name)
+                continue
+            text = text.replace("\r", "\n")
+            lines = text.split("\n")
+            if not _TASK_ID_RE.search(text) or _exemption(lines):
+                continue
+            _kinds, found = _verification_findings(
+                name, lines, _sections(text, lines), _typed_outputs(data, text), lint_command)
+            for hit in found:
+                if hit.rule in (RULE_CALLOUT, RULE_PER_TYPE):
+                    report(hit.rule, hit.message, name, hit.line)
+    return findings
+
+
 def configured_lint_command(config_path) -> str | None:
     """The ``build_commands.lint`` value of the config at ``config_path``, or None.
 
@@ -1193,6 +1023,9 @@ def main(argv=None) -> int:
               "Without it, the project config above the first path is used when found"),
     )
     args = parser.parse_args(argv)
+    if said := double_at(*args.paths):
+        print(f"usage error: {said}", file=sys.stderr)
+        return EXIT_USAGE
     lint_command = (configured_lint_command(args.config) if args.config
                     else discovered_lint_command(args.paths))
     findings, files, error = lint_paths(args.paths, lint_command)

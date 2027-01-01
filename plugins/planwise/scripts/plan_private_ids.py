@@ -9,7 +9,7 @@ The pattern is an extended one, which `grep -E`, the native search and Python re
 
 * the abbreviation of the plan, and the id of a session or a task with or without it, in upper and in lower case
 * the id of each item and its form in lower and in upper case. The id of an item of one session counts without its session too
-* the names of the plan folder, of the sprint folders and of the session folders, as they stand
+* the names of the plan folder, of the sprint folders and of the session folders, as they stand, and also as the name caps of the config cut them
 * the value of each fact of the kind `name` that no file outside the planwise folder holds. A name that a task writes into such a file ships
   with it, and so does the path of such a file
 * the abbreviation of each other plan of the plans index and of the plan folders, in lower case only in front of the number of a sprint,
@@ -76,13 +76,23 @@ def _other_plans(config):
     return found
 
 
-def _folders(spec):
+def _folders(spec, config):
+    """The names of the folders of a plan: as the build writes them, and as the author typed them, because a text can hold either."""
+    from render_rows import session_dir, sprint_dir
     from scaffold_plan import _is_text, _rows, is_int
+    from spawn_lists import built_spec
+
+    def named(rows):
+        return [{"number": row["number"], "name": row["name"].strip()} for row in rows if is_int(row.get("number")) and _is_text(row.get("name"))]
+
     yield spec.get("plan_name")
-    for sprint in _rows(spec, "sprints"):
-        for word, obj in (("Sprint", sprint), *(("Session", session) for session in _rows(sprint, "sessions"))):
-            if is_int(obj.get("number")) and _is_text(obj.get("name")):
-                yield f"{word}-{obj['number']:02d}-{obj['name']}"
+    sprints = _rows(spec, "sprints")
+    sessions = [{**session, "tasks": []} for sprint in sprints for session in named(_rows(sprint, "sessions"))]
+    typed = {"sprints": [*({**sprint, "sessions": []} for sprint in named(sprints)), {"number": 0, "name": "All", "sessions": sessions}]}
+    for plan in (typed, built_spec(typed, config)):
+        *own, holder = plan["sprints"]
+        yield from map(sprint_dir, own)
+        yield from (session_dir(holder, session).rpartition("/")[2] for session in holder["sessions"])
 
 
 def _shipped_texts(config, root, tasks):
@@ -134,7 +144,7 @@ def own_ids(spec, config, root, tasks, _last, errors, _notes):
             return
         own[name] = fact
     abbrev = spec["abbrev"].strip() if _is_text(spec.get("abbrev")) else ""
-    names = _in_both_cases(abbrev) | {name for name in _folders(spec) if _is_text(name)} | _private_names(spec, config, root, tasks)
+    names = _in_both_cases(abbrev) | {name for name in _folders(spec, config) if _is_text(name)} | _private_names(spec, config, root, tasks)
     for item in _rows(spec, "items"):
         if _is_text(item.get("id")):
             names |= _in_both_cases(SESSION_PREFIX_RE.sub("", item["id"].strip()))

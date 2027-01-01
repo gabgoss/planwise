@@ -361,6 +361,15 @@ class ScaffoldingAgentContractTests(unittest.TestCase):
         self.assertIn("scripts/scaffold_deviations.py", text)
         self.assertIn("deviations: A=", text)
 
+    def test_harmonizer_reads_each_line_of_the_gate(self):
+        """The total counts no OWED line, so a harmonizer that reads the total alone would stop too early."""
+        text = _read(HARMONIZER)
+        for line in ("CLASS_A <file>", "CLASS_B <file>", "CLASS_C <PATH parent>", 'OWED <file> missing "<heading, callout or list item>" (<field>)'):
+            self.assertIn(line, text)
+        self.assertIn("are one deviation. Restore the block once", text)
+        for part in ("## Step 3: RE-SWEEP", "- `COMPLETE`"):
+            self.assertIn("no `OWED` line remains", text.split(part, 1)[1][:400])
+
     def test_scaffolder_file_cap_and_handler_no_status_block_route(self):
         """The agent cannot see its turn counter, so a file cap and a skip rule stand
         in for the `maxTurns` row, and the handler routes a dispatch that returns no block."""

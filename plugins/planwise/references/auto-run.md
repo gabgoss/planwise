@@ -296,6 +296,8 @@ The same ledger lines, item lines and keys stand in four more messages:
 | Any other stop site of the run handler | `other` | `--stop`, exit 0 |
 | Turn ends without a marker | none | the hooks module's resume line |
 
+A plan with two folders or two files for one sprint, session or task stops with `plan-awaiting-user-action` too, and `--init`, or `--resume` after `parked-gates`, refuses it with the same literal until a person takes the old one out of the plan folder.
+
 **The plan-complete end is not a refusal.** It is the normal end of a run. Both `--boundary` and `--enter` record a `plan-complete` stop, set phase `done`, print the marker and exit 0. The end reads the run's own record. A filed item that is still open, a last verdict of FAIL, or an open or rejected gate records `plan-complete-open-items` instead. Both ends store the open item ids and the last verdict in the stop record, and the stop summary names each open item, the verdict and each loop candidate that no session filed. A parked gate withholds the land of the branch. An assumed decision never does.
 
 The script also refuses nine cases that are not stops of the run. The row `--resume` of the table in "Script Interface" names the other refusals of that subcommand:

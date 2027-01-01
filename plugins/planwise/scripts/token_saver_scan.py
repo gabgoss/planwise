@@ -26,8 +26,11 @@ Exit codes: 0 when every classified file is Green (or the scan does not apply),
 or when every Critical row is handled and nothing else is Warn or worse.
 1 when any file classifies Warn, or Critical without a handled row, or when a
 task's `**Estimated Tokens:**` plus the runner overhead exceeds the session
-target and the task carries no 1M flag (`1M (cost)` or `1M-exception`). 2 on a
-usage error.
+target and the task carries no 1M flag (`1M (cost)` or `1M-exception`), or when
+a fields copy cannot be read or plans a task without a file, or when the file of a planned task lacks a part
+that the scan needs to measure it. For a task with planned stops the largest of its
+dispatches takes the place of the estimate. 2 on a usage error, and in each mode when two
+folders or two task files of a plan have one number.
 
 Handled rows
 ------------
@@ -75,6 +78,7 @@ import os
 import re
 import sys
 import tempfile
+from itertools import takewhile
 from pathlib import Path
 
 # Fix Windows cp1252 stdout encoding — the report carries U+26A0 and U+2265.
@@ -102,6 +106,7 @@ from read_limits import (
     read_routes_advice,
 )
 from resolve_next_session import find_master_plan, is_complete, session_key
+from token_saver_typed import TypedSizes
 
 # A Required Context row whose File cell is a command corpus, not a path: the
 # command's OUTPUT is what the task reads, and no file measurement prices it.
@@ -144,6 +149,11 @@ def _split_row(line: str) -> list[str]:
     return split_row_cells(line)
 
 
+_CONTEXT_SECTION_RE = re.compile(
+    r"^##+\s*Required Context.*?$(.*?)(?=^##+\s|\Z)", re.MULTILINE | re.DOTALL
+)
+
+
 def parse_required_context(text: str) -> list[dict]:
     """Parse the `## Required Context` table into rows.
 
@@ -154,11 +164,7 @@ def parse_required_context(text: str) -> list[dict]:
     `| Priority | File | Est. Lines | Est. Tokens | Purpose |`. A
     positional parser silently reads the wrong cell on one of them.
     """
-    section = re.search(
-        r"^##+\s*Required Context.*?$(.*?)(?=^##+\s|\Z)",
-        text,
-        re.MULTILINE | re.DOTALL,
-    )
+    section = _CONTEXT_SECTION_RE.search(text)
     if not section:
         return []
 
@@ -206,6 +212,7 @@ _TOKEN_BUDGET_LINE_RE = re.compile(
     r"^\*\*Token Budget:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE
 )
 _AGENT_LINE_RE = re.compile(r"^\*\*Agent:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE)
+_ESTIMATE_LINE_RE = re.compile(r"^\*\*Estimated Tokens:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE)
 
 
 def parse_paged_read_exception(text: str) -> bool:
@@ -343,6 +350,21 @@ def parse_projected_bytes(purpose: str, path: str | None) -> int:
     with open(path, "rb") as f:
         lines = max(1, f.read().count(b"\n"))
     return int(value * (num_bytes / lines))
+
+
+def projected_bytes(task_dir, path, purpose, *, task=None, typed=None) -> int:
+    """The bytes that the plan adds to a file on the disk, up to and with one task.
+
+    A session folder `task_dir` with a fields copy takes `adds_bytes` of the tasks from it, and a note
+    in Purpose counts for nothing there. Any other session reads the note, by `parse_projected_bytes`.
+    `task` is the name of the task file, and without it the last task of the folder counts. `typed` is
+    the `TypedSizes` of the run.
+    """
+    if typed is None:
+        from plan_fields import repository_of
+        typed = TypedSizes(repository_of(task_dir) or Path.cwd())
+    added = typed.growth(Path(task_dir) / task if task else typed.last_task(task_dir), path)
+    return parse_projected_bytes(purpose, path) if added is None else added
 
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -512,23 +534,84 @@ _REMEDY = {
 }
 
 
-def find_task_files(plan_root: Path) -> list[Path]:
-    """Every markdown file under the plan that is a task file.
+def is_task_text(text: str) -> bool:
+    """Whether a text is a task file's: it holds an `**Agent:**` line and a Required Context heading."""
+    return (re.search(r"^\*\*Agent:\*\*", text, re.MULTILINE) is not None
+            and re.search(r"^##+\s*Required Context", text, re.MULTILINE) is not None)
 
-    Identified by CONTENT — an `**Agent:**` header plus a Required Context
-    section — not by filename pattern, so a plan whose naming drifts is still
-    scanned rather than silently skipped.
+
+def is_task_file(path: Path, text: str, names: dict[str, int] | None) -> bool:
+    """Whether a file of a session folder is a task file. `names` is what `planned_names` of `spawn_lists.py` gives for the folder.
+
+    Beside a fields copy the file has a name that the render gives to a task of the copy, whatever
+    its text says. So a file with notes of a person counts for nothing. Without such names the text decides.
     """
-    found = []
+    return is_task_text(text) if names is None else path.name in names
+
+
+def missing_parts(text: str) -> list[str]:
+    """The parts that a planned task file lacks and that the scan needs to measure it."""
+    def line(field_re: re.Pattern, label: str) -> str:
+        found = field_re.search(text)
+        return f"**{label}:** {found.group(1).strip()}" if found and found.group(1).strip() else ""
+
+    out = []
+    if parse_agent(line(_AGENT_LINE_RE, "Agent")) is None:
+        out.append("a readable `**Agent:**` line")
+    if parse_estimated_tokens(line(_ESTIMATE_LINE_RE, "Estimated Tokens")) is None:
+        out.append("a figure in the line `**Estimated Tokens:**`")
+    section = _CONTEXT_SECTION_RE.search(text)
+    if section is None:
+        return [*out, "the heading `## Required Context`"]
+    lines = [ln.strip() for ln in section.group(1).splitlines()]
+    first = next((i for i, ln in enumerate(lines) if ln.startswith("|")), len(lines))
+    table = [_split_row(ln) for ln in takewhile(lambda ln: ln.startswith("|"), lines[first:])]  # a later table names no files
+    table = [cells for cells in table if not set("".join(cells)) <= set("-: ")]
+    head = [cell.lower() for cell in table[0]] if table else []
+    if "file" not in head:
+        out.append("a table with the column `File` below `## Required Context`")
+    elif len(table) == 1:
+        out.append("a row in the table of `## Required Context`")
+    elif not all(_clean_file_cell("".join(cells[head.index("file"):][:1])) for cells in table[1:]):
+        out.append("a path in each row of the table of `## Required Context`")
+    return out
+
+
+def lost_tasks(plan_root: Path, found: list[Path], config: dict | None = None) -> list[str]:
+    """One sentence for each task of a fields copy that has no file among `found`, and for each copy that nobody can read."""
+    from spawn_lists import NO_NAMES, names_of
+    held, out = set(found), []
+    for folder in dict.fromkeys(path.parent for path in sorted(plan_root.rglob("*-S*-*-Fields.json"))):
+        try:
+            names = names_of(folder, config)
+        except NO_NAMES:
+            out.append(f"{folder}: its fields copy cannot be read, so nobody knows whether each planned task has a file")
+            continue
+        out += [f"{folder}: the fields copy plans the task {number:02d}, and no task file of this number can be read there. Its name is `{name}`"
+                for name, number in names.items() if folder / name not in held]
+    return out
+
+
+def find_task_files(plan_root: Path, others: list[Path] | None = None, config: dict | None = None) -> list[Path]:
+    """Every markdown file under the plan that is a task file, as `is_task_file` says.
+
+    In a session without a fields copy the text decides and not the file name, so a plan whose naming
+    drifts is still scanned rather than silently skipped. `lost_tasks` names each planned task without a file here.
+    The list `others` takes each file with the text of a task that the fields copy beside it does not plan.
+    """
+    from spawn_lists import planned_names
+    found, names = [], {}
     for path in sorted(plan_root.rglob("*.md")):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if re.search(r"^\*\*Agent:\*\*", text, re.MULTILINE) and re.search(
-            r"^##+\s*Required Context", text, re.MULTILINE
-        ):
+        if path.parent not in names:
+            names[path.parent] = planned_names(path.parent, config)
+        if is_task_file(path, text, names[path.parent]):
             found.append(path)
+        elif others is not None and is_task_text(text):
+            others.append(path)
     return found
 
 
@@ -616,7 +699,16 @@ def scan_plan(
     project_root: Path,
     projected: dict[str, int] | None = None,
 ) -> dict:
-    """Classify every Required Context file in every task under `plan_root`."""
+    """Classify every Required Context file in every task under `plan_root`.
+
+    A session with a fields copy gives the growth of each file and the planned dispatches of a
+    task, by `token_saver_typed`. A copy that cannot be read stands under the key
+    `unreadable_copies`, and its sessions count as sessions without one. The key `lost_tasks`
+    names each planned task without a readable file. The key `incomplete_tasks` names each planned
+    task whose file lacks a part of `missing_parts`, behind the words for the part. Both keys are
+    absent when they are empty. So is `unplanned_files`, the files with the text of a task that no
+    fields copy plans. They count nowhere, and they do not change the exit code.
+    """
     projected = projected or {}
     override = parse_plan_token_saver_override(plan_root)
     ts_config = get_effective_token_saver_config(config, override)
@@ -650,15 +742,25 @@ def scan_plan(
     result["thresholds"] = thresholds
     cli_version = config_cli_version(config)
     complete_cache: dict[Path, set[tuple[int, int]]] = {}
+    problems: list[str] = []
+    from spawn_lists import planned_names
+    loaded = config if config.get("_plans_dir") else None
+    sizes = TypedSizes(project_root, loaded, problems=problems)
 
-    for task_path in find_task_files(plan_root):
+    unplanned: list[Path] = []
+    task_files = find_task_files(plan_root, unplanned, loaded)
+    planned = {folder: planned_names(folder, loaded) for folder in {path.parent for path in task_files}}
+    for task_path in task_files:
         text = task_path.read_text(encoding="utf-8", errors="replace")
-        model = parse_agent(text)
+        missing = missing_parts(text) if planned[task_path.parent] else []
+        model = None if any("Agent" in part for part in missing) else parse_agent(text)
         rows, typed = parse_required_context(text), "<!-- from: reads -->" in text  # only a build writes this comment
         task_paged_exception = parse_paged_read_exception(text)
         task_rel = str(task_path.relative_to(project_root)) \
             if _is_relative(task_path, project_root) else str(task_path)
         task_entry = {"task": task_rel, "model": model, "files": []}
+        if missing:
+            result.setdefault("incomplete_tasks", []).append(f"without {', without '.join(missing)}: {task_rel}")
         result["summary"]["tasks"] += 1
 
         # A task over the per-task ceiling is routed on purpose: it carries the
@@ -667,18 +769,23 @@ def scan_plan(
         # a session the Master Plan already marks COMPLETE has run, so it is
         # listed as no-action and stays out of the exit code. A task the scan
         # cannot map to a COMPLETE row stays flagged.
+        # A task with planned stops loads one dispatch at a time.
         estimate = parse_estimated_tokens(text)
+        share = sizes.largest_share(task_path)
+        load = share[0] if share else estimate
         if (
-            estimate is not None
-            and estimate + runner_overhead > session_target
+            load is not None
+            and load + runner_overhead > session_target
             and not parse_one_m_flag(text)
         ):
             entry = {
                 "task": task_rel,
-                "estimate": estimate,
+                "estimate": load,
                 "runner_overhead": runner_overhead,
                 "session_target": session_target,
             }
+            if share:
+                entry.update(share=share[1], task_estimate=estimate)
             if in_complete_session(task_path, complete_cache):
                 result["over_ceiling_complete"].append(entry)
                 result["summary"]["over_ceiling_complete"] += 1
@@ -691,7 +798,7 @@ def scan_plan(
                 continue
             resolved = resolve_noted_path(
                 row["file_cell"], task_path, plan_root, project_root
-            )
+            ) or sizes.planned_file(row["file_cell"], task_path)
             if resolved is None:
                 cleaned = _clean_file_cell(row["file_cell"])
                 if cleaned:
@@ -705,7 +812,8 @@ def scan_plan(
             file_type, content = content_class_for(resolved)
             added = projected.get(str(resolved)) or projected.get(
                 _clean_file_cell(row["file_cell"])
-            ) or parse_projected_bytes(row["purpose"], str(resolved))
+            ) or projected_bytes(task_path.parent, str(resolved), row["purpose"],
+                                 task=task_path.name, typed=sizes)
             verdict = classify_file(
                 str(resolved),
                 model=model or "",
@@ -751,7 +859,20 @@ def scan_plan(
                 result["findings"].append(entry)
 
         result["tasks"].append(task_entry)
+    if problems:
+        result["unreadable_copies"] = problems
+    if lost := [line for line in lost_tasks(plan_root, task_files, loaded) if "cannot be read, so" not in line or not problems]:
+        result["lost_tasks"] = lost
+    if unplanned:
+        result["unplanned_files"] = [str(path.relative_to(project_root)) if _is_relative(path, project_root) else str(path) for path in unplanned]
     return result
+
+
+def _load_words(entry: dict) -> str:
+    """The load of an over-ceiling task, behind the name of its share when stops divide the task."""
+    share = f"{entry['share']}: " if entry.get("share") else ""
+    return (f"({share}~{entry['estimate']:,} tok + {entry['runner_overhead']:,} overhead > "
+            f"{entry['session_target']:,} target)")
 
 
 def is_token_cap_crossing(verdict: dict, cli_version: str) -> bool:
@@ -906,7 +1027,7 @@ def format_report(result: dict) -> str:
                 f"  [{f['level']} / reason={f['reason']}{tag}] {f['cell']}"
             )
             projected = (
-                f"  (+{f['projected_added_bytes']:,} projected)"
+                f"  ({f['projected_added_bytes']:+,} projected)"
                 if f["projected_added_bytes"] else ""
             )
             out.append(
@@ -948,9 +1069,7 @@ def format_report(result: dict) -> str:
         )
         for o in result["over_ceiling"]:
             out.append(
-                f"  - {o['task']}  (~{o['estimate']:,} tok + "
-                f"{o['runner_overhead']:,} overhead > "
-                f"{o['session_target']:,} target)"
+                f"  - {o['task']}  {_load_words(o)}"
             )
         out.append("")
 
@@ -964,10 +1083,30 @@ def format_report(result: dict) -> str:
         # pattern (`^  - \S`), so the build gate never reports them.
         for o in result["over_ceiling_complete"]:
             out.append(
-                f"    - {o['task']}  (~{o['estimate']:,} tok + "
-                f"{o['runner_overhead']:,} overhead > "
-                f"{o['session_target']:,} target)"
+                f"    - {o['task']}  {_load_words(o)}"
             )
+        out.append("")
+
+    if result.get("unreadable_copies"):
+        # The build gate takes a line with this indent as an entry of its worklist.
+        out.append("Fields copies that cannot be read. The figures of their sessions rest on the task files alone:")
+        out.extend(f"  - {text}" for text in result["unreadable_copies"])
+        out.append("")
+
+    if result.get("lost_tasks"):
+        out.append("Planned tasks that this scan does not cover. Put each file back, or build the plan again:")
+        out.extend(f"  - {text}" for text in result["lost_tasks"])
+        out.append("")
+
+    if result.get("incomplete_tasks"):
+        out.append("Files of planned tasks that lack a part, so this scan does not measure them in full. Put each part back:")
+        out.extend(f"  - {text}" for text in result["incomplete_tasks"])
+        out.append("")
+
+    if result.get("unplanned_files"):  # a note: with the wider indent the build gate takes no entry of its worklist from here
+        out.append("Not counted: files with the text of a task that the fields copy of their session does not hold. Add the task to the "
+                   "fields, or give a file that is no task a name that does not end in `.md`:")
+        out.extend(f"    - {path}" for path in result["unplanned_files"])
         out.append("")
 
     if result["unresolved"]:
@@ -1100,6 +1239,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: --config: {exc}", file=sys.stderr)
         return 2
     project_root = config_project_root(config)
+    from plan_copies import DoubleFolder, check_below
+    try:
+        check_below(plan_root)
+    except DoubleFolder as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     if args.write_estimates:
         # Imported here, not at the top: the write-back module imports this
@@ -1132,7 +1277,8 @@ def main(argv: list[str] | None = None) -> int:
         summary["warn"] + summary["critical"]
         - summary["critical_handled"] - summary["warn_handled"]
     )
-    return 1 if open_rows or summary["over_ceiling_unflagged"] else 0
+    unmeasured = any(result.get(key) for key in ("unreadable_copies", "lost_tasks", "incomplete_tasks"))
+    return 1 if open_rows or summary["over_ceiling_unflagged"] or unmeasured else 0
 
 
 if __name__ == "__main__":

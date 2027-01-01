@@ -121,6 +121,7 @@ from constants import PLAN_BUILD_DIRNAME, PLAN_DECISIONS_DIRNAME
 from file_lock import NO_LOCKS, try_lock
 from install_check import linked_worktrees, main_checkout_root
 from parse_plans import EXEC_DIR_PREFIX, META_DIR_PREFIX
+from plan_copies import DoubleFolder
 from plan_dependencies import (
     PlanGraph,
     held_closure,
@@ -772,7 +773,7 @@ def read_plans(config: dict, plan: str) -> PlanReading:
     for checkout, folder in found:
         try:
             graph = _graph(folder, checkout.project)
-        except OSError as exc:
+        except (OSError, DoubleFolder) as exc:
             cannot_read(folder, exc)
             continue
         if graph is not None:
@@ -1836,6 +1837,9 @@ def main(argv: "list[str] | None" = None) -> int:
     except LoopExit as exc:
         emit([exc.message], {"error": exc.message, **exc.extra})
         return exc.code
+    except DoubleFolder as exc:  # the plan is read before the ledger changes, so nothing was written
+        emit([str(exc)], {"error": str(exc)})
+        return EXIT_REFUSED
     except OSError as exc:  # one line, never a traceback
         message = f"a file could not be read or written: {_one_line(exc)}"
         emit([message], {"error": message})

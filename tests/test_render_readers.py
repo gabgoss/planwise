@@ -311,6 +311,14 @@ def test_an_output_of_the_session_has_one_spelling(sample, plan_dir):
     assert paths == {f"{f'{plan_dir.as_posix()}/' if plan_dir else ''}Sprint-01-LedgerCore/Session-01-ReadPath/{name}"}
 
 
+@pytest.mark.parametrize("plan_dir", [None, PLAN])
+def test_a_generated_command_names_a_file_of_the_plan_from_the_project_root(sample, plan_dir):
+    # With a config the plans folder is known, and the command still names the file below the plan root of the run.
+    found = readers(sample, config=sample.config, plan_dir=sample.root / plan_dir if plan_dir else None)
+    copies = {row.path for rows in found.values() for row in rows if row.path.endswith("-Fields.json")}
+    assert copies == {f"{PLAN.as_posix()}/Sprint-01-LedgerCore/Session-01-ReadPath/QZX-S01-01-Fields.json"}
+
+
 def test_a_meta_plan_names_its_tasks_as_its_files_do(sample):
     make_meta(sample)
     files = render(sample)

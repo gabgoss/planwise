@@ -74,7 +74,7 @@ A Sonnet (or any general-purpose) agent that begins reasoning from the excerpt �
 
 ### 7.2 Rule — Required Context table MUST include the canonical source as a BINDING SOURCE row
 
-Every fix task whose target file lives in another repository has a Priority 1 Required Context row that names that file and carries `BINDING SOURCE — full read required`. `scripts/lint_task_file_structure.py` rule `cross-repo-binding-source` checks it at BLOCKER. When the task file has no repository root to resolve against, the rule reports a WARNING instead. The Purpose column of that row reads `**BINDING SOURCE — full read required, do not work from audit excerpts**`.
+Every fix task whose target file lives in another repository has a Priority 1 Required Context row that names that file and carries `BINDING SOURCE — full read required`. `scripts/lint_task_file_structure.py` rule `cross-repo-binding-source` checks it at BLOCKER, for each such file that no Required Context row names as a whole file. A row that names a part, such as a line range, does not count. In a session with a fields copy the rule checks every such file, because the build writes the label. When the task file has no repository root to resolve against, the rule reports a WARNING instead. The Purpose column of that row reads `**BINDING SOURCE — full read required, do not work from audit excerpts**`.
 
 The audit-derivative artifact (findings report, Consolidated Context Part, EI section) stays in Required Context — typically as Priority 2 — for its rationale, edit recipe and cross-finding context. It is NEVER the BINDING SOURCE.
 
@@ -92,7 +92,7 @@ The audit-derivative artifact (findings report, Consolidated Context Part, EI se
 
 ### 7.3 Rule — Execution Step 1 MUST be the canonical-file full read
 
-Execution Step 1 of such a task is the verbatim full read of the target file. `scripts/lint_task_file_structure.py` rule `cross-repo-step1-read` checks Step 1 against `Read .* in full before any fix reasoning` at BLOCKER (Reviewer Check 066 (a)). This is the FIRST step — before "build mental model of fix", before "verify line ranges from audit", before any code edit.
+Execution Step 1 of such a task is the verbatim full read of the target file. `scripts/lint_task_file_structure.py` rule `cross-repo-step1-read` checks Step 1 against `Read .* in full before any fix reasoning` at BLOCKER (Reviewer Check 066 (a)), under the same condition. This is the FIRST step — before "build mental model of fix", before "verify line ranges from audit", before any code edit.
 
 > [!constraint] Step 1 is the exact full-read step, not a generic preamble
 > WRONG — paraphrase the read or fold it into a generic "read context" preamble:

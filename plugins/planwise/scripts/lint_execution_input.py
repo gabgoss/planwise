@@ -102,6 +102,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from markdown_parser import split_row_cells
+    from plan_copies import double_at
 except ImportError as exc:
     print(f"error: cannot import a sibling module: {exc}", file=sys.stderr)
     sys.exit(3)
@@ -1120,6 +1121,9 @@ def main(argv: list[str] | None = None) -> int:
     if not sprint.is_dir():
         print(f"0 EI Parts read, {len(RULES)} rules run", flush=True)
         print(f"error: sprint folder not found: {sprint}", file=sys.stderr)
+        return EXIT_NOT_RUN
+    if said := double_at(sprint):
+        print(f"error: {said}", file=sys.stderr)
         return EXIT_NOT_RUN
     part_count = sum(len(parts) for parts in discover_parts(sprint).values())
     print(f"{part_count} EI Parts read, {len(RULES)} rules run", flush=True)

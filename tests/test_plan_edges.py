@@ -190,6 +190,26 @@ def test_a_shared_name_gives_an_order(sample, kind):
     assert _of(sample) == {}
 
 
+@pytest.mark.parametrize(("one", "two", "cause"), [
+    (("number", "decision ids"), ("number", "the table of  decisions"), "takes the number decision ids too"),
+    (("number", "decision ids"), ("number", "row ids"), None),
+    (("scratch", "work/{fact:folder}"), ("temp name", "work/rows/a.txt"), "takes the temp name work/rows/a.txt, and the other one the scratch work/{fact:folder}"),
+    (("temp name", "work/rows/a.txt"), ("scratch", "./work/rows/"), "takes the scratch ./work/rows/, and the other one the temp name work/rows/a.txt"),
+    (("scratch", "work/rows"), ("temp name", "work/rows-old/a.txt"), None), (("scratch", "8080"), ("port", "8080"), None)])
+def test_two_takes_that_collide_give_an_order(sample, one, two, cause):
+    sample.spec["facts"].append({"id": "folder", "kind": "value", "value": "rows", "from": "assumption"})
+    _planned(sample)["depends_on"] = []
+    for task, (kind, name) in ((sample.task, one), (sample.index, two)):
+        task["takes"] = [{"kind": kind, "name": name, "freed_in": 1}]
+    assert _of(sample) == ({FIRST: cause} if cause else {})
+
+
+def test_the_tree_of_a_run_can_come_from_a_fact(sample):
+    sample.spec["facts"].append({"id": "part", "kind": "value", "value": "docs", "from": "assumption"})
+    sample.index["takes"] = [{"kind": "whole tree run", "name": "the whole tree of {fact:part}"}]
+    assert _of(sample) == {FIRST: "runs over the whole tree"}
+
+
 def test_a_run_over_the_whole_tree_comes_after_each_task_that_writes_and_before_the_next_one(sample):
     sample.index["criteria"][0]["checks"].append({"command": "git status --porcelain", "expect": ["empty"], "fails_on": "today"})
     sample.index["takes"] = [{"kind": "whole tree run", "name": "the whole tree"}]

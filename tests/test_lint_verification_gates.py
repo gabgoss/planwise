@@ -1503,9 +1503,9 @@ class TestCoverageLine(unittest.TestCase):
         )
         self.assertEqual(line, "Coverage: checked 1 of 2 gates; 1 refused.")
 
-    def test_no_gates_is_not_flagged_as_unchecked(self):
+    def test_no_gates_reads_not_checked(self):
         line = self._coverage(["grep -c 'X' target.md"])
-        self.assertEqual(line, "Coverage: checked 0 of 0 gates; 0 refused.")
+        self.assertEqual(line, "Coverage: NOT CHECKED -- the plan holds no gate")
 
     def test_execution_disabled_says_so(self):
         line = self._coverage(["grep -c 'X' target.md   # expect >=1"], execute=False)
@@ -1554,9 +1554,9 @@ class TestPlaceholderGateCount(unittest.TestCase):
         )
         self.assertTrue(line.endswith("; 2 placeholder gates not run."), line)
 
-    def test_placeholder_command_without_an_expectation_is_not_counted(self):
+    def test_placeholder_command_without_an_expectation_is_no_gate(self):
         _, _, line = self._lint_fence(["grep -c x <scratchpad>/notes.md"])
-        self.assertEqual(line, "Coverage: checked 0 of 0 gates; 0 refused.")
+        self.assertEqual(line, "Coverage: NOT CHECKED -- the plan holds no gate")
 
     def test_placeholder_gates_alone_do_not_count_as_unchecked(self):
         _, context, _ = self._lint_fence([self.PLACEHOLDER])
@@ -1690,19 +1690,19 @@ class TestExitNotChecked(unittest.TestCase):
         self.assertTrue(stdout.splitlines()[0].startswith("Coverage: execution disabled"), stdout)
         self.assertNotEqual(result.returncode, lint_module.EXIT_NOT_CHECKED, stdout)
 
-    def test_plan_without_gates_does_not_exit_not_checked(self):
+    def test_plan_without_gates_exits_not_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self._run_cli(self._plan(tmp, ["grep -c 'X' target.md"]))
         stdout = result.stdout.decode("utf-8")
-        self.assertTrue(stdout.splitlines()[0].startswith("Coverage: checked 0 of 0"), stdout)
-        self.assertNotEqual(result.returncode, lint_module.EXIT_NOT_CHECKED, stdout)
+        self.assertTrue(stdout.splitlines()[0].startswith("Coverage: NOT CHECKED"), stdout)
+        self.assertEqual(result.returncode, lint_module.EXIT_NOT_CHECKED, stdout)
 
     def test_line_and_code_read_one_helper(self):
         # The line starts NOT CHECKED exactly when none_ran is true.
         cases = (
             ([self.REFUSED_GATE], True),
             (["grep -c 'X' target.md   # expect >=1", self.REFUSED_GATE], False),
-            (["grep -c 'X' target.md"], False),
+            (["grep -c 'X' target.md"], True),
         )
         for fence_lines, expected in cases:
             with self.subTest(fence_lines=fence_lines), tempfile.TemporaryDirectory() as tmp:

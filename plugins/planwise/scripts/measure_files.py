@@ -72,13 +72,14 @@ Usage:
              FILE may then be absent. A path in both is measured once.
 
 Exit codes: 0 on success (whatever the levels), 1 if any named file is
-missing/unreadable, or is a folder under a ceiling, 2 on a usage error, on an
-unreadable --before or --names, or when --before does not name a file, 3 when
-a file is over its ceiling. When several hold, 2 wins over 1, and 1 over 3.
+missing, unreadable or a folder, 2 on a usage error, on an unreadable
+--before or --names, or when --before does not name a file, 3 when a file is
+over its ceiling. When several hold, 2 wins over 1, and 1 over 3.
 Stdlib-only.
 """
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -126,6 +127,13 @@ class LimitError(Exception):
     """A list of paths or a report from before the work cannot be used."""
 
 
+def refuse_folder(path: str) -> None:
+    """Raise ``IsADirectoryError`` for a folder, whose own size is never the size of its files. A path that
+    ends in a slash names a folder, also when it is not there yet."""
+    if os.path.isdir(path) or (path and not os.path.basename(path)):
+        raise IsADirectoryError(errno.EISDIR, "is a folder. Name its files instead", path)
+
+
 def measure_file(
     path: str,
     model: str | None = None,
@@ -143,9 +151,12 @@ def measure_file(
     `cli_version` at or above `ALLOW_LARGE_MIN_CLI` turns a token page-cap
     or byte-cap crossing into WARN when `allow_large` lifts every fired cap;
     the default keeps OVER. `advice` is `read_routes_advice` for the fired
-    hard caps, or "" when none fires.
+    hard caps, or "" when none fires. Raises ``OSError`` for a path that
+    does not open as a file, a folder included.
     """
-    num_bytes = os.path.getsize(path)
+    refuse_folder(path)
+    with open(path, "rb"):  # the line count below reads an unreadable file as empty
+        num_bytes = os.path.getsize(path)
     lines = _count_lines(path)
     sniffed = content is None and content_class_for_path(path) is None
     tokens, content = estimate_file_tokens(path, model, content)
@@ -200,7 +211,7 @@ def measure_files(
     *,
     cli_version: str = "",
 ) -> dict:
-    """Measure a list of files; missing/unreadable paths go to `errors`."""
+    """Measure a list of files; missing or unreadable paths and folders go to `errors`."""
     files, errors = [], []
     for p in paths:
         try:
@@ -333,20 +344,6 @@ def check_limits(result: dict, limits: dict[str, tuple[bool, int]], before: dict
     return lines, unnamed
 
 
-def _readable(paths: list[str]) -> tuple[list[str], list[dict]]:
-    """(the paths that open as a file, an error entry for each other one)."""
-    good, errors = [], []
-    for path in paths:
-        try:
-            if os.path.isdir(path):
-                raise IsADirectoryError("is a folder. List its files with --names")
-            with open(path, "rb"):
-                good.append(path)
-        except OSError as exc:
-            errors.append({"path": path, "error": str(exc)})
-    return good, errors
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
@@ -406,11 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     except LimitError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    unread = []
-    if limits:
-        paths, unread = _readable(paths)
     result = measure_files(paths, args.model, args.content, cli_version=cli_version)
-    result["errors"] = unread + result["errors"]
 
     if limits:
         lines, unnamed = check_limits(result, limits, before)

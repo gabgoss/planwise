@@ -13,7 +13,10 @@ the layer's row in the Orchestration names Option A, B or C. Output paths come
 from ``dispatch_preflight.write_targets``; this script parses no Output line of
 its own. Two paths meet when equal or when one ends with the other on a
 path-component boundary, or when one is a folder that holds the other
-(``dispatch_preflight.shared_writes``).
+(``dispatch_preflight.shared_writes``). A member with a fields copy beside it has
+typed targets: two sections of one file are disjoint, and two members that take
+one number series, port or other shared thing are not. Neither is a member that
+writes into the tree over which another one runs.
 
 The other three rules enforce the section "A Shared Precondition Belongs to
 the Orchestrator" (§1.31), held in the part of the delegated discipline that
@@ -40,7 +43,7 @@ Orchestration's Task Files table (``lint_plan_strategy.task_files``).
 Exit 0 when every layer is clean, 1 when any rule fires (each finding printed
 as ``file:line: [rule] message``), 2 on a usage error, an unreadable file, an
 Orchestration with no ``**Declared layers:**`` line, a layer member with no
-task file, a member with no ``**Output:**`` line, or a member whose line yields
+task file, a fields copy that cannot be read, a member with no ``**Output:**`` line, or a member whose line yields
 no path and does not open with ``none`` or ``n/a``.
 
 Cannot see: two spellings of one path that differ other than by a leading
@@ -77,6 +80,7 @@ from lint_plan_strategy import (
     unfenced_numbered,
 )
 from markdown_parser import split_row_cells
+from typed_targets import Typed, target_paths
 
 _DECLARED_RE = re.compile(r"^\s*\*\*Declared layers:\*\*")
 _LAYER_RE = re.compile(r"\b(L[0-9]+)\s*=\s*\{([^}]*)\}")
@@ -127,14 +131,14 @@ def names_path(text: str, path: str) -> bool:
 
 
 def check_intersection(orch, line, layer, members, outputs, row) -> list[str]:
-    shared: set[str] = set()
+    shared: set = set()
     for a, b in combinations(members, 2):
         shared |= shared_writes(outputs[a], outputs[b])
     if not shared or _STRATEGY_RE.search(row):
         return []
     return [(
         f"{orch}:{line}: [§1.13 intersection] {layer} members share "
-        f"{', '.join(sorted(shared))} and the layer names no Option A, B or C"
+        f"{', '.join(sorted(map(str, shared)))} and the layer names no Option A, B or C"
     )]
 
 
@@ -144,7 +148,7 @@ def check_member(number, path, body, mates, outputs) -> list[str]:
     context = section_numbered(body, "Required Context") or []
     context_text = "\n".join(line for _, line in context)
     for mate in mates:
-        hits = sorted(p for p in outputs[mate] if names_path(context_text, p))
+        hits = sorted(p for p in target_paths(outputs[mate]) if names_path(context_text, p))
         if hits:
             first = next(n for n, line in context if any(names_path(line, p) for p in hits))
             findings.append(
@@ -184,10 +188,13 @@ def lint(orch: Path) -> tuple[list[str], int, int]:
             if member not in tasks:
                 raise InputError(f"{orch}: layer {layer} member {member} has no task file")
             bodies[member] = read_text(tasks[member])
-            paths = write_targets(bodies[member])
+            try:
+                paths = write_targets(bodies[member], task_file=tasks[member])
+            except (OSError, ValueError) as exc:
+                raise InputError(f"{tasks[member]}: {exc}") from exc
             if paths is None:
                 raise InputError(f"{tasks[member]}: no **Output:** line")
-            if not paths and not declares_no_output(bodies[member]):
+            if not paths and not isinstance(paths, Typed) and not declares_no_output(bodies[member]):
                 raise InputError(f"{tasks[member]}: no output path parsed on the **Output:** line")
             outputs[member] = paths
         findings += check_intersection(orch, line, layer, members, outputs, layer_row(text, layer))

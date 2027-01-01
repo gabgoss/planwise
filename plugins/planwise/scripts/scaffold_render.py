@@ -285,6 +285,7 @@ TEMPLATE_FILES = {
 }
 KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
 SEPARATOR = "---"
+_ANSWER = "the user's answer, verbatim, or `DEFERRED` or `no answer`"  # in version 2 the run fills this cell too
 DERIVED_FILL_NAMES = {
     # Per template kind, the old marker names a derived, run-time or write-back name replaced, plus the
     # config-derived names a config can fill. An older bodies file may still fill one. A name that still
@@ -303,7 +304,7 @@ DERIVED_FILL_NAMES = {
         ("the user's answer, verbatim, or \"pending\". For a gate with several questions: "
          "\"see the question rows below\""),
         "the question, as asked", "the person who answered, never the agent, or `n/a` for a `no answer` row",
-        "the reason the user gave, or \"none given\""}),
+        "the reason the user gave, or \"none given\"", _ANSWER}),
     "sprint": frozenset({
         "N", "KeyName", "function, column or table prefix", "exact name", "XX_other", "YY", "ZZ"}),
     "master": frozenset({"function, column or table prefix"})}  # the Kind cell before it listed every name kind
@@ -586,11 +587,13 @@ def m_rows(key, fields):
     """One row per object of the spec list `key`. The column `Covered By`, which no list of version 1 holds, reads `-`."""
     def fn(lines, i, env):
         items = env.spec.get(key) or []
-        if not items:
-            return None
+        if not items and (env.version == 1 or key != "dependencies"):
+            return None  # the author writes these rows
         n = table_run(lines, i)
         consume(env, lines, i, n, "metadata")
         header = header_cells(lines, i)
+        if not items:
+            return ([table_row(key.capitalize(), header, ["None", *("-" for _name in header[1:])])], n)
         rest = ["-" for name in header[len(fields):] if name == "Covered By"]
         return ([table_row(key.capitalize(), header, [*(r[f] for f in fields), *rest]) for r in items], n)
     return fn
@@ -1244,6 +1247,8 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
             opt = se.get("optional_sections", ())
             renv = env_for("recovery", se, sprint=sp, session=se)
             renv.vals.update(common)
+            if renv.version != 1:
+                renv.vals[_ANSWER] = D("{run:gate_question_answer}")
             if two:  # the one row with this name says when somebody made the plan
                 renv.vals["today"] = M(spec["created"])
             recovery = document("recovery", renv, opt)

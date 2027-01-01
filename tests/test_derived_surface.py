@@ -1371,13 +1371,13 @@ def test_a_citation_chain_longer_than_the_pass_limit_is_written(tmp_path, monkey
         """The outer limit only: the settle loops inside one pass keep theirs."""
         def __index__(self):
             asked.add(sys._getframe(1).f_code.co_name)
-            return 1 if sys._getframe(1).f_code.co_name == "write_estimates" else 6
+            return 1 if sys._getframe(1).f_code.co_name == "_settled" else 6
 
     monkeypatch.setattr(tsw, "_write_pass", count)
     monkeypatch.setattr(tsw, "_SELF_ROW_PASSES", Short())
     report = tree.write_back(*ALL_TASKS)
     # One limit for every settle loop, in the write-back and in the derived module.
-    assert asked == {"write_estimates", "_write_task", "_write_session_surface", "_write_writeset"}
+    assert asked == {"_settled", "_write_task", "_write_session_surface", "_write_writeset"}
     assert len(passes) == 1 and len(report["written"]) > len(ALL_TASKS)
     assert {Path(u["file"]).name for u in report["unreadable"]} == {MASTER, Path(PLAN).name}
     monkeypatch.undo()

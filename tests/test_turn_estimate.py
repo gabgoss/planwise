@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import scaffold_plan as sp
 import turn_estimate as te
+from render_checks import check_row
+from render_landed import _item, _look
 from test_plan_build import make_spec
 
 _TEMPLATE = (PLUGIN / "templates" / "task-file.md").read_text(encoding="utf-8")
@@ -283,6 +285,49 @@ class LimitTest(unittest.TestCase):
             with self.subTest(total=total, dispatches=dispatches):
                 result = te.Estimate(total, dispatches, -(-total // dispatches), 0, "no estimate line")
                 self.assertEqual(te.over_limit(result, 50), over)
+
+
+class GeneratedCommandsTest(unittest.TestCase):
+    """The commands that the build adds to a task file count beside its fields. The producers of the lines print the samples."""
+
+    def lines(self, *before, steps=()):
+        def row(name, **more):
+            return check_row(name, "python -B check.py", ["= 1"], fails="today", **more)
+
+        def block(rows, at):
+            return ["> ```", *(f"> {line}" for made in rows if made[at] is not None for line in (made.command, made[at])), "> ```"]
+        rows = [row("C1.1", kind="work"), row("K9.9"), row("line ends 1"), row("size 1", before=False), row("size 2", owner="orchestrator")]
+        found = task(commands=())
+        found[found.index("> ```"):found.index("## Success Criteria")] = [*block(rows, 1), *block(rows, 2), *before, ""]
+        return [*found, "", "## Execution Steps", "", *steps, "", "## Notes for Agent", ""]
+
+    def fields(self):
+        found = fields()
+        found["criteria"] = [{"checks": [{"id": "C1.1", "command": "python -B check.py", "fails_on": "today"},
+                                         {"id": "K9.9", "command": "python -B check.py", "fails_on": "today"}]}]
+        return found
+
+    def test_a_generated_command_counts_in_each_block_and_a_typed_one_never_twice(self):
+        fields_only = te.derived_terms([], self.fields())
+        self.assertEqual(fields_only[3], 4)
+        # `line ends 1` runs in both blocks and `size 1` behind the work. The orchestrator runs `size 2`.
+        self.assertEqual(te.derived_terms(self.lines(), self.fields()), (*fields_only[:3], 7))
+        self.assertEqual(te.estimate(self.lines(), self.fields()).total, sum(fields_only) + 3)
+        self.assertEqual(te.report_line(Path("a.md"), self.lines(), 50, self.fields())[0].count("7 checks"), 1)
+
+    def test_a_line_in_words_is_no_command(self):
+        words = "> - size 3 \u00b7 runner \u00b7 invariant: Measure each file"
+        self.assertEqual(te.derived_terms(self.lines(words, "> # Rows \u00b7 a note"), self.fields())[3], 7)
+
+    def test_the_checks_before_step_1_count(self):
+        items = [_item("Step 1 reads `docs/rows.md`", "test -e docs/rows.md", "the file is absent."), _look("Step 1 reads `docs/rows.md`", "QZX-S01-01-02", ["the rows"])]
+        steps = ["Before step 1, run each check of this list from the project root in `bash`.", "", *items, "", "1. Go on.", "", "- see \u2192 expect 3"]
+        self.assertEqual(te.derived_terms(self.lines(steps=steps), self.fields())[3], 8)
+        self.assertEqual(te.derived_terms(self.lines(steps=steps[2:]), self.fields())[3], 7)
+
+    def test_a_task_without_fields_counts_as_its_lines_say(self):
+        outputs, rows, commands = te.derived_terms(self.lines())
+        self.assertEqual((outputs, rows, commands), (1, 1, 9))
 
 
 class CommandLineTest(unittest.TestCase):

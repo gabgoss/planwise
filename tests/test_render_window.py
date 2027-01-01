@@ -464,6 +464,32 @@ def test_the_write_back_measures_the_further_files_again(sample):
     assert tsw.write_estimates([plan / PARSE], plan, sample.root)["written"] == []
 
 
+def test_a_sprint_plan_that_the_same_run_rewrites_has_its_new_size_in_the_window(sample):
+    gate(sample, GUIDE)
+    files, place = render_2(sample)[1], sample.root / PLAN_FILES[0]
+
+    def written(pad):
+        """The plan with a Sprint Plan that is `pad` bytes longer, and the size of this file before the run and behind it."""
+        plan = write_plan(sample, files)
+        longer(plan, PARSE, 30_000)
+        with place.open("a", encoding="utf-8", newline="\n") as file:
+            file.write("x" * pad)
+        size = place.stat().st_size
+        assert tsw.write_estimates([plan / PARSE], plan, sample.root)["errors"] == []
+        return plan, size, place.stat().st_size
+
+    def shown(size):
+        return rw._thousands(plan_price_rules._tokens(size, place.name, None))
+
+    _plan, before, after = written(0)
+    assert before != after
+    plan, before, after = written(next(pad for pad in range(400) if shown(before + pad) != shown(after + pad)))
+    assert shown(before) != shown(after)
+    now = {path: size for path, size, _estimated in further_of({ORCHESTRATION: (plan / ORCHESTRATION).read_text(encoding="utf-8")})}
+    assert now[PLAN_FILES[0]] == shown(after)
+    assert tsw.write_estimates([plan / PARSE], plan, sample.root)["written"] == []
+
+
 @pytest.mark.parametrize(("change", "reason"), [("gone", GUIDE), ("line", "no line names"), ("count", "counts 3"), ("form", "cannot be read"), ("root", "project root")])
 def test_a_further_file_that_nobody_can_measure_keeps_the_line_and_is_reported(sample, change, reason):
     gate(sample, GUIDE)

@@ -529,6 +529,18 @@ class TestReinitDirectoryReport(unittest.TestCase):
         self.assertNotIn("Directories created:", second)
 
 
+def _left_over(text, literals=()):
+    """Each {lowercase-hyphenated} text of a config. `{file}` passes in the lines from
+    `plan_checks:` to the next key at the start of a line, and nowhere else."""
+    found, inside = [], False
+    for line in text.splitlines():
+        if re.match(r"[A-Za-z_][\w-]*:", line):
+            inside = line.startswith("plan_checks:")
+        allowed = (*literals, "{file}") if inside else literals
+        found += [token for token in re.findall(r"\{[a-z]+(?:-[a-z]+)*\}", line) if token not in allowed]
+    return found
+
+
 class TestGeneratedConfigNoUnsubstitutedPlaceholder(unittest.TestCase):
     """Regression test for the scope-expansion defect found and fixed
     2026-09-01: config.yaml.template's `feedback_dir: "{feedback-dir}"`
@@ -572,16 +584,20 @@ class TestGeneratedConfigNoUnsubstitutedPlaceholder(unittest.TestCase):
             # "{session}" and "{path}" are literal text in template comments, not
             # placeholders. Each is excepted by name, and only in comment lines.
             literals = ("{session}", "{path}")
-            leftover = [
-                token
-                for token in re.findall(r"\{[a-z]+(?:-[a-z]+)*\}", text)
-                if token not in literals
-            ]
+            leftover = _left_over(text, literals)
             self.assertEqual(
                 leftover, [],
                 f"unsubstituted placeholder(s) remain in generated config.yaml: {leftover}",
             )
-            for literal in literals:
+            block = re.search(r"^plan_checks:[^\r\n]*\n(?:#[^\r\n]*\n)+", text, re.MULTILINE)[0]
+            self.assertIn("{file}", block)
+            elsewhere = text.replace("\nrepos:", "\n# {file}\nrepos:", 1)
+            self.assertEqual(_left_over(elsewhere, literals), ["{file}"])
+            behind = text.replace("\nreview_tier:", "\nreview_tier: # {file}", 1)
+            self.assertEqual(_left_over(behind, literals), ["{file}"])
+            named = text.replace(block, block + "# {name}\n", 1)
+            self.assertEqual(_left_over(named, literals), ["{name}"])
+            for literal in (*literals, "{file}"):
                 with self.subTest(literal=literal):
                     lines = [line for line in text.splitlines() if literal in line]
                     self.assertTrue(lines, f"no line of config.yaml holds {literal}")

@@ -108,10 +108,11 @@ def _key(path, up, env):
     """The one spelling of a path. Without the plans folder of a config, a file of the plan starts at the folder that the plan is written into."""
     from plan_fields import _from_root
     from scaffold_plan import _file_key
-    key = _file_key(path.removeprefix(f"{_PLAN_ROOT}/"), up)  # a generated command writes a file of the plan below the plan root of the run
-    if env.plan_dir and up["folder"] is None and up["site"].folder is None and key.startswith(f"{sprint_dir(env.sprint)}/"):
-        return f"{_from_root(env.plan_dir, _walk_of(env).root)}/{key}"
-    return key
+    inner, home = path.removeprefix(f"{_PLAN_ROOT}/"), up["site"].folder  # a generated command writes a file of the plan below the plan root of the run
+    key = _file_key(inner, up)
+    is_below = inner != path or up["folder"] is None and home is None and key.startswith(f"{sprint_dir(env.sprint)}/")
+    home = env.plan_dir or home
+    return f"{_from_root(home, _walk_of(env).root)}/{key}" if is_below and home else key
 
 
 def _place(path, root):
