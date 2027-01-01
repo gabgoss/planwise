@@ -29,6 +29,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -3001,6 +3002,12 @@ class _PantryBase(_AutoRunBase):
         self.decide(p, "park", "--plan", "Pantry", "--record-file", str(path))
         return json.loads(self.ledger(p).read_text(encoding="utf-8"))["records"][-1]["id"]
 
+    def park_at(self, p: _Project, minutes: int, *blocks: str, where: str | None = None) -> str:
+        """Park a gate as `park` does, at a time that lies `minutes` from now. The times of a ledger hold whole seconds."""
+        moment = (datetime.now().astimezone() + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        with mock.patch.object(plan_decisions, "now_iso", return_value=moment):
+            return self.park(p, *blocks, where=where)
+
     def add_record(self, p: _Project, command: str, **keys) -> str:
         """Write a record with `park` or `assume` of the real script and return its id."""
         path = p.inputs / "record.json"
@@ -5336,7 +5343,8 @@ class ResumeRunTests(_CheckoutBase):
         gate = self.park(p, P1)
         self.closed(p, run, "PARKED")
         self.assertEqual((p.state(run)["phase"], p.state(run)["gates"]),
-                         ("run", [{"id": gate, "question": "Buy the paid tier?", "blocks": [P1], "where": None}]))
+                         ("run", [{"id": gate, "question": "Buy the paid tier?", "blocks": [P1], "where": None,
+                                   "at": self.records(p)[0]["at"]}]))
         self.ledger(p).unlink()
         self.assert_lost(p, run, [gate], ("--enter",))
         self.assertEqual(self.park(p, P1), gate)
@@ -5392,7 +5400,7 @@ class ResumeRunTests(_CheckoutBase):
                 again = self.add_record(p, "park", **other, blocks=lost["blocks"])
                 self.assertNotEqual(again, gate)
                 self.assertNotEqual(p.auto("--enter", "--run", run)[2].get("refusal"), "gate-not-in-ledger")
-                self.assertIn({**lost, "id": again}, p.state(run)["gates"])
+                self.assertIn({**lost, "id": again, "at": self.records(p)[-1]["at"]}, p.state(run)["gates"])
                 self.assertNotIn(lost, p.state(run)["gates"])
 
     def test_lost_ledger_tells_two_session_ends_apart(self):
@@ -5439,7 +5447,7 @@ class ResumeRunTests(_CheckoutBase):
             with self.subTest(older_gate=close):
                 p = self.pantry(self.new_project())
                 run = self.start_pantry(p)
-                first = self.park(p, P2)
+                first = self.park_at(p, -10, P2)
                 self.close_gate(p, first, close)
                 older = self.ledger(p).read_bytes()
                 gate = self.park(p, P2)
@@ -5457,31 +5465,65 @@ class ResumeRunTests(_CheckoutBase):
                 self.park(p, P2)
                 self.resumed(p, run, "run")
 
-    def test_lost_ledger_counts_a_gate_under_another_id_only_while_it_waits(self):
-        for status, kept in (("open", True), ("rejected", True), ("answered", True), ("applied", False), ("withdrawn", False)):
-            with self.subTest(status=status):
-                p = self.pantry(self.new_project())
-                run = self.start_pantry(p)
-                gate = self.park(p, P2)
-                self.stop(p, run)
-                self.ledger(p).unlink()
-                self.assume(p)
-                again = self.park(p, P2)
-                self.assertNotEqual(again, gate)
-                self.close_gate(p, again, status)
-                if kept:
+    def test_lost_ledger_counts_a_gate_under_another_id_while_it_waits_or_when_it_is_later(self):
+        closed = ("applied", "withdrawn")
+        # The recorded gate was parked at 10:00. `timed` is False for a state entry of an older version.
+        for hour, timed in (("11", True), ("10", True), ("09", True), ("11", False)):
+            for status in ("open", "rejected", "answered", *closed):
+                with self.subTest(parked_again_at=hour, timed=timed, status=status):
+                    p = self.pantry(self.new_project())
+                    run = self.start_pantry(p)
+                    with mock.patch.object(plan_decisions, "now_iso", return_value="2030-01-15T10:00:00+00:00"):
+                        gate = self.park(p, P2)
+                    self.stop(p, run)
+                    if not timed:
+                        self.edit_state(p.state_path(run), gates=[{key: value for key, value in entry.items() if key != "at"}
+                                                                  for entry in p.state(run)["gates"]])
+                    self.ledger(p).unlink()
+                    self.assume(p)
+                    with mock.patch.object(plan_decisions, "now_iso", return_value=f"2030-01-15T{hour}:00:00+00:00"):
+                        again = self.park(p, P2)
+                    self.assertNotEqual(again, gate)
+                    self.close_gate(p, again, status)
+                    if status in closed and not (timed and hour == "11"):
+                        self.assert_lost(p, run, [gate])
+                        advice = "counts only when it was parked after the time" if timed else "does not count"
+                        self.assertIn(f"whose answer was applied {advice}", p.auto("--enter", "--run", run)[2]["error"])
+                        continue
                     self.resumed(p, run, "run")
                     self.stop(p, run)
-                    self.assertEqual(self.noted(p, run), [again])
-                else:
-                    self.assert_lost(p, run, [gate])
+                    self.assertEqual([entry["id"] for entry in p.state(run).get("gates", [])],
+                                     [] if status in closed else [again])
 
-    def test_lost_ledger_takes_the_answer_of_a_new_gate_after_an_enter_recorded_it(self):
+    def test_lost_ledger_compares_the_times_and_not_their_texts(self):
+        summer, winter = "2030-10-27T02:50:00+02:00", "2030-10-27T02:10:00+01:00"  # the clock went back between the two
+        for first, second, later in ((summer, winter, True), (winter, summer, False), (summer, summer, False),
+                                     (summer, "no time", False), ("no time", winter, False)):
+            with self.subTest(first=first, second=second):
+                self.assertIs(auto_run.parked_after({"at": second}, {"at": first}), later)
+
+    def test_lost_ledger_lets_a_live_turn_close_after_it_applied_the_new_answer(self):
+        p = self.pantry()
+        run = self.start_pantry(p)
+        gate = self.park_at(p, -10, P2)
+        self.enter(p, run)
+        self.assertEqual(self.noted(p, run), [gate])
+        self.ledger(p).unlink()
+        self.assume(p)
+        again = self.park(p, P2)
+        self.assertNotEqual(again, gate)
+        self.close_gate(p, again, "applied")
+        self.finish_session(p, P1)
+        self.closed(p, run, "COMPLETE")
+        self.assertNotIn("gates", p.state(run))
+        self.assertEqual(self.enter(p, run)[1]["session"], P2)
+
+    def test_lost_ledger_takes_the_answer_of_a_new_gate_before_and_after_an_enter_recorded_it(self):
         for recorded in (True, False):
             with self.subTest(recorded=recorded):
                 p = self.pantry(self.new_project())
                 run = self.start_pantry(p)
-                gate = self.park(p, P2)
+                self.park_at(p, -10, P2)
                 self.stop(p, run)
                 self.ledger(p).unlink()
                 self.assume(p)
@@ -5490,9 +5532,6 @@ class ResumeRunTests(_CheckoutBase):
                     self.enter(p, run)
                     self.assertEqual(self.noted(p, run), [again])
                 self.close_gate(p, again, "applied")
-                if not recorded:
-                    self.assert_lost(p, run, [gate])
-                    self.close_gate(p, self.park(p, P2), "answered")
                 self.enter(p, run)
                 self.assertEqual(self.close(p, run, "COMPLETE")[0], 0)
 
@@ -5509,9 +5548,11 @@ class ResumeRunTests(_CheckoutBase):
         p = self.pantry()
         run = self.start_pantry(p)
         good = {"id": "D1", "question": "Buy it?", "blocks": [P2], "where": None}
-        self.edit_state(p.state_path(run), gates=[good])
-        self.assertEqual(p.auto("--enter", "--run", run)[0], 1)
-        for bad in ("D1", [1], ["D1"], {"D1": 1}, [{**good, "id": "x"}], [{**good, "blocks": P2}], [{"id": "D1"}]):
+        for entry in (good, {**good, "at": "2030-01-15T10:00:00+00:00"}):
+            self.edit_state(p.state_path(run), gates=[entry])
+            self.assertEqual(p.auto("--enter", "--run", run)[0], 1)
+        for bad in ("D1", [1], ["D1"], {"D1": 1}, [{**good, "id": "x"}], [{**good, "blocks": P2}], [{"id": "D1"}],
+                    [{**good, "at": None}], [{**good, "more": "x"}]):
             with self.subTest(gates=bad):
                 self.edit_state(p.state_path(run), gates=bad)
                 before = p.state_path(run).read_bytes()

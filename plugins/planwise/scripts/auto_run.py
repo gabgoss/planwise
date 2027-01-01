@@ -116,14 +116,17 @@ The optional state key `baseline_checkout` names the project folder in which
 file in an ordinary checkout. A baseline of a linked worktree always names it.
 
 The optional state key `gates` holds each gate that waits, with its id, its
-question and its blocks: each open or rejected one, and each one whose answer no
-turn applied. Each stop, each --enter that enters a session and each --boundary
-bring it up to date. A ledger never deletes a record, so a recorded question
-that no copy holds as a gate means a lost ledger. The id alone does not decide,
-because a new ledger counts from D1 again. A gate with the same question and
-blocks under another id counts only while it still waits, because an older copy
-of the ledger can hold an earlier gate that was withdrawn or applied. A state
-with no such key reads a missing ledger as empty.
+question, its blocks and the time at which it was parked: each open or rejected
+one, and each one whose answer no turn applied. Each stop, each --enter that
+enters a session and each --boundary bring it up to date. A ledger never deletes
+a record, so a recorded question that no copy holds as a gate means a lost
+ledger. The id alone does not decide, because a new ledger counts from D1 again.
+A gate with the same question and blocks under another id counts while it still
+waits, and with any status when it was parked after the recorded one. An older
+copy of the ledger can hold an earlier gate that was withdrawn or applied, and
+that one does not count. An entry of an older version has no time, so there only
+a gate that waits counts. A state with no such key reads a missing ledger as
+empty.
 
 A run state, a chain state and a loop run file each hold a `history` that only
 grows. Of two copies in two checkouts, the one whose history goes on from the
@@ -173,6 +176,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -494,7 +498,7 @@ def load_state(path: Path) -> dict:
     gates = data.get("gates", [])
     if not isinstance(gates, list) or not all(is_gate_entry(gate) for gate in gates):
         raise LoopExit(EXIT_STATE_FILE, "state file key gates needs a list of gates with the keys id, question, blocks and "
-                                        f"where: {state_text(path)}")
+                                        f"where, and at as a text when it is there: {state_text(path)}")
     return data
 
 
@@ -767,7 +771,7 @@ def in_id_order(ids) -> list[str]:
 
 
 def gate_entry(record: dict) -> dict:
-    """What a run records of a gate: its id, and what tells its question from another one.
+    """The id of a gate, and what tells its question from another one.
 
     A new ledger counts from D1 again, so an id alone can name another gate. `where` is the session of the block
     `session end`, else None.
@@ -776,8 +780,15 @@ def gate_entry(record: dict) -> dict:
     return {"id": record["id"], "question": _one_line(record["question"]), "blocks": sorted(set(record["blocks"])), "where": where}
 
 
+def timed_gate_entry(record: dict) -> dict:
+    """What a run records of a gate: its `gate_entry`, and `at`, the time at which it was parked."""
+    return {**gate_entry(record), "at": record["at"]}
+
+
 def is_gate_entry(value) -> bool:
-    return (isinstance(value, dict) and set(value) == {"id", "question", "blocks", "where"}
+    """True for an entry of `timed_gate_entry`, and for one with no `at`, as an older version wrote it."""
+    return (isinstance(value, dict) and set(value) - {"at"} == {"id", "question", "blocks", "where"}
+            and isinstance(value.get("at", ""), str)
             and isinstance(value["id"], str) and _ID_RE.fullmatch(value["id"]) is not None
             and isinstance(value["question"], str) and isinstance(value["where"], (str, type(None)))
             and isinstance(value["blocks"], list) and all(isinstance(block, str) for block in value["blocks"]))
@@ -793,16 +804,29 @@ def still_waits(record: dict) -> bool:
     return record["status"] in HOLDING or is_answer_due(record)
 
 
+def parked_after(record: dict, gate: dict) -> bool:
+    """True when the record was parked later than the recorded gate.
+
+    The two times can have different UTC offsets, so their texts do not compare. With no time in the entry, as an older
+    version wrote it, or with a text that is no time, nothing tells which one is later, and the answer is False."""
+    try:
+        return datetime.fromisoformat(record["at"]).timestamp() > datetime.fromisoformat(gate["at"]).timestamp()
+    except (KeyError, ValueError, OverflowError, OSError):
+        return False
+
+
 def is_kept(gate: "dict | str", records: list[dict]) -> bool:
     """True when one of the gate records is the recorded gate: the same question for the same work.
 
-    Under its own id it counts with any status. Under another id it is the gate that a person parked again, and it
-    counts only while it still waits: a withdrawn or an applied one can be an earlier gate in an older copy of a lost
-    ledger. A chain state of an older script holds only the id of a gate, as a text, and then the id decides."""
+    Under its own id it counts with any status. Under another id it is the gate that a person parked again. It counts
+    while it still waits, and with any status when it was parked after the recorded one. A withdrawn or an applied one
+    that was not parked later can be an earlier gate in an older copy of a lost ledger. A chain state of an older script
+    holds only the id of a gate, as a text, and then the id decides."""
     if isinstance(gate, str):
         return any(record["id"] == gate for record in records)
-    return any((record["id"] == gate["id"] or still_waits(record)) and gate_entry({**record, "id": gate["id"]}) == gate
-               for record in records)
+    asked = {key: value for key, value in gate.items() if key != "at"}
+    return any((record["id"] == gate["id"] or still_waits(record) or parked_after(record, gate))
+               and gate_entry({**record, "id": gate["id"]}) == asked for record in records)
 
 
 def check_gates_kept(config: dict, plan, gates: list, whose: str, **extra) -> None:
@@ -825,8 +849,12 @@ def check_gates_kept(config: dict, plan, gates: list, whose: str, **extra) -> No
         ids = in_id_order(gate["id"] for gate in lost)
         names = "; ".join(f"{gate['id']} (blocks {', '.join(gate['blocks'])}{' of ' + gate['where'] if gate['where'] else ''}: "
                           f"{gate['question']})" for gate in lost)
+        # An entry of a chain or of an older run holds no time, and `parked_after` then counts no closed gate.
+        timed = all("at" in gate for gate in lost)
         way = ("Give it the same question and the same blocks. Its new id can be another one. Under another id, a gate "
-               "that was withdrawn or whose answer was applied does not count")
+               "that was withdrawn or whose answer was applied "
+               + ("counts only when it was parked after the time that the state holds for the lost one" if timed
+                  else "does not count"))
     raise LoopExit(EXIT_USAGE, f"{REFUSE_LOST_GATE}: no decision ledger of the {whose} holds the gate {names}, so nobody can "
                                "tell whether the user answered. Put the ledger file back, or ask each question again with "
                                f"plan_decisions.py park. {way}. When the plan no longer holds a block, a person adds "
@@ -853,7 +881,7 @@ def note_gates(config: dict, state: dict) -> None:
     records = gate_records(ledgers)
     lost = [gate for gate in state.get("gates", []) if not is_kept(gate, records)]
     gates: list[dict] = []
-    for gate in (*lost, *(gate_entry(record) for record in records if still_waits(record))):
+    for gate in (*lost, *(timed_gate_entry(record) for record in records if still_waits(record))):
         if gate not in gates:  # two copies of a ledger that differ can hold one gate twice
             gates.append(gate)
     if gates:

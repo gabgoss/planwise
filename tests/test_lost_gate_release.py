@@ -26,7 +26,7 @@ class LostGateOfARun(runs._PantryBase):
         """Record a gate in the state, lose the ledger, and drop the second session from the plan. Returns the entry."""
         self.begin()
         p = self.p
-        self.park(p, *blocks, where=where)
+        self.park_at(p, -10, *blocks, where=where)
         self.assertEqual(p.auto("--stop", "--run", self.run_id, "--reason", "other")[0], 0)
         (entry,) = p.state(self.run_id)["gates"]
         self.ledger(p).unlink()
@@ -75,8 +75,8 @@ class LostGateOfARun(runs._PantryBase):
                 self.assert_marker(lines, payload, "run")
                 lines, payload = self.enter(p, run)
                 self.assertEqual((payload["session"], [row["id"] for row in payload["answers"]]), (runs.P1, [gate]))
-                self.assertEqual(p.state(run)["gates"], [{**entry, "id": gate}])
                 record = self.records(p)[-1]
+                self.assertEqual(p.state(run)["gates"], [{**entry, "id": gate, "at": record["at"]}])
                 self.assertEqual((record["question"], record["blocks"], record["answer"]["text"]),
                                  (entry["question"], list(blocks), "The plan dropped this work."))
                 self.apply(p, gate)
@@ -113,7 +113,7 @@ class LostGateOfARun(runs._PantryBase):
         self.assertEqual((payload["phase"], payload["land"], p.state(run)["stop"]["reason"]),
                          ("done", "skipped", "plan-complete-open-items"))
 
-    def test_a_rejected_gate_is_withdrawn_after_an_enter_recorded_it(self):
+    def test_a_rejected_gate_is_withdrawn_before_or_after_an_enter_recorded_it(self):
         for recorded in (True, False):
             with self.subTest(recorded=recorded):
                 entry = self.lose(runs.P2)
@@ -122,12 +122,9 @@ class LostGateOfARun(runs._PantryBase):
                 self.answer(p, gate, "--reject", text="Without it.")
                 if recorded:
                     self.assertEqual(self.close_first(), "parked-gates")
-                    self.assertEqual(p.state(run)["gates"], [{**entry, "id": gate}])
+                    self.assertEqual(p.state(run)["gates"], [{**entry, "id": gate, "at": self.records(p)[-1]["at"]}])
                 self.decide(p, "withdraw", "--plan", "Pantry", "--id", gate, "--reason", "the plan dropped the work")
-                if recorded:
-                    self.assertEqual(self.enter(p, run)[1]["session"], runs.P1)
-                else:
-                    self.refusal("--enter")
+                self.assertEqual(self.enter(p, run)[1]["session"], runs.P1)
 
     def test_a_postponed_gate_is_parked_again_with_the_block_plan(self):
         entry = self.lose(runs.P2)
@@ -258,7 +255,7 @@ class TheReferencesNameTheWayOut(unittest.TestCase):
         for name, start, parts in (
                 ("auto-run.md", "- **A plan that changed.**",
                  ("`--lost-gate`", "/planwise run --answer <plan name>", "holds the whole plan", "no open work is left, it holds nothing", "No turn of an unattended run or chain",
-                  "first let one `--enter` record the new id", "the block `plan` in place of its blocks")),
+                  "until a person withdraws the gate", "the block `plan` in place of its blocks")),
                 ("plan-chain.md", "- **The refusal `gate-not-in-ledger`.**", ("`--lost-gate`", '"A Lost Ledger"'))):
             for part in parts:
                 with self.subTest(file=name, part=part):

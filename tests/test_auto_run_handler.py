@@ -430,6 +430,8 @@ class DecisionTextTests(unittest.TestCase):
         reference, part = _read(AUTO_RUN_REFERENCE), _read(AUTO_RUN_PART)
         lost = _subsection(_section(reference, "State File"), "A Lost Ledger")
         self.assert_holds(lost, (refusal, "end the turn", "`gates`", "the same question and the same blocks",
+                                 "It counts with any status when it was parked after the recorded one",
+                                 "it still counts after its answer was applied", "An entry with no time",
                                  "do not apply its answer, before an `--enter` has recorded it", "asked once more"), heading)
         for name, text in (("auto-run.md", reference), ("run-Part-2-AutoRun.md", part)):
             for command in ("--enter", "--resume", "--boundary"):

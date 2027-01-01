@@ -172,6 +172,8 @@ def test_answers_a_rejection_and_what_waits():
     rejected = _between(report, "**A rejected gate.**", "**The resume.**")
     assert any(" withdraw --plan " in line for line in _commands(rejected))
     assert "`record.gates`" in _sentence(rejected, "has its id, its question and its blocks")
+    assert "under another id" in _sentence(rejected, "With no such entry")
+    _in_order(rejected, "has no `at`, or one that is not earlier than the `at` of this gate", "`gate-not-in-ledger`", "A live run records the gate")
     assert "/planwise run --auto-resume" in _sentence(rejected, "For a stopped run")
     assert "wait" in _sentence(rejected, "A live run records the gate")
     _in_order(rejected, "`record.gates`", "/planwise run --auto-resume", " withdraw --plan ")
