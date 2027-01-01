@@ -338,7 +338,7 @@ def main(argv=None):
     parser.add_argument("--part", type=part_number, default=(1, 1), metavar="N/M", help="audit what every M-th test reaches, from test N on")
     parser.add_argument("-n", "--workers", type=int, default=min(16, max(4, (os.cpu_count() or 4) // 2)))
     parser.add_argument("--linux", action="store_true",
-                        help="run the audit in the Linux container of tools/suite.py --linux; the JSON lands in its out folder")
+                        help="run the audit in the Linux container of tools/suite.py --linux; the JSON lands at --out, or in .pytest_cache/mutation-audit")
     parser.add_argument("files", nargs="*", help="test files to audit (default: every file with a simulated OSError)")
     args = parser.parse_args(argv)
     if args.gate and args.part[1] > 1:
@@ -351,7 +351,12 @@ def main(argv=None):
         name = "mutation-audit-linux.json" if parts == 1 else f"mutation-audit-linux-{part}.json"
         forward = ["--out", f"/out/{name}", "--part", f"{part}/{parts}", "-n", str(args.workers), *(["--gate"] if args.gate else []), *args.files]
         code = suite.run_linux(forward, suite.DEFAULT_WAIT, tool="tools/mutation_audit.py")
-        print(f"  result: {suite.LINUX_CACHE / 'out' / name}")
+        written = suite.LINUX_CACHE / "out" / name
+        if written.is_file():  # the next Linux run clears that folder, and --merge needs every part
+            kept = Path(args.out) if args.out else WORK / name
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(written, kept)
+            print(f"  result: {kept}")
         return code
 
     if args.merge:

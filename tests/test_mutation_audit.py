@@ -269,6 +269,31 @@ def test_the_merge_judges_no_handler_when_a_part_is_lost(probed, tmp_path, monke
     assert "audit-3.json: no readable result (FileNotFoundError)" in out
 
 
+def test_the_linux_runs_of_two_parts_keep_both_results(tmp_path, monkeypatch, capsys):
+    import shutil
+
+    import suite
+
+    outbox = tmp_path / "linux" / "out"
+    monkeypatch.setattr(suite, "LINUX_CACHE", tmp_path / "linux")
+    monkeypatch.setattr(audit, "WORK", tmp_path / "work")
+
+    def run_linux(forward, wait, tool):
+        """Clears the out folder first, as suite.run_linux does."""
+        shutil.rmtree(outbox, ignore_errors=True)
+        outbox.mkdir(parents=True)
+        (outbox / Path(forward[forward.index("--out") + 1]).name).write_text(forward[forward.index("--part") + 1], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(suite, "run_linux", run_linux)
+    mine = tmp_path / "mine" / "two.json"
+    assert [audit.main(["--linux", "--part", "1/2"]), audit.main(["--linux", "--part", "2/2", "--out", str(mine)])] == [0, 0]
+    first = tmp_path / "work" / "mutation-audit-linux-1.json"
+    assert (first.read_text(encoding="utf-8"), mine.read_text(encoding="utf-8")) == ("1/2", "2/2")
+    out = capsys.readouterr().out
+    assert f"result: {first}" in out and f"result: {mine}" in out
+
+
 @pytest.mark.parametrize("argv, said", [
     (["--part", "1/2", "--gate"], "--gate judges a whole audit"),
     (["--part", "3/2"], "there is no part 3/2"),
