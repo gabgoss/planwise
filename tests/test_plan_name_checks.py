@@ -191,7 +191,8 @@ def test_a_name_that_nobody_could_search_for_leaves_the_check_incomplete(root, m
     assert _ran(root, plain)[0], "nothing to search for"
     with simulated_errors() as sim:
         monkeypatch.setattr(nc.subprocess, "run", sim.side_effect(FileNotFoundError("git")))
-        assert not _ran(root, files)[0]
+        done, notes, found = _ran(root, files)
+    assert not done and "git cannot search the files" in notes[0] and found == []
 
 
 def test_a_config_template_that_cannot_be_read_leaves_the_check_incomplete(root, monkeypatch):

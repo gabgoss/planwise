@@ -137,8 +137,10 @@ def test_a_design_file_that_the_system_refuses_leaves_the_check_incomplete(root,
                 raise sim.error(PermissionError("denied"))
             return real(path)
         monkeypatch.setattr(Path, "read_bytes", flaky)
-        run(with_plan(tree([{}]), design="docs/design.md"), root, at="lint", ran=done, notes=notes)
+        found = run(with_plan(tree([{}]), design="docs/design.md"), root, at="lint", ran=done, notes=notes)
     assert "vague-bound" not in done and any("vague-bound" in note and "docs/design.md" in note for note in notes)
+    assert "design-agree" not in done and any("design-agree" in note and "docs/design.md, a file of `design`, cannot be read" in note for note in notes)
+    assert not [row for row in found if "PermissionError" in row["message"]], "each check goes on with the other texts"
 
 
 def with_plan(files, **more):

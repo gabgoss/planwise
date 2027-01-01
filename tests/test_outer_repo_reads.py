@@ -123,7 +123,11 @@ REVIEWED_CI_SKIPS = {
         ),
         ("tests/test_doctor_probes.py", "a Git-Bash drive path only names a project on Windows"),
         ("tests/test_parse_lessons.py", "the extended-length prefix exists only on Windows"),
+        ("tests/test_plan_copies.py", "this system tells two spellings of one name apart"),
         ("tests/test_recovery_artifact_cleanup.py", "junctions exist only on Windows"),
+        ("tests/test_spawn_clauses.py", "only Windows has the shell cmd"),
+        ("tests/test_spawn_clauses.py", "only the shells of Windows write in a code page"),
+        ("tests/test_task_file_places.py", "this system tells two spellings of one name apart"),
     },
 }
 
