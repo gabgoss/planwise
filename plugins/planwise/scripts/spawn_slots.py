@@ -17,19 +17,15 @@ that the line goes. It raises `EmptySlot` when the task needs a value that nobod
 | each other name | `CLAUSES` of `spawn_clauses.py` |
 
 * `recovery_values(text)`: a `Value(name, row, value)` for each name of a CENSUS or CONSUMES line under Key Findings. `row` is the id of the task of a claim, such as `S01-01-01`, or "".
-  `value` is `PENDING` until the run writes one. The last line of a name counts.
+  `value` is `PENDING` until the run writes one. The last line of a name counts. With `every=True` the list holds each value that a line ever gave a name.
+* `fact_value(call, name, fact)`, `claim_value(call, task, name)`: the one reading of a value that moves, for the slot `census` and for an approval.
+  A recorded value comes in front of a typed one. `task_call(call, task)` is the call for another task of the session.
 * `blind_rows(call)`: the entries that a task must not see, from `blind_to`, the header of the task file and the BLIND lines of the Recovery file. `withheld_names(call)` is
   `{name of a fact or a claim: entry}` for them, with each fact that a withheld task makes.
-* `amounts(text, unit, where, known="", others=())`: `(the lowest cap per launch, the lowest cap in total, whether the text holds nothing but amounts)` of an answer or a cap of the user, each cap
-  as a Decimal or None. It reads the unit on both sides of a number and in its usual words. It raises `EmptySlot` for each other number that is not clearly a date, a version,
-  an id, a step or a count. `known` is the typed outcome that opens the text, whose own numbers are no amounts, and `others` are the further units of the gate.
-* `taken_back(text, known="")`: the first word behind the typed outcome that can take a yes back, such as `not`, `wait` or `later`, or "". The words of a cap, such as "no more than",
-  and the name of a file do not count.
 * `base_values(text, name, root=None, names=())`: `{repository: commit or PENDING}` of the base lines with this name. A note behind a commit names a repository when it stands in `names`
   or when its folder below `root` holds one. Each other note, such as a date or a branch, belongs to the repository of the plan.
 
-What it cannot see: a value that a later line of the Recovery file takes back in words, the base commit that a script reads by itself,
-a cap in words such as "half of it", and a refusal in other words or in another language.
+What it cannot see: a value that a later line of the Recovery file takes back in words, and the base commit that a script reads by itself.
 """
 
 from __future__ import annotations
@@ -39,8 +35,8 @@ import os
 import re
 import sys
 from collections import namedtuple
-from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
@@ -82,7 +78,7 @@ class EmptySlot(ValueError):
 
 # ---------------------------------------------------------------- the Recovery file
 
-def recovery_values(text):
+def recovery_values(text, every=False):
     """The values of the CENSUS and CONSUMES lines. The module docstring describes them."""
     found = {}
     for line in section_lines(text, "Key Findings", level=2) or []:
@@ -93,7 +89,7 @@ def recovery_values(text):
         if not value and (pinned := _PINNED_RE.match(match[3])):
             value = pinned[1].strip()
         if value or _WAITS_RE.search(match[3]):
-            found[match[2], row] = Value(match[2], row, value or PENDING)
+            found[(match[2], row, value) if every else (match[2], row)] = Value(match[2], row, value or PENDING)
     return list(found.values())
 
 
@@ -124,112 +120,6 @@ def _written(value, call, what, comes=True):
     if value == PENDING and not call.dry_run:
         raise EmptySlot(f"the Recovery file still says `pending` for {what}. Run its command and write the value first")
     return value
-
-
-# ---------------------------------------------------------------- the amounts of an answer
-
-# The words of one currency. A unit that stands in no row has its own word, with and without a last `s`.
-_CURRENCIES = (("usd", "us$", "$", "dollar", "dollars", "us dollar", "us dollars", "u.s. dollars", "buck", "bucks"), ("eur", "\u20ac", "euro", "euros"),
-               ("gbp", "\u00a3", "pound", "pounds"), ("jpy", "\u00a5", "yen"), ("inr", "\u20b9", "rupee", "rupees"), ("chf", "franc", "francs"))
-_FURTHER_CURRENCIES = ("cad", "aud", "nzd", "cny", "rmb", "sek", "nok", "dkk", "pln", "czk", "brl", "mxn", "krw", "sgd", "hkd", "zar", "try", "ils", "cent", "cents", "\u00a2")
-_NUMBER = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d*\.\d+|\d+)"
-_COUNTED = (r"(?:launch(?:es)?|runs?|times|tries|attempts?|retries|retry|dispatch(?:es)?|(?-i:try)|calls?|tasks?|steps?|sessions?|files?|rows?|lines?|items?|questions?|gates?|cases?|tests?|"
-            r"checks?|people|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)(?!\w)")
-_COUNT_RE = re.compile(rf"(?<![\w.,$\u20ac\u00a3\u00a5-])(?:\d+\s*(?:-|to|or)\s*)?\d+(?:\.\d+)?\s+(?:(?:paid|live|more|further|separate|single|parallel|total)\s+)?{_COUNTED}", re.IGNORECASE)
-_ORDINAL_NAME = r"(?:step|task|gate|session|sprint|phase|layer|dispatch|attempt|question|option|item|row|line|section|chapter|page|rule|criterion|issue|ticket|version|release)"
-_LABEL_RE = re.compile(rf"\b(?:{_ORDINAL_NAME}\s+#?\d+(?:\.\d+)*[a-z]?|{_ORDINAL_NAME}s\s+\d+(?:\s*(?:,\s*(?:and\s+)?|and|or|to|-)\s*\d+)*)(?![\w%])(?!\s+(?:max|at most|or less|tops|total))", re.IGNORECASE)
-_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
-# The tokens that are no amount wherever they stand: an address, a file, a date, a time, a version and an id.
-_MARK_RES = tuple(map(re.compile, (
-    r"https?://\S+", r"(?<!\S)(?=\S*\d)`?[\w./\\-]*[A-Za-z][\w-]*\.[A-Za-z]{1,5}\b`?", r"\b\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?", r"\b\d{1,2}([./])\d{1,2}\1\d{4}\b",
-    rf"\b\d{{1,2}}(?:st|nd|rd|th|\.)? (?:of )?{_MONTH}(?:,? \d{{4}}\b)?(?! be\b)", rf"\b{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?\b(?:,? \d{{4}}\b)?", rf"\b{_MONTH} \d{{4}}\b",
-    r"\b\d{1,2}:\d{2}(?::\d{2})?\b", r"\b\d{1,2} ?[ap]m\b", r"\b[vV]\d+(?:\.\d+)*\b", r"\b\d+\.\d+\.\d+(?:\.\d+)*\b", r"\b\d*(?:1st|2nd|3rd|\dth)\b", r"(?<!\w)#\d+\b",
-    r"\b(?:[A-Z]{2,}-)*[A-Z]{1,6}(?:\d+[a-z]?|-\d+)(?:-\d+[a-z]?)*\b")))
-_NO_ID_RE = re.compile(r"(?:MAX|CAP|LIMIT|TOTAL|ONLY|MOST|UPTO|TO|YES|NO|OK)-?\d", re.IGNORECASE)
-_SPELLED = (r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
-            r"hundred|thousand|half|few|couple|dozen|several)")
-_CAPPED = r"(?:at most|max(?:imum)?|up to|(?:no|not) (?:more|higher) than|less than|under|below|cap(?: of| at)?|limit(?: of| to)?)"
-_CAPPED_WORD_RE = re.compile(rf"\b{_CAPPED}\s+(?:an?\s+)?{_SPELLED}\b(?!\s+(?:\w+\s+)?{_COUNTED})", re.IGNORECASE)
-# The words for one launch. An amount for something else, such as a day, has no typed cap beside it.
-_LAUNCH = r"(?:launch|run|call|attempt|try|start|time)"
-_PER_BEHIND_RE = re.compile(rf"\s*(?:at most|max(?:imum)?)?\s*(?:(?:/|(?:for )?(?:per|each|every|a)\b)\s*(?:(?:paid|live|single)\s+)?{_LAUNCH}\b|each\b(?=\s*(?:$|[.,;:!)]|(?:and|or|but|with)\b)))"
-                            r"(?P<both>\s*(?:and|&|,)\s*(?:in\s+)?(?:the\s+)?(?:total|whole)\b)?", re.IGNORECASE)
-_PER_FRONT_RE = re.compile(rf"\b(?:per|each|every)\s+{_LAUNCH}(?:\s+is)?[\s:=]*(?:{_CAPPED}|only)?\s*$", re.IGNORECASE)
-_RATE_BEHIND_RE = re.compile(r"\s*(?:/|(?:for )?(?:per|each|every|an?)\b)\s*\w", re.IGNORECASE)
-_RATE_FRONT_RE = re.compile(rf"\b(?:per|each|every)\s+(?!(?:and|or|but|with)\b)\w+(?:\s+is)?[\s:=]*(?:{_CAPPED}|only)?\s*$", re.IGNORECASE)
-_TOTAL_GAP_RE = re.compile(rf"[\s:=,]*(?:{_CAPPED}|is|of|only)?\s*", re.IGNORECASE)
-_CAP_WORDS_RE = re.compile(rf"\b(?:{_CAPPED}|(?:per|each|every|a)\s+{_LAUNCH}|only|about it|or less|tops|per|each|every|launch|in|total|the|a|and|is|for|whole|together|altogether)\b|[\s.,;:!/`*\"'()]+", re.IGNORECASE)
-
-
-def _either(words):
-    """A pattern for one of these words. A word of letters touches no further letter."""
-    # `try` is a usual word of an answer, so the currency counts in capitals only.
-    return rf"(?<![A-Za-z])(?:{'|'.join('(?-i:TRY)' if word == 'try' else re.escape(word) for word in sorted(words, key=len, reverse=True))})(?![A-Za-z])"
-
-
-def _words_for(unit):
-    """The words of a unit, and the pattern of an amount in it."""
-    low = unit.lower()
-    own = next((words for words in _CURRENCIES if low in words), {low, f"{low}s", low.removesuffix("s") or low})
-    named = _either(own)
-    return own, named, re.compile(rf"(?<![\w.])(?<!\d,)(?P<one>{_NUMBER})(?!\d|[.,]\d)[\s-]*{named}|{named}\s*[:=]?\s*(?P<two>{_NUMBER})(?!\w|[.,]\d)", re.IGNORECASE)
-
-
-def amounts(text, unit, where, known="", others=()):
-    """The caps that a text of the user names. The module docstring describes them."""
-    own, named, amount = _words_for(unit)
-    foreign = _either({word for words in (*_CURRENCIES, _FURTHER_CURRENCIES) for word in words} - set(own))
-    text = " ".join(text.strip(" `*\"'").split())
-    unit_behind, unit_front = re.compile(rf"[\s-]*{named}(?!\s*[:=]?\s*\d)", re.IGNORECASE), re.compile(rf"{named}\s*[:=]?\s*$", re.IGNORECASE)
-
-    def hide(match):
-        """The token goes, unless a unit, a letter or a digit beside it says that it holds an amount."""
-        behind = match.string[match.end():]
-        kept = unit_behind.match(behind) or unit_front.search(match.string[:match.start()]) or re.match(r"[\w$\u20ac\u00a3\u00a5%]|[.,-]\d", behind)
-        kept = kept or _NO_ID_RE.match(match[0]) or re.search(rf"(?:{named}|{foreign})", re.sub(r"\d", " ", match[0]), re.IGNORECASE)
-        return match[0] if kept else "\1" * len(match[0])
-
-    rest = text
-    for pattern in _MARK_RES:
-        rest = pattern.sub(hide, rest)
-    launch, total, found, is_rate = [], [], list(amount.finditer(rest)), False
-    for k, match in enumerate(found):
-        number, per = Decimal((match["one"] or match["two"]).replace(",", "")), _PER_BEHIND_RE.match(rest, match.end())
-        is_per = per or _PER_FRONT_RE.search(rest[:match.start()])
-        is_rate = is_rate or not is_per and bool(_RATE_BEHIND_RE.match(rest, match.end()) or _RATE_FRONT_RE.search(rest[:match.start()]))
-        # Behind "and in total" a further amount is the total.
-        is_both = per and per["both"] and not (found[k + 1:] and _TOTAL_GAP_RE.fullmatch(rest, per.end(), found[k + 1].start()))
-        launch += [number] if is_per else []
-        total += [number] if not is_per or is_both else []
-    for pattern in (amount, *(_words_for(other)[2] for other in others)):
-        rest = pattern.sub(lambda match: "\0" * len(match[0]), rest)
-    is_alone = bool(found) and not _CAP_WORDS_RE.sub("", rest.replace("\0", ""))
-    for pattern in (_LABEL_RE, _COUNT_RE):
-        rest = pattern.sub(lambda match: "\1" * len(match[0]), rest)
-    rest = rest[len(" ".join(known.split())):]
-    money = rf"(?:{named}|{foreign})"
-    if (is_rate or re.search(r"\d", rest) or re.search(rf"\0\s*{foreign}|{foreign}\s*\0", rest, re.IGNORECASE) or _CAPPED_WORD_RE.search(rest)
-            or re.search(rf"\b{_SPELLED}[\s-]+(?:of\s+|an?\s+)?{money}|\ban?\s+(?:dollar|euro|pound|cent)\b", rest, re.IGNORECASE)):
-        raise EmptySlot(f"{where} holds the text `{text}`, and nobody can compare a number of it with the typed cap in {unit}. Ask the user for the cap, and write it there as a "
-                        f"number with its unit, such as `3 {unit}`")
-    return min(launch, default=None), min(total, default=None), is_alone
-
-
-# The words that take nothing back: the ones of a cap, of a place to stop, of a version, and of a plain yes that ends its clause.
-_HARMLESS_RE = re.compile(
-    r"\b(?:no|not) (?:more|higher|greater) than\b|\b(?:do not|don['\u2019]?t|never|must not|may not|should not|not to) (?:ever )?(?:exceed|(?:go|spend|use|pay) (?:any )?(?:more than|above|over|beyond|past))\b"
-    r"|\b(?:no (?:problems?|objections?|questions?|concerns?|changes?|need|limit|cap)|why not)\b(?=\s*(?:$|[.,;:!?)]))|(?<=\d) or later\b"
-    r"|\bstop (?:at|after) (?:(?:step|dispatch|launch|run) )?(?:[a-z]{1,4} ?|[$\u20ac\u00a3\u00a5] ?)?\d", re.IGNORECASE)
-_BACK_RE = re.compile(
-    r"(?<![\w./\\-])(?:(?:no|not)-(?:go|yet|now|today)|nope|abort(?:ed)?|not|no|never|cannot|[a-z]+n['\u2019]t|dont|cant|wont|wait|hold|stop|pause|later|tomorrow|postpone[ds]?|defer(?:red|s)?|delay(?:ed|s)?|cancel(?:l?ed|s)?"
-    r"|reject(?:ed|s)?|refuse[ds]?|next (?:week|month|year)|another (?:day|time))(?![\w/\\-]|\.\w)", re.IGNORECASE)
-
-
-def taken_back(text, known=""):
-    """The word that can take back the yes of an answer. The module docstring describes it."""
-    rest = " ".join(text.strip(" `*\"'").split())[len(" ".join(known.split())):]
-    found = _BACK_RE.search(_HARMLESS_RE.sub(" ", rest))
-    return found[0] if found else ""
 
 
 # ---------------------------------------------------------------- the header
@@ -330,10 +220,38 @@ def _cited_facts(call):
     return found
 
 
+def task_call(call, task):
+    """The call of another task of the same session, as far as `_census` reads it."""
+    job = call.job
+    task_id, file = next(((name, file) for name, file in job.ids.items() if int(re.match(r"\d+", name.rpartition("-")[2])[0]) == task.get("number")), (job.task_id, job.file))
+    return SimpleNamespace(**{**vars(call), "job": SimpleNamespace(**{**vars(job), "typed": task, "up": {**job.up, "task": task}, "task_id": task_id, "file": file})})
+
+
+def fact_value(call, name, fact):
+    """(the value of a fact or None, whether the Recovery file gives it). A typed value with `on_drift` is only the one of the scaffold."""
+    from scaffold_plan import _has
+    typed = fact.get("value")
+    typed = None if typed in (None, "", []) or _has(fact, "on_drift") else ", ".join(map(str, typed)) if isinstance(typed, list) else str(typed)
+    if typed is not None and not any(_has(fact, key) for key in ("made_by", "command")):
+        return typed, False  # nothing moves it
+    recorded = next((row.value for row in recovery_values(call.recovered) if row.name == name and not row.row), None)
+    return (typed, False) if recorded is None else (recorded, True)
+
+
+def claim_value(call, task, name):
+    """(the recorded value of a claim of a task or None, whether a line without its task stands there and another task has a claim of this name)."""
+    from scaffold_plan import _has, _is_text, _numbered_id, _rows
+    place = re.sub(r"^.*?-(?=S\d)", "", _numbered_id({**call.job.up, "task": task}, task))
+    rows = {row.row: row.value for row in recovery_values(call.recovered) if row.name == name}
+    shared = any((claim["id"].strip() if _is_text(claim.get("id")) else f"K{k}") == name and (_has(claim, "on_drift") or claim.get("value") is None)
+                 for other in _rows(call.job.env.typed_session, "tasks") if other is not task for k, claim in enumerate(_rows(other, "claims"), 1))
+    return rows.get(place, None if shared else rows.get("")), shared and "" in rows
+
+
 def _census(call):
     """`name=value` for each fact that moves and that the task cites, and for each own claim with `on_drift`. A step of the task makes its own facts."""
     from scaffold_plan import _has, _is_text, _numbered_id, _rows
-    job, shown, values = call.job, [], recovery_values(call.recovered)
+    job, shown = call.job, []
     own, place = _numbered_id(job.up, job.typed), re.sub(r"^.*?-(?=S\d)", "", job.task_id)
     hidden = withheld_names(call)
     # A blind runner gets only the names that its task file shows.
@@ -346,10 +264,7 @@ def _census(call):
         comes, known = any(_has(fact, key) for key in ("made_by", "command")), fact.get("value") not in (None, "", [])
         if (known and not comes and not _has(fact, "on_drift")) or _maker(fact) == own.replace("-META-", "-"):
             continue  # the task file shows a value that nothing moves
-        value = next((row.value for row in values if row.name == name and not row.row), None)
-        if value is None and known and not _has(fact, "on_drift"):
-            given = fact["value"]
-            value = ", ".join(map(str, given)) if isinstance(given, list) else str(given)
+        value = fact_value(call, name, fact)[0]
         shown.append(f"{name}={' '.join(_written(value, call, f'the fact {name}', comes or known).split())}")
     for k, claim in enumerate(_rows(job.typed, "claims"), 1):
         if not _has(claim, "on_drift"):
@@ -357,12 +272,9 @@ def _census(call):
         name = claim["id"].strip() if _is_text(claim.get("id")) else f"K{k}"
         if {name, f"{place} {name}"} & set(hidden) or (asked is not None and not {name, f"{place} {name}"} & asked):
             continue
-        rows = {row.row: row.value for row in values if row.name == name}
-        others = [task for task in _rows(job.env.typed_session, "tasks") if task is not job.typed for n, row in enumerate(_rows(task, "claims"), 1)
-                  if _has(row, "on_drift") and (row["id"].strip() if _is_text(row.get("id")) else f"K{n}") == name]
-        value = rows.get(place, None if others else rows.get(""))
-        about = f"the claim {place} {name}{', and another task has a claim of this name, so its line needs the words' if others and '' in rows else ''}"
-        shown.append(f"{name}={_written(value, call, f'{about} `row {place} {name}`' if others and '' in rows else about)}")
+        value, is_shared = claim_value(call, job.typed, name)
+        about = f"the claim {place} {name}{f', and another task has a claim of this name, so its line needs the words `row {place} {name}`' if is_shared else ''}"
+        shown.append(f"{name}={_written(value, call, about)}")
     return "; ".join(shown)
 
 

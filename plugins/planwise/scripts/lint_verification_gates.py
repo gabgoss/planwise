@@ -162,6 +162,7 @@ from lint_report import (  # noqa: F401 -- callers and tests take these names fr
     report,
 )
 from markdown_parser import is_section_boundary
+from plan_copies import double_at
 from typed_gates import COMMAND_SHAPED_RE as _COMMAND_SHAPED_RE
 from typed_gates import ExtractedCommand, folder_of, is_typed, with_typed_gates
 from typed_gates import looks_like_command as _looks_like_command
@@ -4563,6 +4564,10 @@ def _run_cli() -> None:
     plan_root = Path(args.plan_root)
     if not plan_root.exists():
         print(f"Error: plan root not found at {plan_root}", file=sys.stderr)
+        sys.exit(EXIT_ERROR_PRESENT)
+
+    if said := double_at(plan_root):
+        print(f"Error: {said}", file=sys.stderr)
         sys.exit(EXIT_ERROR_PRESENT)
 
     if args.out is not None and (reason := clear_report(args.out)):

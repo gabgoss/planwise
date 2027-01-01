@@ -16,7 +16,8 @@ keeps the head of the table that stands in the pair, and writes the rows below i
 * `o_gates` writes the pairs `gates` of the Orchestration and of the Recovery file, and `m_costs` the pair `effects` of the Master Plan.
   Each adds up the costs, so the user approves one total. A cost that is no number with a unit raises a ValueError.
 * `t_turns` writes the pair `stops` of a task file: the count of `turn_estimate.py` and the text of `stop_lines(task, plan, place, root)`,
-  which says where each further dispatch starts.
+  which says where each further dispatch starts. `command_lines(env)` gives the lines of the task file that hold the
+  commands of the build, so the header line and the rule `turns` of `plan_limit_rules.py` have the figure that the script counts in the built file.
 
 Each handler but `o_overhead` returns None for a document of version 1. `o_gates` and `t_effects` also return None without a typed gate or effect.
 """
@@ -465,19 +466,28 @@ def stop_lines(task, plan, place, root=None):
             for n, (step, left) in enumerate(sorted(ends.items()), 1)]
 
 
+def command_lines(env):
+    """The two sections of a task file in which the build adds commands, as the handlers of the render write them. The header stands in front of both."""
+    from render_checks import t_checks, up_of
+    from render_landed import landed_lines
+    from scaffold_plan import _rows
+    kept, key = vars(env.rec).setdefault("kept", {}), ("commands", env.sprint["number"], env.session["number"], env.task["number"])
+    if key not in kept:  # a document renders several times, and its commands stay the same
+        before = landed_lines(env, up_of(env)) if _rows(env.typed_task, "steps") else []
+        checks, _count = t_checks(["<!-- from: checks -->", "<!-- /from: checks -->"], 0, env) or ([], 0)
+        kept[key] = ["## Execution Steps", *before, "", "## Verification Commands", "", *checks]
+    return kept[key]
+
+
 def t_turns(lines, i, env):
     """The turn estimate with its counted terms, and with more than one dispatch the lines of `stop_lines`."""
     if env.version == 1:
         return None
-    from plan_limit_rules import _written_out
-    from turn_estimate import derived_terms, estimate
+    from plan_limit_rules import turn_count
     _inner, count = read_pair(lines, i)
     consume(env, lines, i, count, "derived")
-    plan, task = env.typed_plan, env.typed_task
-    # The count reads each path with its values, as the script does that counts from the fields copy.
-    plain = _written_out(task, {"plan": plan, "sprint": env.typed_sprint, "session": env.typed_session, "task": task})
-    terms = " + ".join(f"{number} {name}" for number, name in zip(derived_terms([], plain), ("reads", "edits", "runs", "checks"), strict=True))
-    result = estimate([], plain)
+    up = {"plan": env.typed_plan, "sprint": env.typed_sprint, "session": env.typed_session, "task": env.typed_task}
+    result, terms = turn_count(up, command_lines(env))
     line = f"**Turn estimate:** about {result.total} tool calls ({terms}), in {result.dispatches} dispatch{'es' if result.dispatches > 1 else ''}"
-    stops = stop_lines(task, plan, task_id(env.spec, env.sprint, env.session, env.task), env.project_root)
+    stops = stop_lines(env.typed_task, env.typed_plan, task_id(env.spec, env.sprint, env.session, env.task), env.project_root)
     return [lines[i], line, *stops, lines[i + count - 1]], count

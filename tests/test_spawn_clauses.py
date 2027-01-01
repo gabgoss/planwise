@@ -62,6 +62,14 @@ def program(run, path, version="press 2.1"):
     return file.as_posix()
 
 
+def approve(run, task=None):
+    """The cell Approved Caps holds the entries that the message of the script gives."""
+    line = empty(run, "approval", task=task)
+    text, caps = run.recovery.read_text(encoding="utf-8"), line.partition("targets and costs, write `")[2].partition("`")[0]
+    assert caps and text.count("| yes |") >= 1
+    run.recovery.write_text(re.sub(r"(\| RATIFIED \| [^|]* \| yes \|)[^|]*\|", lambda match: f"{match[1]} {caps} |", text), encoding="utf-8")
+
+
 def empty(run, slot, *extra, **more):
     code, _out, err = run.call(*extra, **more)
     assert code == 1, err
@@ -387,6 +395,7 @@ def checks(count):
 def test_each_count_of_the_notice_at_its_limit_and_above(run, monkeypatch, fields, stands):
     monkeypatch.setattr(spawn_clauses, "price_of", lambda _call: {"addends": {"reads": 0, "rules": 0}, "total": 0})
     runs(run, *fields.pop("runs", []), changes=[], **fields)
+    run.show_outputs()
     assert ("## Operational Ceiling Notice" in run.prompt()) is stands
 
 
@@ -434,6 +443,19 @@ def test_a_probe_starts_no_script_of_the_project(run):
     assert "press --version" not in probes and "cd --version" not in probes
 
 
+@pytest.mark.parametrize(("paid", "probe"), [(False, "/press --version"), (True, "type -P ")])
+def test_a_probe_starts_no_paid_program_beside_the_interpreter_of_the_project(run, paid, probe):
+    folder = run.root / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+    program(run, (folder / f"python{'.exe' if os.name == 'nt' else ''}").relative_to(run.root).as_posix())
+    program(run, (folder / f"press{'.exe' if os.name == 'nt' else ''}").relative_to(run.root).as_posix())
+    if paid:
+        config = run.root / "planwise" / "config.yaml"
+        config.write_text(f"{config.read_text(encoding='utf-8')}repos:\n  - path: .\n    paid: [press]\n", encoding="utf-8")
+    runs(run, {"command": "press --all"})
+    line = next(line for line in probes_of(run.prompt()) if "press" in line)
+    assert (probe.replace("press ", "press.exe ") if os.name == "nt" else probe) in line and ("--version" in line) is not paid
+
+
 @pytest.mark.parametrize("shell", ["cmd", "powershell"])
 def test_a_probe_of_a_windows_shell_starts_no_command_that_writes(run, shell):
     runs(run, {"command": "mkdir docs/new; New-Item x; dir docs; git status", "shell": shell}, {"command": "mkdir docs/new", "shell": shell}, {"command": "git status", "shell": shell},
@@ -476,6 +498,7 @@ def test_a_program_that_the_task_writes_gets_no_probe(run, folder):
     path = "check.sh" if folder == "tools" else "tools/check.sh"
     runs(run, {"command": f"./{path} docs", "folder": folder}, {"command": "tools/other.sh docs"}, step=1)
     run.edit(lambda data: data["session"]["tasks"][0]["outputs"].append({"path": "tools/check.sh", "action": "create", "adds_bytes": 10}))
+    run.show_outputs()
     probes = "\n".join(probes_of(run.prompt()))
     assert "check.sh" not in probes and "other.sh" in probes
     program(run, "tools/check.sh")
@@ -567,8 +590,12 @@ def test_the_branch_of_each_step_and_the_outcomes_of_each_criterion(run):
 
 def test_the_commands_the_files_and_the_targets_of_each_step(run):
     runs(run, {"command": "ls {{docs}} | wc -l"}, {"command": "curl https://orchard.example/rows"}, effects=[
-        {"step": 1, "kind": "paid", "target": "the press service", "approval": "G9"}, {"step": 2, "kind": "settings", "target": "~/.orchard/settings.json"}])
-    run.edit(lambda data: data["session"]["tasks"][0]["effects"][0].pop("approval"))
+        {"step": 1, "kind": "run once", "target": "the press service", "approval": "G9"}, {"step": 2, "kind": "settings", "target": "~/.orchard/settings.json"}])
+    run.edit(lambda data: data["session"].update(gates=[{"id": "G9", "before": FIRST, "hands": "The plan", "outcomes": [{"value": "yes", "allows": "yes", "then": "It starts"}]}]))
+    text = run.recovery.read_text(encoding="utf-8")
+    run.recovery.write_text(f"{text}\n## User-Action Gate\n\n| Gate | Status | Date Asked | Answer | Approved Caps |\n|---|---|---|---|---|\n"
+                            f"| G9 | RATIFIED | 2030-01-15 | yes | - |\n", encoding="utf-8")
+    approve(run)
     line = line_of(run.prompt(), "6. Permitted per Execution Step")
     one, two = line.split("; Step 2: ")
     assert "Step 1: launches `ls {docs} | wc -l`, `curl https://orchard.example/rows`, writes " in one
@@ -780,16 +807,24 @@ def test_a_withheld_value_with_backticks_stops_the_prompt(blind):
     assert "census:ref_count" in line and "plum" not in line
 
 
-@pytest.mark.parametrize("value", ["01", "02", "an orchard", "Outputs"])
+@pytest.mark.parametrize("value", ["01", "02", "an orchard"])
 def test_a_withheld_value_that_stands_in_an_id_or_a_path_of_the_header(run, value):
     blind = Blind(run, "census:rows")
     run.record(f"- CENSUS `rows` = {value} (scaffold 2; x at abc; 2030-01-15)")
     assert blind.prompt() and blind.findings() == []
 
 
+def accept(run, entry):
+    text = run.recovery.read_text(encoding="utf-8")
+    assert text.count("\n## Scope-Expansion Decisions") == 1
+    run.recovery.write_text(re.sub(r"(?m)^(## Scope-Expansion Decisions[^\r\n]*)$", lambda line: f"{line[1]}\n\nBLIND-ACCEPT {SECOND} {entry}\n", text), encoding="utf-8")
+
+
 def test_a_withheld_value_that_is_the_word_none(run):
     blind = Blind(run, "census:rows")
     run.record("- CENSUS `rows` = none (scaffold 2; x at abc; 2030-01-15)")
+    assert f"`BLIND-ACCEPT {SECOND} census:rows`" in empty(run, "blind", task=blind.task)
+    accept(run, "census:rows")
     assert "Dispatched with:  none" in blind.prompt() and blind.findings() == []
     blind.step(if_fails="The rows are none")
     assert "census:rows" in empty(run, "branches", task=blind.task)

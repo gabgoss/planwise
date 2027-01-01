@@ -476,6 +476,32 @@ class TestNumericTableEstimate(unittest.TestCase):
             self.rl.estimate_file_tokens(missing, "opus", extra_bytes=2600), (1000, None)
         )
 
+    def test_a_projected_cut_counts_toward_every_gate(self):
+        # 90,000 bytes in 3,000 lines: over the token cap and over the line window.
+        path = self._write("long.md", ("x" * 29 + "\n") * 3000)
+        size = os.path.getsize(path)
+        today = self.rl.classify_file(path, "opus")
+        self.assertEqual((today["level"], today["read_gates"]), ("Critical", ("token", "line")))
+        half = self.rl.classify_file(path, "opus", projected_added_bytes=-size // 2)
+        self.assertEqual((half["level"], half["read_gates"], half["advice"]), ("Green", (), ""))
+        self.assertEqual(half["tokens"], self.rl.estimate_tokens(size // 2, "opus"))
+        self.assertEqual((half["bytes"], half["lines"]), (size, 3000))
+        # A small cut leaves the lines over the window.
+        some = self.rl.classify_file(path, "opus", projected_added_bytes=-size // 4)
+        self.assertEqual((some["level"], some["read_gates"]), ("Critical", ("token", "line")))
+        gone = self.rl.classify_file(path, "opus", projected_added_bytes=-2 * size)
+        self.assertEqual((gone["level"], gone["tokens"], gone["read_gates"]), ("Green", 0, ()))
+
+    def test_a_projected_cut_lifts_the_byte_gate_and_shares_a_table(self):
+        big = self._write("big.md", ("x" * 199 + "\n") * 1500)
+        cut = self.rl.classify_file(big, "opus", projected_added_bytes=-240_000)
+        self.assertEqual((cut["level"], cut["read_gates"]), ("Warn", ()))
+        path = self._write("dense.md", numeric_table_text(55_000))
+        whole, _class = self.rl.estimate_file_tokens(path, "opus")
+        half = self.rl.estimate_file_tokens(path, "opus", extra_bytes=-os.path.getsize(path) // 2)
+        self.assertEqual(half[1], "table-md")
+        self.assertAlmostEqual(half[0], whole / 2, delta=2)
+
     def test_classify_file_reports_table_md_and_prices_the_projection_at_the_fallback(self):
         # ~55 KB of decimal tables: 21.2K tokens at the old 2.6 flat ratio (OK),
         # far over the 25K page cap once the table rows price at table-md.

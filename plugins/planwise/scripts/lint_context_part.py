@@ -71,6 +71,7 @@ from config_loader import load_config
 from item_shape import compute_item_shape, fence_flags_any_indent, question_blocks
 from markdown_parser import split_row_cells_code_aware
 from measure_files import measure_file
+from plan_copies import double_at
 from scoped_rules import (
     _BARE_NAME_SUFFIXES,
     ROLES,
@@ -1858,6 +1859,9 @@ def main(argv=None) -> int:
         parser.error("give a PART path or --meta-dir DIR")
     _use_utf8_stdio()
 
+    if said := double_at(*args.parts, *([args.meta_dir] if args.meta_dir is not None else [])):
+        print(f"cannot read the input: {said}", file=sys.stderr)
+        return 2
     totals: Counter = Counter()
     unreadable = False
     try:

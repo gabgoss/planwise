@@ -117,7 +117,8 @@ role. It does not change the exit code.
 
 Exit codes: 0 clean, or every drift at or under 10%. 1 one or more MISMATCH lines.
 2 a usage error, PATH missing or not a folder, or a plan file unreadable or not
-UTF-8 (`ERROR: cannot read plan file <path>`), or a config file that cannot be read,
+UTF-8 (`ERROR: cannot read plan file <path>`), a broken fields copy (`ERROR: cannot read a
+fields copy of the plan: <reason>`), or a config file that cannot be read,
 whether `--config` names it or the search found it, or any other error that stops the
 check (`ERROR: <type>: <message>`). The search passes over a file it cannot open or
 decode, so only a found file that does not parse stops the check.
@@ -172,7 +173,9 @@ from token_saver_writeback import (
     _required_context_table,
     _split_eol,
     _table_rows,
+    _task_id,
 )
+from typed_targets import typed_sizes
 
 THRESHOLD_PCT = Decimal(10)
 SELF_THRESHOLD_PCT = Decimal(3)
@@ -755,9 +758,20 @@ class Checker:
                             len(set().union(*summed)) if whole else None)
 
     # -- the walk ------------------------------------------------------------
+    def typed_copies(self, orchestrations):
+        """Read the fields copies of each plan. A broken one gives no size, so no check of a size would mean anything."""
+        for plan_dir in dict.fromkeys(orch.parent.parent.parent for orch in orchestrations):
+            names = {_task_id(text.split("\n"), path) for sprint in dict.fromkeys(orch.parent.parent for orch in orchestrations)
+                     if sprint.parent == plan_dir for path, text in self.sprint_tasks(sprint)}
+            try:
+                typed_sizes(plan_dir, self.project_root, names)
+            except (OSError, ValueError) as exc:
+                raise PlanReadError(f"cannot read a fields copy of the plan: {exc}") from exc
+
     def run(self):
         files = sp.collect_plan_files([self.root])
         orchestrations = [f for f in files if sp.file_kind(str(f)) == "orchestration"]
+        self.typed_copies(orchestrations)
         sprint_plans = set()
         for orch in orchestrations:
             session_dir = orch.parent

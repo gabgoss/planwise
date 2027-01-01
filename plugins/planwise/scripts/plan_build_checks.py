@@ -221,9 +221,11 @@ def _in_force(args):
     own = [name for name in names if alike(name) in listed]
     sprints, folders = {name.split("/")[0]: at[1] for name in own if (at := SPRINT_RE.match(name))}, dict(filter(None, map(_session_at, own)))
 
+    old_set = re.compile(r"([A-Z][A-Z0-9]{1,5})-(?:META-)?(?:S\d{2,}-|Master-Plan)")  # a new abbreviation leaves the files of the old one, and no manifest lists them
+
     def counts(name):
         top, at = SPRINT_RE.match(name), _session_at(name)
-        if alike(name) in stale:
+        if alike(name) in stale or (alike(name) not in listed and (held := old_set.match(name.rpartition("/")[2])) and held[1] != args.loaded_spec["abbrev"]):
             return False
         if top and top[0] not in sprints and int(top[1]) in map(int, sprints.values()):
             return False

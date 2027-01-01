@@ -2,7 +2,7 @@
 """Refuse a task or a file that is too large for the one who runs the task or reads the file.
 
 * turns, a rule of `resolve`: a dispatch of a delegated task takes at most 80 percent of the turn limit of its runner. `turn_estimate.py`
-  counts the calls from the fields of the task and reads the limit from the agent file. `stops` divides the calls among several dispatches.
+  counts the calls from the fields of the task and from the commands that the build adds, and reads the limit from the agent file. `stops` divides the calls among several dispatches.
   A task with `runs_in` runs in the main session, which has no such limit, and a task that has started keeps its size.
 * limits, a rule of `resolve`: a file and a task over their limit have an entry in `over_limit` that settles it. `excesses` finds the faults, and the
   check `growth-cap` of `plan_checks.py` calls it on a built plan.
@@ -32,6 +32,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 import re
 from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 from plan_fields import _plain
 from plan_sizes import _sizes
@@ -55,26 +56,55 @@ def _written_out(value, up):
     return [_written_out(row, up) for row in value] if isinstance(value, list) else _plain(value, up) if isinstance(value, str) else value
 
 
-def turns(_spec, _config, _root, tasks, errors, notes):
+def turn_count(up, lines):
+    """(the turn estimate of a typed task, its counted terms as text). `lines` hold the commands that the build adds, as `command_lines` of `render_tables.py` gives them."""
+    from turn_estimate import derived_terms, estimate
+    # The count reads each path with its values, as the script does that counts from the fields copy.
+    task = _written_out(up["task"], up)
+    terms = zip(derived_terms(lines, task), ("reads", "edits", "runs", "checks"), strict=True)
+    return estimate(lines, task), " + ".join(f"{number} {name}" for number, name in terms)
+
+
+def _task_env(env, up):
+    """The environment of one task from that of `session_env`, which holds the whole plan."""
+    from render_rows import _numbered
+    sprint = _numbered(env.spec["sprints"], up["sprint"]["number"])
+    session = _numbered(sprint["sessions"], up["session"]["number"])
+    return SimpleNamespace(**{**vars(env), "tmpl": "task", "sprint": sprint, "session": session, "task": _numbered(session["tasks"], up["task"]["number"]),
+                              "typed_sprint": up["sprint"], "typed_session": up["session"], "typed_task": up["task"]})
+
+
+def _added_lines(delegated, config, root, notes):
+    """The lines with the commands that the build adds, for each of these tasks. A task whose fields cannot give them yet has none, and a note says so."""
+    import scaffold_plan as sp
+    from plan_fields import lacks_fields
+    from render_readers import session_env
+    from render_tables import command_lines
+    env = None
+    for _where, up in delegated:
+        lines = []
+        if root and not lacks_fields(up):
+            try:
+                env = env or session_env(up["plan"], up["sprint"], up["session"], root, config=config)
+                lines = command_lines(_task_env(env, up))
+            except sp.SPEC_VALUE_ERRORS as exc:  # another rule or the render names the wrong field
+                notes.append(f"the count of the turns of {sp._numbered_id(up, up['task'])} leaves out the commands that the build adds, because its fields do not give them yet: "
+                             f"{type(exc).__name__}: {exc}")
+        yield lines
+
+
+def turns(_spec, config, root, tasks, errors, notes):
     """No dispatch of a delegated task needs more than 80 percent of the turns of its runner."""
     import scaffold_plan as sp
-    from turn_estimate import (
-        _limit_text,
-        derived_terms,
-        estimate,
-        over_limit,
-        turn_limit,
-    )
+    from turn_estimate import _limit_text, over_limit, turn_limit
     delegated = [(where, up) for kind, where, up in tasks if kind == "task" and up["pending"] and up["session"].get("mode") == "DELEGATED" and not sp._has(up["task"], "runs_in")]
     limit = turn_limit(PLUGIN) if delegated else None
     if delegated and limit is None:
         notes.append("nobody compared the turns of the tasks with a limit, because the agent file of the runner names none")
         return
-    for where, up in delegated:
-        task = _written_out(up["task"], up)
-        result = estimate([], task)
+    for (where, up), lines in zip(delegated, _added_lines(delegated, config, root, notes), strict=True):
+        result, count = turn_count(up, lines)
         if over_limit(result, limit):
-            count = " + ".join(f"{number} {name}" for number, name in zip(derived_terms([], task), ("reads", "edits", "runs", "checks"), strict=True))
             errors.append(f"{where}: the task needs about {result.total} tool calls ({count}) in {result.dispatches} dispatch{'es' if result.dispatches > 1 else ''}, which is "
                           f"{result.per_dispatch} for each one, and that is too many: {_limit_text(limit)}. Split the task, or name in `stops` each step after which a dispatch ends")
 

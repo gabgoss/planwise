@@ -464,6 +464,7 @@ from atomic_replace import write_text_atomic
 from left_out_checks import finding_line, gate_dependencies, lint_findings
 from lint_plan_strategy import task_marker
 from plan_build_checks import mark_not_ready, print_gates
+from plan_copies import double_at
 from plan_owed import cmd_keys, cmd_lint
 
 BUILD_KEYS = ("meta", "omit_sections", "omit_code_sections", "output_k", "working_k")
@@ -1789,7 +1790,9 @@ def gate_estimates(out, config, files):
     """`token_saver.py --scan --write-estimates`, once per session, over that session's task files."""
     groups = session_tasks(files)
     failed, details = 0, []
-    for session, rels in groups.items():
+    if said := double_at(out):  # the write-back refuses each session with the same words
+        failed, details = len(groups), [said]
+    for session, rels in groups.items() if not said else ():
         argv = ["--scan", "--write-estimates", "--plan", str(out), "--config", str(config)]
         for rel in rels:
             argv += ["--task", str(Path(out) / rel)]
@@ -2026,6 +2029,9 @@ def cmd_build(args):
     if over:
         print("\n".join(over))
         return 2
+    if double := double_at(args.out, manifest=path):  # a build that makes this state writes, and ends with the same words
+        print(f"REFUSED: {double}. No file was written.")
+        return 2
     guard = [] if args.force else guard_refusal(args.out, path, skeleton)
     if guard:
         print("\n".join(guard))
@@ -2071,7 +2077,9 @@ def cmd_build(args):
         print(f"REFUSED: the manifest rewrite failed ({type(exc).__name__}: {exc}). Fix: free the --out folder, then re-run.")
         print(f"fill_remaining={left}\nexit=3")
         return 3
-    code = 1 if left or asks or leaked or writeback_findings or any(status == "finding" for _n, status, _f, _d in gates) else 0
+    if double := double_at(args.out, manifest=path):
+        print(f"FINDING: {double}")
+    code = 1 if double or left or asks or leaked or writeback_findings or any(status == "finding" for _n, status, _f, _d in gates) else 0
     print(f"fill_remaining={left}\nexit={code}")
     return code
 

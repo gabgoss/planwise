@@ -285,6 +285,7 @@ TEMPLATE_FILES = {
 }
 KEEP_COMMENT = re.compile(r"<!--\s*(REQUIRED|OPTIONAL|CONDITIONAL)\b")
 SEPARATOR = "---"
+_ANSWER = "the user's answer, verbatim, or `DEFERRED` or `no answer`"  # in version 2 the run fills this cell too
 DERIVED_FILL_NAMES = {
     # Per template kind, the old marker names a derived, run-time or write-back name replaced, plus the
     # config-derived names a config can fill. An older bodies file may still fill one. A name that still
@@ -303,7 +304,7 @@ DERIVED_FILL_NAMES = {
         ("the user's answer, verbatim, or \"pending\". For a gate with several questions: "
          "\"see the question rows below\""),
         "the question, as asked", "the person who answered, never the agent, or `n/a` for a `no answer` row",
-        "the reason the user gave, or \"none given\""}),
+        "the reason the user gave, or \"none given\"", _ANSWER}),
     "sprint": frozenset({
         "N", "KeyName", "function, column or table prefix", "exact name", "XX_other", "YY", "ZZ"}),
     "master": frozenset({"function, column or table prefix"})}  # the Kind cell before it listed every name kind
@@ -1246,6 +1247,8 @@ def render_all(spec, templates_dir=DEFAULT_TEMPLATES, *, date=None, project_root
             opt = se.get("optional_sections", ())
             renv = env_for("recovery", se, sprint=sp, session=se)
             renv.vals.update(common)
+            if renv.version != 1:
+                renv.vals[_ANSWER] = D("{run:gate_question_answer}")
             if two:  # the one row with this name says when somebody made the plan
                 renv.vals["today"] = M(spec["created"])
             recovery = document("recovery", renv, opt)

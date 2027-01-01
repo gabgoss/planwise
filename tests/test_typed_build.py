@@ -18,6 +18,7 @@ import plan_fields as pf
 import plan_questions as pq
 import plan_typed_build as tb
 import scaffold_plan as sp
+import turn_estimate
 from simulated_error import simulated_errors
 from test_plan_build import bodies_set, make_spec
 from test_plan_fields import Sample, _recovery, _write
@@ -651,6 +652,23 @@ def test_the_first_build_shows_one_figure_for_each_task(plan):
     _code, lines = plan.run("build")  # the task file stands on the disk now, so the price knows its size
     parse = figure({rel: plan.text(rel) for rel in (PARSE, ORCHESTRATION, SPRINT_PLAN)})
     assert f"delta task=S01-01-01 spec={parse[1:-1].removesuffix('.0')} measured={parse[1:-1]}" in [line for line in lines if line.startswith("delta ")]
+
+
+def test_the_header_the_script_and_the_rule_give_one_count_of_turns(plan, monkeypatch):
+    plan.spec["sprints"][0]["sessions"][0].update(mode="DELEGATED", mode_reason="The parser needs a window of its own")
+    plan.fill()
+    plan.run("build")
+    files = [path for path in sorted(plan.out.rglob("*.md")) if re.search(r"-S\d+-\d+-\d+-", path.name)]
+    headers = {path: turn_estimate.read_line(path.read_text(encoding="utf-8").splitlines()).value for path in files}
+    assert headers[plan.out / PARSE] == 11 and len(files) == 3
+    plan.capsys.readouterr()
+    assert turn_estimate.main(list(map(str, files))) == 0
+    counted = re.findall(r": about (\d+) tool calls \(", plan.capsys.readouterr().out)
+    assert [int(number) for number in counted] == list(headers.values())
+    monkeypatch.setattr(turn_estimate, "turn_limit", lambda _root: 1)
+    _code, lines = plan.run("lint")
+    refused = re.findall(r"the task needs about (\d+) tool calls", "\n".join(lines))
+    assert [int(number) for number in refused] == [headers[path] for path in files if "-S01-01-" in path.name]
 
 
 def test_one_walk_gives_the_price_of_each_task(plan):

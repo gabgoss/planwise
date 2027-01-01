@@ -16,6 +16,7 @@ from test_render_rows import INDEX, ORCHESTRATION, make_meta
 from test_spawn_clauses import (  # noqa: F401  -- pytest takes the fixtures `blind` and `found` from here
     LINTER,
     SECRET,
+    approve,
     blind_fixture,
     found_fixture,
     program,
@@ -194,6 +195,30 @@ def test_an_empty_prompt_is_no_clean_one(run):
         assert check(run, text)[0] == 1
 
 
+def older(text):
+    """An Orchestration or a prompt as an older template wrote it, without its last constraint."""
+    start = text.index("9. Install nothing")
+    return text[:start] + text[text.index("## SCOPE BOUNDARY", start):]
+
+
+def test_an_older_orchestration_does_not_excuse_a_missing_constraint(run):
+    whole = run.prompt()
+    path, text = run.plan / ORCHESTRATION, older(whole)
+    path.write_text(older(path.read_text(encoding="utf-8")), encoding="utf-8")
+    assert check(run, text, task=False)[1] == ["MISSING 9. Install nothing: never install, update or uninstall a package, a plugin or a tool unless an Execution Step of this task names that exact install"]
+    assert one(run, text).startswith("MISSING 9. Install nothing")
+    clean(run, whole)
+
+
+def test_an_orchestration_without_any_constraint_gets_all_of_them(run):
+    def cut(text):
+        return text[:text.index("## HARD CONSTRAINTS")] + text[text.index("## SCOPE BOUNDARY"):]
+    path, prompt = run.plan / ORCHESTRATION, cut(run.prompt())
+    path.write_text(cut(path.read_text(encoding="utf-8")), encoding="utf-8")
+    findings = check(run, prompt)[1]
+    assert [line.split()[1] for line in findings if line.startswith("MISSING ")] == ["##", *(f"{number}." for number in range(1, 10))]
+
+
 # ---------------------------------------------------------------- an open slot
 
 def test_an_open_slot_is_named(run):
@@ -350,6 +375,10 @@ def test_a_program_of_the_project_keeps_its_exact_path(run):
 
 # ---------------------------------------------------------------- the lines of the script in a blind prompt
 
+STEP = "step 1, paid, the press service"  # as the table of the costs shows the effect
+FINDING = "The parser drops the last row of a file without a line break, and nobody sees it."
+
+
 def refused(blind, text):
     """The findings of the blind check over a text."""
     path = blind.task.parent / "Outputs" / f"{SECOND}-blind-prompt.md"
@@ -362,15 +391,18 @@ def refused(blind, text):
     return [line for line in lines if line.startswith(dispatch_preflight._BLIND_FAILURES)]
 
 
-def blind_gate(blind, answer="yes, go ahead"):
+def blind_gate(blind, question=""):
+    """The user has answered a gate in front of a paid step, also by a row for this question."""
     outcomes = [{"value": "yes", "allows": "yes", "then": "The press run starts"}, {"value": "no", "allows": "no", "then": "The task stays closed"}]
     effect = {"step": 1, "kind": "paid", "target": "the press service", "approval": "G1", "cost_expected": "2 USD", "cost_per_launch": "3 USD", "cost_total": "5 USD"}
     blind.run.edit(lambda data: data["session"].update(gates=[{"id": "G1", "before": SECOND, "hands": "The plan", "outcomes": outcomes}]))
     blind.set(effects=[effect])
     blind.add("the press service (paid)")
     text = blind.run.recovery.read_text(encoding="utf-8")
+    asked = f"\n| Gate | Question | Answer | Answered By | Date | Rationale |\n|---|---|---|---|---|---|\n| G1 | {question} | yes | the user | 2030-01-15 | - |\n" if question else ""
     blind.run.recovery.write_text(f"{text}\n## User-Action Gate\n\n| Gate | Status | Date Asked | Answer | Approved Caps |\n|---|---|---|---|---|\n"
-                                  f"| G1 | RATIFIED | 2030-01-15 | {answer} | 4 USD |\n", encoding="utf-8")
+                                  f"| G1 | RATIFIED | 2030-01-15 | yes | - |\n{asked}", encoding="utf-8")
+    approve(blind.run, blind.task)
 
 
 def test_the_number_of_a_planned_dispatch_is_a_line_of_the_script(blind):
@@ -398,19 +430,43 @@ def test_the_lines_on_the_programs_pass_the_blind_check(blind, found):
 def test_the_lines_on_the_approval_pass_the_blind_check(blind):
     blind_gate(blind)
     prompt = blind.prompt()
-    assert "at most 3 USD per launch and 4 USD in total" in prompt and refused(blind, prompt) == []
-    assert len(refused(blind, swap(prompt, "4 USD in total", "9 USD in total"))) == 1
-    assert len(refused(blind, swap(prompt, "yes, go ahead", "yes, go on"))) == 1
+    assert "at most 3 USD per launch and 5 USD in total" in prompt and refused(blind, prompt) == []
+    assert len(refused(blind, swap(prompt, "5 USD in total", "9 USD in total"))) == 1
+    assert len(refused(blind, swap(prompt, 'answered "yes"', 'answered "yes, go on"'))) == 1
 
 
 def test_a_withheld_value_inside_a_line_of_the_script_stays_a_finding(blind):
-    blind_gate(blind)
+    assert refused(blind, asked(blind, "Start the press run?")) == []
+    prompt = asked(blind, f"Start it for {SECRET} rows?")
+    findings = refused(blind, prompt)
+    assert f"relay: {line_of(prompt, '- question')}" in findings and all("G1" in line or "question" in line or "USD" in line or "paid" in line for line in findings)
+
+
+def asked(blind, question):
+    """The prompt that the script writes behind another question of the gate. Its own guard sees a value there, so the line comes in by hand."""
+    path = blind.run.recovery
+    if "User-Action Gate\n\n| Gate | Status | Date Asked | Answer" not in path.read_text(encoding="utf-8"):
+        blind_gate(blind, "Start the page?")
     prompt = blind.prompt()
-    text = blind.run.recovery.read_text(encoding="utf-8")
-    blind.run.recovery.write_text(swap(text, "yes, go ahead", f"yes, for {SECRET} rows"), encoding="utf-8")
-    line = line_of(prompt, "Approval G1:").replace("yes, go ahead", f"yes, for {SECRET} rows")
-    findings = refused(blind, swap(prompt, line_of(prompt, "Approval G1:"), line))
-    assert f"relay: {line}" in findings and all("G1" in finding or "USD" in finding or "paid" in finding for finding in findings)
+    before = line_of(prompt, "- question")
+    text = path.read_text(encoding="utf-8")
+    old = before.split('"')[1]
+    path.write_text(swap(text, f"| {old} |", f"| {question} |"), encoding="utf-8")
+    return swap(prompt, before, before.replace(old, question))
+
+
+@pytest.mark.parametrize("quote", [FINDING, "Because the parser drops the last row of a file without a break, start it?", "THE PARSER **drops the last row** of a file: start?"])
+def test_an_approval_that_quotes_a_finding_is_refused(blind, quote):
+    blind.run.record(f"- {FINDING}")
+    assert refused(blind, asked(blind, "Start the press run for the last row?")) == []
+    prompt = asked(blind, quote)
+    assert refused(blind, prompt) == [f"relay: {line_of(prompt, '- question')}"]
+
+
+def test_an_approval_that_quotes_a_line_of_a_withheld_output_is_refused(blind):
+    (blind.run.root / "docs" / "parse-notes.md").write_text(f"# Notes\n\n{FINDING}\n", encoding="utf-8")
+    prompt = asked(blind, FINDING)
+    assert refused(blind, prompt) == [f"relay: {line_of(prompt, '- question')}"]
 
 
 def test_a_blind_task_with_a_command_in_another_folder_passes(blind):
@@ -426,6 +482,7 @@ def test_the_scratch_folder_and_the_log_of_a_blind_task_pass(blind):
     blind_gate(blind)
     blind.run.edit(lambda data: data["session"]["tasks"][1]["effects"][0].update(log="docs/press-log.md"))
     blind.set(takes=[{"kind": "scratch", "name": "scratch/press"}])
+    approve(blind.run, blind.task)
     prompt = blind.prompt()
     lines = [line_of(prompt, start) for start in ("Recovery file lists it as PENDING.", "- **In scope:**")]
     assert all("scratch/press" in line and "docs/press-log.md" in line for line in lines) and refused(blind, prompt) == []

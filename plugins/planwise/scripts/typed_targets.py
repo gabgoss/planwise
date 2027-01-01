@@ -9,10 +9,12 @@
   a bare file name takes the folder of the span's first path. Outside code spans it reads a word that holds a slash and names a file or a
   folder, and a file name with no slash only when nothing else was found. An empty value, or one that ends in a colon, is read with the list
   under it. With ``task_file`` and a fields copy of version 2 beside it that holds the task, it is a ``Typed`` set of ``Entry`` and ``Take``,
-  and the text does not count. It raises ValueError or OSError for a copy that cannot be used.
+  and of the plain paths that only the Output line names, because a run may add a file there. ``Typed.only_line`` and ``Typed.only_copy`` hold the
+  paths that stand on one side only, and ``overlap`` prints one ``note:`` line for each. It raises ValueError or OSError for a copy that cannot be used.
 * ``Entry(path, section, split, names_from, endings)``: a file or a folder from the project root. A folder ends in a slash. A split name, each
   name behind ``names_from`` and the old path of a move are entries of their own. A folder stands whole only when its names have no value.
-* ``Take(kind, name)``: a shared thing of ``takes``. ``target_paths(targets)`` leaves these out and returns plain paths.
+* ``Take(kind, name, place)``: a shared thing of ``takes``. ``place`` is the path of a scratch folder or a temp name from the project root.
+  ``takes_of(up)`` gives those of a task, each with its name as typed. ``target_paths(targets)`` leaves takes out and returns plain paths.
 * ``output_paths(text)``: the declared paths of the Output line only. ``declares_no_output(text)``: the value opens with ``none`` or ``n/a``.
 
 **Two tasks**
@@ -20,8 +22,12 @@
 * ``shared_writes(first, second)``: the targets of ``first`` that meet one of ``second``. Two plain paths meet when they are equal, when one
   ends with the other on a path-component boundary, or when one is a folder with a closing slash, other than ``Outputs/``, that holds the
   other. Two entries meet on one path, unless both name a section and the sections differ, and when one is a folder above the other, unless
-  its ``endings`` leave the other out. Case does not count, because some disks ignore it. A plain path meets each entry of its path. Two takes meet on one kind and name, and a number
-  series is known by the words of its name.
+  its ``endings`` leave the other out. Case does not count, because some disks ignore it. A plain path meets each entry of its path. A run over the
+  whole tree meets each write into its tree, except of a file that its own task writes too: there the two writes decide.
+* ``collides(one, two)``: two takes meet on one kind and name. A number series is known by the words of its name, and a scratch folder or a temp
+  name also meets one below it. Two runs over the whole tree never meet, because such a run takes nothing for itself. ``plan_edges.py``,
+  ``plan_write_rules.py`` and ``render_layers.py`` ask this function too.
+* ``thing_of(take)``: what a ``Take`` keeps from another task, in one spelling, or None.
 * ``overlap(candidate, running)``: ``{task: shared_writes}`` for each running task that has any.
 
 **The sizes**
@@ -30,8 +36,8 @@
   of ``plan_fields.py`` gives it. It is empty for a plan without a copy. A folder has what its tasks add to it, and it is absent when they add
   nothing. It raises ValueError or OSError for a copy that cannot be read.
 
-What it cannot see: a file named in words, a file that only an effect of a task changes, a section that stands inside another one, a path that opens with a fact
-without a value, and two plain spellings that differ other than by a leading prefix.
+What it cannot see: a scratch name with a wildcard that fits another name, a file named in words, a file that only an effect of a task changes, a section that stands inside another one, a path that opens with a fact
+without a value, a second section that a run adds to the Output line for a file of the fields copy, and two plain spellings that differ other than by a leading prefix.
 """
 
 from __future__ import annotations
@@ -69,6 +75,7 @@ _PARENTHETICAL_RE = re.compile(r"\([^()]*\)")
 # What a fields copy that somebody edited by hand can raise.
 _BROKEN = (TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError)
 _CITATION_RE = re.compile(r"\{(?:fact|claim|census):")
+FOLDERS = ("scratch", "temp name")  # the kinds of `takes` whose names are paths
 # The words of a number series that say only that it is one, beside `NO_NAME` of `plan_moving_rules.py`.
 _SERIES_WORDS = frozenset({"table", "list"})
 
@@ -91,13 +98,29 @@ class Take(NamedTuple):
 
     kind: str
     name: str
+    place: str = ""
 
     def __str__(self):
         return f"{self.kind}: {self.name}"
 
 
+def takes_of(up, key=None) -> dict[Take, str]:
+    """{Take: its name as typed} of a task. The name of a ``Take`` holds the value of each fact. ``key`` spells a path from the project root."""
+    import scaffold_plan as sp
+    found = {}
+    for take in sp._rows(up["task"], "takes"):
+        if sp._is_text(take.get("kind")) and sp._is_text(take.get("name")):
+            name = " ".join(sp._plain_text(take["name"], up).split())
+            place = (key(name) if key else sp._file_key(name, up)) if take["kind"] in FOLDERS else ""
+            found.setdefault(Take(take["kind"], name, place), " ".join(take["name"].split()))
+    return found
+
+
 class Typed(set):
     """The targets of a task with a fields copy. An empty set says that the task writes nothing."""
+
+    only_line: tuple = ()
+    only_copy: tuple = ()
 
 
 def normalise_path(path: str) -> str:
@@ -193,7 +216,7 @@ def _output_value(text: str) -> list[str] | None:
 def write_targets(text: str, keep_locators: bool = False, *, task_file: Path | None = None) -> set | None:
     """Every path a task's ``**Output:**`` value can write, for a disjointness check.
 
-    With ``task_file`` the fields copy beside it decides, when it holds the task.
+    With ``task_file`` the fields copy beside it counts too, when it holds the task.
 
     Wider than ``output_paths``, which names the declared set: a conditional
     split pair written inside a span counts here, and so does a path written
@@ -267,6 +290,7 @@ def _typed_targets(text: str, task_file: Path) -> Typed | None:
         return None
     root = _lint_project_root(path.parent.parent.parent)
     up, found = {**typed.up, "config": None, "site": sp.Site(Path(os.path.abspath(root)), None, [])}, Typed()
+    told = {}  # each path that the Output line shows, by its key
 
     def key(name):
         name = name.strip().replace("\\", "/")
@@ -287,12 +311,15 @@ def _typed_targets(text: str, task_file: Path) -> Typed | None:
         goes = out.get("action") in ("delete", "move")  # it takes the whole file away
         section = "" if goes or not sp._is_text(out.get("section")) else " ".join(sp._plain_text(out["section"], up).split())
         source = "" if goes or not sp._is_text(out.get("names_from")) else re.sub(r"^\{?(?:fact:)?|\}$", "", out["names_from"].strip()).strip()
+        told[_fold(key(out["path"]))] = None  # the spelling with a citation
         for one in paths_of(out["path"], up):
+            told[_fold(key(one))] = one
             if source and (names := _names_of(sp._cited(f"fact:{source}", up, up["task"]))):
                 for name in names:
                     add(name if sp._below(key(name), key(one)) else posixpath.join(key(one), name.replace("\\", "/")), section=section, names_from=source)
                 continue
             split = [name for part in sp._split_paths({**out, "path": one}) for name in paths_of(part, up)]
+            told.update((_fold(key(name)), None) for name in split)
             is_folder = bool(source) or one.endswith(("/", "\\"))
             add(one, is_folder, section=section, split=tuple(map(key, split)), names_from=source,
                 endings=tuple(sp._spec_strings(out.get("endings"))) if is_folder else ())
@@ -301,9 +328,40 @@ def _typed_targets(text: str, task_file: Path) -> Typed | None:
         if out.get("action") == "move" and sp._is_text(out.get("moved_from")):
             for name in paths_of(out["moved_from"], up):
                 add(name)
-    found.update(Take(take["kind"], " ".join(sp._plain_text(take["name"], up).split())) for take in sp._rows(up["task"], "takes")
-                 if sp._is_text(take.get("kind")) and sp._is_text(take.get("name")))
+    entries = tuple(found)
+    line, spans = _line_paths(text, told, key)
+    found.only_line = tuple(sorted(path for path in line if not any(_line_names(entry, path) for entry in entries)))
+    if _output_value(text):
+        found.only_copy = tuple(sorted(path for fold, path in told.items() if path and "{" not in path and fold not in spans
+                                       and not any(paths_meet(fold, _fold(shown)) for shown in line)))
+    found.update(found.only_line)
+    found.update(takes_of(up, key))
     return found
+
+
+def _line_paths(text: str, told, key) -> tuple[set[str], set[str]]:
+    """(the paths of the Output line that no code span of a typed path covers, the typed paths that it shows), each from the project root."""
+    if declares_no_output(text):
+        return set(), set()
+    values, shown, found = _output_value(text) or [], set(), set()
+    has_span = any(_CODE_SPAN_RE.search(value) for value in values)
+    for value in values:
+        for span in _CODE_SPAN_RE.findall(value):
+            if (fold := _fold(key(span))) in told:
+                shown.add(fold)
+            else:
+                found.update(_span_targets(span))
+        found.update(word for word in _file_words(_CODE_SPAN_RE.sub(" ", value)) if "/" in word or not has_span)
+    found = {path for path in found - _locator_folders(found) if path.casefold() != "n/a" and not (path.endswith("/") and _is_outputs_folder(path))}
+    keys = {f"{key(path)}/" if path.endswith("/") else key(path) for path in found}
+    return {path for path in keys if _fold(path) not in told}, shown | {fold for fold in map(_fold, keys) if fold in told}
+
+
+def _line_names(entry: Entry, path: str) -> bool:
+    """A path of the Output line that names a typed target or a file below it. The line can leave folders out at the front."""
+    if path.endswith("/"):
+        return entry.path.endswith("/") and not entry.endings and _holds(_fold(entry.path), _fold(path))
+    return paths_meet(_fold(entry.path), _fold(path)) or (entry.path.endswith("/") and _holds(_fold(entry.path), _fold(path)) and not _left_out(entry, path))
 
 
 def _names_of(fact) -> list[str]:
@@ -367,9 +425,16 @@ def _plain_meets(entry: Entry, path: str) -> bool:
             or (holds(own, other, is_folder) and not _left_out(entry, path)))
 
 
-def _thing(take: Take) -> tuple:
-    """A take in one spelling. A number series is known by its words, so `decision ids` and `the table of decisions` are one."""
+def thing_of(take: Take) -> tuple | None:
+    """A take in one spelling. A number series is known by its words, so `decision ids` and `the table of decisions` are one.
+
+    A run over the whole tree gives None: it only reads, so two of them can stand side by side.
+    """
     from plan_moving_rules import NO_NAME
+    if take.kind == "whole tree run":
+        return None
+    if take.kind in FOLDERS:
+        return take.kind, _fold(posixpath.normpath(normalise_path(take.place or take.name)))
     name = normalise_path(take.name).rstrip("/").lower()
     if take.kind == "number":
         words = {word.rstrip("s") for word in re.findall(r"[^\W_]+", name)} - NO_NAME - _SERIES_WORDS
@@ -377,9 +442,35 @@ def _thing(take: Take) -> tuple:
     return take.kind, name
 
 
+def collides(one: Take, two: Take) -> bool:
+    """Two tasks cannot take these two things at the same time."""
+    mine, other = thing_of(one), thing_of(two)
+    if one.kind in FOLDERS and two.kind in FOLDERS:
+        return mine[1] == other[1] or _holds(mine[1], other[1]) or _holds(other[1], mine[1])
+    return mine is not None and mine == other
+
+
+def _in_tree(run: Take, target) -> bool:
+    """A write goes into the tree that a task runs over, by the reading of ``plan_edges.py``. A plain path can lack the front of the tree."""
+    from plan_edges import Out, Write, _runs_over, _shares, _whole
+    path, endings = (target.path, target.endings) if isinstance(target, Entry) else (target, ())
+    if run.kind != "whole tree run" or (isinstance(target, str) and path.endswith("/") and _is_outputs_folder(path)):
+        return False
+    key = _fold(posixpath.normpath(os.path.expanduser(path).replace("\\", "/")))
+    out = Out(Write("", key, "new"), path, tuple(map(str.casefold, endings)))
+    return any(_shares(use._replace(look=_whole(_fold(use.look.key))), out, None)
+               or (isinstance(target, str) and use.look.key != "." and _plain_meets(Entry(f"{use.look.key}/"), path)) for use in _runs_over([run]))
+
+
+def _files_of(targets: set) -> set[str]:
+    return set(map(_fold, target_paths(targets)))
+
+
 def _meet(one, two) -> bool:
+    if isinstance(one, Take) and isinstance(two, Take):
+        return collides(one, two)
     if isinstance(one, Take) or isinstance(two, Take):
-        return isinstance(one, Take) and isinstance(two, Take) and _thing(one) == _thing(two)
+        return _in_tree(one, two) if isinstance(one, Take) else _in_tree(two, one)
     if isinstance(one, Entry):
         return _entries_meet(one, two) if isinstance(two, Entry) else _plain_meets(one, two)
     if isinstance(two, Entry):
@@ -388,8 +479,14 @@ def _meet(one, two) -> bool:
 
 
 def shared_writes(first: set, second: set) -> set:
-    """The targets of ``first`` that meet a target of ``second``: one path, a folder that holds the other, or one shared thing."""
-    return {one for one in first if any(_meet(one, two) for two in second)}
+    """The targets of ``first`` that meet a target of ``second``: one path, a folder that holds the other, one shared thing, or a write into the tree of a run."""
+    both = _files_of(first) & _files_of(second)
+
+    def is_told(one, two):
+        """Both tasks write the file, so their two writes decide, and not a run that one of them starts."""
+        return isinstance(one, Take) and not isinstance(two, Take) and bool(_files_of({two}) & both)
+
+    return {one for one in first if any(not is_told(one, two) and not is_told(two, one) and _meet(one, two) for two in second)}
 
 
 def declares_no_output(text: str) -> bool:
@@ -421,6 +518,7 @@ def empty_set_token(paths: list[Path], flag: str) -> tuple[list[Path], str | Non
 
 
 def _cmd_overlap(args: argparse.Namespace) -> int:
+    from plan_copies import check_folders, copies_of
     running, problem = empty_set_token(args.running, "--running")
     if problem:
         print(problem)
@@ -433,6 +531,9 @@ def _cmd_overlap(args: argparse.Namespace) -> int:
             print(f"error: {path}: {exc}" if isinstance(exc, UnicodeDecodeError) else f"error: {exc}")
             return 2
     try:
+        for folder in {Path(name).resolve().parent for name in texts}:
+            if copies_of(folder):
+                check_folders(folder.parent.parent)
         parsed = {name: write_targets(text, task_file=Path(name)) for name, text in texts.items()}
     except (OSError, ValueError) as exc:
         print(f"error: {exc}")
@@ -450,6 +551,10 @@ def _cmd_overlap(args: argparse.Namespace) -> int:
     candidate = parsed.pop(str(args.candidate))
     print(f"candidate output paths: {len(target_paths(candidate))}")
     print(f"running tasks: {len(parsed)}, output paths: {sum(len(target_paths(p)) for p in parsed.values())}")
+    for name, paths in {str(args.candidate): candidate, **parsed}.items():
+        for side, single in (("the **Output:** line", getattr(paths, "only_line", ())), ("the fields copy", getattr(paths, "only_copy", ()))):
+            for path in single:
+                print(f"note: only {side} of {name} names {path}. Both sides count here. Make them agree")
     shared = overlap(candidate, parsed)
     if not shared:
         print("disjoint: no running task shares an output path")

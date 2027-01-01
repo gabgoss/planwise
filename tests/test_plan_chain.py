@@ -1003,5 +1003,22 @@ class TestSecondReviewFixes(_ChainBase):
                 self.assertEqual(path.read_bytes(), before)
 
 
+class TestDoubleFolder(_ChainBase):
+    def test_the_last_sprint_stops_the_chain_and_goes_on_without_the_old_folder(self):
+        run = self.to_author()
+        folder = self.plan_dir / "Sprint-01-Phase1" / "Session-01-Work1"
+        (folder / "DEM-S01-01-Fields.json").write_text("{}", encoding="utf-8")
+        old = folder.with_name("Session-01-Zebra")
+        shutil.copytree(folder, old)
+        code, lines, payload = self.last_sprint(run)
+        self.assertEqual((code, payload["stop"], len(payload["failures"])), (1, plan_chain.STOP_BUILD_FAILED, 1))
+        self.assertIn("the first session does not resolve: session S01-01 has 2 folders", payload["failures"][0])
+        self.assertTrue(str(folder) in payload["failures"][0] and str(old) in payload["failures"][0], payload)
+        self.assertEqual(self.state(run)["stop"]["reason"], plan_chain.STOP_BUILD_FAILED)
+        self.assertRegex(lines[-1], MARKER_RE)
+        shutil.rmtree(old)
+        self.assertEqual(plan_chain.last_sprint_failures(plan_chain.load_config(Path(plan_chain.__file__), config_path=self.config_path), self.state(run), 0), [])
+
+
 if __name__ == "__main__":
     unittest.main()

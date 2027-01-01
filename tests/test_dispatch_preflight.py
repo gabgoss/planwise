@@ -2,6 +2,7 @@
 
 import io
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -13,6 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import dispatch_preflight as dp
 import scaffold_plan as sp
 from test_scaffold_plan import make_spec
+from test_spawn_prompt import (  # noqa: F401  -- pytest takes the fixtures `built` and `run` from here
+    built_fixture,
+    run_fixture,
+)
 
 
 def _w(path: Path, text: str) -> Path:
@@ -1820,3 +1825,42 @@ class TestBlindThirdRound:
     ("docs/notes/ (all — t)", ["docs/notes"]), ("docs/a.md (edit — b)", ["docs/a.md"]), ("two words (edit — b)", [])])
 def test_a_note_does_not_hide_the_path_of_a_row(cell, paths):
     assert dp._row_paths(cell) == paths
+
+
+# ---- the blind check beside an old folder or an old task file
+
+def _blind_of(run, task):
+    run.capsys.readouterr()
+    code = dp.main(["blind", "--candidate", str(task), "--recovery", str(task.parent / run.recovery.name), "--blind-to", "01"])
+    return code, run.capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["sprint", "session", "other session", "task"])
+def test_the_blind_check_refuses_beside_an_old_folder_or_task_file(run, tmp_path, kind):
+    session = run.task.parent
+    second = next(session.glob("QZX-S01-01-02-*.md"))
+    first = {"sprint": session.parent, "session": session, "other session": next(session.parent.glob("Session-02-*")), "task": run.task}[kind]
+    before = _blind_of(run, second)
+    assert before[1].startswith("blind entries: 1")
+    old = first.with_name(f"{first.name[:10]}-Zebra" if kind != "task" else first.name.replace("-Sonnet-", "-Haiku-"))
+    shutil.copy2(first, old) if kind == "task" else shutil.copytree(first, old)
+    twins = {"sprint": [old / session.name / second.name], "session": [old / second.name]}.get(kind, [])
+    for task in (second, *twins):
+        code, out = _blind_of(run, task)
+        assert code == 2 and out.startswith("error: ") and str(first) in out and str(old) in out, out
+    old.rename(tmp_path / "taken")
+    assert _blind_of(run, second) == before
+
+
+@pytest.mark.parametrize("is_mixed", [False, True])
+def test_the_blind_check_of_a_session_of_version_1_ignores_its_two_folders(run, monkeypatch, is_mixed):
+    import plan_copies
+    session = run.task.parent
+    second = next(session.glob("QZX-S01-01-02-*.md"))
+    for path in session.glob("*-Fields.json") if is_mixed else list(run.plan.rglob("*-Fields.json")):
+        path.unlink()
+    before = _blind_of(run, second)
+    shutil.copytree(session, session.with_name("Session-01-Zebra"))
+    after = _blind_of(run, second)
+    monkeypatch.setattr(plan_copies, "check_folders", lambda *_words: None)
+    assert after == _blind_of(run, second) == before and before[0] != 2

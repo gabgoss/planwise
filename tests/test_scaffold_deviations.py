@@ -656,6 +656,18 @@ def test_a_slot_of_a_name_stands_for_any_text(name, given, same):
     assert bool(re.fullmatch(sd._name_pattern(name), given)) == same
 
 
+@pytest.mark.parametrize("number", [1, 2])
+def test_each_session_of_a_sprint_owes_its_own_heading(typed, number):
+    path = typed / SPRINT / "QZX-S01-Sprint-Plan.md"
+    text = sp.read_lf(path)
+    heading = next(line for line in text.split("\n") if line.startswith(f"### Session {number:02d}: "))
+    path.write_text(text.replace(f"{heading}\n", ""), encoding="utf-8")
+    found, other = owed_of(typed)
+    assert (found, other) == ([(f"{SPRINT}/QZX-S01-Sprint-Plan.md", f"### Session {number:02d}: {{SessionName}} (QZX-S01-{number:02d})", "spec_version")], [])
+    path.write_text(text.replace(heading, f"### Session {number:02d}: Another name (QZX-S01-{number:02d})"), encoding="utf-8")
+    assert owed_of(typed) == ([], [])
+
+
 def test_a_finding_has_the_eight_keys(typed):
     path = typed / PARSE
     path.write_text(without(sp.read_lf(path), "heading", "Notes for Agent"), encoding="utf-8")

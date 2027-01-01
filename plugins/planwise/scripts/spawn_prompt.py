@@ -10,15 +10,21 @@ The skeleton stands in the Orchestration beside the task file. Its clauses are f
 * `--dispatch K` prints the prompt of the planned dispatch K of a task with `stops`.
 * `--out FILE` writes the prompt to a file as UTF-8 and prints nothing.
 * `--dry-run` prints no prompt. It tells whether each slot has a source, and a value that is `pending` in the Recovery file counts.
-* A task with `runs_in` has no runner. Its text is the first lines of the sheet for the person who runs it.
+* `--recovery` takes only the Recovery file of the session of the task, because the ids of two sessions can be equal.
+* A task with `runs_in` has no runner. Its text is the first lines of the sheet for the person who runs it, with the lines of the slot `approval`.
+* A skeleton without the slot `approval` gets its lines in front of its first section, so an older Orchestration starts no step that nobody approved.
 * `--lists` prints what the runner may write and read as JSON, by `task_lists` of `spawn_lists.py`, and no prompt.
+* A skeleton that lacks a numbered constraint of `templates/orchestration.md` gives no prompt, because `dispatch_preflight.py prompt --task` refuses one without it.
+  The message holds one line `MISSING <constraint>` for each, and the text to put into the Orchestration. An older wording counts as absent.
+* When the `**Output:**` line of the task file and the fields copy name different paths, no prompt and no list is printed, and the message names both.
+* A blind task gets no prompt while an entry has no value to look for, by `unresolved` of `spawn_clauses.py`.
 
 A line whose slot stays empty goes, and so do the notes of the skeleton to the person who fills it, a ceiling notice without a value, and the resume clause.
 
 | Exit | Meaning |
 |---|---|
 | 0 | the prompt is printed |
-| 1 | a slot has no value, and one line `EMPTY <slot>: <reason>` on stderr names each one, or an option is wrong |
+| 1 | a slot has no value, and one line `EMPTY <slot>: <reason>` on stderr names each one, a constraint is absent, or an option is wrong |
 | 2 | the session has no fields copy of version 2, or a file cannot be read. The orchestrator then writes the prompt by hand |
 
 On 1 and 2 nothing reaches stdout, and the file of `--out` stays as it was.
@@ -43,8 +49,13 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 from atomic_replace import write_text_atomic
 from dispatch_preflight import _orchestration, skeleton_fence
+from prompt_compare import (
+    _ORCHESTRATION_TEMPLATE,
+    _with_constraints,
+    canonical_items,
+)
 from spawn_clauses import closed
-from spawn_lists import LostPart, in_auto_run, open_task, task_lists
+from spawn_lists import LostPart, TwoLists, in_auto_run, open_task, task_lists
 from spawn_slots import SLOTS, EmptySlot, blind_rows, is_blind
 from typed_targets import _BROKEN
 
@@ -87,12 +98,18 @@ def prompt_text(call, skeleton):
                 empty[name] = str(exc)
         return values[name]
 
+    if is_blind(call):
+        value("blind")  # an entry that nobody can resolve stops the prompt, also when the skeleton has no such slot
     if call.job.typed.get("runs_in"):
-        return f"{value('environment')}\n", list(empty.items())  # a person runs this task, so the text opens the sheet of that person
-    section = ""
+        texts = [value("environment"), value("approval")]  # a person runs this task, so the text opens the sheet of that person
+        return "\n\n".join(filter(None, texts)) + "\n", list(empty.items())
+    has_approval, section = any("{prompt:approval}" in line for line in skeleton), ""
     for line in skeleton:
         if line.startswith("Resume clause ("):
             break
+        if line.startswith("## ") and not has_approval:
+            has_approval = True
+            out += [value("approval"), ""]
         section = line if line.startswith("## ") else section
         if section.startswith(_CEILING) and (not value("ceiling") or line.startswith("Filler line")):
             continue
@@ -111,6 +128,13 @@ def prompt_text(call, skeleton):
             out.append(f"Dispatch:         {call.dispatch}")
     kept = [line for k, line in enumerate(out) if line.strip() or (k and out[k - 1].strip())]
     return "\n".join(kept).strip("\n") + "\n", list(empty.items())
+
+
+def lost_constraints(skeleton):
+    """The lines of each numbered constraint of the template that a skeleton lacks, with the heading when it has no constraints at all."""
+    whole = _with_constraints(skeleton, skeleton_fence(_ORCHESTRATION_TEMPLATE.read_text(encoding="utf-8-sig")) or [])
+    start = next((k for k, line in enumerate(skeleton) if whole[k] != line), len(skeleton))
+    return whole[start:start + len(whole) - len(skeleton)]
 
 
 # ---------------------------------------------------------------- the call
@@ -150,6 +174,9 @@ def _call(args):
         task = root / task
     job = open_task(task, root)
     recovery, config = Path(os.path.abspath(args.recovery)), _found_config(root)
+    own = job.folder / f"{job.task_id.rpartition('-')[0]}-Recovery.md"
+    if recovery.resolve() != own.resolve():
+        raise WrongOption(f"--recovery: {recovery} is not the Recovery file of the session of {job.task_id}. Name {own}")
     call = SimpleNamespace(job=job, recovery=recovery, recovered=recovery.read_text(encoding="utf-8-sig"), config=config, dry_run=args.dry_run,
                            with_ids=_with_ids(args.with_ids or "", job), dispatch=_dispatch(args.dispatch, job), base_name="", lists=None, ask=getattr(args, "ask", None))
     if call.with_ids and is_blind(call):
@@ -164,6 +191,8 @@ def _call(args):
     skeleton = skeleton_fence(file.read_text(encoding="utf-8-sig"))
     if skeleton is None:
         raise ValueError(f"{file}: this Orchestration holds no `## Spawn-Prompt Skeleton`, so no runner gets a prompt from it")
+    if not any(line.startswith("## ") or "{prompt:approval}" in line for line in skeleton):
+        raise ValueError(f"{file}: the `## Spawn-Prompt Skeleton` of this Orchestration holds no section, so a prompt from it has no place for an approval")
     call.base_name = next((match[1] for line in skeleton if (match := _BASE_RE.search(line))), "BASE")
     return call, skeleton
 
@@ -193,6 +222,12 @@ def main(argv=None):
         return stop.code
     try:
         call, skeleton = _call(args)
+        if not args.lists and not call.job.typed.get("runs_in") and (lost := lost_constraints(skeleton)):
+            for number, name in canonical_items(["## HARD CONSTRAINTS", *lost]):
+                print(f"MISSING {number}. {name}", file=sys.stderr)
+            print(f"error: the `## Spawn-Prompt Skeleton` of {_orchestration(call.job.folder, call.job.task_id.rpartition('-')[0])} lacks these constraints of the template. "
+                  "Put the next lines behind its last constraint, and take out an older line with the same number:", *lost, sep="\n", file=sys.stderr)
+            return 1
         text, empty = (json.dumps(call.lists, ensure_ascii=False) + "\n", []) if args.lists else prompt_text(call, skeleton)
         if empty:
             for name, reason in empty:
@@ -208,6 +243,9 @@ def main(argv=None):
         return 1
     except LostPart as exc:
         print(f"EMPTY read_list: {exc}", file=sys.stderr)
+        return 1
+    except TwoLists as exc:
+        print(f"EMPTY write_list: {exc}", file=sys.stderr)
         return 1
     except WrongOption as exc:
         print(f"error: {exc}", file=sys.stderr)

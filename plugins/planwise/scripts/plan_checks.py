@@ -64,7 +64,8 @@ The checks of this file:
 * doubles: no two facts or claims run one command from one folder. It warns of two facts with one kind and value, of two tasks that exempt
   one thing with different reasons, and of two tasks with one gate and path of which only one names the exemption.
 * session-mode: the Required Context of a DELEGATED Orchestration names only plan files.
-* item-cover: each task that an item names performs or proves it, by the rule `item_cover` of `plan_cover_rules.py`.
+* item-cover: each task that an item names performs or proves it, by the rule `item_cover` of `plan_cover_rules.py`. Behind the moment `lint` it also
+  compares the item texts of the files with the items, by `plan_item_texts.py`, and leaves each text that `stale-block` compares to that check.
 * lost-part: each named part stands in its file, and each read of an earlier task finds what that task promises, by two rules of `plan_part_rules.py`.
 * growth-cap: each file and task over its limit has a decision, by the rule `limits` of `plan_limit_rules.py`, and each built plan file that a runner reads
   stays under the limits of one read. A message opens with `warn:` above 95 percent of the first limit and with `hard:` above the second one.
@@ -93,6 +94,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import plan_blind_checks
+import plan_block_checks
 import plan_built_checks
 import plan_citation_checks
 import plan_code_checks
@@ -109,7 +111,7 @@ import plan_spend_checks
 import plan_value_checks
 import plan_wording_checks
 from lint_verification_gates import SEVERITY_ERROR, SEVERITY_WARNING, make_finding
-from plan_copies import Copy, joined, one_of
+from plan_copies import Copy, DoubleFolder, check_folders, joined, one_of
 from plan_project_checks import load_project_checks
 from plan_settle import CRASHED, settle
 from plan_spend_checks import PAID_COMMANDS, SAMPLE_FOLDER, reachable
@@ -132,6 +134,7 @@ SUBJECTS = (
     plan_drift_checks,
     plan_list_checks,
     plan_design_checks,
+    plan_block_checks,
 )
 MOMENTS = ("lint", "build", "review", "dispatch", "close")
 SESSION_FILE_RE = re.compile(r"(Sprint-(\d+)-[^/]*/Session-(\d+)-[^/]*)/(.+)", re.DOTALL)
@@ -199,7 +202,12 @@ def _read_copy(tree, name):
 
 
 def _read_sessions(tree, notes):
-    """({(sprint number, session number): (folder, copy, data)} of version 2, the same for version 1 without data). `one_of` settles two folders with one number."""
+    """({(sprint number, session number): (folder, copy, data)} of version 2, the same for version 1 without data). `check_folders` stops two folders with one number, and `one_of` settles those without a file of the plan."""
+    if tree.folder:
+        try:
+            check_folders(tree.folder)
+        except DoubleFolder as exc:
+            raise PlanError(str(exc)) from exc
     sprints = {}
     for name in tree.names:
         if found := SESSION_FILE_RE.fullmatch(name):
@@ -505,11 +513,14 @@ def _session_mode(plan):
 # ---- item-cover
 
 def _item_cover(plan):
-    """The items that a task of the built plan neither performs nor proves."""
+    """The items that a task of the built plan neither performs nor proves, and the item texts of its files that differ from the items."""
     from plan_cover_rules import uncovered
+    from plan_item_texts import differences
     for gap in uncovered(plan.spec, plan.walk):
         session = plan.session_of(gap.up)
         yield plan.finding(f"{plan.task_id(gap.up)}: {gap.message}", field=short(gap.place), session=session, **plan.place(session, gap.up["task"].get("name")))
+    for one in differences(plan):
+        yield plan.finding(one.message, command=one.item, file=plan.tree.shown(one.file), line=one.line, field=f"items[{one.item}].statement" if one.item else "items", session=one.session)
 
 
 # ---- lost-part

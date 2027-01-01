@@ -1954,5 +1954,75 @@ class TestWriteBackRealShapes(unittest.TestCase):
             "not a path (prose or command output)")
 
 
+class TestPlannedTasksAreNeverLeftOut(unittest.TestCase):
+    """A plan of version 2: beside its task files stand the fields copies."""
+
+    def setUp(self):
+        from test_render_rows import INDEX, PARSE, Sample
+        from test_token_saver_typed import Stand
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.stand = Stand(Sample(root))
+        self.parse, self.index = (self.stand.plan / rel for rel in (PARSE, INDEX))
+        self.tasks = {task["task"] for task in self.stand.scan()["tasks"]}
+        self.assertEqual(len(self.tasks), 3)
+
+    def cut(self, *starts):
+        text = self.parse.read_text(encoding="utf-8")
+        lines = [line for line in text.split("\n") if not line.startswith(starts)]
+        self.parse.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+    def main(self):
+        config = self.stand.root / "planwise/config.yaml"
+        text = config.read_text(encoding="utf-8")
+        if "token_saver: true" not in text:
+            self.assertNotIn("context:", text)
+            config.write_text(f"{text.rstrip()}\ncontext:\n  token_saver: true\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = tss.main(["--scan", "--plan", str(self.stand.plan), "--config", str(self.stand.root / "planwise/config.yaml")])
+        return code, out.getvalue()
+
+    def test_a_task_without_its_agent_line_is_scanned_and_told(self):
+        self.cut("**Agent:**")
+        result = self.stand.scan()
+        self.assertEqual({task["task"] for task in result["tasks"]}, self.tasks)
+        [name] = result["incomplete_tasks"]
+        self.assertTrue(name.endswith(self.parse.name))
+        self.assertNotIn("lost_tasks", result)
+        report = tss.format_report(result)
+        self.assertIn("without a readable `**Agent:**` line", report)
+        self.assertIn(f"\n  - {name}", report)
+
+    def test_both_callers_have_one_answer(self):
+        import token_saver_derived as tsd
+        self.cut("**Agent:**")
+        found = {path for path in tss.find_task_files(self.stand.plan) if path.parent == self.parse.parent}
+        self.assertEqual(found, {path for path, _text in tsd._surface_tasks(tsw._Buffers(), self.parse.parent)})
+        self.assertIn(self.parse, found)
+
+    def test_a_planned_task_without_a_file_is_told_and_fails_the_scan(self):
+        self.assertNotIn("Planned tasks that this scan", self.main()[1])
+        self.parse.unlink()
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("the fields copy plans the task 01, and no task file of this number", out)
+        self.assertNotIn("the task 02", out)
+
+    def test_a_session_without_a_fields_copy_keeps_its_result(self):
+        self.stand.drop_copies()
+        self.cut("**Agent:**")
+        result = self.stand.scan()
+        self.assertEqual(len(result["tasks"]), 2)
+        self.assertFalse({"incomplete_tasks", "lost_tasks"} & set(result))
+
+    def test_a_copy_that_nobody_can_read_is_told_once(self):
+        copy = next(self.stand.plan.rglob("QZX-S01-01-Fields.json"))
+        copy.write_text("{", encoding="utf-8")
+        result = self.stand.scan()
+        self.assertEqual((len(result["unreadable_copies"]), "lost_tasks" in result), (1, False))
+        self.parse.unlink()
+        self.index.unlink()
+        self.assertTrue(self.stand.scan().get("lost_tasks") or self.stand.scan().get("unreadable_copies"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -138,6 +138,14 @@ def test_two_names_that_differ_pass(sample, one, two):
     assert not [error for error in _told(sample) if "take" in error]
 
 
+@pytest.mark.parametrize(("other", "met"), [("the table of decisions", True), ("row ids", False)])
+def test_two_spellings_of_one_number_series_collide(sample, other, met):
+    _three_sprints(sample)
+    _takes(sample, "S02-01", ("number", "decision ids"))
+    _takes(sample, "S03-01", ("number", other))
+    assert bool(_told(sample)) is met
+
+
 def test_a_number_series_and_a_file_of_two_sprints_give_one_error_each_pair(sample):
     _three_sprints(sample)
     for name, place, part in (("S02-01", SECOND, "read_rows"), ("S03-01", THIRD, "print_rows")):

@@ -5,60 +5,69 @@ The module writes nothing, and it holds no list of pairs: each name comes from t
 * `find_pairs(lines, names)`: `(pairs, faults)`. A `Pair(name, scope, start, end)` runs from its opening comment to its closing one. Both are whole
   lines outside of a code block. `scope` is the heading in front of the pair. A fault is a sentence about a pair that is nested or not closed.
 * `outside(lines, pairs)`: the lines with an empty line in place of each line of a pair.
-* `new_text(old, skeleton, filled, template, *, started=False, only_pairs=False)`: `Result(text, faults, notes)` for one plan file of version 2. `old` is the text on the
+* `new_text(old, skeleton, filled, template, *, started=False, only_pairs=False, former=None, ids=None)`: `Result(text, faults, notes)` for one plan file of version 2. `old` is the text on the
   disk, `skeleton` what the render gave, `filled` the same text with the bodies in it, and `template` the body of the template with its pairs. With
-  a fault `text` is None. With `only_pairs` no line outside of a pair changes. `started` says whether the session of the file has started, or it is a function that says so for a table row, which
-  it gets as `{column name: cell}`.
+  a fault `text` is None. Its attribute `carried` maps the number of each old line that gave a mark or a cell of a run to a new line to `(the rest of the old line, the new line)`. With `only_pairs` no line outside of a pair changes. `started` says whether the session of the file has started, or it is a function that says so for a table row, which
+  it gets as `{column name: cell}`. `former` is the `Former` of `plan_run_places.py` with the texts of the last build, or a function that gives it. `ids` holds the ids of
+  the sprints, sessions and tasks of the fields. Without `former` the call compares a file with its render: an edited line follows the render, and nothing is refused for a filled place.
+
+* `with_pairs(text, source, parts)`: the text with the lines of these pairs as `source` has them.
+* `told_pairs(work, cut)`: the sentence for the pairs of a Recovery file that hold a text of nobody.
+* `with_run_cells(text, old)`: the render of a Recovery file with what the file has in the places that the render leaves open for a run.
 
 What gets the text of the render:
 
 * the text of each pair, by hand edited or not
-* the title and each header line in front of the first `## `. A header line that is absent comes in behind the one that the render has in front of it
+* the title and each header line behind it and in front of the first `## `, unless somebody edited it since the last build. An absent one comes in behind the line that the
+  render has in front of it, unless the last build wrote it and somebody took it out
 * elsewhere the values that the render wrote into a line of the template, such as a file name, while the fixed words of the line are unchanged
 
-What stays, in a pair too: a ticked box, the `Review` and the `Orchestrator` line, a filled cell of `KEPT_COLUMNS`, a cell that the render leaves open, such as
-`not run`, the count in front of the total in `1 / 2` sessions, and in a started session each status. A pair whose new text holds a FILL marker stays whole,
+What stays, in a pair too: each place that a run or a person filled. `plan_run_places.py` says which places these are, how each one is found again, and when the command refuses.
+The `Review` and the `Orchestrator` line and each line in front of the title stay as well. A pair whose new text holds a FILL marker stays whole,
 because no field fills it. A `Last Updated` line moves only when another text of the file does. Each other line keeps its bytes, its line end included.
 
-What it cannot see: a line of the template whose fixed words somebody changed, so a name in it stays as it is. A tick finds its box by
-the whole text, then by the words behind the lead, and then by the lead, which is the text up to the first colon or the end of the bold text, below the same box.
-A tick that stays on changed words gives a note, and so does one whose box is gone. A list item that is absent is no fault.
-
-A result and its command. In a table with the column `Mechanical Anchor` the command stands in the row, or in the fence below when it has several
-lines, and a result whose command changed stays with a note. In another table with a fence of commands below it, as `command_fence` of `render_claims.py` writes
-it, the value, the commit and the date of a row whose command changed go back to `not run yet` with a note. A change of blanks or of line ends is none.
+What it cannot see: a line of the template whose fixed words somebody changed, so a name in it stays as it is. A list item that is absent is no fault.
+The block of a session that left the sprint stays whole with one note, and its pairs count for no other session.
 """
 
+import functools
 import re
 import sys
 from collections import Counter, namedtuple
 from difflib import SequenceMatcher
+from types import MappingProxyType
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
-from markdown_parser import fence_step, split_row_cells
+from plan_run_places import (
+    BOX_RE,
+    LABEL_RE,
+    NOT_ALL,
+    PLACE_ID_RE,
+    SESSION_ID_RE,
+    STATUS_LABELS,
+    STATUS_WORD_RE,
+    Former,
+    Said,
+    _shown,
+    keep_cells,
+    keep_status,
+    keep_ticks,
+    merged,
+    parts_of,
+    tables,
+    told,
+)
+from plan_run_places import in_code as _in_code
 from render_blocks import COMMENT_RE, OMITTED, block_name, blocks, mark_of
 from render_rows import brace_spans, table_row
 
 Pair = namedtuple("Pair", "name scope start end")
-Result = namedtuple("Result", "text faults notes")
 MARK_RE = re.compile(r"<!-- (/?)from: (\S+) -->")
 FILL_RE = re.compile(r"<!-- FILL: \{.*?\} -->")
-LABEL_RE = re.compile(r"\*\*([^*:]+):\*\*")
-BOX_RE = re.compile(r"((?:\s|>)*[-*+] \[)([ xX])(\] )(.*)")
-SESSION_ID_RE = re.compile(r"\bS\d{2,}-\d{2,}\b")
-STATUS_WORD_RE = re.compile(r"\W*[A-Z][A-Z_]+\b")
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 KEPT_LABELS = ("Review", "Orchestrator")  # the review and the run write them
-STATUS_LABELS = ("Status", "Session Status", "Current Step")
 UPDATED = "Last Updated"
-STATUS_COLUMN, KEPT_COLUMNS = "Status", ("Completed", "Summary File")
-EMPTY_CELLS = ("", "-", "—")
-OPEN_CELL_RE = re.compile(r"not run(?: yet)?|(?:invariant: )?\{measured\}|\{1-line note\}")  # the words of the render in a cell that the run or the close fills
-COUNT_COLUMN, COUNT_RE = "Sessions", re.compile(r"(\d+\s*/\s*)\d+")
-ANCHOR = "Mechanical Anchor"
-COMMAND_RE = re.compile(r"# id: (\S(?:[^\r\n]*\S)?)[ \t]*")  # the line above each command in the fence below a table
-CHECK_RE = re.compile(r"\([^():]*: ([^()]*, check [^()]+)\)")  # the check that an anchor runs, as `render_signoff.py` names it
 
 
 # ---------------------------------------------------------------- the pairs
@@ -67,20 +76,6 @@ def _heading_key(line):
     """What a heading is found again by: the session id in it, which outlives a new name, else its words."""
     found = SESSION_ID_RE.search(line)
     return found[0] if found else block_name(line)
-
-
-def _in_code(lines):
-    """Whether each line belongs to a code block, by the rule of the renderer."""
-    out, depth, skeleton = [], (), False
-    for line in lines:
-        if skeleton:
-            out.append(True)
-            skeleton = line.strip() != "```"
-            continue
-        skeleton = not depth and line.startswith("```markdown")
-        before, depth = depth, depth if skeleton else fence_step(line, depth)
-        out.append(bool(skeleton or before or depth))
-    return out
 
 
 def find_pairs(lines, names):
@@ -128,9 +123,11 @@ def _names(lines):
     return {mark[2] for line in lines if (mark := MARK_RE.fullmatch(line)) and not mark[1]}
 
 
-def _matched(wanted, found, faults):
+def _matched(wanted, found, faults, sessions):
     """[(pair of the render, its pair on the disk)]. A name that the render writes once stands once in the file, and any other once below its heading."""
     out, times = [], Counter(pair.name for pair in wanted)
+    if sessions:  # the block of a session that left the sprint stays, and its pairs belong to nobody
+        found = [one for one in found if one.scope in sessions or not SESSION_ID_RE.fullmatch(one.scope)]
     for pair in wanted:
         many = times[pair.name] > 1
         hits = [one for one in found if one.name == pair.name and (not many or one.scope == pair.scope)]
@@ -149,11 +146,11 @@ def _matched(wanted, found, faults):
 def _block_key(block):
     name = block_name(block.line)
     if block.kind == "item":
-        name = re.sub(r"^\s*[-*+] \[[ xX]\] ", "", name)
+        name = re.sub(r"^\s*[-*+] \[[^\]]{1,3}\] ", "", name)
     return block.kind, block.level, _heading_key(block.line) if block.kind == "heading" else name
 
 
-def _structure(lines, filled, old, template, faults, notes):
+def _structure(lines, filled, old, template, found, faults, notes):
     """Report each heading and callout that the file lacks, and each block of the template that only the file has.
 
     The lines hold no pair. The result is the place of each block that got a note, as (first line, the line behind it).
@@ -164,186 +161,15 @@ def _structure(lines, filled, old, template, faults, notes):
         if kind != "item" and there[key] < min(count, kept[key]):  # a section body can take the place of one
             faults.append(f"the {kind} {name!r} of the render is absent")
     could = {_block_key(block) for block in blocks(template) if "{" not in block.line and (block.kind != "item" or ((mark := mark_of(block.line)) and mark["when"]))}
+    scopes = {pair.scope for pair in found if SESSION_ID_RE.fullmatch(pair.scope)}  # an own heading that names a session holds no pair
     behind, told = 0, []
     for block in blocks(old):
         key = _block_key(block)
-        if block.start >= behind and key in could and key not in wanted:
-            notes.append(f"the {block.kind} {key[2]!r} stays, and the render no longer has it")
+        if block.start >= behind and (key in could or (key[0] == "heading" and key[2] in scopes)) and key not in wanted:
+            notes.append(f"the {block.kind} {(block_name(block.line) if key[2] in scopes else key[2])!r} stays, and the render no longer has it")
             behind = next((k for k in range(block.end, len(old)) if old[k].strip()), len(old))
             told.append((block.start, behind))
     return told
-
-
-# ---------------------------------------------------------------- what a run wrote
-
-def _box_keys(lines):
-    """{(the leads of the boxes around it, its own lead, how often the same ones came before): line number} for each box of a list."""
-    out, above, seen = {}, [], Counter()
-    for k, line in enumerate(lines):
-        if not (box := BOX_RE.fullmatch(line)):
-            continue
-        indent, words = len(box[1]), box[4].strip()
-        bold = re.match(r"\*\*(.+?)\*\*", re.sub(r"^<!--.*?-->\s*", "", words))
-        lead = bold[1] if bold else re.split(r":(?:\s|$)", words, maxsplit=1)[0]
-        lead = re.sub(r"\s*\(.*$", "", lead) or lead
-        above = [row for row in above if row[0] < indent]
-        key = (*(row[1] for row in above), lead)
-        out[(*key, seen[key])] = k
-        seen[key] += 1
-        above.append((indent, lead))
-    return out
-
-
-def _behind_lead(line):
-    """The words of a box behind its lead. A criterion without an id is numbered by its place, so its words tell more than `C1`."""
-    words = re.sub(r"^<!--.*?-->\s*", "", BOX_RE.fullmatch(line)[4].strip())
-    found = re.match(r"\*\*.+?\*\*[ \t]*:?(.*)|[^:]*:(?:\s+(.*))?$", words)
-    return " ".join((found[1] or found[2] or "").split()) if found else ""
-
-
-def _keep_ticks(new, old, notes, where):
-    places, whole, words = _box_keys(new), {}, {}
-    for k in places.values():
-        whole.setdefault(BOX_RE.fullmatch(new[k])[4], []).append(k)
-        words.setdefault(_behind_lead(new[k]), []).append(k)
-    held = {_behind_lead(old[j]) for j in _box_keys(old).values()}
-    for key, j in _box_keys(old).items():
-        box = BOX_RE.fullmatch(old[j])
-        if box[2] == " ":
-            continue
-        same = whole.get(box[4], ())
-        k, own = same[0] if len(same) == 1 else places.get(key), _behind_lead(old[j])
-        if own and (k is None or _behind_lead(new[k]) != own):
-            if len(words.get(own, ())) == 1:
-                k = words[own][0]
-            elif k is not None and _behind_lead(new[k]) in held:
-                k = None  # the lead belongs to another box of the file now
-            elif k is not None:
-                notes.append(f"{where}: the tick of {box[4][:80]!r} stays, and its words changed")
-        if k is None:
-            notes.append(f"{where}: the ticked box {box[4][:80]!r} is gone, because the render has no such box")
-        else:
-            row = BOX_RE.fullmatch(new[k])
-            new[k] = f"{row[1]}{box[2]}{row[3]}{row[4]}"
-
-
-def _commands(lines, k, names):
-    """{id: its lines, blanks aside} from the fence that stands behind a table, whose last row stands in front of line `k`. `names` holds the ids of the rows."""
-    k = next((j for j in range(k, len(lines)) if lines[j].strip()), len(lines))
-    if k == len(lines) or not re.fullmatch(r"`{3,}", lines[k].strip()):
-        return {}
-    out, name = {}, None
-    for line in lines[k + 1:]:
-        if line.strip() == lines[k].strip():
-            return out
-        if (head := COMMAND_RE.fullmatch(line)) and head[1] in names and head[1] not in out:
-            name = head[1]
-            out[name] = ()
-        elif name is not None and line.split():
-            out[name] += (" ".join(line.split()),)
-    return {}
-
-
-def _tables(lines):
-    """(header cells, {row key: line number}, {row key: its command}) of each table. A row is known by its ID, its sprint and session, its criterion and check,
-    or its first cell. The third part is empty for a table without a fence of commands."""
-    k = 0
-    while k + 1 < len(lines):
-        if not (lines[k].startswith("|") and re.fullmatch(r"\|[\s:|-]+\|\s*", lines[k + 1])):
-            k += 1
-            continue
-        header, rows, k = split_row_cells(lines[k]), {}, k + 2
-        by = ["ID"] if "ID" in header else ["Sprint", "Session"] if {"Sprint", "Session"} <= set(header) else header[:1]
-        while k < len(lines) and lines[k].startswith("|"):
-            cells = split_row_cells(lines[k])
-            if len(cells) == len(header):
-                key = tuple(cells[header.index(name)] for name in by)
-                if ANCHOR in header:
-                    text = cells[header.index(ANCHOR)]
-                    key = cells[1].partition(":")[0], next(iter(CHECK_RE.findall(text)[-1:]), text)
-                rows.setdefault(key, k)
-            k += 1
-        ids = {key: key[-1 if ANCHOR in header else 0].strip("` ") for key in rows if isinstance(key[0], str)}
-        fence = _commands(lines, k, set(ids.values()))
-        yield header, rows, {key: fence[name] for key, name in ids.items() if name in fence}
-
-
-def _former_rows(new, old, rows, commands, before, ran):
-    """{row key: (the key of the same row on the disk, whether its command is another one)}, for the rows that the disk holds.
-
-    An id such as `K2` counts the rows, so a row that moved is found by its command, and by its second cell where several rows run the same one.
-    """
-    out, taken = {}, set()
-    for key in rows:
-        if key in before and commands.get(key) == ran.get(key):
-            out[key] = key, False
-            taken.add(key)
-    for key, k in rows.items():
-        if key in out or key not in commands:
-            continue
-        same = [one for one in before if one not in taken and one[:-1] == key[:-1] and ran.get(one) == commands[key]]  # a check stays with its criterion
-        if len(same) > 1:
-            words = split_row_cells(new[k])[1:2]
-            same = [one for one in same if split_row_cells(old[before[one]])[1:2] == words]
-        if len(same) == 1:
-            out[key] = same[0], False
-            taken.add(same[0])
-    for key in rows:
-        if key in before and key not in out and key not in taken:
-            out[key] = key, True
-    return out
-
-
-def _open_cell(cell, was):
-    """What a run wrote into a cell that the render leaves open, or None. The source behind `not run yet` comes from the render."""
-    head, sep, source = cell.partition("; from ")
-    if not OPEN_CELL_RE.fullmatch(head):
-        return None
-    if sep:
-        was = was.partition(sep)[0]
-        return None if was.strip() in EMPTY_CELLS else f"{was}{sep}{source}"
-    return None if was.strip() in EMPTY_CELLS else was
-
-
-def _keep_cells(new, old, started, notes, where):
-    """Take the cells that a run or the close filled from the table with the same header."""
-    held = list(_tables(old))
-    for header, rows, commands in list(_tables(new)):
-        before, ran = next((found[1:] for found in held if found[0] == header), ({}, {}))
-        for key, (former, another) in _former_rows(new, old, rows, commands, before, ran).items():
-            moved = another and ANCHOR not in header
-            k = rows[key]
-            cells, was, changed = split_row_cells(new[k]), split_row_cells(old[before[former]]), False
-            gone = []
-            for at, name in enumerate(header):
-                given = cells[at]
-                if name == STATUS_COLUMN:
-                    given = was[at] if started(dict(zip(header, was, strict=True))) else given
-                elif name in KEPT_COLUMNS:
-                    given = was[at] if was[at].strip() not in EMPTY_CELLS else given
-                elif (result := _open_cell(cells[at], was[at])) not in (None, cells[at]):
-                    given = given if moved else result
-                    gone += [result.partition("; from ")[0]] if moved else []
-                if name == COUNT_COLUMN and cells[at].isdecimal() and (count := COUNT_RE.fullmatch(was[at])):
-                    given = f"{count[1]}{cells[at]}"
-                if given != cells[at]:
-                    cells[at], changed = given, True
-            if changed and ANCHOR in header and cells[-1] == was[-1] and (another or cells[header.index(ANCHOR)] != was[header.index(ANCHOR)]):
-                notes.append(f"{where}: the result {cells[-1][:80]!r} of {key[1]} stays, and its anchor changed")
-            if gone:
-                notes.append(f"{where}: the result {', '.join(gone)[:80]!r} of {cells[0]} is gone, because its command changed, so run the new one")
-            if changed:
-                new[k] = table_row(header[0], header, cells)
-
-
-def _keep_status(new, old, started):
-    """Keep a status line that a run moved. A line that only points at another file holds no status word."""
-    if not started({}):
-        return
-    held = {label[1]: line for line in old if (label := LABEL_RE.match(line)) and label[1] in STATUS_LABELS and STATUS_WORD_RE.match(line[label.end():])}
-    for k, line in enumerate(new):
-        if (label := LABEL_RE.match(line)) and label[1] in held:
-            new[k] = held[label[1]]
 
 
 # ---------------------------------------------------------------- the lines outside of a pair
@@ -353,33 +179,138 @@ def _front(lines):
     return next((k for k, (line, code) in enumerate(zip(lines, _in_code(lines), strict=True)) if not code and line.startswith("## ")), len(lines))
 
 
-def _header(new, old, template, edits, added, faults, notes, started):
-    """Plan the edits of the title and the header lines."""
+class Result(namedtuple("Result", "text faults notes")):
+    """What `new_text` gives. `carried` is no part of the tuple."""
+
+    carried = MappingProxyType({})
+
+    def giving(self, carried):
+        self.carried = carried
+        return self
+
+
+class _Before:
+    """What the last build gave for one file. The texts are read only when a line of the file differs from the render."""
+
+    def __init__(self, former, names):
+        self.former, self.names = former, names
+
+    @functools.cached_property
+    def texts(self):
+        given = self.former() if callable(self.former) else self.former or Former([], [])
+        return Former(*([_Text(text, self.names) for text in part] for part in given))
+
+    def values(self, read):
+        return Former(*([read(text) for text in part] for part in self.texts))
+
+
+class _LazyFormer:
+    """A `Former` whose texts are read at the first look at it."""
+
+    def __init__(self, before, read):
+        self.before, self.read = before, read
+
+    def __iter__(self):
+        return iter(self.before.values(self.read))
+
+
+class _Text:
+    """A text of the last build: its title, its header lines and its pairs."""
+
+    def __init__(self, text, names):
+        self.lines = [line.removesuffix("\r") for line in text.split("\n")]
+        self.pairs = find_pairs(self.lines, names)[0]
+        self.bare = outside(self.lines, self.pairs)
+
+    def inside(self, pair):
+        hits = [one for one in self.pairs if one.name == pair.name]
+        hits = hits if len(hits) == 1 else [one for one in hits if one.scope == pair.scope]
+        return self.lines[hits[0].start + 1:hits[0].end] if len(hits) == 1 else []
+
+    @functools.cached_property
+    def titles(self):
+        return [self.bare[k].lstrip("\ufeff") for k in _titles(self.bare)]
+
+    def label(self, name):
+        return next((line for line in self.bare[:_front(self.bare)] if (label := LABEL_RE.match(line)) and label[1] == name), None)
+
+
+def _titles(lines):
+    """The numbers of the lines in front of the first `## ` that look like a title."""
+    end = _front(lines)
+    return [k for k, code in enumerate(_in_code(lines[:end])) if not code and lines[k].lstrip("\ufeff").startswith("# ")]
+
+
+def _title(old, wanted, template, before, said):
+    """The number of the title. A line that a person put above it also starts with `# `, so the words of the template and of the last build decide."""
+    found = _titles(old)
+    if len(found) < 2:
+        return found[0] if found else None
+    texts = [old[k].lstrip("\ufeff") for k in found]
+    forms = [_Form(template[k]) for k in _titles(template)[:1]]
+    for test in (lambda text: text == wanted, lambda text: said.strict and text in before.values(lambda one: next(iter(one.titles), None)).every,
+                 lambda text: any(form.size and form.values(text) for form in forms)):
+        hits = [k for k, text in zip(found, texts, strict=True) if test(text)]
+        if len(hits) == 1:
+            return hits[0]
+    said.faults.append(f"the lines {', '.join(str(k + 1) for k in found)} each look like the title {wanted!r}, and nobody can tell which one it is. Write the others without `# `")
+    return None
+
+
+def _header(new, old, template, edits, added, said, before, started):
+    """Plan the edits of the title and the header lines. A line that somebody edited since the last build stays."""
     ends = _front(new), _front(old), _front(template)
-    title = [next((k for k in range(end) if lines[k].lstrip("\ufeff").startswith("# ")), None) for lines, end in zip((new, old), ends, strict=False)]
-    if title[0] is not None:
-        if title[1] is None:
-            faults.append(f"the title {new[title[0]]!r} of the render is absent")
+    here = next(iter(_titles(new)), None)
+    title = None
+    if here is not None:
+        faults = len(said.faults)
+        title = _title(old, new[here], template, before, said)
+        if len(said.faults) > faults:
             return
-        edits[title[1]] = ("\ufeff" if old[title[1]].startswith("\ufeff") else "") + new[title[0]]
+        if title is None:
+            said.faults.append(f"the title {new[here]!r} of the render is absent")
+            return
+        was, mark = old[title].lstrip("\ufeff"), "\ufeff" if old[title].startswith("\ufeff") else ""
+        if was != new[here]:
+            value, state = merged(was, new[here], before.values(lambda one: next(iter(one.titles), None)) if said.strict else Former([], []))
+            told("the title", was, new[here], state, said)
+            edits[title] = mark + value
     rows, held, could = ({}, {}, {})
-    for lines, end, out in zip((new, old, template), ends, (rows, held, could), strict=True):
+    for lines, end, out in ((new, ends[0], rows), (template, ends[2], could)):
         for k in range(end):
             if label := LABEL_RE.match(lines[k]):
                 out.setdefault(label[1], k)
-    last = title[1]
+    for k in range(0 if title is None else title + 1, ends[1]):  # what stands in front of the title belongs to a person
+        if label := LABEL_RE.match(old[k]):
+            held.setdefault(label[1], []).append(k)
+    last = title
     for name, k in rows.items():
-        if name not in held:
+        many = held.get(name, [])
+        at = many[0] if many else None
+        if len(many) > 1 and old[at].rstrip() != new[k].rstrip() and said.strict:  # somebody wrote a line of his own beside the generated one
+            known = [new[k], *before.values(lambda one, name=name: one.label(name)).every]
+            at = next((j for j in many if old[j].rstrip() in known), at)
+        if at is not None:
+            last = at
+        if at is not None and (name in KEPT_LABELS or name == UPDATED or old[at].rstrip() == new[k].rstrip()):
+            continue
+        was = None if at is None else old[at]
+        if was is not None and name in STATUS_LABELS and STATUS_WORD_RE.match(was[LABEL_RE.match(was).end():]):
+            line = [new[k]]
+            keep_status(line, [was], "", said, started)
+            edits[at] = line[0]
+            continue
+        value, state = merged(was, new[k], before.values(lambda one, name=name: one.label(name)) if said.strict else Former([], []))
+        told(f"the line `**{name}:**`", was, new[k], state, said)
+        if at is not None:
+            edits[at] = value
+        elif value is not None:
             if last is None:
                 last = 0
-            added.setdefault(last, []).append(new[k])
-            continue
-        last = held[name]
-        if name not in KEPT_LABELS and name != UPDATED and not (name in STATUS_LABELS and started({})):
-            edits[last] = new[k]
+            added.setdefault(last, []).append(value)
     for name in could:
         if name in held and name not in rows and name not in _labels_in_pairs(template):
-            notes.append(f"the line `**{name}:**` stays, and the render no longer has it")
+            said.notes.append(f"the line `**{name}:**` stays, and the render no longer has it")
 
 
 def _labels_in_pairs(template):
@@ -394,7 +325,7 @@ class _Form:
         self.slots, parts, at = [], [], 0
         box = BOX_RE.fullmatch(line)
         if box:
-            parts, at, self.slots = [line[:len(box[1])]], len(box[1]) + 1, [None]  # the tick is a slot that the person fills
+            parts, at, self.slots = [line[:len(box[1])]], len(box[1]) + len(box[2]), [None]  # the tick is a slot that the person fills
         for start, end, inner in brace_spans(line):
             if start < at:
                 continue
@@ -433,8 +364,8 @@ def _forms(template, new):
     return sorted((form for form in forms.values() if form.size > 1), key=lambda form: -form.size)
 
 
-def _named_lines(new, old, template, edits, notes):
-    """Plan the edits of the lines that hold a name, a link or another value of the render."""
+def _named_lines(new, old, template, edits, notes, said):
+    """Plan the edits of the lines that hold a name, a link or another value of the render, and hand on each line that gave the mark of its box."""
     heads = [[(block.start, block.level, found[0]) for block in blocks(lines) if block.kind == "heading" and (found := SESSION_ID_RE.search(block.line))] for lines in (new, old)]
     for k, level, name in heads[0]:  # the heading of a session has its id, and the template writes only the first one
         same = [[row[0] for row in rows if row[1:] == (level, name)] for rows in heads]
@@ -459,6 +390,8 @@ def _named_lines(new, old, template, edits, notes):
             given = [mine if made else theirs for made, mine, theirs in zip(form.generated(values), values, was, strict=True)]
             if None not in given and (line := form.filled(given)) != text:
                 edits[j] = line
+                if form.slots[0] is None and was[0].strip():  # the mark of a box, and nothing else of a line, comes from a run
+                    said.carry(j, form.filled([" ", *was[1:]]), line)
 
 
 # ---------------------------------------------------------------- the whole file
@@ -471,7 +404,7 @@ def _raw(new, old, end):
     return out
 
 
-def new_text(old, skeleton, filled, template, *, started=False, only_pairs=False):
+def new_text(old, skeleton, filled, template, *, started=False, only_pairs=False, former=None, ids=None):
     """The new text of one plan file. The module docstring names what changes and what stays."""
     has_started = started if callable(started) else lambda _row: started
     raw = old.split("\n")
@@ -486,30 +419,36 @@ def new_text(old, skeleton, filled, template, *, started=False, only_pairs=False
     found, faults = find_pairs(lines, names)
     if faults:
         return Result(None, faults, [])
-    matched = _matched(wanted, found, faults)
+    matched = _matched(wanted, found, faults, {name[0] for line in render if line.startswith("#") and (name := SESSION_ID_RE.search(line))})
     texts = {(pair.name, pair.scope): full[pair.start + 1:pair.end] for pair in full_pairs}
     plain, bare = outside(render, wanted), outside(lines, found)
     shape = outside(form, find_pairs(form, names)[0])
-    told = _structure(plain, outside(full, full_pairs), bare, shape, faults, notes)
+    told = _structure(plain, outside(full, full_pairs), bare, shape, found, faults, notes)
     edits, added = {}, {}
+    own = SESSION_ID_RE.search("\n".join(render[:_front(render)]))
+    said = Said(notes, faults, ids if ids is not None else set(PLACE_ID_RE.findall(skeleton)), own[0] if own else "", strict=former is not None)
+    before = _Before(former, names)
     if not only_pairs:
-        _header(plain, bare, form, edits, added, faults, notes, has_started)
+        _header(plain, bare, form, edits, added, said, before, has_started)
     if faults:
         return Result(None, faults, [])
     notes += [f"the pair `{pair.name}` stays, and the render no longer has it" for pair in found
               if pair.name not in made and not any(start <= pair.start < end for start, end in told)]
     if not only_pairs:
-        _named_lines(plain, bare, shape, edits, notes)
+        _named_lines(plain, bare, shape, edits, notes, said)
     inside = {}
     for pair, there in matched:
-        text = list(texts.get((pair.name, pair.scope), render[pair.start + 1:pair.end]))
+        where, text = f"the pair `{pair.name}`", list(texts.get((pair.name, pair.scope), render[pair.start + 1:pair.end]))
         was = lines[there.start + 1:there.end]
         if any(FILL_RE.search(line) for line in text):
             continue
-        _keep_ticks(text, was, notes, f"the pair `{pair.name}`")
-        _keep_cells(text, was, has_started, notes, f"the pair `{pair.name}`")
-        _keep_status(text, was, has_started)
+        said.offset = there.start + 1
+        keep_ticks(text, was, where, said)
+        keep_cells(text, was, _LazyFormer(before, lambda one, pair=pair: one.inside(pair)), where, said, has_started)
+        keep_status(text, was, f"{where}: ", said, has_started)
         inside[there.start] = there.end, text
+    if faults:
+        return Result(None, list(dict.fromkeys(faults)), [])
     first = "\r" if raw[0].endswith("\r") else ""
 
     def ending(k):
@@ -535,7 +474,7 @@ def new_text(old, skeleton, filled, template, *, started=False, only_pairs=False
     if text != old and not only_pairs:
         _date(bare, plain, edits)
         text = written()
-    return Result(text, [], list(dict.fromkeys(notes)))
+    return Result(text, [], list(dict.fromkeys(notes))).giving(said.carried)
 
 
 def _date(old, new, edits):
@@ -543,3 +482,61 @@ def _date(old, new, edits):
     at = [next((k for k in range(_front(lines)) if (label := LABEL_RE.match(lines[k])) and label[1] == UPDATED), None) for lines in (old, new)]
     if None not in at and (day := DATE_RE.search(new[at[1]])):
         edits[at[0]] = DATE_RE.sub(day[0], old[at[0]], count=1) if DATE_RE.search(old[at[0]]) else new[at[1]]
+
+
+# ---------------------------------------------------------------- the pairs of a Recovery file
+
+def with_pairs(text, source, parts):
+    """The text with the lines of these pairs as `source` has them."""
+    lines, others = text.split("\n"), source.split("\n")
+    bare, theirs = ([line.removesuffix("\r") for line in one] for one in (lines, others))
+    names = _names(bare) | _names(theirs)
+    inner = {part: others[pair.start + 1:pair.end] for part, pair in parts_of(theirs, names).items()}
+    for part, pair in reversed(parts_of(bare, names).items()):
+        if part in parts and part in inner:
+            lines[pair.start + 1:pair.end] = inner[part]
+    return "\n".join(lines)
+
+
+def told_pairs(work, cut):
+    """The sentence for the pairs of a Recovery file that hold a text of nobody."""
+    spots = "; ".join(f"the pair `{name}` stays as it is: {_shown(line) if line else 'a line less'}" for (name, _number), line in work.items())
+    return (f"{spots}. No build and no recorded value of a field gives that, so the session counts as started, although its status says that it has not.{NOT_ALL if cut else ''} "
+            "To let a pair follow its fields, take the other text out")
+
+
+OPEN_CELL = re.compile(r"-|\u2014||PENDING|OPEN|pending|not pushed|[^|]*\{run:[^{}]*\}[^|]*")  # what the render writes into the cell of a Recovery file that a run fills
+OPEN_SLOT = re.compile(r"(.* = )\((.*); pending\)")
+
+
+def with_run_cells(text, old):
+    """The render of a Recovery file with what the file `old` has in the cells and the slots that the render leaves open for the run. A gate that was asked again has a row more."""
+    lines, held = text.split("\n"), old.replace("\r\n", "\n").split("\n")
+    here, there = (parts_of(one, _names(one)) for one in (lines, held))
+    for part, pair in reversed(here.items()):
+        if part not in there:
+            continue
+        new, was = lines[pair.start + 1:pair.end], held[there[part].start + 1:there[part].end]
+        out, slots = [[line] for line in new], {k: slot for k, line in enumerate(new) if (slot := OPEN_SLOT.fullmatch(line))}
+        fronts = Counter(slot[1] for slot in slots.values())
+        used = {j for j, one in enumerate(was) if OPEN_SLOT.fullmatch(one)}  # each filled line counts once
+        for named in (True, False):  # first the lines that name their place, then those without one, in their order
+            for k, slot in slots.items():
+                for j, one in enumerate(was) if out[k] == [new[k]] and new[k] not in was else ():
+                    if j not in used and one.startswith(slot[1]) and (one.endswith(f"({slot[2]})") if named else fronts[slot[1]] == 1 or not one.endswith(")")):
+                        out[k] = [one]
+                        used.add(j)
+                        break
+        fresh = tables(new)
+        for table in fresh:
+            before = next((one for one in tables(was, [table.header]) if one.header == table.header), None)
+            left = list(before.rows) if before else []
+            for row in table.rows if before else ():
+                found = []
+                for one in [one for one in left if one.key == row.key][:None if table.header[0] == "gate" else 1]:
+                    left.remove(one)
+                    cells = [theirs if OPEN_CELL.fullmatch(mine) else mine for mine, theirs in zip(row.cells, one.cells, strict=True)]
+                    found.append(was[one.line] if cells == one.cells else table_row(table.header[0], table.header, cells))
+                out[row.line] = found or out[row.line]
+        lines[pair.start + 1:pair.end] = [line for rows in out for line in rows]
+    return "\n".join(lines)

@@ -498,7 +498,9 @@ See `agents/task-runner.md` §5.B for the runnable schema.
 
 <!-- Include when an upstream session's closeout routed coordination flags to this session.
      Omit the section when none arrived. Add one H3 block per source session, and append to
-     an existing block rather than opening a second one. Before dispatch the receiving orchestrator
+     an existing block rather than opening a second one. A block between two `from` comments is
+     generated, and the next render writes it anew, so add no row there: open a block below the
+     closing comment. Before dispatch the receiving orchestrator
      routes each flag into its consuming task file. In the same edit it replaces `pending` in that
      row's Routed cell with `✅ ROUTED {YYYY-MM-DD} into {task file}` (trailing text is allowed).
      A row whose Routed cell still reads `pending` at dispatch was never routed. -->

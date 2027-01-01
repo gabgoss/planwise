@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -254,11 +255,14 @@ def test_two_copies_that_differ_give_the_spec_of_the_build_and_a_note(root):
     old["Sprint-01-Ledger/Session-02-A/QZX-S01-02-Fields.json"] = old["Sprint-01-Ledger/Session-02-A/QZX-S01-02-Fields.json"].replace('"value": 4', '"value": 9')
     files.update(old)
     folder, notes, told = write(root / "plans" / "Ledger", files), [], []
-    in_memory, on_disk = pc.Plan(files, root), pc.Plan(folder, root)
-    assert in_memory.spec == on_disk.spec == spec_from_copies(folder, notes=notes)
+    in_memory = pc.Plan(files, root)
+    with pytest.raises(pc.PlanError, match="Session-02-A and .*Session-02-Rows"):  # on the disk no command works beside both
+        pc.Plan(folder, root)
+    shutil.rmtree(folder / "Sprint-01-Ledger/Session-02-A")
+    assert in_memory.spec == pc.Plan(folder, root).spec == spec_from_copies(folder, notes=notes)
     assert [session.folder for session in in_memory.sessions] == ["Sprint-01-Ledger/Session-01-Rows", "Sprint-01-Ledger/Session-02-Rows"]
     run(files, root, notes=told)
-    assert told == notes and len(told) == 2 and "Session-02-Rows counts" in told[0] and "'facts', \"rows\"" in told[1] and "S01-01, which counts" in told[1]
+    assert told[1:] == notes and len(told) == 2 and "Session-02-Rows counts" in told[0] and "'facts', \"rows\"" in told[1] and "S01-01, which counts" in told[1]
 
 
 def test_two_folders_without_a_copy_give_no_new_note(root):
@@ -673,7 +677,7 @@ def test_the_list_holds_the_checks_of_each_script_once():
             "loose-command"} <= set(names) and len(set(names)) == len(names)
     subjects = {subject.__name__ for subject in pc.SUBJECTS}
     assert subjects == {f"plan_{name}_checks" for name in (
-        "wording", "value", "name", "foreign", "path", "citation", "open", "blind", "built", "code", "drift", "list", "design")}
+        "wording", "value", "name", "foreign", "path", "citation", "open", "blind", "built", "code", "drift", "list", "design", "block")}
     assert {row["id"] for subject in pc.SUBJECTS for row in subject.CHECKS} <= set(names)
 
 

@@ -57,7 +57,9 @@ holds for a file, and `kept_sections` of `render_blocks.py` says which blocks th
           field that the condition reads. No total counts these lines.
     A, B  A heading or a checklist item whose condition does not hold is not required, and a Recovery
           heading with a condition is graded as OWED only. One that holds and also carries
-          a mark of version 1 gives a line of its class and an OWED line.
+          a mark of version 1 gives a line of its class and an OWED line. Both name one element, and
+          the check `required-element` of `plan_checks.py` reports it once.
+    Sprint Plan  The template shows the heading of one sample session. Each session with a copy owes its own one.
     Files  Also the Execution Input, the Sprint Signoff, the summary of a session and, with
           --bodies-dir, the plan notes, when they exist. A Master Plan whose `**Type:**` line
           reads `Execution Plan (scaffolded from Discovery)` is compared with
@@ -143,6 +145,8 @@ SPRINT_FILES = (("sprint", re.compile(r".+-Sprint-Plan\.md")), ("signoff", re.co
 PART_RE = re.compile(r"-Part-\d+-.+\.md$")
 OMITTED_RE = re.compile(r"<!--\s*OMITTED:\s*(.+?)\s*-->")
 BOX_RE = re.compile(r"^[\s>]*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?")
+SESSION_ID_RE = re.compile(r"\bS\d{2,}-\d{2,}\b")
+SAMPLE_SESSION_RE = re.compile(r"Session \d+: .*\(\{ABBREV\}-S\{XX\}-\d+\)")
 CONDITION_RE = re.compile(r"(.+?) (?:is|has) ")
 # What a broken copy makes of a function that expects a value of another type.
 BROKEN = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError, StopIteration)
@@ -327,10 +331,13 @@ def _half(folder, bodies_dir):
 def _halves(root, bodies_dir):
     """The `Half` of each plan folder with fields copies: PATH, or its `Exec-` and `Meta-` folders."""
     from parse_plans import EXEC_DIR_PREFIX, META_DIR_PREFIX
+    from plan_copies import DoubleFolder
     below = [] if any(root.glob("Sprint-*")) else [p for p in sorted(root.iterdir()) if p.is_dir() and p.name.startswith((EXEC_DIR_PREFIX, META_DIR_PREFIX))]
     try:
         return [half for folder in below or [root] if (half := _half(folder, bodies_dir))]
     except BROKEN as exc:
+        if isinstance(exc, DoubleFolder):
+            raise PlanReadError(str(exc)) from exc
         raise PlanReadError(f"cannot read the fields copies: {type(exc).__name__}: {exc}") from exc
 
 
@@ -402,8 +409,9 @@ def _name(kind, line):
 
 
 def _name_pattern(name):
-    """A slot stands for any text. The heading of a sample sprint, session or section stands for that of any one, with or without its tasks."""
-    if re.match(r"(?:Sprint-|Session |Section )\d", name):
+    """A slot stands for any text. The heading of a sample sprint, session or section stands for that of any one, with or without its tasks. One with the id
+    of a session, as `_each_session` writes it, stands for this session."""
+    if re.match(r"(?:Sprint-|Session |Section )\d", name) and not SESSION_ID_RE.search(name):
         name = re.sub(r"\d+", "{number}", re.sub(r" \(Tasks \{.*\}\)$", "", name))
     pattern = sp.heading_pattern(name)
     return re.escape(name) if isinstance(pattern, str) else pattern.pattern.removesuffix(r"\Z")
@@ -441,6 +449,20 @@ def _blocks_of(tpl_dir, kind, holds):
             around = [first + k for k, other in enumerate(found) if other.start < block.start < other.end]
             kept.append((block.kind, block.level, _name(block.kind, block.line), mark["when"] if mark else None, around))
     return kept, marked
+
+
+def _each_session(kept, place):
+    """The blocks of a Sprint Plan with one heading for each session of the sprint in place of the sample one."""
+    _kind, half, sprint, _session, _task = place
+    out = list(kept)
+    for k, (kind, level, name, when, around) in enumerate(kept):
+        if kind != "heading" or not SAMPLE_SESSION_RE.fullmatch(name):
+            continue
+        rows = [(kind, level, re.sub(r"\d+(?=:)", f"{session['number']:02d}", re.sub(r"\(.*\)$", f"({sr.session_id(half.spec, sprint, session)})", name), count=1), when, around)
+                for session in sprint["sessions"]]
+        out[k:k + 1] = rows[:1] or out[k:k + 1]  # the index of each other block stays
+        out += rows[1:]
+    return out
 
 
 def _present(text, wanted):
@@ -538,6 +560,8 @@ def _typed_files(root, files, tpl_dir, bodies_dir, with_more):
         for f, place in places.items():
             kind = "scaffolding-master" if place[0] == "master" and _is_scaffolded(sp.read_lf(f)) else place[0]
             kept[f] = _blocks_of(tpl_dir, kind, _holds(place))
+            if kind == "sprint":
+                kept[f] = _each_session(kept[f][0], place), kept[f][1]
     except BROKEN as exc:
         raise PlanReadError(f"cannot read the fields copies: {type(exc).__name__}: {exc}") from exc
     return places, kept

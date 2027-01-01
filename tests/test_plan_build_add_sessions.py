@@ -7,6 +7,7 @@ second session of the sample spec, with its bodies file from the same bodies pro
 import copy
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -834,3 +835,22 @@ def test_an_added_session_without_a_version_is_refused_once_the_refusal_is_on(gr
     monkeypatch.setattr(pb, "REFUSE_MISSING_VERSION", True)
     code, out = grown.run("S01-02")
     assert code == 2 and "the session S01-02 is new in this plan" in out
+
+
+@pytest.mark.parametrize("meta", [False, True])
+@pytest.mark.parametrize("kind", ["session", "task"])
+def test_add_sessions_beside_an_old_folder_or_task_file_writes_nothing(tmp_path, capsys, kind, meta):
+    plan = Typed(tmp_path, capsys, meta)
+    session = (plan.top / COPIES[0]).parent
+    first = session if kind == "session" else next(session.glob("QZX-S01-01-01-*.md"))
+    old = first.with_name("Session-01-Zebra" if kind == "session" else first.name.replace("-Sonnet-", "-Opus-"))
+    shutil.copytree(first, old) if kind == "session" else shutil.copy2(first, old)
+    before = plan.below()
+    code, lines = plan.add()
+    assert code == 2 and lines[-1].startswith("REFUSED: ") and str(first) in lines[-1] and str(old) in lines[-1], "\n".join(lines)
+    assert f"{old} is not in the manifest" in lines[-1]
+    assert plan.below() == before and not (plan.bodies / RECORD).exists()
+    old.rename(tmp_path / "taken")
+    code, lines = plan.add()
+    assert any(line.startswith("added ") for line in lines), "\n".join(lines)
+    assert not [path for path in plan.top.rglob("*.md") if "{writeback:" in path.read_text(encoding="utf-8")]

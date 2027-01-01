@@ -154,3 +154,23 @@ def test_without_a_root_or_a_config_the_ids_of_the_plan_remain(sample):
     spec = sample.merged()
     assert pf.derive(spec, None) == []
     assert re.search(_own(spec)["value"], "QZX-S01-01")
+
+
+@pytest.mark.parametrize("folder_max", [40, 20])
+def test_the_pattern_matches_the_folder_names_as_typed_and_as_the_build_cuts_them(sample, folder_max):
+    """A shipped text can name a folder of the disk, or the name that the author typed."""
+    sprint = sample.spec["sprints"][0]
+    sprint["name"], sprint["sessions"][0]["name"] = "LedgerCoreWithEachRowAndEachColumnOfTheOrchard", "ReadPathOfEachLedgerInTheOrchardWithItsNotes"
+    config = {"plan_names": {"folder_max": folder_max}}
+    cut = [sp._folder_name(word, obj, config) for word, obj in (("Sprint", sprint), ("Session", sprint["sessions"][0]))]
+    typed = [f"{word}-{1:02d}-{obj['name']}" for word, obj in (("Sprint", sprint), ("Session", sprint["sessions"][0]))]
+    assert all(len(name) <= folder_max for name in cut)
+    pattern = _pattern(sample, **config)
+    assert [name for name in (*cut, *typed) if not re.search(pattern, f"see {name}/ for it")] == []
+    assert not re.search(pattern, f"see {cut[0][:-1]}/ for it")
+
+
+def test_a_name_of_a_wrong_type_stops_no_rule(sample):
+    spec = copy.deepcopy(sample.spec)
+    spec["sprints"] = [{"number": "1", "name": "Core"}, {"number": 1, "name": 5}, {"number": 2, "name": "Rows", "sessions": [{"number": 1}, {"name": "Read"}, 7]}, "x"]
+    assert [name for name in private._folders(spec, {}) if name] == [name for name in [spec.get("plan_name"), "Sprint-02-Rows", "Sprint-02-Rows"] if name]

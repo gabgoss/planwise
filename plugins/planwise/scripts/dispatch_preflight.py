@@ -11,9 +11,10 @@ when it lists a difference, and 2 on unreadable or missing input.
     running, and the check reports ``disjoint``. ``none`` is the empty-set token.
     It is accepted only as the sole value, and ``none`` beside a path exits 2.
     The write targets of the candidate are compared with those of each running task,
-    and each one that meets another is listed per running task. ``typed_targets.py``
-    holds the rule. It reads the fields copy beside a task file, and without one the
-    ``**Output:**`` line. A task that yields no path exits 2, unless the value opens
+    and each one that meets another is listed per running task. A task that writes into
+    the tree which the other one runs over meets it too. ``typed_targets.py``
+    holds the rule. It reads the ``**Output:**`` line and the fields copy beside a task
+    file, and one ``note:`` line names each path that stands on one side only. A task that yields no path exits 2, unless the value opens
     with ``none`` or ``n/a``, the declared empty set. A fields copy that cannot be
     read exits 2 too.
 
@@ -149,7 +150,10 @@ when it lists a difference, and 2 on unreadable or missing input.
     ``holds:`` line, turns its own line into ``accepted:``. A withheld row accepted opens its whole file, and one
     ``released paths:`` line names each such file. Exit 1 on a ``withheld``,
     ``holds``, ``unresolved``, ``relay`` or ``conflict`` line, 2 on unreadable
-    input. Cannot see: a value reworded or derived, a finding shorter than 40
+    input. For a session with a fields copy ``blind_values.py`` compares each value without
+    case, emphasis marks and the blank in front of a unit. There a recorded value such as
+    ``none`` is ``unresolved:``, an approval that quotes a finding is ``relay:``, and so is a
+    path with a value in a detour. Cannot see: a value reworded or derived, a finding shorter than 40
     characters, and free text that uses only words the task file holds where a
     rule asks for task-file text.
 """
@@ -167,9 +171,19 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 
+from blind_values import (
+    _short_number,
+    _whole_token,
+    has_fields,
+    is_comparable,
+    is_shown,
+    recorded_value,
+    takes_detour,
+)
 from file_checks import exists, is_dir, is_file
 from markdown_parser import fenced_lines, split_row_cells
 from parse_plans import normalize_status
+from plan_copies import double_at
 from prompt_compare import (  # noqa: F401  -- this module offers each name to its callers
     _BLOCK_BREAK_RE,
     _CODE_RUN_RE,
@@ -405,6 +419,9 @@ def _cmd_prereq(args: argparse.Namespace) -> int:
                 "note: --sprint-folder names this plan's own Sprint-NN folder (the older pinned form); "
                 f"reading the plan folder {folder}"
             )
+        if said := double_at(folder):
+            print(f"error: {said}")
+            return 2
         listing = folder_sprints(folder)
     except OSError as exc:
         print(f"error: {exc}")
@@ -672,6 +689,9 @@ def _cmd_upstream(args: argparse.Namespace) -> int:
     if not args.plan_root.is_dir():
         print(f"error: --plan-root is not a folder: {args.plan_root}")
         return 2
+    if said := double_at(args.plan_root):
+        print(f"error: {said}")
+        return 2
     rows = required_context_outputs(text)
     if rows is None:
         print(f"error: no Required Context section in {args.candidate}")
@@ -850,6 +870,9 @@ def _cmd_depends(args: argparse.Namespace) -> int:
     if not args.plan_root.is_dir():
         print(f"error: --plan-root is not a folder: {args.plan_root}")
         return 2
+    if said := double_at(args.plan_root):
+        print(f"error: {said}")
+        return 2
     own = _LEADING_ID_RE.match(header_field(text, "Task ID")[0].lstrip("`* "))
     if not own:
         print(f"error: no **Task ID:** line with a task id in {args.candidate}")
@@ -882,7 +905,6 @@ def _cmd_prompt(args: argparse.Namespace) -> int:
 
 # The end of the prompt file a blind dispatch writes into the session Outputs/. It is no task's Output.
 BLIND_PROMPT_SUFFIX = "-blind-prompt.md"
-_DIGIT_GROUP_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # The Orchestration sections whose lines a pinned block never comes from.
 _UNPINNED_SECTIONS = ("session start census", "pre-known cross-task coordination flags", "scaffold findings")
 # The report openings that stop a dispatch.
@@ -908,7 +930,6 @@ _DECLARATION_RE = re.compile(
     r"|(BLIND-ACCEPT)(?:\*\*)?\s+(?:[Tt]ask\s+)?(?:\*\*)?([A-Za-z0-9-]+)(?:\*\*)?\s)"
     r"\s*([^\r\n]+)$")
 _CENSUS_LINE_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+\.)\s+)?(?:\*\*)?`?(CENSUS|CONSUMES)\s+`?\{?([^\s=`{}]+)\}?`?\s*=([^\r\n]*)")
-_CENSUS_NOTE_RE = re.compile(r"\s*\((?:scaffold|pinned|producer)\b[^\r\n]*")
 _CENSUS_REF_RE = re.compile(r"\{census:<?([^{}<>\s]+)>?\}")
 _RULE_CALLOUT_RE = re.compile(r"^\s*>\s*\[!(?:constraint|practice)\]", re.IGNORECASE)
 _MD_LINK_RE = re.compile(r"\[[^\]\r\n]*\]\(([^)#\s]+)[^)\r\n]*\)")
@@ -1029,21 +1050,14 @@ def blind_entries(cell: str, session: str, own_steps=()) -> list[_Entry]:
     return list(dict.fromkeys(entries))
 
 
-def recorded_value(text: str) -> str:
-    """The value behind the ``=`` of a Key Findings line, without its note, its code marks and its bold marks. The ``**`` of a glob stays."""
-    bare = _CENSUS_NOTE_RE.sub("", text).replace("`", "").strip()
-    bare = re.sub(r"(?<![\w/])\*\*(?!/)([^*\r\n]+)(?<!/)\*\*(?![\w/])", r"\1", bare)
-    return _SPACE_RE.sub(" ", re.sub(r"^\*\*(?!/)|(?<!/)\*\*$", "", bare)).strip()
-
-
-def _recovery_values(recovery: str) -> dict[str, list[str]]:
+def _recovery_values(recovery: str, is_typed: bool = True) -> dict[str, list[str]]:
     """Every value each ``CENSUS`` or ``CONSUMES`` Key Findings line records, by name."""
     values: dict[str, list[str]] = {}
     for line in section_lines(recovery, "Key Findings", level=2) or []:
         m = _CENSUS_LINE_RE.match(line)
         if not m:
             continue
-        value = recorded_value(m.group(3))
+        value = recorded_value(m.group(3), is_typed)
         if value and value not in values.setdefault(m.group(2), []):
             values[m.group(2)].append(value)
     return values
@@ -1087,20 +1101,6 @@ def _finding_lines(recovery: str) -> list[str]:
             if len(text) >= 40 and set(text) - set("|-: "):
                 found.append(text)
     return found
-
-
-def _whole_token(value: str, text: str) -> bool:
-    """Whether ``value`` stands in ``text`` as a token of its own: 12 is not in 120 or 3.12.
-
-    ``4,127`` reads as 4127 too.
-    """
-    pattern = rf"(?<!\w)(?<!\d[.,]){re.escape(_DIGIT_GROUP_RE.sub('', value))}(?!\w)(?![.,]\d)"
-    return any(re.search(pattern, held) for held in (text, _DIGIT_GROUP_RE.sub("", text)))
-
-
-def _short_number(value: str) -> bool:
-    """An all-digit value under three digits meets step and task numbers, and ``none`` a fixed word, so it only asks for a look."""
-    return (value.isdigit() and len(value) < 3) or value.casefold() == "none"
 
 
 def _context_cells(text: str) -> list[str]:
@@ -1406,13 +1406,15 @@ class _PromptCheck:
 
     def __init__(self, *, candidate: Path, task: str, tree: _Tree, task_id: str, entries: list[_Entry],
                  withheld: list[str], values: dict[str, list[str]], listed: list[str], recovery: str,
-                 context: list[Path], env_source: Path | None, plugin_root: str, prompt: str):
+                 context: list[Path], env_source: Path | None, plugin_root: str, prompt: str, is_typed: bool = False):
         # Imported here, because turn_estimate imports this module.
         from turn_estimate import turn_limit
 
         self.candidate, self.task, self.tree, self.task_id = candidate, task, tree, task_id
         self.entries, self.withheld, self.values, self.listed = entries, withheld, values, listed
         self.env_source, self.plugin_root, self.context = env_source, plugin_root, context
+        self.is_shown = is_shown if is_typed else _whole_token
+        self.real = [candidate, tree.task_dir / "Outputs", tree.root, os.path.expanduser(plugin_root)] if is_typed else []
         self.ids = _TASK_NUMBER_RE.match(task_id)
         self.lines = prompt.lstrip("\ufeff").splitlines()
         self.limit = turn_limit(Path(__file__).resolve().parent.parent) or 0
@@ -1501,11 +1503,11 @@ class _PromptCheck:
         return line[: m.start()] if m and m.group(0).strip() in self.notes else line
 
     def _relayed(self, line: str, fill: str, token: str = "") -> bool:
-        """Whether a fill holds a withheld value. A short number only asks for a look, and an id or a path of the header was compared as a whole."""
+        """Whether a fill holds a withheld value. A short number only asks for a look. An id or a path of the header was compared as a whole, so only a detour of a path can hold a value."""
         if _SLOT_RULES.get(token, token).startswith(_HEADER_TOKENS):
-            return False
+            return bool(self.real) and re.search(r"[\\/]", fill) is not None and takes_detour(self.listed, fill, self.real)
         for value in self.listed:
-            if not _whole_token(value, _SPACE_RE.sub(" ", fill)):
+            if not self.is_shown(value, _SPACE_RE.sub(" ", fill)):
                 continue
             if token in ("{W}", "{prompt:write_by}") and fill == str(4 * self.limit // 5):
                 continue
@@ -1835,7 +1837,9 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
         report.append("conflict: runs-in main session")
 
     # the needles, and the paths the rules withhold
-    values = _recovery_values(recovered)
+    is_typed = has_fields(task_dir)  # a session of version 1 keeps its comparison
+    shows = is_shown if is_typed else _whole_token
+    values = _recovery_values(recovered, is_typed)
     listed: list[tuple[str, str]] = []
     outputs: dict[str, list[Path]] = {}
     long_lines: list[tuple[str, str]] = []
@@ -1845,6 +1849,8 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
             listed += [(value, entry.text) for value in found]
             if not found:
                 refuse(f"unresolved: {entry.text}", entry.text)
+            elif is_typed and not all(map(is_comparable, found)):
+                refuse(f"unresolved: {entry.text} (its recorded value, such as `none`, stands in any text, so nobody can look for it. Read the task and the prompt yourself)", entry.text)
             continue
         sibling = None if entry.kind == "unknown" else _sibling_outputs(tree, session, entry.step)
         if sibling is None:
@@ -1923,7 +1929,7 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
             flat = _SPACE_RE.sub(" ", raw.replace("`", ""))
             ok = opened or any(f"{normalise_path(k.replace('`', ''))}:{number}" in accepted for k in keys)
             where = tree.show(path) if opened else f"{tree.show(path)}:{number}"
-            hits = [(entry, not _short_number(value)) for value, entry in listed if _whole_token(value, flat)]
+            hits = [(entry, not _short_number(value)) for value, entry in listed if shows(value, flat)]
             hits += [(entry, True) for text, entry in long_lines if text.replace("`", "") in flat]
             for entry, fails in hits:
                 if ok:
@@ -1944,16 +1950,19 @@ def blind_findings(candidate: Path, recovery: Path | None, *, blind_to: str | No
             candidate=candidate, task=task, tree=tree, task_id=task_id, entries=entries, withheld=withheld,
             values=values, listed=list(dict.fromkeys(value for value, _entry in listed)), recovery=recovered,
             context=list(read_rows), env_source=env_source,
-            plugin_root=str(read_config_mapping(config).get("plugin_root") or ""), prompt=prompt,
+            plugin_root=str(read_config_mapping(config).get("plugin_root") or ""), prompt=prompt, is_typed=is_typed,
         )
-        check.exact |= script_lines(candidate, root, recovery, check.lines)
+        check.exact |= script_lines(candidate, root, recovery, check.lines, [*check.findings, *(text for text, _entry in long_lines)])
         report.append(f"prompt lines: {len(check.lines)}")
         report += check.run()
     return report
 
 
 def _cmd_blind(args: argparse.Namespace) -> int:
+    from plan_copies import check_folders, copies_of
     try:
+        if copies_of(folder := args.candidate.resolve().parent):
+            check_folders(folder.parent.parent)
         if args.env_source is not None and not args.env_source.is_file():
             raise ValueError(f"--env-source names no file: {args.env_source}")
         if args.config is not None and not args.config.is_file():

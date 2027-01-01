@@ -27,8 +27,10 @@ or when every Critical row is handled and nothing else is Warn or worse.
 1 when any file classifies Warn, or Critical without a handled row, or when a
 task's `**Estimated Tokens:**` plus the runner overhead exceeds the session
 target and the task carries no 1M flag (`1M (cost)` or `1M-exception`), or when
-a fields copy cannot be read. For a task with planned stops the largest of its
-dispatches takes the place of the estimate. 2 on a usage error.
+a fields copy cannot be read or plans a task without a file, or when the file of a planned task lacks a part
+that the scan needs to measure it. For a task with planned stops the largest of its
+dispatches takes the place of the estimate. 2 on a usage error, and in each mode when two
+folders or two task files of a plan have one number.
 
 Handled rows
 ------------
@@ -76,6 +78,7 @@ import os
 import re
 import sys
 import tempfile
+from itertools import takewhile
 from pathlib import Path
 
 # Fix Windows cp1252 stdout encoding — the report carries U+26A0 and U+2265.
@@ -146,6 +149,11 @@ def _split_row(line: str) -> list[str]:
     return split_row_cells(line)
 
 
+_CONTEXT_SECTION_RE = re.compile(
+    r"^##+\s*Required Context.*?$(.*?)(?=^##+\s|\Z)", re.MULTILINE | re.DOTALL
+)
+
+
 def parse_required_context(text: str) -> list[dict]:
     """Parse the `## Required Context` table into rows.
 
@@ -156,11 +164,7 @@ def parse_required_context(text: str) -> list[dict]:
     `| Priority | File | Est. Lines | Est. Tokens | Purpose |`. A
     positional parser silently reads the wrong cell on one of them.
     """
-    section = re.search(
-        r"^##+\s*Required Context.*?$(.*?)(?=^##+\s|\Z)",
-        text,
-        re.MULTILINE | re.DOTALL,
-    )
+    section = _CONTEXT_SECTION_RE.search(text)
     if not section:
         return []
 
@@ -208,6 +212,7 @@ _TOKEN_BUDGET_LINE_RE = re.compile(
     r"^\*\*Token Budget:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE
 )
 _AGENT_LINE_RE = re.compile(r"^\*\*Agent:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE)
+_ESTIMATE_LINE_RE = re.compile(r"^\*\*Estimated Tokens:\*\*([^\n]*?)(?=\r?$)", re.MULTILINE)
 
 
 def parse_paged_read_exception(text: str) -> bool:
@@ -529,23 +534,84 @@ _REMEDY = {
 }
 
 
-def find_task_files(plan_root: Path) -> list[Path]:
-    """Every markdown file under the plan that is a task file.
+def is_task_text(text: str) -> bool:
+    """Whether a text is a task file's: it holds an `**Agent:**` line and a Required Context heading."""
+    return (re.search(r"^\*\*Agent:\*\*", text, re.MULTILINE) is not None
+            and re.search(r"^##+\s*Required Context", text, re.MULTILINE) is not None)
 
-    Identified by CONTENT — an `**Agent:**` header plus a Required Context
-    section — not by filename pattern, so a plan whose naming drifts is still
-    scanned rather than silently skipped.
+
+def is_task_file(path: Path, text: str, names: dict[str, int] | None) -> bool:
+    """Whether a file of a session folder is a task file. `names` is what `planned_names` of `spawn_lists.py` gives for the folder.
+
+    Beside a fields copy the file has a name that the render gives to a task of the copy, whatever
+    its text says. So a file with notes of a person counts for nothing. Without such names the text decides.
     """
-    found = []
+    return is_task_text(text) if names is None else path.name in names
+
+
+def missing_parts(text: str) -> list[str]:
+    """The parts that a planned task file lacks and that the scan needs to measure it."""
+    def line(field_re: re.Pattern, label: str) -> str:
+        found = field_re.search(text)
+        return f"**{label}:** {found.group(1).strip()}" if found and found.group(1).strip() else ""
+
+    out = []
+    if parse_agent(line(_AGENT_LINE_RE, "Agent")) is None:
+        out.append("a readable `**Agent:**` line")
+    if parse_estimated_tokens(line(_ESTIMATE_LINE_RE, "Estimated Tokens")) is None:
+        out.append("a figure in the line `**Estimated Tokens:**`")
+    section = _CONTEXT_SECTION_RE.search(text)
+    if section is None:
+        return [*out, "the heading `## Required Context`"]
+    lines = [ln.strip() for ln in section.group(1).splitlines()]
+    first = next((i for i, ln in enumerate(lines) if ln.startswith("|")), len(lines))
+    table = [_split_row(ln) for ln in takewhile(lambda ln: ln.startswith("|"), lines[first:])]  # a later table names no files
+    table = [cells for cells in table if not set("".join(cells)) <= set("-: ")]
+    head = [cell.lower() for cell in table[0]] if table else []
+    if "file" not in head:
+        out.append("a table with the column `File` below `## Required Context`")
+    elif len(table) == 1:
+        out.append("a row in the table of `## Required Context`")
+    elif not all(_clean_file_cell("".join(cells[head.index("file"):][:1])) for cells in table[1:]):
+        out.append("a path in each row of the table of `## Required Context`")
+    return out
+
+
+def lost_tasks(plan_root: Path, found: list[Path], config: dict | None = None) -> list[str]:
+    """One sentence for each task of a fields copy that has no file among `found`, and for each copy that nobody can read."""
+    from spawn_lists import NO_NAMES, names_of
+    held, out = set(found), []
+    for folder in dict.fromkeys(path.parent for path in sorted(plan_root.rglob("*-S*-*-Fields.json"))):
+        try:
+            names = names_of(folder, config)
+        except NO_NAMES:
+            out.append(f"{folder}: its fields copy cannot be read, so nobody knows whether each planned task has a file")
+            continue
+        out += [f"{folder}: the fields copy plans the task {number:02d}, and no task file of this number can be read there. Its name is `{name}`"
+                for name, number in names.items() if folder / name not in held]
+    return out
+
+
+def find_task_files(plan_root: Path, others: list[Path] | None = None, config: dict | None = None) -> list[Path]:
+    """Every markdown file under the plan that is a task file, as `is_task_file` says.
+
+    In a session without a fields copy the text decides and not the file name, so a plan whose naming
+    drifts is still scanned rather than silently skipped. `lost_tasks` names each planned task without a file here.
+    The list `others` takes each file with the text of a task that the fields copy beside it does not plan.
+    """
+    from spawn_lists import planned_names
+    found, names = [], {}
     for path in sorted(plan_root.rglob("*.md")):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if re.search(r"^\*\*Agent:\*\*", text, re.MULTILINE) and re.search(
-            r"^##+\s*Required Context", text, re.MULTILINE
-        ):
+        if path.parent not in names:
+            names[path.parent] = planned_names(path.parent, config)
+        if is_task_file(path, text, names[path.parent]):
             found.append(path)
+        elif others is not None and is_task_text(text):
+            others.append(path)
     return found
 
 
@@ -637,7 +703,11 @@ def scan_plan(
 
     A session with a fields copy gives the growth of each file and the planned dispatches of a
     task, by `token_saver_typed`. A copy that cannot be read stands under the key
-    `unreadable_copies`, and its sessions count as sessions without one.
+    `unreadable_copies`, and its sessions count as sessions without one. The key `lost_tasks`
+    names each planned task without a readable file. The key `incomplete_tasks` names each planned
+    task whose file lacks a part of `missing_parts`, behind the words for the part. Both keys are
+    absent when they are empty. So is `unplanned_files`, the files with the text of a task that no
+    fields copy plans. They count nowhere, and they do not change the exit code.
     """
     projected = projected or {}
     override = parse_plan_token_saver_override(plan_root)
@@ -673,16 +743,24 @@ def scan_plan(
     cli_version = config_cli_version(config)
     complete_cache: dict[Path, set[tuple[int, int]]] = {}
     problems: list[str] = []
-    sizes = TypedSizes(project_root, config if config.get("_plans_dir") else None, problems=problems)
+    from spawn_lists import planned_names
+    loaded = config if config.get("_plans_dir") else None
+    sizes = TypedSizes(project_root, loaded, problems=problems)
 
-    for task_path in find_task_files(plan_root):
+    unplanned: list[Path] = []
+    task_files = find_task_files(plan_root, unplanned, loaded)
+    planned = {folder: planned_names(folder, loaded) for folder in {path.parent for path in task_files}}
+    for task_path in task_files:
         text = task_path.read_text(encoding="utf-8", errors="replace")
-        model = parse_agent(text)
+        missing = missing_parts(text) if planned[task_path.parent] else []
+        model = None if any("Agent" in part for part in missing) else parse_agent(text)
         rows, typed = parse_required_context(text), "<!-- from: reads -->" in text  # only a build writes this comment
         task_paged_exception = parse_paged_read_exception(text)
         task_rel = str(task_path.relative_to(project_root)) \
             if _is_relative(task_path, project_root) else str(task_path)
         task_entry = {"task": task_rel, "model": model, "files": []}
+        if missing:
+            result.setdefault("incomplete_tasks", []).append(f"without {', without '.join(missing)}: {task_rel}")
         result["summary"]["tasks"] += 1
 
         # A task over the per-task ceiling is routed on purpose: it carries the
@@ -783,6 +861,10 @@ def scan_plan(
         result["tasks"].append(task_entry)
     if problems:
         result["unreadable_copies"] = problems
+    if lost := [line for line in lost_tasks(plan_root, task_files, loaded) if "cannot be read, so" not in line or not problems]:
+        result["lost_tasks"] = lost
+    if unplanned:
+        result["unplanned_files"] = [str(path.relative_to(project_root)) if _is_relative(path, project_root) else str(path) for path in unplanned]
     return result
 
 
@@ -1011,6 +1093,22 @@ def format_report(result: dict) -> str:
         out.extend(f"  - {text}" for text in result["unreadable_copies"])
         out.append("")
 
+    if result.get("lost_tasks"):
+        out.append("Planned tasks that this scan does not cover. Put each file back, or build the plan again:")
+        out.extend(f"  - {text}" for text in result["lost_tasks"])
+        out.append("")
+
+    if result.get("incomplete_tasks"):
+        out.append("Files of planned tasks that lack a part, so this scan does not measure them in full. Put each part back:")
+        out.extend(f"  - {text}" for text in result["incomplete_tasks"])
+        out.append("")
+
+    if result.get("unplanned_files"):  # a note: with the wider indent the build gate takes no entry of its worklist from here
+        out.append("Not counted: files with the text of a task that the fields copy of their session does not hold. Add the task to the "
+                   "fields, or give a file that is no task a name that does not end in `.md`:")
+        out.extend(f"    - {path}" for path in result["unplanned_files"])
+        out.append("")
+
     if result["unresolved"]:
         buckets: dict[str, list[dict]] = {}
         for u in result["unresolved"]:
@@ -1141,6 +1239,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: --config: {exc}", file=sys.stderr)
         return 2
     project_root = config_project_root(config)
+    from plan_copies import DoubleFolder, check_below
+    try:
+        check_below(plan_root)
+    except DoubleFolder as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     if args.write_estimates:
         # Imported here, not at the top: the write-back module imports this
@@ -1173,7 +1277,8 @@ def main(argv: list[str] | None = None) -> int:
         summary["warn"] + summary["critical"]
         - summary["critical_handled"] - summary["warn_handled"]
     )
-    return 1 if open_rows or summary["over_ceiling_unflagged"] or result.get("unreadable_copies") else 0
+    unmeasured = any(result.get(key) for key in ("unreadable_copies", "lost_tasks", "incomplete_tasks"))
+    return 1 if open_rows or summary["over_ceiling_unflagged"] or unmeasured else 0
 
 
 if __name__ == "__main__":

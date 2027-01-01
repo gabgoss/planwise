@@ -296,7 +296,10 @@ def test_an_order_to_leave_a_file_speaks_of_its_own_task(root, text):
     assert reported(files, root, "typed-owner") == [text]
 
 
-@pytest.mark.parametrize("writer", [{"outputs": [{**ROWS, "section": "## Crates"}]}, {"effects": [{"kind": "database", "target": "database: orchard: crates, keys"}]}])
+WRITERS = [{"outputs": [{**ROWS, "section": "## Crates"}]}, {"effects": [{"kind": "database", "target": "database: orchard: crates, keys"}]}]
+
+
+@pytest.mark.parametrize("writer", WRITERS)
 def test_a_sprint_plan_that_calls_a_written_table_untouched_is_reported(root, writer):
     text = "The table `crates` stays untouched."
     files = {**tree([writer]), SPRINT: f"# Sprint\n\n## Overview\n\n{text} The table `pears` stays untouched.\n"}
@@ -312,6 +315,20 @@ def test_a_file_that_a_task_of_the_sprint_before_edits_is_not_untouched(root):
     data["sprint"]["number"] = 2
     row = one(run({**files, **later, name: json.dumps(data, indent=1)}, root, "typed-owner"), "WARNING", "QZX-S01-01-01 writes it")
     assert row["session"] == "S02-01"
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_sprint_plan_that_calls_a_table_of_the_sprint_before_untouched_is_reported(root, writer):
+    text = "The table `crates` stays untouched."
+    files = tree([writer])
+    later = {name.replace("Sprint-01", "Sprint-02").replace("QZX-S01", "QZX-S02"): body for name, body in tree([{}]).items() if "Session-" in name}
+    name = next(name for name in later if name.endswith("-Fields.json"))
+    data = json.loads(later[name])
+    data["sprint"]["number"] = 2
+    plan = SPRINT.replace("Sprint-01", "Sprint-02").replace("QZX-S01", "QZX-S02")
+    own = {**files, **later, name: json.dumps(data, indent=1), plan: f"# Sprint\n\n## Overview\n\n{text} The table `pears` stays untouched.\n"}
+    row = one(run(own, root, "typed-owner"), "WARNING", "the table `crates`", "QZX-S01-01-01")
+    assert (row["command"], row["file"], row["line"]) == (text, plan, 5)
 
 
 def test_a_writer_in_a_session_of_version_1_counts(root):

@@ -82,6 +82,7 @@ from file_lock import NO_LOCKS
 from file_lock import try_lock as _try_lock
 from install_check import main_checkout_root
 from markdown_parser import split_row_cells
+from plan_copies import double_at
 
 PACKET_PREFIX = "planwise-release-review-"
 REPORT_HEADER = "| # | Requirement | Verdict | File | Function | Difference |"
@@ -1769,6 +1770,8 @@ class _Plan:
 def _find_plan(path: Path) -> _Plan:
     folder = path.parent if path.is_file() else path
     masters = sorted(folder.glob(f"*{MASTER_SUFFIX}")) if folder.is_dir() else []
+    if said := double_at(folder):
+        raise UsageError(said)
     if len(masters) != 1:
         raise UsageError(f"{_posix(path)} holds {len(masters)} Master Plan files, expected 1")
     try:

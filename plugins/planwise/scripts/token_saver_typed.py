@@ -135,12 +135,13 @@ class TypedSizes:
 
     def _asked(self, question, task_path):
         """What `question(view, up)` answers for the task of a file."""
+        from plan_copies import DoubleFolder
         try:
             found = self._task(Path(task_path))
             return question(*found) if found else None
         except (*BROKEN, OSError) as exc:
             text = str(exc) if isinstance(exc, (ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
-            if "Fields.json" not in text and not isinstance(exc, OSError):
+            if "Fields.json" not in text and not isinstance(exc, (OSError, DoubleFolder)):
                 text = f"{Path(task_path).parent}: the fields copies of this plan cannot be used: {text}. Build the plan again"
             if self.problems is None:
                 raise ValueError(text) from exc
@@ -167,7 +168,9 @@ class TypedSizes:
 
     def _view(self, plan_dir):
         """A view that holds the sizes of now. The walk is kept while the copies and the Recovery files hold the same bytes."""
+        from plan_copies import check_folders
         from scaffold_plan import _found_config
+        check_folders(plan_dir)  # the kept walk below knows no task file and no folder without a copy
         config = _found_config(self.root) if self.config is None else self.config
         files = sorted(path for name in ("*-Fields.json", "*-Recovery.md") for path in plan_dir.glob(f"*/*/{name}"))
         key = (self.root, repr(config), *((path, hashlib.sha256(path.read_bytes()).digest()) for path in files))

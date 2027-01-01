@@ -258,7 +258,7 @@ def test_a_tick_follows_the_words_of_its_criterion_and_not_its_number(old, new, 
 
 def test_a_tick_without_a_box_gives_a_note():
     result = fp.new_text(pair("- [x] C9: gone")[1], pair("- [ ] C1: a")[0], pair("- [ ] C1: a")[0], TEMPLATE)
-    assert result.notes == ["the pair `steps`: the ticked box 'C9: gone' is gone, because the render has no such box"]
+    assert result.notes == ["the pair `steps`: the ticked box 'C9: gone' is gone, because the render has no such place"]
 
 
 TABLE = "| ID | Name | Status | Completed |\n|---|---|---|---|\n| 1 | {} | {} | {} |\n| 2 | b | {} | - |"
@@ -306,8 +306,8 @@ def test_the_cells_of_the_close_stay_with_their_check():
     assert made(old, new) == pair(CLOSE.format(2, "E1: new", "run a", "invariant: 7", "PASS"))[1]
     moved = pair(CLOSE.format(2, "E1: new", "run b", "{measured}", "not run"))[0]
     result = fp.new_text(old, moved, moved, TEMPLATE)
-    assert result.text == pair(CLOSE.format(2, "E1: new", "run b", "invariant: 7", "PASS"))[1]
-    assert result.notes == ["the pair `steps`: the result 'PASS' of T-1 C1, check C1.1 stays, and its anchor changed"]
+    assert result.text == pair(CLOSE.format(2, "E1: new", "run b", "{measured}", "not run"))[1]
+    assert result.notes == ["the pair `steps`: the result '7, PASS' of T-1 C1, check C1.1 is gone, because the text of its check changed, so run the new one"]
     other = pair(CLOSE.format(1, "E2: other", "run a", "{measured}", "not run"))[0]
     assert made(old, other) == pair(CLOSE.format(1, "E2: other", "run a", "{measured}", "not run"))[1]
 

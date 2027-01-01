@@ -69,6 +69,7 @@ from backlog_loop import LoopExit, allocate_run_path, emit, now_iso, state_text
 from config_loader import get_plan_chain_config, get_plan_names_config, load_config
 from install_check import state_file, state_files
 from parse_plans import normalize_status
+from plan_copies import DoubleFolder
 from resolve_next_session import first_open_session
 
 MARKER_FORMAT = "PLANWISE PLAN CHAIN: run={run} seq={seq} stage={stage} state={state}"
@@ -390,7 +391,10 @@ def last_sprint_failures(config: dict, state: dict, lint_exit: int) -> list[str]
     status = found.group(1).strip() if found else "none"
     if normalize_status(status) != READY_STATUS:
         failures.append(f"Master Plan status is {status}, not {READY_STATUS}")
-    head = (first_open_session(master, Path(config["_project_root"])) or ["NEXT: none"])[0]
+    try:
+        head = (first_open_session(master, Path(config["_project_root"])) or ["NEXT: none"])[0]
+    except DoubleFolder as exc:
+        head = str(exc)
     if not head.startswith("NEXT: /"):
         failures.append(f"the first session does not resolve: {head}")
     if lint_exit != 0:

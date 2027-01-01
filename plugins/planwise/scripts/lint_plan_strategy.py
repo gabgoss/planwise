@@ -66,6 +66,7 @@ sys.dont_write_bytecode = True
 
 from dispatch_preflight import looks_like_path, normalise, normalise_path
 from markdown_parser import extract_headings, split_row_cells
+from plan_copies import double_at
 
 _MODE_RE = re.compile(r"^\s*(?:\*\*Mode:\*\*|Execution Strategy:)\s*(DIRECT|DELEGATED)\b")
 _AGENT_RE = re.compile(r"^\s*\*\*Agent:\*\*\s*([A-Za-z]+)")
@@ -439,6 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     findings: list[str] = []
     honoured: list[str] = []
     task_count = 0
+    if said := double_at(*args.orchestrations):
+        print(f"error: {said}")
+        return 2
     try:
         for orch in args.orchestrations:
             found, count, marked = lint(orch)

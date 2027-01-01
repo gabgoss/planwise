@@ -1,8 +1,10 @@
 """Tests for scripts/plan_copies.py: the merged spec of a built plan, joined from the fields copies of its sessions."""
 
+import ast
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -307,21 +309,153 @@ def test_a_copy_with_the_number_of_no_folder_stays_and_is_named(built, number):
     assert len(notes) == 1 and "S01-02" in notes[0] and "left out" not in notes[0]
 
 
-def test_two_copies_in_one_folder_count_once_and_as_read_copy_takes_them(built):
-    path = built.out / FIRST
-    other = path.with_name("ZZZ-S01-01-Fields.json")
-    other.write_text(path.read_text(encoding="utf-8").replace("Read the ledger", "Stale"), encoding="utf-8")
-    spec, notes = built.joined()
-    assert spec == built.spec and len(notes) == 1 and path.name in notes[0] and other.name in notes[0]
-    assert pf.read_copy(path.parent)["session"]["objective"] == spec["sprints"][0]["sessions"][0]["objective"]
+WAY = "Move what you need out of it, and take it out of the plan folder"
 
 
-def test_two_folders_with_one_number_count_once(built):
-    shutil.copytree(built.out / SPRINT, built.out / "Sprint-01-LedgerZeta")
-    shutil.copytree((built.out / FIRST).parent, built.out / "Sprint-01-LedgerZeta" / "Session-01-Aside")
-    spec, notes = built.joined()
-    assert spec == built.spec and len(notes) == 2
-    assert all(any(word in line for line in notes) for word in ("Sprint-01-LedgerCore", "Sprint-01-LedgerZeta", "Session-01-Aside"))
+def second_sprint(built):
+    return built.half / SPRINT, Path(shutil.copytree(built.half / SPRINT, built.half / "Sprint-01-LedgerZeta"))
+
+
+def second_session(built):
+    first = (built.half / SECOND).parent
+    return first, Path(shutil.copytree(first, first.with_name("Session-02-Aside")))
+
+
+def second_task(built, name="QZX-S01-01-01-Opus-Zeta.md", text="**Agent:** Opus\n\n## Required Context\n"):
+    first = (built.half / FIRST).with_name("QZX-S01-01-01-Sonnet-ParseRows.md")
+    first.write_text("**Agent:** Sonnet\n\n## Required Context\n", encoding="utf-8")
+    second = first.with_name(name)
+    second.write_text(text, encoding="utf-8")
+    return first, second
+
+
+def list_in_manifest(built, first):
+    """A manifest in the folder where the handler keeps it, which lists what stands below `first`."""
+    place = built.out.parent / "Plan-Build" / built.out.name / f"QZX{'-META' if built.half != built.out else ''}-build-manifest.json"
+    place.parent.mkdir(parents=True, exist_ok=True)
+    rel = first.relative_to(built.half).as_posix()
+    place.write_text(json.dumps({"files": {rel if first.suffix else f"{rel}/a.md": "0"}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("meta", [False, True])
+@pytest.mark.parametrize("make", [second_sprint, second_session, second_task])
+def test_two_places_for_one_number_stop_each_reader_and_name_both(tmp_path, make, meta):
+    built = Built(tmp_path, meta)
+    first, second = make(built)
+    for known, other in ((None, None), (first, second), (second, first)):
+        if known:
+            list_in_manifest(built, known)
+        for read in (lambda: pf.spec_from_copies(built.out), lambda: pc.check_folders(built.half), lambda: pc.check_below(built.root)):
+            with pytest.raises(pc.DoubleFolder) as stop:
+                read()
+            said = str(stop.value)
+            assert str(first) in said and str(second) in said
+            assert f"{other} is not in the manifest. {WAY}" in said if known else "Nobody can tell here" in said
+    second.rename(tmp_path / "taken")  # the way out
+    assert pf.spec_from_copies(built.out) == built.spec
+    pc.check_below(built.root)
+
+
+def test_a_second_folder_counts_by_its_plan_files_and_not_by_its_copy(built):
+    _first, second = second_session(built)
+    next(second.glob("*-Fields.json")).unlink()
+    pc.check_folders(built.out)  # nothing of the session is left in it
+    (second / "Outputs").mkdir()
+    (second / "Outputs" / "QZX-S01-02-Summary.md").write_text("# Text\n", encoding="utf-8")
+    (second / "notes.md").write_text("# Text\n", encoding="utf-8")
+    (second / "QZX-S01-01-Recovery.md").write_text("# Text\n", encoding="utf-8")
+    pc.check_folders(built.out)
+    (second / "QZX-S01-02-Recovery.md").write_text("# Text\n", encoding="utf-8")
+    with pytest.raises(pc.DoubleFolder, match="Session-02-Aside"):
+        pc.check_folders(built.out)
+
+
+def test_a_plan_without_any_fields_copy_stays_as_it_is(built):
+    second_sprint(built)
+    second_session(built)
+    for path in built.out.rglob("*-Fields.json"):
+        path.with_name(path.name.replace("-Fields.json", "-Recovery.md")).write_text("# Text\n", encoding="utf-8")
+        path.unlink()
+    pc.check_folders(built.out)
+    assert pf.spec_from_copies(built.out) is None and pc.session_places(built.out) == {}
+
+
+@pytest.mark.parametrize(("name", "text", "counts"), [
+    ("QZX-S01-01-01-Opus-ParseRows.md", None, True), ("QZX-S01-01-01-Sonnet-Parse.md", None, True),
+    ("QZX-S01-01-01-Sonnet-Parse.md", "## Required Context\n\n**Agent:** Opus\n", True), ("QZX-S01-01-01-Sonnet-Parse.md", "# Task\r\n<!-- from: reads -->\r\n", True),
+    ("QZX-S01-01-01-Sonnet-Parse.md", "# Notes\n", False), ("QZX-S01-01-01-Sonnet-Parse.md", "", False), ("QZX-S01-01-01-Review-Notes.md", None, False),
+    ("QZX-S01-01-01-Sonnet-ParseRows (1).md", None, False), ("QZX-S01-01-01-Sonnet-ParseRows.bak.md", None, False), ("QZX-S01-01-01-Sonnet-ParseRows - Copy.md", None, False),
+    ("QZX-S01-01-03-Sonnet-Extra.md", None, False), ("QZX-S01-02-01-Sonnet-ParseRows.md", None, False), ("old-QZX-S01-01-01-Sonnet-ParseRows.md", None, False)])
+def test_which_file_is_a_second_task_file(built, name, text, counts):
+    _first, second = second_task(built, name, *([] if text is None else [text]))
+    if counts:
+        with pytest.raises(pc.DoubleFolder, match="task S01-01-01 has 2 files"):
+            pc.check_folders(built.out)
+    else:
+        pc.check_folders(built.out)
+    assert (second in pc.task_files(second.parent).get(1, [])) == counts
+
+
+def second_set(built):
+    """The files of an old abbreviation beside those of the new one, as `build --force` leaves them."""
+    found = []
+    for name, above in (("QZX-Master-Plan.md", 0), ("QZX-S01-Sprint-Plan.md", 1), ("QZX-S01-Sprint-Signoff.md", 1), ("QZX-S01-01-Orchestration.md", 2), ("QZX-S01-01-Recovery.md", 2),
+                        ("QZX-S01-01-01-Sonnet-ParseRows.md", 2), ("QZX-S01-01-Fields.json", 2)):
+        path = [built.half, built.half / SPRINT, (built.half / FIRST).parent][above] / name
+        if not path.exists():
+            path.write_text("**Agent:** Sonnet\n\n## Required Context\n", encoding="utf-8")
+        found.append((path, Path(shutil.copy2(path, path.with_name(name.replace("QZX", "ABC"))))))
+    return found
+
+
+def test_two_sets_of_files_in_one_folder_are_named_file_by_file(built, tmp_path):
+    """A note of another name, and a file in lower case, belong to no set."""
+    places = second_set(built)
+    (places[-1][0].with_name("notes-S01-01-Recovery.md")).write_text("# Text\n", encoding="utf-8")
+    for k, (new, old) in enumerate(places):
+        said = pc.double_at(built.out)
+        assert str(new) in said and str(old) in said, old.name
+        assert said.count(", and no command works beside both") == len(places) - k
+        assert said.count("it needs a name of another form") == sum("ParseRows" not in path.name for path, _old in places[k:])
+        assert ("a note needs a name" in said) == any("ParseRows" in path.name for path, _old in places[k:])
+        old.rename(tmp_path / f"taken-{k}")
+    assert pc.double_at(built.out) == "" and pf.spec_from_copies(built.out) == built.spec
+
+
+def test_two_sets_of_files_without_a_fields_copy_stay_as_they_are(built):
+    second_set(built)
+    for path in built.out.rglob("*-Fields.json"):
+        path.unlink()
+    assert pc.double_at(built.out) == ""
+
+
+def manifest(built, name, *rels):
+    place = built.out.parent / "Plan-Build" / built.out.name / f"{name}-build-manifest.json"
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.write_text(json.dumps({"files": dict.fromkeys(rels, "0")}), encoding="utf-8")
+    return place
+
+
+def test_each_half_of_a_plan_is_compared_with_its_own_manifest(tmp_path):
+    """The sprints at the root belong to another plan than the `Meta-` half beside them."""
+    built = Built(tmp_path, meta=True)
+    shutil.copytree(built.half / SPRINT, built.out / SPRINT)
+    _first, old = second_session(built)
+    new = (built.half / SECOND).parent
+    root = manifest(built, "QZX", *[path.relative_to(built.out).as_posix() for path in (built.out / SPRINT).rglob("*-Fields.json")], f"{SPRINT}/Session-02-Aside/a.md")
+    manifest(built, "QZX-META", SECOND)
+    for said in (pc.double_at(built.out), pc.double_at(built.out, manifest=root), pc.double_at(built.half), pc.double_at(new / "QZX-S01-02-Recovery.md")):
+        assert f"{old} is not in the manifest" in said and f"{new} is not in the manifest" not in said
+    _place, root_old = (built.out / SECOND).parent, Path(shutil.copytree((built.out / SECOND).parent, built.out / SPRINT / "Session-02-Zebra"))
+    assert f"{root_old} is not in the manifest" in pc.double_at(built.out, manifest=root)
+
+
+def test_two_manifests_for_one_plan_name_no_folder_as_old(built):
+    """A new abbreviation leaves the old manifest beside the new one."""
+    _first, _old = second_session(built)
+    manifest(built, "ABC", SECOND)
+    manifest(built, "QZX", f"{SPRINT}/Session-02-Aside/a.md")
+    assert "Nobody can tell here" in pc.double_at(built.out) and "is not in the manifest" not in pc.double_at(built.out)
 
 
 def test_a_folder_without_a_copy_does_not_hide_the_one_with_it(built):
@@ -426,3 +560,263 @@ def test_the_last_folder_with_a_copy_counts(places, chosen):
     notes = []
     assert pc.one_of(places, notes) == chosen and len(notes) == 1 and f"{chosen[2:]} counts" in notes[0]
     assert pc.one_of({chosen: False}, notes) == chosen and len(notes) == 1
+
+
+# ---- where the plan stands, and how somebody spells its path
+
+def moved_to(built, top):
+    """The whole project below another folder, and the folder of its plan."""
+    shutil.copytree(built.root, top / built.root.name)
+    return top / built.root.name / built.out.relative_to(built.root)
+
+
+@pytest.mark.parametrize("name", ["Sprint-42-fixes", "Sprint-42-fixes/Session-07-rows", "plain", "Sprint-1-x/Outputs/y"])
+@pytest.mark.parametrize("make", [None, second_sprint, second_session, second_task])
+def test_no_name_above_the_plan_changes_the_answer(built, tmp_path, name, make):
+    if make:
+        make(built)
+    plan = moved_to(built, tmp_path / name)
+    session = (plan / SECOND).parent
+    for path in (plan, plan / SPRINT, session, plan / SECOND, plan / "QZX-Master-Plan.md", plan.parent, tmp_path / name):
+        said = pc.double_at(path)
+        assert ("no command works beside both" in said) == (make is not None), path
+        assert said == "" or str(plan / SPRINT) in said
+
+
+def test_a_plan_folder_can_have_the_name_of_a_sprint(built):
+    _first, old = second_session(built)
+    plan = built.out.rename(built.out.with_name("Sprint-07-Ledger"))
+    for path in (plan, plan / SPRINT, plan / SECOND):
+        assert str(plan / old.relative_to(built.out)) in pc.double_at(path)
+
+
+@pytest.mark.skipif(os.path.normcase("A") == "A", reason="this system tells two spellings of one name apart")
+def test_a_path_in_another_letter_case_is_read_as_the_disk_spells_it(built):
+    first, old = second_session(built)
+    said = pc.double_at(first)
+    assert str(old) in said
+    for spell in (str.lower, str.upper, str.swapcase):
+        rel = spell(str(built.half.relative_to(built.root)))
+        for path in (built.root / rel, built.root / rel / spell(SPRINT), built.root / rel / spell(SPRINT) / spell(first.name), built.root / rel / spell(SECOND)):
+            assert pc.double_at(path) == said, path
+        with pytest.raises(pc.DoubleFolder) as stop:
+            pc.check_folders(built.root / rel)
+        assert str(stop.value) == said
+
+
+def test_a_path_from_the_working_folder_gives_the_answer_of_the_full_one(built, monkeypatch):
+    first, _old = second_session(built)
+    said = pc.double_at(built.out)
+    for folder, paths in ((built.root, [built.out.relative_to(built.root)]), (built.out, [".", SPRINT, SECOND]), (first, [".", "..", "../..", Path(SECOND).name])):
+        monkeypatch.chdir(folder)
+        for path in paths:
+            assert pc.double_at(path) == said, (folder, path)
+
+
+@pytest.mark.parametrize("has_master", [True, False])
+def test_a_plan_below_outputs_is_no_part_of_the_plan_around_it(built, has_master):
+    """A test fixture or a saved plan. It is checked when a path names it, and only then."""
+    fixture = (built.out / FIRST).parent / "Outputs" / "fixture"
+    shutil.copytree(built.out / SPRINT, fixture / SPRINT, ignore=shutil.ignore_patterns("Outputs"))
+    if has_master:
+        (fixture / "QZX-Master-Plan.md").write_text("# Fixture\n", encoding="utf-8")
+    shutil.copytree((fixture / SECOND).parent, fixture / SPRINT / "Session-02-Aside")
+    for path in (built.out, built.out / SPRINT, built.out / FIRST, fixture.parent.parent, built.out.parent, built.root):
+        assert pc.double_at(path) == "", path
+    pc.check_below(built.root)
+    for path in (fixture.parent, fixture, fixture / SPRINT, fixture / SECOND, (fixture / SECOND).parent):
+        assert str(fixture / SPRINT / "Session-02-Aside") in pc.double_at(path), path
+    _first, old = second_session(built)  # a double state of the plan itself still counts, also from its `Outputs/`
+    for path in (built.out, built.out / FIRST, fixture.parent, fixture.parent / "report.md", built.root):
+        said = pc.double_at(path)
+        assert str(old) in said and str(fixture) not in said, path
+
+
+def test_a_nested_plan_is_left_out_too(built):
+    nested = (built.out / FIRST).parent / "samples" / "one"
+    shutil.copytree(built.out / SPRINT, nested / SPRINT, ignore=shutil.ignore_patterns("samples"))
+    (nested / "ABC-Master-Plan.md").write_text("# Sample\n", encoding="utf-8")
+    (built.out / "QZX-Master-Plan.md").write_text("# Plan\n", encoding="utf-8")
+    shutil.copytree((nested / SECOND).parent, nested / SPRINT / "Session-02-Aside")
+    pc.check_below(built.root)
+    assert pc.double_at(built.out) == "" and "Session-02-Aside" in pc.double_at(nested)
+
+
+def family(built):
+    """{a name: the folder of a plan}: an outer plan with a half, two plans nested in it, and a fixture below `Outputs/`."""
+    sprint = built.out / SPRINT
+    plans = {"outer": built.out, "half": built.out / "Meta-QZX", "one": built.out / "Subplans" / "One", "two": (built.out / FIRST).parent / "samples" / "Two",
+             "fixture": (built.out / FIRST).parent / "Outputs" / "saved" / "Three"}
+    kept = built.root / "kept"
+    shutil.copytree(sprint, kept)
+    for name, plan in plans.items():
+        if name != "outer":
+            shutil.copytree(kept, plan / SPRINT)
+        (plan / f"{'QZX-META' if name == 'half' else 'QZX'}-Master-Plan.md").write_text("# Plan\n", encoding="utf-8")
+    shutil.rmtree(kept)
+    return plans
+
+
+@pytest.mark.parametrize("name", [None, "outer", "half", "one", "two", "fixture"])
+def test_each_folder_of_a_tree_asks_the_plan_that_holds_it_and_each_plan_below_it(built, name):
+    """The expected answer comes from the files that `files_below` gives, and from the folders above the path."""
+    plans = family(built)
+    old = ""
+    if name:
+        first = (plans[name] / SECOND).parent
+        old = str(shutil.copytree(first, first.with_name("Session-02-Aside")))
+    refused = set()
+    for path in (built.root, *(path for path in built.root.rglob("*") if path.is_dir() and ".git" not in path.parts)):
+        holder = next((above for above in (path, *path.parents) if above in plans.values()), None)
+        asked = {holder} | {file.parents[2] for file in sp.files_below(path, "*-Fields.json")}
+        if holder == plans["outer"]:
+            asked.add(plans["half"])  # the check of a plan asks its halves
+        said = pc.double_at(path)
+        assert bool(said) == (name is not None and plans[name] in asked), path
+        if said:
+            assert old in said, path
+            refused.add(path)
+    assert bool(refused) == (name is not None)
+    if name:
+        assert {plans[name], plans[name] / SPRINT, Path(old), plans[name].parent} <= refused
+        assert (plans["outer"] in refused) == (name in ("outer", "half"))
+
+
+def test_the_files_below_a_folder_leave_out_outputs_and_nested_plans_for_each_pattern(tmp_path):
+    plan, kept = tmp_path / "Plan", []
+    for rel, counts in (("ABC-Master-Plan.md", True), ("a/one.json", True), ("a/b/two.json", True), ("a/Outputs/three.json", False), ("a/nested/XYZ-Master-Plan.md", False),
+                        ("a/nested/b/four.json", False), ("Meta-ABC/ABC-META-Master-Plan.md", True), ("Meta-ABC/five.json", True)):
+        path = plan / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        kept += [path] if counts else []
+    assert sp.files_below(plan, "*.json") == sorted(path for path in kept if path.suffix == ".json")
+    assert sp.files_below(plan) == sp.collect_plan_files([plan]) == sorted(path for path in kept if path.suffix == ".md")
+    assert [path.name for path in sp.files_below(plan / "a" / "nested", "*.json")] == ["four.json"]
+
+
+# ---- each script that reads a plan folder
+
+SCRIPTS = Path(pc.__file__).parent
+SEARCHES = {"glob", "rglob", "iglob", "iterdir", "walk", "listdir", "scandir", "collect_plan_files", "markdown_files", "_on_disk"}
+PLAN_WORD_RE = re.compile(r"(?i)(?<!i)sprint|orchestration|recovery|master.plan|task.files?\b|fields\.json|session.(?:dir|folder)")
+# {the script: the call that stops it beside two folders or two files of one number}
+ASKS = {
+    "accept_runner_return": "double_at", "auto_run": "open_session_lines", "check_session_fill": "double_at", "closeout_session": "check_folders", "discovery_repairs": "double_at",
+    "dispatch_preflight": "double_at", "estimate_reconcile": "typed_sizes", "flag_subject_diff": "double_at", "lint_context_part": "double_at", "lint_execution_input": "double_at",
+    "lint_plan_strategy": "double_at", "lint_task_file_structure": "double_at", "lint_verification_gates": "double_at", "outputs_coverage": "double_at", "plan_add_sessions": "double_at",
+    "plan_build": "double_at", "plan_checks": "check_folders", "plan_copies": "check_folders", "plan_fields_command": "check_folders", "prompt_compare": "open_task",
+    "release_review": "double_at", "resolve_next_session": "check_folders", "scaffold_deviations": "spec_from_copies", "scaffold_plan": "double_at", "spawn_lists": "check_folders",
+    "token_saver_derived": "typed_sizes", "token_saver_scan": "check_below", "token_saver_typed": "check_folders",
+}
+# {the script, which has no command: the scripts that load it and ask first}
+BEHIND = {
+    "left_out_checks": ("lint_verification_gates", "plan_build"), "lint_execution_input_plan": ("lint_gate_checks_layers",),
+    **dict.fromkeys(("lint_gate_checks_census", "lint_gate_checks_commands", "lint_gate_checks_destructive", "lint_gate_checks_dispatch", "lint_gate_checks_layers", "lint_gate_checks_measure",
+                     "lint_gate_checks_ownset", "lint_gate_checks_plan", "lint_gate_checks_verify", "lint_gate_glob_tool"), ("lint_verification_gates",)),
+    **dict.fromkeys(("plan_built_checks", "plan_citation_checks", "plan_code_checks", "plan_name_checks", "plan_open_checks", "plan_path_checks", "plan_texts"), ("plan_checks",)),
+    "plan_build_checks": ("plan_build", "plan_add_sessions"), "plan_typed_build": ("plan_build", "plan_fields_command"), "plan_run_places": ("plan_fields_command",),
+    "plan_fields_write": ("plan_fields_command",), "plan_writeback": ("plan_fields_command",),
+    **dict.fromkeys(("plan_fields", "plan_price_rules", "plan_question_types", "plan_resolve_rules", "plan_settle"), ("plan_build", "plan_fields_command", "plan_checks", "spawn_lists")),
+    **dict.fromkeys(("render_guards", "render_links", "render_tables", "render_window", "scaffold_render"), ("plan_build", "plan_fields_command", "spawn_lists")),
+    "typed_surfaces": ("spawn_lists", "typed_targets"),
+}
+# {the script: why an old folder cannot mislead it}
+REASONS = {
+    **dict.fromkeys(("artifact_upgrade", "doctor_audits", "doctor_cli", "doctor_sweeps", "lessons_migration"), "It reads the installed files and the indexes, and no file of a sprint."),
+    **dict.fromkeys(("change_closeout", "check_identifier_leaks", "check_plan_plugin_paths", "check_section_citations"), "It names each hit by the path of its file. It adds nothing up and picks no session."),
+    "check_prior_sprint_outputs": "It takes each Outputs folder from the path in a row of the Master Plan, and searches for Master Plans only.",
+    "impact_search": "It searches the files of the project for a name, and prints each hit by its path.",
+    **dict.fromkeys(("parse_plans", "plan_preflight"), "It finds the plans by their Master Plan and goes into no sprint folder."),
+    "plan_register": "It refuses a plan folder that holds any file.",
+    "score_backlog": "It reads the backlog, and no plan folder.",
+}
+
+
+def _calls(tree):
+    return {getattr(node.func, "attr", getattr(node.func, "id", "")) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+
+
+def _words(tree):
+    """The names and the texts of a script, less its docstrings."""
+    docs = {id(node.body[0].value) for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body and isinstance(node.body[0], ast.Expr)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            yield node.value
+        elif isinstance(node, (ast.Name, ast.Attribute)):
+            yield node.id if isinstance(node, ast.Name) else node.attr
+
+
+@pytest.fixture(scope="module")
+def trees():
+    return {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in SCRIPTS.glob("*.py")}
+
+
+def test_the_list_names_each_script_that_searches_a_plan_folder(trees):
+    """A new script that reads plan folders comes into one of the three lists. Without its row this test fails."""
+    found = {name for name, tree in trees.items() if _calls(tree) & SEARCHES and any(map(PLAN_WORD_RE.search, _words(tree)))}
+    lists = [set(ASKS), set(BEHIND), set(REASONS)]
+    assert found - set().union(*lists) == set(), "these scripts search a plan folder and have no row"
+    assert set().union(*lists) - found == set(), "these rows name a script that searches no plan folder"
+    assert sum(map(len, lists)) == len(set().union(*lists))
+
+
+def test_each_row_of_the_list_holds(trees):
+    for name, call in ASKS.items():
+        assert call in _calls(trees[name]), f"{name} no longer calls {call}"
+    for name, loaders in BEHIND.items():
+        for loader in loaders:
+            seen, rest = set(), [loader]
+            while rest and name not in seen:
+                one = rest.pop()
+                if one in trees and one not in seen:
+                    seen.add(one)
+                    rest += [node.module for node in ast.walk(trees[one]) if isinstance(node, ast.ImportFrom) and node.module]
+                    rest += [alias.name for node in ast.walk(trees[one]) if isinstance(node, ast.Import) for alias in node.names]
+            assert name in seen, f"{loader} does not load {name}"
+
+
+# ---- each function that can receive `DoubleFolder`
+
+RAISERS = {"check_folders", "check_below", "spec_from_copies", "first_open_session", "scan_orchestrations", "open_task", "typed_sizes", "_refuse_double", "_sizes_behind"}
+CATCHES_RE = re.compile(r"DoubleFolder|ValueError|BROKEN|CloseoutRefusal|\bException\b")
+# {the function without a catch: the functions that catch the error for it}
+HANDED_ON = {
+    ("closeout_session", "_find_recovery"): [("closeout_session", "main")], ("plan_block_checks", "_compared"): [("plan_checks", "run_checks")],
+    ("plan_copies", "spec_from_copies"): [("plan_checks", "_open_warnings"), ("scaffold_deviations", "_halves"), ("spawn_prompt", "main")], ("plan_copies", "check_below"): [("plan_copies", "double_at"), ("token_saver_scan", "main")],
+    ("prompt_compare", "compare"): [("prompt_compare", "check_prompt")], ("resolve_next_session", "scan_orchestrations"): [("resolve_next_session", "main"), ("auto_run", "open_session_lines"), ("plan_chain", "last_sprint_failures")],
+    ("resolve_next_session", "resolve"): [("resolve_next_session", "main")], ("resolve_next_session", "first_open_session"): [("auto_run", "open_session_lines"), ("plan_chain", "last_sprint_failures")],
+    ("scaffold_deviations", "_half"): [("scaffold_deviations", "_halves")], ("spawn_lists", "_opened"): [("spawn_prompt", "main")], ("spawn_prompt", "_call"): [("spawn_prompt", "main")],
+    ("token_saver_typed", "__init__"): [("token_saver_typed", "_asked")], ("token_saver_typed", "_view"): [("token_saver_typed", "_asked")],
+    ("typed_targets", "_sizes_behind"): [("estimate_reconcile", "typed_copies"), ("token_saver_derived", "writeset_figures"), ("token_saver_derived", "_write_writeset")],
+}
+
+
+def _handlers(node):
+    return " ".join(ast.unparse(handler.type) if handler.type else "Exception" for handler in node.handlers)
+
+
+def _open_calls(tree):
+    """(the function, the call) of each call of `RAISERS` that stands in no `try` which catches the error."""
+    def walk(node, function, is_caught):
+        for child in ast.iter_child_nodes(node):
+            name, caught = function, is_caught
+            if isinstance(child, ast.FunctionDef):
+                name, caught = child.name, False
+            elif isinstance(node, ast.Try) and child in node.body:
+                caught = caught or bool(CATCHES_RE.search(_handlers(node)))
+            if isinstance(child, ast.Call) and not caught and getattr(child.func, "id", getattr(child.func, "attr", "")) in RAISERS:
+                yield name
+            yield from walk(child, name, caught)
+    return set(walk(tree, "", False))
+
+
+def test_each_function_that_can_receive_the_error_catches_it_or_has_a_row(trees):
+    found = {(name, function) for name, tree in trees.items() for function in _open_calls(tree)}
+    assert found - set(HANDED_ON) == set(), "these functions let the error through and have no row"
+    assert set(HANDED_ON) - found == set(), "these rows name a function that lets no error through"
+    for row in HANDED_ON.values():
+        for name, function in row:
+            body = next(node for node in ast.walk(trees[name]) if isinstance(node, ast.FunctionDef) and node.name == function)
+            assert any(CATCHES_RE.search(_handlers(node)) for node in ast.walk(body) if isinstance(node, ast.Try)), (name, function)

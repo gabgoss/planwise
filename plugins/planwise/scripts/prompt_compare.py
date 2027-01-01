@@ -4,6 +4,7 @@
 
 * **Without a fields copy of version 2, or without `--task`:** the open placeholders and the numbered constraints. The docstring of `dispatch_preflight.py` describes this check.
 * **With `--task` and a copy:** `compare(prompt, task_file, skeleton)` returns `(clauses, added, findings)`. It writes the prompt of the task again and compares the lines.
+  An Orchestration that lacks a numbered constraint of the template gets it from there, behind its own ones, so its prompt needs this constraint too.
 
 The comparison takes the ids of `--with` from the line `Dispatched with:` of the prompt and the number of `--dispatch` from its line `Dispatch:`. The Recovery file stands in the
 folder of the task, and the config above the task gives the project root. A path of the prompt that names the same place in another spelling counts as this place.
@@ -22,8 +23,9 @@ Blank lines, blanks at the end of a line and the kind of line end do not count. 
 The path of a program: two shells of one machine can print two paths for one program, or one of them finds none. So the comparison looks up no program. In a line `Programs:` it takes
 each path that ends in the name of the program. The path of a program that the command names with its folder has to be equal.
 
-`script_lines(task_file, root, recovery, prompt_lines)` returns the lines that the script writes for a blind task in the slots `environment`, `approval`, `first_dispatch` and `long_runs`, its lines with
+`script_lines(task_file, root, recovery, prompt_lines, findings=())` returns the lines that the script writes for a blind task in the slots `environment`, `approval`, `first_dispatch` and `long_runs`, its lines with
 the write list, the base commit or the census, and its `Dispatch:` lines. Here the path of a program has to be the one that this shell finds. The set is empty when the script cannot open the task.
+An approval repeats the words of the user, so a line of it that quotes one of the `findings` of an earlier task is left out.
 
 What it cannot see: whether the added lines contradict a clause, and which side is out of date. A Recovery file or a source file that changed behind the print of the prompt changes the
 expected text, such as a first Dispatch ID, which takes the first-spawn lines out of it.
@@ -314,7 +316,7 @@ def _options(lines, job):
     return ", ".join(dict.fromkeys(ids)) or "none", number, list(dict.fromkeys(findings))
 
 
-def compare(prompt: str, task_file: Path, skeleton: list[str] | None = None, addenda: list[str] = ()) -> tuple[int, int, list[str]]:
+def compare(prompt: str, task_file: Path, skeleton: list[str] | None = None, addenda: list[str] = (), template: list[str] | None = None) -> tuple[int, int, list[str]]:
     """(the number of clauses, the number of added lines, the findings) of a prompt against the fields of its task.
 
     `NoCopy` of `spawn_lists.py` says that the session has no copy of version 2. `OSError` and `ValueError` name an unreadable file.
@@ -342,15 +344,40 @@ def compare(prompt: str, task_file: Path, skeleton: list[str] | None = None, add
     except WrongOption as exc:  # a blind task runs alone
         findings.append(f"CHANGED Dispatched with: {str(exc).removeprefix('--with: ')}")
         call, own = _call_of(*places, "none", number, _any_path)
-    text, empty = prompt_text(call, skeleton or own)
+    wanted = _with_constraints(skeleton or own, template or [])
+    text, empty = prompt_text(call, wanted)
     findings += [f"EMPTY {name}: {reason}" for name, reason in empty]
     clauses, added, changed = compare_lines(text.splitlines(), lines)
-    tokens = dict.fromkeys([*brace_tokens(drop_inline_code(skeleton or own)), *addenda])
+    tokens = dict.fromkeys([*brace_tokens(drop_inline_code(wanted)), *addenda])
     told = tuple({finding.partition(":")[0] + ":" for finding in findings if finding.startswith("CHANGED ")})
     findings += [finding for finding in changed if not (told and finding.startswith(told))]
     # The added lines are free text, so only a placeholder of the skeleton or of the dispatch addenda counts there.
     findings += [line for token in _open_placeholders(added, tokens) if (line := f"PLACEHOLDER {token}") not in findings]
     return clauses, len(added), findings
+
+
+def _with_constraints(skeleton: list[str], template: list[str]) -> list[str]:
+    """The skeleton with each numbered constraint of the template that it lacks, behind its last constraint."""
+    flat = _SPACE_RE.sub(" ", "\n".join(skeleton))
+    lost = {number for number, text in canonical_items(template) if text not in flat}
+    if not lost:
+        return skeleton
+    heading, added, inside, is_lost = "", [], False, False
+    for line in template:
+        if line.startswith("## "):
+            inside = line.startswith("## HARD CONSTRAINTS")
+            heading = line if inside else heading
+        number = _NUMBERED_ITEM_RE.match(line)
+        is_lost = inside and (number[1] in lost if number else is_lost and line[:1].isspace() and bool(line.strip()))
+        added += [line] if is_lost else []
+    start = next((k for k, line in enumerate(skeleton) if line.startswith("## HARD CONSTRAINTS")), None)
+    if start is None:
+        # The script prints nothing from the resume clause on.
+        at = next((k for k, line in enumerate(skeleton) if line.startswith(("## SCOPE BOUNDARY", "Resume clause"))), len(skeleton))
+        return [*skeleton[:at], heading, *added, "", *skeleton[at:]]
+    end = next((k for k in range(start + 1, len(skeleton)) if skeleton[k].startswith("## ")), len(skeleton))
+    end = max((k + 1 for k in range(start, end) if _NUMBERED_ITEM_RE.match(skeleton[k]) or (k > start and skeleton[k][:1].isspace() and skeleton[k].strip())), default=start + 1)
+    return [*skeleton[:end], *added, *skeleton[end:]]
 
 
 def _recovery_of(job, session: str) -> Path:
@@ -362,8 +389,9 @@ def _recovery_of(job, session: str) -> Path:
     return found[0]
 
 
-def script_lines(task_file: Path, root: Path, recovery: Path | None, prompt_lines: list[str]) -> set[str]:
+def script_lines(task_file: Path, root: Path, recovery: Path | None, prompt_lines: list[str], findings=()) -> set[str]:
     """The lines of the script for a blind task that no other source of the blind check holds. The module docstring names them."""
+    from blind_values import quotes
     from spawn_prompt import WrongOption, _dispatch, prompt_text
     from typed_targets import _BROKEN
     if recovery is None:
@@ -378,7 +406,8 @@ def script_lines(task_file: Path, root: Path, recovery: Path | None, prompt_line
         return found  # no runner gets this text
     for line in ["{prompt:environment}", "{prompt:approval}", "{prompt:first_dispatch}", "{prompt:long_runs}", *(line for line in skeleton if re.search(r"\{prompt:(?:write_list|base|census)\}", line))]:
         try:  # a slot without a value takes its line out of the text
-            found |= {shown.strip() for shown in prompt_text(call, [line])[0].splitlines() if shown.strip()}
+            shown = {text.strip() for text in prompt_text(call, [line])[0].splitlines() if text.strip()}
+            found |= {text for text in shown if not quotes(text, findings)} if line == "{prompt:approval}" else shown
         except (OSError, ValueError, *_BROKEN):
             continue  # the script writes no such line today, so a line of the prompt stays a finding
     for number in count(1):
@@ -489,7 +518,7 @@ def _open_placeholders(lines: list[str], tokens) -> list[str]:
 
 
 
-def _check_task(prompt: str, args: argparse.Namespace, handler: Path, reference: Path) -> int | None:
+def _check_task(prompt: str, args: argparse.Namespace, orchestration: Path, handler: Path, reference: Path) -> int | None:
     """The report of the comparison with the fields, or None for a session without a copy of version 2."""
     from spawn_lists import NoCopy
     from typed_targets import _BROKEN
@@ -498,7 +527,7 @@ def _check_task(prompt: str, args: argparse.Namespace, handler: Path, reference:
         raise ValueError(f"no Spawn-Prompt Skeleton fence in {args.skeleton.as_posix()}")
     addenda = addendum_tokens(handler.read_text(encoding="utf-8-sig"), reference.read_text(encoding="utf-8-sig"))
     try:
-        clauses, added, findings = compare(prompt, args.task, skeleton, addenda)
+        clauses, added, findings = compare(prompt, args.task, skeleton, addenda, skeleton_fence(orchestration.read_text(encoding="utf-8-sig")))
     except NoCopy:
         return None
     except _BROKEN as exc:
@@ -518,7 +547,7 @@ def check_prompt(args: argparse.Namespace, orchestration: Path, handler: Path, r
             prompt = sys.stdin.buffer.read().decode("utf-8-sig")
         else:
             prompt = Path(args.prompt).read_text(encoding="utf-8-sig")
-        if args.task is not None and (code := _check_task(prompt, args, handler, reference)) is not None:
+        if args.task is not None and (code := _check_task(prompt, args, orchestration, handler, reference)) is not None:
             return code
         source, fence = prompt_skeleton(prompt, args.skeleton)
         template = skeleton_fence(orchestration.read_text(encoding="utf-8-sig"))

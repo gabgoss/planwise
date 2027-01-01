@@ -96,6 +96,7 @@ from install_check import (
 from item_frontmatter import read_item_frontmatter
 from item_shape import compute_item_shape
 from markdown_parser import normalize_id
+from plan_copies import DoubleFolder
 from resolve_next_session import first_open_session, is_complete
 
 MARKER_FORMAT = "PLANWISE AUTO RUN: run={run} seq={seq} phase={phase} state={state}"
@@ -782,6 +783,14 @@ def cap_edit_path(config: dict, state: dict, path: Path, dirty: list[str]) -> st
     return own if own in dirty and only_the_cap_changed(config, state, dirty_then) else None
 
 
+def open_session_lines(config: dict, master: Path) -> list[str]:
+    """`first_open_session`, with a stop for a plan that has two folders or two files for one number."""
+    try:
+        return first_open_session(master, Path(config["_project_root"]))
+    except DoubleFolder as exc:
+        raise AutoRunStop(STOP_PLAN_AWAITING_USER, str(exc)) from exc
+
+
 def require_master(config: dict, state: dict) -> Path:
     """The run's Master Plan; a missing file is a stop, never a finished plan."""
     master = project_path(config, state["plan"])
@@ -850,7 +859,10 @@ def cmd_init(args, config: dict) -> int:
                    f"(phase {state['phase']}); resume it with {resume_command(state)}")
         raise LoopExit(EXIT_USAGE, message, refusal=REFUSE_OPEN_RUN, run=state["run_id"],
                        state=state_text(path), resume=resume_command(state))
-    resolved = first_open_session(master, Path(config["_project_root"]))
+    try:
+        resolved = open_session_lines(config, master)
+    except AutoRunStop as stop:
+        raise LoopExit(EXIT_USAGE, f"{stop.literal}: {stop.detail}", refusal=stop.literal) from stop
     head = first_line(resolved)
     if head == "NEXT: none":
         raise LoopExit(EXIT_USAGE, f"{STOP_PLAN_COMPLETE}: {plan} has no open session", refusal=STOP_PLAN_COMPLETE)
@@ -1002,9 +1014,10 @@ def cmd_enter(args, config: dict) -> int:
             raise AutoRunStop(STOP_ITEM_CAP, f"{state['counters']['items_filed']} items filed, cap "
                                              f"{state['caps']['max_items']}")
         if resuming:
+            open_session_lines(config, project_path(config, state["plan"]))
             return resume_attempt(state, path, open_session, notes)
         master = require_master(config, state)
-        resolved = first_open_session(master, Path(config["_project_root"]))
+        resolved = open_session_lines(config, master)
         head = first_line(resolved)
         if head == "NEXT: none" or is_complete(master_status(master)):
             # A finished plan is the run's normal end, as in --boundary: phase done, exit 0.
@@ -1131,26 +1144,36 @@ def checkpointed_since_entry(state: dict, session: str) -> bool:
     return False
 
 
-def close_counted(state: dict, session: str) -> bool:
+def close_counted(state: dict, session: str, outcome: str) -> bool:
     """True when an earlier --boundary of the open attempt already counted its close.
 
-    A --boundary that stops on a failed loop start has already added the close to
-    `sessions_closed` or `incomplete` and recorded the items. Its stop row stays in the
-    history after a resuming --enter clears the stop record, so the retry counts the close once.
+    A --boundary that stops behind the counters has already added the close to
+    `sessions_closed` or `incomplete`. Its stop row stays in the history after a resuming
+    --enter clears the stop record, so the retry counts the close once.
+
+    An INCOMPLETE behind a counted INCOMPLETE is a second one: only --enter goes on from
+    those stops, so the session ran again. A failed loop start allows the retry itself.
     """
     opening = attempt_opening_row(state, session)
     if opening is None:
         return False
-    return any(row.get("event") == "stop:boundary"
-               and str(row.get("detail", "")).startswith(f"{STOP_LOOP_START_FAILED}: ")
-               for row in state["history"][opening + 1:])
+    last = next((str(row["detail"]) for row in reversed(state["history"][opening + 1:]) if _stop_counted(row)), None)
+    return last is not None and not (outcome == "INCOMPLETE" and last.endswith("(counted INCOMPLETE)")
+                                     and not last.startswith(f"{STOP_LOOP_START_FAILED}: "))
 
 
 _COUNTED_AS_RE = re.compile(r" \(counted (COMPLETE|INCOMPLETE)\)\Z")
 
 
+def _stop_counted(row: dict) -> bool:
+    """A --boundary stop row behind the counters. An older one with no counted outcome is known by its failed loop start only."""
+    detail = str(row.get("detail", ""))
+    return row.get("event") == "stop:boundary" and (
+        detail.startswith(f"{STOP_LOOP_START_FAILED}: ") or _COUNTED_AS_RE.search(detail) is not None)
+
+
 def counted_as(state: dict, session: str) -> str | None:
-    """The outcome the open attempt's last failed loop start counted, or None.
+    """The outcome that the last counted stop of the open attempt names, or None.
 
     The stop row's detail ends "(counted COMPLETE)" or "(counted INCOMPLETE)". A row written
     before the outcome was recorded has no such ending, and reads None: the retry then counts
@@ -1160,9 +1183,8 @@ def counted_as(state: dict, session: str) -> str | None:
     if opening is None:
         return None
     for row in reversed(state["history"][opening + 1:]):
-        detail = str(row.get("detail", ""))
-        if row.get("event") == "stop:boundary" and detail.startswith(f"{STOP_LOOP_START_FAILED}: "):
-            found = _COUNTED_AS_RE.search(detail)
+        if _stop_counted(row):
+            found = _COUNTED_AS_RE.search(str(row.get("detail", "")))
             return found.group(1) if found else None
     return None
 
@@ -1298,9 +1320,9 @@ def cmd_boundary(args, config: dict) -> int:
     retry = state["phase"] == "stopped" and (state.get("stop") or {}).get("reason") in BOUNDARY_RETRY_STOPS
     if not session or (state["phase"] != "run" and not retry):
         raise LoopExit(EXIT_USAGE, "--boundary needs an entered session in phase run: run --enter first")
-    # Only a failed loop start comes after the session and its items were counted. Read it from
-    # the attempt's history, not from the stop record, which a resuming --enter clears.
-    counted = close_counted(state, session)
+    # A stop can come after the session was counted. Read it from the attempt's history, not
+    # from the stop record, which a resuming --enter clears.
+    counted = close_counted(state, session, args.outcome)
     earlier = counted_as(state, session) if counted else None
     if retry:
         state["phase"], state["stop"], state["ended"] = "run", None, None
@@ -1308,6 +1330,7 @@ def cmd_boundary(args, config: dict) -> int:
     lines = [f"Closing session {session}: {state['current'].get('orchestration')}"]
     assumed: dict[str, list[str]] = {}
     not_assumed: dict[str, str] = {}
+    is_counted = False
 
     if args.outcome == "CHECKPOINT":
         record["attempts"] = max(0, record["attempts"] - 1)
@@ -1373,6 +1396,7 @@ def cmd_boundary(args, config: dict) -> int:
         if moved and earlier == "INCOMPLETE":
             record["incomplete"] = max(0, record["incomplete"] - 1)
         adds = 0 if counted and not moved else 1
+        is_counted = True  # from here to the end no stop leaves the close uncounted
         # The second INCOMPLETE stops before the session's items are recorded, so no
         # item the loop never ran can block every resume.
         if args.outcome != "COMPLETE":
@@ -1417,13 +1441,7 @@ def cmd_boundary(args, config: dict) -> int:
 
         loop_id = None
         if filed:
-            try:
-                loop_id, _loop_payload = start_loop(config, args, state, filed)
-            except AutoRunStop as stop:
-                # The stop row records the outcome this boundary counted, for the retry to read.
-                if stop.literal == STOP_LOOP_START_FAILED:
-                    stop.detail = f"{stop.detail} (counted {args.outcome})"
-                raise
+            loop_id, _loop_payload = start_loop(config, args, state, filed)
             if loop_id is None:
                 lines.append(f"Loop: {LOOP_NO_ELIGIBLE} The filed items stay open.")
         if loop_id:
@@ -1442,7 +1460,7 @@ def cmd_boundary(args, config: dict) -> int:
         else:
             master = require_master(config, state)
             status = master_status(master)
-            next_line = first_line(first_open_session(master, Path(config["_project_root"])))
+            next_line = first_line(open_session_lines(config, master))
             if is_complete(status) or next_line == "NEXT: none":
                 lines.append(end_plan_complete(state, "boundary"))
             elif awaits_user(status):
@@ -1453,6 +1471,8 @@ def cmd_boundary(args, config: dict) -> int:
                 lines.append(next_line)
         state["current"]["next"] = next_line
     except AutoRunStop as stop:
+        if is_counted:  # the stop row records the outcome this boundary counted, for the retry to read
+            stop.detail = f"{stop.detail} (counted {args.outcome})"
         return refuse(state, path, "boundary", stop)
 
     add_history(state, "boundary", f"{session} {args.outcome} filed {len(filed)} retired {len(retired)}")

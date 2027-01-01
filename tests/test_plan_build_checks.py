@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -428,6 +429,11 @@ def test_the_gate_reads_the_folder_of_a_renamed_sprint_and_not_the_old_one(tmp_p
     top = plan.out / "Meta-QZX" if kind == "meta" else plan.out
     assert "**Status:** READY_TO_EXECUTE" in next(top.glob("*-Master-Plan.md")).read_text(encoding="utf-8")
     body(plan, OPTION, name)
+    before = plan.tree()
+    code, lines = plan.run("build")  # the old folder stands before this run, so it writes nothing
+    assert code == 2 and "Sprint-01-LedgerCore is not in the manifest" in "".join(starts(lines, "REFUSED: "))
+    assert plan.tree() == before
+    (top / "Sprint-01-LedgerCore").rename(tmp_path / "taken")
     code, lines = plan.run("build")
     [line] = starts(lines, "  OPEN: ")
     assert code == 1 and f" planwise/Plans/OrchardLedger/{'Meta-QZX/' if kind == 'meta' else ''}Sprint-01-LedgerBase/Session-0" in line
@@ -444,6 +450,7 @@ def test_the_gate_reads_what_the_last_build_wrote_and_what_the_author_added(plan
     plan.run("build")
     written = set(pb.read_manifest(plan.manifest))
     assert (plan.out / folder).is_dir() and seen["names"] == written and not [name for name in written if name.startswith(folder)]
+    shutil.rmtree(plan.out / folder)
     plan.spec["sprints"][0]["name"] = "Ledgercore"  # Windows keeps the old spelling of the folder
     added = plan.out / "Sprint-01-Ledgercore/Session-02-Audit/Outputs/mine.bin"
     added.parent.mkdir(parents=True, exist_ok=True)

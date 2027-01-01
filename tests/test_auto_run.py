@@ -2675,5 +2675,181 @@ class LandTests(_AutoRunBase):
                 self.assertEqual(calls, ["push"] if expected == "landed" else [])
 
 
+# What the handler text asks for when a boundary follows one that stopped behind its counters:
+# {(the first outcome, the next one): (sessions_closed, incomplete, whether the run stops as INCOMPLETE twice)}.
+# A COMPLETE close counts once, a changed outcome takes the first count back, and a checkpoint counts nothing.
+BEHIND_A_STOP = {
+    ("COMPLETE", "COMPLETE"): (1, 0, False), ("COMPLETE", "INCOMPLETE"): (0, 1, False), ("COMPLETE", "CHECKPOINT"): (1, 0, False),
+    ("INCOMPLETE", "COMPLETE"): (1, 0, False), ("INCOMPLETE", "INCOMPLETE"): (0, 2, True), ("INCOMPLETE", "CHECKPOINT"): (0, 1, False),
+}
+# A failed loop start allows the retry itself, so the same outcome counts nothing more, with and without --enter.
+BEHIND_A_LOOP_START = {**BEHIND_A_STOP, ("INCOMPLETE", "INCOMPLETE"): (0, 1, False)}
+# A stop before the counters leaves the first close uncounted, and a checkpoint stops nowhere.
+UNCOUNTED = {"COMPLETE": (1, 0, False), "INCOMPLETE": (0, 1, False), "CHECKPOINT": (0, 0, False)}
+
+
+class DoubleFolderTests(_AutoRunBase):
+    """A renamed session leaves its old folder behind. A person has to clear this state, so the run stops."""
+
+    def old_folder(self, number: int = 1, typed: bool = True) -> tuple[Path, Path]:
+        """The folder of a session, and the old one, which stands last by name."""
+        first = self.p.orch(1, number).parent
+        if typed:
+            (first / f"DEM-S01-{number:02d}-Fields.json").write_text("{}", encoding="utf-8")
+        return first, Path(shutil.copytree(first, first.with_name(f"Session-{number:02d}-Zebra")))
+
+    def assert_names(self, text: str, places: tuple[Path, Path]):
+        for place in places:
+            self.assertIn(str(place.resolve()), text)
+
+    def test_init_creates_no_run(self):
+        self.p.two_session_plan()
+        places = self.old_folder()
+        code, lines, payload = self.p.auto("--init", "--plan", PLAN_ARG)
+        self.assertEqual((code, payload["refusal"], self.p.run_files()), (1, auto_run.STOP_PLAN_AWAITING_USER, []))
+        self.assert_names(lines[0], places)
+        shutil.rmtree(places[1])
+        self.assertIn(self.p.next_line(1, 1), self.p.auto("--init", "--plan", PLAN_ARG)[1])
+
+    def test_enter_stops_and_goes_on_without_the_old_folder(self):
+        for number in (1, 2):  # the next session, and a later one
+            with self.subTest(number=number):
+                self.p = self.new_project()
+                self.p.two_session_plan()
+                run = self.init(self.p)
+                places = self.old_folder(number)
+                result = self.p.auto("--enter", "--run", run)
+                self.assert_stopped(self.p, run, result, auto_run.STOP_PLAN_AWAITING_USER, "enter")
+                self.assert_names(result[1][0], places)
+                shutil.rmtree(places[1])
+                code, lines, _payload = self.p.auto("--enter", "--run", run)
+                self.assertEqual(code, 0)
+                self.assertTrue(any("Session-01-Work1" in line for line in lines), lines)
+
+    def test_a_resume_of_an_open_attempt_stops_too(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--stop", "--run", run, "--reason", auto_run.STOP_OTHER, "--detail", "x")[0], 0)
+        places = self.old_folder()
+        result = self.p.auto("--enter", "--run", run)
+        self.assert_stopped(self.p, run, result, auto_run.STOP_PLAN_AWAITING_USER, "enter")
+        shutil.rmtree(places[1])
+        self.assertEqual(self.p.auto("--enter", "--run", run)[2]["attempt"], 1)
+
+    def blocked_boundary(self, how: str):
+        """(a call that blocks the next boundary behind its counters, one that clears it, the stop)."""
+        later = self.p.orch(1, 2)
+        old = later.parent.with_name("Session-02-Zebra")
+        master = self.p.plan_dir / "DEM-Master-Plan.md"
+        return {
+            "double": (lambda: self.old_folder(2), lambda: shutil.rmtree(old), auto_run.STOP_PLAN_AWAITING_USER),
+            "awaiting": (lambda: self.p.master(status="IN_PROGRESS \u2014 awaiting the user"), lambda: self.p.master(status="IN_PROGRESS"), auto_run.STOP_PLAN_AWAITING_USER),
+            "unscaffolded": (lambda: (self.p.set_row(0, "\u2705 COMPLETE"), later.unlink()), lambda: self.p.orch(1, 2), auto_run.STOP_NEXT_UNSCAFFOLDED),
+            "no master": (lambda: master.rename(master.with_suffix(".away")), lambda: master.with_suffix(".away").rename(master), auto_run.STOP_MASTER_PLAN_MISSING),
+        }[how]
+
+    def next_boundary(self, run: str, outcome: str, expected: tuple[int, int, bool], *extra: str):
+        code, lines, payload = self.p.auto("--boundary", "--run", run, f"--outcome={outcome}", *extra)
+        state = self.p.state(run)
+        self.assertEqual((state["counters"]["sessions_closed"], state["sessions"][S1]["incomplete"], payload.get("stop") == auto_run.STOP_INCOMPLETE_TWICE), expected, lines)
+        self.assertEqual(code, 1 if expected[2] else 0, lines)
+
+    def test_each_pair_of_outcomes_behind_a_stop_counts_as_the_handler_says(self):
+        for how in ("double", "awaiting", "unscaffolded", "no master"):
+            for (first, second), expected in BEHIND_A_STOP.items():
+                with self.subTest(how=how, first=first, second=second):
+                    self.p = self.new_project()
+                    self.p.two_session_plan()
+                    run = self.start(self.p)
+                    block, clear, literal = self.blocked_boundary(how)
+                    block()
+                    result = self.p.auto("--boundary", "--run", run, f"--outcome={first}")
+                    self.assert_stopped(self.p, run, result, literal, "boundary")
+                    self.assertTrue(result[2]["error"].endswith(f" (counted {first})"))
+                    clear()
+                    self.assertEqual(self.p.auto("--boundary", "--run", run, f"--outcome={second}")[1][0], "--boundary needs an entered session in phase run: run --enter first")
+                    self.assertEqual(self.p.auto("--enter", "--run", run)[2]["attempt"], 1)
+                    self.next_boundary(run, second, expected)
+
+    def test_each_pair_of_outcomes_behind_a_failed_loop_start_or_an_uncounted_stop(self):
+        for how, literal in (("loop", auto_run.STOP_LOOP_START_FAILED), ("count", auto_run.STOP_COUNT_MISMATCH)):
+            for (first, second), behind in BEHIND_A_LOOP_START.items():
+                for with_enter in (False, True):
+                    with self.subTest(how=how, first=first, second=second, with_enter=with_enter):
+                        self.p = p = self.new_project()
+                        p.two_session_plan()
+                        run = self.start(p)
+                        p.file_item("003", S1)
+                        right = ("--candidates-file", str(p.candidates("one")))
+                        if how == "loop":
+                            p.index_path.unlink()
+                        self.assert_stopped(p, run, p.auto("--boundary", "--run", run, f"--outcome={first}", *(right if how == "loop" else ())), literal, "boundary")
+                        p.write_index()
+                        if with_enter:
+                            self.assertEqual(p.auto("--enter", "--run", run)[0], 0)
+                        self.next_boundary(run, second, behind if how == "loop" else UNCOUNTED[second], *right)
+
+    def test_a_checkpoint_between_two_closes_keeps_the_count(self):
+        """A checkpoint raises no stop, so the session goes on, and its next close counts as the one behind the stop."""
+        for second in ("COMPLETE", "INCOMPLETE", "CHECKPOINT"):
+            for first in (None, "COMPLETE", "INCOMPLETE"):
+                with self.subTest(first=first, second=second):
+                    self.p = self.new_project()
+                    self.p.two_session_plan()
+                    run = self.start(self.p)
+                    if first:
+                        block, clear, _literal = self.blocked_boundary("awaiting")
+                        block()
+                        self.assertEqual(self.p.auto("--boundary", "--run", run, f"--outcome={first}")[0], 1)
+                        clear()
+                        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+                    self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome=CHECKPOINT")[0], 0)
+                    self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+                    self.next_boundary(run, second, BEHIND_A_STOP[first, second] if first else UNCOUNTED[second])
+
+    def test_a_complete_close_counts_once_behind_two_stops(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        block, clear, _literal = self.blocked_boundary("awaiting")
+        for _time in range(2):
+            block()
+            self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome=COMPLETE")[0], 1)
+            clear()
+            self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.next_boundary(run, "COMPLETE", (1, 0, False))
+
+    def test_each_further_incomplete_attempt_stops_and_counts(self):
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome=INCOMPLETE")[0], 0)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        for count in (2, 3):
+            self.next_boundary(run, "INCOMPLETE", (0, count, True))
+            self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.next_boundary(run, "COMPLETE", (1, 2, False))
+
+    def test_an_older_stop_row_of_the_master_status_keeps_its_meaning(self):
+        """An older script named no outcome in this row, and the next boundary counted the close again."""
+        self.p.two_session_plan()
+        run = self.start(self.p)
+        block, clear, _literal = self.blocked_boundary("awaiting")
+        block()
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome=COMPLETE")[0], 1)
+        clear()
+        state = self.p.state(run)
+        for row in state["history"]:
+            row["detail"] = re.sub(r" \(counted [A-Z]+\)\Z", "", row["detail"])
+        self.p.state_path(run).write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(self.p.auto("--enter", "--run", run)[0], 0)
+        self.assertEqual(self.p.auto("--boundary", "--run", run, "--outcome=COMPLETE")[0], 0)
+        self.assertEqual(self.p.state(run)["counters"]["sessions_closed"], 2)
+
+    def test_a_plan_without_a_fields_copy_runs_as_before(self):
+        self.p.two_session_plan()
+        self.old_folder(typed=False)
+        run = self.start(self.p)
+        self.assertIn("Session-01-Zebra", self.p.state(run)["current"]["orchestration"])
+
+
 if __name__ == "__main__":
     unittest.main()

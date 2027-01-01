@@ -382,6 +382,7 @@ from plan_answer_rules import (  # noqa: F401  -- offered to the callers of this
     _without_answers,
     store_answers,
 )
+from plan_copies import double_at
 from plan_fields_command import cmd_fields, render_typed, typed_lint
 from plan_owed import missing_key
 from read_limits import READ_TOKEN_WARN, estimate_file_tokens, estimate_tokens
@@ -1234,9 +1235,9 @@ SCHEMA_2 = {
 SCHEMA = {1: SCHEMA_1, 2: SCHEMA_2}
 # The keys that the build computes and nobody types, by the kind of object of version 2. `derive` writes them, `load` of
 # `plan_fields.py` refuses one that somebody typed, and `_keys` accepts them. `because` holds the reason of each typed value
-# that differs from the computed one, by its key.
+# that differs from the computed one, by its key. `typed_growth` holds what the author typed where the build computed a size.
 COMPUTED = {"check": ("kind", "because"), "take": ("cause", "because"), "change": ("because",), "part": ("because",),
-            "item": ("because",), "dependency": ("because",), "case": ("because",)}
+            "item": ("because",), "dependency": ("because",), "case": ("because",), "output": ("typed_growth",)}
 # The ids of the questions in the clauses of version 2. `plan_questions.QUESTIONS` holds a condition for some of them.
 READER_IDS = {clause.partition(":")[2] for keys in SCHEMA_2.values() for _form_of, *clauses in keys.values()
               for clause in clauses if isinstance(clause, str) and clause.startswith("asked:")}
@@ -2267,6 +2268,31 @@ def _lint_words(fact, where, errors, judged):
             holder[code] = word
 
 
+GATE_ID_RE = re.compile(r"(?=[^0-9]*[0-9])[A-Za-z][A-Za-z0-9_-]*")
+
+
+def gate_id_fault(name, up):
+    """Why rows that do not speak of a gate would hold its id, or "" for a right id.
+
+    A row of the Recovery file that names a gate stops the task behind it. So the id of a gate in front of an effect is no plain word, and an id with a digit stands in no name of the plan. A gate stands in front of
+    an effect that names it, and of each effect that needs an approval in its task and in a later one. Another id without a digit is free, such as the two of a Discovery plan. `up` holds the plan, the sprint and the session."""
+    from spawn_approval import _is_like, _needs_approval
+    tasks = _rows(up["session"], "tasks")
+    before = {str(gate.get("before")).strip() for gate in _rows(up["session"], "gates") if str(gate.get("id")).strip() == name}
+    at = next((k for k, task in enumerate(tasks) if _numbered_id(up, task) in before), len(tasks))
+    opens = any(str(effect.get("approval") or "").strip() == name or (k >= at and _needs_approval(effect)) for k, task in enumerate(tasks) for effect in _rows(task, "effects"))
+    if not opens and not re.search(r"[0-9]", name):
+        return ""
+    fix = "Rename the gate, also in each `approval` and `settled_by` that names it"
+    if opens and not GATE_ID_RE.fullmatch(name):
+        return f"the id of a gate in front of an effect begins with a letter, holds at least one digit, and else only letters, digits, `-` and `_`, such as `G1`. {fix}"
+    rows = [({**up, "sprint": sprint, "session": session}, session) for sprint in _rows(up["plan"], "sprints") for session in _rows(sprint, "sessions")]
+    named = [up["plan"].get("abbrev"), up["plan"].get("plan_name"), *(repo.get("path") for repo in _rows(up.get("config") or {}, "repos")), *(sprint.get("name") for sprint in _rows(up["plan"], "sprints"))]
+    named += [text for around, session in rows for text in (session.get("name"), *(text for task in _rows(session, "tasks") for text in (task.get("name"), task.get("title"), _numbered_id(around, task))))]
+    held = next((text for text in named if _is_text(text) and _is_like(text, name)), None)
+    return f"the name {_quoted(held)} of the plan holds this id as a word, so a row about it would read as an answer of the user. {fix}, to an id such as `{name}-go7`" if held else ""
+
+
 def _lint_gates(session, where, errors, up):
     """The user gates of one version 2 session: what each one blocks, and the answers it takes.
 
@@ -2291,6 +2317,8 @@ def _lint_gates(session, where, errors, up):
 
     for at, gate in _located(session, "gates", where):
         before, hands = gate.get("before"), gate.get("hands")
+        if _is_text(gate.get("id")) and (fault := gate_id_fault(gate["id"].strip(), {**up, "session": session})):
+            errors.append(f"{at}: 'id' is {_quoted(gate['id'])}, and {fault}")
         if _is_text(before) and before not in ("session end", *ids):
             errors.append(f"{at}: 'before' must be a task id of this session or `session end`, got {json.dumps(before, ensure_ascii=False)}")
         answers = []
@@ -5389,6 +5417,12 @@ def check_text(text, patterns, catch_all):
     return count, strays
 
 
+def files_below(folder, pattern="*.md"):
+    """The files below a folder that match `pattern`, without `Outputs/` and every plan nested in another plan's folder."""
+    found = {f for one in ("*.md", pattern) for f in folder.rglob(one) if "Outputs" not in f.relative_to(folder).parts}
+    return [f for f in _outside_nested_plans(sorted(found)) if f.match(pattern)]
+
+
 def collect_plan_files(paths):
     """Each file path as given, and the `*.md` files of each folder.
 
@@ -5397,8 +5431,7 @@ def collect_plan_files(paths):
     files = []
     for p in map(Path, paths):
         if p.is_dir():
-            files.extend(_outside_nested_plans(
-                [f for f in sorted(p.rglob("*.md")) if "Outputs" not in f.relative_to(p).parts]))
+            files.extend(files_below(p))
         else:
             files.append(p)
     return files
@@ -5552,6 +5585,9 @@ def cmd_check(args):
     if missing:
         print(f"ERROR: no such path: {', '.join(missing)}")
         return 2
+    if said := double_at(*args.paths):
+        print(f"ERROR: {said}")
+        return 2
     results = check_headings(args.paths, args.templates)
     total = 0
     for r in results:
@@ -5569,6 +5605,9 @@ def cmd_scope_line(args):
     missing = [p for p in args.paths if not Path(p).exists()]
     if missing:
         print(f"ERROR: no such path: {', '.join(missing)}")
+        return 2
+    if said := double_at(*args.paths):
+        print(f"ERROR: {said}")
         return 2
     results = check_scope_lines(args.paths)
     misses = 0
@@ -5589,6 +5628,9 @@ def cmd_writeback(args):
     if len(masters) != 1:
         print(f"REFUSED: {args.dir} holds {len(masters)} Master Plan files at its top level. "
               "Fix: pass the plan folder that holds exactly one.")
+        return 2
+    if said := double_at(root):
+        print(f"REFUSED: {said}. No file was written.")
         return 2
     halves = {p.parent for p in found if PLAN_MASTER_RE.match(p.name)}  # the root and its own Exec- or Meta- half
     changed, notes, findings, sprints = {}, [], [], 0

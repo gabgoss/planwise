@@ -9,7 +9,7 @@ Two tasks that share a thing need an order, and the earlier one in the plan is t
 * fact: the task cites a value that the producer makes or moves.
 * caller: the task adds the call of a new name, or writes the file that `wired_at` names for it, or wires its own new name into a file of the producer.
 * import: the task uses a test or a module that reads a file which the producer edits, by `readers` of `impact_search.py`.
-* number: both take the next number of one series.
+* number: both take the next number of one series. `collides` of `typed_targets.py` compares all takes, as it does for the overlap at dispatch.
 * tree: the task runs over the whole tree, and the producer writes into it.
 * closes: the task closes a backlog item, and the producer covers an item with this source. Only here can the producer stand later in the plan.
   The task closes it by a move into the archive, a deletion, a closed status in the status field of the item file, or one in the status cell
@@ -66,6 +66,8 @@ from plan_moving_rules import (
     _looks,
     _touches,
 )
+from typed_targets import collides
+from typed_targets import takes_of as _takes
 
 Cause = namedtuple("Cause", "task kind text")
 STATE = ("file", "check", "write", "fact", "caller", "import", "number", "tree", "closes")
@@ -501,17 +503,15 @@ def _proofs(spec, tasks):
     return found
 
 
-def _takes(up):
-    """{(kind, name in one spelling): the name as typed} of the shared things of a task."""
-    import scaffold_plan as sp
-    return {(take["kind"], " ".join(_plain(take["name"], up).split()).lower()): " ".join(take["name"].split())
-            for take in sp._rows(up["task"], "takes") if sp._is_text(take.get("kind")) and sp._is_text(take.get("name"))}
-
-
 def _trees(takes):
-    """The top folder of each tree that a task runs over."""
-    forms = [TREE_RE.fullmatch(name) for (kind, _key), name in takes.items() if kind == "whole tree run"]
+    """The top folder of each tree that a task runs over. `takes` holds each `Take` of the task."""
+    forms = [TREE_RE.fullmatch(take.name) for take in takes if take.kind == "whole tree run"]
     return [form[1].strip().rstrip("/") if form and form[1] else "." for form in forms]
+
+
+def _runs_over(takes):
+    """A `Use` for each tree that a task runs over."""
+    return [Use(_whole(posixpath.normpath(tree)), tree) for tree in _trees(takes)]
 
 
 def causes_of(spec, tasks, root, config=None, *, imports=True):
@@ -571,14 +571,17 @@ def _causes(spec, tasks, rows, root, config, imports):
             for other, out in others:
                 if _touches(_whole(posixpath.normpath(tree)), out.write, root):
                     pair(name, other, "tree", "runs over the whole tree", "writes into the tree that the other task runs over first")
-        for kind, key in takes[name].keys() - {row for row in takes[name] if row[0] == "whole tree run"}:
-            for other, held in takes.items():
-                if (kind, key) in held and order[other] < order[name]:
-                    add(name, other, "number" if kind == "number" else "name", f"takes the {kind} {held[kind, key]} too")
+        for mine, typed in takes[name].items():
+            for other in (other for other in takes if order[other] < order[name]):
+                for theirs, spelled in takes[other].items():
+                    if collides(mine, theirs):
+                        is_one = (mine.kind, mine.place) == (theirs.kind, theirs.place)
+                        told = f"the {theirs.kind} {spelled} too" if is_one else f"the {mine.kind} {typed}, and the other one the {theirs.kind} {spelled}"
+                        add(name, other, "number" if mine.kind == "number" else "name", f"takes {told}")
 
     around = [up for _name, up in rows]
     writes, moving = [out.write for held in writers.values() for out in held], {}
-    writes += [Write(name, key[1], "number") for name, held in takes.items() for key in held if key[0] == "number"]
+    writes += [Write(name, take.name.lower(), "number") for name, held in takes.items() for take in held if take.kind == "number"]
     for name, up in rows:
         worked = _facts_of({key: value for key, value in up["task"].items() if key not in ("criteria", "claims")}, up)
         for fact, row in _facts_of(up["task"], up).items():
@@ -590,7 +593,7 @@ def _causes(spec, tasks, rows, root, config, imports):
             if fact not in moving:
                 looks = [Use(look, "") for look in _looks(row["command"], row, {**up, "task": {}})] if sp._is_text(row.get("command")) else []
                 moving[fact] = [other for other in _value_movers(row, f"fact:{fact}", None, around, writes, root)
-                                if any(kind == "number" for kind, _name in takes.get(other, ())) or any(_shares(look, out, root) for look in looks for out in writers[other])]
+                                if any(take.kind == "number" for take in takes.get(other, ())) or any(_shares(look, out, root) for look in looks for out in writers[other])]
             for other in moving[fact]:
                 if order[other] < order[name]:
                     add(name, other, kind, f"cites the fact {fact}, which that task moves")

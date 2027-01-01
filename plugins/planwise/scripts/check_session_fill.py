@@ -34,6 +34,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from plan_copies import double_at
 from scaffold_plan import (
     FILL,
     collect_plan_files,
@@ -149,6 +150,10 @@ def main(argv=None):
     missing = [p for p in args.paths if not Path(p).exists()]
     if missing:
         print(f"ERROR: no such path: {', '.join(missing)}")
+        return 2
+
+    if said := double_at(*args.paths):
+        print(f"ERROR: {said}")
         return 2
 
     checked, unfilled, sprints = 0, 0, []

@@ -100,15 +100,22 @@ def _new_file_bytes(spec, up, task):
     # The search for rules is the slow condition, and its answer stands in `pasted`.
     holds = {name for name in _template_blocks()[1] if (pasted if name == "rules has any" else CONDITIONS[name](scope))}
     omitted = {block_name(row["name"]): f"{OMITTED}{row['name']}: {row.get('reason')} -->" for row in sp._rows(task, "omit_sections") if sp._is_text(row.get("name"))}
-    fields = json.dumps({key: value for key, value in task.items() if key != "because"}, ensure_ascii=False, default=str)
+    # The build adds `typed_growth` to an output, and the task file does not print it.
+    outputs = {"outputs": [{key: value for key, value in out.items() if key != "typed_growth"} for out in sp._rows(task, "outputs")]} if "outputs" in task else {}
+    fields = json.dumps({**{key: value for key, value in task.items() if key != "because"}, **outputs}, ensure_ascii=False, default=str)
     # Most fields stand there twice: a check in front of the work and behind it, a file as a read and in its step.
     return _kept_bytes(frozenset(holds), tuple(sp._spec_strings(task.get("optional_sections"))), tuple(omitted.items())) + 2 * len(fields.encode("utf-8")) + pasted
 
 
-def _task_file_bytes(spec, up, task):
+def task_files(up, task):
+    """The files of a task on the disk. Those of a Meta plan leave the word `-META` of the id out."""
     import scaffold_plan as sp
-    folder = up["folder"]
-    found = sorted(folder.glob(f"{sp._numbered_id(up, task)}-*.md")) if folder and folder.is_dir() else []
+    folder, name = up["folder"], sp._numbered_id(up, task).replace("-META-", "-")
+    return sorted(folder.glob(f"{name}-*.md")) if folder and folder.is_dir() else []
+
+
+def _task_file_bytes(spec, up, task):
+    found = task_files(up, task)
     return found[0].stat().st_size if found else _new_file_bytes(spec, up, task)
 
 
@@ -362,13 +369,23 @@ def _number_of(fact):
     return len(value) if isinstance(value, list) else value if is_int(value) else int(form[0]) if form else None
 
 
+def _size_now(name, up, root):
+    """The bytes of a file. The kept sizes of a walk count before the disk, because a write-back holds there the texts that it is about to write."""
+    kept = up["measured"].get("sizes")
+    if not kept:
+        return (root / name).stat().st_size
+    if name not in kept.found:
+        kept.found[name] = [_disk_size(root / name)]
+    return kept.found[name][0][0]
+
+
 def _picked(folder, endings, fact, up, root, config, agent):
     """(bytes, tokens) of the files that a query picks from a folder."""
     import scaffold_plan as sp
     key = sp._file_key(folder, up)
     names = [name for name in _all_files(up, root, config) if (key == "." or sp._below(name, key)) and sp.path_kind(name) != "media" and (root / name).is_file()
              and (not endings or has_ending(name, endings))]
-    number, sizes = _number_of(fact), [(root / name).stat().st_size for name in names]
+    number, sizes = _number_of(fact), [_size_now(name, up, root) for name in names]
     whole = sum(sizes), sum(_tokens(size, name, agent) for size, name in zip(sizes, names, strict=True))
     return whole if number is None or not names else tuple(round(number * part / len(names)) for part in whole)
 

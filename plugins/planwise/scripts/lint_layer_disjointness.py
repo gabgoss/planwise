@@ -15,7 +15,8 @@ its own. Two paths meet when equal or when one ends with the other on a
 path-component boundary, or when one is a folder that holds the other
 (``dispatch_preflight.shared_writes``). A member with a fields copy beside it has
 typed targets: two sections of one file are disjoint, and two members that take
-one number series, port or other shared thing are not.
+one number series, port or other shared thing are not. Neither is a member that
+writes into the tree over which another one runs.
 
 The other three rules enforce the section "A Shared Precondition Belongs to
 the Orchestrator" (§1.31), held in the part of the delegated discipline that

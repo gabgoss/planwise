@@ -67,6 +67,7 @@ from pathlib import Path
 
 from dispatch_preflight import output_paths
 from markdown_parser import split_row_cells
+from plan_copies import double_at
 
 _TASK_ID_RE = re.compile(r"^\s*\*\*Task ID:\*\*\s*`?([A-Za-z0-9-]+)-(\d+)`?\s*$")
 _SEPARATOR_RE = re.compile(r"^:?-{3,}:?\Z")
@@ -256,6 +257,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    if said := double_at(args.task):
+        print(f"accept_runner_return: {said}", file=sys.stderr)
+        return 2
     try:
         misses = check(args)
     except UsageError as exc:

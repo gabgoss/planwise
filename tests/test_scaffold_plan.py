@@ -2298,6 +2298,49 @@ def test_a_gate_without_a_typed_no_or_yes_is_refused():
     _only(_gate_errors(outcomes=_answers(refuse="no stop")), f"{lacks}yes`")
 
 
+def _id_errors(name, approval=None, before="QZX-S01-01-02", at=1, kind="outside write", **changes):
+    """The errors about the id of a gate. An effect stands in the task `at` of the session and names this gate, or the one of `approval`."""
+    spec = _with_gate(id=name, before=before)
+    session = spec["sprints"][0]["sessions"][0]
+    if at is not None:
+        session["tasks"][at]["effects"] = [{"step": 1, "kind": kind, "target": "the page", "approval": name if approval is None else approval, "cost_expected": "none"}]
+    for path, value in changes.items():
+        {"plan": spec, "sprint": spec["sprints"][0], "session": session, "task": session["tasks"][0]}[path].update(value)
+    return [error for error in sp.lint_spec(spec, TEMPLATES) if "'id' is" in error]
+
+
+WORDS_AS_IDS = ("commit", "push", "task", "approve-press", "approaches", "ratification", "the gate")
+
+
+@pytest.mark.parametrize(("name", "is_right"), [*((name, True) for name in ("G1", "g1", "A10", "press-2", "Press_2b", "G-1", "x0_")),
+                                                *((name, False) for name in (*WORDS_AS_IDS, "1G", "-G1", "_G1", "G 1", "G1|a", "G1.", "G\u0661", "\u00c91", "the 2"))])
+def test_the_id_of_a_gate_in_front_of_an_effect_is_no_plain_word(name, is_right):
+    """The effect names the gate, or it stands behind it: in the task of the gate, or in a later one."""
+    for more in ({}, {"before": "session end"}, {"approval": "G7"}, {"approval": "G7", "before": "QZX-S01-01-01"}, {"approval": "G7", "before": "QZX-S01-01-01", "at": 0}, {"approval": "G7", "kind": "paid"}):
+        found = _id_errors(name, **more)
+        assert len(found) == (0 if is_right else 1), more
+        assert all(error.startswith(f"{GATE_AT}: 'id' is {json.dumps(name, ensure_ascii=False)}") and "at least one digit" in error and "`G1`" in error for error in found)
+
+
+@pytest.mark.parametrize("name", WORDS_AS_IDS)
+def test_the_id_of_another_gate_can_be_a_plain_word(name):
+    """No effect that needs an approval stands behind the gate: the session has none, only one of an earlier task, one that opens nothing, or the gate holds the end of the session."""
+    for more in ({"at": None}, {"at": None, "before": "session end"}, {"approval": "G7", "at": 0}, {"approval": "G7", "kind": "settings"}, {"approval": "G7", "before": "session end"}):
+        assert _id_errors(name, **more) == [], more
+
+
+@pytest.mark.parametrize(("name", "changes"), [
+    ("Press1", {"task": {"name": "Press1"}}), ("press-1", {"task": {"title": "Start Press1, and wait"}}), ("P2", {"session": {"name": "P2"}}), ("P2", {"session": {"name": "P-2"}}), ("L3", {"sprint": {"name": "L3"}}),
+    ("B4", {"plan": {"plan_name": "B4"}}), ("S01", {}), ("QZX-S01", {})])
+def test_the_id_of_a_gate_stands_in_no_name_of_the_plan(name, changes):
+    """Also for a gate that no effect names, and in a session without an effect."""
+    for more in ({}, {"approval": "G7"}, {"at": None}, {"at": None, "before": "session end"}):
+        found = _id_errors(name, **more, **changes)
+        assert len(found) == 1 and "holds this id as a word" in found[0] and "Rename the gate" in found[0], more
+        way_out = re.search(r"to an id such as `([^`]+)`", found[0])[1]
+        assert _id_errors(way_out, **more, **changes) == []
+
+
 def test_a_typed_no_answer_is_no_refusal_and_changes_its_then_only():
     silent = {"value": "no answer", "allows": "no", "then": "stop, and ask again after a day"}
     assert _gate_errors(outcomes=[*GATE["outcomes"], silent]) == []

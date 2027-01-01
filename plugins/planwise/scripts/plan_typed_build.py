@@ -22,9 +22,11 @@
 * `version_errors(spec, manifest)`: the errors of a spec that gives no version. `manifest` is the path of the build manifest. A plan with a
   manifest needs no version, and each of its new sessions needs one.
 * `record_changes(state, bodies_dir)`: appends each value that differs from the last fields copies to `<ABBREV>-value-changes.jsonl`, calls
-  `keep_answers`, and returns the errors. The build calls it as its last step before the write, so a refused build records nothing.
+  `keep_answers`, and returns the errors. When the answers cannot be written, the record goes back to its old length. The build calls it as its last step
+  before the write, so a refused build records nothing.
 * `keep_answers(state, bodies_dir)`: writes `<ABBREV>-answers.jsonl`, one line for each answer of version 2, and returns the errors. A line
   is found again by its question, what it is about, and `names`: the names of the sprint, the session and the task that hold the answer.
+  Among sessions with one name the place of the line decides.
 * `place_to_keep(out, spec, root)`: the plan folder `out` as the manifest keeps it, relative to the project root, or None for a plan without
   a session of version 2. `read_place(manifest)` gives this text back, or None.
 * `with_logs(files, state, out, date=None)`: the tree with the change log and the dates of its last texts, behind the bodies and the write-backs.
@@ -126,10 +128,23 @@ def last_copies(plan_dir, spec, manifest, notes):
 def record_changes(state, bodies_dir):
     """Append each changed value to the record in the bodies folder, and return the errors."""
     from plan_record_rules import _keep_changes
-    errors = []
+    errors, folder = [], Path(bodies_dir)
+    record = folder / f"{(state.get('fields') or {}).get('abbrev')}-value-changes.jsonl"
+    try:
+        size = record.stat().st_size if record.is_file() else None
+    except OSError as exc:
+        return [f"{record.name}: cannot read this file: {exc}"]
     if state.get("copies"):
-        _keep_changes(state["typed"], state["copies"], Path(bodies_dir), errors)
-    return errors or keep_answers(state, bodies_dir)
+        _keep_changes(state["typed"], state["copies"], folder, errors)
+    if not errors and (errors := keep_answers(state, bodies_dir)) and record.is_file() and record.stat().st_size != size:
+        try:  # a refused call leaves the record as it was
+            if size is None:
+                record.unlink()
+            else:
+                os.truncate(record, size)
+        except OSError as exc:
+            errors.append(f"{record.name}: this file already holds the changed values of this call, and they cannot be taken out: {exc}")
+    return errors
 
 
 def version_errors(spec, manifest):
@@ -473,19 +488,27 @@ def _answers_of(fields, typed, folder, root, config, copies=(), *, only=None, go
         elif not hit and (unit := sp.UNIT_RE.fullmatch(answer["about"].strip())):
             files[k] = unit["path"]
     session_at = {tuple(map(int, re.findall(r"\d+", at))): name for at, name, _session in _sessions(typed)}
-    session_named = {tuple(_names_at(typed, sp._place_of(at, ()))): name for at, name, _session in _sessions(typed)}
+    session_named = {}  # two sessions of one sprint can have the same names
+    for at, name, _session in _sessions(typed):
+        session_named.setdefault(tuple(_names_at(typed, sp._place_of(at, ()))), []).append(name)
+
+    def session_of(row):
+        """The session of a stored answer: the one with its names. Among several ones, and without names, its place decides."""
+        same, here = session_named.get(tuple(row["names"][:2]), []), session_at.get(_numbers(row)[:2])
+        return here if row["names"] == [None] or here in same else next(iter(same), None)
 
     def stays(name):
         """This call neither compares nor writes the answers of a session, or of the plan for None."""
         return name in gone or (name is None and bool(gone)) or (only is not None and name not in only)
 
     errors, former, kept = [], {}, []
-    for k, line in enumerate((held or b"").decode("utf-8", errors="replace").split("\n") if rows or only is not None or gone else (), 1):
+    for k, data in enumerate((held or b"").split(b"\n") if rows or only is not None or gone else (), 1):
         try:
+            line = data.decode("utf-8")  # a line with a broken byte is refused, because nobody knows what stood there
             old = json.loads(line) if line.strip() else None
             if old is not None and "names" not in old:  # an older build kept the place alone
                 old["names"] = there.get(_holder(old), [None])
-            if old is not None and stays(session_named.get(tuple(old["names"][:2])) if old["names"] != [None] else session_at.get(_numbers(old)[:2])):
+            if old is not None and stays(session_of(old)):
                 kept.append((_numbers(old), line))
             elif old is not None:
                 former.setdefault(_known_by(old), []).append((old["answer"], old["reason"], old["hash"]))

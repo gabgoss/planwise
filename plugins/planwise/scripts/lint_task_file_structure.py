@@ -172,6 +172,7 @@ from cross_repo_rules import (
     fields_of,
 )
 from markdown_parser import extract_headings, split_row_cells_code_aware
+from plan_copies import double_at
 
 EXIT_CLEAN = 0
 EXIT_FINDING = 1
@@ -1022,6 +1023,9 @@ def main(argv=None) -> int:
               "Without it, the project config above the first path is used when found"),
     )
     args = parser.parse_args(argv)
+    if said := double_at(*args.paths):
+        print(f"usage error: {said}", file=sys.stderr)
+        return EXIT_USAGE
     lint_command = (configured_lint_command(args.config) if args.config
                     else discovered_lint_command(args.paths))
     findings, files, error = lint_paths(args.paths, lint_command)

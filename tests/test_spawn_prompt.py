@@ -55,6 +55,17 @@ class Run:
     def set(self, number=1, **fields):
         self.edit(lambda data: data["session"]["tasks"][number - 1].update(fields))
 
+    def show_outputs(self):
+        """The Output line of the first task names each output of the copy, as a build writes it."""
+        rows = json.loads(self.copy.read_text(encoding="utf-8"))["session"]["tasks"][0]["outputs"]
+        self.output_line(", ".join(f"`{path}`" for row in rows for path in (row["path"], *row.get("split", []))))
+
+    def output_line(self, value, task=None):
+        file = task or self.task
+        text, count = re.subn(r"(?m)^\*\*Output:\*\*[^\r\n]*", lambda _line: f"**Output:** {value}", file.read_text(encoding="utf-8"))
+        assert count == 1
+        file.write_text(text, encoding="utf-8")
+
     def fact(self, **fact):
         """The plan gets a fact, and the first step of the first task cites it."""
         def change(data):
@@ -307,3 +318,37 @@ def test_a_recovery_file_with_crlf_gives_the_same_prompt(run):
 def test_the_last_task_names_no_next_one(run):
     assert run.prompt().rstrip().endswith(f"Do NOT proceed to task\n{SECOND}.")
     assert run.prompt(task=run.plan / INDEX).rstrip().endswith("Do NOT proceed to task\nof a later session.")
+
+
+# ---------------------------------------------------------------- a constraint that the Orchestration lacks
+
+def test_an_older_orchestration_gets_no_prompt_and_the_text_to_add(run):
+    whole, path = run.prompt(), run.plan / ORCHESTRATION
+    text = path.read_text(encoding="utf-8")
+    start, end = text.index("9. Install nothing"), text.index("## SCOPE BOUNDARY")
+    rule = text[start:end].strip()
+    path.write_text(text[:start] + text[end:], encoding="utf-8")
+    for extra in ((), ("--dry-run",), ("--out", run.root / "prompt.md")):
+        code, _out, err = run.call(*extra)
+        assert code == 1 and [line[:27] for line in err.splitlines() if line.startswith("MISSING ")] == ["MISSING 9. Install nothing:"]
+        assert path.name in err and err.endswith(f"\n{rule}\n")
+    assert not (run.root / "prompt.md").exists() and run.call("--lists")[0] == 0
+    path.write_text(f"{text[:start]}{rule}\n\n{text[end:]}", encoding="utf-8")
+    assert run.prompt() == whole
+
+
+def test_an_orchestration_without_any_constraint_names_each_one(run):
+    path = run.plan / ORCHESTRATION
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[:text.index("## HARD CONSTRAINTS")] + text[text.index("## SCOPE BOUNDARY"):], encoding="utf-8")
+    code, _out, err = run.call()
+    assert code == 1 and [line.split()[1] for line in err.splitlines() if line.startswith("MISSING ")] == [f"{number}." for number in range(1, 10)]
+    assert "\n## HARD CONSTRAINTS" in err
+
+
+def test_a_person_who_runs_a_task_needs_no_constraint(run):
+    run.set(runs_in="main session")
+    path = run.plan / ORCHESTRATION
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("9. Install nothing", "9. Buy nothing"), encoding="utf-8")
+    assert run.prompt().startswith("No runner gets ")

@@ -455,6 +455,18 @@ def test_the_recovery_file_opens_a_row_for_each_gate(sample):
     assert {tuple(row[2:]) for row in rows[1:]} == {("{run:gate_opened_date}", "{run:gate_answer_summary}", "-")}
 
 
+def test_the_run_fills_each_cell_of_the_example_row_of_the_questions(sample):
+    _with_gates(sample, _gate())
+    text = render_2(sample)[1][RECOVERY]
+    assert "| {run:gate_question_id} | {run:gate_question} | {run:gate_question_answer} | {run:gate_answerer} | {run:gate_answered_date} | {run:gate_reason} |\n" in text
+    assert "FILL: {the user's answer" not in text
+    old = make_spec()
+    for session in old["sprints"][0]["sessions"]:
+        session["optional_sections"] = ["User-Action Gate"]
+    texts = [text for name, text in sp.render_all(old, TEMPLATES)[0].items() if name.endswith("-Recovery.md")]
+    assert texts and all("| {run:gate_question} | <!-- FILL: {the user's answer, verbatim, or `DEFERRED` or `no answer`} --> |" in text for text in texts)  # version 1 keeps its marker
+
+
 def test_a_brace_in_the_text_of_a_gate_stays_and_a_citation_gets_its_value(sample):
     sample.spec["facts"].append({"id": "logs", "kind": "value", "value": ["a.log", "b.log"], "from": "assumption"})
     _with_gates(sample, _gate(hands="{fact:logs} and `docs/{name}.md`"))
@@ -546,8 +558,22 @@ def _turns(files, rel=PARSE):
 
 def test_the_turn_line_shows_the_counted_terms(sample):
     lines = _turns(render_2(sample)[1])
-    assert lines == ["**Turn estimate:** about 7 tool calls (1 reads + 2 edits + 0 runs + 4 checks), in 1 dispatch"]
-    assert te.read_line(lines) == te.EstimateLine(1, "legacy", 7, 1)
+    assert lines == ["**Turn estimate:** about 11 tool calls (1 reads + 2 edits + 0 runs + 8 checks), in 1 dispatch"]
+    assert te.read_line(lines) == te.EstimateLine(1, "legacy", 11, 1)
+
+
+def test_the_turn_line_counts_the_generated_commands_of_its_own_file(sample):
+    sample.task["steps"][0]["reads"].append({"path": "docs/index-notes.md", "for": "The keys"})
+    config = {**sample.config, "build_commands": {"lint": "ruff check", "test": "python -m pytest -q tests"}}
+    spec, files = render_2(sample, config=config)
+    for sprint in spec["sprints"]:
+        for session in sprint["sessions"]:
+            for task in session["tasks"]:
+                (rel,) = [rel for rel in files if f"S01-{session['number']:02d}-{task['number']:02d}-" in rel]
+                lines = files[rel].splitlines()
+                counted = te.estimate(lines, te.task_in({"plan": spec, "session": session}, task["number"]))
+                assert te.read_line(lines).value == counted.total, rel
+                assert counted.total > te.estimate([], task).total, rel
 
 
 def test_the_turn_line_agrees_with_the_count_of_the_fields(sample):

@@ -110,7 +110,7 @@ def settled(stand):
 
 
 def coherent(stand, rel):
-    """The header, the subtotal and the table of a task file show one sum."""
+    """The header and the subtotal of a task file show one sum, and so does the table as far as its rounded rows can."""
     text = (stand.plan / rel).read_text(encoding="utf-8")
     tokens = [tsw._parse_token_cell(tss.split_row_cells(line)[3]) for line in text.split("## Required Context")[1].split("\n## ")[0].splitlines()
               if re.match(r"\| \d", line)]
@@ -118,7 +118,8 @@ def coherent(stand, rel):
     total = float(re.search(r"\*\*~([\d.]+)K total", subtotal)[1])
     assert float(HEADER_RE.search(text)[1]) == total
     other = sum(float(k) for k in re.findall(r"\+ ~([\d.]+)K", subtotal))
-    assert float(sum(tokens)) / 1000 + other == pytest.approx(total, abs=0.051)
+    # The total comes from the bytes, and each printed row and addend is rounded alone.
+    assert float(sum(tokens)) / 1000 + other == pytest.approx(total, abs=0.05 * (len(tokens) + 1) + 0.001)
 
 
 # ---- the size of a row

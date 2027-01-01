@@ -38,6 +38,7 @@ import plan_typed_build as typed_build
 import scaffold_depends as sd
 import scaffold_plan as sp
 from markdown_parser import retried_cells, split_row_cells
+from plan_copies import double_at
 from render_rows import table_row
 from render_writeback import old_part
 
@@ -390,6 +391,9 @@ def cmd_add_sessions(args):
     except pb.MANIFEST_ERRORS as exc:
         print(f"REFUSED: cannot read {path.name} ({type(exc).__name__}: {exc}). "
               "Fix: run build for this plan first, or restore the file.")
+        return 2
+    if double := double_at(out, manifest=path):
+        print(f"REFUSED: {double}. No file was written.")
         return 2
     if not any((out / rel).is_file() for rel in old):
         print(f"REFUSED: {args.out} holds no file that {path.name} lists. Fix: pass the folder that build wrote.")

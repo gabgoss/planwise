@@ -17,6 +17,7 @@ import plan_fields as pf
 import token_saver_derived as tsd
 import token_saver_writeback as tsw
 import typed_targets as tt
+from render_rows import output_phrase
 from test_plan_copies import FIRST, SECOND, SPRINT, Built, tasks_of
 from test_plan_fields import _recovery
 from test_render_rows import make_meta, table_under
@@ -42,13 +43,16 @@ class Pair(Built):
         return path
 
     def write(self, first, second, facts=()):
-        """Give the two tasks these outputs. A text stands for the edit of a file."""
+        """Give the two tasks these outputs, and the Output lines that a build writes for them. A text stands for the edit of a file."""
         def change(data):
             for task, given in zip(data["session"]["tasks"], (first, second), strict=True):
                 task["outputs"] = [{"path": one, "action": "edit"} if isinstance(one, str) else {"action": "edit", **one} for one in given]
                 task.pop("takes", None)
             data["plan"]["facts"] = [*data["plan"].get("facts", []), *facts]
         self.change(FIRST, change)
+        for number, given in enumerate((first, second), 1):
+            shown = [{"path": one, "action": "edit"} if isinstance(one, str) else {"action": "edit", **one} for one in given]
+            self.file(number, output_phrase(shown) if shown else "none")
 
     def take(self, first, second):
         def change(data):
@@ -105,7 +109,7 @@ def test_a_task_file_without_its_task_in_a_copy_keeps_the_paths_of_its_text(pair
     text = outside.read_text(encoding="utf-8")
     assert dp.write_targets(text, task_file=outside) == {"docs/typed-elsewhere.md"}
     pair.change(FIRST, lambda data: data["session"]["tasks"].pop(0))
-    assert pair.targets(1) == {"docs/typed-elsewhere.md"} and isinstance(next(iter(pair.targets(2))), tt.Entry)
+    assert pair.targets(1) == {"docs/typed-elsewhere.md"} and any(isinstance(target, tt.Entry) for target in pair.targets(2))
 
 
 def test_a_copy_of_version_1_keeps_the_paths_of_the_text(pair):
@@ -222,12 +226,58 @@ def test_a_path_takes_each_member_of_its_fact(pair, capsys):
     (("number", "ids"), ("number", "ids"), True),
     (("port", "8080"), ("number", "8080"), False),
     (("scratch", "work/rows/"), ("scratch", "work\\rows"), True),
-    (("git index", "the git index"), ("git index", "the git index"), True)])
+    (("git index", "the git index"), ("git index", "the git index"), True),
+    (("whole tree run", "the whole tree of src"), ("whole tree run", "the whole tree of src"), False),
+    (("scratch", "work/rows"), ("temp name", "work/rows/a.txt"), True),
+    (("temp name", "work/rows/a.txt"), ("scratch", "./work/rows/"), True),
+    (("scratch", "work/rows"), ("temp name", "work/rows-old/a.txt"), False),
+    (("scratch", "Outputs/tmp"), ("temp name", "Outputs/tmp/a.txt"), True),
+    (("scratch", "Outputs/tmp"), ("temp name", "tmp/a.txt"), False),
+    (("scratch", "8080"), ("port", "8080"), False)])
 def test_two_tasks_that_take_one_thing_overlap(pair, capsys, one, other, met):
     pair.write(["docs/a.md"], ["docs/b.md"])
     pair.take([one], [other])
     code, out = check(capsys, *pair.files)
     assert code == int(met) and (f"  {one[0]}: {one[1]}\n" in out) == met and "candidate output paths: 1" in out
+
+
+@pytest.mark.parametrize("tree, path, met", [
+    ("the whole tree", "docs/b.md", True),
+    ("the whole tree", "Outputs/b.md", True),
+    ("the whole tree", "../press/b.md", False),
+    ("the whole tree of vendor/press", "vendor/press/b.md", True),
+    ("the whole tree of ./vendor/press/", {"path": "vendor/", "action": "create"}, True),
+    ("the whole tree of {fact:press}", "vendor/press/b.md", True),
+    ("the whole tree of vendor/press", "vendor/press-old/b.md", False),
+    ("the whole tree of vendor/press", "docs/b.md", False)])
+def test_a_write_into_the_tree_that_the_other_task_runs_over_overlaps(pair, capsys, tree, path, met):
+    pair.write([], [path], facts=[{"id": "press", "kind": "value", "value": "vendor/press"}])
+    pair.take([("whole tree run", tree)], [])
+    assert [check(capsys, *files)[0] for files in (pair.files, pair.files[::-1])] == [int(met)] * 2
+
+
+def test_the_overlap_with_a_whole_tree_run_names_the_target_of_the_candidate(pair, capsys):
+    pair.write([], ["docs/b.md"])
+    pair.take([("whole tree run", "the whole tree")], [])
+    assert "  whole tree run: the whole tree\n" in check(capsys, *pair.files)[1]
+    assert "  docs/b.md\n" in check(capsys, *pair.files[::-1])[1]
+
+
+def test_a_file_that_the_task_of_the_run_writes_too_goes_by_its_sections(pair, capsys):
+    for name, met in (("## Keys", 0), ("## Rows", 1)):
+        pair.write([section("## Rows")], [section(name)])
+        pair.take([("whole tree run", "the whole tree")], [])
+        assert [check(capsys, *files)[0] for files in (pair.files, pair.files[::-1])] == [met] * 2
+
+
+@pytest.mark.parametrize("tree, plain, met", [
+    ("the whole tree", "`docs/b.md`", True), ("the whole tree", "`Outputs/`", False), ("the whole tree", "`../press/b.md`", False),
+    ("the whole tree of vendor/press", "`press/b.md`", True), ("the whole tree of vendor/press", "`docs/b.md`", False)])
+def test_a_whole_tree_run_beside_a_task_without_a_copy(pair, capsys, tmp_path, tree, plain, met):
+    pair.write([], [])
+    pair.take([("whole tree run", tree)], [])
+    old = pair.file(2, plain, tmp_path / "old")
+    assert check(capsys, pair.files[0], old)[0] == check(capsys, old, pair.files[0])[0] == int(met)
 
 
 def test_a_file_that_the_other_task_only_reads_is_no_overlap(pair, capsys):
@@ -271,6 +321,71 @@ def test_a_plain_path_overlaps_each_entry_of_its_path(pair, capsys, tmp_path, ty
     assert check(capsys, pair.files[0], old)[0] == check(capsys, old, pair.files[0])[0] == int(met)
 
 
+# ---- the Output line beside the copy
+
+def line(pair, number, *paths):
+    """A run gives a task further paths on its Output line."""
+    text = pair.files[number - 1].read_text(encoding="utf-8")
+    shown = next(row for row in text.split("\n") if row.startswith("**Output:**"))
+    pair.files[number - 1].write_text(text.replace(shown, ", ".join([shown, *paths])), encoding="utf-8")
+
+
+@pytest.mark.parametrize("added, met", [
+    ("`docs/late.md` (create)", True), ("`docs\\Late.md`", True), ("docs/late.md", True), ("`docs/`", True), ("`Outputs/`", False), ("`src/late.md`", False)])
+def test_a_path_that_a_run_adds_to_the_output_line_counts(pair, capsys, added, met):
+    pair.write(["docs/a.md"], ["docs/late.md"])
+    assert check(capsys, *pair.files)[0] == 0
+    line(pair, 1, added)
+    assert [check(capsys, *files)[0] for files in (pair.files, pair.files[::-1])] == [int(met)] * 2
+
+
+def test_two_tasks_whose_output_lines_got_one_file_overlap(pair, capsys):
+    pair.write(["docs/a.md"], ["docs/b.md"])
+    for number in (1, 2):
+        line(pair, number, "`Outputs/late.md`")
+    code, out = check(capsys, *pair.files)
+    late = f"planwise/Plans/OrchardLedger/{SESSION}/Outputs/late.md"
+    assert code == 1 and f"  {late}\n" in out and "disjoint" not in out
+    assert [row for row in out.split("\n") if row.startswith("note: ")] == [
+        f"note: only the **Output:** line of {path} names {late}. Both sides count here. Make them agree" for path in pair.files]
+
+
+def test_a_path_that_only_the_copy_names_is_told_and_counts(pair, capsys):
+    pair.write(["docs/a.md", section("## Rows")], [section("## Rows")])
+    pair.file(1, "`docs/a.md` (edit)")
+    code, out = check(capsys, *pair.files)
+    assert code == 1 and out.count("note: ") == 1 and "note: only the fields copy of " in out and " names docs/guide.md. " in out
+
+
+@pytest.mark.parametrize("output", [
+    "docs/a.md", "Outputs/a.md", "docs/b\u00fccher und mehr.md", section("the rows of `docs/x.md` and y.md"), {**FOLDER, "endings": [".md"]}, {**FOLDER, "path": "docs\\cards"},
+    {"path": "docs/long.md", "split": ["long-1.md", "docs/parts/long-2.md"], "when": "the page passes 2.5K"}, {"path": "docs/new.md", "action": "move", "moved_from": "docs/old.md"},
+    {"path": "docs/a.md", "adds_bytes": 400, "size_from": "one row of docs/x.md"}, "docs/{fact:part}.md"])
+def test_the_line_that_a_build_writes_names_the_paths_of_the_copy(pair, capsys, output):
+    pair.write([output], [])
+    code, out = check(capsys, *pair.files)
+    assert code == 0 and "note: " not in out, out
+    assert all(isinstance(target, tt.Entry) for target in pair.targets())
+
+
+def test_a_section_stays_a_limit_beside_its_output_line(pair, capsys):
+    pair.write([section("## Rows")], [section("## Keys")])
+    assert check(capsys, *pair.files)[0] == 0
+
+
+def test_a_built_plan_has_no_path_on_one_side_only(tmp_path, capsys):
+    whole = Whole(tmp_path, capsys)
+    for task in whole.tasks:
+        assert "note: " not in check(capsys, task)[1]
+
+
+def test_a_layer_whose_member_got_the_file_of_its_mate_is_reported(pair, capsys):
+    pair.write(["docs/a.md"], ["docs/b.md"])
+    line(pair, 1, "`docs/b.md`")
+    code, out = layer(pair, capsys)
+    assert code == 1 and "docs/b.md" in out
+
+
 # ---- a copy that cannot be used
 
 @pytest.mark.parametrize("text", ["{", "[]", '{"plan": {}}', "\x00"])
@@ -310,6 +425,16 @@ def test_a_layer_whose_members_take_one_number_series_is_reported(pair, capsys):
     pair.take([("number", "decisions")], [("number", "decisions")])
     code, out = layer(pair, capsys)
     assert code == 1 and "L1 members share number: decisions and" in out
+
+
+def test_a_layer_whose_members_run_over_one_tree_is_clean(pair, capsys):
+    pair.write(["docs/a.md"], ["docs/b.md"])
+    pair.take(*[[("whole tree run", "the whole tree of src")]] * 2)
+    assert layer(pair, capsys)[0] == 0
+    pair.write(["src/a.py"], ["docs/b.md"])
+    pair.take(*[[("whole tree run", "the whole tree of src")]] * 2)
+    code, out = layer(pair, capsys)
+    assert code == 1 and "L1 members share src/a.py and" in out
 
 
 def test_a_layer_mate_that_reads_a_typed_output_is_reported(pair, capsys):

@@ -33,6 +33,8 @@ from token_saver_scan import (
     _clean_file_cell,
     content_class_for,
     is_command_corpus,
+    is_task_file,
+    is_task_text,
     parse_agent,
     path_spellings,
     resolve_context_path,
@@ -408,7 +410,6 @@ def writeset_figures(rows: list[tuple[str, str]], tasks: list[tuple[Path, str]],
             typed = typed_sizes(plan_root, project_root, named)
         except (OSError, ValueError):
             return [(None, None, "no path" if _names_no_path(r[0]) else None) for r in rows]
-    typed = {key.casefold(): size for key, size in typed.items()}  # a file on the disk has the disk's spelling
     cited: dict[str, tuple[str, Decimal]] = {}
     for entry in surface_entries(tasks, [], plan_root, project_root):
         key = _identity(entry["path"], own, project_root)
@@ -446,8 +447,11 @@ def writeset_figures(rows: list[tuple[str, str]], tasks: list[tuple[Path, str]],
         return best and (_fmt_kib(best["bytes"]), _fmt_k(best["tokens"]), "measured")
 
     figures: dict[str, tuple] = {}
+    # A file on the disk has the disk's spelling. A typed path that has a row of its own, or a twin, stands for another file.
+    folded = Counter(key.casefold() for key in typed)
+    spelled = {key.casefold(): size for key, size in typed.items() if key not in ids_of and folded[key.casefold()] == 1}
     for key, ids in ids_of.items():
-        if (size := typed.get(key.casefold())) is not None:
+        if (size := typed.get(key, spelled.get(key.casefold()))) is not None:
             tokens = max(estimate_tokens(size, model or "", content_class_for(Path(key))[1])
                          for model in {named[i][1] for i in ids} or {None})
             figures[key] = (_fmt_kib(size), _fmt_k(tokens), "typed")
@@ -766,23 +770,21 @@ def _session_orchestration(folder: Path, report: dict) -> Path | None:
     found = [p for p in sorted(folder.glob(_ORCHESTRATION_GLOB)) if _is_orchestration(p)]
     if not found:
         found = [p for p in sorted(folder.glob("*Orchestration*.md"))
-                 if not _is_task_text(p.read_bytes().decode("utf-8", errors="replace"))]
+                 if not is_task_text(p.read_bytes().decode("utf-8", errors="replace"))]
     return _one_file(folder, _ORCHESTRATION_GLOB, report, "Orchestration", found)
 
 
-def _is_task_text(text: str) -> bool:
-    """Whether a text is a task file's: it holds an `**Agent:**` line and a Required Context heading."""
-    return (re.search(r"^\*\*Agent:\*\*", text, re.MULTILINE) is not None
-            and re.search(r"^##+\s*Required Context", text, re.MULTILINE) is not None)
-
-
 def _surface_tasks(buf: _Buffers, session_dir: Path) -> list[tuple[Path, str]]:
-    """(path, text) of every task file in the folder: this run's text when loaded, else the disk's."""
-    tasks = []
+    """(path, text) of every task file in the folder: this run's text when loaded, else the disk's.
+
+    `is_task_file` decides, as it does for the scan of a plan.
+    """
+    from spawn_lists import planned_names
+    tasks, names = [], planned_names(session_dir)
     for path in sorted(session_dir.glob("*.md")):
         text = ("\n".join(buf.lines[path]) if path in buf.lines
                 else path.read_bytes().decode("utf-8", errors="replace"))
-        if _is_task_text(text):
+        if is_task_file(path, text, names):
             tasks.append((path, text))
     return tasks
 

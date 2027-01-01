@@ -111,6 +111,7 @@ sys.dont_write_bytecode = True
 from check_prior_sprint_outputs import plan_group_files
 from dispatch_preflight import unfenced
 from markdown_parser import split_row_cells
+from plan_copies import double_at
 
 CARRIED_HEADING = "carried-forward coordination flags"
 DESTINATION_HEADING = "pre-known cross-task coordination flags"
@@ -489,6 +490,9 @@ def main(argv: list[str] | None = None) -> int:
         master_sections = [] if args.master_plan is None else _master_sections(args.master_plan)
     except OSError as exc:
         print(f"error: {exc}")
+        return 2
+    if said := double_at(args.orchestration, args.sprint_plan):
+        print(f"error: {said}")
         return 2
     if args.master_plan is None:
         print("note: no --master-plan given; the Master Plan's Carried-Forward flags were not read")

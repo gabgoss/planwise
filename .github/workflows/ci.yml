@@ -113,7 +113,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        part: [1, 2]
+        part: [1, 2, 3, 4, 5]
         include:
           - os: ubuntu-latest
             runner: ubuntu-26.04
@@ -138,7 +138,7 @@ jobs:
       # The Windows runner's TEMP is the 8.3 short path C:\Users\RUNNER~1\...
       # Keep it: conftest.py resolves it, and this job proves that it does.
       - name: Part of the full suite
-        run: python -B tools/suite_part.py run ${{ matrix.part }} 2 --out suite-part
+        run: python -B tools/suite_part.py run ${{ matrix.part }} 5 --out suite-part
       - name: Upload the result of the part
         if: always()
         uses: actions/upload-artifact@v7

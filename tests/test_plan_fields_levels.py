@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import plan_questions
 import scaffold_plan as sp
 import scaffold_render as sr
+from plan_fields_command import mask_figures
 from render_links import _without_figures
 from test_plan_build import make_spec
 from test_plan_fields_command import (
@@ -137,9 +138,9 @@ def test_a_built_plan_is_its_own_new_text(plan):
 def test_a_level_writes_its_own_files_and_no_fields_copy(plan, level, files):
     plan.spec["sprints"][0]["purpose"] = "Build the core of the ledger"
     plan.spec["sprints"][0]["sessions"][0]["objective"] = OBJECTIVE
-    before = plan.tree()
+    before, texts = plan.tree(), {path.relative_to(plan.out).as_posix(): path.read_text(encoding="utf-8") for path in plan.out.rglob("*.md")}
     plan.again(level)
-    assert changed(plan, before) == files
+    assert {rel for rel in changed(plan, before) if mask_figures(plan.text(rel)) != mask_figures(texts[rel])} == files  # other files show the new sizes of these
     assert not (plan.bodies / RECORD).exists()  # the run of the session records its values
     assert plan.hashes_hold() == []
     middle = plan.tree()
@@ -178,6 +179,12 @@ def test_each_pair_of_each_kind_comes_back(plan, rel):
     assert seen >= 4
     assert seen > len(names) / 2
     (plan.out / rel).write_bytes("\n".join(lines).encode("utf-8"))
+    if rel == RECOVERY:  # a run writes into this file, so what no build wrote stays
+        assert plan.again(level).count("stays as it is: ") == seen
+        assert plan.text(rel) == "\n".join(lines)
+        held = json.loads(plan.manifest.read_text(encoding="utf-8"))
+        held["files"][rel] = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()  # an older build wrote it
+        plan.manifest.write_text(json.dumps(held), encoding="utf-8")
     plan.again(level)
     logs = [re.sub(r"(<!-- from: change_log -->\n).*?(?=<!-- /from: change_log)", r"\1", text, flags=re.DOTALL) for text in (plan.text(rel), before)]
     if rel == SPRINT_PLAN:  # the new row of the log moves the size of the file, which the file shows
@@ -282,7 +289,7 @@ def test_a_started_plan_keeps_its_statuses_and_takes_each_new_value(plan):
     assert "| Build the core of the ledger | 1 / 2 | 🔄 IN PROGRESS |" in between(text, "sprints")
     tracking = between(text, "tracking")
     assert "| Session-01-ReadPath | 🔄 IN PROGRESS | `Outputs/s.md` | 2030-02-01 |" in tracking
-    assert "| Session-02-WriteReport | ⏳ NOT STARTED | - | - |" in tracking  # nobody started it, so the first word comes back
+    assert "| Session-02-WriteReport | ⛔ BLOCKED | - | - |" in tracking  # nobody started it, and somebody blocked it
     assert "\n**Status:** IN_PROGRESS, was " in text
     assert "\n**Review:** clean, 2030-01-16\n" in text
     assert "- [x] All sprints complete" in text
@@ -340,7 +347,7 @@ def test_a_result_follows_its_check_and_not_the_number_of_its_row(plan):
 
 
 @pytest.mark.parametrize("lines", [1, 2])
-def test_a_result_of_a_changed_command_stays_with_a_note(plan, lines):
+def test_a_result_of_a_changed_command_goes_with_a_note(plan, lines):
     """A command of one line stands in the row, and one of several lines in the fence below the table."""
     check = plan.task["criteria"][0]["checks"][0]
     check["command"] = "\n".join([check["command"]] * lines)
@@ -351,10 +358,11 @@ def test_a_result_of_a_changed_command_stays_with_a_note(plan, lines):
     plan.edit(SIGNOFF, ("{measured}", "7"))
     check["command"] += " -q"
     out = plan.again("S01")
-    [row] = [line for line in between(plan.text(SIGNOFF), "anchors").split("\n") if "3 of 3 pass" in line]
-    assert "| 7 |" in row.replace("invariant: 7", "7") and " -q" in between(plan.text(SIGNOFF), "anchors")
-    assert "the result '3 of 3 pass' of QZX-S01-01-01 C1, check C1.1 stays, and its anchor changed" in out
-    assert "anchor changed" not in plan.again("S01")
+    table = between(plan.text(SIGNOFF), "anchors")
+    assert "3 of 3 pass" not in table and "| 7 |" not in table
+    assert "{measured} |" in table and " | not run |\n" in table and " -q" in table
+    assert "7, 3 of 3 pass' of QZX-S01-01-01 C1, check C1.1 is gone, because the text of its check changed" in out
+    assert "check changed" not in plan.again("S01")
 
 
 def test_an_absent_signoff_is_skipped_and_none_is_made(plan):
@@ -506,7 +514,8 @@ def test_a_scaffolded_master_plan_is_compared_and_not_written(plan):
     text = scaffolded(plan)
     before = plan.tree()
     plan.again("PLAN")
-    assert changed(plan, before) == set()
+    assert plan.text(MASTER) == text
+    assert MASTER not in changed(plan, before)  # other files show its new size
     put(plan, MASTER, text + "\n### A heading of the author\n\nText.\n")
     plan.again("PLAN")
     start, end = text.index("## Contract Keys"), text.index("## References")

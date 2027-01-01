@@ -129,6 +129,32 @@ def test_a_run_over_the_whole_tree_reads_what_the_other_task_writes(sample, one_
     assert row["Allocates from"] == "∅" and row["Verdict"].startswith("❌ NOT parallel")
 
 
+def test_two_runs_over_one_tree_stand_side_by_side(sample, one_layer):
+    for task in (sample.task, sample.index):
+        task["takes"] = [{"kind": "whole tree run", "name": "the whole tree of vendor/press"}]
+    row = row_of(sample)
+    assert (row["Allocates from"], row["Verdict"]) == ("∅", "✅ disjoint — parallel stands")
+
+
+@pytest.mark.parametrize(("one", "two"), [("decision ids", "the table of decisions"), ("docs/ids/", "docs/ids")])
+def test_two_spellings_of_one_thing_are_a_collision(sample, one_layer, one, two):
+    kind = "scratch" if "/" in one else "number"
+    sample.task["takes"], sample.index["takes"] = ([{"kind": kind, "name": name}] for name in (one, two))
+    row = row_of(sample)
+    assert row["Allocates from"] == f"`{one}` ({kind}, tasks 1 and 2)"
+    assert row["Verdict"] == f"❌ NOT parallel — serialized: 2 after 1 on the {kind} `{one}`"
+
+
+@pytest.mark.parametrize(("name", "collides"), [("work/rows/a.txt", True), ("work/rows-old/a.txt", False)])
+def test_a_scratch_folder_that_holds_a_temp_name_is_a_collision(sample, one_layer, name, collides):
+    sample.task["takes"] = [{"kind": "scratch", "name": "work/rows"}]
+    sample.index["takes"] = [{"kind": "temp name", "name": name}]
+    row = row_of(sample)
+    assert row["Allocates from"] == f"`work/rows` (scratch, task 1); `{name}` (temp name, task 2)"
+    assert row["Verdict"] == (f"❌ NOT parallel — serialized: 2 after 1 on the scratch `work/rows` and the temp name `{name}`" if collides
+                              else "✅ disjoint — parallel stands")
+
+
 def test_a_single_member_shows_what_it_takes(sample, monkeypatch):
     monkeypatch.setattr(rl, "layers", lambda tasks: {1: [1], 2: [2]})
     sample.index["takes"] = [{"kind": "port", "name": "8080"}]

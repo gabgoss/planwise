@@ -9,20 +9,23 @@
 | `long_runs` | each run and check with `minutes`: its timeout by `timeout_of`, and above five minutes the recipe of `wait_lines` |
 | `ceiling` | the edits, the context and the turns, when one count of `_is_heavy` passes its limit |
 | `write_by` | 80 percent of the turn limit of the runner |
-| `approval` | each answer of the user in the Recovery file for each gate before the task, its `then`, and for each effect the lowest one of the typed cap and the caps that `amounts` of `spawn_slots.py` reads. The words of a cell with caps stand beside the answer. An answer names a typed outcome that allows the task, without a word of `taken_back` behind it, or holds a cap and nothing else |
+| `approval` | `approval` of `spawn_approval.py`: each answer of the user for each gate before the task or behind its effects, and the approved cost of each effect |
 | `stop` | the lines of `stop_lines`, with `--dispatch` those of this dispatch and the steps that it does |
 | `branches` | `if_fails` of the steps, and `outcomes` of the criteria |
 | `permitted` | for each step its runs and checks, the outputs that it writes, and the target of each effect |
 | `read_list` | for a blind task: the reads of `task_lists` that its task file names and that the runner opens itself |
-| `blind` | the block of `handlers/run.md`, with the entries of the task and the withheld paths that the blind check prints |
+| `blind` | the block of `handlers/run.md`, with the entries of the task and the withheld paths that the blind check prints. It is refused while `unresolved` names an entry |
 
 * `ask_shell(name, folder, shell)`: the path of a program as this shell prints it from this folder, or None. `shell_file(shell)` is the file of the shell.
 * `closed(call, slot, text)`: why a text may not stand in the prompt, or "". A blind task must not see a withheld value, and no task the answer of a control row.
+  `is_shown` of `blind_values.py` compares, so the case, the emphasis marks and the blank in front of a unit do not count.
+* `unresolved(call)`: why nobody can keep an entry of a blind task out of its prompt, one sentence for each such entry. An entry without a recorded value, one whose value
+  any text can hold, such as `none`, and a task whose files nobody finds are the cases. A line `BLIND-ACCEPT` of the Recovery file releases an entry, as in the blind check.
 
 A blind prompt holds the words of the task file or of the run handler where they exist, because the blind check knows their source.
 
-What it cannot see: the version that a program prints now, which only the first command shows, a cap in words such as "half of it", a condition behind an allowed answer,
-and a withheld value in other words.
+What it cannot see: the version that a program prints now, which only the first command shows, a withheld value in other words, and a value that a withheld task made
+and that no field and no line of the Recovery file holds.
 """
 
 from __future__ import annotations
@@ -35,30 +38,29 @@ import shutil
 import subprocess
 import sys
 from collections import namedtuple
-from decimal import Decimal
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from blind_values import _short_number, is_comparable, is_shown, one_spelling
 from dispatch_preflight import (
-    _short_number,
-    _whole_token,
+    _TASK_NUMBER_RE,
+    _recovery_declarations,
     blind_findings,
+    normalise_path,
     prompt_sources,
-    section_lines,
 )
 from markdown_parser import split_row_cells
 from render_tables import code
+from spawn_approval import approval
 from spawn_slots import (
     PENDING,
     EmptySlot,
     _written,
-    amounts,
     blind_rows,
     is_blind,
     recovery_values,
     session_path,
-    taken_back,
     withheld_names,
 )
 
@@ -76,7 +78,6 @@ _BUILTIN_RE = re.compile(r"cd|echo|test|\[|\[\[|export|set|unset|printf|true|fal
 # The words that `cmd` runs itself, so `where` finds no file of them.
 _OF_CMD_RE = re.compile(r"assoc|call|chdir|cls|color|copy|date|del|dir|erase|goto|md|mkdir|mklink|move|path|pause|popd|pushd|rd|rem|ren|rename|rmdir|start|title|ver|"
                         r"vol")
-_NO_ANSWER = {"", "-", "pending", "deferred", "no answer", "none", "n/a"}
 # What this script writes itself: the number of a step, a try, a dispatch, a line or a duration, and a `none`.
 _OWN_NUMBERS_RE = re.compile(r"\bsteps? \d+(?: (?:to|run) \d+)*|\btry \d+ more times|\bdispatch \d+|\blines \d+-\d+|\babout [\d.]+ minutes|\btimeout \d+ ms|\b(?:launches|writes|fetches) none\b", re.IGNORECASE)
 
@@ -410,7 +411,7 @@ def _probes(call, venv):
             elif in_folder and (file := _full(words[0], folder)) in made and not Path(file).exists():
                 continue  # a step writes it first
             elif own:
-                found.setdefault(key, (shell, f"{_start(whole(own), shell)} --version"))
+                found.setdefault(key, (shell, _finds(whole(own), shell) if paid else f"{_start(whole(own), shell)} --version"))
             elif in_folder:
                 found.setdefault(key, (shell, _finds(whole(os.path.expanduser(words[0]).replace("\\", "/"), folder), shell)))
             elif _kind(shell) == "powershell":
@@ -505,120 +506,6 @@ def _ceiling(call):
                       f"- **Turn ceiling:** ~{turns.total} tool calls expected ({turns.per_dispatch} per dispatch); harness limit {_limit()} turns"])
 
 
-# ---------------------------------------------------------------- the gate
-
-def _gate_rows(call, gate):
-    """(the rows of the gate as dicts, the last answer of each of its questions) in the Recovery file."""
-    rows, answers, header = [], {}, None
-    for line in section_lines(call.recovered, "User-Action Gate", level=2) or []:
-        if not line.lstrip().startswith("|"):
-            header = None
-            continue
-        cells = split_row_cells(line)
-        if header is None:
-            header = [cell.strip(" *").lower() for cell in cells]
-        elif cells and cells[0].strip(" `*") == gate:
-            found = dict(zip(header, cells))
-            if "status" in header:
-                rows.append(found)
-            elif "question" in header:
-                answers[" ".join(found["question"].lower().split()) or len(answers)] = found.get("answer", "")
-    return rows, list(answers.values())
-
-
-def _outcome(answer, gate):
-    """The typed outcome that the answer of the user names with its first words, or None."""
-    from scaffold_plan import _is_text, _rows
-    said = " ".join(answer.strip(" `*\"'").lower().split())
-    named = [row for row in _rows(gate, "outcomes") if _is_text(row.get("value"))
-             and re.match(rf"{re.escape(' '.join(row['value'].lower().split()))}(?!\w)", said)]
-    return max(named, key=lambda row: len(row["value"]), default=None)
-
-
-def _units(effects):
-    """The units of the typed costs, without a repeat."""
-    from scaffold_plan import _cost_unit
-    return list(dict.fromkeys(unit for effect in effects for key in ("cost_total", "cost_per_launch") if (unit := _cost_unit(effect.get(key)))))
-
-
-def _is_cap(answer, effects, where):
-    """The answer holds an amount in the typed unit and nothing else."""
-    for unit in _units(effects):
-        try:
-            if amounts(answer, unit, where, others=[other for other in _units(effects) if other != unit])[2]:
-                return True
-        except EmptySlot:
-            continue  # `_caps` reads the answer again and says so
-    return False
-
-
-def _caps(call, effects, texts):
-    """One line for each effect behind a gate, and one for all of them when they share a cost. `texts` holds (text of the user, its place, the typed outcome that opens it)."""
-    from scaffold_plan import _cost_unit
-    lines, sums = [], []
-    for effect in effects:
-        launch, total = (_told(call, effect.get(key), f"`effects`: `{key}`") for key in ("cost_per_launch", "cost_total"))
-        name = f"step {effect.get('step')}, {effect.get('kind')}, {_told(call, effect.get('target'), '`effects`: `target`')}"
-        if not (unit := _cost_unit(total) or _cost_unit(launch)):
-            lines.append(f"- {name}")
-            continue
-        typed = [Decimal(text.split()[0]) if _cost_unit(text) else None for text in (launch, total)]
-        limits = [amounts(text, unit, where, known, [other for other in _units(effects) if other != unit]) for text, where, known in texts]
-        whole = min(number for number in (typed[1], typed[0] if typed[1] is None else None, *(limit[1] for limit in limits)) if number is not None)
-        one = min(number for number in (typed[0], whole, *(limit[0] for limit in limits)) if number is not None)
-        lines.append(f"- {name}: at most {one:f} {unit} per launch and {whole:f} {unit} in total")
-        sums.append((whole, unit, min((limit[1] for limit in limits if limit[1] is not None), default=None)))
-    if len(sums) > 1 and len({unit for _whole, unit, _cap in sums}) == 1:
-        caps = [cap for _whole, _unit, cap in sums if cap is not None]
-        lines.append(f"- together at most {min([sum(whole for whole, _unit, _cap in sums), *caps]):f} {sums[0][1]}")
-    return lines
-
-
-def _approval(call):
-    from scaffold_plan import _numbered_id, _rows
-    job, out = call.job, []
-    effects = [effect for effect in _rows(job.typed, "effects") if str(effect.get("approval") or "").strip()]
-    gates = {str(gate.get("id")).strip(): gate for gate in _rows(job.env.typed_session, "gates")}
-    own = _numbered_id(job.up, job.typed)
-    named = [name for name, gate in gates.items() if str(gate.get("before")).strip() in (own, job.task_id)] + [str(effect["approval"]).strip() for effect in effects]
-    for name in dict.fromkeys(named):
-        rows, answers = _gate_rows(call, name)
-        behind = [effect for effect in effects if str(effect["approval"]).strip() == name]
-        if name not in gates:
-            raise EmptySlot(f"an effect waits for the gate {name}, and the session has no gate of this name")
-        statuses, own_answers, recorded = ([row.get(key, "").strip(" `*") for row in rows] for key in ("status", "answer", "approved caps"))
-        points = [text for text in own_answers if re.match(r"see\b", text, re.IGNORECASE)]
-        given = list(dict.fromkeys(text.strip(" `*") for text in [text for text in own_answers if text not in points] + answers))
-        status = next((status for status in statuses if status != "RATIFIED"), "RATIFIED" if rows else "")
-        is_open = not given or any(text.strip(" `*").lower() in _NO_ANSWER or re.fullmatch(r"\{.*\}", text.strip()) for text in given)
-        if call.dry_run and (not rows or is_open or status == "OPEN"):
-            out.append(f"Approval {name}: pending")
-            continue
-        if status != "RATIFIED":
-            raise EmptySlot(f"the Recovery file has {f'the status {status or None} for' if rows else 'no row for'} the gate {name}. The task starts only behind an answer of the user")
-        if is_open:
-            raise EmptySlot(f"the gate {name} has no answer of the user in the Recovery file")
-        where = f"the cell Answer of the gate {name} in the Recovery file"
-        outcomes = [None if _is_cap(text, behind, where) else _outcome(text, gates[name]) for text in given]
-        if not any(outcomes) or any(outcome is None and not _is_cap(text, behind, where) for text, outcome in zip(given, outcomes, strict=True)):
-            raise EmptySlot(f"an answer to the gate {name} opens with none of the allowed answers of the plan, and it is no cap alone. When the user allows the task, write the allowed answer "
-                            "in front of the words of the user. When not, do not start the task")
-        if any(outcome and outcome.get("allows") != "yes" for outcome in outcomes):
-            raise EmptySlot(f"the answer of the user to the gate {name} does not allow this task")
-        pairs = [(text, outcome["value"]) for text, outcome in zip(given, outcomes, strict=True) if outcome] + [(text, "") for text in points]
-        if word := next(filter(None, (taken_back(*pair) for pair in pairs)), ""):
-            raise EmptySlot(f"an answer to the gate {name} holds the word `{word}`, which can take the yes back. Ask the user whether the task may start now, and write that answer without such a word")
-        then = "; ".join(dict.fromkeys(filter(None, (_told(call, outcome.get("then"), f"gate {name}: `then`") for outcome in outcomes if outcome))))
-        words = dict.fromkeys(" ".join(text.split()) for text in (*points, *recorded) if text not in ("", "-"))
-        beside = f" Beside it stands: \"{'; '.join(words)}\"." if words else ""
-        out.append(f"Approval {name}: the user answered \"{'; '.join(' '.join(text.split()) for text in given)}\".{beside}{f' After this answer: {then}' if then else ''}")
-        texts = [(text, where, outcome["value"] if outcome else "") for text, outcome in zip(given, outcomes, strict=True)] + [(text, where, "") for text in points]
-        out += _caps(call, behind, [*texts, *((text, f"the cell Approved Caps of the gate {name} in the Recovery file", "") for text in recorded if text not in ("", "-"))])
-    if out and effects:
-        out.append("Do nothing paid, live or outside the repository beyond these lines, and stop before a launch that can pass a cap.")
-    return "\n".join(out)
-
-
 # ---------------------------------------------------------------- the stops, the branches and the permitted commands
 
 def _stop(call):
@@ -639,7 +526,7 @@ def _stop(call):
 def _answers(call):
     """[(the item, the answer, whether the answer is a word of the closed list of its verdict)] of the control rows."""
     from scaffold_plan import _is_text, _plain_words, _rows, _word_list
-    return [(str(row.get("item") or "").strip(), row["answer"].strip(), row["answer"].strip() in _plain_words(_word_list(verdict, call.job.up)))
+    return [(str(row.get("item") or "").strip(), row["answer"].strip(), one_spelling(row["answer"]) in map(one_spelling, _plain_words(_word_list(verdict, call.job.up))))
             for verdict in _rows(call.job.typed, "verdicts") for row in _rows(verdict, "controls") if _is_text(row.get("answer"))]
 
 
@@ -650,10 +537,10 @@ def _branches(call):
     found = [failure_line(env)]
     for n, step in enumerate(_rows(call.job.typed, "steps"), 1):
         found += [f"step {n}: {text}" for text in failure(env, up, n, step)]
-    known = {answer for _item, answer, _is_word in _answers(call)}
+    known = {one_spelling(answer) for _item, answer, _is_word in _answers(call)}
     for row in _rows(call.job.typed, "criteria"):
         name, outcomes = _criterion_id(row, call.job.typed), [one for one in _rows(row, "outcomes") if _is_text(one.get("value"))]
-        if any(one["value"].strip() in known for one in outcomes):
+        if any(one_spelling(one["value"]) in known for one in outcomes):
             found.append(f"{name}: its line `Accepted outcomes` in the task file")
             continue
         found += [f"{name} {code(_told(call, one['value'], f'{name}: `outcomes`'))}: {_told(call, one.get('then') or '-', f'{name}: `outcomes`')}" for one in outcomes]
@@ -688,10 +575,47 @@ def _permitted(call):
 
 # ---------------------------------------------------------------- the blind task
 
+def _blind_report(call):
+    """The lines of the blind check over the task file, once for each call."""
+    if not hasattr(call, "blind_report"):
+        call.blind_report = blind_findings(call.job.file, call.recovery, blind_to=", ".join(entry.text for entry in blind_rows(call)))
+    return call.blind_report
+
+
+def _is_planned(call, name):
+    """The plan or a line of the Recovery file knows this name, so a run can still give its value."""
+    from scaffold_plan import _cited, _is_text, _rows
+    claims = {row["id"].strip() if _is_text(row.get("id")) else f"K{n}" for task in _rows(call.job.env.typed_session, "tasks") for n, row in enumerate(_rows(task, "claims"), 1)}
+    return bool(name in claims or _cited(f"fact:{name}", call.job.up, call.job.typed) or any(row.name == name for row in recovery_values(call.recovered)))
+
+
+def unresolved(call):
+    """One sentence for each entry of a blind task that no guard can keep out of its prompt. The module docstring names the cases."""
+    report, found = _blind_report(call), []
+    accepted = {normalise_path(row.replace("`", "")) for row in _recovery_declarations(call.recovered, _TASK_NUMBER_RE.match(call.job.task_id))[1]}
+    for entry in blind_rows(call):
+        lines = [f"unresolved: {entry.text}", *([] if call.dry_run else [f"pending: {entry.text}"])]
+        if entry.kind != "named" and normalise_path(entry.text) not in accepted and any(line in report for line in lines):
+            found.append(f"nobody finds what the entry {entry.text} withholds, so nobody can keep it out of the prompt. Correct `blind_to`, or the outputs of that task")
+    for name, entry in withheld_names(call).items():
+        key = f"census:{name}" if entry.startswith("task ") else entry
+        typed, recorded = _held(call, name)
+        if normalise_path(key) in accepted:
+            continue
+        if key == entry and not recorded and not (call.dry_run and _is_planned(call, name)):
+            found.append(f"no line of the Recovery file gives a value for {entry}, so nobody can keep it out of the prompt. Write its line there first, or correct the entry")
+        elif not all(map(is_comparable, recorded or typed)):
+            found.append(f"the value of {key}, such as `none`, stands in any text, so nobody can look for it. The user reads the task and its fields, and then "
+                         f"`BLIND-ACCEPT {call.job.task_id} {key}` under Scope-Expansion Decisions of the Recovery file releases it")
+    return found
+
+
 def _blind(call):
     if not (entries := blind_rows(call)):
         return ""
-    report = blind_findings(call.job.file, call.recovery, blind_to=", ".join(entry.text for entry in entries))
+    if open_entries := unresolved(call):
+        raise EmptySlot(" ".join(f"{text}." for text in open_entries).removesuffix("."))
+    report = _blind_report(call)
     paths = next((line.partition(": ")[2] for line in report if line.startswith("withheld paths: ")), None)
     if paths is None:
         raise EmptySlot(f"the blind check names no withheld paths: {report[-1]}")
@@ -715,7 +639,7 @@ def _blind_reads(call):
     """The reads that the task file names, each as the file spells it, without a withheld file, a folder that holds one, and the fields copy, which holds each typed value."""
     text, kept = call.job.file.read_text(encoding="utf-8-sig").lower(), []
     hidden, own = _withheld_paths(_blind(call)), session_path(call.job)
-    values = {value for _entry, value in withheld_values(call)}
+    values = [value for _entry, value in withheld_values(call)]
     for entry in call.lists["read"]:
         if entry["opened_by"] == "command":
             continue  # the blind check takes a plain list of paths
@@ -726,21 +650,27 @@ def _blind_reads(call):
         shown = next((name for name in (path, path.rstrip("/"), path.removeprefix(own)) if name.lower() in text), None)
         if shown and "," not in shown:
             places = [entry["lines"], *entry["again"]] if entry["lines"] else []
-            is_open = places and not {str(number) for place in places for number in place} & values
+            is_open = places and not any(is_shown(value, str(number)) for value in values for place in places for number in place)
             kept += [f"`{shown}:{first}-{last}`" for first, last in places] if is_open else [f"`{shown}`"]
     return ", ".join(dict.fromkeys(kept))
 
 
-def withheld_values(call):
-    """[(entry, value)] of each value that the entries of a blind task name, and of each value that a withheld task makes."""
+def _held(call, name):
+    """(the values of a fact or a claim in the plan, each value that the Recovery file ever recorded for it)."""
     from scaffold_plan import _cited
+    given = (_cited(f"fact:{name}", call.job.up, call.job.typed) or _cited(f"claim:{name}", call.job.up, call.job.typed) or {}).get("value")
+    typed = [*map(str, given), ", ".join(map(str, given))] if isinstance(given, list) else [str(given)] if given not in (None, "") and not isinstance(given, bool) else []
+    return [text for text in typed if text.strip()], [row.value for row in recovery_values(call.recovered, every=True) if name in (row.name, f"{row.row} {row.name}") and row.value != PENDING]
+
+
+def withheld_values(call):
+    """[(entry, value)] of each value that the entries of a blind task name, and of each value that a withheld task makes. A value with a unit counts without it too."""
     found = []
     for name, entry in withheld_names(call).items():
-        given = (_cited(f"fact:{name}", call.job.up, call.job.typed) or _cited(f"claim:{name}", call.job.up, call.job.typed) or {}).get("value")
-        texts = [*map(str, given), ", ".join(map(str, given))] if isinstance(given, list) else [str(given)] if given not in (None, "") and not isinstance(given, bool) else []
-        texts += [row.value for row in recovery_values(call.recovered) if name in (row.name, f"{row.row} {row.name}") and row.value != PENDING]
-        texts += [number[0] for text in texts if (number := re.match(r"\d[\d.,]*(?=\s)", text))]
-        found += [(entry, " ".join(text.split())) for text in dict.fromkeys(texts) if text.strip()]
+        typed, recorded = _held(call, name)
+        texts = typed + recorded
+        texts += [number[0] for text in texts if (number := re.match(r"\d[\d.,]*(?=\s)", one_spelling(text)))]
+        found += [(entry, " ".join(text.split())) for text in dict.fromkeys(texts)]
     return found
 
 
@@ -757,13 +687,15 @@ def closed(call, slot, text):
     typed = "" if slot in ("ceiling", "write_by", "read_list", "blind") else _OWN_NUMBERS_RE.sub(" ", flat)
     for item, answer, is_word in _answers(call):
         is_short = _short_number(answer := bare(answer))
-        if answer and _whole_token(answer, typed if is_short else flat) and (not (is_word or is_short) or _whole_token(bare(item), flat)):
+        if is_shown(answer, typed if is_short else flat) and (not (is_word or is_short) or is_shown(bare(item), flat)):
             return "this text holds the answer of a control row, which the runner must not see. Reword the field"
     if is_blind(call):
         for entry, value in withheld_values(call):
-            value = bare(value)
-            if value and _whole_token(value, typed if _short_number(value) else flat) and slot != "write_by":
-                return f"this text holds the value of {entry}, which the task must not see. Reword the field, or take the value out of it"
+            is_short = _short_number(value := bare(value))
+            # The user accepted a value such as `-`, or `unresolved` stops the prompt. A search for it would find each dash.
+            if (is_short or is_comparable(value)) and is_shown(value, typed if is_short else flat) and slot != "write_by":
+                return (f"this text holds the value of {entry}, which the task must not see. Reword the field, or take the value out of it. "
+                        "When no field holds it, it is a word of the fixed text, and this task cannot stay blind to it")
     return ""
 
 
@@ -773,7 +705,7 @@ CLAUSES = {
     "long_runs": _long_runs,
     "ceiling": _ceiling,
     "write_by": lambda _call: str(4 * _limit() // 5),
-    "approval": _approval,
+    "approval": approval,
     "stop": _stop,
     "branches": _branches,
     "permitted": _permitted,

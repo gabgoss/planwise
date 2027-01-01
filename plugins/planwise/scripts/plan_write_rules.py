@@ -37,8 +37,7 @@ from plan_edges import (
 from plan_fields import _plain, version_of
 from plan_moving_rules import Write
 from plan_order_rules import _pairs, _rows_of
-
-FOLDERS = ("scratch", "temp name")  # the kinds whose names are paths
+from typed_targets import collides
 
 
 def shared_writes(spec, config, root, tasks, errors, _notes):
@@ -84,17 +83,9 @@ def _shared_file(outs, others, root):
 
 def _shared_names(up, other):
     """The things that two tasks take, as text. A folder shares each path below it."""
-    import scaffold_plan as sp
-    found = []
-    for (kind, key), name in _takes(up).items():
-        for (their_kind, their_key), theirs in _takes(other).items():
-            if kind in FOLDERS and their_kind in FOLDERS:
-                mine, own = sp._file_key(key, up), sp._file_key(their_key, other)
-                if sp._below(mine, own) is not None or sp._below(own, mine) is not None:
-                    found.append(f"the {kind} {name}" + ("" if mine == own else f", and the other one the {their_kind} {theirs}"))
-            elif (kind, key) == (their_kind, their_key) and kind != "whole tree run":
-                found.append(f"the {kind} {name}")
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys(
+        f"the {mine.kind} {name}" + ("" if mine.place == theirs.place else f", and the other one the {theirs.kind} {spelled}")
+        for mine, name in _takes(up).items() for theirs, spelled in _takes(other).items() if collides(mine, theirs)))
 
 
 def _at_one_time(rows, pairs, writers, causes, root, errors):
