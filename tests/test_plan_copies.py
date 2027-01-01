@@ -719,7 +719,7 @@ BEHIND = {
     "plan_fields_write": ("plan_fields_command",), "plan_writeback": ("plan_fields_command",),
     **dict.fromkeys(("plan_fields", "plan_price_rules", "plan_question_types", "plan_resolve_rules", "plan_settle"), ("plan_build", "plan_fields_command", "plan_checks", "spawn_lists")),
     **dict.fromkeys(("render_guards", "render_links", "render_tables", "render_window", "scaffold_render"), ("plan_build", "plan_fields_command", "spawn_lists")),
-    "typed_surfaces": ("spawn_lists", "typed_targets"),
+    "typed_surfaces": ("spawn_lists", "typed_targets"), **dict.fromkeys(("plan_headings", "plan_spec_base", "plan_step_rules"), ("scaffold_plan",)),
 }
 # {the script: why an old folder cannot mislead it}
 REASONS = {

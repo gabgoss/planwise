@@ -19,9 +19,7 @@
     The paths are those of `session_readers` of `render_readers.py`.
 * `write_text(entries)`, `read_text(entries)`: one line for the prompt. The files with `command` stand apart in it.
 * `outputs_of(job, file)`: the write targets of a task file as entries of `write`, without the other sources. A path that only the Output line names counts too.
-* `built_spec(spec, config=None, plan_dir=None, folder=None)`: a copy of a spec that holds each name of a sprint, a session and a task as the build writes it. A fields copy
-  holds the names as the author typed them, and the build cuts them. So each script that makes a path of the plan from typed fields takes the names from here.
-* `names_of(folder, config=None)`, `planned_names(folder, config=None)`: the file name of each task in the fields copy of a session folder.
+* `built_spec`, `names_of`, `planned_names`, `NO_NAMES`: the functions of `plan_names.py`, which gives the names that a build writes. This module offers them again.
 * `in_auto_run(job, config)`: whether an auto run works on this session now, by the state files of `auto_run.py`.
 
 What it cannot see: a file that `undo` or `leaves` names without an extension, a slash or a code span, the target of an effect, which the slot `permitted` names,
@@ -35,7 +33,6 @@ import os
 import posixpath
 import re
 import sys
-from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,6 +40,12 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 
 from plan_copies import (
     DoubleFolder,  # noqa: F401  -- offered to the callers of this module
+)
+from plan_names import (  # noqa: F401  -- offered to the callers of this module
+    NO_NAMES,
+    built_spec,
+    names_of,
+    planned_names,
 )
 from typed_targets import (
     _BROKEN,
@@ -68,85 +71,6 @@ class LostPart(ValueError):
 
 class TwoLists(ValueError):
     """The Output line of the task file and the fields copy name different paths."""
-
-
-# ---------------------------------------------------------------- the names that the build writes
-
-NO_NAMES = (OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError)
-
-
-def built_spec(spec, config=None, plan_dir=None, folder=None):
-    """A copy of `spec` with each name as the build writes it: `cap_spec_names` cuts it by the caps of `config`.
-
-    The caps can have changed since the build. So with `plan_dir`, the folder that holds the sprints, a name whose folder or file is absent gives way to the one on
-    the disk with this number, when some cap gives it for the typed name. A caller that has a session folder passes it as `folder`, and it names its session and its sprint.
-    """
-    from config_loader import get_plan_names_config
-    from plan_copies import session_places, task_files
-    from render_rows import session_dir, sprint_dir, task_id
-    from scaffold_plan import cap_spec_names, fit_name
-    out = cap_spec_names(spec, get_plan_names_config(config or {}))[0]
-    places = session_places(plan_dir) if plan_dir else {}
-
-    def take(typed, row, front, end, found, is_own=False):
-        """Give `row` the name of `found`, its folder or its file on the disk."""
-        core = found.name[len(front):len(found.name) - len(end)]
-        if found.name == f"{front}{core}{end}" and (is_own or not (found.parent / f"{front}{row['name']}{end}").exists() and core == fit_name(typed["name"], len(core))):
-            row["name"] = core
-
-    for typed_sprint, sprint in zip(spec["sprints"], out["sprints"], strict=True):
-        for typed_session, session in zip(typed_sprint["sessions"], sprint["sessions"], strict=True):
-            for place in [folder] if folder and folder in places.get((sprint["number"], session["number"]), ()) else places.get((sprint["number"], session["number"]), ()):
-                take(typed_sprint, sprint, sprint_dir({**sprint, "name": ""}), "", place.parent, place == folder)
-                take(typed_session, session, session_dir(sprint, {**session, "name": ""}).rpartition("/")[2], "", place, place == folder)
-                for typed, task in zip(typed_session["tasks"], session["tasks"], strict=True):
-                    for file in task_files(place).get(task["number"], ()):
-                        take(typed, task, f"{task_id(out, sprint, session, task)}-{task['agent']}-", ".md", file)
-    return out
-
-
-@lru_cache(maxsize=256)
-def _typed_names(data):
-    """The part of a fields copy, given as bytes, that the names come from."""
-    held = json.loads(data.decode("utf-8"))
-    rows = [{key: task[key] for key in ("number", "name", "agent")} for task in held["session"].get("tasks") or ()]
-    sprint, session = ({key: held[part][key] for key in ("number", "name")} for part in ("sprint", "session"))
-    return {"abbrev": held["plan"]["abbrev"], "meta": held["plan"].get("meta"), "sprints": [{**sprint, "sessions": [{**session, "tasks": rows}]}]}
-
-
-@lru_cache(maxsize=32)
-def _loaded_config(path, _time, _size):
-    from scaffold_plan import load_render_config
-    return load_render_config(path)
-
-
-def _nearest_config(folder):
-    from config_loader import find_config_upward
-    path = find_config_upward(Path(folder).resolve())
-    return _loaded_config(path, path.stat().st_mtime_ns, path.stat().st_size) if path else None
-
-
-def names_of(folder, config=None):
-    """{file name: number} of each task in the fields copy of a session folder, by `built_spec`. A copy that gives none raises an error of `NO_NAMES`.
-
-    Without `config` the nearest config above the folder counts.
-    """
-    from plan_copies import copies_of
-    from render_rows import task_filename
-    folder = Path(folder).resolve()
-    spec = built_spec(_typed_names(copies_of(folder)[0].read_bytes()), _nearest_config(folder) if config is None else config, folder.parent.parent, folder)
-    sprint = spec["sprints"][0]
-    return {task_filename(spec, sprint, sprint["sessions"][0], task): task["number"] for task in sprint["sessions"][0]["tasks"]}
-
-
-def planned_names(folder, config=None):
-    """`names_of` a session folder, or None without a fields copy that names a task."""
-    from plan_copies import copies_of
-    try:
-        return (names_of(folder, config) or None) if copies_of(folder) else None
-    except NO_NAMES:
-        return None
-
 
 # ---------------------------------------------------------------- the task
 

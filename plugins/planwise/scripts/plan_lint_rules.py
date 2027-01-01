@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuse a searched text without a writer, a comparison without a clear earlier state, and drop a task order that the fields explain.
 
-`_lint_criteria` and `_lint_tasks` of `scaffold_plan.py` call these functions, for a task of version 2 only:
+`_lint_criteria` of `plan_criteria_rules.py` and `_lint_tasks` of `scaffold_plan.py` call these functions, for a task of version 2 only:
 
 * `searched_texts(check, where, errors, up)`: a check that searches a text owes `literal_from`, which names the writer of the text, and
   `passes_on`, a sample of correct output. `derive` of `plan_fields.py` fills both where it can, and reports a text without a writer, a typed

@@ -1,7 +1,7 @@
 """The questions about what a plan leaves out: fields, rules, moved facts, neighbors and descriptions. `plan_questions.py` holds the whole list.
 
 A condition reads the typed fields, the files that stand today, the last fields copy of a session and the stored answers. `absent-fields` takes
-its rows from the clauses of `SCHEMA_2` in `scaffold_plan.py`. `OWED_WHEN` holds the words of each condition and the part of it that code can test.
+its rows from the clauses of `SCHEMA_2` in `plan_schema_2.py`. `OWED_WHEN` holds the words of each condition and the part of it that code can test.
 
 What nobody can see here: prose that says a thing in other words, a document that lists files without their endings, and a step whose text does
 not say that it repeats.

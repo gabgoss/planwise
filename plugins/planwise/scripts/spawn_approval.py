@@ -38,7 +38,7 @@ other line stops the prompt and is quoted: another comment, a fence, a heading, 
 wherever it stands, but not in a code span or a fence, where it is a text. No comment and no fence is ever an answer.
 In the rest of the file each line that names the gate stops the prompt: a row with any number of cells, a heading, a quote, an item of a list and a text. A normal run names a gate in two places of its own
 words, which stay free: an item or a text below `Key Findings` and `Files Modified`, up to the next heading of level 1 or 2 or the next line that only separates, and the line `**Last Updated:**`. Two lines count for nothing: `GATE_PENDING: <gate>` that the run handler logs, and a line that
-equals one of the rendered Recovery file, text for text and one for one. The id of a gate in front of an effect holds a digit and stands in no name of the plan, by `gate_id_fault` of `scaffold_plan.py`,
+equals one of the rendered Recovery file, text for text and one for one. The id of a gate in front of an effect holds a digit and stands in no name of the plan, by `gate_id_fault` of `plan_step_rules.py`,
 so the log of a run does not name it by chance. An older plan with another id gets a message that says to rename the gate.
 A gate can have an id without a digit, such as `approaches`, when no effect names it and none that needs an approval stands in its task or behind it. Only a cell that equals such an id names the gate.
 So this looser rule never holds for a task with a paid step.

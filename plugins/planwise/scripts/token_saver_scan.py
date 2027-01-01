@@ -541,7 +541,7 @@ def is_task_text(text: str) -> bool:
 
 
 def is_task_file(path: Path, text: str, names: dict[str, int] | None) -> bool:
-    """Whether a file of a session folder is a task file. `names` is what `planned_names` of `spawn_lists.py` gives for the folder.
+    """Whether a file of a session folder is a task file. `names` is what `planned_names` of `plan_names.py` gives for the folder.
 
     Beside a fields copy the file has a name that the render gives to a task of the copy, whatever
     its text says. So a file with notes of a person counts for nothing. Without such names the text decides.

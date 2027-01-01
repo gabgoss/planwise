@@ -288,7 +288,7 @@ def _holds_plan(folder):
 
 
 def _copies_below(folder):
-    """The fields copies of the plans below a folder, by the rule of `files_below` of `scaffold_plan.py`: none below `Outputs/`, and none of a nested plan."""
+    """The fields copies of the plans below a folder, by the rule of `files_below` of `plan_headings.py`: none below `Outputs/`, and none of a nested plan."""
     if next(folder.rglob("*-S*-*-Fields.json"), None) is None:
         return []  # no plan here needs the further module
     from scaffold_plan import files_below

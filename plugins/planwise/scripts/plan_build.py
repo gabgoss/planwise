@@ -14,7 +14,7 @@ Commands (run with `python -B`):
     per cut. The caps come from the `plan_names` block of --config. `build` requires it.
     Without it, `keys` and `lint` search the project config upward from the spec file, and
     their first line reads `config: <path>`, or `config: none, shipped defaults` when none
-    is found. `scaffold_plan.py` documents the three caps. So each command cuts the same
+    is found. `plan_names.py` documents the three caps. So each command cuts the same
     names and knows the same repositories. `build` also
     refuses with exit 2, before it writes a file, when a generated path is over `path_max`
     from the working directory, and prints one `PATH-CAP:` line per path.
@@ -342,8 +342,8 @@ the configured route, so a fallback at run time does not show in it. `build` and
 The manifest of a plan with a session of version 2 has the key `plan_dir`, the plan folder relative
 to the project root. `keys` and `lint` read the last fields copies there. Without the key they read none.
 
-Build spec format. The spec is the JSON that `scaffold_plan.py` documents under its
-"Spec format" section, with its required keys and its lint rules.
+Build spec format. The spec is the JSON that `plan_schema_1.py` documents under
+"Spec format", and `plan_schema_2.py` for version 2, with its required keys and its lint rules.
 
 Version. `spec_version` of the plan is 1 or 2, and that of a session wins for the session. A
 spec without one reads as version 1, and `build` then prints one `NOTE:` line behind the `built`
@@ -378,9 +378,9 @@ has no error, and `build` when nothing refuses the build. A line that nobody can
 error. Delete the file, and each answer counts as a new one. `build` also appends each changed
 value to `<ABBREV>-value-changes.jsonl`.
 
-The build adds five keys that `scaffold_plan.py` does not know: `meta`, `omit_sections`,
+The build adds five keys that the lint of `scaffold_plan.py` does not know: `meta`, `omit_sections`,
 `omit_code_sections`, `output_k` and `working_k`. `core_spec` removes them at every
-level before it renders, so the core lint never sees them. `scaffold_plan.py` knows
+level before it renders, so the core lint never sees them. `SCHEMA_1` knows
 `estimate_k` only as a number, so `core_spec` computes an "auto" estimate first (see
 below).
 
@@ -389,7 +389,7 @@ below).
                    version 2 an entry is an object with a name and a reason.
     omit_code_sections  version 1. Plan, sprint, session or task. true or false. See
                    Code-only sections below.
-    estimate_k     version 1. Task. A number as in `scaffold_plan.py`, or the string "auto".
+    estimate_k     version 1. Task. A number as in `plan_schema_1.py`, or the string "auto".
     output_k       version 1. Task. A number, in thousands of tokens.
     working_k      version 1. Task. A number, in thousands of tokens.
 
