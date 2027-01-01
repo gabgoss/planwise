@@ -483,6 +483,28 @@ def test_refuse_assume_without_a_listed_recommendation(held):
     held.refused(lambda: held.add("assume", decision(recommended="C")), "recommended")
 
 
+@pytest.mark.parametrize("empty", ["", " \n "])
+@pytest.mark.parametrize("keys", [{}, {"choices": []}])
+def test_record_park_reads_an_empty_recommendation_without_choices_as_absent(project, empty, keys):
+    project.park(**keys)
+    project.park(recommended=empty, **keys)
+    absent, given = project.record("D1"), project.record("D2")
+    assert given["recommended"] is None
+    assert {**given, "id": "D1", "at": absent["at"]} == absent
+
+
+@pytest.mark.parametrize("empty", ["", " \n "])
+def test_refuse_an_empty_recommendation_beside_choices_or_in_assume(held, empty):
+    held.refused(lambda: held.add("park", gate(choices=CHOICES, recommended=empty)), "recommended")
+    held.refused(lambda: held.add("assume", decision(recommended=empty)), "recommended")
+    held.refused(lambda: held.add("assume", decision(choices=[], recommended=empty)), "recommended")
+
+
+def test_refuse_park_with_a_recommendation_that_names_no_choice(held):
+    for value in ("A", "none", 0, False, []):
+        held.refused(lambda value=value: held.add("park", gate(recommended=value)), "recommended")
+
+
 def test_refuse_park_without_a_known_class(held):
     record = gate()
     del record["gate_class"]

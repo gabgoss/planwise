@@ -115,6 +115,8 @@ A plan has one decision ledger, `{plans_dir}/Plan-Decisions/<plan name>.json`. `
 }
 ```
 
+For a question with no choices, leave out `choices` and `recommended`. Only `park` takes such a question, because `assume` needs a recommended letter.
+
 `park` takes four more keys. It needs `gate_class` and `blocks`:
 
 | Key | Value |

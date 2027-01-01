@@ -1234,6 +1234,8 @@ def read_record_file(name: str, kind: str) -> dict:
         raise _refuse("question is missing or empty")
     choices = _read_choices(data)
     recommended = data.get("recommended")
+    if kind == GATE and not choices and isinstance(recommended, str) and not recommended.strip():
+        recommended = None  # with no choices there is no letter to name, so an empty one reads as absent
     if recommended is not None:
         recommended = _letter(recommended, "recommended")
         if recommended not in [choice["letter"] for choice in choices]:
