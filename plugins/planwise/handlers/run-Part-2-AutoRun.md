@@ -128,6 +128,7 @@ These sites have the same disposition with either value. Most of them report a b
 | Step 4.2.1 release review denied or failed | Candidate, then continue |
 | Step 4.3 closeout refusal after one repair | Stop (`--stop --reason other`). Filing has run, so it adds no candidate |
 | Step 4.5 push refused | Stop (`--stop --reason push-refused`) |
+| A refused call that the run itself needs, such as a run script | Stop (`--stop --reason other`). It adds no candidate |
 
 `handlers/run.md` sends an auto run here from fourteen hook sites. Each hook is one line behind the condition "In an auto run":
 
@@ -148,7 +149,7 @@ These sites have the same disposition with either value. Most of them report a b
 | Step 4.5 Git Commit, the include list | "Filing" |
 | Step 4.6 Output Completion | "Boundary" |
 
-**A refused tool call that is not parked is filed with an open question.** This paragraph covers a denial that stops no task, and with `Decisions: stop` each denial. A permission denial at Step 3.2a writes its applied-versus-denied list to Recovery, as Step 3.2a directs, and then files a candidate. The candidate's claim names the denied tool and target. The author files it with `refined: false` and an unanswered question, so the backlog loop never selects it, and no loop item grants itself a permission. The session continues with the tasks that do not depend on the denied write. A refused edit whose text names `EnterWorktree` is neither a stop nor a candidate: call `EnterWorktree`, and retry the edit once.
+**A refused tool call that is not parked is filed with an open question.** This paragraph covers a denial that stops neither a task nor the run itself, and with `Decisions: stop` also one that stops a task. A permission denial at Step 3.2a writes its applied-versus-denied list to Recovery, as Step 3.2a directs, and then files a candidate. The candidate's claim names the denied tool and target. The author files it with `refined: false` and an unanswered question, so the backlog loop never selects it, and no loop item grants itself a permission. The session continues with the tasks that do not depend on the denied write. A refused edit whose text names `EnterWorktree` is neither a stop nor a candidate: call `EnterWorktree`, and retry the edit once.
 
 ### Settle or Park
 

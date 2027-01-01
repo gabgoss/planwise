@@ -760,6 +760,16 @@ class ChainDecisionTests(unittest.TestCase):
         self.assertEqual(_missing(once[0], ("rejected", "`withdrawn`")), [])
         refused = _line_of(settle, "- **A refused tool call.**")
         self.assertEqual(_missing(refused, ("never settles it", "park", "class `permission`", "`refused_tool_call`")), [])
+        self.assertEqual(_missing(refused, ("current stage cannot go on", "the block `plan`")), [])
+
+    def test_decisions_a_refused_call_in_the_start_turn_stops_the_chain(self):
+        start = _line_of(_section(_read(CHAIN), "Start Turn"), "**A refused tool call.**")
+        wanted = ("Park nothing", "Before `--init`", "`plan_chain.py --stop --run <chain id> --reason other", "marker")
+        self.assertEqual(_missing(start, wanted), [])
+        stops = _line_of(_section(_read(CHAIN), "Stops"), "| A refused tool call with no other route")
+        self.assertEqual(_missing(stops, ("Settle or Park", "`Decisions: stop`", "--reason other")), [])
+        row = _line_of(_section(_read(CHAIN_REFERENCE), "Dispositions"), "| A refused tool call with no other route")
+        self.assertEqual(_missing(row, ("the block `plan`", "start turn", "`other`", "reads `stop`")), [])
 
     def test_decisions_ledger_lines_stand_above_the_marker(self):
         before, after = _split_at(_line_of(_read(CHAIN), "2. **The marker"), "Above it")

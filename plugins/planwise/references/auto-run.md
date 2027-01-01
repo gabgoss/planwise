@@ -32,7 +32,7 @@ Each class of finding has one disposition.
 | Deterministic error | script exit non-zero after one retry, import error, BLOCKED task | File a candidate |
 | Transient error | network failure, timeout, file lock, stalled runner | Retry by the existing rules, then report only |
 | Transient error that survives its retry | second timeout on the same call | Treat as a deterministic error |
-| Refused tool call | permission denial on a write | Park it when it stops a task, else file a candidate that carries an open question. With `stop`, always file that candidate |
+| Refused tool call | permission denial on a write | Park it when it stops a task, else file a candidate that carries an open question. With `stop`, always file that candidate. A call that the run itself needs stops the run |
 | Session cannot start | unfilled session, foreign owner token | Stop the run and report only |
 | Question | structural finding, task BLOCKED by a question | Settle it, or park it with the work that waits for it. With `stop`, stop the run. A task BLOCKED by a question then files a candidate instead, and the session closes INCOMPLETE |
 | User-action gate | `GATE_PENDING`, `/code-review ultra` owed | Park it with the work it blocks. With `stop`, stop the run and report only |

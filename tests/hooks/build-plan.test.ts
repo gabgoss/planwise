@@ -273,7 +273,7 @@ test('buildplan an ask with no one to ask (a headless run) refuses the call', as
   const w = world(GOOD_FILES, { exitCode: 0, stdout: KNOWN_REPORT, stderr: '' }, { verdict: { decision: 'ask' }, answer: new Error('no one to ask') })
   await onSessionStart(w.host)
   const out = (await dispatch(capture(), w.engine, REGISTERED, KEYS_INPUT)) as { deny: string }
-  assert.match(out.deny, /needs permission and no one could be asked; add an allow rule for mcp__planwise__build_plan/)
+  assert.equal(out.deny, 'build_plan: this call needs permission, no allow rule for mcp__planwise__build_plan covers it, and no one could be asked. Never grant the permission yourself. Take the other route that the handler names for this call')
   assert.equal(w.writes.length, 0)
   assert.equal(w.runs.length, 0)
 })
@@ -285,9 +285,9 @@ test('buildplan permit refuses on a failed check and gives a default deny reason
   assert.equal(await permit(bare, REGISTERED, {}, 'x'), 'the permission settings refuse this call')
 })
 
-const UNATTENDED_TEXT = 'this call needs permission and an unattended run asks no one; add an allow rule for mcp__planwise__build_plan to run it without a question'
+const UNATTENDED_TEXT = 'this call needs permission, no allow rule for mcp__planwise__build_plan covers it, and an unattended run asks no one. Never grant the permission yourself. Take the other route that the handler names for this call'
 
-test('buildplan permit with the unattended value refuses an ask with the allow-rule text and asks no one', async () => {
+test('buildplan permit with the unattended value refuses an ask with the other-route text and asks no one', async () => {
   const asked: string[] = []
   const gate = (decision: 'allow' | 'ask' | 'deny') => ({
     check: async () => ({ decision }),

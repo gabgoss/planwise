@@ -54,7 +54,7 @@ Call the ledger script as `python -B {plugin_root}/scripts/plan_decisions.py <su
 - **Who writes.** Only the chain turn writes a record. A `plan-author`, a workflow agent or a reviewer returns its question.
 - **What a gate blocks.** Use `plan` while the plan has no session ids yet. After that, use session ids and task ids, the direct ones only. Never use `session end`, because no session runs in a chain.
 - **One record for each question.** Before a new record, read `plan_decisions.py list --plan <plan name>`. A question that has a record gets no second one, unless that record is `withdrawn`, or a step below tells you to replace it. A question that the user rejected is never asked again, also when its record is `withdrawn`.
-- **A refused tool call.** A chain never settles it. When a task of the plan needs the call, park it with the class `permission`, that task and `refused_tool_call` set to true.
+- **A refused tool call.** A chain never settles it. When a task of the plan needs the call, park it with the class `permission`, that task and `refused_tool_call` set to true. When the current stage cannot go on without the call, park it with the block `plan` in place of a task.
 - **An attended chain** follows the same order, with one exception. In its design turn the person is present, so ask a gate question there and do not park it.
 - **A gate that names nothing.** After the build, a boundary exits 1 with `gate-names-no-task` when a parked gate names no task and no session of the plan. The boundary did not count, and the script printed no marker. For each open gate that it names, first park the question again with ids of the plan, or with the block `plan` when its work left the plan, and then retire the old gate with `plan_decisions.py withdraw`. The work is then held at every moment. Treat a rejected one as heading "New Answers" says. Then run the same boundary again.
 - **The ids of a review.** A gate can get its answer before the review turn ends. Run `plan_decisions.py list --plan <plan name>` directly before the review boundary, and pass with `--parked` only the ids that are still open or rejected. When the boundary still refuses an id of `--parked`, run `list` again and repeat the boundary without that id. The verdict stays, because the next turn reads the answer: the fix turn after `findings`, and the first entry of the auto run after `clean`.
@@ -104,6 +104,8 @@ Step 0 of `handlers/plan.md` sends a chain start here. Ask nothing in this turn.
 7. **End the turn.** Its last line is the marker with stage `design`.
 
 On exit 1 of either script, print the error line and end the turn. That refusal writes no state. The one exception is the `not a linked git worktree` line of the first run in step 3.
+
+**A refused tool call.** Park nothing in this turn. Go on when the start does not need the call. Before `--init`, name the call and end the turn. After it, run `plan_chain.py --stop --run <chain id> --reason other --detail <the refused call>`, and end the turn on the marker the stop printed. Without that stop, the hooks module starts the design turn.
 
 ---
 
@@ -234,6 +236,7 @@ Each stop of an unattended chain has one row, by `references/plan-chain.md` head
 | Open question with a documented default | convenience | Take the default by the "Open question with a documented default (plan authoring, plan chain)" row of references/auto-mode-policy.md. Record it under `## Decisions` in PlanNotes. |
 | Any other open question, with `Decisions: recommend` | decision | Settle it or park it, as heading "Settle or Park" says. |
 | Any other open question, with `Decisions: stop` | critical | Run `plan_chain.py --stop --run <chain id> --reason critical-question --detail <the question in one line>`. End the turn on the marker the stop printed. |
+| A refused tool call with no other route, which a task or the current stage needs | decision | Park it, as heading "Settle or Park" says. With `Decisions: stop`, run `plan_chain.py --stop --run <chain id> --reason other --detail <the refused call>`, and end the turn on the marker the stop printed. |
 | A parked gate leaves nothing of the current stage to do | critical | Run `plan_chain.py --stop --run <chain id> --reason parked-gates --parked <D ids> --detail <one line>`. End the turn on the marker the stop printed. |
 | The requirements copy of another plan stands under this plan's name, or a lock on the copy stays | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the refusal line of register>`. End the turn on the marker the stop printed. |
 | `plan_decisions.py` refuses a record a second time or for no fault of the record, or the decision ledger cannot be read | critical | Run `plan_chain.py --stop --run <chain id> --reason other --detail <the message of the script>`. End the turn on the marker the stop printed. |

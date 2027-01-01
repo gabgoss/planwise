@@ -668,6 +668,15 @@ class UnattendedCloseTests(unittest.TestCase):
     def include_line(self) -> str:
         return self.line(_subsection(_read(RUN_HANDLER), "Step 4.5:"), "- In an auto run, also include")
 
+    def test_decisions_a_refused_call_that_the_run_needs_stops_it(self):
+        body = _section(_read(AUTO_RUN_PART), "Question and Stop Sites")
+        row = self.line(body, "| A refused call that the run itself needs")
+        self.assert_holds(row, (_STOP_OTHER, "adds no candidate"), "Question and Stop Sites")
+        candidate = self.line(body, "**A refused tool call that is not parked is filed with an open question.**")
+        self.assert_holds(candidate, ("stops neither a task nor the run itself",), "the candidate paragraph")
+        reference = self.line(_section(_read(AUTO_RUN_REFERENCE), "Dispositions"), "| Refused tool call |")
+        self.assert_holds(reference, ("the run itself needs stops the run",), "Dispositions")
+
     def test_close_writer_never_runs_on_an_incomplete_or_parked_close(self):
         step = _subsection(_read(RUN_HANDLER), "Step 4.5:")
         route = self.line(step[step.index("Route a DEFERRED state"):], "2. ")

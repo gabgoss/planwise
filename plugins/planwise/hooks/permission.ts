@@ -22,8 +22,9 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * - ask: put the question to the user. An Allow answer runs the call. Any other answer refuses it.
  *   A question that is dismissed or cannot be asked (a headless run) also refuses it.
  *
- * With `unattended` set, an ask refuses the call at once and names the allow rule, because no one
- * watches the session to answer. Unset, it is the attended behaviour above.
+ * With `unattended` set, an ask refuses the call at once, because no one watches the session to
+ * answer. Unset, it is the attended behaviour above. Both refusals with no answer name the missing
+ * allow rule and forbid a self-grant. Only the user adds a rule.
  *
  * It never throws. A failed check refuses the call, because nothing has run yet.
  *
@@ -39,12 +40,12 @@ export async function permit(gate: Gate, tool: string, input: unknown, summary: 
   }
   if (verdict.decision === 'allow') return null
   if (verdict.decision === 'deny') return verdict.reason ?? 'the permission settings refuse this call'
-  if (unattended) return `this call needs permission and an unattended run asks no one; add an allow rule for ${tool} to run it without a question`
+  if (unattended) return `this call needs permission, no allow rule for ${tool} covers it, and an unattended run asks no one. Never grant the permission yourself. Take the other route that the handler names for this call`
   let answer: string
   try {
     answer = await gate.ask(`Allow ${summary}?`, [ALLOW_LABEL, DENY_LABEL])
   } catch {
-    return `this call needs permission and no one could be asked; add an allow rule for ${tool} to run it without a question`
+    return `this call needs permission, no allow rule for ${tool} covers it, and no one could be asked. Never grant the permission yourself. Take the other route that the handler names for this call`
   }
   return answer === ALLOW_LABEL ? null : 'the user did not allow this call'
 }
