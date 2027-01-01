@@ -116,7 +116,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`. A file writte
 | Expanded Scope | What was actually touched (e.g., "promote §X → H2, relocate after §Y, add §X/§Y/§Z to ToC") |
 | Structural Rationale | Why the literal scope produced a self-inconsistent artifact |
 | Impact | Concrete delta (lines moved, heading levels changed, files touched beyond directive) |
-| Phase-1 Approval Ref | AskUserQuestion turn / timestamp from CONFIRM block where user picked Option A, or `orchestrator placement grant {timestamp}` for a placement grant |
+| Phase-1 Approval Ref | AskUserQuestion turn / timestamp from CONFIRM block where user picked Option A, or `orchestrator placement grant {timestamp}` for a placement grant. In an auto run, the id of the settled decision, such as `D1`, is the approval |
 
 ---
 
@@ -165,7 +165,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Recovery.md`. A file writte
 |------|------|--------|-------|
 | {today} | - | CREATED | Recovery file initialized |
 
-*A runner's planned stop is recorded as a row with Status `GATE_PENDING` and the `ROUTE/FLAGS` value in Notes, before the user gate is asked. A gate the Orchestration declares records its answer in the `## User-Action Gate` table. Any other stop records the answer verbatim in a later row.*
+*A runner's planned stop is recorded as a row with Status `GATE_PENDING` and the `ROUTE/FLAGS` value in Notes, before the user gate is asked. A gate the Orchestration declares records its answer in the `## User-Action Gate` table. Any other stop records the answer verbatim in a later row. An auto run writes the decision id of a parked gate, as in `GATE_PENDING: D3`. The task or the session end behind that gate stays open.*
 
 ---
 
@@ -197,7 +197,7 @@ One row per question the gate asks. Write each row to this file as soon as the u
 |------|----------|--------|-------------|------|-----------|
 | {run:gate_question_id} | {run:gate_question} | {the user's answer, verbatim, or `DEFERRED` or `no answer`} | {run:gate_answerer} | {run:gate_answered_date} | {run:gate_reason} |
 
-The gate row's Answer reads `pending` until the user answers, or "see the question rows below" when the gate asks several questions. Answered By names the person who answered, never the agent, and reads `n/a` for a `no answer` row. Rationale reads "none given" when the user gave no reason.
+The gate row's Answer reads `pending` until the user answers, or "see the question rows below" when the gate asks several questions. Answered By names the person who answered, never the agent, and reads `n/a` for a `no answer` row. Rationale reads "none given" when the user gave no reason. A gate that an auto run parked stays `OPEN`, and its Answer reads `pending, parked as D3` until the user answers. Whoever writes the answer then sets the Status, before the record is marked as applied. The Status is `RATIFIED` when the answer allows the work, and `REJECTED` when it refuses the gate. The Allowed Answers cell of the Orchestration row says which answers refuse it. A gate that the ledger holds as `rejected` always gives `REJECTED`.
 
 *Status is `OPEN` from the time the gate is asked until every question row holds a substantive answer from the user, so `OPEN` is also the status of a gate in progress. It then becomes `RATIFIED` or `REJECTED`. `DEFERRED` and `no answer` are not answers. A gate with a question that reads either one stays `OPEN` and never reads `RATIFIED`.*
 
@@ -232,4 +232,4 @@ Write any section that no heading above covers here, as an `###` H3. Never add i
 
 ## Change Log Status Values
 
-`GATE_PENDING` is a Change Log status only. It marks a runner's planned stop at a user gate the orchestrator owns. It is not a Step status and not a Session status. `Session Status` stays `NOT_STARTED | IN_PROGRESS | COMPLETE`.
+`GATE_PENDING` is a Change Log status only. It marks a runner's planned stop at a user gate the orchestrator owns. It also marks a gate that an auto run parked. It is not a Step status and not a Session status. `Session Status` stays `NOT_STARTED | IN_PROGRESS | COMPLETE`.

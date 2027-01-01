@@ -97,8 +97,12 @@ FROZEN_CONTRACT_FILES = {
 REVIEWED_CI_SKIPS = {
     "win32": {
         ("tests/test_atomic_replace.py", "Windows has no owner, group and other permission bits"),
+        ("tests/test_auto_run.py", "Windows has no executable bit"),
         ("tests/test_gitignore_entry.py", "POSIX file modes only"),
         ("tests/test_migrate_backlog_index.py", "POSIX permission modes do not apply on Windows"),
+        ("tests/test_plan_decisions.py", "Windows gets no change of the mode"),
+        ("tests/test_plan_decisions.py", "only POSIX has a umask that binds"),
+        ("tests/test_plan_decisions.py", "only POSIX has these modes, and they do not bind the user root"),
         ("tests/test_update_backlog_create_lock.py", "Windows refuses to delete an open lock file"),
         (
             "tests/test_feedback_post.py",
@@ -108,6 +112,7 @@ REVIEWED_CI_SKIPS = {
     "linux": {
         ("tests/test_atomic_replace.py", "a held file blocks a rename on Windows only"),
         ("tests/test_atomic_replace.py", "a held file blocks a replace on Windows only"),
+        ("tests/test_auto_run.py", "only Windows reads a path without regard to case"),
         (
             "tests/test_config_gen_feedback_keys.py",
             "the checked writer translates newlines per platform",

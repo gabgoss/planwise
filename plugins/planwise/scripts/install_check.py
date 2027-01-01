@@ -175,6 +175,30 @@ def main_checkout_root(project_root) -> "Path | None":
     return None
 
 
+def linked_worktrees(main) -> "list[Path]":
+    """The folder of each linked worktree of the main checkout rooted at `main`.
+
+    Each admin folder of the main checkout holds a `gitdir` file with the path of the worktree's
+    `.git` file. A worktree that was deleted by hand leaves its admin folder behind, so only a
+    folder that exists is returned. An entry that cannot be read is skipped. Reads files only, and
+    runs no git process."""
+    try:
+        admins = sorted((Path(main) / ".git" / "worktrees").iterdir())
+    except OSError:
+        return []
+    found = []
+    for admin in admins:
+        try:
+            named = (admin / "gitdir").read_text(encoding="utf-8", errors="replace").strip()
+            # An absolute path replaces the admin folder. A newer git can write a relative one.
+            folder = Path(os.path.normpath(admin / named)).parent
+            if named and folder.is_dir():
+                found.append(folder)
+        except (OSError, ValueError):  # ValueError: a NUL byte, which no path may carry
+            continue
+    return found
+
+
 def checkout_twins(folder) -> "list[Path]":
     """`folder`, then the same folder of the main checkout when it sits in a linked worktree.
 

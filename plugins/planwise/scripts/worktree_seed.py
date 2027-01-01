@@ -13,10 +13,10 @@ commits of a copy would be lost with the worktree.
 
 Some files stay behind. A `__pycache__` folder regenerates, and git data below the
 planwise folder would make a second repository. The state files of
-plan runs, plan chains and backlog loops belong to live runs, and a second copy
-would go stale. A file that the worktree's branch deleted or moved stays gone. A
-model-written feedback draft, with the drafts lock beside it, is read
-from the main checkout, and a worktree that lacks the project's uncommitted
+plan runs, plan chains and backlog loops, and the decision ledgers of unattended
+runs, belong to live runs, and a second copy would go stale. A file that the
+worktree's branch deleted or moved stays gone. A model-written feedback draft,
+with the drafts lock beside it, is read from the main checkout, and a worktree that lacks the project's uncommitted
 `.gitignore` line could commit a copy of it. A link whose target is gone has
 nothing to copy.
 
@@ -46,6 +46,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 import config_loader
 from atomic_replace import discard_temp, rename_retrying, replace_retrying
 from config_loader import find_config_upward
+from constants import PLAN_DECISIONS_DIRNAME
 from file_lock import try_lock
 from install_check import main_checkout_root
 
@@ -70,7 +71,7 @@ BROKEN_CONFIG = "the worktree's config.yaml is no readable planwise config, noth
 COPIED = "copied"
 DEFAULT_ROOT = "planwise"
 GIT_ENTRY = ".git"
-SKIPPED_DIRS = (GIT_ENTRY, "__pycache__", "Plan-Runs", "Plan-Chains")
+SKIPPED_DIRS = (GIT_ENTRY, "__pycache__", "Plan-Runs", "Plan-Chains", PLAN_DECISIONS_DIRNAME)
 LOOP_RUNS_DIR = "Backlog-Runs"  # its .json files are loop state, its folders are working notes
 GIT_TIMEOUT = 30
 LOCK_NAME = "planwise-seed.lock"

@@ -423,7 +423,9 @@ def cmd_add_sessions(args):
         fresh = pb.meta_tree(fresh, abbrev, version_of(spec) == 2)
     drift, migrate = drift_lines(fresh, out)
     late, late_findings = late_consumers(register, fresh, out, old, sessions, abbrev)
-    drift, writeback_findings = drift + late, writeback_findings + late_findings
+    # `register` also holds the Sprint Plans this run does not re-render, and the write-backs above read some rows twice.
+    drift, writeback_findings = drift + late, list(dict.fromkeys(
+        writeback_findings + sd.gap_findings(register, abbrev) + late_findings))
     if pb.is_meta(spec):
         plan_level = f"{pb.OUTPUTS_DIR}/.gitkeep"  # `meta_tree` adds it, and the built plan already holds it
         skeleton_new, files, plan_files, authored = (

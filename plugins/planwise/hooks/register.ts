@@ -245,7 +245,13 @@ const PLAN_TOOLS: readonly string[] = ['ExitPlanMode', 'EnterPlanMode']
 /** The deny message a non-plan permission prompt gets in an unattended turn. */
 const permissionDenied = (tool: string): string =>
   `${tool} needs a permission prompt, and an unattended auto run asks no one. ` +
-  `Add an allow rule for ${tool} to run it without a prompt, or stop the run and give this as the stop reason.`
+  'Never grant the permission yourself, and go on with the work that does not need this call. ' +
+  'In a subagent, return the refused call to the turn that started you. ' +
+  'In the main turn, park it with the class permission when it stops a task, as the heading "Real User Gates" of references/auto-mode-policy.md says. Else record it as a candidate. ' +
+  'Where context.auto_run_decisions reads stop, record the candidate in both cases. ' +
+  'A call that the run itself needs, such as the push or a run script, is no candidate: stop the run, as the heading "Stop" of handlers/run-Part-2-AutoRun.md says. ' +
+  'In a backlog loop, park nothing: record the call with auto_run.py --loop-candidate. ' +
+  'When a state script itself is refused, do not try it again: name the call in your final message and end the turn.'
 
 /** The deny message a plan dialog the module cannot answer gets in an unattended turn. */
 const planDialogDenied = (tool: string): string =>
@@ -255,12 +261,27 @@ const planDialogDenied = (tool: string): string =>
 /** The refusal a question gets in an unattended turn. The model reads it as the tool's error. */
 const QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended auto run: no one is present to answer. ' +
-  'Take the default the handler names for this question, or stop the run and give the question as the stop reason.'
+  'Take the default the handler names for this question. With no default, settle the question by your recommendation or park it, ' +
+  'as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. ' +
+  'Where context.auto_run_decisions reads stop, stop the run and give the question as the stop reason.'
 
 /** The deny message a non-plan permission prompt gets in an unattended plan chain turn. */
 const chainPermissionDenied = (tool: string): string =>
   `${tool} needs a permission prompt, and an unattended plan chain asks no one. ` +
-  `Add an allow rule for ${tool} to run it without a prompt, or stop the chain and give this as the stop reason.`
+  'Never grant the permission yourself. In a subagent, return the refused call to the turn that started you. ' +
+  'In the main turn, take the other route that the handler names for this call. The heading "Stops" of handlers/plan-chaining.md names the route of a call that the current stage itself needs. ' +
+  'With no such route, park the call with the class permission when a task of the plan needs it, as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. ' +
+  'Where context.auto_run_decisions reads stop and the handler names no such route, stop the chain and give this as the stop reason in place of parking it. ' +
+  'With either value, go on without a call that nothing needs. ' +
+  'When a state script itself is refused, do not try it again: name the call in your final message and end the turn.'
+
+/** The deny message a non-plan permission prompt gets in the start turn of a background chain. No ledger exists yet, so nothing can be parked. */
+const chainStartPermissionDenied = (tool: string): string =>
+  `${tool} needs a permission prompt, and an unattended plan chain asks no one. ` +
+  'Never grant the permission yourself, and park nothing in the start turn. ' +
+  'Go on when the start does not need this call. Otherwise name the call in your final message and end the turn. ' +
+  'When plan_chain.py --init already ran, first stop the chain with plan_chain.py --stop --reason other, and end the turn on the marker that it prints. ' +
+  'When that call is refused too, do not try it again, and end the turn.'
 
 /** The deny message a plan dialog the module cannot answer gets in an unattended plan chain turn. */
 const chainPlanDialogDenied = (tool: string): string =>
@@ -270,12 +291,16 @@ const chainPlanDialogDenied = (tool: string): string =>
 /** The refusal a question gets in an unattended plan chain turn. */
 const CHAIN_QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended plan chain: no one is present to answer. ' +
-  'Take the default the handler names for this question, or stop the chain and give the question as the stop reason.'
+  'Take the default the handler names for this question. With no default, settle the question by your recommendation or park it, ' +
+  'as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. ' +
+  'Where context.auto_run_decisions reads stop, stop the chain and give the question as the stop reason.'
 
 /** The refusal a question gets in the start turn of a background chain. No chain exists yet, so none can stop. */
 const CHAIN_START_QUESTION_DENIED =
   'AskUserQuestion is refused in an unattended plan chain: no one is present to answer, and the start turn asks nothing. ' +
-  'Start the chain. A later turn takes the default for this question, or stops the chain with it.'
+  'Start the chain. A later turn takes the default for this question, settles it or parks it, ' +
+  'as the heading "Real User Gates" of references/auto-mode-policy.md says. ' +
+  'Where context.auto_run_decisions reads stop, that turn stops the chain with it.'
 
 /**
  * One boundary: the latch key, the run id, the steer text and the two checks around compaction.
@@ -1451,7 +1476,8 @@ export function register(on: On, options: PluginOptions) {
         const turn = unattendedTurn()
         if (turn === null) return next(e)
         host.uiLog(`${CHAIN_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of ${turn}`)
-        return { decision: { behavior: 'deny', message: chainPermissionDenied(e.tool_name) } }
+        const start = unattendedChain() === null && session.chainLaunch === 'start'
+        return { decision: { behavior: 'deny', message: start ? chainStartPermissionDenied(e.tool_name) : chainPermissionDenied(e.tool_name) } }
       }
       host.uiLog(`${AUTO_LOG_PREFIX} denied the permission prompt for ${e.tool_name} in an unattended turn of run ${session.autoTurn.runId}`)
       return { decision: { behavior: 'deny', message: permissionDenied(e.tool_name) } }

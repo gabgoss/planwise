@@ -581,7 +581,7 @@ A pinned command is a claim about the harness. Read the `PreToolUse` hooks and t
 
 ### 13.3 An Upstream Session Closed COMPLETE With No Commit
 
-A prerequisite that says "committed" is a claim about the tree. For each session the `Prerequisite:` field names, read its Recovery `Session Commit Pin` as well as its `Session Status`. §12.2 covers the producer side.
+A prerequisite that says "committed" is a claim about the tree. For each session the `Prerequisite:` field names, and for the session directly before this one in plan order, also when the field reads `None`, read its Recovery `Session Commit Pin` as well as its `Session Status`. §12.2 covers the producer side.
 
 **Threshold:** a `-` pin under `COMPLETE`. **Action:** attribute the dirty paths through `handlers/run.md` Step 1.1b. Then raise a structural finding with three options:
 

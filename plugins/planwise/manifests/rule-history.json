@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_on": "2026-12-29",
+  "generated_on": "2026-12-30",
   "normalization": "read as utf-8-sig (BOM stripped), CRLF -> LF, paths: and consult-when: keys removed, sha256 hex (rule_divergence.rule_history_digest)",
   "purpose": "Every body each installed, de-scoped and style rule reference has ever shipped with. rule_divergence._classify_diverged returns SUBSET at exact confidence for an installed body matching any listed digest, so an unedited older rule is adopted without a transfer. Regenerate with tools/gen_rule_history.py after editing a listed reference; tests/test_rule_history.py enforces it.",
   "rules": {
@@ -213,6 +213,7 @@
       "59b8afa12e0f5d820e6c7027c047eed59cec5469295464f29375b1b8a56b4c80",
       "5ee3ae11029739612e44393eb69978080ebdda51aa174e840a123c135570ed58",
       "62662ce8287e2978ef5725a05402802ee24c8e2859d6d889de725e84c1e49629",
+      "62cccdf9cbae5786ccc701f330e1d301ae86f8181c1d766bb46f99fd229cfd44",
       "6958863a30420445d283de506a0207cd5df4db6425321bb91d1a5b99cb02ed00",
       "6d33b34df1327e2f6bf2bc5930d819747ee97181367ab7268a735a21f572d9dc",
       "7a457068289886ebb2c7f7576844f1db152e0ab9189e5e9e5bf780b6dae94c0b",
@@ -220,6 +221,7 @@
       "846b1be24baa604b92711eb32e3707f7f4b055ce5977248c972707b0eac74f5a",
       "938e02d6fd46b9a028671b37dfca5f6b26f2a810966b1e47e5a89857b3b3f76b",
       "9a671bc642daca1010a6c939d546bb7fe4bd52643c49e0eb175610e0ba3e507b",
+      "9bafd0c9717d6f546507656f3c054e73fd4a11687278bbab5db954403d236b6c",
       "a7df334ee6488695080205759be86d8d78e5fd3f6cc609f6381aa103bc182c4c",
       "a8674b24d263a7b88ab901ce552c2c69f2ccd184f22057d8cea26c7705c472b6",
       "b315bcb7cf704933ff29b232a638acb64832ce5a5ebeb7646989641a835739f2",
@@ -231,6 +233,7 @@
       "e23c3784850b7140f460521b78ccd25c35b7cc86f93077c932f84fec613be34d",
       "e44253a606803c150a2448a11cc9df9a76ce94fab683aa1b12eaef1f51bf8812",
       "ec64597ce378e4d9c97bbb3492b7f0cefe95ff228785dbdd53a2fcc673659403",
+      "fa0f38ac3c4f77162c5f9069c43479c27fc39cc567e1e3b7b27889d161d09712",
       "fd5419322c43c52ce514ecd2f1a33718865dd1d5d0db27fecd7edda9ccd896f1",
       "fd6f6ee13a853a05bf704f41d879682d11bc9b66675e5ecbe80f7a268a92a62f"
     ],
@@ -285,6 +288,7 @@
       "f824b26d363713d0febe31130e94d815d07d6f57b1c92cf09abb22062e5bd1b2"
     ],
     "session-execution-protocol.md": [
+      "024d84901c717edffdb1e8d00ab7e481c5d10b052cd99d222e76215af38cad92",
       "024ec81b272f3a5ba3c022b6037dd589efe124ca301424562e6deabad356b5fc",
       "030edc3d023417f27adfae820c6d50f51bee8c29e5e1ccd2476666d08d2e3f90",
       "07ffbc4e976dfaa0e1cfb8a244284a6cf200fbc52fbc738870dab676e56a01cf",
@@ -366,6 +370,7 @@
       "c85d08213325dba6976023984c218a7ca1c71881c6853332581a4089b08c09af",
       "d1fbabe27903df753757b921e40af7daa5af132d3c3546f52daf9478b7d512ca",
       "de37314b15c371406ef338cf895113dcad80731b9ef114244e726fcbb2c07551",
+      "e0bef2bc6175a1efd19e72c327ad596524573377a89c39a44ad94b210e346bd7",
       "e53066b6f8aedb4451af879e5acf17632e8d8894a1a8a63079c1c583eba7148a",
       "f2f9d6090696ad9a7475abb2f0f84cd7cfcc61af19b780863fcbc7bdeb21b270"
     ],

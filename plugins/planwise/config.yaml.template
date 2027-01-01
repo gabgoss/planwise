@@ -122,6 +122,17 @@ context:
   # assumed.
   # An unknown value reads as leave-open.
   auto_run_questions: leave-open
+  # How an unattended plan chain or auto run treats a question of its own.
+  # recommend = the run takes the recommended option and records it as an
+  # assumed decision, and it parks a question that only the user can settle.
+  # /planwise run --answer reviews the decisions and answers the questions.
+  # stop = a question with no documented default stops the run or the chain,
+  # and plan_decisions.py refuses to record an assumed decision or a gate.
+  # auto_run_questions above is another key: it covers the questions of
+  # filed backlog items.
+  # An absent key reads as recommend. An unknown or an empty value reads as
+  # stop, so a typo never decides anything. /planwise doctor reports it.
+  auto_run_decisions: recommend
   # How many plan sessions one auto run may enter before it stops.
   # auto_run_session_cap: on = the run stops at auto_run_max_sessions.
   # off = no limit on the sessions. A value that is neither on nor off

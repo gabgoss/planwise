@@ -178,8 +178,19 @@ This file is the §14 expansion referenced from the Companion Files and Extracte
 > CORRECT — each sequential sprint's Orchestration includes a Prerequisite
 > line at the top:
 >
-> > **Prerequisite:** Sprint {N-1} session COMPLETE — {what must exist}.
-> > Verify `{Abbrev}-S{N-1}-01-Recovery.md` shows Session Status: COMPLETE.
+> ```markdown
+> **Prerequisite:** Sprint-{N-1} COMPLETE ({what must exist}).
+>
+> Verify `{Abbrev}-S{N-1}-01-Recovery.md` shows Session Status: COMPLETE.
+> ```
+>
+> A sprint that uses no earlier result is not sequential. Its first
+> Orchestration writes `**Prerequisite:** None`. That line is correct only
+> while no task of the session has a `cross-sprint:` or `cross-session:`
+> entry in its `**Depends On:**` header.
+>
+> `task-file-and-tracking-requirements.md`, "Cross-layer Depends On
+> reconciliation" item 3, says which names and notes the line may hold.
 >
 > Applies in both DIRECT and DELEGATED execution modes.
 

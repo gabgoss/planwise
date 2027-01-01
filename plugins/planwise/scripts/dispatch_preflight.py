@@ -207,16 +207,25 @@ _DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _PREREQ_LINE_RE = re.compile(r"\b(prerequisites?|depends on)\b", re.IGNORECASE)
 _QUANTIFIER_RE = re.compile(r"\b(all|every|any)\b", re.IGNORECASE)
 _PRIOR_RE = re.compile(r"\b(prior|earlier|preceding|before)\b", re.IGNORECASE)
+# The sign of a sprint range, and one number or range. A number of four digits or more is a year or a count.
+_SPRINT_NUMBER = r"\d{1,3}(?!\d)"
+_SPRINT_TO = r"\s*(?:[–—-]|\b(?:to|through|thru)\b)\s*"
+# The second end may repeat the word Sprint, but not after a spaced dash: that one can be punctuation.
+_SPRINT_AGAIN = r"(?:\s*\b(?:to|through|thru)\b\s*|[–-])Sprints?[\s-]*"
+_SPRINT_RANGE = rf"({_SPRINT_NUMBER})(?:(?:{_SPRINT_TO}|{_SPRINT_AGAIN})({_SPRINT_NUMBER}))?"
+# A comma with "and" or "&" goes on with a list of two numbers or more. After one number a clause follows.
+_SERIAL_COMMA = r"\s*,\s*(?:and\b|&)"
 _SPRINT_LIST_RE = re.compile(
-    r"\bSprints?[\s-]*((?:\d+(?:\s*(?:[–—-]|\bto\b)\s*\d+)?(?:\s*(?:,|&|\band\b)\s*)?)+)",
+    rf"\bSprints?[\s-]*({_SPRINT_NUMBER}(?={_SERIAL_COMMA})"
+    rf"|(?:{_SPRINT_RANGE}(?:{_SERIAL_COMMA}\s*|\s*(?:,|&|\band\b)\s*)?)+)",
     re.IGNORECASE,
 )
 # A short form (S01, ES7) stands alone: never the segment of a hyphenated task
-# id such as ABC-S04-01. A second short form after a dash or "to" closes a range.
+# id such as ABC-S04-01. A second short form after a range sign closes a range.
 _SHORT_SPRINT_RE = re.compile(
-    r"(?<![\w-])E?S(\d{1,2})(?!\w|-\d)(?:\s*(?:[–—-]|\bto\b)\s*E?S(\d{1,2})(?!\w|-\d))?"
+    rf"(?<![\w-])E?S(\d{{1,2}})(?!\w|-\d)(?:{_SPRINT_TO}E?S(\d{{1,2}})(?!\w|-\d))?"
 )
-_RANGE_RE = re.compile(r"(\d+)(?:\s*(?:[–—-]|\bto\b)\s*(\d+))?", re.IGNORECASE)
+_RANGE_RE = re.compile(_SPRINT_RANGE, re.IGNORECASE)
 _FOLDER_RE = re.compile(r"^Sprint-(\d+)")
 _SECTION_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*\.?\s+")
 # A task id: letters and digits, -S, sprint, session, task number, an optional letter, then a hyphen.
@@ -563,7 +572,11 @@ def _cmd_overlap(args: argparse.Namespace) -> int:
 
 
 def enumerated_sprints(line: str) -> set[int]:
-    """Sprint numbers a line enumerates, ranges expanded."""
+    """Sprint numbers a line enumerates, ranges expanded.
+
+    A short count after a list or a range sign ("Sprints 01, 02, and 3 signoffs") reads as a sprint. The
+    text gives no sign to tell the two apart. One sprint too many is reported, one too few is not.
+    """
     found: set[int] = set()
     for m in _SPRINT_LIST_RE.finditer(line):
         for r in _RANGE_RE.finditer(m.group(1)):

@@ -33,6 +33,7 @@ allowed-tools: >-
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan-scaffolding-Part-2-FanOut.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/plan.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/review.md)
+  Read(${CLAUDE_PLUGIN_ROOT}/handlers/run-answers.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/run-Part-2-AutoRun.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/run.md)
   Read(${CLAUDE_PLUGIN_ROOT}/handlers/token-saver.md)
@@ -127,6 +128,7 @@ allowed-tools: >-
   Read(${CLAUDE_PLUGIN_ROOT}/references/plain-presentation.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/plan-chain.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/plans-schema.md)
+  Read(${CLAUDE_PLUGIN_ROOT}/references/question-dialog.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/read-confirm-act-protocol-Part-2-FlagAuthoringSurfaces.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/read-confirm-act-protocol.md)
   Read(${CLAUDE_PLUGIN_ROOT}/references/release-review.md)
@@ -180,7 +182,7 @@ The injected line above also prints a `planwise: …` version notice when the co
 | `init` | Read [handlers/init.md](../../handlers/init.md) |
 | `plan` | Read [handlers/plan.md](../../handlers/plan.md). Its Config Gate reads the injected `<!-- planwise:plan:begin -->` block first |
 | `review` | Read [handlers/review.md](../../handlers/review.md) |
-| `run` | Read [handlers/run.md](../../handlers/run.md) |
+| `run` | With `--answer`, Read [handlers/run-answers.md](../../handlers/run-answers.md) and not `handlers/run.md`. Otherwise Read [handlers/run.md](../../handlers/run.md) |
 | `upgrade` | Follow [Upgrade](#upgrade) below (the preflight card, the handler is its fallback) |
 | `doctor` | Read [handlers/doctor.md](../../handlers/doctor.md) |
 | `token-saver` | Read [handlers/token-saver.md](../../handlers/token-saver.md) |
@@ -243,9 +245,10 @@ Available subcommands:
   plan --plan-mode [name]      Design in plan mode first; the hooks module answers the plan dialogs
   plan --auto-resume <chain id>  Re-enter a plan chain (the hooks module starts it)
   review [plan-path] [--chain <chain id>]  Review plan before execution; --chain re-enters a plan chain
-  run [@orchestration-file] [--resume] [--auto-run] [--auto-resume <run-id>]  Execute a planned session
+  run [@orchestration-file] [--resume] [--auto-run] [--auto-resume <run-id>] [--answer [<plan>]]  Execute a planned session
                                --resume skips the start approval on a proven mid-session resume
                                --auto-run works through the plan session after session with no one present (needs the hooks module)
+                               --answer asks what an unattended run left for you, and records your answers
   upgrade                      Refresh installed rules/agents after a plugin update
   doctor                       Audit install health — version gate, rule scope,
                                stale/diverged rules, orphaned agent mirrors, index drift,
