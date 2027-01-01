@@ -1407,6 +1407,24 @@ def test_writer_tries_a_refused_open_again(project, monkeypatch):
     assert len(project.read()["records"]) == 1
 
 
+def test_writer_takes_the_lock_file_of_another_user_through_a_reading_handle(project, monkeypatch):
+    """POSIX locks a file that is open to read only. Windows does not, so there the write is refused."""
+    project.assume()
+    lock, real = project.ledger().with_name("Pantry.json.lock"), os.open
+    lock.touch()
+    monkeypatch.setattr(plan_decisions, "LOCK_WAIT", 0.2)
+    with simulated_errors() as sim:
+        def foreign(path, flags, *args, **kwargs):
+            if Path(path).name == lock.name and flags & os.O_RDWR:
+                raise sim.error(PermissionError(errno.EACCES, "another user made it"))
+            return real(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(plan_decisions.os, "open", foreign)
+        code, _, payload = project.add("assume", decision())
+    assert code == (1 if os.name == "nt" else 0), payload
+    assert len(project.read()["records"]) == (1 if os.name == "nt" else 2)
+
+
 def test_writer_leaves_a_lock_file_that_was_replaced(project, monkeypatch):
     real, answers = plan_decisions._is_file_at, [False]
     monkeypatch.setattr(plan_decisions, "_is_file_at", lambda *args: answers.pop() if answers else real(*args))
