@@ -63,7 +63,7 @@ Read `references/question-dialog.md`. It holds the rules of the briefing, the di
 >
 > When `summary` and `problem` are both `null`, `Read` the item file once and write the 2-4 sentences from it. Otherwise do not open the item file.
 
-**2b. Ask one `AskUserQuestion` per unanswered block**, with these values:
+**2b. Ask one `AskUserQuestion` per unanswered block**, with these values. A block with no `choices` opens no dialog: ask it in plain text with the same values, as the reference says:
 
 | `AskUserQuestion` field | Value |
 |---|---|

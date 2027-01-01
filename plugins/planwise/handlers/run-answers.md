@@ -58,7 +58,7 @@ Read `references/question-dialog.md`. It holds the rules of the briefing, the di
 Print one Question Briefing Block per plan, before the first question on that plan. Its first line is `PLAN: {plan}`, and its facts are `Ledger: {ledger}`. Take "What This Is About" from the `## Vision` of the Master Plan, and "Already Decided" from the entries with the status `assumed` or `confirmed`. The question id is `{id}`. When the plan has no Master Plan yet, take the sentences from the `context` of the first record.
 
 <!-- AUTO-MODE: critical -->
-Ask one `AskUserQuestion` per gate with the status `open`, with these values:
+Ask one `AskUserQuestion` per gate with the status `open`, with these values. A gate with no `choices` opens no dialog: ask it in plain text with the same values, as the reference says:
 
 | Field | Value |
 |---|---|

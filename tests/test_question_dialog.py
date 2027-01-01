@@ -28,6 +28,7 @@ import backlog_questions
 
 CITATION = "references/question-dialog.md"
 ANSWER_STEP = "backlog-Part-3-Answers.md"
+NO_CHOICES = "A Question With No Choices"
 RULE_PHRASES = (
     "eight words", "letter order", "12 characters", "Four sentences", "thematic-break", "2 to 4 options",
 )
@@ -165,20 +166,52 @@ class TestQuestionDialog(unittest.TestCase):
         self.assertIn("2 to 4 options", body)
         bullets = [line for line in body.split("\n") if line.startswith("- **There is no choice.**")]
         self.assertEqual(len(bullets), 1)
-        places = [bullets[0].find(option) for option in ("`Type an answer`", "`Skip this question`")]
-        self.assertNotIn(-1, places)
-        self.assertLess(*places)
+        self.assertIn("Open no dialog.", bullets[0])
+        self.assertIn(f'"{NO_CHOICES}"', bullets[0])
         self.assertTrue(handlers)
         for name, text in handlers.items():
             self.assertNotRegex(text, r"Skip this question`? alone", name)
 
     def test_dialog_never_has_one_option(self):
         self.check_two_options(self.reference, self.handlers)
-        bad = self.broken(self.reference, "Offer `Type an answer`, then the extra", "Offer the extra")
-        bad = self.broken(bad, "The description of `Type an answer` reads", "It reads")
+        bad = self.broken(self.reference, "Open no dialog.", "Offer `Skip this question`.")
         self.assert_fails(self.check_two_options, bad, self.handlers)
         alone = {name: f"{text}\nOffer `Skip this question` alone.\n" for name, text in self.handlers.items()}
         self.assert_fails(self.check_two_options, self.reference, alone)
+
+    def check_no_choices(self, reference, handlers):
+        self.assertNotRegex(reference, r"Type an answer|Type something|\"Other\"")
+        body = section(reference, NO_CHOICES)
+        for part in ("ask in plain text:", "each extra option of the caller", "`reject`", "`skip`",
+                     "ask again in plain text", "Never open a dialog"):
+            self.assertIn(part, body)
+        rows = [row for row in table_rows(section(reference, "What an Answer Stores")) if "gives no words" in row]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("in plain text, never in the same dialog again", rows[0])
+        self.assertTrue(handlers)
+        for name, text in handlers.items():
+            calls = [line for line in text.split("\n") if re.search(r"Ask one `AskUserQuestion` per ", line)]
+            self.assertEqual(len(calls), 1, name)
+            self.assertIn("with no `choices` opens no dialog: ask it in plain text", calls[0], name)
+
+    def test_dialog_a_question_with_no_choices_is_asked_in_plain_text(self):
+        self.check_no_choices(self.reference, self.handlers)
+        for old, new in (
+            ("Open no dialog.", "Offer `Type an answer`."),
+            ("Open no dialog.", 'Name the entry "Other".'),
+            ("ask in plain text:", "ask:"),
+            ("each extra option of the caller", "no extra option"),
+            ("and then `skip`", "and no other"),
+            ("ask again in plain text", "ask again"),
+            ("Never open a dialog", "Open a dialog"),
+            ("in plain text, never in the same dialog again", "again"),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assert_fails(self.check_no_choices, self.broken(self.reference, old, new), self.handlers)
+        for name, text in self.handlers.items():
+            with self.subTest(handler=name):
+                bad = {**self.handlers, name: self.broken(text, "opens no dialog", "opens a dialog")}
+                self.assert_fails(self.check_no_choices, self.reference, bad)
 
     def check_own_values(self, handler):
         rows = table_rows(handler)
