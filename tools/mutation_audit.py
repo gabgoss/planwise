@@ -18,15 +18,23 @@ A handler that no test needs is a finding. Some handlers act on one platform onl
 re-raises at once elsewhere), so CI runs the audit on each platform with --out and gates the
 merged results with --merge: a handler passes when a test needs it on at least one platform.
 
+The audit of one platform is long, so --part N/M audits what every M-th test reaches, and CI runs the
+parts on several runners. --merge joins them: a handler that two parts reach passes when a test of any
+part needs it. With a part missing, or a test that no part ran, --merge names each fault and judges no
+handler. --expect names the platforms that must be there, and holds the parts against every file that
+simulates an OSError.
+
 Usage, from anywhere:
     python -B tools/mutation_audit.py                       # report this platform
     python -B tools/mutation_audit.py --gate                # also exit 1 on a handler no test needs
     python -B tools/mutation_audit.py --out audit-linux.json
     python -B tools/mutation_audit.py --merge audit-linux.json audit-win32.json
+    python -B tools/mutation_audit.py --part 1/2 --out audit-linux-1.json
+    python -B tools/mutation_audit.py --merge audit-*.json --expect linux win32
     python -B tools/mutation_audit.py --linux                # the same audit in the Linux container
 
 Exit codes: 0 every handler is needed (or the run only reports), 1 a handler no test needs
-(with --gate or --merge), 2 the audit could not run.
+(with --gate or --merge) or a part with no result (with --merge), 2 the audit could not run.
 """
 
 import argparse
@@ -50,15 +58,16 @@ COPY_IGNORE = shutil.ignore_patterns(".git", ".pytest_cache", "__pycache__", ".r
 
 sys.path.insert(0, str(TOOLS))
 import simulated_sites
+import suite_part
 
 # ------------------------------------------------------------------ probe
 
-def run_probe(files, workers):
-    """Run `files` under the reach probe. Returns (event rows, pytest exit code)."""
+def run_probe(files, workers, part=(1, 1)):
+    """Run one part of the tests of `files` under the reach probe. Returns (event rows, pytest exit code)."""
     out = WORK / "events"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", REACH_OUT=str(out),
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", REACH_OUT=str(out), REACH_PART=f"{part[0]}/{part[1]}",
                PYTHONPATH=os.pathsep.join(filter(None, [str(TOOLS), os.environ.get("PYTHONPATH")])))
     cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-p", "reach_probe", "-p", "no:cacheprovider",
            "-c", str(REPO / "pytest.ini"), *files]
@@ -66,8 +75,8 @@ def run_probe(files, workers):
         cmd += ["-n", str(workers), "--dist", "loadfile"]
     code = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, check=False).returncode
     rows = []
-    for part in sorted(out.glob("events-*.jsonl")):
-        rows += [json.loads(line) for line in part.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for log in sorted(out.glob("events-*.jsonl")):
+        rows += [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     return rows, code
 
 
@@ -250,6 +259,65 @@ def unneeded(results):
     return sorted(k for k in keys if not any(h["needed_by"] for r in results for h in r["handlers"] if h["key"] == k))
 
 
+def part_record(rows, files, part):
+    """What --merge needs to see a lost part or a lost test. Only an audit that ran to its end writes it, so `returncode` is 0."""
+    return {"part": part[0], "of": part[1], "files": list(files), "returncode": 0,
+            "ran": sorted({row["test"].split("[")[0] for row in rows}), "collected": max(row["collected"] for row in rows)}
+
+
+def faults(results, platforms, files):
+    """What keeps `results` from being the whole audit of `files` on each of `platforms`."""
+    found = []
+    for platform in platforms:
+        parts = [r for r in results if r["platform"] == platform]
+        found += [f"{platform}: {fault}" for fault in suite_part.faults(parts, files)]
+        ran = {test for r in parts for test in r["ran"]}
+        collected = max((r["collected"] for r in parts), default=0)
+        if len(ran) < collected:
+            found.append(f"{platform}: the parts ran {len(ran)} of {collected} tests")
+    return found
+
+
+def merge(paths, expect):
+    """Judge the results of every part and platform together. Returns the exit code."""
+    results, found = [], []
+    for path in paths:
+        try:
+            results.append(json.loads(Path(path).read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            found.append(f"{path}: no readable result ({type(exc).__name__})")
+    platforms = expect or sorted({r["platform"] for r in results})
+    files = simulated_files() if expect else sorted({name for r in results for name in r["files"]})
+    found += faults(results, platforms, files)
+    if found:
+        for fault in found:
+            print(f"::error::{fault}")
+        print(f"mutation audit: {len(found)} fault(s), so no handler was judged")
+        return 1
+    missing = unneeded(results)
+    names = ", ".join(sorted({r["platform"] for r in results}))
+    for key in missing:
+        print(f"NOT NEEDED {key}: no test fails without this handler on {names}")
+    missed = sorted({t for r in results for t in r.get("uncounted", [])})
+    for test in missed:
+        print(f"UNCOUNTED  {test}: raised a simulated OSError that skipped tests/simulated_error.py")
+    print(f"mutation audit: {len({h['key'] for r in results for h in r['handlers']})} handler(s) on {names}, "
+          f"{len(missing)} no test needs, {len(missed)} test(s) with an uncounted simulated error")
+    return 1 if missing or missed else 0
+
+
+def simulated_files():
+    return sorted({site["file"] for site in simulated_sites.scan()[0]})
+
+
+def part_number(text):
+    """`N/M` as two numbers, where part N of M exists."""
+    part, _, parts = text.partition("/")
+    if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
+        raise argparse.ArgumentTypeError(f"there is no part {text}. Write N/M, such as 1/2")
+    return int(part), int(parts)
+
+
 def print_report(result):
     for h in result["handlers"]:
         mark = "needed" if h["needed_by"] else "NOT NEEDED"
@@ -265,43 +333,45 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--out", help="write the result as JSON to this path")
     parser.add_argument("--gate", action="store_true", help="exit 1 when a handler no test needs is found")
-    parser.add_argument("--merge", nargs="+", metavar="JSON", help="gate the results of several platforms")
+    parser.add_argument("--merge", nargs="+", metavar="JSON", help="gate the results of several platforms or parts")
+    parser.add_argument("--expect", nargs="+", metavar="PLATFORM", help="the platforms that --merge must find, such as linux win32")
+    parser.add_argument("--part", type=part_number, default=(1, 1), metavar="N/M", help="audit what every M-th test reaches, from test N on")
     parser.add_argument("-n", "--workers", type=int, default=min(16, max(4, (os.cpu_count() or 4) // 2)))
     parser.add_argument("--linux", action="store_true",
-                        help="run the audit in the Linux container of tools/suite.py --linux; the JSON lands in its out folder")
+                        help="run the audit in the Linux container of tools/suite.py --linux; the JSON lands at --out, or in .pytest_cache/mutation-audit")
     parser.add_argument("files", nargs="*", help="test files to audit (default: every file with a simulated OSError)")
     args = parser.parse_args(argv)
+    if args.gate and args.part[1] > 1:
+        parser.error("--gate judges a whole audit. Write each part with --out and judge them with --merge")
 
     if args.linux:
         import suite
 
-        forward = ["--out", "/out/mutation-audit-linux.json", "-n", str(args.workers), *(["--gate"] if args.gate else []), *args.files]
+        part, parts = args.part
+        name = "mutation-audit-linux.json" if parts == 1 else f"mutation-audit-linux-{part}.json"
+        forward = ["--out", f"/out/{name}", "--part", f"{part}/{parts}", "-n", str(args.workers), *(["--gate"] if args.gate else []), *args.files]
+        written = suite.LINUX_CACHE / "out" / name
+        written.unlink(missing_ok=True)  # a run that does not start, as without Docker, leaves the folder as it was
         code = suite.run_linux(forward, suite.DEFAULT_WAIT, tool="tools/mutation_audit.py")
-        print(f"  result: {suite.LINUX_CACHE / 'out' / 'mutation-audit-linux.json'}")
+        if written.is_file():  # the next Linux run clears that folder, and --merge needs every part
+            kept = Path(args.out) if args.out else WORK / name
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(written, kept)
+            print(f"  result: {kept}")
         return code
 
     if args.merge:
-        results = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.merge]
-        missing = unneeded(results)
-        platforms = ", ".join(r["platform"] for r in results)
-        for key in missing:
-            print(f"NOT NEEDED {key}: no test fails without this handler on {platforms}")
-        missed = sorted({t for r in results for t in r.get("uncounted", [])})
-        for test in missed:
-            print(f"UNCOUNTED  {test}: raised a simulated OSError that skipped tests/simulated_error.py")
-        print(f"mutation audit: {len({h['key'] for r in results for h in r['handlers']})} handler(s) on {platforms}, "
-              f"{len(missing)} no test needs, {len(missed)} test(s) with an uncounted simulated error")
-        return 1 if missing or missed else 0
+        return merge(args.merge, args.expect)
 
     start = time.monotonic()
-    files = args.files or sorted({s["file"] for s in simulated_sites.scan()[0]})
-    rows, code = run_probe(files, args.workers)
+    files = args.files or simulated_files()
+    rows, code = run_probe(files, args.workers, args.part)
     if not rows:
         print(f"mutation audit: the probe recorded no test (pytest exit {code}), so nothing was audited")
         return 2
     found, outside = catchers(rows)
     mutate_all(found, args.workers)
-    result = report(found, outside, sys.platform, uncounted(rows))
+    result = report(found, outside, sys.platform, uncounted(rows)) | part_record(rows, files, args.part)
     print_report(result)
     missing = unneeded([result])
     print(f"mutation audit: {len(rows)} test(s) in {len(files)} file(s), {len(found)} handler(s), "

@@ -1,7 +1,11 @@
 """pytest plugin of tools/mutation_audit.py: record each simulated OSError and the code that caught it.
 
 Load with `-p reach_probe` and REACH_OUT=<folder>. Each worker appends one JSON line per test to
-<folder>/events-<pid>.jsonl: {"test", "outcome", "raises": [{"kind", "type", "handlers"}]}.
+<folder>/events-<pid>.jsonl: {"test", "outcome", "collected", "raises": [{"kind", "type", "handlers"}]}.
+
+REACH_PART=<part>/<parts> (default 1/1) runs one part of the tests: each n-th name of the sorted list,
+so every test stands in exactly one part. The variants of a parametrized test share one name and stay
+together. `collected` is the number of test names before that cut, so a reader of all parts sees a lost test.
 
 - kind "site": a `raise` statement in a file under tests/ (sys.monitoring RAISE). An error that a
   call made from a test raised, such as a real `os.listdir` refusal, is no simulation and is left out.
@@ -25,7 +29,7 @@ TESTS_MARK = os.sep + "tests" + os.sep
 THIS = os.path.abspath(__file__)
 MOCK_FILE = os.path.abspath(mock.__file__)
 
-_state = {"test": None}
+_state = {"test": None, "collected": 0}
 _raises = []
 _by_id = {}  # id(exception) -> (exception, record); the strong reference keeps the id unique
 _lines = {}
@@ -114,6 +118,23 @@ def _execute(self, *args, **kwargs):
         raise
 
 
+def part_of(names, part, parts):
+    """Each n-th name of the sorted unique `names`. `part` counts from 1."""
+    return sorted(set(names))[part - 1::parts]
+
+
+@pytest.hookimpl(trylast=True)  # after conftest.py dropped the tests outside tests/
+def pytest_collection_modifyitems(config, items):
+    names = [item.nodeid.split("[")[0] for item in items]
+    _state["collected"] = len(set(names))
+    part, parts = (int(number) for number in os.environ.get("REACH_PART", "1/1").split("/"))
+    mine = set(part_of(names, part, parts))
+    others = [item for item, name in zip(items, names, strict=True) if name not in mine]
+    if others:
+        config.hook.pytest_deselected(items=others)
+        items[:] = [item for item, name in zip(items, names, strict=True) if name in mine]
+
+
 def pytest_configure(config):
     monitoring = sys.monitoring
     monitoring.use_tool_id(TOOL, "reach_probe")
@@ -132,7 +153,7 @@ def pytest_runtest_protocol(item, nextitem):
     yield
     outcomes = item._reach_outcomes
     outcome = "failed" if "failed" in outcomes else "skipped" if "skipped" in outcomes else "passed"
-    row = {"test": item.nodeid, "outcome": outcome, "raises": list(_raises)}
+    row = {"test": item.nodeid, "outcome": outcome, "collected": _state["collected"], "raises": list(_raises)}
     _state["test"] = None
     _raises.clear()
     _by_id.clear()

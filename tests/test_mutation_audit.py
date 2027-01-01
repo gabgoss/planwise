@@ -1,14 +1,18 @@
-"""tools/mutation_audit.py names the clause that caught a simulated error, empties it, and gates by platform."""
+"""tools/mutation_audit.py names the clause that caught a simulated error, empties it, and gates by platform and by part."""
 
 import ast
+import json
 import sys
 import textwrap
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 
 import mutation_audit as audit
+import reach_probe
 
 SCRIPT = textwrap.dedent('''\
     import contextlib  # é: a byte count of the lines above a clause differs from a character count
@@ -89,7 +93,6 @@ def test_an_uncounted_simulated_error_in_a_passing_test_is_named():
 
 def test_the_probe_reads_the_mark_the_helper_sets():
     sys.path.insert(0, str(REPO / "tests"))
-    import reach_probe
     import simulated_error
 
     assert reach_probe.MARK == simulated_error.MARK
@@ -130,8 +133,6 @@ def test_the_probe_names_the_except_line_and_calls_a_cleanup_frame_cleanup(tmp_p
     import dis
     import importlib.util
 
-    import reach_probe
-
     source = tmp_path / "probe_cases.py"
     source.write_text(PROBE_CASES, encoding="utf-8")
     spec = importlib.util.spec_from_file_location("probe_cases", source)
@@ -157,7 +158,6 @@ def test_the_probe_reads_the_finally_of_a_real_script_as_cleanup():
     import inspect
 
     import backlog_migration
-    import reach_probe
 
     code = backlog_migration._write_atomic.__code__
     first = code.co_firstlineno
@@ -189,3 +189,139 @@ def test_a_handler_needed_on_one_platform_passes_the_merge():
         ]}
     assert audit.unneeded([result("linux", False), result("win32", True)]) == ["scripts/b.py:20"]
     assert audit.unneeded([result("linux", False)]) == ["scripts/a.py:10", "scripts/b.py:20"]
+
+
+# ------------------------------------------------------------------ parts
+
+CI = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+FILES = ["tests/test_a.py", "tests/test_b.py"]
+
+
+@pytest.mark.parametrize("parts", [1, 2, 3, 7])
+def test_each_test_stands_in_exactly_one_part(parts):
+    names = [f"tests/test_{file}.py::test_{number}" for file in "ab" for number in range(5)]
+    held = [name for part in range(1, parts + 1) for name in reach_probe.part_of([*names, names[0]], part, parts)]
+    assert sorted(held) == names
+
+
+@pytest.fixture
+def probed(tmp_path, monkeypatch):
+    """The results of two real parts over a small repo: {part: result}. Its handler table is empty."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / FILES[0]).write_text(textwrap.dedent('''\
+        import pytest
+
+        @pytest.mark.parametrize("value", ["x", "y", "z"])
+        def test_variants(value):
+            pass
+
+        def test_one():
+            pass
+
+        def test_skipped():
+            pytest.skip("not here")
+    '''), encoding="utf-8")
+    (tmp_path / FILES[1]).write_text("class TestB:\n    def test_two(self):\n        pass\n", encoding="utf-8")
+    monkeypatch.setattr(audit, "REPO", tmp_path)
+    monkeypatch.setattr(audit, "WORK", tmp_path / "work")
+    results = {}
+    for part in (1, 2):
+        rows, code = audit.run_probe(FILES, 1, (part, 2))
+        assert code == 0
+        results[part] = audit.report({}, [], "linux") | audit.part_record(rows, FILES, (part, 2))
+        results[part]["rows"] = [row["test"] for row in rows]
+    return results
+
+
+def test_two_real_parts_run_every_test_once_and_name_a_lost_one(probed):
+    first, second = probed[1], probed[2]
+    every = ["tests/test_a.py::test_one", "tests/test_a.py::test_skipped", "tests/test_a.py::test_variants", "tests/test_b.py::TestB::test_two"]
+    assert sorted(first["ran"] + second["ran"]) == every and first["collected"] == second["collected"] == 4
+    variants = [f"tests/test_a.py::test_variants[{value}]" for value in "xyz"]
+    assert [name for name in first["rows"] + second["rows"] if "[" in name] == variants  # all in one part
+
+    assert audit.faults([first, second], ["linux"], FILES) == []
+    assert audit.faults([first], ["linux"], FILES) == ["linux: part 2 of 2 left no result", "linux: the parts ran 2 of 4 tests"]
+    assert audit.faults([first, second], ["linux", "win32"], FILES) == ["win32: no part left a result"]
+    assert audit.faults([first, second], ["linux"], [*FILES, "tests/test_c.py"]) == ["linux: no part ran tests/test_c.py"]
+    short = dict(second, ran=second["ran"][:1])  # a worker of this part died
+    assert audit.faults([first, short], ["linux"], FILES) == ["linux: the parts ran 3 of 4 tests"]
+
+
+def test_the_merge_judges_no_handler_when_a_part_is_lost(probed, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(audit, "simulated_files", lambda: FILES)
+    paths = []
+    for part, result in probed.items():  # both parts reach the handler, and only a test of part 2 needs it
+        result["handlers"] = [{"key": "scripts/a.py:10", "needed_by": result["ran"][:1] if part == 2 else []}]
+        paths.append(tmp_path / f"audit-{part}.json")
+        paths[-1].write_text(json.dumps(result), encoding="utf-8")
+    first, second = map(str, paths)
+
+    assert audit.main(["--merge", first, second, "--expect", "linux"]) == 0
+    assert "1 handler(s) on linux, 0 no test needs" in capsys.readouterr().out
+    assert audit.main(["--merge", first, second, "--expect", "linux", "win32"]) == 1
+    assert "::error::win32: no part left a result" in capsys.readouterr().out
+    for lost in ([first], [first, str(tmp_path / "audit-3.json")]):
+        assert audit.main(["--merge", *lost]) == 1
+        out = capsys.readouterr().out
+        assert "::error::linux: part 2 of 2 left no result" in out and "NOT NEEDED" not in out
+    assert "audit-3.json: no readable result (FileNotFoundError)" in out
+
+
+def test_the_linux_runs_of_two_parts_keep_both_results(tmp_path, monkeypatch, capsys):
+    import shutil
+
+    import suite
+
+    outbox = tmp_path / "linux" / "out"
+    monkeypatch.setattr(suite, "LINUX_CACHE", tmp_path / "linux")
+    monkeypatch.setattr(audit, "WORK", tmp_path / "work")
+
+    def run_linux(forward, wait, tool):
+        """Clears the out folder first, as suite.run_linux does."""
+        shutil.rmtree(outbox, ignore_errors=True)
+        outbox.mkdir(parents=True)
+        (outbox / Path(forward[forward.index("--out") + 1]).name).write_text(forward[forward.index("--part") + 1], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(suite, "run_linux", run_linux)
+    mine = tmp_path / "mine" / "two.json"
+    assert [audit.main(["--linux", "--part", "1/2"]), audit.main(["--linux", "--part", "2/2", "--out", str(mine)])] == [0, 0]
+    first = tmp_path / "work" / "mutation-audit-linux-1.json"
+    assert (first.read_text(encoding="utf-8"), mine.read_text(encoding="utf-8")) == ("1/2", "2/2")
+    out = capsys.readouterr().out
+    assert f"result: {first}" in out and f"result: {mine}" in out
+
+    monkeypatch.setattr(suite, "run_linux", lambda forward, wait, tool: suite.EXIT_NO_DOCKER)
+    stale = tmp_path / "mine" / "stale.json"
+    assert audit.main(["--linux", "--part", "2/2", "--out", str(stale)]) == suite.EXIT_NO_DOCKER
+    assert not stale.exists() and "result:" not in capsys.readouterr().out  # the earlier result of part 2 is no new one
+
+
+@pytest.mark.parametrize("argv, said", [
+    (["--part", "1/2", "--gate"], "--gate judges a whole audit"),
+    (["--part", "3/2"], "there is no part 3/2"),
+    (["--part", "0/2"], "there is no part 0/2"),
+    (["--part", "2"], "there is no part 2"),
+])
+def test_a_part_gates_nothing_alone_and_a_part_that_does_not_exist_is_refused(argv, said, monkeypatch, capsys):
+    monkeypatch.setattr(audit, "run_probe", lambda *args: pytest.fail("the audit started"))
+    with pytest.raises(SystemExit) as stop:
+        audit.main(argv)
+    assert stop.value.code == 2 and said in capsys.readouterr().err
+
+
+def test_ci_audits_every_part_and_judges_them_also_when_one_failed():
+    jobs = pytest.importorskip("yaml").safe_load(CI)["jobs"]
+    part, gate = jobs["mutation-audit"], jobs["mutation-audit-gate"]
+    matrix = part["strategy"]["matrix"]
+    call = next(step["run"] for step in part["steps"] if "mutation_audit.py" in step.get("run", ""))
+    assert matrix["part"] == list(range(1, len(matrix["part"]) + 1)) and f"/{len(matrix['part'])} --out " in call
+    assert matrix["os"] == [entry["os"] for entry in matrix["include"]] == ["ubuntu-latest", "windows-latest"]
+    upload = next(step["with"] for step in part["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert all("${{ matrix.os }}-${{ matrix.part }}" in text for text in (call, upload["name"], upload["path"]))
+    assert gate["name"] == "Mutation audit" and gate["needs"] == "mutation-audit"
+    # A skipped job counts as a passed check, so the gate runs whatever its parts did.
+    assert gate["if"] == "always()"
+    assert "--merge mutation-audit-*.json --expect linux win32" in gate["steps"][-1]["run"]

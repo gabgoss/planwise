@@ -198,15 +198,18 @@ jobs:
           path: suite-results/
 
   # Each handler that a simulated OSError reaches must have a test that fails without it.
-  # tools/mutation_audit.py removes each one in turn. A handler can act on one platform only,
-  # so each platform writes its result and the job after it gates on the two together.
+  # tools/mutation_audit.py removes each one in turn. The audit is too long for one job, so each platform
+  # runs it in parts, by test. A handler can act on one platform only, and a part sees only its own tests,
+  # so each part writes its result and the job after them gates on all of them together.
   mutation-audit:
-    name: Mutation audit (${{ matrix.os }})
+    name: Mutation audit (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
+        part: [1, 2]
         include:
           - os: ubuntu-latest
             runner: ubuntu-26.04
@@ -223,15 +226,17 @@ jobs:
         with:
           node-version-file: .node-version
       - run: python -m pip install -r tools/requirements-test.txt
-      - run: python -B tools/mutation_audit.py --out mutation-audit-${{ matrix.os }}.json
+      - run: python -B tools/mutation_audit.py --part ${{ matrix.part }}/2 --out mutation-audit-${{ matrix.os }}-${{ matrix.part }}.json
       - uses: actions/upload-artifact@v7
         with:
-          name: mutation-audit-${{ matrix.os }}
-          path: mutation-audit-${{ matrix.os }}.json
+          name: mutation-audit-${{ matrix.os }}-${{ matrix.part }}
+          path: mutation-audit-${{ matrix.os }}-${{ matrix.part }}.json
 
   mutation-audit-gate:
     name: Mutation audit
     needs: mutation-audit
+    # Branch protection takes a skipped job for a passed one, so this job runs also behind a failed part.
+    if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -243,4 +248,5 @@ jobs:
         with:
           pattern: mutation-audit-*
           merge-multiple: true
-      - run: python -B tools/mutation_audit.py --merge mutation-audit-ubuntu-latest.json mutation-audit-windows-latest.json
+      # A part that left no result, or a test that no part ran, fails here.
+      - run: python -B tools/mutation_audit.py --merge mutation-audit-*.json --expect linux win32
