@@ -293,6 +293,11 @@ def test_the_linux_runs_of_two_parts_keep_both_results(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert f"result: {first}" in out and f"result: {mine}" in out
 
+    monkeypatch.setattr(suite, "run_linux", lambda forward, wait, tool: suite.EXIT_NO_DOCKER)
+    stale = tmp_path / "mine" / "stale.json"
+    assert audit.main(["--linux", "--part", "2/2", "--out", str(stale)]) == suite.EXIT_NO_DOCKER
+    assert not stale.exists() and "result:" not in capsys.readouterr().out  # the earlier result of part 2 is no new one
+
 
 @pytest.mark.parametrize("argv, said", [
     (["--part", "1/2", "--gate"], "--gate judges a whole audit"),

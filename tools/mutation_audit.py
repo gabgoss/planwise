@@ -350,8 +350,9 @@ def main(argv=None):
         part, parts = args.part
         name = "mutation-audit-linux.json" if parts == 1 else f"mutation-audit-linux-{part}.json"
         forward = ["--out", f"/out/{name}", "--part", f"{part}/{parts}", "-n", str(args.workers), *(["--gate"] if args.gate else []), *args.files]
-        code = suite.run_linux(forward, suite.DEFAULT_WAIT, tool="tools/mutation_audit.py")
         written = suite.LINUX_CACHE / "out" / name
+        written.unlink(missing_ok=True)  # a run that does not start, as without Docker, leaves the folder as it was
+        code = suite.run_linux(forward, suite.DEFAULT_WAIT, tool="tools/mutation_audit.py")
         if written.is_file():  # the next Linux run clears that folder, and --merge needs every part
             kept = Path(args.out) if args.out else WORK / name
             kept.parent.mkdir(parents=True, exist_ok=True)
