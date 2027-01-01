@@ -1072,6 +1072,12 @@ const askQuestion = async (h: Harness, extra: Record<string, unknown> = {}) => {
   return { answer, nexts }
 }
 
+/** Every refusal of a question names the rule that settles or parks it, and the key that decides. */
+const assertSettleOrPark = (deny: unknown, label: string) => {
+  for (const part of ['Real User Gates', 'references/auto-mode-policy.md', 'context.auto_run_decisions'])
+    assert.ok(String(deny).includes(part), `${label}: the deny names ${part}`)
+}
+
 test('auto guard 1: with no auto run the question hook and the permission hook call next', async () => {
   const h = harness()
   await h.run('session.start', { isInteractive: true })
@@ -1089,6 +1095,7 @@ test('auto guard 2: in an auto-run turn the question hook denies and calls no ne
   assert.equal(nexts, 0)
   const deny = (answer as { deny?: unknown }).deny
   assert.ok(typeof deny === 'string' && deny.includes('AskUserQuestion'), 'the answer is a deny that names the tool')
+  assertSettleOrPark(deny, 'auto run turn')
   assert.ok(h.logs.includes('auto run: refused AskUserQuestion in an unattended turn of run A1'))
   // A subagent's question in the same turn is not refused.
   assert.deepEqual(await askQuestion(h, { agentId: 'a1' }), { answer: 'NEXT', nexts: 1 })
@@ -1287,7 +1294,7 @@ test('auto guard 8: in an auto-run turn a non-plan permission request is denied 
   assert.ok(typeof decision?.message === 'string' && decision.message.startsWith('Bash needs a permission prompt'))
   assert.ok(h.logs.includes('auto run: denied the permission prompt for Bash in an unattended turn of run A1'))
   // A subagent's request in the same turn is denied too: no one answers it either.
-  assert.deepEqual((await h.ask('Bash', { agent_id: 'a1' })).answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended auto run asks no one. Add an allow rule for Bash to run it without a prompt, or stop the run and give this as the stop reason.' } })
+  assert.deepEqual((await h.ask('Bash', { agent_id: 'a1' })).answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended auto run asks no one. Never grant the permission yourself, and go on with the work that does not need this call. In a subagent, return the refused call to the turn that started you. In the main turn, park it with the class permission when it stops a task, as the heading "Real User Gates" of references/auto-mode-policy.md says. Else record it as a candidate. Where context.auto_run_decisions reads stop, record the candidate in both cases. A call that the run itself needs, such as the push or a run script, is no candidate: stop the run, as the heading "Stop" of handlers/run-Part-2-AutoRun.md says. In a backlog loop, park nothing: record the call with auto_run.py --loop-candidate. When a state script itself is refused, do not try it again: name the call in your final message and end the turn.' } })
 })
 
 test('auto guard 9: an auto-run turn that ends on an answer in a non-interactive session logs the interactive-session line', async () => {
@@ -1480,8 +1487,9 @@ test('chain 9: an unattended chain keeps its flag across a turn end with no mark
   const question = await askQuestion(h)
   assert.equal(question.nexts, 0)
   assert.ok(String((question.answer as { deny?: unknown }).deny).includes('unattended plan chain'))
+  assertSettleOrPark((question.answer as { deny?: unknown }).deny, 'chain turn')
   const prompt = await h.ask('Bash')
-  assert.deepEqual(prompt.answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended plan chain asks no one. Add an allow rule for Bash to run it without a prompt, or stop the chain and give this as the stop reason.' } })
+  assert.deepEqual(prompt.answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended plan chain asks no one. Never grant the permission yourself. In a subagent, return the refused call to the turn that started you. In the main turn, take the other route that the handler names for this call. The heading "Stops" of handlers/plan-chaining.md names the route of a call that the current stage itself needs. With no such route, park the call with the class permission when a task of the plan needs it, as the heading "Real User Gates" of references/auto-mode-policy.md says, and go on. Where context.auto_run_decisions reads stop and the handler names no such route, stop the chain and give this as the stop reason in place of parking it. With either value, go on without a call that nothing needs. When a state script itself is refused, do not try it again: name the call in your final message and end the turn.' } })
   assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of chain C1'))
   assert.ok(h.logs.includes('plan chain: denied the permission prompt for Bash in an unattended turn of chain C1'))
 })
@@ -2085,11 +2093,12 @@ const denyText = async (h: Harness) => String(((await askQuestion(h)).answer as 
 test('chain 41: from the first tool call of a background launch, a question, a permission prompt and a plan dialog are refused', async () => {
   const h = await launch()
   assert.ok((await denyText(h)).includes('the start turn asks nothing'), 'the first call waits for the launch check')
+  assertSettleOrPark(await denyText(h), 'start turn')
   await assertChainDenies(h, 'start turn')
   assert.equal(((await h.ask('ExitPlanMode')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny')
   assert.ok(h.logs.includes('plan chain: refused AskUserQuestion in an unattended turn of a chain this session launched'))
   const prompt = await launch()
-  assert.equal(((await prompt.ask('Bash')).answer as { decision?: { behavior?: string } }).decision?.behavior, 'deny', 'a permission prompt waits for the check too')
+  assert.deepEqual((await prompt.ask('Bash')).answer, { decision: { behavior: 'deny', message: 'Bash needs a permission prompt, and an unattended plan chain asks no one. Never grant the permission yourself, and park nothing in the start turn. Go on when the start does not need this call. Otherwise name the call in your final message and end the turn. When plan_chain.py --init already ran, first stop the chain with plan_chain.py --stop --reason other, and end the turn on the marker that it prints. When that call is refused too, do not try it again, and end the turn.' } }, 'a permission prompt waits for the check too')
 })
 
 test('chain 42: a launch that starts no unattended chain keeps its questions', async () => {

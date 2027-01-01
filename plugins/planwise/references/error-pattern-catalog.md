@@ -65,7 +65,7 @@ Fix: Name the trigger that fired, or change to DIRECT per references/agent-orche
 | 29 | UNCONFIRMED claim missing four-site enforcement (`ei-fidelity.md` §4) | BLOCKER | EI body |
 | 30 | Sprint Plan has `READY_TO_EXECUTE` at scaffolding time (`scaffolding-hygiene.md` §4) | WARNING | Sprint Plan Status field |
 | 31 | Per-session `Outputs/` directory missing (`scaffolding-hygiene.md` §5) | BLOCKER | Session folder |
-| 32 | Orchestration `**Prerequisite:**` declaration missing for sequential session (`scaffolding-hygiene.md` §6) | ERROR | Orchestration Prerequisites |
+| 32 | Orchestration `**Prerequisite:**` declaration missing for a session that uses an earlier result, or it reads `None` while a task of the session has a `cross-sprint:` or `cross-session:` entry. A session that uses no earlier result writes `None`, and that is correct (`scaffolding-hygiene.md` §6) | ERROR | Orchestration Prerequisites + task-file Depends On |
 | 33 | Orchestration Context Boundary callout missing (`agent-orchestration-delegated.md` §1.3) | BLOCKER | Orchestration Execution Strategy |
 | 34 | Verification Commands section missing for runnable-artifact task (`gate-exit-verdict-and-smoke-reports.md` §3) — exempt if `<!-- VERIFICATION: not-applicable (reason) -->` comment present in task's Notes for Agent | BLOCKER | Task file Verification Commands |
 | 35 | Per-file-type Verification Commands table empty (`gate-exit-verdict-and-smoke-reports.md` §3) — applies to runnable-artifact tasks per `templates/task-file.md` §Per-File-Type Commands | BLOCKER | Task file Verification Commands |

@@ -18,6 +18,7 @@ Read the Recovery `## Step Completion Status` table and the resolver output of S
 | State | Action |
 |---|---|
 | An auto run closes the session INCOMPLETE or CHECKPOINT | No review and no Summary line. The run enters this session again, and its COMPLETE close comes back here |
+| An auto run closes the session PARKED | No review and no Summary line. The run enters this session again after the answer, and its COMPLETE close comes back here |
 | The first resolver line is `NEXT:` with a command, or `NEXT_UNSCAFFOLDED:` | No review and no Summary line |
 | `NEXT: none`, and a `Coverage:` line ends `nothing resolved.` | The path was wrong. Run the resolver again with the right `--orchestration` path |
 | `NEXT: none`, and an `Unfinished earlier:` line | No review yet. The Summary line reads `waits for {the labels}`. The resolver prints no such line when the last of those sessions closes, and that session runs the review |
@@ -176,7 +177,7 @@ A refusal that starts `agent guard:` is another case. The prompt did not name th
 The review stands before the filing step, so that the session files its own candidates and the gaps of the review in one pass, before `--admit`. Four rules replace or extend the procedure:
 
 1. **Never run it twice.** When `--enter` printed `Filing: done`, the review ran before the stop. Skip the step, and keep its Summary line.
-2. **Count the free slots**, and pass them to `check` as `--free-slots <n>`. The number is the smaller of these two figures, and never below 0. Leave out each label that starts `release-review-`:
+2. **Count the free slots**, and pass them to `check` as `--free-slots <n>`. The number is the smaller of these two figures, and never below 0. Leave out each label that starts `release-review-`, and each label of this attempt's file that starts `loop-candidate-`. A gap goes before a loop candidate, and heading "Filing" of `handlers/run-Part-2-AutoRun.md` takes loop blocks out until the count fits:
    - 8 minus the count of `label:` lines in all candidates files of this session. An item that an earlier attempt filed still counts against the session.
    - `max_items` minus `items_filed`, minus the `label:` lines of this attempt's candidates file, minus 1. Take both values from `record` in the JSON line of `auto_run.py --status --run <run-id>`. Leave this figure out when `max_items` is 0. One slot stays free, because `--enter` stops a run that has reached its item cap, also when the plan is complete.
 
@@ -186,7 +187,7 @@ The review stands before the filing step, so that the session files its own cand
 
    | Case | Candidate |
    |---|---|
-   | The host denied the dispatch, or the reviewer's read or write of the packet | One candidate of class `error` with the label `release-review-not-run`. Its claim names the denied tool and its target. It is a refused tool call, so it carries an open question, and `--boundary` gets its id with `--refused` |
+   | The host denied the dispatch, or the reviewer's read or write of the packet | One candidate of class `error` with the label `release-review-not-run`. Its claim starts `Refused tool call:` and names the denied tool and its target. It is a refused tool call, so it carries an open question, and `--boundary` gets its id with `--refused` |
    | `check` ended the review with a second exit 1 or with an exit 4, or `packet` or `check` failed twice | One candidate of class `error` with the same label. Its claim quotes the first `refused:` or `error:` line |
    | `packet` printed `skipped:`, or item 3 built no packet | None. The Summary line gives the reason |
 

@@ -238,7 +238,11 @@ def emit(lines: list[str], payload: dict) -> None:
     """Print the human lines, then the one final single-line JSON object."""
     for line in lines:
         print(line)
-    print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    # JSON leaves these three characters as they are, and `splitlines()` of a caller splits at them.
+    for char in "\x85\u2028\u2029":
+        text = text.replace(char, f"\\u{ord(char):04x}")
+    print(text)
 
 
 def now_iso() -> str:

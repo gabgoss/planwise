@@ -1,5 +1,7 @@
 """install_check.py: is the running planwise copy the project's marketplace install?"""
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
 import install_check
+from simulated_error import simulated_errors
 
 SCRIPT =Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts" / "install_check.py"
 MARKET = "planwise-marketplace"
@@ -271,6 +274,49 @@ def test_a_corrupt_git_file_returns_nothing_and_never_raises(tmp_path):
     running = _cache(config, "1.0.5.5")
     _record(config, [_entry("user", running, "1.0.5.5")])
     assert install_check.check(running, sub, config)["verdict"] == install_check.OK
+
+
+def _norms(paths) -> "list[str]":
+    return [install_check.norm(path) for path in paths]
+
+
+def test_linked_worktrees_lists_each_real_worktree_without_a_git_process(tmp_path, monkeypatch):
+    main, linked = _worktree(tmp_path)
+    second = tmp_path.resolve() / "apart" / "wt2"
+    _git(main, "worktree", "add", "-q", str(second), "-b", "wt2")
+    clone = _clone(tmp_path, main)
+    with simulated_errors(expect=0) as sim:
+        tripwire = sim.side_effect(OSError("a process was started"))
+        monkeypatch.setattr(subprocess, "run", tripwire)
+        monkeypatch.setattr(subprocess, "Popen", tripwire)
+        assert _norms(install_check.linked_worktrees(main)) == _norms([linked, second])
+        # A clone with no worktree, a linked worktree itself and a missing folder list nothing.
+        for folder in (clone, linked, tmp_path / "absent"):
+            assert install_check.linked_worktrees(folder) == []
+
+
+def test_linked_worktrees_skips_a_removed_folder_and_an_unreadable_entry(tmp_path):
+    main, linked = _worktree(tmp_path)
+    second = tmp_path.resolve() / "wt2"
+    _git(main, "worktree", "add", "-q", str(second), "-b", "wt2")
+    shutil.rmtree(second)
+    admins = main / ".git" / "worktrees"
+    assert (admins / "wt2" / "gitdir").is_file()  # git keeps the entry of a deleted worktree
+    for name, content in (("empty", b""), ("bad-byte", b"C:/a\x00b/.git\n"), ("no-file", None)):
+        (admins / name).mkdir()
+        if content is not None:
+            (admins / name / "gitdir").write_bytes(content)
+    (admins / "a-file").write_text("x", encoding="utf-8")
+    assert _norms(install_check.linked_worktrees(main)) == _norms([linked])
+
+
+def test_linked_worktrees_reads_a_relative_gitdir_from_the_admin_folder(tmp_path, monkeypatch):
+    main, linked = _worktree(tmp_path)
+    admin = main / ".git" / "worktrees" / "wt"
+    relative = os.path.relpath(linked / ".git", admin).replace("\\", "/")
+    (admin / "gitdir").write_text(f"{relative}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert _norms(install_check.linked_worktrees(main)) == _norms([linked])
 
 
 def test_an_install_recorded_under_another_spelling_of_the_main_checkout_applies(tmp_path):

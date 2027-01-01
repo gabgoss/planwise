@@ -1593,6 +1593,86 @@ def test_register_pairs_reads_any_plan_abbreviation_and_skips_a_cell_with_no_tas
         ("QZX-S01-01-01", "QZX-S01-02-01"), ("QZX-S01-01-01", "ABQZX-S01-02-02")]
 
 
+CONSUMES_HEAD = "| Name | Artifact | Producing Task | Read Command | Consumer Asserts | Consuming Task |"
+CONSUMES_HEAD += "\n|---|---|---|---|---|---|\n"
+ONE, FIVE = "QZX-S01-01-01", "QZX-S01-01-05"
+GAP_CELLS = [f"{ONE} to {FIVE}", f"`{ONE}` to `{FIVE}`", f"{ONE}–05", f"{ONE}-{FIVE}", f"{ONE}, 02", f"{ONE}, -02",
+             f"{ONE} and 03", f"{ONE} (parser), 02", f"{ONE} (parser (a, b)) to {FIVE}", "QZX-S01-01 to QZX-S01-03",
+             "QZX-META-S01-01-01 to QZX-META-S01-01-05",
+             f"{ONE} and task 3", f"{ONE} to task 05", f"{ONE}, #03", f"02 to {ONE}", f"01, {ONE}", "02, 03",
+             f"{ONE}, external, 03", f"{ONE} … {FIVE}", f"{ONE}, …, {FIVE}", f"{ONE} <!-- a --> to {FIVE}",
+             "S01-01-02, S01-01-03", "task 3", f"{ONE}, 3 to 5", f"{ONE} to 2 as the shelf row",
+             f"{ONE}–2 inclusive", f"{ONE} to S3 COMPLETE", f"{ONE} to qzx-s01-01-05", f"{ONE}/02", f"{ONE} / 3",
+             f"{ONE}, 3 and 4", f"{ONE}, 3, the shelf row", f"{ONE}, 02 as the shelf row", "tasks 3 and 4",
+             f"{ONE} and 3 others", f"{ONE}, 2 as the shelf row", f"{ONE}, S3", f"{ONE}, 2 COMPLETE",
+             f"{ONE}, 2: the shelf", f"{ONE}, 2 - the shelf", f"{ONE}, 2 [parser]", "02 (parser), 03", "3 to 5"]
+WHOLE_CELLS = [ONE, f"{ONE}, {FIVE}", f"`{ONE}`, **{FIVE}**", f"{ONE} and {FIVE}", f"{ONE}, external",
+               f"{ONE} (rows 1 to 3)", f"{ONE}, as the shelf row", "external", "{Abbrev}-S{XX}-{YY}-{ZZ}",
+               "ABQZX-S01-01-01, 02", "02, ABQZX-S01-01-01", f"{ONE}, 2 columns", f"{ONE} - 3 rows",
+               f"{ONE}, 3 to 5 rows", f"{ONE}, 2026-12-30", f"{ONE}, docs/02-parser.md", f"{ONE} <!-- was 01, 02 -->",
+               "the reader tasks of Sprint-03", "...", f"{ONE}, `Sprint-01/02-parser.md`", f"{ONE}, docs/v2/03-x.md",
+               f"{ONE}, 02-parser.md", "external, 02-parser.md", "external, 05 rows", "external, 1,200 rows",
+               "external, 2026/12/30", f"{ONE}, 3 and 4 columns", f"{ONE}, 3, 4 and 5 columns",
+               "external, S3", "external, #1234", "external, #12", f"{ONE}, #1234", "external, HTTP 200, 404",
+               "external, task 3 of the ABC plan", "external, S3-2 bucket", "Sprint-02, 03", "external, 3",
+               f"{ONE}, 3 - 5 columns", f"{ONE}, at 3:30"]
+
+
+def register_files(cell, column):
+    """{path: text} of a Master Plan and of a Sprint Plan whose one register row holds `cell` in `column` (0 or 1)."""
+    ids = [cell, "QZX-S02-01-01"] if column == 0 else ["QZX-S00-01-01", cell]
+    keys = "\n".join(["## Contract Keys", "", *KEYS_HEAD, "| `eps` | column | `eps_col` | assumption | {} | {} |".format(*ids)])
+    consumes = f"{CONSUMES}\n\n{CONSUMES_HEAD}{consumes_row(*ids)}"
+    return [{"QZX-Master-Plan.md": keys}, {"Sprint-02-Index/QZX-S02-Sprint-Plan.md": consumes}]
+
+
+@pytest.mark.parametrize("column", [0, 1])
+@pytest.mark.parametrize("cell", GAP_CELLS)
+def test_register_gaps_names_a_range_or_a_short_number(cell, column):
+    for files, section in zip(register_files(cell, column), ("Contract Keys", "Consumes")):
+        [(rel, text)] = files.items()
+        [(path, line, message)] = sd.register_gaps(files, "QZX")
+        assert path == rel and cell in text.split("\n")[line]
+        assert message.startswith(f"the {section} row ") and Path(rel).name in message and repr(cell) in message
+        assert sd.register_gaps(files) == [(path, line, message)]
+
+
+@pytest.mark.parametrize("column", [0, 1])
+@pytest.mark.parametrize("cell", WHOLE_CELLS)
+def test_register_gaps_is_silent_on_a_cell_with_whole_ids(cell, column):
+    for files in register_files(cell, column):
+        assert sd.register_gaps(files, "QZX") == []
+
+
+@pytest.mark.parametrize("column", [0, 1])
+@pytest.mark.parametrize(("cell", "count"), [
+    (f"{ONE}, ABQZX-S01-01-01, 02", 1), (f"02, ABQZX-S01-01-01, {ONE}", 1), (f"`ABQZX-S01-01-01`, 02, `{ONE}`", 1),
+    (f"{ONE}, ABQZX-S01-01-01/02", 1), (f"ABQZX-S01-01-01/02, {ONE}", 1), (f"ABQZX-S01-01-01, 02 ({ONE})", 0),
+    (f"ABQZX-S01-01-01 to {ONE}", 1), (f"{ONE} to ABQZX-S01-01-05", 1), (f"{ONE}, ABQZX-S01-01-01 to ABQZX-S01-01-05", 0),
+    (f"{ONE}, ABQZX-S01-01-01–05", 0), (f"{ONE}, ABQZX-S01-01-01", 0), ("ABQZX-S01-01-01, 02, XYZ-S01-01-01, 03", 0)])
+def test_register_gaps_reports_a_number_that_may_name_a_task_of_either_plan(cell, count, column):
+    for files in register_files(cell, column):
+        assert len(sd.register_gaps(files, "QZX")) == count
+        assert len(sd.register_gaps(files, {"QZX", "ABQZX"})) == (cell != f"{ONE}, ABQZX-S01-01-01")
+
+
+@pytest.mark.parametrize(("rel", "abbrev"), [
+    ("QZX-Master-Plan.md", "QZX"), ("QZX-Master-Plan-Part-2-Keys.md", "QZX"), ("QZX-META-Master-Plan.md", "QZX"),
+    ("Sprint-02-Index/QZX-S02-Sprint-Plan.md", "QZX"), ("Sprint-02-Index\\QZX-S02-Sprint-Plan.md", "QZX"),
+    ("QZX-META-S02-Sprint-Plan.md", "QZX"), ("Meta-QZX-Master-Plan.md", "QZX"), ("AB-CD-S01-Sprint-Plan.md", "AB-CD"),
+    ("QZX-S01-01-Orchestration.md", None), ("-Master-Plan.md", None), ("Master-Plan.md", None)])
+def test_document_abbrev_is_the_abbreviation_of_the_task_ids(rel, abbrev):
+    assert sd.document_abbrev(rel) == abbrev
+
+
+def test_register_gaps_reads_an_abbreviation_that_looks_like_a_number():
+    for abbrev in ("S3X", "3D"):
+        first, second = f"{abbrev}-S01-01-01", f"{abbrev}-S01-01-02"
+        for cell, count in ((f"{first}, {second}", 0), (f"{first}, and {second}", 0), (f"{first} to {second}", 1)):
+            for files in register_files(cell, 1):
+                assert len(sd.register_gaps(files, abbrev)) == count, cell
+
+
 def test_an_entry_without_the_abbreviation_names_the_task_of_a_hyphenated_plan():
     assert sd._names_id("S01-01-01", "AB-CD-S01-01-01") and sd._names_id("AB-CD-S01-01-01", "AB-CD-S01-01-01")
     assert not sd._names_id("XY-S01-01-01", "AB-CD-S01-01-01")
@@ -1643,6 +1723,51 @@ def test_writeback_a_producer_that_does_not_come_first_is_a_finding(unwritten, c
     lines = depends_refusal(folder, capsys)
     assert len(lines) == 1, lines
     assert "QZX-S02-02-02" in lines[0] and "not earlier" in lines[0]
+
+
+def test_writeback_a_range_in_a_register_cell_is_a_finding(unwritten, capsys):
+    folder, spec = unwritten
+
+    def edit(lines):
+        _first, end = table_span(lines, CONSUMES)
+        return lines[:end] + [consumes_row("QZX-S01-01-01 to QZX-S01-02-01", "QZX-S02-01-01")] + lines[end:]
+
+    edit_lines(folder / sp.sprint_plan_path(spec, spec["sprints"][1]), edit)
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc=S02 key=depends-on: the Consumes row "), lines
+    assert "'QZX-S01-01-01 to QZX-S01-02-01'" in lines[0] and "QZX-S02-Sprint-Plan.md" in lines[0]
+
+
+def test_writeback_a_range_in_a_master_plan_row_is_a_finding(unwritten, capsys):
+    folder, _spec = unwritten
+    row = "| `eta` | column | `eta_col` | assumption | QZX-S02-01-01 | QZX-S02-01-02, 03 |"
+    edit_lines(folder / "QZX-Master-Plan.md", lambda lines: [
+        text for line in lines for text in ([line, row] if line == MASTER_KEYS[3] else [line])])
+    lines = depends_refusal(folder, capsys)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc=MASTER key=depends-on: the Contract Keys row "), lines
+
+
+@pytest.mark.parametrize("place", ["master", "built sprint plan"])
+def test_add_sessions_reports_a_range_in_a_register_row_once(tmp_path, capsys, place):
+    cut, whole = "QZX-S02-01-02 to QZX-S02-02-02", "QZX-S02-01-02, QZX-S02-02-02"
+    results = []
+    for name, cell in (("cut", cut), ("whole", whole)):
+        extra, sections = None, None
+        if place == "master":
+            extra = f"| `eta` | column | `eta_col` | assumption | QZX-S02-01-01 | {cell} |"
+        else:  # another plan makes the value, so the whole ids of this row change no task
+            row = consumes_row("external", cell.replace("QZX-S02", "QZX-S01"))
+            sections = {"S01": (CONSUMES, CONSUMES_HEAD + row)}
+        (tmp_path / name).mkdir()
+        code, out, _sprint_rel, _orch_rel = add_second_sprint(tmp_path / name, capsys, extra=extra, reader=False,
+                                                              sections=sections)
+        results.append((code, [line for line in out.splitlines() if " key=depends-on: " in line]))
+    (code, lines), control = results
+    assert control == (0, [])
+    assert code == 1 and len(lines) == 1, lines
+    assert lines[0].startswith("NOTE: doc={} key=depends-on: ".format("MASTER" if place == "master" else "S01")), lines
 
 
 def test_writeback_layers_that_disagree_are_a_finding(unwritten, capsys):

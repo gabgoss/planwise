@@ -14,6 +14,8 @@ Library:
                                        or with check=True one `User check (run R)` block
   validate_question_text(text)         the refusals every loop question passes
   check_question_target(path)          the refusals of the item file itself, before any write
+  parse_question_blocks(section)       one dict for each unanswered block of a section's text
+  validate_answer_text(text, section)  the refusals every answer text passes
 
 Subcommands, each printing short human lines and then ONE final line that is
 a single-line JSON object:
@@ -207,6 +209,32 @@ def validate_question_text(
             "answer would land inside the question. Reword that line."
         )
     return body
+
+
+def validate_answer_text(text: str, section: str = f"the {QUESTIONS_HEADING} section") -> str:
+    """Return the answer text stripped, with LF line ends; raise QuestionError to refuse it.
+
+    Refused: an empty text, a heading line, a fence the text opens and never
+    closes, and, outside a fence, a thematic-break line. `section` is the
+    phrase that names, in the message, the section such a line would end.
+    """
+    answer = text.replace("\r\n", "\n").strip()
+    if not answer:
+        raise QuestionError("the answer text is empty")
+    if any(_ANY_HEADING_RE.match(line) for line in answer.split("\n")):
+        raise QuestionError("the answer text has a heading line; reword or indent that line")
+    if fence_left_open(answer):
+        raise QuestionError("the answer text opens a fenced block that it never closes")
+    answer_lines = answer.split("\n")
+    if any(
+        not fenced and _THEMATIC_BREAK_RE.match(line)
+        for line, fenced in zip(answer_lines, fence_flags_any_indent(answer))
+    ):
+        raise QuestionError(
+            f"the answer text has a thematic-break line (`---`, `***` or `___`); it would end "
+            f"{section}. Reword or remove that line."
+        )
+    return answer
 
 
 def _target_refusal(text: str) -> str | None:
@@ -429,22 +457,7 @@ def answer_question(path: Path, number: int, text: str, today: str | None = None
     unclosed fence (in the text, the item file, or the item as it would be
     written), an absent block, or an answered block.
     """
-    answer = text.replace("\r\n", "\n").strip()
-    if not answer:
-        raise QuestionError("the answer text is empty")
-    if any(_ANY_HEADING_RE.match(line) for line in answer.split("\n")):
-        raise QuestionError("the answer text has a heading line; reword or indent that line")
-    if fence_left_open(answer):
-        raise QuestionError("the answer text opens a fenced block that it never closes")
-    answer_lines = answer.split("\n")
-    if any(
-        not fenced and _THEMATIC_BREAK_RE.match(line)
-        for line, fenced in zip(answer_lines, fence_flags_any_indent(answer))
-    ):
-        raise QuestionError(
-            f"the answer text has a thematic-break line (`---`, `***` or `___`); it would end the "
-            f"{QUESTIONS_HEADING} section. Reword or remove that line."
-        )
+    answer = validate_answer_text(text)
     body, eol = _read(path)
     if fence_left_open(body):
         raise QuestionError(f"the item file {path.name} opens a fenced block it never closes")
@@ -551,7 +564,15 @@ def unanswered_questions(text: str) -> list[dict]:
     span = _questions_span(text)
     if span is None:
         return []
-    lines, flags, ranges = question_blocks(text[span[0]:span[1]])
+    return parse_question_blocks(text[span[0]:span[1]])
+
+
+def parse_question_blocks(section: str) -> list[dict]:
+    """Every unanswered `### Q` block of one section's LF text, heading line included.
+
+    The dicts hold the keys `unanswered_questions` lists.
+    """
+    lines, flags, ranges = question_blocks(section)
     found = []
     for start, end in ranges:
         if block_answered(lines, flags, start, end):

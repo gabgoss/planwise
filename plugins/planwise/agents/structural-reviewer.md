@@ -75,7 +75,7 @@ If your own reading contradicts the sheet, say so explicitly: re-measure — `wc
 - [ ] Session numbers are sequential within sprints (01, 02, ...)
 - [ ] Task numbers are sequential within sessions (01, 02, ...)
 - [ ] Token estimate sums in orchestration match individual task estimates
-- [ ] Sequential-sprint prerequisite declaration: each sequential sprint's first-session Orchestration (sprint number > 01) carries a `**Prerequisite:**` line naming the prior sprint's completion (S03)
+- [ ] Sequential-sprint prerequisite declaration: the first-session Orchestration of each sprint above 01 carries a `**Prerequisite:**` line. The line names a completed session, or it reads `None` and no task of that session has a `cross-sprint:` or `cross-session:` entry (S03)
 - [ ] Declared-parallel (`∥`) sprint pairs have a computed, disjoint or explicitly-dispositioned write-set intersection; no shared path under two `∥` sprints (S05)
 
 ---
@@ -126,14 +126,19 @@ Fix: Create Outputs/.gitkeep per references/scaffolding-hygiene.md §5 | Confide
 - **Severity:** ERROR
 - **Source:** `references/scaffolding-hygiene.md` §6
 - **Type:** NEW
-- **What:** Each sequential sprint's first-session Orchestration where sprint number > 01 MUST carry an explicit `**Prerequisite:**` line at the top naming the prior sprint's completion. `references/scaffolding-hygiene.md` §6 binds the Orchestration, because that is the file the executor opens; a Sprint Plan `## Prerequisites` bullet is not what §6 requires and does not satisfy this check on its own.
-- **Detection:** For each `Sprint-NN-*/Session-01-*/{Abbrev}-SNN-01-Orchestration.md` where NN > 01, `Grep` for `\*\*Prerequisite:\*\*.*COMPLETE`. Either form passes: the `references/scaffolding-hygiene.md` §6 form `**Prerequisite:** Sprint {NN-1} session COMPLETE — …` or a session-ID form `**Prerequisite:** {Abbrev}-S{NN-1}-{YY} COMPLETE (…)`. Absent → ERROR. Do NOT run this `Grep` over the Sprint Plan: a plan whose Sprint Plan reads `- Sprint-{NN-1} COMPLETE: …` while its Orchestration carries the line is compliant, and a plan whose Sprint Plan carries it but whose Orchestration does not is the defect §6 describes.
+- **What:** The first-session Orchestration of each sprint with a number > 01 MUST carry an explicit `**Prerequisite:**` line at the top. The line names a completed session whose result this session uses, or it reads `None`. `None` is correct only when no task of that session has a `cross-sprint:` or `cross-session:` entry in its `**Depends On:**` header. `references/scaffolding-hygiene.md` §6 binds the Orchestration, because that is the file the executor opens; a Sprint Plan `## Prerequisites` bullet is not what §6 requires and does not satisfy this check on its own.
+- **Detection:** Take each first-session Orchestration `{Abbrev}-S{NN}-01-Orchestration.md` where NN > 01, and apply these steps in order:
+  1. `Grep` the Orchestration for `^(> )?\*\*Prerequisite:\*\* *[Nn]one\b`. On a hit, `Grep` the task files of that session folder for `^\*\*Depends On:\*\*[^<]*cross-(sprint|session):`, which stops at an HTML comment. No task file hits → the line passes. A task file hits → ERROR, because the line hides a result that the session uses.
+  2. With no hit in step 1, `Grep` the Orchestration for `^(> )?\*\*Prerequisite:\*\*.*(COMPLETE|-S[0-9]+-[0-9]+|[Ss](print|ession)s?[ -][0-9])`. A hit passes. The plain forms are the `references/scaffolding-hygiene.md` §6 form `**Prerequisite:** Sprint-{NN-1} COMPLETE (…)` and a session-ID form `**Prerequisite:** {Abbrev}-S{XX}-{YY} COMPLETE (…)`, also with several names joined by commas and without the word COMPLETE. A line in another form, such as a quoted line or a note after a dash, still declares the need, so it passes too. `scripts/plan_dependencies.py` cannot read it, and the session then waits for every earlier session.
+  3. With no hit in step 1 or step 2 → ERROR.
+
+  Do NOT run these `Grep` calls over the Sprint Plan: a plan whose Sprint Plan reads `- Sprint-{NN-1} COMPLETE: …` while its Orchestration carries the line is compliant, and a plan whose Sprint Plan carries it but whose Orchestration does not is the defect that `references/scaffolding-hygiene.md` §6 describes.
 - **Finding template:**
 ```
-[ERROR] Sequential-sprint prerequisite declaration missing
+[ERROR] Sequential-sprint prerequisite declaration missing or contradicted
 File: {Orchestration path} | Location: header, above Session Objective
-Issue: Sprint {NN} > 01 Orchestration lacks a "**Prerequisite:** … COMPLETE" line
-Fix: Add `**Prerequisite:** Sprint {NN-1} session COMPLETE — {what must exist}` at the top of the Orchestration per references/scaffolding-hygiene.md §6 | Confidence: HIGH
+Issue: Sprint {NN} > 01 Orchestration {has no "**Prerequisite:** … COMPLETE" line and does not read None | reads None while {task file} depends on {entry}}
+Fix: Write one line `**Prerequisite:** {Abbrev}-S{XX}-{YY} COMPLETE ({what must exist})` at the top of the Orchestration, with the names of all sessions whose results this session uses joined by commas, or `**Prerequisite:** None` when it uses none, per references/scaffolding-hygiene.md §6 | Confidence: HIGH
 ```
 
 ### Check S04 — Master Plan Sole READY_TO_EXECUTE Status

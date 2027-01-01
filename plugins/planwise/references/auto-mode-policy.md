@@ -1,6 +1,6 @@
 ---
 description: Auto Mode policy — how any handler behaves when AskUserQuestion cannot be answered
-consult-when: A handler can't get an AskUserQuestion answer — taxonomy, gate-behavior matrix, inference defaults
+consult-when: A handler can't get an AskUserQuestion answer, or an unattended run settles or parks a question — taxonomy, real user gates, inference defaults
 ---
 
 # Auto Mode Policy
@@ -16,9 +16,9 @@ Auto Mode is a harness-level execution flag that signals the skill is running un
 for example, when a handler is invoked as a subroutine by another handler, or when the user
 invokes a skill with `--auto` in a scripted context. An auto run of `/planwise run`
 (`--auto-run`) is Auto Mode plus session chaining: every convenience default below applies,
-and a critical question stops the run (see [auto-run.md](auto-run.md)). An unattended plan chain of
+and a critical question stops the run, unless § Real User Gates settles or parks it (see [auto-run.md](auto-run.md)). An unattended plan chain of
 `/planwise plan` is Auto Mode plus stage chaining: every convenience default below applies, its
-plan-chain rows included, and a critical question stops the chain (see [plan-chain.md](plan-chain.md)). In Auto Mode, `AskUserQuestion` calls
+plan-chain rows included, and a critical question stops the chain under the same exception (see [plan-chain.md](plan-chain.md)). In Auto Mode, `AskUserQuestion` calls
 that are classified as **convenience** questions MUST be answered by inference (no prompt
 issued). Questions classified as **critical** MUST emit a `[!gate] User Decision Required`
 block and still attempt `AskUserQuestion`; if the harness auto-denies the question, the
@@ -35,6 +35,37 @@ critical or convenience. This classification is enforced at plan-review time via
 |---------------|------------|---------|
 | **Critical** | Agent CANNOT safely infer a correct answer. Wrong inference causes data loss, incorrect plan structure, or destructive action. User MUST decide. | Plan name, abbreviation (when collision possible), vision/objective, sprint count, sprint purpose, scaffolding source mapping, destructive action confirmation (revert/delete) |
 | **Convenience** | Agent CAN safely infer a correct answer from project context. Wrong inference causes cosmetic inconvenience, not data loss. | Install scope, directory names, review approach, lesson capture acknowledgment, recovery resume confirmation |
+
+## § Real User Gates
+
+A **real user gate** is a question that only the user can settle. An unattended plan chain or auto run parks such a question in the decision ledger of the plan, and settles every other question itself. This section applies while `context.auto_run_decisions` in `config.yaml` reads `recommend`. While the key reads `stop`, a critical question stops the run.
+
+A question is a gate only when it fits a class of this table:
+
+| Gate class | Why only the user can settle the question |
+|------------|-------------------------------------------|
+| `money` | The answer spends money or paid quota that the plan did not already approve. |
+| `person-act` | Only a person can do the act, such as a login, a live interactive session or `/code-review ultra`. |
+| `person-fact` | Only the user holds the fact, and no file, command or search shows it. |
+| `permission` | The question is about a refused tool call, a credential, or a permission or settings grant. |
+| `irreversible` | The answer deletes or overwrites user data, publishes outside the project, or breaks an interface that outside users depend on, and the plan did not already authorize it. |
+| `accept-failure` | The answer waives or changes a requirement or success criterion that the user approved, or accepts a FAIL verdict. |
+
+Three rules complete the list:
+
+- **A declared gate.** A row of a `## User-Action Gate` table in an Orchestration is always a gate, because the author of the plan declared it. Its record takes the class that fits the act, or `person-act` when no other class fits.
+- **Scope, architecture and invariants.** A question on one of these is no gate by itself. The run settles it, unless a class of the table fits.
+- **A refused tool call.** Its class is always `permission`. A run never assumes an answer to it and never grants itself a permission. The question names the allow rule that the user must add, because an answer grants no permission.
+
+Classify each question in this order:
+
+1. Read [do-the-hard-things.md](do-the-hard-things.md).
+2. Write the options and one recommendation by its motto. A question that came with no recommendation gets one in this step. Two options that are close make no gate.
+3. Test the question against the table and the three rules.
+4. Split a question that mixes a gate part with a part the run can settle. Each part becomes a record of its own.
+5. Settle a part that is no gate: take the recommendation, and record it with `scripts/plan_decisions.py assume`. Park a gate with `scripts/plan_decisions.py park`, and name the tasks or sessions that wait for the answer.
+
+Only the turn that drives the chain or the run calls `scripts/plan_decisions.py`. No subagent and no workflow agent calls the script. Such an agent returns its question, and that turn records it.
 
 ## § Critical Question Behavior
 
@@ -58,6 +89,8 @@ When a call site is classified as **critical**:
    - STOP — do not proceed past the gate.
 
 **Exception:** outward-facing posts with a complete fallback degrade to the fallback rather than fail loud — see [Auto Mode — A Deliberate, Documented Deviation](feedback-submission-Part-3-FailureBodySpecAndPrivacy.md#auto-mode--a-deliberate-documented-deviation) in the feedback submission engine.
+
+**Exception:** in an unattended plan chain or auto run, § Real User Gates settles or parks the question while `context.auto_run_decisions` reads `recommend`.
 
 <!-- AUTO-MODE: critical -->
 
@@ -216,6 +249,7 @@ Two rules follow, and a handler must satisfy both:
 | Follow-up candidate filing (backlog-Part-5-CloseAndFollowUp.md Phase 7, loop mode) | File none. Print each candidate in the iteration summary. |
 | Held-item notice (backlog.md Phase 2, loop mode) | Not reached. The loop queue never holds a `BLOCKED` item. |
 | Answer open questions (`backlog.md --answer`, Part 3) | Critical. Auto Mode lists the unanswered questions and asks nothing. No answer is inferred. |
+| Answer decisions and gates (`run --answer`, run-answers.md) | Critical. Auto Mode lists the parked gates and the assumed decisions and asks nothing. No answer is inferred, no record changes and no run is resumed. |
 | Refine mode question round-trip (backlog-Part-4-Refine.md, `--refine`) | Ask nothing. A `QUESTIONS` design is written into the item per the unattended branch of `references/backlog-creation-process.md` § 5, and the item stays `refined: false`. |
 | Refine mode ALREADY_MET close (backlog-Part-4-Refine.md, `--refine`) | Close without asking, as the loop's unattended close does: run `update_backlog.py --status=COMPLETE` and regenerate the index. |
 | Phase 3 refine offer (backlog.md Phase 3 step 2) | Route on the current text. Ask nothing and refine nothing. The user runs `/planwise backlog --refine {id}` to refine the item. |
@@ -235,17 +269,17 @@ Two rules follow, and a handler must satisfy both:
 | Task-tools env var question (upgrade-Part-3 Step 4.6) | Add the key when it is absent. Adding it removes nothing and sets the value the init writer sets for every new project. Any value already present stays. |
 | Thrifty-sonic env var question (upgrade-Part-3 Step 4.7) | Add the key for a file classed `missing`. Report only for a file classed `wrong value` or `invalid JSON`. Adding an absent key to `env` removes nothing and sets the value the init writer sets for every new project. Replacing a value the user set is not additive, so it needs a yes. |
 | Feedback directory creation question (doctor-Part-2 Stage 17b) | Skip. Leave the directory absent and repeat the Stage 17 remedy line. |
-| Ready to proceed (run.md Step 1.3, auto run) | Ask nothing. Exit 0 of `auto_run.py --enter` is the approval. A Step 1.2a structural finding still stops the run. |
-| BLOCKED task (run.md Step 3.4, auto run) | Continue. Record a candidate for the task, then dispatch the tasks that do not depend on it. The session closes with outcome `INCOMPLETE`. |
+| Ready to proceed (run.md Step 1.3, auto run) | Ask nothing. Exit 0 of `auto_run.py --enter` is the approval. A Step 1.2a structural finding still stops the run, unless § Real User Gates settles or parks it. |
+| BLOCKED task (run.md Step 3.4, auto run) | For a task that a failure blocks: continue. Record a candidate for the task, then dispatch the tasks that do not depend on it. The session closes with outcome `INCOMPLETE`. The same holds for a task that a question blocks while `context.auto_run_decisions` reads `stop`. While the key reads `recommend`, the question goes through the section Real User Gates. |
 | Session checkpoint (run.md Step 3.5, auto run) | Close the session with outcome `CHECKPOINT` and write the Recovery `## Session Boundary Note`. The run resumes the same session, files nothing and counts no attempt. |
 | Candidate filing (run.md Phase 4, the closeout step between Step 4.2 and Step 4.3, auto run) | File every candidate of the session once, through the filing path of `references/backlog-creation-process.md` with its unattended branch. `auto_run.py --admit` checks the item caps first. A candidate that carries an open question is filed with `refined: false`. |
 | Backlog-phase candidate filing (backlog-Part-5-CloseAndFollowUp.md Phase 7, loop mode in an auto run) | File none. Record each candidate with `auto_run.py --loop-candidate`, which writes it to the run state. |
 | HALT question (backlog-Part-2-LoopMode.md, the HALT question, auto run) | Skip, the default. The halted item stays open and the auto run continues. |
 | Exact request text (plan.md capture) | When the person's typed words are gone from the context and no file holds them, ask nothing. Capture the backlog items and files that remain, and say in the final message that the typed text is missing. Do the same for a session's design file that the person may have changed, when the session's own text to compare with is gone: say that edits of the file are not in the copy. Never rebuild the text from memory. Bind `{requirements}` to `none` only when no source is left. The release review of the plan then records a skip. |
 | Unfinished capture (plan.md capture) | Replace it, with nothing asked: run the capture again with `--supersede`. In a plan chain, pass the flag to `plan_build.py register`, also in an attended chain. The old copy stays under another name, so nothing is lost. When the copy stands beside the spec of a plan that was never built, never pass `--supersede`, because the script refuses it. Outside a chain, choose another plan name, and that copy and its spec stay as they are. The state of a chain fixes the name, so a plan chain stops, by `handlers/plan-chaining.md` heading "The Requirements Source". |
-| Plan name (plan.md Step 0, plan chain) | Derive the name from the input: the design's title, or the subject of the prompt. Ask nothing. The abbreviation follows the "Abbreviation" row, and a collision stops the chain with `critical-question`. |
-| Open question with a documented default (plan authoring, plan chain) | Take the documented default, and record it under `## Decisions` in PlanNotes. A question on scope, architecture or an invariant is critical and stops the chain with `critical-question`. |
+| Plan name (plan.md Step 0, plan chain) | Derive the name from the input: the design's title, or the subject of the prompt. Ask nothing. The abbreviation follows the "Abbreviation" row. On a collision, take another free abbreviation, because no chain exists yet that could stop. |
+| Open question with a documented default (plan authoring, plan chain) | Take the documented default, and record it under `## Decisions` in PlanNotes. While `context.auto_run_decisions` reads `recommend`, every other question is settled or parked, as § Real User Gates says. While it reads `stop`, such a question stops the chain with `critical-question`. |
 | Review approach (plan-Part-3-VerifyConfirmAndReview.md Step 10, plan chain) | Ask nothing. With `context.skip_review` false, the chain moves to stage `review` and the next turn runs `/planwise review --chain <state file path>`. The hooks module passes the state file path, or the chain id when the path holds whitespace or a quote. With `context.skip_review` true, the chain skips the review, also for a plan with 2 or more sprints, and starts the auto run. This row replaces the Step 10 Q1 and Q2 rows inside a chain. |
-| Review fix pass (review.md `--chain`, plan chain) | Apply the review's findings once with no approval question, rebuild, and record the fix with the fix boundary. The chain then starts the auto run with no second review. A finding that needs a user decision records the verdict `needs-user`, which stops the chain with `review-needs-user`. |
+| Review fix pass (review.md `--chain`, plan chain) | Apply the review's findings once with no approval question, rebuild, and record the fix with the fix boundary. The chain then starts the auto run with no second review. While `context.auto_run_decisions` reads `recommend`, a finding that only the user can settle is parked with the tasks it touches, and the chain goes on with `--parked`. While it reads `stop`, such a finding records the verdict `needs-user`, which stops the chain with `review-needs-user`. |
 
 The only questions a loop run asks after setup are Q1, Q2, Q3 (in `specific` mode) and the HALT question for an item that died mid-work.

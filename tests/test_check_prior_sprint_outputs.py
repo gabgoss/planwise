@@ -37,7 +37,10 @@ Covers the behavior matrix:
     is neither a heading nor the table;
   * a file whose tracking table starts but does not parse (no separator
     row) is named on the coverage line, even when another file of the same
-    plan holds a table.
+    plan holds a table;
+  * only a row whose status starts with COMPLETE protects its Outputs/. A
+    `PARTIAL (2 of 3 tasks COMPLETE)` or `INCOMPLETE` row does not, and the
+    coverage line names each unprotected row that holds the word COMPLETE.
 
 Tests that need git are skipped when git is not on PATH.
 
@@ -449,6 +452,49 @@ _TRACKING_ROW_01 = (
     "| Sprint-01-Core | Session-01-Build | ✅ COMPLETE "
     "| [Summary](Exec-TP/Sprint-01-Core/Session-01-Build/Outputs/summary.md) | 2026-01-02 |\n"
 )
+
+
+@unittest.skipIf(shutil.which("git") is None, "git not on PATH")
+class TestOnlyACompleteRowIsProtected(_GitFixtureBase):
+    def test_only_a_complete_row_protects_its_outputs(self):
+        statuses = {
+            "Session-01-Build": "PARTIAL (2 of 3 tasks COMPLETE)",
+            "Session-02-Check": "INCOMPLETE",
+            "Session-03-Close": "✅ COMPLETE",
+            "Session-04-Ship": "DONE, all tasks COMPLETE, zero incomplete",
+        }
+        sprint = "Exec-TP/Sprint-01-Core"
+        rows = "".join(
+            f"| Sprint-01-Core | {session} | {status} | [Summary]({sprint}/{session}/Outputs/Summary.md) |\n"
+            for session, status in statuses.items()
+        )
+        plan_dir = self.plans_dir / "Widgets"
+        plan_dir.mkdir()
+        (plan_dir / "TP-Master-Plan.md").write_text(
+            "# Master Plan\n\n## Session Completion Tracking\n\n"
+            "| Sprint | Session | Status | Summary File |\n"
+            "|--------|---------|--------|---------------|\n" + rows,
+            encoding="utf-8",
+        )
+        complete_dirs, uncovered = check_prior_sprint_outputs.resolve_complete_outputs_dirs(self.plans_dir)
+        self.assertEqual(uncovered, 0)
+        self.assertEqual(
+            list(complete_dirs), [(plan_dir / sprint / "Session-03-Close" / "Outputs").resolve()]
+        )
+
+        rows = [
+            f"TP Sprint-01-Core {session} ({statuses[session]})"
+            for session in ("Session-01-Build", "Session-04-Ship")
+        ]
+        out, _err, code = _run_main(["--config", str(self.config_path)])
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "2 row(s) hold the word COMPLETE but do not start with it, "
+            f"so they count as open and are not protected: {', '.join(rows)}.",
+            out,
+        )
+        json_out, _err, _code = _run_main(["--config", str(self.config_path), "--json"])
+        self.assertEqual(json.loads(json_out)["coverage"]["rows_that_only_mention_complete"], rows)
 
 
 class TestFencedBlockUnderTrackingHeading(unittest.TestCase):

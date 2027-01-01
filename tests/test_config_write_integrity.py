@@ -141,6 +141,7 @@ context:
   launch_effort: high
   auto_run_land: on
   auto_run_questions: leave-open
+  auto_run_decisions: recommend
   auto_run_session_cap: on
   auto_run_max_sessions: 10
   release_review: on

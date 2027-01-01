@@ -14,7 +14,7 @@ Use this template when creating `{Abbrev}-S{XX}-{YY}-Orchestration.md`.
 **Recovery:** [{Abbrev}-S{XX}-{YY}-Recovery.md]({Abbrev}-S{XX}-{YY}-Recovery.md)
 **Review:** not reviewed
 <!-- from: prerequisite -->
-**Prerequisite:** {previous session or sprint that must be COMPLETE before this session can run, or "None" if first session of a plan}
+**Prerequisite:** {previous sessions whose results this session uses, each as its full session ID and the word COMPLETE, or "None" when no task of this session uses an earlier result}
 <!-- /from: prerequisite -->
 
 <!-- Scaffolding CONFIRM block placeholder:

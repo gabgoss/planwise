@@ -154,6 +154,81 @@ def read_grant_failures(text: str, shipped: list[str]) -> list[str]:
     ]
 
 
+def answer_route_failures(text: str) -> list[str]:
+    """Check that the ``run`` row sends ``--answer`` to its own handler first."""
+    rows = [ln for ln in text.splitlines() if ln.startswith("| `run` |")]
+    if len(rows) != 1:
+        return [f"expected one `run` row in the routing table, found {len(rows)}"]
+    places = [rows[0].find(part) for part in ("`--answer`", "](../../handlers/run-answers.md)", "](../../handlers/run.md)")]
+    if -1 in places or places != sorted(places):
+        return ["the `run` row does not name --answer, then run-answers.md, then the link to run.md"]
+    return []
+
+
+def answer_help_failures(text: str) -> list[str]:
+    """Check that the Help block shows ``--answer`` for ``run`` and says what it does."""
+    help_lines = _section(text.splitlines(), "## Help")
+    failures: list[str] = []
+    if not any(ln.startswith("  run [") and "[--answer [<plan>]]" in ln for ln in help_lines):
+        failures.append("the `run` help line does not hold [--answer [<plan>]]")
+    if sum(ln.strip().startswith("--answer asks what an unattended run") for ln in help_lines) != 1:
+        failures.append("the Help block does not hold one line that explains run --answer")
+    return failures
+
+
+def resume_folder_failures(readme: str) -> list[str]:
+    """Check that each README bullet on a resume by hand names the folder to type it in."""
+    lines = readme.splitlines()
+    try:
+        start = lines.index("#### Auto run") + 1
+    except ValueError:
+        return ["the README has no heading Auto run"]
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("#")), len(lines))
+    failures: list[str] = []
+    for name, wanted in (
+        ("Stop and resume", ("--auto-resume", "`Checkout:`", '"The Checkout of a Run"')),
+        ("Graceful degradation", ("--auto-resume", "`Checkout:`")),
+    ):
+        bullets = [ln for ln in lines[start:end] if ln.startswith(f"- **{name}.**")]
+        if len(bullets) != 1:
+            failures.append(f"expected one bullet {name}, found {len(bullets)}")
+            continue
+        failures.extend(f"the bullet {name} does not hold {part}" for part in wanted if part not in bullets[0])
+    return failures
+
+
+class TestRunAnswerSurfaces(unittest.TestCase):
+    def test_run_row_routes_answer_before_the_run_handler(self):
+        text = SKILL_MD.read_text(encoding="utf-8")
+        self.assertEqual(answer_route_failures(text), [])
+        row = next(ln for ln in text.splitlines() if ln.startswith("| `run` |"))
+        old = text.replace(row, "| `run` | Read [handlers/run.md](../../handlers/run.md) |")
+        self.assertTrue(answer_route_failures(old))
+
+    def test_help_shows_the_answer_flag_of_run(self):
+        text = SKILL_MD.read_text(encoding="utf-8")
+        self.assertEqual(answer_help_failures(text), [])
+        self.assertEqual(len(answer_help_failures(text.replace(" [--answer [<plan>]]", ""))), 1)
+        self.assertEqual(len(answer_help_failures(text.replace("--answer asks what an unattended run", ""))), 1)
+
+    def test_readme_names_the_folder_of_a_resume_by_hand(self):
+        readme = (PLUGIN / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(resume_folder_failures(readme), [])
+        command = "`/planwise run --auto-resume <run-id>`"
+        old = "\n".join(
+            ln.partition(command)[0] + command if ln.startswith(("- **Stop and resume.**", "- **Graceful degradation.**")) else ln
+            for ln in readme.splitlines()
+        )
+        self.assertEqual(
+            resume_folder_failures(old),
+            [
+                "the bullet Stop and resume does not hold `Checkout:`",
+                'the bullet Stop and resume does not hold "The Checkout of a Run"',
+                "the bullet Graceful degradation does not hold `Checkout:`",
+            ],
+        )
+
+
 class TestPlanwiseSkillLines(unittest.TestCase):
     def test_real_skill_passes_every_check(self):
         self.assertEqual(skill_line_failures(SKILL_MD.read_text(encoding="utf-8")), [])

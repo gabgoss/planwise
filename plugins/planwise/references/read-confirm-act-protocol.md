@@ -340,7 +340,7 @@ The preflight's first step is to enumerate its sources, not to open one file. A 
 
 > [!checklist] The four flag sources — read ALL of them
 > - [ ] This session's own orchestration file, `## Pre-Known Cross-Task Coordination Flags`
-> - [ ] **Every immediately-upstream session's Recovery `Cross-Task Coordination Flags` table** — the session(s) named in this session's `Prerequisite:` field
+> - [ ] **Every immediately-upstream session's Recovery `Cross-Task Coordination Flags` table** — each session that this session's `Prerequisite:` field names, and the session directly before this one in plan order, also when the field reads `None`
 > - [ ] The sprint plan's `## Carried-Forward Coordination Flags` section
 > - [ ] The Master Plan's `## Carried-Forward Coordination Flags` section
 >

@@ -705,7 +705,7 @@ ASKS = {
     "accept_runner_return": "double_at", "auto_run": "open_session_lines", "check_session_fill": "double_at", "closeout_session": "check_folders", "discovery_repairs": "double_at",
     "dispatch_preflight": "double_at", "estimate_reconcile": "typed_sizes", "flag_subject_diff": "double_at", "lint_context_part": "double_at", "lint_execution_input": "double_at",
     "lint_plan_strategy": "double_at", "lint_task_file_structure": "double_at", "lint_verification_gates": "double_at", "outputs_coverage": "double_at", "plan_add_sessions": "double_at",
-    "plan_build": "double_at", "plan_checks": "check_folders", "plan_copies": "check_folders", "plan_fields_command": "check_folders", "prompt_compare": "open_task",
+    "plan_build": "double_at", "plan_checks": "check_folders", "plan_copies": "check_folders", "plan_decisions": "load_graph", "plan_dependencies": "scan_orchestrations", "plan_fields_command": "check_folders", "prompt_compare": "open_task",
     "release_review": "double_at", "resolve_next_session": "check_folders", "scaffold_deviations": "spec_from_copies", "scaffold_plan": "double_at", "spawn_lists": "check_folders",
     "token_saver_derived": "typed_sizes", "token_saver_scan": "check_below", "token_saver_typed": "check_folders",
 }
@@ -779,14 +779,20 @@ def test_each_row_of_the_list_holds(trees):
 
 # ---- each function that can receive `DoubleFolder`
 
-RAISERS = {"check_folders", "check_below", "spec_from_copies", "first_open_session", "scan_orchestrations", "open_task", "typed_sizes", "_refuse_double", "_sizes_behind"}
+RAISERS = {"check_folders", "check_below", "spec_from_copies", "first_open_session", "scan_orchestrations", "open_task", "typed_sizes", "_refuse_double", "_sizes_behind", "load_graph", "_own_graph", "held_state"}
+# The `with` blocks that catch the error, as a `try` does.
+CATCHING_BLOCKS = {"double_folder_stop"}
 CATCHES_RE = re.compile(r"DoubleFolder|ValueError|BROKEN|CloseoutRefusal|\bException\b")
 # {the function without a catch: the functions that catch the error for it}
 HANDED_ON = {
     ("closeout_session", "_find_recovery"): [("closeout_session", "main")], ("plan_block_checks", "_compared"): [("plan_checks", "run_checks")],
     ("plan_copies", "spec_from_copies"): [("plan_checks", "_open_warnings"), ("scaffold_deviations", "_halves"), ("spawn_prompt", "main")], ("plan_copies", "check_below"): [("plan_copies", "double_at"), ("token_saver_scan", "main")],
-    ("prompt_compare", "compare"): [("prompt_compare", "check_prompt")], ("resolve_next_session", "scan_orchestrations"): [("resolve_next_session", "main"), ("auto_run", "open_session_lines"), ("plan_chain", "last_sprint_failures")],
-    ("resolve_next_session", "resolve"): [("resolve_next_session", "main")], ("resolve_next_session", "first_open_session"): [("auto_run", "open_session_lines"), ("plan_chain", "last_sprint_failures")],
+    ("prompt_compare", "compare"): [("prompt_compare", "check_prompt")], ("resolve_next_session", "scan_orchestrations"): [("resolve_next_session", "main"), ("auto_run", "double_folder_stop"), ("plan_chain", "last_sprint_failures")],
+    ("plan_decisions", "_graph"): [("plan_decisions", "read_plans"), ("plan_decisions", "main")],
+    ("plan_decisions", "_dependents"): [("plan_decisions", "main")], ("plan_decisions", "cmd_runnable"): [("plan_decisions", "main")],
+    ("plan_decisions", "held_state"): [("auto_run", "double_folder_stop")],
+    ("plan_dependencies", "find_sessions"): [("plan_decisions", "read_plans"), ("plan_decisions", "main"), ("plan_chain", "check_gates_placed"), ("auto_run", "double_folder_stop")],
+    ("resolve_next_session", "resolve"): [("resolve_next_session", "main")], ("resolve_next_session", "first_open_session"): [("auto_run", "double_folder_stop"), ("plan_chain", "last_sprint_failures")],
     ("scaffold_deviations", "_half"): [("scaffold_deviations", "_halves")], ("spawn_lists", "_opened"): [("spawn_prompt", "main")], ("spawn_prompt", "_call"): [("spawn_prompt", "main")],
     ("token_saver_typed", "__init__"): [("token_saver_typed", "_asked")], ("token_saver_typed", "_view"): [("token_saver_typed", "_asked")],
     ("typed_targets", "_sizes_behind"): [("estimate_reconcile", "typed_copies"), ("token_saver_derived", "writeset_figures"), ("token_saver_derived", "_write_writeset")],
@@ -798,7 +804,7 @@ def _handlers(node):
 
 
 def _open_calls(tree):
-    """(the function, the call) of each call of `RAISERS` that stands in no `try` which catches the error."""
+    """(the function, the call) of each call of `RAISERS` that stands in no `try` and no `with` which catches the error."""
     def walk(node, function, is_caught):
         for child in ast.iter_child_nodes(node):
             name, caught = function, is_caught
@@ -806,6 +812,8 @@ def _open_calls(tree):
                 name, caught = child.name, False
             elif isinstance(node, ast.Try) and child in node.body:
                 caught = caught or bool(CATCHES_RE.search(_handlers(node)))
+            elif isinstance(node, ast.With) and child in node.body:
+                caught = caught or any(getattr(getattr(item.context_expr, "func", None), "id", "") in CATCHING_BLOCKS for item in node.items)
             if isinstance(child, ast.Call) and not caught and getattr(child.func, "id", getattr(child.func, "attr", "")) in RAISERS:
                 yield name
             yield from walk(child, name, caught)

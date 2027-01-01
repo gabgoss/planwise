@@ -1217,6 +1217,31 @@ def get_auto_run_questions(config: dict) -> str:
     return "leave-open"
 
 
+AUTO_RUN_DECISIONS_VALUES = ("recommend", "stop")
+
+
+def get_auto_run_decisions(config: dict) -> str:
+    """How an unattended plan chain or auto run treats a question of its own.
+
+    `context.auto_run_decisions` is one of AUTO_RUN_DECISIONS_VALUES. A string is
+    matched without case or padding. An absent key reads "recommend". A key with any
+    other value reads "stop", an empty value and a value of another type included, so
+    a typo never decides anything. A `context` that is neither a mapping nor empty
+    reads "stop" for the same reason.
+    """
+    context = config.get("context") if isinstance(config, dict) else None
+    if context is None:
+        return "recommend"
+    if not isinstance(context, dict):
+        return "stop"
+    if "auto_run_decisions" not in context:
+        return "recommend"
+    value = context["auto_run_decisions"]
+    if isinstance(value, str) and value.strip().lower() in AUTO_RUN_DECISIONS_VALUES:
+        return value.strip().lower()
+    return "stop"
+
+
 DEFAULT_AUTO_RUN_MAX_SESSIONS = 10
 
 

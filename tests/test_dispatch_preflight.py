@@ -326,6 +326,58 @@ def test_short_form_range_expands():
     assert dp.enumerated_sprints("Sprints 01 to 03") == {1, 2, 3}
 
 
+@pytest.mark.parametrize("line,sprints", [
+    ("Sprints 01, 02, and 04 COMPLETE", {1, 2, 4}),
+    ("Sprints 01, 02, & 04 COMPLETE", {1, 2, 4}),
+    ("Sprint-01 to Sprint-03 COMPLETE", {1, 2, 3}),
+    ("Sprint 01 to Sprint 03 COMPLETE", {1, 2, 3}),
+    ("Sprint-01 to Sprint-03, and 05", {1, 2, 3, 5}),
+    ("Sprints 01 through 03", {1, 2, 3}),
+    ("S01 through S03", {1, 2, 3}),
+    ("Sprints 01, 02 and 04", {1, 2, 4}),
+    ("Sprint-01 to PNT-S03-01", {1}),
+    ("see Review-2030-01-15-Sprint-06-Part-2", {6}),
+    ("Sprint-01–Sprint-03", {1, 2, 3}),
+    ("Sprint 100", {100}),
+    ("Sprints 001-003", {1, 2, 3}),
+    ("Sprints 98 to 101", {98, 99, 100, 101}),
+])
+def test_sprint_list_is_read_whole(line, sprints):
+    assert dp.enumerated_sprints(line) == sprints
+
+
+@pytest.mark.parametrize("line,sprints", [
+    ("Sprint-01 — Sprint-03 supplies the schema", {1, 3}),
+    ("Sprint-01 - Sprint-03 supplies the schema", {1, 3}),
+    ("Sprint-01, and 3 signoffs", {1}),
+    ("Sprint-05, and 376 tests", {5}),
+    ("Sprints 01, and 2030-01-15", {1}),
+    ("Sprints 01, 02, and 2030-01-15", {1, 2}),
+    ("Sprint 01 through 2030-01-15", {1}),
+    ("Sprint 01 to 2030-01-15", {1}),
+])
+def test_sprint_list_stops_at_a_dash_a_count_or_a_date(line, sprints):
+    assert dp.enumerated_sprints(line) == sprints
+
+
+@pytest.mark.parametrize("line,sprints", [
+    ("Sprints 01, 02 and 3 signoffs", {1, 2, 3}),
+    ("Sprints 01, 02, and 3 signoffs", {1, 2, 3}),
+    ("Sprints 01, 02, and 03 land first", {1, 2, 3}),
+    ("Sprint-01 to 4 tasks", {1, 2, 3, 4}),
+    ("Sprint-01 through 4 tasks", {1, 2, 3, 4}),
+])
+def test_sprint_list_takes_a_count_after_it_as_a_sprint(line, sprints):
+    """A known limit: no sign tells the count from a sprint, and a dropped sprint would show nowhere."""
+    assert dp.enumerated_sprints(line) == sprints
+
+
+@pytest.mark.parametrize("listed", ["Sprints 01, 02, 03, and 05", "Sprint-01 to Sprint-03, and Sprint-05"])
+def test_prereq_serial_comma_and_repeated_word_are_equal(tmp_path, listed):
+    plan, root = _plan_tree(tmp_path, f"**Prerequisite:** all prior sprints: {listed}")
+    assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(root)]) == 0
+
+
 def test_prereq_short_range_known_bad_and_repaired(tmp_path):
     plan, root = _plan_tree(tmp_path, "**Prerequisite:** all of S01-S03 and S05")
     assert dp.main(["prereq", "--sprint-plan", str(plan), "--sprint-folder", str(root)]) == 1

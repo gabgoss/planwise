@@ -164,7 +164,7 @@ While reading, watch for structural findings beyond the literal task scope -- la
 > [!checklist] Flag-Reconciliation Preflight (Phase 1, between READ and CONFIRM)
 > - [ ] **Enumerate all four flag sources first, then read every one.** Reading one source, finding nothing missing, and reporting success proves nothing — the failure is silent in the passing direction:
 >   - [ ] This session's orchestration file, `## Pre-Known Cross-Task Coordination Flags`
->   - [ ] **Every immediately-upstream session's Recovery `Cross-Task Coordination Flags` table** — the session(s) named in this session's `Prerequisite:` field. This is the source most often skipped, and it is the ONLY path for a flag raised during execution rather than at plan time (see `references/read-confirm-act-protocol.md` §1.4.B: an already-scaffolded session never re-reads the sprint plan)
+>   - [ ] **Every immediately-upstream session's Recovery `Cross-Task Coordination Flags` table** — each session that this session's `Prerequisite:` field names, and the session directly before this one in plan order, also when the field reads `None`. This is the source most often skipped, and it is the ONLY path for a flag raised during execution rather than at plan time (see `references/read-confirm-act-protocol.md` §1.4.B: an already-scaffolded session never re-reads the sprint plan)
 >   - [ ] The sprint plan's `## Carried-Forward Coordination Flags` section (if present)
 >   - [ ] The Master Plan's `## Carried-Forward Coordination Flags` section (if present)
 > - [ ] Diff the union of those four against what actually appears in the task files. A flag with no task-file hit is unrouted, however many plan files mention it
@@ -234,7 +234,7 @@ Corollary — when an upstream contract SUPERSEDES an EI-verbatim block, the fla
 > Four claims in a plan held before dispatch expire with no gate to read them. See [dispatch-preflight-claim-expiry.md §13](../references/dispatch-preflight-claim-expiry.md#13-a-writer-outside-the-plan-changes-its-inputs-sibling-plans-hooks-repository-settings-and-upstream-commit-pins).
 > - **Hooks and deny entries.** Read the `PreToolUse` hooks and the `permissions.deny` entries of every settings file the session loads. Check every pinned command against them. A refusal is a Step 1.2a finding, and the answer goes into the task files.
 > - **Sibling plans.** For a plan authored before today, run `git log --oneline <authoring commit>..HEAD` over each write target and re-take each recorded hash. A foreign commit or a changed hash is a Step 1.2a finding.
-> - **Upstream commit pin.** For each `Prerequisite:` session, read its Recovery `Session Commit Pin`. A `-` pin under COMPLETE is an unmet "committed" prerequisite. Attribute the dirty paths through Step 1.1b, offer the three options, and pin the base after the decision.
+> - **Upstream commit pin.** For each session that `Prerequisite:` names, and for the session directly before this one in plan order, also when the field reads `None`, read its Recovery `Session Commit Pin`. A `-` pin under COMPLETE is an unmet "committed" prerequisite. Attribute the dirty paths through Step 1.1b, offer the three options, and pin the base after the decision.
 > - **Repository settings.** For a plan that pins a merge command, run `gh api repos/<owner>/<repo> --jq '{merge:.allow_merge_commit,squash:.allow_squash_merge}'`. A pin the settings refuse, or a pin with no recorded reading, is a Step 1.2a finding.
 
 ### Step 1.1g: LIVE-ORCHESTRATOR CHECK
@@ -266,6 +266,8 @@ If the user approves Option A (or any expansion beyond the literal scope), the P
 - Recovery's `Scope-Expansion Decisions` section (see [templates/recovery.md](../templates/recovery.md))
 - Summary's `Scope-Expansion Decisions` block in Context Notes (see [templates/summary-template.md](../templates/summary-template.md))
 
+In an auto run, no person answers this block. The finding is settled, parked or stops the run: see `handlers/run-Part-2-AutoRun.md` heading "Question and Stop Sites".
+
 > [!practice] Recommend the Coherent Option — Effort Is Not a Tiebreaker
 > When surfacing Option A (Coherent) / Option B (Literal) — or any fix-versus-patch choice that arises during execution — the "(Recommended)" label goes to the coherent, complete treatment by default. Diff size, renumbering churn, or ripple through dependent files is never by itself a reason to recommend the partial path: dependent references are exactly what closeout reconciliation exists to update. Recommend the partial path only when a real constraint forces it (an interface external consumers already depend on, an irreversible-migration boundary, an explicit user deadline) and name that constraint in the recommendation. The user still chooses — this rule governs which option the executor endorses. Project quality compounds; deferred coherence rarely gets cheaper than it is today. Full principle, exception clause, and stage table: [do-the-hard-things.md](../references/do-the-hard-things.md).
 
@@ -285,7 +287,7 @@ Only proceed after user approval. If Step 1.2a surfaced a structural finding, th
 > When all three hold: append `Resume: --resume accepted — {the Next Dispatch line}` to the Step 1.2 `CONTEXT LOADED` block, log a Recovery Change Log row `RESUMED (--resume)` and write this orchestrator's `**Orchestrator:**` line in the same Recovery write, and proceed to Phase 2 with no question asked. Phase 0, Step 1.1, Step 1.1a, and Step 1.2 are NOT skipped — their reads are what a re-entry needs.
 > When any condition fails: ignore the flag, append `Resume: --resume ignored — {the failing condition}` to the block, and ask as usual. A structural finding at Step 1.2a always asks, flag or no flag.
 
-In an auto run, `auto_run.py --enter` exit 0 is the approval, and a Step 1.2a structural finding stops the run: see `handlers/run-Part-2-AutoRun.md` heading "Entry".
+In an auto run, `auto_run.py --enter` exit 0 is the approval, also after a Step 1.2a finding that the run settled or parked: see `handlers/run-Part-2-AutoRun.md` heading "Entry".
 
 ### Step 1.4: Requirements Copy
 
@@ -359,6 +361,18 @@ For each task in the orchestration's Session Task List (respecting dependency or
 5. Mark task IN_PROGRESS in recovery file
 6. Settle a name correction in Key Findings that no Change Log row records as applied or rejected (Step 3.3, item 1). Then run the Step 1.1 split-index check again over this task's Required Context files that an earlier task of this session wrote, because those files did not exist at Step 1.1. A task that lists an index file and none of the sub-parts its `**Split index:**` line names stops dispatch and goes to the Step 1.2a gate
 7. **(Track B)** Update the task list: `TaskUpdate(taskId: "{id}", status: "in_progress")`
+
+**A gate with a decision id.** An auto run can park a gate and go on. The gate row of Recovery, or a Change Log row such as `GATE_PENDING: D3`, then names the decision id. In a normal run, a task with such a row and no later answer waits. First run `plan_decisions.py list --plan "{plan name}"`, because the user can answer in the ledger alone. Under the id, a line that starts with `answer of` and ends with `not applied:` marks an answer that no turn applied. Then ask nothing and call no `answer`: go on with the write and with `apply`. An answer with the status `answered` whose words postpone the gate or refuse the act releases nothing: ask the user how to go on, and write no `RATIFIED` and run no `apply` until new words of the user allow the work. With no such line, ask the user before the dispatch. A reply that postpones the gate, such as "later", is no answer. Never store it, because a stored answer releases the work. The gate stays open, and the task waits. Write the user's answer word for word to a text file, and store it. An answer that refuses the gate takes `--reject`. For a gate that the Orchestration declares, the Allowed Answers cell of its row says which answers refuse it:
+
+```bash
+python -B "{plugin_root}/scripts/plan_decisions.py" --config "{planwise_root}/config.yaml" answer --plan "{plan name}" --id D3 --text-file "{file}"
+```
+
+Then write the answer, word for word, into the Recovery `## User-Action Gate` rows or into the task it changes. A gate with no declared row takes it in a Change Log row that names the decision id and the act. Set the Status cell of a declared gate's row: `RATIFIED` when the answer allows the work, and `REJECTED` when it refuses the gate. A gate with the status `rejected` in the ledger always gives `REJECTED`. The cell stays `OPEN` while another question of the gate has no answer, unless the user rejected one.
+
+Only then mark the record with the same script, also for a rejected gate: `apply --plan "{plan name}" --id D3 --where "{that place}"`. A rejected gate still holds its work after `apply`, until the plan changes. Without the stored answer, the next auto run still holds the work behind the gate.
+
+In an auto run, a gate of item 2 or item 4 is parked or stops the run, by the value of `Decisions:`. A `REJECTED` row of a gate that the ledger holds does not stop the run, and the ledger decides which task can run next: see `handlers/run-Part-2-AutoRun.md` heading "Question and Stop Sites".
 
 ### Step 3.2: Dispatch by Execution Mode
 
@@ -490,7 +504,7 @@ If a tool-permission prompt denies a write during dispatch or execution (DIRECT 
 3. Never re-issue the identical batch in the same mode.
 4. On resumption, apply only the remainder, recording any unclearable edit as a non-blocking residual in the Summary.
 
-In an auto run, a denied write files a candidate that carries an open question, and the session continues with independent tasks: see `handlers/run-Part-2-AutoRun.md` heading "Question and Stop Sites".
+In an auto run, a denied write that stops a task is parked as a gate or files a candidate, by the value of `Decisions:`. Any other denied write files a candidate that carries an open question. The session continues with independent tasks: see `handlers/run-Part-2-AutoRun.md` heading "Question and Stop Sites".
 
 ### Step 3.3: Post-Task Update
 
@@ -562,7 +576,7 @@ After a **parallel batch** of 3+ task-runners returns:
 3. Decide: if remaining tasks depend on the blocked task, halt execution. If independent tasks remain, continue with those.
 4. Report to user: "Task {N} is BLOCKED: {reason}. Continue with remaining tasks?"
 
-In an auto run, a BLOCKED task files a candidate in place of item 4, independent tasks continue, and the session closes INCOMPLETE: see `handlers/run-Part-2-AutoRun.md` headings "Capture" and "Outcomes".
+In an auto run, a task that a question blocks is settled and dispatched again, is parked or files a candidate, by the value of `Decisions:`. A task that a failure blocks files a candidate in place of item 4, independent tasks continue, and the session closes INCOMPLETE: see `handlers/run-Part-2-AutoRun.md` headings "Question and Stop Sites", "Capture" and "Outcomes".
 
 **Unreported silence** — nothing arrives at all. This is a different branch, and it is the one where you must act on inference rather than on a report. A runner produces no observable output between dispatch and its final status block, so silence alone does not distinguish *working* from *dead* from *stalled*.
 
@@ -612,9 +626,13 @@ In an auto run, a trip writes the resume state of item 2, skips item 3 and close
 
 ## Phase 4: Post-Session Integration
 
-After all tasks complete (or all non-blocked tasks complete), settle an open name correction first (Step 3.1, item 6). Then:
+After all tasks complete (or all tasks that are neither blocked nor held by a gate complete), settle an open name correction first (Step 3.1, item 6). Then:
 
 **Session-end gate.** If the Orchestration carries `## User-Action Gate`, find each row whose Blocks Task names `session end`. That gate holds all of Phase 4: the closeout, the commit and the push. While its row in the Recovery `## User-Action Gate` table reads `OPEN`, or that table holds no row for it, log `GATE_PENDING: {gate}` in the Change Log, hand the user the row's Hands the User document, and stop for the answer before Step 4.0. With no answer, do what the row's No Answer cell says. A row that reads `REJECTED` stops the session and reports the gate. Session Status stays `IN_PROGRESS`, so a later run of this Orchestration enters Phase 4 again.
+
+A `session end` gate that has a decision id takes the steps of Step 3.1: look in the ledger before the question, store a new answer, set the Status cell of its row, and run `apply`.
+
+In an auto run, this gate is parked or stops the run before Step 4.0, by the value of `Decisions:`. A `/code-review ultra` that Gate 2 of Step 4.5 owes is treated in the same way. A parked gate takes the work paths of the session as held paths, and the session closes without a commit of them: see `handlers/run-Part-2-AutoRun.md` heading "Outcomes".
 
 ### Step 4.0: Prior-Sprint Outputs Guard
 
@@ -724,7 +742,7 @@ Ask the user: "Were any lessons learned during this session?"
 
 ### Step 4.2.1: Release Review
 
-Run it when Step 4.1 printed `NEXT: none` with no `Unfinished earlier:` line, also when a task is BLOCKED, but not when an auto run closes INCOMPLETE or CHECKPOINT. Read `references/release-review.md` and follow it: the code review of Step 4.5 comes first, `release_review.py` builds a packet, and an agent that never saw the plan judges it. With an `Unfinished earlier:` line, the Summary's `**Release review:**` line reads `waits for {labels}`. Every skip is recorded there as `skipped: {reason}`.
+Run it when Step 4.1 printed `NEXT: none` with no `Unfinished earlier:` line, also when a task is BLOCKED, but not when an auto run closes INCOMPLETE or CHECKPOINT, and not when it closes PARKED. Read `references/release-review.md` and follow it: the code review of Step 4.5 comes first, `release_review.py` builds a packet, and an agent that never saw the plan judges it. With an `Unfinished earlier:` line, the Summary's `**Release review:**` line reads `waits for {labels}`. Every skip is recorded there as `skipped: {reason}`.
 
 In an auto run, its blocks are filed by `handlers/run-Part-2-AutoRun.md` heading "Filing".
 
@@ -734,7 +752,7 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 
 ### Step 4.3: Update Plan Status
 
-1. Run the closeout writer as a dry run, read its report, then run it again with `--apply`. Take `--master-status` from item 4. Pass `--sprint-status` with `COMPLETE` when this was the sprint's last session and `IN_PROGRESS` otherwise. Omit it when no sprint plan exists.
+1. Run the closeout writer as a dry run, read its report, then run it again with `--apply`. Take `--master-status` from item 4. Pass `--sprint-status` with `COMPLETE` when every other session of the sprint reads COMPLETE in the Master Plan tracking table, and `IN_PROGRESS` otherwise. The session that closes last need not have the last number, because a parked session can close after it. Omit `--sprint-status` when no sprint plan exists.
 
    ```bash
    python {plugin_root}/scripts/closeout_session.py --config {planwise_root}/config.yaml --orchestration "{orchestration path}" --sprint-status {value} --master-status {value}
@@ -742,7 +760,7 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 
 2. The writer sets the Recovery `Session Status` and the orchestration `Status` to COMPLETE. It sets the sprint plan and Master Plan `Status` tokens to the given values. It writes this session's Master Plan `## Session Completion Tracking` row. It updates a Sprint Overview `N / M` count from those rows, and re-bases each `../` path in a routed flag to the destination file. A second `--apply` changes nothing.
 3. Exit 1 means the writer refused and wrote nothing. Read each `REFUSED` line, fix the file it names by hand, and run the writer again.
-4. Decide the Master Plan status for `--master-status`. When the writer sets COMPLETE, it drops an `awaiting` note from the Status line and names the dropped text in its report. For any other value the writer flips the token only, so append ` — awaiting {user action}` to the Status line by hand when a gate is pending. Decide the Step 4.5 destructive-diff state first. A `DEFERRED (user action required)` state is a pending user-action gate (` — awaiting /code-review ultra`), so step 6 leaves the Resolves items PLANNING:
+4. Decide the Master Plan status for `--master-status`. When the writer sets COMPLETE, it drops an `awaiting` note from the Status line and names the dropped text in its report. For any other value the writer flips the token only, so append ` — awaiting {user action}` to the Status line by hand when a gate is pending. A gate that the decision ledger holds never adds the note, because an auto run stops on it: such a status reads `IN_PROGRESS` with no note, and the ledger and the final message name the gate. Decide the Step 4.5 destructive-diff state first. A `DEFERRED (user action required)` state is a pending user-action gate (` — awaiting /code-review ultra`), so step 6 leaves the Resolves items PLANNING:
    - If all sprints COMPLETE AND no user-action gates pending → `Status: COMPLETE`
    - If all sprints COMPLETE BUT user-action gates pending (per Master Plan "Project Complete When" section) → `Status: IN_PROGRESS — awaiting {user action}` (per `references/session-execution-protocol.md` Discovery / Meta-Plan Status section)
    - If not all sprints COMPLETE → `Status: IN_PROGRESS`
@@ -793,7 +811,7 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 
 > [!binding] Destructive-Diff Review Gate
 > For every session, record one state per diff: this session's diff, and each upstream diff a consumed flag names. `SATISFIED` or `DEFERRED` applies when the diff adds or widens a destructive disposition (delete / overwrite / migrate / prune / sweep):
-> - `SATISFIED`: the user ran `/code-review ultra` on this diff, its findings are fixed, and regression tests were added in the same session. Each fix round's diff was then reviewed again, scoped to its changed write paths, until a round confirmed no data-loss, silent-corruption or false-success finding (destructive-change-requirements.md §10.12).
+> - `SATISFIED`: the user ran `/code-review ultra` on this diff, its findings are fixed, and regression tests were added in the same session. Each fix round's diff was then reviewed again, scoped to its changed write paths, until a round confirmed no data-loss, silent-corruption or false-success finding (destructive-change-requirements.md §10.12). A Change Log row that holds the user's answer to a parked gate, and says that the user ran the review on this diff, also records that run.
 > - `DEFERRED (user action required)`: the review has not run. Write why the runner cannot run it in the flag row's Observation and the Summary Notes cell, name the exact command for the user, and route it as below. Only a diff whose first live execution a downstream session owns may defer. Any other diff reaches `SATISFIED` before the commit.
 > - `N/A`: the diff adds or widens no destructive disposition.
 >
@@ -804,10 +822,19 @@ A normal run skips this step. In an auto run, file every candidate of the sessio
 Route a DEFERRED state in this order:
 
 1. Add a Recovery `Cross-Task Coordination Flags` row whose Downstream Consumer is the session that owns the first live execution of the destructive path. Find that session from the downstream task steps, as destructive-change-requirements.md §10.4 defines the first live execution. The row's Observation names the changed destructive paths and carries the review brief (destructive-change-requirements.md §10.8).
-2. Re-run Step 4.3 item 1 only: `closeout_session.py` as a dry run, then `--apply`, so the writer routes the new flag. A second run adds only the rows a block lacks.
+2. Re-run Step 4.3 item 1 only: `closeout_session.py` as a dry run, then `--apply`, so the writer routes the new flag. A second run adds only the rows a block lacks. In an auto run that closes INCOMPLETE or PARKED, the writer never runs, because it sets the session COMPLETE. Route the flag by hand then, in the format of Step 4.4.
 3. Run Step 4.4 items 5 and 6.
 
 Write each diff's state into the Summary's Verification Results row, then stage. Step 3.1 item 4 blocks a live run of an unreviewed destructive path.
+
+**Held work paths.** In an auto run, a parked `session end` gate holds the work paths of its session. While the gate is open or rejected, `{this session's paths}` are the bookkeeping paths only:
+
+- the Recovery file, the Summary, the candidates file and the decision ledger
+- the filed items and the regenerated backlog index
+- the lesson files, their `Scripts/LL-*/` folders, the regenerated lessons index files and the lessons changelog
+- each plan file that received a flag, an answer or a decision, and the requirements copy
+
+A held path never enters a commit or a push of any session, whichever gate of the plan holds it. A held path of another session stays held after the answer, until that session has committed it: see the heading "Held Work Paths" of the auto-run Part.
 
 ```bash
 git add -- {this session's whole-owned paths}
@@ -825,7 +852,7 @@ git push
 - `git add` by path alone does not protect the commit. A bare `git commit` commits the whole index, including entries another session staged. `git commit -- {paths}` costs nothing on a clean index and prevents the sweep on a dirty one. A partly staged file is the one exception: see the paragraph "A partly staged file" in this step
 - Re-verify any allocated id (lesson or backlog) is still free at write time. A concurrent session can take the next id between this session's read and its write
 - Include: task output files, recovery file, orchestration file, summary file, lesson files (if created), their `Scripts/LL-*/` folders, the regenerated lessons index files and the changelog (if a lesson was created), the regenerated plans index, each release review report or skip record and each item it filed (if any), the requirements copy (if changed), the backlog item files closed in Step 4.3 and the regenerated backlog index (if any), the downstream front-door file that the Step 4.5 closeout re-run wrote, each plan file a name correction changed, **any downstream plan files that received propagated coordination flags in Step 4.4**
-- In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, and each item file Step 4.2a filed, and a refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
+- In an auto run, also include this attempt's candidates file, `Candidates-{n}.md`, the decision ledger of the plan, `Plan-Decisions/{plan name}.json`, when it lies in this checkout, each plan file, of any session, that received an answer or a decision, and each item file Step 4.2a filed. A refused push stops the run: see `handlers/run-Part-2-AutoRun.md` headings "Filing" and "Stop"
 - Commit types: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`
 - Step 4.0's prior-sprint Outputs guard MUST have passed (or carry a recorded Recovery override) before staging — a commit is what makes a silent overwrite of a completed sprint's artifact of record permanent
 

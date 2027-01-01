@@ -350,6 +350,9 @@ class StepTextTest(unittest.TestCase):
         for phrase in ("Filing: done", "--free-slots", "release-review-not-run", "exit 4", "blocks-session:"):
             with self.subTest(phrase):
                 self.assertIn(phrase, rules)
+        # `--boundary` knows a refused tool call by the start of its claim.
+        denied = next(line for line in rules.splitlines() if line.strip().startswith("| The host denied the dispatch"))
+        self.assertIn("Its claim starts `Refused tool call:`", denied)
         self.assertNotIn("--stop --reason", rules)
 
     def test_template_holds_the_line_once(self):
@@ -793,6 +796,12 @@ class FreeSlotsTest(auto_fixture._AutoRunBase):
         project.finish_loop(payload["loop_run"], dict.fromkeys(filed, "COMPLETE"))
         project.git_commit_all()
         return slots, project, run
+
+    def test_printed_loop_candidates_take_no_slot_of_a_gap(self):
+        rule = reference("## In an Auto Run").split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+        self.assertIn(f"starts `{auto_run.LOOP_CANDIDATE_LABEL}`", rule)
+        filing = part(shipped("handlers/run-Part-2-AutoRun.md"), "## Filing")
+        self.assertIn("take printed loop blocks out of the file until it fits", filing)
 
     def test_the_rule_keeps_the_run_below_its_cap(self):
         rule = reference("## In an Auto Run")
