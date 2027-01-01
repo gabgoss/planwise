@@ -32,8 +32,9 @@ HOMES = {
             "_work_folder store_answers"),
         "plan_command_rules": "COST_KEYS EXPECT_RE FRONT_VALUES IN_PLACE _bars _cost_unit _is_no_file _item_scope _lint_shell _repo_of _step_files",
         "plan_criteria_rules": "COMMIT_RE _plain_words _states_count _word_list",
-        "plan_headings": ("DELEGATED_MODE_RE HEADING_TEMPLATE_FILES _fence_closes_later _matches check_headings check_scope_lines check_text collect_plan_files "
-            "file_kind files_below heading_pattern template_heading_sets"),
+        "plan_files": "SESSION_FOLDER_RE SPRINT_FOLDER_RE collect_plan_files files_below",
+        "plan_headings": ("DELEGATED_MODE_RE HEADING_TEMPLATE_FILES _fence_closes_later _matches check_headings check_scope_lines check_text "
+            "file_kind heading_pattern template_heading_sets"),
         "plan_life_rules": "_lint_limits _lint_outputs _lint_parts _share_of",
         "plan_measured_rules": ("EXECUTED LAUNCHERS PYTHON_VALUES READERS SYNTAX_ONLY _behind_options _counted_by _counts_alike _executes _is_path_word _judges_nothing "
             "_launched _lint_executed _names_file _names_part _own_files"),
@@ -41,8 +42,8 @@ HOMES = {
             "repo_prefix"),
         "plan_schema_1": "REPO_KEYS SCHEMA_1",
         "plan_schema_2": "COMPUTED FORMS READER_IDS SCHEMA SCHEMA_2 _question_ids _removes unmasked_braces",
-        "plan_spec_base": ("ABBREV_RE AGENTS ALWAYS ASKED Act CHANGE_KINDS ITEM_KINDS LINTED MEDIA_ENDINGS MODES NAME_RE NUMBERED_TASK_RE RUN_KINDS SESSION_FOLDER_RE "
-            "SPRINT_FOLDER_RE Site TASK_ID_RE TEXT_ENDINGS UNTESTED When _below _check_steps _citations _cited _claimed_command _costs_none _criterion_id "
+        "plan_spec_base": ("ABBREV_RE AGENTS ALWAYS ASKED Act CHANGE_KINDS ITEM_KINDS LINTED MEDIA_ENDINGS MODES NAME_RE NUMBERED_TASK_RE RUN_KINDS "
+            "Site TASK_ID_RE TEXT_ENDINGS UNTESTED When _below _check_steps _citations _cited _claimed_command _costs_none _criterion_id "
             "_criterion_refs _file_key _folder_name _folder_names _gives_verdict _has _home_outputs _is_code _is_text _is_texts _judged _located _lost "
             "_numbered_id _on_disk _once _outputs_named _outside _owes_change _place _plain_text _plan_folder _plan_tasks _postponed_finding _quoted "
             "_recovery_statuses _repository _rows _same_file _split_paths _state _step_of _task_on_disk _twins _words_of _writing_steps file_kinds "
@@ -72,7 +73,7 @@ HOMES = {
 MODULES = {"posixpath"}  # a whole module that `scaffold_plan.py` passes through
 ADAPTERS = {"scaffold_plan", "spawn_lists"}
 # The modules whose names a test can replace: the adapters and each home that the split made.
-SPLIT = ADAPTERS | {"plan_names", "plan_spec_base", "plan_headings", "plan_schema_1", "shell_scan", "plan_schema_2", "plan_value_forms", "plan_answer_rules",
+SPLIT = ADAPTERS | {"plan_names", "plan_files", "plan_spec_base", "plan_headings", "plan_schema_1", "shell_scan", "plan_schema_2", "plan_value_forms", "plan_answer_rules",
                     "plan_life_rules", "plan_command_rules", "plan_measured_rules", "plan_step_rules", "plan_criteria_rules"}
 
 

@@ -96,6 +96,7 @@ from config_loader import (
 from context_calibration import derive_thresholds
 from file_checks import is_dir, is_file
 from markdown_parser import split_row_cells
+from plan_files import files_below
 from read_limits import (
     READ_FILE_BYTE_CAP,
     READ_PAGE_CAP_TOKENS,
@@ -474,7 +475,7 @@ def resolve_context_path(
     # file, which is worse than reporting the row unresolved.
     if len(candidate.parts) == 1 and candidate.suffix:
         try:
-            matches = list(plan_root.rglob(candidate.name))
+            matches = files_below(plan_root, candidate.name, outputs=True)
         except OSError as exc:  # Python 3.11 and earlier raise here on a name that is too long.
             if exc.errno != errno.ENAMETOOLONG:
                 raise
@@ -581,7 +582,7 @@ def lost_tasks(plan_root: Path, found: list[Path], config: dict | None = None) -
     """One sentence for each task of a fields copy that has no file among `found`, and for each copy that nobody can read."""
     from spawn_lists import NO_NAMES, names_of
     held, out = set(found), []
-    for folder in dict.fromkeys(path.parent for path in sorted(plan_root.rglob("*-S*-*-Fields.json"))):
+    for folder in dict.fromkeys(path.parent for path in files_below(plan_root, "*-S*-*-Fields.json", outputs=True)):
         try:
             names = names_of(folder, config)
         except NO_NAMES:
@@ -593,7 +594,7 @@ def lost_tasks(plan_root: Path, found: list[Path], config: dict | None = None) -
 
 
 def find_task_files(plan_root: Path, others: list[Path] | None = None, config: dict | None = None) -> list[Path]:
-    """Every markdown file under the plan that is a task file, as `is_task_file` says.
+    """Every markdown file under the plan that is a task file, as `is_task_file` says. A second plan below it, such as a saved one in `Outputs/`, is left out.
 
     In a session without a fields copy the text decides and not the file name, so a plan whose naming
     drifts is still scanned rather than silently skipped. `lost_tasks` names each planned task without a file here.
@@ -601,7 +602,7 @@ def find_task_files(plan_root: Path, others: list[Path] | None = None, config: d
     """
     from spawn_lists import planned_names
     found, names = [], {}
-    for path in sorted(plan_root.rglob("*.md")):
+    for path in files_below(plan_root, outputs=True):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -617,7 +618,7 @@ def find_task_files(plan_root: Path, others: list[Path] | None = None, config: d
 
 def parse_plan_token_saver_override(plan_root: Path) -> bool | None:
     """Read the Master Plan's `**Token Saver:**` field: on/off/inherit."""
-    for path in sorted(plan_root.rglob("*Master-Plan*.md")):
+    for path in files_below(plan_root, "*Master-Plan*.md", outputs=True):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:

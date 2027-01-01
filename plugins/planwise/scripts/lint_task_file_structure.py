@@ -173,6 +173,7 @@ from cross_repo_rules import (
 )
 from markdown_parser import extract_headings, split_row_cells_code_aware
 from plan_copies import double_at
+from plan_files import files_below
 
 EXIT_CLEAN = 0
 EXIT_FINDING = 1
@@ -890,7 +891,8 @@ def collect_task_files(paths: list) -> tuple:
     """Return (task files, missing paths) for the given files or directories.
 
     A directory is walked recursively, and only files named and shaped like a
-    task file are kept. A file named directly is kept when it carries a
+    task file are kept. A second plan below it, such as a saved one in
+    ``Outputs/``, is left out. A file named directly is kept when it carries a
     ``**Task ID:**`` line, whatever its name.
     """
     files: list = []
@@ -909,7 +911,7 @@ def collect_task_files(paths: list) -> tuple:
             if _TASK_ID_RE.search(text):
                 files.append(path)
             continue
-        files.extend(p for p in sorted(path.rglob("*.md")) if _is_task_file(p))
+        files.extend(p for p in files_below(path, outputs=True) if _is_task_file(p))
     return files, missing
 
 

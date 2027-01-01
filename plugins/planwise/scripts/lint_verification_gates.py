@@ -163,6 +163,7 @@ from lint_report import (  # noqa: F401 -- callers and tests take these names fr
 )
 from markdown_parser import is_section_boundary
 from plan_copies import double_at
+from plan_files import files_below
 from typed_gates import COMMAND_SHAPED_RE as _COMMAND_SHAPED_RE
 from typed_gates import ExtractedCommand, folder_of, is_typed, with_typed_gates
 from typed_gates import looks_like_command as _looks_like_command
@@ -977,8 +978,9 @@ class LintContext:
 
     def markdown_files(self) -> list:
         """Every markdown file in the plan tree, for checks that read siblings,
-        without the reports that ``--out`` wrote."""
-        found = sorted(p for p in self.plan_root.rglob("*.md") if p.is_file())
+        without the reports that ``--out`` wrote and without a second plan, such as a
+        saved one in ``Outputs/``."""
+        found = [p for p in files_below(self.plan_root, outputs=True) if p.is_file()]
         for path in found:
             if path not in self.reports:
                 self.reports[path] = is_report(path)
@@ -2444,7 +2446,7 @@ def _task_files_by_id(folder: Path, cache: dict) -> dict:
     """``{(session id, step key): [task files]}`` under ``folder``."""
     if folder not in cache:
         index: dict = {}
-        for path in sorted(folder.rglob("*.md")):
+        for path in files_below(folder, outputs=True):
             match = _TASK_NAME_ID_RE.match(path.name)
             if match and path.parent.name != "Outputs" and _is_task_file(path):
                 index.setdefault((match.group(1), step_key(match.group(2))), []).append(path)

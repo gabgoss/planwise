@@ -112,6 +112,7 @@ import plan_value_checks
 import plan_wording_checks
 from lint_verification_gates import SEVERITY_ERROR, SEVERITY_WARNING, make_finding
 from plan_copies import Copy, DoubleFolder, check_folders, joined, one_of
+from plan_copies import _spelled as on_disk
 from plan_project_checks import load_project_checks
 from plan_settle import CRASHED, settle
 from plan_spend_checks import PAID_COMMANDS, SAMPLE_FOLDER, reachable
@@ -170,7 +171,7 @@ class Tree:
             self.texts = {posixpath.normpath(str(name).replace("\\", "/")): text.replace("\r\n", "\n") for name, text in plan_dir.items()}
             self.names = sorted(self.texts)
             return
-        self.folder = Path(os.path.abspath(plan_dir))
+        self.folder = on_disk(plan_dir)  # the checks compare names letter by letter
         if not self.folder.is_dir():
             raise PlanError(f"{plan_dir} is no folder. Name the folder that holds the `Sprint-NN-*` folders of the plan")
         self.names = sorted((Path(above) / name).relative_to(self.folder).as_posix() for above, _below, files in os.walk(self.folder) for name in files)

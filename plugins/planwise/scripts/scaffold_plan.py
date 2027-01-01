@@ -190,6 +190,14 @@ from plan_criteria_rules import (  # noqa: F401  -- offered to the callers of th
     _word_list,
 )
 from plan_fields_command import cmd_fields, render_typed, typed_lint
+from plan_files import (  # noqa: F401  -- offered to the callers of this module
+    PLAN_MASTER_RE,
+    SESSION_FOLDER_RE,
+    SPRINT_FOLDER_RE,
+    _outside_nested_plans,
+    collect_plan_files,
+    files_below,
+)
 from plan_headings import (  # noqa: F401  -- offered to the callers of this module
     DELEGATED_MODE_RE,
     HEADING_TEMPLATE_FILES,
@@ -197,13 +205,10 @@ from plan_headings import (  # noqa: F401  -- offered to the callers of this mod
     SCOPE_CLAUSE,
     _fence_closes_later,
     _matches,
-    _outside_nested_plans,
     check_headings,
     check_scope_lines,
     check_text,
-    collect_plan_files,
     file_kind,
-    files_below,
     heading_pattern,
     template_heading_sets,
 )
@@ -359,10 +364,7 @@ from plan_spec_base import (  # noqa: F401  -- offered to the callers of this mo
     MODES,
     NAME_RE,
     NUMBERED_TASK_RE,
-    PLAN_MASTER_RE,
     RUN_KINDS,
-    SESSION_FOLDER_RE,
-    SPRINT_FOLDER_RE,
     TASK_ID_RE,
     TEXT_ENDINGS,
     UNTESTED,

@@ -8,15 +8,19 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "planwise" / "scripts"))
 
+import lint_task_file_structure
+import lint_verification_gates
 import plan_copies as pc
 import plan_fields as pf
 import scaffold_plan as sp
+import token_saver_scan
 from test_plan_fields import Sample, _recovery
 from test_render_rows import make_meta
 from test_typed_build import Plan, built_line, late_session
@@ -695,10 +699,122 @@ def test_the_files_below_a_folder_leave_out_outputs_and_nested_plans_for_each_pa
     assert [path.name for path in sp.files_below(plan / "a" / "nested", "*.json")] == ["four.json"]
 
 
+@pytest.mark.parametrize("half", ["", "Exec-ABC/"])
+def test_with_outputs_only_a_second_plan_is_left_out(tmp_path, half):
+    """Each row: a file of the plan, and whether it counts when somebody names the plan folder."""
+    plan, kept = tmp_path / "Plan", []
+    own = f"{half}Sprint-01-A/Session-01-B"
+    rows = [
+        ("ABC-Master-Plan.md", True), (f"{own}/ABC-S01-01-01-Opus-C.md", True), (f"{own}/Outputs/report.md", True), (f"{own}/Outputs/deep/report.md", True),
+        # a lone copy of a Master Plan, and a sprint folder without a session, are reports
+        (f"{own}/Outputs/drafts/ABC-Master-Plan.md", True), (f"{own}/Outputs/drafts/notes.md", True), (f"{own}/Outputs/sizes/Sprint-01-A/sizes.md", True), ("lone/XYZ-Master-Plan.md", True), ("lone/a.md", True),
+        # a saved plan: with a Master Plan, without one, and with a half
+        (f"{own}/Outputs/saved/XYZ-Master-Plan.md", False), (f"{own}/Outputs/saved/notes.md", False), (f"{own}/Outputs/saved/Sprint-01-A/Session-01-B/x.md", False),
+        (f"{own}/Outputs/bare/Sprint-01-A/Session-01-B/x.md", False), (f"{own}/Outputs/bare/Sprint-01-A/XYZ-S01-Sprint-Plan.md", False),
+        (f"{own}/Outputs/halved/XYZ-Master-Plan.md", False), (f"{own}/Outputs/halved/Meta-XYZ/Sprint-01-A/Session-01-B/x.md", False),
+        # a plan saved into `Outputs/` itself keeps the reports beside it
+        ("Outputs/report.md", True), ("Outputs/deep/report.md", True), ("Outputs/XYZ-Master-Plan.md", False), ("Outputs/Sprint-01-A/Session-01-B/x.md", False), ("Outputs/Sprint-01-A/XYZ-S01-Sprint-Plan.md", False),
+        # a nested plan outside of `Outputs/`, which needs no session
+        ("nested/XYZ-Master-Plan.md", False), ("nested/notes.md", False), ("nested/Sprint-01-A/XYZ-S01-Sprint-Plan.md", False),
+        ("paired/XYZ-Master-Plan.md", False), ("paired/Meta-XYZ/XYZ-META-Master-Plan.md", False), ("paired/Meta-XYZ/Sprint-01-A/XYZ-META-S01-Sprint-Plan.md", False)]
+    if half:
+        rows.append((f"{half}ABC-Master-Plan.md", True))
+    for rel, counts in rows:
+        path = plan / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Text\n", encoding="utf-8")
+        kept += [path] if counts else []
+    assert sp.files_below(plan, outputs=True) == sorted(kept)
+    assert sp.files_below(plan, "*Master-Plan*.md", outputs=True) == sorted(path for path in kept if "Master-Plan" in path.name)
+    for inside in (own, f"{own}/Outputs/saved", f"{own}/Outputs/bare", f"{own}/Outputs/halved", "Outputs/Sprint-01-A", "nested", "paired"):
+        below = [plan / rel for rel, counts in rows if rel.startswith(f"{inside}/") and (counts or inside != own)]
+        assert sp.files_below(plan / inside, outputs=True) == sorted(below), inside
+
+
+def test_a_half_in_outputs_itself_is_left_out_with_its_master_plan(tmp_path):
+    for rel in ("ABC-Master-Plan.md", "Outputs/report.md", "Outputs/XYZ-Master-Plan.md", "Outputs/Exec-XYZ/Sprint-01-A/XYZ-S01-Sprint-Plan.md", "Outputs/Exec-none/a.md"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("# Text\n", encoding="utf-8")
+    assert [path.relative_to(tmp_path).as_posix() for path in sp.files_below(tmp_path, outputs=True)] == ["ABC-Master-Plan.md", "Outputs/Exec-none/a.md", "Outputs/report.md"]
+
+
+PLAN_COMMANDS = {
+    # {the command: (the call with a plan folder, what it prints about `BROKEN_TASK`)}
+    "token_saver_scan": (lambda path: token_saver_scan.main(["--plan", str(path)]), "docs/none-at-all.md"),
+    "lint_task_file_structure": (lambda path: lint_task_file_structure.main([str(path)]), "has no '> [!verify]' callout"),
+    "lint_verification_gates": (lambda path: gate_lint(path), "git diff --name-only | wc -l"),
+}
+
+
+def gate_lint(path):
+    with mock.patch.object(sys, "argv", ["lint", str(path), "--no-execute"]), pytest.raises(SystemExit) as stop:
+        lint_verification_gates.main()
+    return stop.value.code
+
+
+BROKEN_TASK = """# Task: Parse the rows
+
+**Task ID:** QZX-S01-01-01
+**Agent:** Sonnet
+**Depends On:** None
+**Output:** `src/none.py`
+
+## Required Context
+
+| # | File | Lines |
+|---|------|-------|
+| 1 | `docs/none-at-all.md` | All |
+
+## Execution Steps
+
+1. Parse them.
+
+## Verification Commands
+
+**After:**
+
+```bash
+git diff --name-only | wc -l
+# expect: 0 broken rows
+```
+"""
+
+
+@pytest.mark.parametrize("name", PLAN_COMMANDS)
+@pytest.mark.parametrize(("place", "has_master", "has_copies"), [("fixture", True, True), (".", True, True), ("fixture", False, True), ("fixture", False, False)])
+def test_a_saved_plan_changes_no_answer(tmp_path, capsys, name, place, has_master, has_copies):
+    plan = Plan(tmp_path, capsys)
+    plan.fill()
+    assert built_line(plan.run("build")[1]).startswith("built ")
+    session = (plan.out / FIRST).parent
+    report = session / "Outputs" / "report.md"
+    report.parent.mkdir(exist_ok=True)
+    report.write_text("# Report\n", encoding="utf-8")
+
+    def answers(*paths):
+        found = []
+        for path in paths:
+            capsys.readouterr()
+            found.append((PLAN_COMMANDS[name][0](path), *capsys.readouterr()))
+        return found
+
+    before = answers(plan.out, session)
+    saved = session / "Outputs" / place
+    shutil.copytree(plan.out / SPRINT, saved / SPRINT, ignore=shutil.ignore_patterns("Outputs", *([] if has_copies else ["*-Fields.json"])))
+    if has_master:
+        (saved / "QZX-Master-Plan.md").write_text("# Plan\n\n**Token Saver:** on\n", encoding="utf-8")
+    for path in (saved / SPRINT).rglob("*-S01-01-01-*.md"):
+        path.write_text(BROKEN_TASK, encoding="utf-8")
+    assert answers(plan.out, session) == before
+    sign = PLAN_COMMANDS[name][1]
+    assert sign in answers(saved / SPRINT)[0][1], "a path into the saved plan still reads it"
+    assert not any(sign in out for _code, out, _err in before)
+
+
 # ---- each script that reads a plan folder
 
 SCRIPTS = Path(pc.__file__).parent
-SEARCHES = {"glob", "rglob", "iglob", "iterdir", "walk", "listdir", "scandir", "collect_plan_files", "markdown_files", "_on_disk"}
+SEARCHES = {"glob", "rglob", "iglob", "iterdir", "walk", "listdir", "scandir", "collect_plan_files", "files_below", "markdown_files", "_on_disk"}
 PLAN_WORD_RE = re.compile(r"(?i)(?<!i)sprint|orchestration|recovery|master.plan|task.files?\b|fields\.json|session.(?:dir|folder)")
 # {the script: the call that stops it beside two folders or two files of one number}
 ASKS = {
@@ -715,6 +831,7 @@ BEHIND = {
     **dict.fromkeys(("lint_gate_checks_census", "lint_gate_checks_commands", "lint_gate_checks_destructive", "lint_gate_checks_dispatch", "lint_gate_checks_layers", "lint_gate_checks_measure",
                      "lint_gate_checks_ownset", "lint_gate_checks_plan", "lint_gate_checks_verify", "lint_gate_glob_tool"), ("lint_verification_gates",)),
     **dict.fromkeys(("plan_built_checks", "plan_citation_checks", "plan_code_checks", "plan_name_checks", "plan_open_checks", "plan_path_checks", "plan_texts"), ("plan_checks",)),
+    "plan_files": ("token_saver_scan", "lint_task_file_structure", "lint_verification_gates", "discovery_repairs", "scaffold_plan"),
     "plan_build_checks": ("plan_build", "plan_add_sessions"), "plan_typed_build": ("plan_build", "plan_fields_command"), "plan_run_places": ("plan_fields_command",),
     "plan_fields_write": ("plan_fields_command",), "plan_writeback": ("plan_fields_command",),
     **dict.fromkeys(("plan_fields", "plan_price_rules", "plan_question_types", "plan_resolve_rules", "plan_settle"), ("plan_build", "plan_fields_command", "plan_checks", "spawn_lists")),
@@ -728,6 +845,7 @@ REASONS = {
     "check_prior_sprint_outputs": "It takes each Outputs folder from the path in a row of the Master Plan, and searches for Master Plans only.",
     "impact_search": "It searches the files of the project for a name, and prints each hit by its path.",
     **dict.fromkeys(("parse_plans", "plan_preflight"), "It finds the plans by their Master Plan and goes into no sprint folder."),
+    "plan_questions_spec": "Its `files_below` is a method of the subject, which lists the files of one folder that a question names.",
     "plan_register": "It refuses a plan folder that holds any file.",
     "score_backlog": "It reads the backlog, and no plan folder.",
 }
