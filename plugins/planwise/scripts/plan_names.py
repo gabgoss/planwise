@@ -19,6 +19,8 @@ generated here and stay uncapped.
 * `built_spec(spec, config=None, plan_dir=None, folder=None)`: a copy of a spec that holds each name of a sprint, a session and a task as the build writes it. A fields copy
   holds the names as the author typed them, and the build cuts them. So each script that makes a path of the plan from typed fields takes the names from here.
 * `names_of(folder, config=None)`, `planned_names(folder, config=None)`: the file name of each task in the fields copy of a session folder.
+
+The module loads no other module of the plan scripts before a function needs it, because `token_saver_scan.py` takes `planned_names` in a plain scan.
 """
 
 import sys
@@ -32,9 +34,6 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-
-from scaffold_render import task_id
-from token_saver_scan import config_project_root
 
 # ---------------------------------------------------------------- name caps
 
@@ -101,6 +100,7 @@ def config_root(config_path):
     if not config_path:
         return None
     import config_loader
+    from token_saver_scan import config_project_root
     try:
         with contextlib.redirect_stderr(io.StringIO()):
             return config_project_root(config_loader.load_config(config_path=Path(config_path)))
@@ -130,6 +130,7 @@ def cap_spec_names(spec, caps):
     boundary. A cut leaves a spec string that still names the old text, so each such string is
     reported. A cap with no room for even one character is an error, and nothing is cut then.
     """
+    from render_rows import task_id
     out = copy.deepcopy(spec)
     strings = list(_spec_strings(spec))
     notes, errors = [], []
