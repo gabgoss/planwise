@@ -2626,6 +2626,21 @@ class CheckoutTests(_GateBase):
         self.assertEqual(self.state(run)["checkout"], self.text(self.tree))
         self.assert_refused(self.tree, new, self.root, "--boundary", "--run", run, "--stage", "author", "--sprint", "3")
 
+    def test_checkout_here_takes_the_state_file_of_a_worktree_that_lost_its_git_file(self):
+        self.link()
+        run = self.start(self.tree)
+        old, new = self.file_in(self.tree, run), self.path_of(run)
+        self.end(self.tree, run, "design", *self.PLAN)
+        self.halt(self.tree, run)
+        self.place_plan(self.root)
+        (self.worktree / ".git").unlink()
+        lines, payload = self.ok(self.root, "--resume", "--run", str(old), "--here")
+        self.assertEqual(lines[-2], f"State file moved to {self.text(new)}")
+        self.assert_marker(lines[-1], run, "author")
+        self.assertEqual(payload["state"], self.text(new))
+        self.assertFalse(old.exists())
+        self.assertEqual(self.state(run)["checkout"], self.text(self.root))
+
     def test_checkout_here_goes_with_resume_only(self):
         self.link()
         run = self.designed()

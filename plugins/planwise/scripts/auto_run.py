@@ -1149,12 +1149,27 @@ def checkout_lines(config: dict, state: dict, path: Path) -> list[str]:
     return [f"Checkout: {state_text(folder)}"]
 
 
+def lost_worktree(config: dict, home: Path) -> Path | None:
+    """The linked worktree that holds the project folder `home`, when its `.git` file is gone. Else None.
+
+    Such a folder names no main checkout, as an ordinary checkout names none. The main checkout of this project
+    still lists it, so the list decides. A folder that git lists no more reads as an ordinary checkout, and so
+    does a listed one that holds a `.git` of another kind: a clone stands there after the worktree was deleted.
+    """
+    own = Path(config["_project_root"])
+    main = main_checkout_root(own) or own
+    root = git_root(main)
+    return next((worktree for worktree in linked_worktrees(root) if not os.path.lexists(worktree / ".git")
+                 and same_folder(worktree / main.relative_to(root), home)), None)
+
+
 def state_target_here(config: dict, state: dict, path: Path) -> Path | None:
     """The place in this checkout for a state file of a linked worktree, or None when it stays where it is.
 
-    It stays when it lies in this checkout, or in a plans folder that all checkouts share. It also stays
-    in an ordinary checkout: the bare run id finds it there from every linked worktree, and the removal
-    of a worktree must never delete the only copy.
+    It stays when it lies in this checkout, or in a plans folder that all checkouts share. It stays too when
+    the folder here is a link to the folder of the file, or `path` is a link here to the file: the move would
+    then delete the only copy. It also stays in an ordinary checkout: the bare run id finds it there from
+    every linked worktree, and the removal of a worktree must never delete the only copy.
 
     A file that stands at the place already is an older copy when `state` goes on from its history.
     Any other file there is a refusal.
@@ -1163,11 +1178,13 @@ def state_target_here(config: dict, state: dict, path: Path) -> Path | None:
     target = Path(config["_plans_dir"]) / place.parent.name / place.name
     if same_folder(Path(config["_project_root"]), home):
         return None
+    if any(same_folder(target.parent, folder) for folder in (place.parent, path.parent)):
+        return None
     if os.path.lexists(target):
         rows = history_of(target, state)
         if rows is None or compare_histories(state["history"], rows) not in ("same", "first"):
             raise refuse_copies("state files", path, target)
-    return None if main_checkout_root(home) is None else target
+    return None if main_checkout_root(home) is None and lost_worktree(config, home) is None else target
 
 
 def move_state_here(config: dict, state: dict, path: Path) -> Path:
@@ -1516,9 +1533,10 @@ def path_digest(config: dict, rel: str) -> str:
 def repository_root(config: dict) -> Path:
     """The folder that `git status` prints its paths from: the nearest one upward that holds `.git`.
 
-    Outside git it is the project folder. Reads files only, and runs no git process.
+    Outside git it is the project folder. A `checkout_view` of a worktree whose `.git` file is gone names its
+    root itself, because a search upward could end in the main checkout. Reads files only, and runs no git process.
     """
-    return git_root(Path(config["_project_root"]).resolve())
+    return config.get("_repository_root") or git_root(Path(config["_project_root"]).resolve())
 
 
 def git_root(project: Path) -> Path:
@@ -1602,7 +1620,7 @@ def held_entry(config: dict, text: str) -> str | None:
         if lies_below(root):
             return (full[len(root) + 1:] or ".") + end
     for folder in spellings if absolute else ():
-        if lies_below(git_root(folder).as_posix().rstrip("/")):
+        if lies_below((config.get("_repository_root") or git_root(folder)).as_posix().rstrip("/")):
             return os.path.relpath(full, folder).replace(os.sep, "/") + end
     if text.startswith("/"):
         return (full.lstrip("/") or ".") + end
@@ -1622,8 +1640,14 @@ def is_held_path(config: dict, names: tuple[str, str], held: list[str]) -> bool:
     return any(entry is not None and covers(entry, path) for entry in entries for path in paths)
 
 
-def project_checkouts(root: Path) -> set[Path]:
-    """The main checkout and each linked worktree of the repository whose checkout is `root`."""
+def project_checkouts(config: dict) -> set[Path]:
+    """The main checkout and each linked worktree of the project's repository.
+
+    A `checkout_view` of a worktree whose `.git` file is gone holds them itself, because that folder leads to none.
+    """
+    if "_checkouts" in config:
+        return config["_checkouts"]
+    root = repository_root(config)
     main = main_checkout_root(root) or root
     return {folder.resolve() for folder in (main, *linked_worktrees(main))}
 
@@ -1729,7 +1753,7 @@ def nested_repositories(config: dict, dirty: dict[str, str], held: list[str],
     def relative(place: Path) -> str:
         return posixpath.relpath("/" + place.as_posix(), project)
 
-    reached = {place: hits for place, hits in repositories_below(root, entries, relative, unlisted).items()
+    reached = {place: hits for place, hits in repositories_below(config, entries, relative, unlisted).items()
                if not is_part_of_project(root, place)}
     mains = {}
     for place, hits in reached.items():
@@ -1754,9 +1778,9 @@ def nested_repositories(config: dict, dirty: dict[str, str], held: list[str],
     return found
 
 
-def repositories_below(root: Path, entries: set[str], relative: Callable[[Path], str],
+def repositories_below(config: dict, entries: set[str], relative: Callable[[Path], str],
                        unlisted: Callable[[OSError], object]) -> dict[Path, set[str]]:
-    """Each repository below `root`, also one inside another, with the held paths that reach or cover it.
+    """Each repository below the project's own, also one inside another, with the held paths that reach or cover it.
 
     `relative` gives the name of a place as the held paths `entries` spell it.
     """
@@ -1764,8 +1788,8 @@ def repositories_below(root: Path, entries: set[str], relative: Callable[[Path],
         if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
             unlisted(error)
 
-    checkouts, found = project_checkouts(root), {}
-    for text, below, _files in os.walk(root, onerror=skipped):
+    checkouts, found = project_checkouts(config), {}
+    for text, below, _files in os.walk(repository_root(config), onerror=skipped):
         folder, inside = Path(text), []
         for name in below:
             place = folder / name
@@ -1836,6 +1860,9 @@ def checkout_view(config: dict, folder: Path) -> dict:
         place = Path(config[key]).resolve()
         if place.is_relative_to(own):
             view[key] = str(folder / place.relative_to(own))
+    lost = lost_worktree(config, folder)
+    if lost is not None:
+        view.update(_repository_root=lost.resolve(), _checkouts=project_checkouts(config))
     return view
 
 
@@ -1997,9 +2024,9 @@ def check_held_work(config: dict, state: dict, path: Path) -> None:
 
     The run never commits held work, so no merge brings it, and neither does an answer: only a withdrawn
     gate counts no more. A file that is missing here or has other bytes counts, and so does one that was
-    deleted there and stands here. When git fails there, each held path counts as uncommitted. The run
-    files, the decision ledgers and the other checkouts of the repository never count. A folder that
-    cannot be listed is a refusal too.
+    deleted there and stands here. When git fails there, or the `.git` file is gone, each held path counts
+    as uncommitted. The run files, the decision ledgers and the other checkouts of the repository never
+    count. A folder that cannot be listed is a refusal too.
 
     Git prints a nested repository or a submodule as one name, or not at all when the project ignores it.
     When git prints it and a held path covers all of it, each file below it is compared, without the ignored
@@ -2012,15 +2039,20 @@ def check_held_work(config: dict, state: dict, path: Path) -> None:
     held = held_paths_of(config, state, lambda record: record["kind"] == GATE and record["status"] != "withdrawn")
     if not held:
         return
-    # An absolute held path may name this checkout. Its place in the project is the same there.
-    held = [*held, *(entry for entry in (held_entry(config, text) for text in held) if entry is not None)]
     there = checkout_view(config, work)
+    root, here, prefixes = repository_root(there), repository_root(config), run_file_prefixes(there)
+    project = Path(config["_project_root"]).resolve()
+    # An absolute held path may name this checkout. Its place in the project is the same there. One that leads
+    # into a worktree inside this checkout names a place in that worktree only.
+    held = [*held, *(entry for entry in (held_entry(config, text) for text in held) if entry is not None and not (
+        here in root.parents and Path(os.path.normpath(project / entry)).is_relative_to(root)))]
     try:
-        names = uncommitted_paths(there, lambda: walked_files(repository_root(there)))
+        # In a lost worktree inside the main checkout, git would answer for the main checkout.
+        names = (names_without_git(there, held) if "_repository_root" in there
+                 else uncommitted_paths(there, lambda: walked_files(repository_root(there))))
     except LoopExit:
         names = names_without_git(there, held)
-    root, here, prefixes = repository_root(there), repository_root(config), run_file_prefixes(there)
-    checkouts = project_checkouts(root)
+    checkouts = project_checkouts(there)
 
     def unlisted(error: OSError) -> None:
         raise unlisted_folder(error, root)

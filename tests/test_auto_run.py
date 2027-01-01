@@ -6268,6 +6268,116 @@ class ResumeRunTests(_CheckoutBase):
         self.assertEqual(self.enter(wt, run)[1]["session"], S1)
         self.assert_refused(p, run, wt.root)
 
+    def test_resume_run_here_takes_the_state_file_of_a_worktree_that_lost_its_git_file(self):
+        # The main checkout still lists the folder, and a prune or a deletion by hand takes the file away.
+        for case in ("beside the main checkout", "inside the main checkout", "called from another worktree"):
+            with self.subTest(case=case):
+                p = self.new_project()
+                p.two_session_plan()
+                p.git_commit_all()
+                inside = case == "inside the main checkout"
+                folder = p.root / ".claude" / "worktrees" / "lost" if inside else self.tmp / f"{p.root.name}-lost"
+                self.git(p.root, "worktree", "add", "-q", "-b", "wt", str(folder))
+                wt = self.view(p, folder)
+                run = self.start(wt)
+                self.close_first(wt, run)
+                self.stop(wt, run)
+                self.merge(p, wt)
+                here = self.worktree(p, "new") if case == "called from another worktree" else p
+                (folder / ".git").unlink()
+                lines, payload = self.resumed(here, str(wt.state_path(run)), "run", "--here")
+                self.assertEqual(lines[-2], f"State file moved to {self.text(here.state_path(run))}")
+                self.assertEqual(payload["state"], self.text(here.state_path(run)))
+                self.assertEqual((here.run_files(), wt.run_files()), ([f"{run}.json"], []))
+                self.assertEqual(here.state(run)["checkout"], self.text(here.root))
+                self.assertEqual(self.enter(here, run)[1]["session"], S2)
+
+    def test_resume_run_here_takes_the_state_file_of_a_subfolder_project_that_lost_its_git_file(self):
+        p, repository = self.subfolder_project()
+        p.two_session_plan()
+        self.commit(repository)
+        folder = self.tmp / "sub-lost"
+        self.git(repository, "worktree", "add", "-q", "-b", "wt", str(folder))
+        wt = self.view(p, folder / "app")
+        run = self.start(wt)
+        self.stop(wt, run)
+        (folder / ".git").unlink()
+        lines, _payload = self.resumed(p, str(wt.state_path(run)), "run", "--here")
+        self.assertEqual(lines[-2], f"State file moved to {self.text(p.state_path(run))}")
+        self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+
+    def test_resume_run_here_never_deletes_a_state_file_that_a_link_here_leads_to(self):
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                p, wt = self.checkouts()
+                run = self.start(wt)
+                self.stop(wt, run)
+                self.link(p, p.runs_dir.relative_to(p.root).as_posix(), str(wt.runs_dir))
+                if lost:
+                    (wt.root / ".git").unlink()
+                path = wt.state_path(run)
+                lines, _payload = self.resumed(p, str(path), "run", "--here")
+                self.assertFalse([line for line in lines if line.startswith("State file moved")], lines)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["phase"], "run")
+
+    def test_resume_run_here_leaves_a_state_file_in_a_checkout_with_no_git(self):
+        # No repository lists the folder as a worktree, so nothing takes the file away.
+        for git_here in (False, True):
+            with self.subTest(git_here=git_here):
+                p = self.new_project()
+                p.two_session_plan()
+                run = self.start(p)
+                self.stop(p, run)
+                other = self.view(p, self.tmp / f"{p.root.name}-copy")
+                shutil.copytree(p.root, other.root)
+                other.state_path(run).unlink()
+                if git_here:
+                    other.git_commit_all()
+                lines, payload = self.resumed(other, str(p.state_path(run)), "run", "--here")
+                self.assertFalse([line for line in lines if line.startswith("State file moved")], lines)
+                self.assertEqual(payload["state"], self.text(p.state_path(run)))
+                self.assertEqual((p.run_files(), other.run_files()), ([f"{run}.json"], []))
+
+    def test_resume_run_here_leaves_a_state_file_in_a_clone_at_the_place_of_a_deleted_worktree(self):
+        # The main checkout still lists the place, and the clone that stands there now is no worktree.
+        p, wt = self.checkouts()
+        shutil.rmtree(wt.root, onerror=lambda func, path, _exc: (os.chmod(path, 0o700), func(path)))
+        self.git(p.root, "clone", "-q", str(p.root), str(wt.root))
+        run = self.start(wt)
+        self.stop(wt, run)
+        lines, payload = self.resumed(p, str(wt.state_path(run)), "run", "--here")
+        self.assertFalse([line for line in lines if line.startswith("State file moved")], lines)
+        self.assertEqual(payload["state"], self.text(wt.state_path(run)))
+        self.assertEqual((p.run_files(), wt.run_files()), ([], [f"{run}.json"]))
+
+    def test_resume_run_here_replaces_a_link_to_the_state_file_with_the_file(self):
+        # Only a link of the whole folder leads the save back to the old place. A link of the one file goes away.
+        for kind in ("hard", "symbolic"):
+            with self.subTest(kind=kind):
+                p, wt = self.checkouts()
+                run = self.start(wt)
+                self.stop(wt, run)
+                here, old = p.state_path(run), wt.state_path(run)
+                if kind == "hard":
+                    here.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(old, here)
+                else:
+                    self.link(p, here.relative_to(p.root).as_posix(), str(old), folder=False)
+                lines, payload = self.resumed(p, str(old), "run", "--here")
+                self.assertEqual(lines[-2], f"State file moved to {self.text(here)}")
+                self.assertEqual(payload["state"], self.text(here))
+                self.assertFalse(here.is_symlink())
+                self.assertEqual((p.run_files(), wt.run_files()), ([f"{run}.json"], []))
+
+    def test_resume_run_here_never_deletes_the_state_file_when_the_path_is_the_link_here(self):
+        p, wt = self.checkouts()
+        run = self.start(wt)
+        self.stop(wt, run)
+        here = p.state_path(run)
+        self.link(p, here.relative_to(p.root).as_posix(), str(wt.state_path(run)), folder=False)
+        self.resumed(p, str(here), "run", "--here")
+        self.assertEqual(json.loads(here.read_text(encoding="utf-8"))["phase"], "run")
+
     def test_resume_run_here_leaves_a_ledger_in_the_main_checkout(self):
         # Each linked worktree finds it there, and an answer in a copy would go away with its worktree.
         p = self.pantry()
@@ -6442,11 +6552,11 @@ class ResumeRunTests(_CheckoutBase):
     HELD_FILE = "src/count.py"
 
     def held_work(self, *held: str, prefix: str = "", files: tuple[str, ...] = (HELD_FILE,),
-                  ignore: str = "") -> tuple[_Project, _Project, str, str]:
+                  ignore: str = "", inside: bool = False) -> tuple[_Project, _Project, str, str]:
         """A stopped run whose work lies in the worktree, and an open gate: (main checkout, worktree, run id, gate id).
 
         Each of `files` is committed with the text `one`. A `prefix` puts the project into that folder of its repository.
-        `ignore` is the text of a committed `.gitignore`.
+        `ignore` is the text of a committed `.gitignore`. With `inside`, the worktree lies in the main checkout.
         """
         p, root = self.subfolder_project() if prefix else (self.new_project(), None)
         root = root or p.root
@@ -6456,7 +6566,7 @@ class ResumeRunTests(_CheckoutBase):
         if ignore:
             self.put(p, ".gitignore", ignore.encode())
         self.commit(root)
-        folder = self.tmp / f"{root.name}-wt"
+        folder = root / ".claude" / "worktrees" / "wt" if inside else self.tmp / f"{root.name}-wt"
         self.git(root, "worktree", "add", "-q", "-b", "wt", str(folder))
         wt = self.view(p, folder / prefix)
         run = self.start_pantry(p)
@@ -6534,6 +6644,26 @@ class ResumeRunTests(_CheckoutBase):
         self.assertEqual(p.state_path(run).read_bytes(), before)
         self.put(p, self.HELD_FILE, b"two\n")
         self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_waits_for_held_work_in_a_worktree_that_lost_its_git_file(self):
+        # A search upward from a worktree inside the main checkout ends in the main checkout, which lacks no file.
+        for inside in (True, False):
+            for prefix, absolute in (("", False), ("app", False), ("app", True)):
+                with self.subTest(inside=inside, prefix=prefix, absolute=absolute):
+                    main = self.tmp / f"{'repository' if prefix else 'project'}{self._count + 1}"
+                    root = main / ".claude" / "worktrees" / "wt" if inside else self.tmp / f"{main.name}-wt"
+                    name = f"{prefix}/{self.HELD_FILE}".lstrip("/")
+                    held = (root / name).as_posix() if absolute else self.HELD_FILE
+                    p, wt, run, _gate = self.held_work(held, prefix=prefix, inside=inside)
+                    (root / ".git").unlink()
+                    self.put(wt, self.HELD_FILE, b"two\n")
+                    before = p.state_path(run).read_bytes()
+                    _lines, payload = self.refused(p, run, "--here")
+                    self.assertEqual(payload["held_paths"], [name])
+                    self.assertIn(f"{self.text(root)} ", payload["error"])
+                    self.assertEqual(p.state_path(run).read_bytes(), before)
+                    self.put(p, self.HELD_FILE, b"two\n")
+                    self.resumed(p, run, "run", "--here")
 
     def test_resume_run_here_reads_an_absolute_held_path_of_either_checkout(self):
         for side in (0, 1):
@@ -6930,6 +7060,17 @@ class ResumeRunTests(_CheckoutBase):
                 self.git(p.root, "worktree", "add", "-q", "-b", "peer", str(peer))
                 (peer / "note.py").write_bytes(b"work of another session\n")
                 with self.without_git(off):
+                    self.resumed(p, run, "run", "--here")
+
+    def test_resume_run_here_leaves_another_checkout_in_a_lost_worktree_out(self):
+        for inside in (True, False):
+            for held in ("**/note.py", ".claude/"):
+                with self.subTest(inside=inside, held=held):
+                    p, wt, run, _gate = self.held_work(held, inside=inside)
+                    peer = wt.root / ".claude" / "worktrees" / "peer"
+                    self.git(p.root, "worktree", "add", "-q", "-b", "peer", str(peer))
+                    (peer / "note.py").write_bytes(b"work of another session\n")
+                    (wt.root / ".git").unlink()
                     self.resumed(p, run, "run", "--here")
 
     def link(self, p: _Project, rel: str, target: str, folder: bool = True) -> None:
