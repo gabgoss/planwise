@@ -568,16 +568,16 @@ def bring_ledger(config: dict, state: dict, path: Path) -> list[str]:
 
 
 def check_gates_placed(config: dict, state: dict, path: Path, values: dict) -> None:
-    """Refuse a gate whose blocks name nothing in the built plan, because the auto run would hold the whole plan for it."""
+    """Refuse a gate whose blocks name nothing in the built plan, because the auto run would hold the whole plan for it.
+
+    Two folders or two files for one number raise `DoubleFolder`, and `cmd_boundary` records the stop.
+    """
     if not values["parked"]:
         return
     from plan_decisions import unknown_blocks
     from plan_dependencies import load_graph
 
-    try:
-        graph = load_graph(project_path(config, state["plan"]).parent)
-    except DoubleFolder as exc:
-        raise LoopExit(EXIT_USAGE, str(exc), stage=state["stage"], state=state_text(path)) from exc
+    graph = load_graph(project_path(config, state["plan"]).parent)
     unplaced: dict[str, list[str]] = {}
     for record in values["parked"]:
         blocks = unknown_blocks(graph, record)
@@ -955,7 +955,11 @@ def cmd_boundary(args, config: dict) -> int:
                                                        f"--stage {args.stage}, with the same flags")
     handler = {"design": boundary_design, "author": boundary_author, "review": boundary_review,
                "fix": boundary_fix, "close": boundary_close}[args.stage]
-    return handler(args, config, state, path)
+    try:
+        return handler(args, config, state, path)
+    except DoubleFolder as exc:  # only a person knows which folder counts, and the chain goes on from the same stage
+        emit(*write_stop(state, path, "boundary", STOP_OTHER, str(exc), config=config))
+        return EXIT_USAGE
 
 
 def cmd_stop(args, config: dict | None) -> int:

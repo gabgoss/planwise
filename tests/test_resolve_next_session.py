@@ -25,6 +25,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
 import resolve_next_session
 from resolve_next_session import first_open_session, is_complete, resolve
+from simulated_error import simulated_errors
 
 TABLE_HEAD = (
     "## Session Completion Tracking\n\n"
@@ -529,6 +530,25 @@ class DoubleFolderTests(unittest.TestCase):
         shutil.rmtree(self.old)
         code, out = self.run_main()
         self.assertEqual((code, out.strip()), (0, f"NEXT: /planwise:planwise run @{self.tree.rel(self.next)}"))
+
+    def test_a_file_that_cannot_be_read_is_one_line(self):
+        """A lock on a task file changes nothing. Without the Master Plan there is no answer."""
+        shutil.rmtree(self.old)
+        (self.current.parent / "DEM-S01-01-Fields.json").write_text("{}", encoding="utf-8")
+        task = self.current.with_name("DEM-S01-01-01-Sonnet-Rows.md")
+        task.write_text("**Agent:** Sonnet\n\n## Required Context\n", encoding="utf-8")
+        real = Path.read_text
+        for name, expected in ((task.name, 0), ("DEM-Master-Plan.md", 2)):
+            with self.subTest(name=name), simulated_errors() as sim:
+                def locked(path, *args, name=name, sim=sim, **kwargs):
+                    if path.name == name:
+                        raise sim.error(PermissionError(13, "locked", str(path)))
+                    return real(path, *args, **kwargs)
+
+                with mock.patch.object(Path, "read_text", locked):
+                    code, out = self.run_main()
+                self.assertEqual((code, len(out.splitlines())), (expected, 1), out)
+                self.assertTrue(out.startswith("NEXT: ") if expected == 0 else out.startswith("REFUSED: ") and name in out, out)
 
     def test_a_plan_without_one_resolves_as_before(self):
         code, out = self.run_main()

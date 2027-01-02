@@ -1083,6 +1083,31 @@ def test_a_close_beside_an_old_folder_or_task_file_writes_nothing(run, tmp_path,
     assert "**Session Status:** COMPLETE" in run.recovery.read_text(encoding="utf-8") or not apply
 
 
+def test_a_locked_task_file_closes_and_a_locked_folder_is_one_line(run, simulated):
+    words = ("--orchestration", run.task.parent / "QZX-S01-01-Orchestration.md")
+    real_text, real_list = Path.read_text, Path.iterdir
+
+    def locked_text(path, *args, **kwargs):
+        if path.name == run.task.name:
+            raise simulated.error(PermissionError("locked"))
+        return real_text(path, *args, **kwargs)
+
+    def locked_list(path):
+        if path.name == run.task.parent.name:
+            raise simulated.error(PermissionError("locked"))
+        return real_list(path)
+
+    before = plan_bytes(run)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", locked_text)
+        code, out = close(run, *words)
+        assert code == 0 and "dry run: nothing written" in out, out
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "iterdir", locked_list)
+        code, out = close(run, *words, "--apply")
+    assert code == 1 and out.startswith("REFUSED: a folder could not be read: ") and plan_bytes(run) == before, out
+
+
 @pytest.mark.parametrize("by_path", [False, True])
 @pytest.mark.parametrize("kept", ["none", "another session"])
 @pytest.mark.parametrize("number", [1, 2])

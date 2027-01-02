@@ -38,7 +38,8 @@ orchestration file names, and status from each orchestration's `Status:`.
 
 Exit code: 0, and the first line carries the result. A plan with a fields copy
 that has two folders or two files for one number gives no result: one
-`REFUSED:` line names both paths, and the exit code is 2.
+`REFUSED:` line names both paths, and the exit code is 2. A file or a folder
+that cannot be read gives the same exit code and one `REFUSED:` line.
 """
 
 import argparse
@@ -305,6 +306,9 @@ def main() -> None:
         lines = resolve(orchestration.resolve(), project_root)
     except DoubleFolder as exc:
         print(f"REFUSED: {exc}")
+        sys.exit(2)
+    except OSError as exc:
+        print(f"REFUSED: a file could not be read: {exc}")
         sys.exit(2)
     for line in lines:
         print(line)

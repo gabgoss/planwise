@@ -400,6 +400,37 @@ def test_which_file_is_a_second_task_file(built, name, text, counts):
     assert (second in pc.task_files(second.parent).get(1, [])) == counts
 
 
+def test_a_locked_task_file_counts_by_its_name(built, simulated):
+    first, second = second_task(built)
+    real = Path.read_text
+
+    def locked(path, *args, **kwargs):
+        if path.name == first.name:
+            raise simulated.error(PermissionError("locked"))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", locked)
+        with pytest.raises(pc.DoubleFolder, match="task S01-01-01 has 2 files"):
+            pc.check_folders(built.out)
+        second.unlink()
+        pc.check_folders(built.out)
+        assert pc.task_files(first.parent) == {1: [first]}
+
+
+def test_an_old_folder_in_a_half_stops_only_who_reads_the_half(built):
+    half = built.out / "Meta-QZX"
+    shutil.copytree(built.out / SPRINT, half / SPRINT)
+    old = Path(shutil.copytree((half / SECOND).parent, half / SPRINT / "Session-02-Aside"))
+    pc.check_folders(built.out)
+    assert pc.double_at(built.out / FIRST) == "" and pf.spec_from_copies(built.out) == built.spec
+    for path in (half, half / FIRST, built.out, built.root):
+        assert str(old) in pc.double_at(path), path
+    shutil.rmtree(built.out / SPRINT)
+    with pytest.raises(pc.DoubleFolder, match="Session-02-Aside"):
+        pc.check_folders(built.out)
+
+
 def second_set(built):
     """The files of an old abbreviation beside those of the new one, as `build --force` leaves them."""
     found = []
@@ -448,8 +479,9 @@ def test_each_half_of_a_plan_is_compared_with_its_own_manifest(tmp_path):
     new = (built.half / SECOND).parent
     root = manifest(built, "QZX", *[path.relative_to(built.out).as_posix() for path in (built.out / SPRINT).rglob("*-Fields.json")], f"{SPRINT}/Session-02-Aside/a.md")
     manifest(built, "QZX-META", SECOND)
-    for said in (pc.double_at(built.out), pc.double_at(built.out, manifest=root), pc.double_at(built.half), pc.double_at(new / "QZX-S01-02-Recovery.md")):
+    for said in (pc.double_at(built.out), pc.double_at(built.half), pc.double_at(new / "QZX-S01-02-Recovery.md")):
         assert f"{old} is not in the manifest" in said and f"{new} is not in the manifest" not in said
+    assert pc.double_at(built.out, manifest=root) == ""  # a build of the root plan reads no file of the half
     _place, root_old = (built.out / SECOND).parent, Path(shutil.copytree((built.out / SECOND).parent, built.out / SPRINT / "Session-02-Zebra"))
     assert f"{root_old} is not in the manifest" in pc.double_at(built.out, manifest=root)
 
@@ -673,8 +705,6 @@ def test_each_folder_of_a_tree_asks_the_plan_that_holds_it_and_each_plan_below_i
     for path in (built.root, *(path for path in built.root.rglob("*") if path.is_dir() and ".git" not in path.parts)):
         holder = next((above for above in (path, *path.parents) if above in plans.values()), None)
         asked = {holder} | {file.parents[2] for file in sp.files_below(path, "*-Fields.json")}
-        if holder == plans["outer"]:
-            asked.add(plans["half"])  # the check of a plan asks its halves
         said = pc.double_at(path)
         assert bool(said) == (name is not None and plans[name] in asked), path
         if said:
@@ -917,7 +947,8 @@ HANDED_ON = {
     ("plan_decisions", "_graph"): [("plan_decisions", "read_plans"), ("plan_decisions", "main")],
     ("plan_decisions", "_dependents"): [("plan_decisions", "main")], ("plan_decisions", "cmd_runnable"): [("plan_decisions", "main")],
     ("plan_decisions", "held_state"): [("auto_run", "double_folder_stop")],
-    ("plan_dependencies", "find_sessions"): [("plan_decisions", "read_plans"), ("plan_decisions", "main"), ("plan_chain", "check_gates_placed"), ("auto_run", "double_folder_stop")],
+    ("plan_dependencies", "find_sessions"): [("plan_decisions", "read_plans"), ("plan_decisions", "main"), ("plan_chain", "cmd_boundary"), ("auto_run", "double_folder_stop")],
+    ("plan_chain", "check_gates_placed"): [("plan_chain", "cmd_boundary")],
     ("resolve_next_session", "resolve"): [("resolve_next_session", "main")], ("resolve_next_session", "first_open_session"): [("auto_run", "double_folder_stop"), ("plan_chain", "last_sprint_failures")],
     ("scaffold_deviations", "_half"): [("scaffold_deviations", "_halves")], ("spawn_lists", "_opened"): [("spawn_prompt", "main")], ("spawn_prompt", "_call"): [("spawn_prompt", "main")],
     ("token_saver_typed", "__init__"): [("token_saver_typed", "_asked")], ("token_saver_typed", "_view"): [("token_saver_typed", "_asked")],

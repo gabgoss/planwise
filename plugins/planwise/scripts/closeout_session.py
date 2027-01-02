@@ -52,6 +52,7 @@ writes nothing even with `--apply`, when:
   * the session id names no Recovery file or several, or `--orchestration`
     names no session orchestration file of the plans folder;
   * the plan has a fields copy, and two folders or two task files for one number;
+  * a folder of the plan cannot be read;
   * a status is outside `plan_statuses`, or a Status line cannot be located;
   * no tracking row, or more than one, matches the session's sprint and
     session numbers;
@@ -736,6 +737,9 @@ def main() -> int:
             raise CloseoutRefusal(f"{len(masters)} Master Plans in {master_dir} -- expected exactly one")
     except CloseoutRefusal as refusal:
         print(f"REFUSED: {refusal}")
+        return 1
+    except OSError as exc:
+        print(f"REFUSED: a folder could not be read: {exc}")
         return 1
     master = masters[0]
     orchestration = session_dir / f"{session_id}-Orchestration.md"
