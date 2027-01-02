@@ -39,6 +39,7 @@ from lint_gate_checks_commands import (
     _tokens,
 )
 from lint_gate_checks_verify import _project_root
+from plan_files import files_below
 
 SEVERITY_ERROR = "ERROR"
 SEVERITY_WARNING = "WARNING"
@@ -760,9 +761,11 @@ def _check55_count_expect_exceeds_pathspecs(context) -> list:
 # ---------------------------------------------------------------------------
 
 
-def _sprint_dirs(root: Path) -> list:
+def _sprint_dirs(root: Path, files: list) -> list:
+    """The sprint folders that hold one of ``files``, which stand below ``root``: the root itself first, then the others by path."""
+    above = {folder for path in files for folder in path.parents if folder != root and folder.is_relative_to(root)}
     dirs = [root] if _SPRINT_DIR_RE.match(root.name) else []
-    dirs.extend(sorted(p for p in root.rglob("*") if p.is_dir() and _SPRINT_DIR_RE.match(p.name)))
+    dirs.extend(sorted(folder for folder in above if _SPRINT_DIR_RE.match(folder.name)))
     return dirs
 
 
@@ -780,11 +783,11 @@ def _is_repo_touching(path: Path, outputs: list) -> bool:
     )
 
 
-def _sprint_files(sprint: Path):
-    """Return ``(plan_files, recovery_files)`` for one sprint, each a list of
+def _sprint_files(sprint: Path, files: list):
+    """Return ``(plan_files, recovery_files)`` for the files of one sprint, each a list of
     ``(path, rel, lines, is_task)``. ``Outputs`` folders are skipped."""
     plan, recovery = [], []
-    for path in sorted(sprint.rglob("*.md")):
+    for path in (path for path in files if path.is_relative_to(sprint)):
         rel = path.relative_to(sprint)
         if not path.is_file() or "Outputs" in rel.parts:
             continue
@@ -1043,9 +1046,9 @@ def _check29_sprint_base_not_pinned(context) -> list:
     whichever comes later. Series bases are skipped. ERROR.
     """
     root = Path(context.plan_root)
-    findings = []
-    for sprint in _sprint_dirs(root):
-        plan_files, recovery_files = _sprint_files(sprint)
+    findings, files = [], files_below(root, outputs=True)
+    for sprint in _sprint_dirs(root, files):
+        plan_files, recovery_files = _sprint_files(sprint, files)
         uses, handed = _first_diff_uses(plan_files)
         if not uses:
             continue

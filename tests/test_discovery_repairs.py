@@ -840,6 +840,24 @@ class TestRefusals(RepairCase):
         code, _, err = meta.run("status")
         self.assertEqual((code, err), (1, self.note(path)))
 
+    def test_a_saved_plan_below_outputs_changes_no_command(self):
+        commands = [("status",), ("add", "--task", DESIGN, "--text-file", "-"), ("start", "--task", DESIGN),
+                    ("finish", "--task", DESIGN, "--status", "COMPLETE", "--unchanged"), ("status",)]
+        for place in ("saved", "."):
+            with self.subTest(place=place):
+                meta = self.meta((READ_A, "repair", "OPEN"))
+                first = meta.recovery.read_bytes()
+                before = [meta.run(*argv, stdin=b"the lid is wrong") for argv in commands]
+                after_first = meta.recovery.read_bytes()
+                self.assertEqual([code for code, _, _ in before[1:4]], [0, 0, 0], before)
+                meta.recovery.write_bytes(first)
+                saved = meta.root / meta.folder(CLOSING) / "Outputs" / place
+                for name in {meta.folder(task_id) for task_id in DEPENDS}:
+                    shutil.copytree(meta.root / name, saved / name, ignore=shutil.ignore_patterns("Outputs"))
+                self.assertEqual([meta.run(*argv, stdin=b"the lid is wrong") for argv in commands], before)
+                self.assertEqual(meta.recovery.read_bytes(), after_first)
+                self.assertEqual((saved / meta.recovery.relative_to(meta.root)).read_bytes(), first)
+
     def test_two_spellings_of_one_step_are_two_files_for_it(self):
         for first, second in ((DESIGN, "PN-S02-01-2"), ("PN-S02-01-02a", "PN-S02-01-02A")):
             with self.subTest(second=second):

@@ -2,7 +2,7 @@
 
 * `check_headings(paths, templates_dir)`: one row for each file with its count of H2 headings and the stray ones.
 * `check_scope_lines(paths)`: one row for each DELEGATED Orchestration with its count of the scope clause.
-* `file_kind(name)`, `files_below(folder, pattern)`, `collect_plan_files(paths)`: the kind of a plan file by its name, and the files of a plan folder without those of a nested plan.
+* `file_kind(name)`: the kind of a plan file by its name. `plan_files.py` finds the files.
 """
 
 import sys
@@ -12,8 +12,7 @@ sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__py
 import re
 from pathlib import Path
 
-from parse_plans import EXEC_DIR_PREFIX, META_DIR_PREFIX
-from plan_spec_base import PLAN_MASTER_RE
+from plan_files import collect_plan_files
 from scaffold_render import (
     DEFAULT_TEMPLATES,
     TASK_FILE_RE,
@@ -100,42 +99,6 @@ def check_text(text, patterns, catch_all):
             continue
         depth = fence_step(ln, depth)
     return count, strays
-
-
-def files_below(folder, pattern="*.md"):
-    """The files below a folder that match `pattern`, without `Outputs/` and every plan nested in another plan's folder."""
-    found = {f for one in ("*.md", pattern) for f in folder.rglob(one) if "Outputs" not in f.relative_to(folder).parts}
-    return [f for f in _outside_nested_plans(sorted(found)) if f.match(pattern)]
-
-
-def collect_plan_files(paths):
-    """Each file path as given, and the `*.md` files of each folder.
-
-    A folder's walk skips `Outputs/` and every plan nested in another plan's folder.
-    """
-    files = []
-    for p in map(Path, paths):
-        if p.is_dir():
-            files.extend(files_below(p))
-        else:
-            files.append(p)
-    return files
-
-
-def _outside_nested_plans(files):
-    """`files` without the trees of nested plans.
-
-    A folder that holds an `{Abbrev}-Master-Plan.md` or an `{Abbrev}-META-Master-Plan.md`
-    is a plan folder. A plan folder below another one is nested, as a fixture tree is.
-    A plan's own `Exec-` or `Meta-` child is a half of it, not a nested plan. A folder
-    with no Master Plan nests nothing. A file that only ends like a Master Plan does not
-    count, so it cannot hide the session that holds it.
-    """
-    plans = {f.parent for f in files if PLAN_MASTER_RE.match(f.name)}
-    nested = {folder for folder in plans
-              if not plans.isdisjoint(folder.parents)
-              and not (folder.parent in plans and folder.name.startswith((EXEC_DIR_PREFIX, META_DIR_PREFIX)))}
-    return [f for f in files if nested.isdisjoint(f.parents)]
 
 
 def check_headings(paths, templates_dir=DEFAULT_TEMPLATES):

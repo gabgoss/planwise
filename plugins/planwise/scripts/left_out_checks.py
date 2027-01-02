@@ -30,6 +30,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+from plan_files import files_below
+
 # Four reasons stand behind the numbers. The build writes the text that the check reads: 32, 44, 54, 56 and 60. An entry of
 # the list of checks calls the check on the authored text alone: 35, 42 and 43. And 3 and 24 guess from its text whether a
 # pattern works, which a run of the command on `passes_on` and `fails_on` or on the tree of today shows. A check of another
@@ -66,9 +68,9 @@ def typed_folders(context) -> set:
 
 
 def session_counts(context) -> tuple:
-    """``(sessions with a usable fields copy, all sessions)`` of the plan. A file below ``Outputs`` makes no session."""
+    """``(sessions with a usable fields copy, all sessions)`` of the plan. A file below ``Outputs`` or of a second plan makes no session."""
     root, typed = Path(context.plan_root), typed_folders(context)
-    folders = {path.parent for path in root.rglob(_ORCHESTRATION) if "Outputs" not in path.relative_to(root).parts}
+    folders = {path.parent for path in files_below(root, _ORCHESTRATION, outputs=True) if "Outputs" not in path.relative_to(root).parts}
     return len(typed), len(folders | typed)
 
 

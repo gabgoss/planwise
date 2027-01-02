@@ -1,6 +1,7 @@
 """Tests for scripts/plan_built_checks.py: dead links, leftovers of the template, broken tables and fences, and versioned plugin paths in built files."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -296,6 +297,18 @@ def test_a_plan_with_a_session_of_each_version_reads_the_new_files_only(root):
     files[f"{FOLDER}/QZX-S01-01-Fields.json"] = json.dumps(copy)
     files["QZX-Master-Plan.md"] = "[a](none.md)\n"
     assert [(row["file"], row["line"]) for row in run(files, root, "dead-link")] == [(TASK, 3)]
+
+
+@pytest.mark.skipif(os.path.normcase("A") == "A", reason="this system tells two spellings of one name apart")
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("spell", [str.lower, str.upper, str.swapcase])
+def test_a_plan_path_in_another_letter_case_gives_the_same_findings(root, spell, whole):
+    """A link into the plan is judged by the names on the disk, and not by the spelling of the given path."""
+    files = on_disk(root, note("[a](../../../Ledger/QZX-Master-Plan.md) [b](../../../ledger/QZX-Master-Plan.md) [c](none.md)\n\n### Rows"))
+    found = run(files, root)
+    assert sorted(row["check"] for row in found if row["check"] in NAMES) == ["dead-link", "dead-link", "leftover"]
+    assert run(Path(spell(str(files))) if whole else root / spell(PLAN), root) == found
+    assert run(files, Path(spell(str(root)))) == found
 
 
 def test_a_plan_file_with_crlf_gives_the_same_lines(root):

@@ -112,6 +112,7 @@ import plan_value_checks
 import plan_wording_checks
 from lint_verification_gates import SEVERITY_ERROR, SEVERITY_WARNING, make_finding
 from plan_copies import Copy, DoubleFolder, check_folders, joined, one_of
+from plan_copies import _spelled as on_disk
 from plan_project_checks import load_project_checks
 from plan_settle import CRASHED, settle
 from plan_spend_checks import PAID_COMMANDS, SAMPLE_FOLDER, reachable
@@ -165,12 +166,12 @@ class Tree:
     """The files of a plan, in a folder or in memory. A text has plain line ends in both forms."""
 
     def __init__(self, plan_dir, root):
-        self.root, self.folder, self.texts = root, None, {}
+        self.root, self.folder, self.texts = root and on_disk(root), None, {}  # the checks compare names letter by letter
         if isinstance(plan_dir, Mapping):
             self.texts = {posixpath.normpath(str(name).replace("\\", "/")): text.replace("\r\n", "\n") for name, text in plan_dir.items()}
             self.names = sorted(self.texts)
             return
-        self.folder = Path(os.path.abspath(plan_dir))
+        self.folder = on_disk(plan_dir)
         if not self.folder.is_dir():
             raise PlanError(f"{plan_dir} is no folder. Name the folder that holds the `Sprint-NN-*` folders of the plan")
         self.names = sorted((Path(above) / name).relative_to(self.folder).as_posix() for above, _below, files in os.walk(self.folder) for name in files)
@@ -649,7 +650,7 @@ def run_checks(plan_dir, *, project_root, bodies_dir=None, sessions=None, at="bu
         raise TypeError("`ran` must be a dict. The example at the top of this file shows the call")
     if at not in MOMENTS:
         raise ValueError(f"{at!r} is no moment. Use one of {', '.join(MOMENTS)}")
-    root, notes = Path(os.path.abspath(project_root)), [] if notes is None else notes
+    root, notes = on_disk(project_root), [] if notes is None else notes
     if bodies_dir is not None and not Path(bodies_dir).is_dir():
         raise PlanError(f"the bodies folder {bodies_dir} does not exist")
     plan = Plan(plan_dir, root, bodies_dir, set(sessions) if sessions else None, at)
@@ -793,7 +794,7 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if args.paid_patterns:
-            plan = Plan(args.plan, Path(os.path.abspath(_root_of(args.plan)))) if args.task else None
+            plan = Plan(args.plan, on_disk(_root_of(args.plan))) if args.task else None
             print("\n".join(_paid_lines(plan, args.task)))
             return 0
         if args.self_test:

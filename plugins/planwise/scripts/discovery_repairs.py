@@ -94,6 +94,7 @@ from dispatch_preflight import (
 from markdown_parser import split_row_cells, split_row_raw
 from parse_plans import normalize_status
 from plan_copies import double_at
+from plan_files import files_below
 from release_review import _open_locked, _release
 from scoped_rules import fence_flags
 
@@ -344,14 +345,18 @@ def _raise(error: OSError) -> None:
 
 
 def _markdown_files(meta_dir: Path) -> list[Path]:
-    """Every Markdown file below the folder. A folder that cannot be listed is an error, never an empty one."""
+    """Every Markdown file of the plan. A folder that cannot be listed is an error, never an empty one.
+
+    A second plan below the folder, such as a saved one in `Outputs/`, is left out. `files_below` passes over a folder that cannot be listed, so the walk here finds it.
+    """
     if not meta_dir.is_dir():
         raise InputError(f"no folder {meta_dir}")
     found = [
         Path(folder) / name
         for folder, _, names in os.walk(meta_dir, onerror=_raise) for name in names if name.endswith(".md")
     ]
-    return sorted(found)
+    own = set(files_below(meta_dir, outputs=True))
+    return sorted(path for path in found if path in own)
 
 
 def _read_text(path: Path) -> str:

@@ -103,8 +103,8 @@ def _path(text):
 
 
 def _is_about(row, about):
-    """The file, the folder or the field of an entry holds this hit."""
-    file, place = _path(str(row.get("file") or "")), _path(about)
+    """The file, the folder or the field of an entry holds this hit. Where the system reads two letter cases of a path as one file, so does this."""
+    file, place = (os.path.normcase(_path(text)).replace("\\", "/") for text in (str(row.get("file") or ""), about))
     field = " ".join(filter(None, (row.get("session"), row.get("field"))))
     return file == place or file.startswith(f"{place}/") or field == about.strip() or field.startswith((f"{about.strip()}.", f"{about.strip()}["))
 

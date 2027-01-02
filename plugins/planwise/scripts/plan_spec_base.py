@@ -27,6 +27,11 @@ from parse_plans import (
     normalize_status,
     parse_index_table,
 )
+from plan_files import (  # noqa: F401  -- offered to the callers of this module
+    PLAN_MASTER_RE,
+    SESSION_FOLDER_RE,
+    SPRINT_FOLDER_RE,
+)
 from plan_names import _spec_strings, fit_name
 from scaffold_render import is_int, is_number, is_outputs_path
 from token_saver_scan import unresolved_reason
@@ -35,8 +40,6 @@ AGENTS = ("Opus", "Sonnet", "Haiku")
 MODES = ("DIRECT", "DELEGATED")
 NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 ABBREV_RE = re.compile(r"^[A-Z][A-Z0-9]{1,5}$")
-# The names that make a folder a plan folder. `file_kind` matches any `-Master-Plan.md` ending.
-PLAN_MASTER_RE = re.compile(r"^(?:Meta-)?[A-Z][A-Z0-9]{1,5}(?:-META)?-Master-Plan\.md$")
 
 
 def _is_text(value):
@@ -321,8 +324,6 @@ Site = namedtuple("Site", "root folder acts")
 # (the file that is split), `write` (an edit), `name` (an output of version 1, which says not what the task does with the
 # file) and `remove` (a delete, or the old path of a move).
 Act = namedtuple("Act", "kind key task out source done", defaults=(None, None, False))
-SPRINT_FOLDER_RE = re.compile(r"Sprint-(\d+)-")
-SESSION_FOLDER_RE = re.compile(r"Session-(\d+)-")
 NUMBERED_TASK_RE = re.compile(r".+-S\d+-\d+-(\d+)-.+\.md$")
 TASK_ID_RE = re.compile(r"[A-Z][A-Z0-9]+(?:-META)?-S(\d+)-(\d+)-(\d+)\b")
 
