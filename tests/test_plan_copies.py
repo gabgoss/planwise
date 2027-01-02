@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "pla
 import lint_task_file_structure
 import lint_verification_gates
 import plan_copies as pc
+import plan_decisions
 import plan_fields as pf
 import scaffold_plan as sp
 import token_saver_scan
@@ -413,8 +414,68 @@ def test_a_locked_task_file_counts_by_its_name(built, simulated):
         patch.setattr(Path, "read_text", locked)
         with pytest.raises(pc.DoubleFolder, match="task S01-01-01 has 2 files") as said:
             pc.check_folders(built.out)
-        assert f"{first} cannot be read now and counts by its name" in str(said.value) and f"{second} cannot" not in str(said.value)
+        assert f"Nobody could read {first}, so the name alone counted" in str(said.value) and f"read {second}" not in str(said.value)
         second.unlink()
+        pc.check_folders(built.out)
+        assert pc.task_files(first.parent) == {1: [first]}
+
+
+def test_the_message_names_the_file_that_counted_by_its_name_also_when_the_lock_ends(built, simulated):
+    """The lock holds until the first search gave up. The message comes from this search, and the next one reads the file."""
+    first, note = second_task(built)
+    note.write_text("# What I saw\n", encoding="utf-8")
+    real, waits = Path.read_text, []
+
+    def locked(path, *args, **kwargs):
+        if path.name == note.name and not waits:
+            raise simulated.error(PermissionError("locked"))
+        return real(path, *args, **kwargs)
+
+    def gives_up(read, path):
+        try:
+            return read(path)
+        finally:
+            waits.append(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", locked)
+        patch.setattr(plan_decisions, "_read_retrying", gives_up)
+        with pytest.raises(pc.DoubleFolder, match="Nobody could read .*run the same command again"):
+            pc.check_folders(built.out)
+        pc.check_folders(built.out)
+    assert waits == [note] and pc.task_files(first.parent) == {1: [first]}
+
+
+def test_a_file_that_stays_locked_costs_one_wait(built, simulated):
+    """A file that is alone with its number costs none."""
+    first, second = second_task(built)
+    alone = first.with_name("QZX-S01-01-09-Sonnet-Alone.md")
+    alone.write_bytes(first.read_bytes())
+    waits = []
+
+    def gives_up(read, path):
+        waits.append(path)
+        return read(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", simulated.side_effect(PermissionError("locked")))
+        patch.setattr(plan_decisions, "_read_retrying", gives_up)
+        for _call in range(3):
+            assert pc.task_files(first.parent) == {1: sorted([first, second]), 9: [alone]}
+    assert waits == sorted([first, second])
+
+
+def test_a_file_that_is_gone_since_the_listing_is_no_second_file(built, simulated):
+    first, second = second_task(built)
+    real = Path.read_text
+
+    def gone(path, *args, **kwargs):
+        if path.name == second.name:
+            raise simulated.error(FileNotFoundError("gone"))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", gone)
         pc.check_folders(built.out)
         assert pc.task_files(first.parent) == {1: [first]}
 
@@ -496,9 +557,9 @@ def test_each_half_of_a_plan_is_compared_with_its_own_manifest(tmp_path):
     new = (built.half / SECOND).parent
     root = manifest(built, "QZX", *[path.relative_to(built.out).as_posix() for path in (built.out / SPRINT).rglob("*-Fields.json")], f"{SPRINT}/Session-02-Aside/a.md")
     manifest(built, "QZX-META", SECOND)
-    for said in (pc.double_at(built.out), pc.double_at(built.half), pc.double_at(new / "QZX-S01-02-Recovery.md")):
+    for said in (pc.double_at(built.out), pc.double_at(built.out, manifest=root), pc.double_at(built.half), pc.double_at(new / "QZX-S01-02-Recovery.md")):
         assert f"{old} is not in the manifest" in said and f"{new} is not in the manifest" not in said
-    assert pc.double_at(built.out, manifest=root) == ""  # a build of the root plan reads no file of the half
+    pc.check_folders(built.out, root)  # a reader of the root plan alone opens no file of the half
     _place, root_old = (built.out / SECOND).parent, Path(shutil.copytree((built.out / SECOND).parent, built.out / SPRINT / "Session-02-Zebra"))
     assert f"{root_old} is not in the manifest" in pc.double_at(built.out, manifest=root)
 
