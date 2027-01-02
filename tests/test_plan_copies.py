@@ -934,7 +934,7 @@ SEARCHES = {"glob", "rglob", "iglob", "iterdir", "walk", "listdir", "scandir", "
 PLAN_WORD_RE = re.compile(r"(?i)(?<!i)sprint|orchestration|recovery|master.plan|task.files?\b|fields\.json|session.(?:dir|folder)")
 # {the script: the call that stops it beside two folders or two files of one number}
 ASKS = {
-    "accept_runner_return": "double_at", "auto_run": "open_session_lines", "check_session_fill": "double_at", "closeout_session": "check_folders", "discovery_repairs": "double_at",
+    "accept_runner_return": "double_at", "auto_run": "open_session_lines", "check_runs": "spec_from_copies", "check_session_fill": "double_at", "closeout_session": "check_folders", "discovery_repairs": "double_at",
     "dispatch_preflight": "double_at", "estimate_reconcile": "typed_sizes", "flag_subject_diff": "double_at", "lint_context_part": "double_at", "lint_execution_input": "double_at",
     "lint_plan_strategy": "double_at", "lint_task_file_structure": "double_at", "lint_verification_gates": "double_at", "outputs_coverage": "double_at", "plan_add_sessions": "double_at",
     "plan_build": "double_at", "plan_checks": "check_folders", "plan_copies": "check_folders", "plan_decisions": "load_graph", "plan_dependencies": "scan_orchestrations", "plan_fields_command": "check_folders", "prompt_compare": "open_task",
@@ -946,13 +946,13 @@ BEHIND = {
     "left_out_checks": ("lint_verification_gates", "plan_build"), "lint_execution_input_plan": ("lint_gate_checks_layers",),
     **dict.fromkeys(("lint_gate_checks_census", "lint_gate_checks_commands", "lint_gate_checks_destructive", "lint_gate_checks_dispatch", "lint_gate_checks_layers", "lint_gate_checks_measure",
                      "lint_gate_checks_ownset", "lint_gate_checks_plan", "lint_gate_checks_verify", "lint_gate_glob_tool"), ("lint_verification_gates",)),
-    **dict.fromkeys(("plan_built_checks", "plan_citation_checks", "plan_code_checks", "plan_name_checks", "plan_open_checks", "plan_path_checks", "plan_texts"), ("plan_checks",)),
+    **dict.fromkeys(("plan_built_checks", "plan_citation_checks", "plan_code_checks", "plan_name_checks", "plan_open_checks", "plan_path_checks", "plan_spend_checks", "plan_texts"), ("plan_checks",)),
     "plan_files": ("token_saver_scan", "lint_task_file_structure", "lint_verification_gates", "discovery_repairs", "scaffold_plan"),
     "plan_build_checks": ("plan_build", "plan_add_sessions"), "plan_typed_build": ("plan_build", "plan_fields_command"), "plan_run_places": ("plan_fields_command",),
     "plan_fields_write": ("plan_fields_command",), "plan_writeback": ("plan_fields_command",),
     **dict.fromkeys(("plan_fields", "plan_price_rules", "plan_question_types", "plan_resolve_rules", "plan_settle"), ("plan_build", "plan_fields_command", "plan_checks", "spawn_lists")),
     **dict.fromkeys(("render_guards", "render_links", "render_tables", "render_window", "scaffold_render"), ("plan_build", "plan_fields_command", "spawn_lists")),
-    "typed_surfaces": ("spawn_lists", "typed_targets"), **dict.fromkeys(("plan_headings", "plan_spec_base", "plan_step_rules"), ("scaffold_plan",)),
+    "run_proofs": ("check_runs",), "typed_surfaces": ("spawn_lists", "typed_targets"), **dict.fromkeys(("plan_headings", "plan_spec_base", "plan_step_rules"), ("scaffold_plan",)),
 }
 # {the script: why an old folder cannot mislead it}
 REASONS = {
@@ -1019,7 +1019,7 @@ CATCHING_BLOCKS = {"double_folder_stop"}
 CATCHES_RE = re.compile(r"DoubleFolder|ValueError|BROKEN|CloseoutRefusal|\bException\b")
 # {the function without a catch: the functions that catch the error for it}
 HANDED_ON = {
-    ("closeout_session", "_find_recovery"): [("closeout_session", "main")], ("plan_block_checks", "_compared"): [("plan_checks", "run_checks")],
+    ("check_runs", "_of_plan"): [("check_runs", "main")], ("closeout_session", "_find_recovery"): [("closeout_session", "main")], ("plan_block_checks", "_compared"): [("plan_checks", "run_checks")],
     ("plan_copies", "spec_from_copies"): [("plan_checks", "_open_warnings"), ("scaffold_deviations", "_halves"), ("spawn_prompt", "main")], ("plan_copies", "check_below"): [("plan_copies", "double_at"), ("token_saver_scan", "main")],
     ("prompt_compare", "compare"): [("prompt_compare", "check_prompt")], ("resolve_next_session", "scan_orchestrations"): [("resolve_next_session", "main"), ("auto_run", "double_folder_stop"), ("plan_chain", "last_sprint_failures")],
     ("plan_decisions", "_graph"): [("plan_decisions", "read_plans"), ("plan_decisions", "main")],

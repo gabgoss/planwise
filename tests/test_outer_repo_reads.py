@@ -103,6 +103,8 @@ REVIEWED_CI_SKIPS = {
         ("tests/test_plan_decisions.py", "Windows gets no change of the mode"),
         ("tests/test_plan_decisions.py", "only POSIX has a umask that binds"),
         ("tests/test_plan_decisions.py", "only POSIX has these modes, and they do not bind the user root"),
+        ("tests/test_run_proofs.py", "a symbolic link to a file needs a right on Windows"),
+        ("tests/test_run_trees.py", "a link to a file needs a right on Windows"),
         ("tests/test_update_backlog_create_lock.py", "Windows refuses to delete an open lock file"),
         (
             "tests/test_feedback_post.py",
@@ -127,6 +129,7 @@ REVIEWED_CI_SKIPS = {
         ("tests/test_plan_built_checks.py", "this system tells two spellings of one name apart"),
         ("tests/test_plan_copies.py", "this system tells two spellings of one name apart"),
         ("tests/test_recovery_artifact_cleanup.py", "junctions exist only on Windows"),
+        ("tests/test_run_programs.py", "Windows PowerShell stands on Windows only"),
         ("tests/test_spawn_clauses.py", "only Windows has the shell cmd"),
         ("tests/test_spawn_clauses.py", "only the shells of Windows write in a code page"),
         ("tests/test_task_file_places.py", "this system tells two spellings of one name apart"),

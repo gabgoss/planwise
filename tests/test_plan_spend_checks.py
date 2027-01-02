@@ -54,6 +54,20 @@ def test_a_check_whose_fixture_calls_a_paid_program_is_reported(root):
     assert spends(root, "python -m pytest tests/fast -q", "check") == []
 
 
+@pytest.mark.parametrize(("text", "line"), [
+    ("# check it with `claude -p --model X`\nprint(1)\n", None), ('"""Ask with `claude -p hi`."""\nprint(1)\n', None),
+    ('def ask():\n    """It reads what\n    claude -p hi\n    printed."""\n', None), ("print(1)  # client = OpenAI()\n", None),
+    ("x = 'é'  # claude -p hi\nclient = OpenAI()\n", 2), ("import os\nos.system('claude -p hi')  # one call\n", 2), ("NOTE = '# '; client = OpenAI()\n", 1),
+    ('"""Text é."""; client = OpenAI()\n', 1), ("run('''\n# claude -p hi\nclaude -p hi\n''')\n", 2), ("def broken(:\n# claude -p hi\n", 2)])
+def test_a_comment_or_a_docstring_of_python_code_spends_nothing(root, text, line):
+    write(root, {"tools/size.py": text})
+    found = spends(root, "python tools/size.py docs/page.md")
+    if line:
+        one(found, "WARNING", f"tools/size.py:{line}")
+    else:
+        assert found == []
+
+
 @pytest.mark.parametrize(("text", "paid"), [
     ("curl https://api.anthropic.com/v1/messages", True), ("curl https://api.anthropic.community/v1", False), ("curl https://myapi.anthropic.com.example/", False),
     ("grep -c api.anthropic.com docs/page.md", False), ("git log -S api.anthropic.com", False), ("Grep pattern='api.anthropic.com' path='docs'", False),

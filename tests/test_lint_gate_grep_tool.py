@@ -432,6 +432,14 @@ class TestFileTarget(unittest.TestCase):
         )
         self.assertEqual(result["stdout"], "beta two\n")
 
+    def test_more_lines_than_the_tool_shows_all_stand_in_the_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "rows.md").write_text("row\n" * 251, encoding="utf-8")
+            params = _params("pattern=row", "path=rows.md", "output_mode=content")
+            result, refusal = run_grep_call(params, cwd=folder)
+        self.assertIsNone(refusal)
+        self.assertEqual(len(result["stdout"].splitlines()), 251)
+
     def test_no_match_is_a_measured_zero_in_every_mode(self):
         for mode in ("count", "content", "files_with_matches"):
             with self.subTest(mode=mode):

@@ -120,6 +120,17 @@ class TestRefusals(_Glob):
         _put(self.root, "many/one-more.txt")
         self.assertIn("100", self._refusal("pattern=*.txt", f"path={self.root.as_posix()}"))
 
+    def test_no_limit_lists_every_file_and_another_limit_moves_the_bound(self):
+        import lint_gate_glob_tool as glob_tool
+
+        _put(self.root, *[f"many/f{number}.txt" for number in range(340)])
+        params, _ = glob_tool.parse_glob_call(["Glob", "pattern=*.txt", f"path={self.root.as_posix()}"])
+        result, refusal = glob_tool.run_glob_call(params, cwd=self.root, limit=None)
+        self.assertIsNone(refusal)
+        self.assertEqual(glob_tool.measured_value(params, result["stdout"]), 340)
+        self.assertIsNone(glob_tool.run_glob_call(params, cwd=self.root, limit=340)[1])
+        self.assertIn("339", glob_tool.run_glob_call(params, cwd=self.root, limit=339)[1])
+
     def test_a_path_that_names_the_working_folder_is_refused(self):
         for path in (".", "./", "..", "../vis"):
             with self.subTest(path=path):

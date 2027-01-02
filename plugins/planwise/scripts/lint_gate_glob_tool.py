@@ -12,10 +12,12 @@ Three functions:
     parameter dict, or says why the call is refused. It accepts ``pattern`` and
     ``path`` and refuses every other parameter by name.
 
-``run_glob_call(params, cwd, timeout)``
+``run_glob_call(params, cwd, timeout, limit)``
     Lists the matching files and returns ``(result, refusal)``. Exactly one of
     the two is None. ``result`` has the shape ``run_command`` returns for a
     run: one POSIX path per line, and returncode 1 when nothing matches.
+    ``limit`` is the longest list it returns, ``RESULT_LIMIT`` by default. None
+    lists every matching file.
 
 ``measured_value(params, stdout)``
     Reads the number of listed files.
@@ -39,7 +41,7 @@ A call whose answer the linter cannot know is refused, never guessed:
   tool anchors it at ``path`` or at the project root depends on the build.
 * A ``**/`` pattern that matches a file only when the folders above ``path``
   count, for the same reason.
-* More than 100 matching files.
+* More than 100 matching files, or more than ``limit``.
 * A directory that cannot be read.
 """
 
@@ -128,7 +130,7 @@ def _raise(error):
     raise error
 
 
-def run_glob_call(params, cwd=None, timeout=DEFAULT_TIMEOUT_SECONDS):
+def run_glob_call(params, cwd=None, timeout=DEFAULT_TIMEOUT_SECONDS, limit=RESULT_LIMIT):
     """List the matching files and return ``(result, refusal)``; exactly one is None."""
     base = Path(cwd) if cwd is not None else Path.cwd()
     target = Path(params["path"])
@@ -173,9 +175,9 @@ def run_glob_call(params, cwd=None, timeout=DEFAULT_TIMEOUT_SECONDS):
                         "and whether the tool lists one is not measured"
                     )
                 found.append(path.as_posix())
-                if len(found) > RESULT_LIMIT:
+                if limit is not None and len(found) > limit:
                     return None, (
-                        f"the Glob call matches more than {RESULT_LIMIT} files, where the "
+                        f"the Glob call matches more than {limit} files, where the "
                         "tool cuts its list"
                     )
     except OSError as exc:

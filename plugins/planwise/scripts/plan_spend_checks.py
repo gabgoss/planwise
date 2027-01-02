@@ -6,7 +6,8 @@ Each check reads the typed commands of the plan and warns:
 * hidden-spend: a command, or a file that it starts, matches `PAID_COMMANDS`, and the command is neither the run of a paid or live effect
   nor a rehearsal of one. A rehearsal that is the paid run itself is an error. The first two patterns name the program `claude`, so in a
   command they count when it starts this program. The others mark a call of any program, and they count unless the program only searches,
-  by the list of `lint_verification_gates.py`. Code on the command line and a file count for each pattern.
+  by the list of `lint_verification_gates.py`. Code on the command line and a file count for each pattern, but not the comments and docstrings
+  of a Python file.
 * hidden-write: a command, or a file that it starts, writes to the home folder, which also holds the user settings and the plugin cache,
   and no `effects` entry and no `scratch` covers it. In an installed skill, agent, workflow or hook each write counts, because its text
   does not say where it goes. With a dry run flag in the command a write is excused when the condition around it, or the paragraph of a
@@ -28,9 +29,12 @@ import sys
 
 sys.dont_write_bytecode = True  # an installed plugin must not grow scripts/__pycache__
 
+import ast
+import io
 import json
 import os
 import re
+import tokenize
 from itertools import pairwise
 from pathlib import Path
 
@@ -96,11 +100,35 @@ def _spent(command):
     return None
 
 
+def _without_notes(text):
+    """Python code with a blank in place of each comment and each docstring, line by line. Code that cannot be parsed stays as it is."""
+    try:
+        spans = [(row.start, row.end) for row in tokenize.generate_tokens(io.StringIO(text).readline) if row.type == tokenize.COMMENT]
+        lines = text.split("\n")
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                # The tree counts the bytes of a line, and the tokens count its signs.
+                first, last = (len(lines[line - 1].encode("utf-8")[:at].decode("utf-8")) for line, at in ((node.lineno, node.col_offset), (node.end_lineno, node.end_col_offset)))
+                spans.append(((node.lineno, first), (node.end_lineno, last)))
+    except (SyntaxError, ValueError, IndexError, RecursionError, tokenize.TokenError):
+        return text
+    for (first, start), (last, end) in sorted(spans, reverse=True):
+        for k in range(first, last + 1):
+            line = lines[k - 1]
+            lines[k - 1] = (line[:start] if k == first else "") + (line[end:] if k == last else "")
+    return "\n".join(lines)
+
+
 def _spent_in(reach, files):
-    """`path:line` of the first hit in each file."""
+    """`path:line` of the first hit in each file. A comment or a docstring of Python code is no hit."""
+    def hit(text):
+        return next((k for k, line in enumerate(text.split("\n"), 1) if any(re.search(pattern, line) for pattern in PAID_COMMANDS)), None)
     found = []
     for name in files:
-        line = next((k for k, text in enumerate(reach.text(name).split("\n"), 1) if any(re.search(pattern, text) for pattern in PAID_COMMANDS)), None)
+        text = reach.text(name)
+        line = hit(text)
+        if line and name.endswith((".py", ".pyw")):
+            line = hit(_without_notes(text))
         found += [f"{name}:{line}"] if line else []
     return found
 
