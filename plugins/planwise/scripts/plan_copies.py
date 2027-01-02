@@ -18,13 +18,14 @@ A build writes one fields copy, `<ABBREV>-SXX-YY-Fields.json`, into the folder o
   name or a new abbreviation leaves such a pair behind. No command works in this state, and nobody guesses which one counts. The message names both paths, and
   which one the manifest lacks. For two task files it also says how a note of a person gets out of the way. `manifest` belongs to `plan_dir`. Without it, and for each half of a plan, the
   one in `Plan-Build/<plan folder>/` counts, when that folder holds one manifest for it. A folder without a file of the plan is no second folder, and
-  sessions without any fields copy are left alone. Each reader that lists the folders by itself calls it too.
+  sessions without any fields copy are left alone. Each reader that lists the folders by itself calls it too. A plan folder with sprints of its own is
+  asked for these only. Its `Meta-` or `Exec-` half is then another plan, which `check_below` finds. A plan folder without sprints is asked for its halves.
 * `check_below(root)`: the same for each plan with a fields copy below a folder. What stands below `Outputs/` and a plan nested in another one are left out.
 * `double_at(*paths)`: the message of `check_folders`, or "", for the plans that hold these files and folders. A plan folder is known by
   what it holds, and by no name above it. A folder asks both: the plan that it stands in, and each plan below it, seen from that folder. With `manifest` the one path is the folder of the plan. Each command that searches a plan asks it before its work.
 * `session_places(plan_dir)`: {(sprint number, session number): each folder that holds a file of this session}, for each session with a fields copy.
 * `task_files(folder)`: {task number: each task file that a build wrote} of a session folder with a fields copy. A file of another name, such as a copy or the notes of a
-  person, is none, and neither is a file without the text of a task and without a comment of the build.
+  person, is none, and neither is a file without the text of a task and without a comment of the build. A file that cannot be read counts by its name, and one that is gone does not count.
 * `joined(copies, notes)`: the merged spec of parsed copies, a list of `Copy` in plan order, with the same notes. It holds the objects of the copies and no new ones.
 * `one_of(places, notes)`: which of several folders with one number counts. `places` says for each path whether a copy stands below it.
 * `copies_of(session_dir)`: the paths of the fields copies in a session folder. `read_copy` reads the first one.
@@ -178,18 +179,48 @@ def _sets(folder, number, *endings):
             yield ending, files
 
 
+_UNREAD = set()  # the files that counted by their names only: the message names them, and no later call waits for them
+
+
+def _task_text(path, *, is_alone):
+    """The text of a file with the name of a task file, "" when the file is gone, or None when it cannot be read.
+
+    Windows refuses a read for a moment while another process holds the file. A file that is alone with its number counts either way, so nobody waits for it.
+    """
+    def read(place):
+        return place.read_text(encoding="utf-8", errors="replace")
+
+    try:
+        try:
+            text = read(path)
+        except PermissionError:
+            if is_alone or path in _UNREAD:
+                raise
+            from plan_decisions import _read_retrying
+            text = _read_retrying(read, path)
+    except FileNotFoundError:  # renamed or deleted since the folder was listed, or a link to nothing
+        text = ""
+    except OSError:
+        _UNREAD.add(path)
+        return None
+    _UNREAD.discard(path)
+    return text
+
+
 def task_files(folder):
     from scaffold_plan import AGENTS, NAME_RE
-    folder, found = Path(folder), {}
+    folder, named, found = Path(folder), {}, {}
     if copies := copies_of(folder):
         numbers = "{:02d}-{:02d}".format(*_numbers_of(folder)) if _numbers_of(folder) else copies[0].name.removesuffix("-Fields.json").partition("-S")[2]
         form = re.compile(rf"{_ABBREV}-S{numbers}-(\d\d+)-(?:{'|'.join(AGENTS)})-(\w+)\.md")
         for path in sorted(copies[0].parent.glob("*.md")):
-            if not (match := form.fullmatch(path.name)) or not NAME_RE.match(match[2]):
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if _BUILT_RE.search(text) or all(one.search(text) for one in _TASK_TEXT_RES):
-                found.setdefault(int(match[1]), []).append(path)
+            if (match := form.fullmatch(path.name)) and NAME_RE.match(match[2]):
+                named.setdefault(int(match[1]), []).append(path)
+    for number, paths in named.items():
+        for path in paths:
+            text = _task_text(path, is_alone=len(paths) == 1)
+            if text is None or _BUILT_RE.search(text) or all(one.search(text) for one in _TASK_TEXT_RES):
+                found.setdefault(number, []).append(path)
     return found
 
 
@@ -233,9 +264,10 @@ def check_folders(plan_dir, manifest=None):
     if not any(next(plan_dir.glob(f"{above}Sprint-*/Session-*/*-S*-*-Fields.json"), None) for above in ("", "*/")):
         return  # a plan of version 1 needs none of the further modules
     from parse_plans import EXEC_DIR_PREFIX, META_DIR_PREFIX
+    from scaffold_plan import SPRINT_FOLDER_RE
     halves = [path for path in sorted(plan_dir.iterdir()) if path.name.startswith((EXEC_DIR_PREFIX, META_DIR_PREFIX)) and path.is_dir()]
     said = []
-    for folder in (plan_dir, *halves):
+    for folder in [plan_dir] if _numbered(plan_dir, SPRINT_FOLDER_RE) else halves:
         for what, places in _doubles(folder):
             listed = _listed(manifest if manifest and folder == plan_dir else _manifest_of(folder))
             old = [place for place in places if not any(f"{name}/".startswith(f"{place.relative_to(folder).as_posix()}/") for name in listed)]
@@ -245,6 +277,8 @@ def check_folders(plan_dir, manifest=None):
             if what.startswith("task "):
                 note = ("One of them is an old task file or a note, and a note needs a name without the task number, such as "
                         f"`{'-'.join(places[0].name.split('-')[:-3])}-Notes.md`. ")
+                if unread := [str(place) for place in places if place in _UNREAD]:
+                    note += f"Nobody could read {' and '.join(unread)}, so the name alone counted. When it is a note, run the same command again. "
             elif " files " in what:
                 note = "One of them belongs to an old abbreviation, or a person made it, and then it needs a name of another form. "
             said.append(f"{what}, and no command works beside both: {' and '.join(map(str, places))}. {note}{'. '.join(way)}")
@@ -303,8 +337,9 @@ def check_below(root):
 def double_at(*paths, manifest=None):
     try:
         for path in paths:
-            if manifest:  # the caller names the folder of its plan
+            if manifest:  # the caller names the folder of its plan, and the token scan of a build reads the halves too
                 check_folders(path, manifest)
+                check_below(path)
                 continue
             path = _spelled(path)
             is_folder = path.is_dir()

@@ -2965,27 +2965,27 @@ class CheckoutTests(_GateBase):
 
 
 class TestDoubleFolderBesideAGate(_GateBase):
-    def test_a_boundary_that_places_the_gates_refuses_and_writes_nothing(self):
-        for stage, extra in (("review", ("--verdict", "clean")), ("author", ("--sprint", "1", "--last-sprint", "--lint-exit", "0"))):
+    def test_a_boundary_that_places_the_gates_records_a_stop(self):
+        for stage, extra in (("review", ("--verdict", "clean")), ("fix", ()), ("author", ("--sprint", "1", "--last-sprint", "--lint-exit", "0"))):
             with self.subTest(stage=stage):
-                run = self.to_review() if stage == "review" else self.to_author()
+                run = self.to_author() if stage == "author" else self.to_review() if stage == "review" else self.to_fix()
                 gate = self.park("DEM-S01-02")
                 folder = self.plan_dir / "Sprint-01-Phase1" / "Session-02-Work2"
                 (folder / "DEM-S01-02-Fields.json").write_text("{}", encoding="utf-8")
                 old = Path(shutil.copytree(folder, folder.with_name("Session-02-Zebra")))
-                before = self.path_of(run).read_bytes()
                 code, lines, payload = self.boundary(run, stage, *extra)
                 self.assertEqual(code, 1, payload)
-                text = payload["error"] if stage == "review" else payload["failures"][0]
-                self.assertTrue(str(folder) in text and str(old) in text, payload)
-                if stage == "review":
-                    self.assertEqual((lines, self.path_of(run).read_bytes()), ([payload["error"]], before))
-                else:  # the first session does not resolve, which the boundary checks before the gates
-                    self.assertEqual(self.state(run)["stop"]["reason"], plan_chain.STOP_BUILD_FAILED)
-                    self.assertEqual(self.resume(run)[0], 0)
+                # At `author` the first session does not resolve, which the boundary checks before the gates.
+                literal = plan_chain.STOP_BUILD_FAILED if stage == "author" else plan_chain.STOP_OTHER
+                stop, state = self.state(run)["stop"], self.state(run)
+                self.assertEqual((payload["stop"], stop["reason"], stop["from"], state["stage"]), (literal, literal, stage, "stopped"))
+                self.assertTrue(str(folder) in stop["detail"] and str(old) in stop["detail"], stop)
+                self.assertEqual(lines[-1], plan_chain.marker(state, self.path_of(run)))
+                self.assertEqual(self.resume(run)[0], 0)
                 shutil.rmtree(old)
                 self.assertEqual(self.boundary(run, stage, *extra)[0], 0)
                 self.withdraw(gate)
+                shutil.rmtree(self.runs_dir, ignore_errors=True)  # an open run refuses the next hand-off
 
 
 if __name__ == "__main__":

@@ -294,6 +294,7 @@ The same ledger lines, item lines and keys stand in four more messages:
 | Critical question, while `context.auto_run_decisions` reads `stop` | `critical-question` | the hooks module's deny, then `--stop`, exit 0 |
 | Push refused | `push-refused` | `--stop` from Step 4.5, exit 0 |
 | Any other stop site of the run handler | `other` | `--stop`, exit 0 |
+| A file cannot be read or written after the close was counted | `other` | `--boundary`, exit 1 |
 | Turn ends without a marker | none | the hooks module's resume line |
 
 A plan with two folders or two files for one sprint, session or task stops with `plan-awaiting-user-action` too, and `--init`, or `--resume` after `parked-gates`, refuses it with the same literal until a person takes the old one out of the plan folder.

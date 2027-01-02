@@ -1240,6 +1240,67 @@ class UnansweredQuestionTests(_AutoRunBase):
         self.assertIn("locked", payload["not_assumed"]["003"])
         self.assertEqual(self.p.state(run)["phase"], "run")
 
+    def test_an_error_behind_the_answers_leaves_a_stop_that_holds_them(self):
+        """Once with a next session to resolve, and once with a loop that cannot start."""
+        cases = (("first_open_session", True, auto_run.STOP_OTHER, True), ("subprocess.run", False, auto_run.STOP_LOOP_START_FAILED, False))
+        for name, needs_plan, literal, is_closed in cases:
+            with self.subTest(name=name), simulated_errors() as sim:
+                self.p = self.new_project()
+                run, item = self.prepare("  auto_run_questions: assume\n", needs_plan=needs_plan)
+                owner = auto_run.subprocess if name == "subprocess.run" else auto_run
+                real = getattr(owner, name.rpartition(".")[2])
+
+                def flaky(*args, item=item, real=real, name=name, sim=sim, **kwargs):
+                    is_ours = name != "subprocess.run" or "--init" in args[0]
+                    if is_ours and "Assumed:" in item.read_text(encoding="utf-8"):
+                        raise sim.error(PermissionError("locked"))
+                    return real(*args, **kwargs)
+
+                with mock.patch.object(owner, name.rpartition(".")[2], side_effect=flaky):
+                    result = self.boundary(run)
+                state = self.assert_stopped(self.p, run, result, literal, "boundary")
+                self.assertIn("locked", state["stop"]["detail"])
+                self.assertEqual(state["items"]["003"]["assumed"], ["Q1"])
+                self.assertEqual(result[2]["assumed_items"], {"003": ["Q1"]})
+                self.assertEqual("boundary" in [row["event"] for row in state["history"]], is_closed)
+                self.assertIsNone(state["current"]["loop_run"])
+                self.assertEqual(state["counters"]["sessions_closed"], 1)
+
+    def test_an_error_behind_a_started_loop_stops_nothing(self):
+        """A stop would name a resume command that refuses while the loop runs."""
+        run, _item = self.prepare("  auto_run_questions: assume\n")
+        before = self.p.state(run)["git_baseline"]
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(auto_run, "take_baseline", side_effect=sim.side_effect(PermissionError("locked"))):
+            code, lines, payload = self.boundary(run)
+        state = self.p.state(run)
+        self.assertEqual((code, state["phase"], state["current"]["loop_run"]), (0, "backlog", payload["loop_run"]), payload)
+        self.assertEqual((state["items"]["003"]["assumed"], state["git_baseline"], state["stop"]), (["Q1"], before, None))
+        self.assertTrue(any("baseline of the loop was not taken" in line and "locked" in line for line in lines), lines)
+        self.assertEqual(lines[-1], auto_run.marker(state, self.p.state_path(run)))
+
+    def test_an_error_before_the_answers_writes_nothing(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        before = (item.read_bytes(), self.p.state_path(run).read_bytes())
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(auto_run, "backlog_items", side_effect=sim.side_effect(PermissionError("locked"))):
+            code, lines, _payload = self.boundary(run)
+        self.assertEqual((code, len(lines)), (1, 1), lines)
+        self.assertEqual((item.read_bytes(), self.p.state_path(run).read_bytes()), before)
+        self.assertEqual(self.boundary(run)[0], 0)
+
+    def test_a_double_folder_stops_the_boundary_before_it_answers(self):
+        run, item = self.prepare("  auto_run_questions: assume\n")
+        before = item.read_bytes()
+        folder = self.p.orch(1, 1).parent
+        (folder / "DEM-S01-01-Fields.json").write_text("{}", encoding="utf-8")
+        old = Path(shutil.copytree(folder, folder.with_name("Session-01-Zebra")))
+        state = self.assert_stopped(self.p, run, self.boundary(run), auto_run.STOP_PLAN_AWAITING_USER, "boundary")
+        self.assertEqual((item.read_bytes(), state["items"], state["counters"]["sessions_closed"]), (before, {}, 0))
+        shutil.rmtree(old)
+        self.assertEqual(self.p.auto("--enter", "--run", run)[2]["attempt"], 1)
+        self.assertEqual(self.boundary(run)[2]["assumed"], {"003": ["Q1"]})
+
     def test_assume_answers_only_the_blocks_that_name_a_letter(self):
         run, item = self.prepare("  auto_run_questions: assume\n", questions=("A. keep", "no letter here"))
         code, _lines, payload = self.boundary(run)
@@ -7579,9 +7640,6 @@ class DoubleFolderTests(_PantryBase):
     def block(self, p: _Project, how: str, first: str):
         """Block the boundary of session one behind its counters: (the stop, a call that clears the cause)."""
         following = P1 if first == "INCOMPLETE" else P2
-        if how == "double":
-            old = self.pantry_double(p, P2)
-            return auto_run.STOP_PLAN_AWAITING_USER, lambda: shutil.rmtree(old)
         if how == "awaiting":
             self.plan_status(p, "AWAITING_USER_REVIEW")
             return auto_run.STOP_PLAN_AWAITING_USER, lambda: self.plan_status(p, "READY_TO_EXECUTE", "AWAITING_USER_REVIEW")
@@ -7633,10 +7691,8 @@ class DoubleFolderTests(_PantryBase):
             self.assertEqual(found[0], 0, found[1])
 
     def test_each_pair_of_outcomes_behind_a_stop_counts_as_the_handler_says(self):
-        for how in ("double", "awaiting", "unscaffolded", "parked"):
+        for how in ("awaiting", "unscaffolded", "parked"):
             for first in BEHIND_A_STOP:
-                if (how, first) == ("double", "PARKED"):
-                    continue  # a plan with a ledger is asked before the close is counted: see the next test
                 for second in ADDS:
                     with self.subTest(how=how, first=first, second=second):
                         self.behind_a_stop(how, first, second, with_checkpoint=False)
@@ -7666,6 +7722,52 @@ class DoubleFolderTests(_PantryBase):
                 code, _lines, payload = self.close(p, run, outcome)
                 self.assertEqual((code, payload.get("stop")), (1, auto_run.STOP_PARKED_GATES) if outcome == "COMPLETE" else (0, None))
                 self.assertEqual(self.counters(p, run), ADDS[outcome])
+
+    def test_a_double_folder_without_a_ledger_stops_the_boundary_before_it_counts(self):
+        for outcome in ("COMPLETE", "INCOMPLETE"):
+            with self.subTest(outcome=outcome):
+                p = self.pantry(self.new_project())
+                run = self.start_pantry(p)
+                if outcome == "COMPLETE":
+                    self.finish_session(p, P1)
+                old = self.pantry_double(p, P2)
+                state = self.assert_stopped(p, run, self.close(p, run, outcome), auto_run.STOP_PLAN_AWAITING_USER, "boundary")
+                self.assertNotIn("boundary", [row["event"] for row in state["history"]])
+                self.assertEqual(self.counters(p, run), (0, 0))
+                shutil.rmtree(old)
+                self.assertEqual(self.enter(p, run)[1]["attempt"], 1)
+                self.closed(p, run, outcome)
+                self.assertEqual(self.counters(p, run), ADDS[outcome])
+
+    def test_a_locked_task_file_stops_nothing(self):
+        """--init, --enter, --boundary and the ledger writer go on, each with a lock on one task file."""
+        p = self.pantry()
+        folder = self.pantry_file(p, f"{P1}-Orchestration.md").parent
+        (folder / f"{P1}-Fields.json").write_text("{}", encoding="utf-8")
+        task = next(folder.glob(f"{P1}-01-*.md"))
+        real, sim = Path.read_text, self.enterContext(simulated_errors())
+
+        def locked(path, *args, **kwargs):
+            if path.name == task.name:
+                raise sim.error(PermissionError("locked"))
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", locked):
+            run = self.start_pantry(p)
+            self.closed(p, run, "INCOMPLETE")
+            self.park(p, P2)
+            self.assertEqual(self.enter(p, run)[1]["session"], P1)
+
+    def test_an_old_folder_in_a_half_stops_no_run_of_the_plan_folder(self):
+        p = self.pantry()
+        folder = self.pantry_file(p, f"{P1}-Orchestration.md").parent
+        (folder / f"{P1}-Fields.json").write_text("{}", encoding="utf-8")
+        half = folder.parent.parent / "Meta-PNT" / folder.parent.name
+        for name in (folder.name, "Session-01-Zebra"):
+            shutil.copytree(folder, half / name)
+        run = self.start_pantry(p)
+        self.finish_session(p, P1)
+        self.assertIn(P2, self.closed(p, run, "COMPLETE")[1]["next"])
 
     def test_a_parked_close_without_a_ledger_stops_too(self):
         p = self.pantry()
@@ -7753,7 +7855,7 @@ class DoubleFolderTests(_PantryBase):
         p = self.pantry()
         run = self.start_pantry(p)
         self.finish_session(p, P1)
-        literal, clear = self.block(p, "double", "COMPLETE")
+        literal, clear = self.block(p, "awaiting", "COMPLETE")
         self.assert_stopped(p, run, self.close(p, run, "COMPLETE"), literal, "boundary")
         for _time in range(2):
             self.assert_stopped(p, run, p.auto("--enter", "--run", run), literal, "enter")

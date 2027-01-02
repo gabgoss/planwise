@@ -2916,7 +2916,10 @@ def start_loop(config: dict, args, state: dict, filed: list[str]) -> tuple[str |
                "--plan-exit", "--auto-run", state["run_id"]]
     if args.config is not None:
         command += ["--config", str(args.config)]
-    done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    except OSError as error:
+        raise AutoRunStop(STOP_LOOP_START_FAILED, f"backlog_loop.py --init could not start: {error}") from error
     lines = [line for line in done.stdout.splitlines() if line.strip()]
     try:
         payload = json.loads(lines[-1]) if lines else {}
@@ -2952,6 +2955,7 @@ def cmd_boundary(args, config: dict) -> int:
             check_run_gates(config, state, path)  # a lost gate could end the plan and land its branch
             held, plan_notes = read_held(config, master)
             open_gates = open_gate_ids(config, master)
+            open_session_lines(config, master, held)  # two folders stop the close, also without a ledger
             problem = parked_problem(master, session, held) if args.outcome == "PARKED" else None
         except AutoRunStop as stop:
             stop.notes = plan_notes
@@ -2982,6 +2986,7 @@ def cmd_boundary(args, config: dict) -> int:
 
     lines += plan_notes
     settled = False  # True once the close stands, and only the next session is left to resolve
+    closing_row = None  # set once the close is counted and the answers are written
     try:
         items = backlog_items(config)
         snapshot = set(state["current"].get("backlog_snapshot") or [])
@@ -3115,7 +3120,10 @@ def cmd_boundary(args, config: dict) -> int:
                 state["items"][item_id]["loop_run"] = loop_id
             state["phase"] = "backlog"
             # The backlog phase is judged against the tree as it stood when the loop started.
-            take_baseline(config, state, path)
+            try:
+                take_baseline(config, state, path)
+            except OSError as error:  # a stop would hide the live loop, and the older baseline only names more paths
+                lines.append(f"The baseline of the loop was not taken, so the older one counts: {error}")
             lines.append(f"Loop run {loop_id} started over {len(filed)} item(s)")
             next_line = None
         else:
@@ -3141,6 +3149,14 @@ def cmd_boundary(args, config: dict) -> int:
         # The close was counted, so its row goes first and the next --enter does not open the session again.
         if settled:
             add_history(state, "boundary", closing_row)
+        stop.notes = plan_notes
+        return refuse(state, path, "boundary", stop, config=config)
+    except OSError as error:
+        if closing_row is None:
+            raise  # nothing is written yet, so the same call can run again
+        # Without this record nobody would learn which questions were answered.
+        add_history(state, "boundary", closing_row)
+        stop = AutoRunStop(STOP_OTHER, f"a file could not be read or written: {error}")
         stop.notes = plan_notes
         return refuse(state, path, "boundary", stop, config=config)
 
