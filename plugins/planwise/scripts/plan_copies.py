@@ -179,6 +179,21 @@ def _sets(folder, number, *endings):
             yield ending, files
 
 
+def _task_text(path):
+    """The text of a file with the name of a task file, or None when it stays unreadable. Windows refuses a read for a moment while another process holds the file."""
+    def read(place):
+        return place.read_text(encoding="utf-8", errors="replace")
+
+    try:
+        return read(path)
+    except OSError:
+        from plan_decisions import _read_retrying
+    try:
+        return _read_retrying(read, path)
+    except OSError:
+        return None
+
+
 def task_files(folder):
     from scaffold_plan import AGENTS, NAME_RE
     folder, found = Path(folder), {}
@@ -188,10 +203,7 @@ def task_files(folder):
         for path in sorted(copies[0].parent.glob("*.md")):
             if not (match := form.fullmatch(path.name)) or not NAME_RE.match(match[2]):
                 continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:  # another process can hold the file, and its name has the form of a task file
-                text = None
+            text = _task_text(path)
             if text is None or _BUILT_RE.search(text) or all(one.search(text) for one in _TASK_TEXT_RES):
                 found.setdefault(int(match[1]), []).append(path)
     return found
@@ -250,6 +262,8 @@ def check_folders(plan_dir, manifest=None):
             if what.startswith("task "):
                 note = ("One of them is an old task file or a note, and a note needs a name without the task number, such as "
                         f"`{'-'.join(places[0].name.split('-')[:-3])}-Notes.md`. ")
+                if unread := [str(place) for place in places if _task_text(place) is None]:
+                    note += f"{' and '.join(unread)} cannot be read now and counts by its name. When it is a note, run the same command again. "
             elif " files " in what:
                 note = "One of them belongs to an old abbreviation, or a person made it, and then it needs a name of another form. "
             said.append(f"{what}, and no command works beside both: {' and '.join(map(str, places))}. {note}{'. '.join(way)}")

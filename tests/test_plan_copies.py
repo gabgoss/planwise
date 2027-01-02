@@ -411,11 +411,28 @@ def test_a_locked_task_file_counts_by_its_name(built, simulated):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(Path, "read_text", locked)
-        with pytest.raises(pc.DoubleFolder, match="task S01-01-01 has 2 files"):
+        with pytest.raises(pc.DoubleFolder, match="task S01-01-01 has 2 files") as said:
             pc.check_folders(built.out)
+        assert f"{first} cannot be read now and counts by its name" in str(said.value) and f"{second} cannot" not in str(said.value)
         second.unlink()
         pc.check_folders(built.out)
         assert pc.task_files(first.parent) == {1: [first]}
+
+
+def test_a_note_that_is_locked_for_a_moment_is_no_second_file(built, simulated):
+    first, note = second_task(built)
+    note.write_text("# What I saw\n", encoding="utf-8")
+    real, left = Path.read_text, [2]
+
+    def locked(path, *args, **kwargs):
+        if path.name == note.name and left[0]:
+            left[0] -= 1
+            raise simulated.error(PermissionError("locked"))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", locked)
+        assert pc.task_files(first.parent) == {1: [first]} and left == [0]
 
 
 def test_an_old_folder_in_a_half_stops_only_who_reads_the_half(built):

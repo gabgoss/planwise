@@ -3120,7 +3120,10 @@ def cmd_boundary(args, config: dict) -> int:
                 state["items"][item_id]["loop_run"] = loop_id
             state["phase"] = "backlog"
             # The backlog phase is judged against the tree as it stood when the loop started.
-            take_baseline(config, state, path)
+            try:
+                take_baseline(config, state, path)
+            except OSError as error:  # a stop would hide the live loop, and the older baseline only names more paths
+                lines.append(f"The baseline of the loop was not taken, so the older one counts: {error}")
             lines.append(f"Loop run {loop_id} started over {len(filed)} item(s)")
             next_line = None
         else:
@@ -3151,7 +3154,7 @@ def cmd_boundary(args, config: dict) -> int:
     except OSError as error:
         if closing_row is None:
             raise  # nothing is written yet, so the same call can run again
-        # Without this record nobody would learn which questions were answered, or that a loop runs.
+        # Without this record nobody would learn which questions were answered.
         add_history(state, "boundary", closing_row)
         stop = AutoRunStop(STOP_OTHER, f"a file could not be read or written: {error}")
         stop.notes = plan_notes

@@ -1241,9 +1241,8 @@ class UnansweredQuestionTests(_AutoRunBase):
         self.assertEqual(self.p.state(run)["phase"], "run")
 
     def test_an_error_behind_the_answers_leaves_a_stop_that_holds_them(self):
-        """Once with a next session to resolve, once with the loop's baseline, and once with a loop that cannot start."""
-        cases = (("first_open_session", True, auto_run.STOP_OTHER, True), ("take_baseline", False, auto_run.STOP_OTHER, True),
-                 ("subprocess.run", False, auto_run.STOP_LOOP_START_FAILED, False))
+        """Once with a next session to resolve, and once with a loop that cannot start."""
+        cases = (("first_open_session", True, auto_run.STOP_OTHER, True), ("subprocess.run", False, auto_run.STOP_LOOP_START_FAILED, False))
         for name, needs_plan, literal, is_closed in cases:
             with self.subTest(name=name), simulated_errors() as sim:
                 self.p = self.new_project()
@@ -1264,8 +1263,21 @@ class UnansweredQuestionTests(_AutoRunBase):
                 self.assertEqual(state["items"]["003"]["assumed"], ["Q1"])
                 self.assertEqual(result[2]["assumed_items"], {"003": ["Q1"]})
                 self.assertEqual("boundary" in [row["event"] for row in state["history"]], is_closed)
-                self.assertEqual(bool(state["current"]["loop_run"]), name == "take_baseline")
+                self.assertIsNone(state["current"]["loop_run"])
                 self.assertEqual(state["counters"]["sessions_closed"], 1)
+
+    def test_an_error_behind_a_started_loop_stops_nothing(self):
+        """A stop would name a resume command that refuses while the loop runs."""
+        run, _item = self.prepare("  auto_run_questions: assume\n")
+        before = self.p.state(run)["git_baseline"]
+        sim = self.enterContext(simulated_errors())
+        with mock.patch.object(auto_run, "take_baseline", side_effect=sim.side_effect(PermissionError("locked"))):
+            code, lines, payload = self.boundary(run)
+        state = self.p.state(run)
+        self.assertEqual((code, state["phase"], state["current"]["loop_run"]), (0, "backlog", payload["loop_run"]), payload)
+        self.assertEqual((state["items"]["003"]["assumed"], state["git_baseline"], state["stop"]), (["Q1"], before, None))
+        self.assertTrue(any("baseline of the loop was not taken" in line and "locked" in line for line in lines), lines)
+        self.assertEqual(lines[-1], auto_run.marker(state, self.p.state_path(run)))
 
     def test_an_error_before_the_answers_writes_nothing(self):
         run, item = self.prepare("  auto_run_questions: assume\n")
